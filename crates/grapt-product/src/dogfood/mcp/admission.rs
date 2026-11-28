@@ -9,7 +9,7 @@ use super::{next_read_ordinal, release_over_bound, retire, Declaration, McpRegis
 pub(crate) struct StartupSelection<'a> {
     pub directory: &'a str,
     pub server: Option<&'a str>,
-    pub human_wait: &'a grapt_mcp_client::HumanWait,
+    pub human_wait: &'a grapt_mcp::client::HumanWait,
 }
 
 /// Refresh healthy connections and retry failed local starts. Dropping this
@@ -24,7 +24,7 @@ pub(crate) async fn with_status<T>(
     producer: Option<Weak<std::sync::atomic::AtomicBool>>,
     read: impl FnOnce(&BTreeMap<String, ServerEntry>) -> T,
 ) -> T {
-    let human_wait = grapt_mcp_client::HumanWait::default();
+    let human_wait = grapt_mcp::client::HumanWait::default();
     with_status_with_wait(
         registry,
         location,

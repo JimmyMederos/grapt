@@ -154,7 +154,7 @@ async fn recovery_startup_accepts_a_minute_later_without_spending_active_time(
         execution: super::retry::ROUND_BUDGET,
         ..Default::default()
     };
-    let pause = grapt_mcp_client::HumanWait::default();
+    let pause = grapt_mcp::client::HumanWait::default();
     let lease = std::sync::Arc::new(super::startup_lease::StartupLease::with_human_wait(
         pause.clone(),
     ));
@@ -346,13 +346,13 @@ async fn recovery_startup_accepts_a_minute_later_without_spending_active_time(
             assert!(pause.is_waiting());
             assert!(joined.is_waiting()?);
             assert!(!unrelated.is_waiting()?);
-            Ok::<(), grapt_mcp_client::HttpError>(())
+            Ok::<(), grapt_mcp::client::HttpError>(())
         };
         let (result, checked) = tokio::join!(other, check);
         checked?;
         assert!(matches!(result, Err(super::McpCallRefusal::TimedOut)));
         assert!(joined.is_waiting()?);
-        Ok::<(), grapt_mcp_client::HttpError>(())
+        Ok::<(), grapt_mcp::client::HttpError>(())
     })?;
     let (started, served, recovered, unjoined) = tokio::join!(
         started,

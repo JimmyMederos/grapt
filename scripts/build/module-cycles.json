@@ -74,18 +74,6 @@
     "grapt_login::vault"
    ]
   ],
-  "grapt-mcp-client": [
-   [
-    "grapt_mcp_client::active_time",
-    "grapt_mcp_client::http"
-   ]
-  ],
-  "grapt-mcp-client[all-features]": [
-   [
-    "grapt_mcp_client::active_time",
-    "grapt_mcp_client::http"
-   ]
-  ],
   "grapt-permission": [
    [
     "grapt_permission::service",
@@ -1098,26 +1086,6 @@
    [
     "grapt_login::vault",
     "grapt_login::chatgpt"
-   ]
-  ],
-  "grapt-mcp-client": [
-   [
-    "grapt_mcp_client::active_time",
-    "grapt_mcp_client::http"
-   ],
-   [
-    "grapt_mcp_client::http",
-    "grapt_mcp_client::active_time"
-   ]
-  ],
-  "grapt-mcp-client[all-features]": [
-   [
-    "grapt_mcp_client::active_time",
-    "grapt_mcp_client::http"
-   ],
-   [
-    "grapt_mcp_client::http",
-    "grapt_mcp_client::active_time"
    ]
   ],
   "grapt-permission": [
@@ -44395,9 +44363,7 @@
   "grapt-login[all-features]",
   "grapt-mail-transport",
   "grapt-mcp",
-  "grapt-mcp-client",
-  "grapt-mcp-client[all-features]",
-  "grapt-mcp-host",
+  "grapt-mcp[all-features]",
   "grapt-permission",
   "grapt-platform",
   "grapt-plugin",

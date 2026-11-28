@@ -7,7 +7,7 @@ use grapt_api::u3a::{
 use grapt_mcp::content::CatalogKind;
 use serde_json::{json, Value};
 
-use grapt_mcp_host::user_content;
+use grapt_mcp::host::user_content;
 
 pub(crate) fn respond(
     application: ServerApplication,

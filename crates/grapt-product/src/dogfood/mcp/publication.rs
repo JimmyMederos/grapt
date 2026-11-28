@@ -12,13 +12,13 @@ use grapt_mcp::DiscoveredTool;
 pub(crate) const MAX_PUBLISHED_TOOLS: usize = 256;
 pub(crate) const MAX_PUBLISHED_SCHEMA_BYTES: usize = 512 * 1024;
 #[cfg(test)]
-pub(crate) use grapt_mcp_host::publication::{qualified_tool_name, shadows_builtin};
-pub(crate) use grapt_mcp_host::publication::{sanitize_name, WithheldTool};
+pub(crate) use grapt_mcp::host::publication::{qualified_tool_name, shadows_builtin};
+pub(crate) use grapt_mcp::host::publication::{sanitize_name, WithheldTool};
 use std::collections::BTreeMap;
-pub(crate) type PublishedTools = grapt_mcp_host::publication::PublishedTools<LaunchIdentity>;
-pub(crate) type McpRoute = grapt_mcp_host::publication::McpRoute<LaunchIdentity>;
+pub(crate) type PublishedTools = grapt_mcp::host::publication::PublishedTools<LaunchIdentity>;
+pub(crate) type McpRoute = grapt_mcp::host::publication::McpRoute<LaunchIdentity>;
 pub(crate) type ConnectedCatalog<'a> =
-    grapt_mcp_host::publication::ConnectedCatalog<'a, LaunchIdentity>;
+    grapt_mcp::host::publication::ConnectedCatalog<'a, LaunchIdentity>;
 
 /// Project every connected server's catalog into the definitions a model is
 /// shown, qualified by server.
@@ -85,7 +85,7 @@ pub(crate) fn tool_definitions_from_bound(
     builtins: &[&str],
     bound_resume: bool,
 ) -> PublishedTools {
-    grapt_mcp_host::publication::tool_definitions_from(
+    grapt_mcp::host::publication::tool_definitions_from(
         connected,
         builtins,
         &DescriptionPolicy { bound_resume },
@@ -96,7 +96,7 @@ struct DescriptionPolicy {
     bound_resume: bool,
 }
 
-impl grapt_mcp_host::publication::PublicationPolicy for DescriptionPolicy {
+impl grapt_mcp::host::publication::PublicationPolicy for DescriptionPolicy {
     fn max_tools(&self) -> usize {
         MAX_PUBLISHED_TOOLS
     }

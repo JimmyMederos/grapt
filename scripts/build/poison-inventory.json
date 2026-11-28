@@ -558,7 +558,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-mcp-host/src/connection.rs",
+   "file": "crates/grapt-mcp/src/host/connection.rs",
    "line": 101,
    "function": "observe",
    "guard": "self.observed",
@@ -575,7 +575,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-mcp-host/src/connection.rs",
+   "file": "crates/grapt-mcp/src/host/connection.rs",
    "line": 108,
    "function": "observed_unusable",
    "guard": "self.observed",

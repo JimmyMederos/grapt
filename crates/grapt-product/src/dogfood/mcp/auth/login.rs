@@ -1,6 +1,6 @@
 use super::super::McpRegistry;
 use super::*;
-use grapt_mcp_client::oauth::{
+use grapt_mcp::client::oauth::{
     callback::CallbackListener, callback_uri, registration::PublicClient, tokens::TokenGrant,
     AuthorizationFlow,
 };

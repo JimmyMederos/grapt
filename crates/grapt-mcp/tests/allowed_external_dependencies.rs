@@ -16,10 +16,23 @@ use toml::Value;
 
 /// Externals in the compiled library. Alphabetical, one per line, so a diff
 /// that adds a name is a diff a reviewer cannot miss.
-const ALLOWED_DEPENDENCIES: &[&str] = &["serde_json", "thiserror", "url"];
+const ALLOWED_DEPENDENCIES: &[&str] = &[
+    "base64",
+    "bytes",
+    "reqwest",
+    "rustls",
+    "rustls-platform-verifier",
+    "serde",
+    "serde_json",
+    "sha2",
+    "subtle",
+    "thiserror",
+    "tokio",
+    "url",
+];
 
 /// Externals for tests only. These never enter the shipped library.
-const ALLOWED_DEV_DEPENDENCIES: &[&str] = &["toml"];
+const ALLOWED_DEV_DEPENDENCIES: &[&str] = &["tokio", "toml"];
 
 /// Nothing builds this crate at build time, and nothing may start.
 const ALLOWED_BUILD_DEPENDENCIES: &[&str] = &[];
@@ -103,19 +116,10 @@ fn every_third_party_dependency_is_admitted_by_name_and_table() {
 }
 
 #[test]
-fn the_protocol_domain_takes_no_runtime_transport_or_process_dependency() {
-    // Named rather than left implicit: these are the exact capabilities this
-    // crate exists NOT to hold, and the names an author would reach for first.
-    const FORBIDDEN: &[&str] = &[
-        "async-std",
-        "hyper",
-        "reqwest",
-        "rmcp",
-        "smol",
-        "std-process",
-        "tokio",
-        "ureq",
-    ];
+fn the_mcp_crate_takes_no_unruled_runtime_or_sdk_dependency() {
+    // Named rather than left implicit: no second async runtime, second HTTP
+    // client, or third-party MCP SDK may enter this crate.
+    const FORBIDDEN: &[&str] = &["async-std", "hyper", "rmcp", "smol", "std-process", "ureq"];
     let taken: Vec<String> = external_dependencies(&manifest())
         .into_iter()
         .filter(|(_, name)| FORBIDDEN.contains(&name.as_str()))
@@ -124,6 +128,6 @@ fn the_protocol_domain_takes_no_runtime_transport_or_process_dependency() {
     assert_eq!(
         taken,
         Vec::<String>::new(),
-        "the MCP protocol domain took a transport, runtime or process dependency"
+        "the MCP crate took an unruled runtime, HTTP client, or SDK dependency"
     );
 }

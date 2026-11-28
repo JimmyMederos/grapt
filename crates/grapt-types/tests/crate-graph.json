@@ -177,24 +177,12 @@
    "dev": []
   },
   "grapt-mcp": {
-   "deps": [],
-   "dev": []
-  },
-  "grapt-mcp-client": {
-   "deps": [
-    "grapt-mcp",
-    "grapt-types",
-    "grapt-web"
-   ],
-   "dev": []
-  },
-  "grapt-mcp-host": {
    "deps": [
     "grapt-diagnostics",
     "grapt-form",
-    "grapt-mcp",
-    "grapt-mcp-client",
-    "grapt-provider"
+    "grapt-provider",
+    "grapt-types",
+    "grapt-web"
    ],
    "dev": []
   },
@@ -258,8 +246,6 @@
     "grapt-login",
     "grapt-mail-transport",
     "grapt-mcp",
-    "grapt-mcp-client",
-    "grapt-mcp-host",
     "grapt-permission",
     "grapt-platform",
     "grapt-plugin",

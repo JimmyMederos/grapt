@@ -1,16 +1,44 @@
 [package]
 name = "grapt-mcp"
+autotests = false
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "The MCP protocol domain: bounded JSON-RPC framing, an exact initialize handshake, and validated tool discovery. It is pure: no transport, process, socket, clock or permission authority, and no workspace dependency."
+description = "Unified MCP crate: bounded JSON-RPC protocol domain, client transport/OAuth adapters, and server host lifecycle/publication."
+
+[features]
+default = []
+loopback-testkit = []
+
+[[test]]
+name = "allowed_external_dependencies"
+path = "tests/allowed_external_dependencies.rs"
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
 
 [dependencies]
+base64 = { workspace = true }
+bytes = { workspace = true }
+grapt-diagnostics = { path = "../grapt-diagnostics" }
+grapt-form = { path = "../grapt-form" }
+grapt-provider = { path = "../grapt-provider" }
+grapt-types = { path = "../grapt-types" }
+grapt-web = { path = "../grapt-web" }
+reqwest = { workspace = true, features = ["rustls-no-provider", "http2"] }
+rustls = { workspace = true, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true, features = ["time", "io-util", "rt", "sync", "macros", "net"] }
 url = { workspace = true }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["time", "rt", "macros", "net", "io-util", "process", "test-util"] }
 # The dependency-direction gate parses this crate's manifest AND the workspace
 # root manifest structurally, so a dependency renamed once under
 # [workspace.dependencies] is still resolved to the crate it really names.

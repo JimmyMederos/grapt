@@ -1,6 +1,6 @@
 //! Exercise the real login owner across setup, browser callback and token persistence.
 use super::*;
-use grapt_mcp_client::oauth::http::testkit::{client, Recorded, Reply, Server};
+use grapt_mcp::client::oauth::http::testkit::{client, Recorded, Reply, Server};
 use serde_json::json;
 use std::{
     sync::atomic::{AtomicBool, Ordering},

@@ -1,0 +1,38 @@
+//! Client-side MCP HTTP transport error vocabulary.
+
+/// Messages omit endpoint URLs, server bodies, and header values deliberately.
+#[derive(Debug, thiserror::Error)]
+pub enum HttpError {
+    #[error("MCP endpoint must be HTTPS or an exact loopback HTTP address")]
+    Endpoint,
+    #[error("MCP transport limit must be between 1 byte and 1 MiB")]
+    Limit,
+    #[error("MCP TLS/client initialization failed")]
+    Client,
+    #[error("MCP HTTP exchange exceeded its deadline")]
+    TimedOut,
+    #[error("MCP HTTP transport failed; request outcome may be unknown")]
+    Transport,
+    #[error("MCP HTTP response status {0}")]
+    Status(u16),
+    #[error("MCP HTTP session expired; do not replay the pending request")]
+    SessionExpired,
+    #[error("MCP HTTP redirect is unsupported or leaves the configured origin")]
+    Redirect,
+    #[error("MCP HTTP headers are malformed, oversized, or change session identity")]
+    Headers,
+    #[error("MCP HTTP payload exceeds its bound")]
+    Oversized,
+    #[error("MCP HTTP payload is not a valid protocol message")]
+    Protocol,
+    #[error("MCP HTTP content type is unsupported")]
+    ContentType,
+    #[error("MCP authentication changed or requires sign-in; reconnect the server")]
+    Authentication,
+    #[error("MCP HTTP session state is unavailable")]
+    State,
+    #[error("MCP transport needs a Tokio runtime and positive budgets within 24 hours")]
+    RuntimeOrBudget,
+    #[error(transparent)]
+    Sse(#[from] crate::client::sse::SseDecodeError),
+}

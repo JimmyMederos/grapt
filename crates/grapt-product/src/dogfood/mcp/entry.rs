@@ -1,7 +1,7 @@
 //! Application connection binding for MCP status.
-pub(crate) type ServerEntry = grapt_mcp_host::entry::ServerEntry<super::LiveServer>;
+pub(crate) type ServerEntry = grapt_mcp::host::entry::ServerEntry<super::LiveServer>;
 
-impl grapt_mcp_host::entry::LiveStatus for super::LiveServer {
+impl grapt_mcp::host::entry::LiveStatus for super::LiveServer {
     fn observed_unusable(&self) -> Option<grapt_mcp::session::Unusable> {
         self.observed_unusable()
     }

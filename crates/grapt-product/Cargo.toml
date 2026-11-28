@@ -99,8 +99,6 @@ grapt-instruction = { path = "../grapt-instruction" }
 grapt-location = { path = "../grapt-location" }
 grapt-mail-transport = { path = "../grapt-mail-transport" }
 grapt-mcp = { path = "../grapt-mcp" }
-grapt-mcp-client = { path = "../grapt-mcp-client" }
-grapt-mcp-host = { path = "../grapt-mcp-host" }
 grapt-web = { path = "../grapt-web" }
 grapt-platform = { path = "../grapt-platform" }
 grapt-plugin = { path = "../grapt-plugin" }
@@ -161,7 +159,7 @@ grapt-tui-driver = { path = "../grapt-tui-driver" }
 grapt-client = { path = "../grapt-client" }
 grapt-provider = { path = "../grapt-provider", features = ["deterministic-testkit"] }
 tokio = { workspace = true, features = ["test-util"] }
-grapt-mcp-client = { path = "../grapt-mcp-client", features = ["loopback-testkit"] }
+grapt-mcp = { path = "../grapt-mcp", features = ["loopback-testkit"] }
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = { workspace = true }
 grapt-store = { path = "../grapt-store" }

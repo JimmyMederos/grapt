@@ -1,5 +1,5 @@
 //! Startup observations belong to a VM's active nested calls, not a location.
-use grapt_mcp_client::{HttpError, HumanWait};
+use grapt_mcp::client::{HttpError, HumanWait};
 use std::future::Future;
 use std::sync::Mutex;
 use tokio::sync::watch;

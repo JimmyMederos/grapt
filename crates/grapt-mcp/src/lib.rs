@@ -20,9 +20,11 @@
 //! tools; a server whose reply could not be understood is a refusal. Neither
 //! becomes an empty catalog by default.
 
+pub mod client;
 pub mod content;
 pub mod discovery;
 pub mod elicitation;
+pub mod host;
 pub mod incoming;
 mod reply;
 pub mod session;

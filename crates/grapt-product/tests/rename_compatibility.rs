@@ -251,7 +251,7 @@ fn assert_retained_store(fixture: &Fixture) -> TestResult {
         .mcp_credential(&key)?
         .value
         .ok_or("legacy MCP credential disappeared")?;
-    let credential = grapt_mcp_client::oauth::tokens::OAuthCredential::decode(&token)?;
+    let credential = grapt_mcp::client::oauth::tokens::OAuthCredential::decode(&token)?;
     credential.check_request("https://mcp.example.invalid/mcp", Some("fixture-client"))?;
     assert_eq!(
         credential.access_token().expose(),

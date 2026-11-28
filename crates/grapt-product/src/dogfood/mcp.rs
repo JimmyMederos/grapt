@@ -42,19 +42,19 @@ mod producer_version;
 mod remote;
 pub(crate) mod roots;
 mod startup;
-use grapt_mcp_host::startup_trace;
+use grapt_mcp::host::startup_trace;
 pub(crate) mod subscriptions;
 pub(crate) use startup::registry_with_forms;
 #[cfg(test)]
 mod startup_elicitation_tests;
-use grapt_mcp_host::startup_lease;
+use grapt_mcp::host::startup_lease;
 #[cfg(test)]
 use startup::start;
 mod stderr;
 pub(crate) mod stderr_tail;
 pub(crate) use channel::{ChannelError, ConnectionSlot, HeldIo, McpChannel};
 
-pub(crate) use grapt_mcp_host::startup::{StartFailure, StartPhase, StartedServer};
+pub(crate) use grapt_mcp::host::startup::{StartFailure, StartPhase, StartedServer};
 
 /// Run one tool call over a live channel, under this call's own lease.
 ///
@@ -202,9 +202,9 @@ pub(crate) use spawn::spawn_local;
 
 mod entry;
 pub(crate) use entry::ServerEntry;
-pub(crate) use grapt_mcp_host::declaration::Declaration;
+pub(crate) use grapt_mcp::host::declaration::Declaration;
 
-pub(crate) use grapt_mcp_host::timeouts::McpTimeouts;
+pub(crate) use grapt_mcp::host::timeouts::McpTimeouts;
 
 /// A held connection to one server.
 /// Erased stream types, so a held connection can be backed by a child process
@@ -254,7 +254,7 @@ pub(crate) struct LiveIo {
     /// witness has.
     _child: Option<spawn::LocalProcess>,
     _stderr: Option<stderr::Reader>,
-    _remote: Option<grapt_mcp_client::RemoteTask>,
+    _remote: Option<grapt_mcp::client::RemoteTask>,
 }
 
 /// Hand-written because the erased streams cannot derive it. What a reader

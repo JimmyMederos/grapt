@@ -394,7 +394,7 @@ class ReceiptTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 receipt.verify(log, source['commit'], now=1001, base=base)
             for omitted in ['grapt-cli/loopback-testkit',
-                            'grapt-mcp-client/loopback-testkit',
+                            'grapt-mcp/loopback-testkit',
                             'grapt-product/checkpoint-fixture',
                             'grapt-product/handover-crash-fixture']:
                 missing = json.loads(original)

@@ -250,7 +250,7 @@ pub(crate) struct Prepared {
     permitted: BTreeMap<String, Declaration>,
 }
 
-impl grapt_mcp_host::WorkspaceRoots for State {
+impl grapt_mcp::host::WorkspaceRoots for State {
     fn response(&self) -> Result<Value, String> {
         State::response(self)
     }

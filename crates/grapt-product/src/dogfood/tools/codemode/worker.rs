@@ -369,7 +369,7 @@ pub(in crate::dogfood::tools) async fn run(
     };
     let result = async {
         let startup = crate::dogfood::mcp::nested_startup::NestedStartups::default();
-        let clock = grapt_mcp_client::HumanWait::default();
+        let clock = grapt_mcp::client::HumanWait::default();
         let deadline = clock.deadline(Duration::from_secs(30))?;
         let running = deadline.timeout(exchange(
             &request,
@@ -396,7 +396,7 @@ pub(in crate::dogfood::tools) async fn run(
                         human_pause = None;
                     }
                     if clock.paused_elapsed() >= Duration::from_secs(600) {
-                        break Err(grapt_mcp_client::HttpError::TimedOut);
+                        break Err(grapt_mcp::client::HttpError::TimedOut);
                     }
                 }
             }

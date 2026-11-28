@@ -33,7 +33,7 @@ fn credential(
     resource: &str,
     generation: &str,
 ) -> Result<OAuthCredential, Box<dyn std::error::Error>> {
-    use grapt_mcp_client::oauth::{tokens::TokenGrant, OAuthMetadata};
+    use grapt_mcp::client::oauth::{tokens::TokenGrant, OAuthMetadata};
     let metadata=OAuthMetadata::parse(br#"{"issuer":"https://auth.example","authorization_endpoint":"https://auth.example/authorize","token_endpoint":"https://auth.example/token","code_challenge_methods_supported":["S256"]}"#,"https://auth.example")?;
     Ok(OAuthCredential::from_response(&metadata,resource,"public-client",&Secret::new(br#"{"token_type":"Bearer","access_token":"held-access","refresh_token":"held-refresh"}"#.to_vec()),1000,TokenGrant::Login(generation.parse()?))?)
 }

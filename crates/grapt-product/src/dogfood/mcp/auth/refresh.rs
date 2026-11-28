@@ -1,5 +1,5 @@
 use super::*;
-use grapt_mcp_client::{oauth::tokens::TokenGrant, BearerFuture, BearerProvider, HttpError};
+use grapt_mcp::client::{oauth::tokens::TokenGrant, BearerFuture, BearerProvider, HttpError};
 use std::time::Duration;
 
 struct ServerBearer {
@@ -95,7 +95,7 @@ impl AuthManager {
                 .await
             {
                 Ok(response) => response,
-                Err(grapt_mcp_client::oauth::http::OAuthHttpError::TokenRejected) => {
+                Err(grapt_mcp::client::oauth::http::OAuthHttpError::TokenRejected) => {
                     // Only a conclusive rejection retires the exact revision
                     // held by this transaction. Network uncertainty does not.
                     self.write(&key, current.revision, None)?;

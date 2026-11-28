@@ -7,10 +7,10 @@
 use super::{
     channel::ServerRequestHandler, McpChannel, McpSession, StartFailure, StartPhase, StartedServer,
 };
+pub(crate) use grapt_mcp::host::startup::start_with;
 use grapt_mcp::session::Unusable;
 #[cfg(test)]
 use grapt_mcp::McpBounds;
-pub(crate) use grapt_mcp_host::startup::start_with;
 #[cfg(test)]
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};

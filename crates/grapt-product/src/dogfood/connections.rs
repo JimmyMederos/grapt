@@ -18,7 +18,7 @@ use super::catalog_config::CatalogSources;
 use super::catalogs::config_json;
 use super::mcp::McpTimeouts;
 use super::support::{decode, invalid};
-pub(crate) use grapt_mcp_host::declaration::runtime_declaration;
+pub(crate) use grapt_mcp::host::declaration::runtime_declaration;
 
 pub(crate) mod project_approval;
 
@@ -443,7 +443,7 @@ impl McpSnapshot {
                     declared.insert(name, super::mcp::Declaration::Disabled);
                     return Ok(());
                 }
-                let declaration = grapt_mcp_host::declaration::configured_declaration(
+                let declaration = grapt_mcp::host::declaration::configured_declaration(
                     location, &name, &fields, global,
                 )?;
                 // Validated like any other, then not started when a project

@@ -165,7 +165,7 @@ async fn intake(weak: Weak<HeldIo<LiveIo>>) {
     }
 }
 
-impl grapt_mcp_host::CatalogNotifications for Signal {
+impl grapt_mcp::host::CatalogNotifications for Signal {
     fn accept(&self, notification: &serde_json::Value) {
         Signal::accept(self, notification);
     }

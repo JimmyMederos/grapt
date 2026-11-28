@@ -4,7 +4,7 @@ mod login;
 mod refresh;
 
 use grapt_inbox::Inbox;
-use grapt_mcp_client::{
+use grapt_mcp::client::{
     oauth::{credential_lock::CredentialLock, http::MetadataHttp, tokens::OAuthCredential},
     BearerLease,
 };
@@ -37,7 +37,7 @@ pub(crate) struct AuthManager {
     inbox: Arc<Mutex<Inbox>>,
     clock: Arc<dyn ClockAuthority + Send + Sync>,
     lock: CredentialLock,
-    http: std::sync::OnceLock<Result<MetadataHttp, grapt_mcp_client::oauth::http::OAuthHttpError>>,
+    http: std::sync::OnceLock<Result<MetadataHttp, grapt_mcp::client::oauth::http::OAuthHttpError>>,
     operations: Arc<Semaphore>,
     attempts: Mutex<BTreeMap<McpLoginId, Attempt>>,
 }

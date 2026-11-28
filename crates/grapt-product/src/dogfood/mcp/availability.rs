@@ -75,7 +75,7 @@ impl McpRegistry {
     ) -> Result<std::time::Duration, super::McpCallRefusal> {
         use super::McpCallRefusal as E;
         let started = tokio::time::Instant::now();
-        let human_wait = grapt_mcp_client::HumanWait::default();
+        let human_wait = grapt_mcp::client::HumanWait::default();
         let deadline = human_wait.deadline(budget).map_err(|_| E::TimedOut)?;
         let inspect =
             |entries: &std::collections::BTreeMap<String, ServerEntry>| match entries.get(server) {

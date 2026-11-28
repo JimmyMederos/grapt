@@ -1,7 +1,7 @@
 // Copyright 2025 OpenAI
 // Licensed under the Apache License, Version 2.0.
 // Modified by Grapt: reuse its bounded callback HTTP admission from
-// crates/grapt-mcp-client/src/oauth/callback.rs; retain the OpenAI attribution.
+// crates/grapt-mcp/src/client/oauth/callback.rs; retain the OpenAI attribution.
 //! Bounded localhost callback HTTP; no received URL or provider text is echoed.
 use super::*;
 use tokio::{

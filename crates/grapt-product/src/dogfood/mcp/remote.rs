@@ -24,7 +24,7 @@ pub(crate) async fn connect(
     let Some(incarnation) = registry.next_incarnation() else {
         return refused("this process exhausted its MCP connection identities");
     };
-    let client = match grapt_mcp_client::HttpClient::new_with_headers(
+    let client = match grapt_mcp::client::HttpClient::new_with_headers(
         url,
         registry.bounds.max_frame_bytes(),
         headers,
@@ -47,9 +47,9 @@ pub(crate) async fn connect(
     } else {
         client
     };
-    let connection = match grapt_mcp_client::connect(
+    let connection = match grapt_mcp::client::connect(
         client,
-        grapt_mcp_client::TransportBudgets {
+        grapt_mcp::client::TransportBudgets {
             startup: timeouts.startup,
             catalog: timeouts.catalog,
             execution: timeouts.execution,
@@ -58,7 +58,7 @@ pub(crate) async fn connect(
         Ok(connection) => connection,
         Err(error) => return refused(&error.to_string()),
     };
-    let grapt_mcp_client::RemoteConnection {
+    let grapt_mcp::client::RemoteConnection {
         reader,
         writer,
         task,

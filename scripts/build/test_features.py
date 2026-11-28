@@ -5,7 +5,7 @@ FEATURES = {
     "grapt-connections": ("loopback-testkit",),
     "grapt-instruction": ("frozen-fixture",),
     "grapt-login": ("loopback-testkit",),
-    "grapt-mcp-client": ("loopback-testkit",),
+    "grapt-mcp": ("loopback-testkit",),
     "grapt-plugin": ("loopback-testkit",),
     "grapt-product": ("checkpoint-fixture", "frozen-fixture", "handover-crash-fixture",
                        "loopback-provider-testkit"),
