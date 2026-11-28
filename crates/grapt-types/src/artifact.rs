@@ -68,7 +68,7 @@ impl CaptureDisposition {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{ArtifactDigest, ArtifactId, ArtifactRef, CaptureDisposition};
 
     #[test]
     fn artifact_ref_carries_exact_length_and_digest() -> Result<(), Box<dyn std::error::Error>> {

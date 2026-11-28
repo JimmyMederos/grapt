@@ -1,3 +1,13 @@
+use super::fixtures_and_controls::{
+    actions_fixture, corrupt, manifest_fixture, parse_or_panic, placeholder_control,
+    with_literal_port, FIXTURE_PORT,
+};
+use super::manifest_owner_actions::{check_actions, corpus_dir, read_required};
+use super::support;
+use super::typed_nested_semantics::{
+    check_observed_port_token, PortIdentity, PortLaw, PLACEHOLDER_PREFIX,
+};
+
 #[test]
 fn a_placeholder_port_control_log_is_accepted() {
     // Without this, every placeholder refusal below could be passing because the

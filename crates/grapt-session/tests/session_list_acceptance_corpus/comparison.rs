@@ -1,22 +1,5 @@
-fn page_ids(store: &mut EventStore, size: usize) -> Fallible<Vec<String>> {
-    let criteria = SessionListCriteria::new(
-        SessionListScope::All,
-        None,
-        None,
-        ParentFilter::Any,
-        SessionListOrder::Ascending,
-        SessionListDirection::Next,
-        None,
-        size,
-        SessionListLimits::production(),
-    )?;
-    Ok(SessionListStore::over(store)
-        .list(&criteria)?
-        .items()
-        .iter()
-        .map(|item| item.key.session_id().as_str().to_owned())
-        .collect())
-}
+use super::execution::execute;
+use super::{corpus_root, json, read_json, read_jsonl, EventStore, Fallible, TestResult, Value};
 
 fn final_projection(store: &EventStore) -> Fallible<Vec<Value>> {
     let conn = store.connection();

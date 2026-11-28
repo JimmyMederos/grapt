@@ -149,8 +149,13 @@ fn registered(
     Ok(controller.discover()?.registered_owner().cloned())
 }
 
-include!("controller_contract/switching_commit_and_races.rs");
-include!("controller_contract/candidate_identity_and_preconditions.rs");
-include!("controller_contract/stop_reclaim_and_store_failure.rs");
-include!("controller_contract/refusal_vocabulary_and_durable_binding.rs");
-include!("controller_contract/semantic_version_upgrades.rs");
+#[path = "controller_contract/candidate_identity_and_preconditions.rs"]
+mod candidate_identity_and_preconditions;
+#[path = "controller_contract/refusal_vocabulary_and_durable_binding.rs"]
+mod refusal_vocabulary_and_durable_binding;
+#[path = "controller_contract/semantic_version_upgrades.rs"]
+mod semantic_version_upgrades;
+#[path = "controller_contract/stop_reclaim_and_store_failure.rs"]
+mod stop_reclaim_and_store_failure;
+#[path = "controller_contract/switching_commit_and_races.rs"]
+mod switching_commit_and_races;

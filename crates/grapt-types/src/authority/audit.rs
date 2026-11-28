@@ -12,18 +12,14 @@
 //! of "replay is decoding, not authentication" — the durable receipt has no
 //! clock coordinate at all.
 
-use crate::capability::{CapabilityId, GrantScope, RealizedEnforcement};
 use crate::credential::AccountId;
+use crate::effect_capability::{CapabilityId, GrantScope, RealizedEnforcement};
 use crate::hook::HookId;
 use crate::model::AgentId;
 use crate::permission::{PermissionId, PermissionReply};
+use crate::policy_version::PolicyVersion;
 use crate::subagent::EffectiveGraphId;
 use crate::transport::{AuthenticatedClientId, DecisionNonce, RequestId};
-
-crate::id::opaque_id! {
-    /// Version identity of the policy that produced a decision.
-    PolicyVersion
-}
 
 crate::id::opaque_id! {
     /// The name of a configured policy layer.

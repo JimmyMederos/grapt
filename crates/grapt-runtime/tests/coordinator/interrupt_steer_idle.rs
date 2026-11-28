@@ -1,3 +1,8 @@
+use super::{
+    queued, session, steer, within, Arc, Boundary, CoordinatorError, Gate, Hook, Inbox,
+    InterruptOutcome, SessionCoordinator, TestApp, WakeOutcome,
+};
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn interrupt_is_a_no_op_when_idle_and_a_rejection_when_unknown() {
     let known = session("known");

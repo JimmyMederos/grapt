@@ -529,7 +529,12 @@ impl ReconciliationCeiling {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        AmbiguityEvidence, AttemptOrdinal, BoundedAttemptId, BoundedIdKind, BoundedSessionId,
+        DurableAttemptReceipt, ExternalEffectState, IdTooLong, LostEffect, MarkerOutcome,
+        PhysicalAttemptId, ReceiptDisposition, ReconciliationCeiling, ReconciliationPage,
+        RequestSentMarker, ReservedMarker, SessionId, SettledMarker, StepNumber, Timestamp,
+    };
 
     /// A FIXTURE maximum. It is not a production value and names none: no
     /// PhysicalAttemptId mint or prefix is ruled, so every test injects its own

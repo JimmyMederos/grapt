@@ -696,7 +696,11 @@ mod token {
 
 #[cfg(test)]
 mod capture_cursor_tests {
-    use super::*;
+    use super::{
+        CaptureCoordinate, CaptureCursor, CaptureCursorError, CaptureInterest,
+        CaptureInterestError, EventFencing, EventSeq, SessionId, WriterEpoch,
+        MAX_CAPTURE_CURSOR_TOKEN_BYTES,
+    };
 
     fn b64url(text: &[u8]) -> String {
         const ALPHABET: &[u8; 64] =

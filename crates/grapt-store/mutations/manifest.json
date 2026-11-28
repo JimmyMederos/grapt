@@ -1471,7 +1471,7 @@
       "id": "SC30",
       "law": "the acceptance corpus is EXECUTED against the implementation and its produced surfaces compared, not merely deserialized",
       "file": "fixtures/rust-reconstruction/session-list-keyset-v1/expected/api.jsonl",
-      "test": "every_action_executes_against_the_implementation_and_matches_the_declared_outputs",
+      "test": "comparison::every_action_executes_against_the_implementation_and_matches_the_declared_outputs",
       "test_target": "session_list_acceptance_corpus",
       "package": "grapt-session",
       "old": "{\"action\":2,\"outcome\":\"page\",\"order\":\"ascending\",\"ids\":[\"ses_legacy_b\",\"ses_legacy_a\"]}",

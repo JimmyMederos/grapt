@@ -7,7 +7,7 @@
 //! checkpoint lanes never moves HEAD, the index or refs; any VCS movement is a
 //! separately planned and authorized operation.
 
-use crate::checkpoint::{
+use crate::checkpoint_record::{
     CheckpointFidelity, CheckpointLaneId, CheckpointProviderVersion, WorkspaceCheckpointRef,
 };
 use crate::path::PathIdentity;
@@ -141,7 +141,10 @@ impl RecoveryAnchor {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        CheckpointFidelity, CheckpointLaneId, PathIdentity, RecoveryAnchor, RecoveryAnchorId,
+        VcsBaseline, WorkspaceCheckpointRef, WorktreeIdentity,
+    };
     use crate::checkpoint::{
         CheckpointProviderId, CheckpointProviderVersion, WorkspaceCheckpointId,
     };

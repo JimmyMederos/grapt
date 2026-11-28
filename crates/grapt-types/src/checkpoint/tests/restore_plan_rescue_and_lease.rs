@@ -1,5 +1,14 @@
-use super::support::*;
-use super::*;
+use super::support::{
+    apply_at, lease_for, rescue_anchor_for, rescue_for, settled_plan, settled_plan_with, work_root,
+    PathIdentity, SETTLED_MS, TTL_MS,
+};
+use crate::authority::Timestamp;
+use crate::checkpoint::{
+    CheckpointLaneId, RestoreRefusalReason, RestoreRescue, RestoreRescueEvidence,
+    UnusualRestoreCondition,
+};
+use crate::recovery::WorktreeIdentity;
+use crate::terminality::ExternalEffectState;
 
 #[test]
 fn unusual_conditions_dedupe_even_when_not_adjacent() -> Result<(), Box<dyn std::error::Error>> {

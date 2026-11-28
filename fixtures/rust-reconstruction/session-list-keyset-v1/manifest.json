@@ -101,8 +101,8 @@
       "claim": "The manifest is validated against the ratified fixtures/rust-reconstruction/manifest.schema.json itself, and every declared path exists."
     },
     {
-      "path": "crates/grapt-session/tests/session_list_acceptance_corpus.rs",
-      "test": "every_action_executes_against_the_implementation_and_matches_the_declared_outputs",
+      "path": "crates/grapt-session/tests/session_list_acceptance_corpus/comparison.rs",
+      "test": "comparison::every_action_executes_against_the_implementation_and_matches_the_declared_outputs",
       "claim": "Every actions.jsonl action is executed against the candidate store and session-list implementation, and the produced API, event, durable and projection surfaces are compared against the declared expectations."
     },
     {

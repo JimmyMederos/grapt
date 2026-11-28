@@ -193,7 +193,11 @@ impl<F: BlockerFamily> SettlementTicket<F> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        BlockerState, CancelledBy, FormAnswer, FormBlockerState, FormSuspensionReason,
+        PermissionBlocker, PermissionBlockerState, PermissionReply, PermissionSuspensionReason,
+        SettlementTicket,
+    };
 
     #[test]
     fn suspended_always_carries_its_reason() {

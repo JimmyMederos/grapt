@@ -289,7 +289,10 @@ impl RehydrationManifest {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        ContributionState, ContributionUnavailable, RehydrationBounds, RehydrationEntry,
+        RehydrationError, RehydrationManifest, RehydrationSlot, RequiredMiss, TrustLabel,
+    };
     use crate::artifact::{ArtifactDigest, ArtifactId, ArtifactRef};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;

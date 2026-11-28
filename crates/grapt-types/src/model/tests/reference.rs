@@ -1,5 +1,8 @@
 use crate::model::test_catalog::{catalog, model_ref};
-use crate::model::*;
+use crate::model::{
+    BaseModelId, ModelCatalog, ModelCatalogRecord, ModelCatalogVersion, ModelFamilyId, ModelId,
+    ProviderId,
+};
 
 #[test]
 fn model_ref_names_all_coordinates() -> Result<(), Box<dyn std::error::Error>> {

@@ -35,9 +35,10 @@ mod audit;
 mod determinism;
 mod live;
 
+pub use crate::policy_version::PolicyVersion;
 pub use audit::{
     AuthorityPrincipal, AuthoritySource, DenialProvenance, LayerName, PermissionSettlement,
-    PermissionSettlementParts, PermissionSettlementRecord, PolicyVersion,
+    PermissionSettlementParts, PermissionSettlementRecord,
 };
 pub use determinism::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
 pub use live::LivePermissionDecision;

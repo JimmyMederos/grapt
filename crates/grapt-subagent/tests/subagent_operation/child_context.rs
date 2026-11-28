@@ -1,3 +1,8 @@
+use super::{
+    admission, op, service_for, ses, EventStore, OperationStatus, RuntimeGeneration,
+    SubagentCancelReason, SubagentMode, SubagentService, SubagentTerminal, TestResult,
+};
+
 #[test]
 fn child_context_preserves_parent_mode_and_current_lifecycle() -> TestResult {
     let mut svc = service_for(&["ses_parent"])?;

@@ -5,7 +5,7 @@ error[E0599]: no associated function or constant named `new` found for struct `C
    |                                   ^^^ associated function or constant not found in `CapabilityId`
    |
 note: if you're trying to build a new `CapabilityId`, consider using `CapabilityId::derive` which returns `CapabilityId`
-  --> src/capability.rs
+  --> src/effect_capability.rs
    |
    |     pub fn derive(resolved: &ResolvedCapability) -> Self {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

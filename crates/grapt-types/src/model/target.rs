@@ -6,9 +6,57 @@
 use super::issuance::CatalogGeneration;
 use super::reference::ModelRef;
 use super::{ModelId, ModelRouteId, ProviderId};
-use crate::authority::PolicyVersion;
-use crate::capability::ModelTargetCapabilityId;
 use crate::credential::{AccountId, CredentialVersion};
+use crate::policy_version::PolicyVersion;
+
+/// The capability identity derived from one exact resolved model target.
+///
+/// Nominally distinct from [`crate::capability::CapabilityId`], and the distinction is the point:
+/// a model target names a route to call, not a governed effect, so the two
+/// cannot be substituted for one another and cannot be compared. `PartialEq`
+/// is the authorization comparison on both types; keeping them separate means
+/// no effect capability can ever equal a routing capability, whatever either
+/// canonical form comes to spell.
+///
+/// # Everything a derive would add is withheld for the same reasons
+///
+/// There is **no public constructor and no `FromStr`**: the sole producer is
+/// `crate::model::ResolvedModelTarget::resolve`, reached only through the
+/// registry, and the sole reader is that target's own crate-private accessor.
+/// A caller who could author a canonical form could author a routing authority
+/// for coordinates nobody vouched for.
+///
+/// `Display` is ABSENT, and that is a difference from [`crate::capability::CapabilityId`] rather
+/// than an omission. The model-target canonical form is not a digest: it spells
+/// `…|base=…|family=…|…` literally, and those are the two catalog facts
+/// `crate::model` seals. A `Display` here would be the plaintext read path that
+/// compile-fail probe `47d` exists to keep shut, reopened one impl lower down.
+/// `as_str` is `pub(crate)` for the same reason — in-crate witnesses must read
+/// the exact bytes to prove the encoding is injective, and nothing outside the
+/// crate can obtain a value to read.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ModelTargetCapabilityId(String);
+
+impl ModelTargetCapabilityId {
+    /// Derive from the canonical coordinates of the resolved target.
+    fn from_canonical(canonical: String) -> Self {
+        Self(canonical)
+    }
+
+    /// The exact canonical bytes. SEALED — see the type note.
+    ///
+    /// Test-only today, and marked so rather than made public. The sole
+    /// producer of a value to read is
+    /// [`ResolvedModelTarget::capability`](crate::model::ResolvedModelTarget),
+    /// which is itself `pub(crate)` and carries the same attribute, so outside
+    /// `cfg(test)` there is nothing in the crate that legitimately reads these
+    /// bytes yet. Reaching for `pub` to satisfy the dead-code lint would open
+    /// exactly the plaintext read path probe `47d` exists to keep shut.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 /// The exact resolved routing target a physical attempt runs against. Changing
 /// the account, provider or model resolves a different target, which is a new

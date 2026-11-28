@@ -154,13 +154,17 @@ fn parent_admissions(
 
 // ---- lifecycle --------------------------------------------------------------
 
-include!("subagent_operation/lifecycle_claim.rs");
+#[path = "subagent_operation/lifecycle_claim.rs"]
+mod lifecycle_claim;
 
-include!("subagent_operation/delivery_persistence.rs");
+#[path = "subagent_operation/delivery_persistence.rs"]
+mod delivery_persistence;
 
-include!("subagent_operation/recovery_concurrency.rs");
+#[path = "subagent_operation/recovery_concurrency.rs"]
+mod recovery_concurrency;
 
-include!("subagent_operation/child_context.rs");
+#[path = "subagent_operation/child_context.rs"]
+mod child_context;
 
 #[path = "subagent_operation/durable_delivery_r3.rs"]
 mod durable_delivery_r3;

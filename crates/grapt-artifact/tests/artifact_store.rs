@@ -88,7 +88,11 @@ fn capture(
     }
 }
 
-include!("artifact_store/identity_and_integrity.rs");
-include!("artifact_store/bounded_reads_and_kinds.rs");
-include!("artifact_store/sensitivity_and_metadata.rs");
-include!("artifact_store/carry_admission.rs");
+#[path = "artifact_store/bounded_reads_and_kinds.rs"]
+mod bounded_reads_and_kinds;
+#[path = "artifact_store/carry_admission.rs"]
+mod carry_admission;
+#[path = "artifact_store/identity_and_integrity.rs"]
+mod identity_and_integrity;
+#[path = "artifact_store/sensitivity_and_metadata.rs"]
+mod sensitivity_and_metadata;

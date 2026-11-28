@@ -1,3 +1,9 @@
+use super::{
+    attributed, controller, owner, owner_in, store_holding, version, ControlRefusal,
+    ElectedControllerAuthority, EnsureOutcome, FixedClock, Observation, ProbeOutcome,
+    ReplacementReason, ServiceRegistrationVersion, ENVIRONMENT, R, SLOT, VERSION,
+};
+
 // ---------------------------------------------------------------------------
 // Stale registration, PID reuse and rebind
 // ---------------------------------------------------------------------------

@@ -234,7 +234,7 @@ fn is_absolute(platform: Platform, normalized: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{LocationRef, LocationRefError, Platform, WorkspaceId};
 
     fn workspace(id: &str) -> Option<WorkspaceId> {
         WorkspaceId::new(id)

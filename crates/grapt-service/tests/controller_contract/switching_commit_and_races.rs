@@ -1,3 +1,9 @@
+use super::{
+    attributed, controller, owner, registered, store_holding, ControlRefusal,
+    ElectedControllerAuthority, FixedClock, RegistrationRecord, ReplacementOutcome, Retirement,
+    ServiceGeneration, R,
+};
+
 // ---------------------------------------------------------------------------
 // Successful switch
 // ---------------------------------------------------------------------------

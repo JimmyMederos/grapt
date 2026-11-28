@@ -101,7 +101,7 @@ filename starting with a letter and a trailing newline. Never edit
 - Wrong placement is an Important review finding even below the file size limits.
 - The affected and full gates print an advisory, never a failure, for each changed
   `crates/**.rs` file that ends over 700 physical lines. The hard structural laws
-  are shrink-only: no new `include!()` in production `src/`, no new
+  are shrink-only: zero `include!()` sites in workspace Rust files, no new
   `reason = "legacy"` `#[expect]`, no new module cycles in lib or bin crates, and
   reviewed workspace edges in `crate-graph.json`.
 

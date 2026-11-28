@@ -105,7 +105,7 @@ impl InstructionEpoch {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{InstructionEpoch, InstructionHash};
 
     #[test]
     fn epochs_are_ordered() {

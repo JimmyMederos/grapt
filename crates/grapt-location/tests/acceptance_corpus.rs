@@ -52,8 +52,52 @@ mod support;
 /// deleted or renamed, this target stops compiling.
 const TARGET_SOURCE: &str = include_str!("listener_contract.rs");
 
-include!("acceptance_corpus/manifest_owner_actions.rs");
-include!("acceptance_corpus/typed_nested_semantics.rs");
-include!("acceptance_corpus/fixtures_and_controls.rs");
-include!("acceptance_corpus/authoritative_and_basic_negatives.rs");
-include!("acceptance_corpus/placeholder_identity_and_hostile_negatives.rs");
+#[path = "acceptance_corpus/authoritative_and_basic_negatives.rs"]
+mod authoritative_and_basic_negatives;
+#[path = "acceptance_corpus/fixtures_and_controls.rs"]
+mod fixtures_and_controls;
+#[path = "acceptance_corpus/manifest_owner_actions.rs"]
+mod manifest_owner_actions;
+#[path = "acceptance_corpus/placeholder_identity_and_hostile_negatives.rs"]
+mod placeholder_identity_and_hostile_negatives;
+#[path = "acceptance_corpus/typed_nested_semantics.rs"]
+mod typed_nested_semantics;
+
+fn require_str(object: &Value, key: &str, context: &str) -> Result<String, String> {
+    match object.get(key) {
+        Some(Value::String(value)) if !value.is_empty() => Ok(value.clone()),
+        Some(Value::String(_)) => Err(format!("{context}: `{key}` is empty")),
+        Some(_) => Err(format!("{context}: `{key}` is not a string")),
+        None => Err(format!("{context}: `{key}` is missing")),
+    }
+}
+
+/// Refuses keys outside the allowed set and keys in the forbidden set.
+fn require_closed_keys(
+    object: &Value,
+    allowed: &[&str],
+    forbidden: &[&str],
+    context: &str,
+) -> Result<(), String> {
+    let Some(map) = object.as_object() else {
+        return Err(format!("{context}: not a JSON object"));
+    };
+    for key in map.keys() {
+        if forbidden.contains(&key.as_str()) {
+            return Err(format!(
+                "{context}: `{key}` is forbidden here and must not be declared"
+            ));
+        }
+        if !allowed.contains(&key.as_str()) {
+            return Err(format!(
+                "{context}: `{key}` is not part of the declared contract; allowed keys are {allowed:?}"
+            ));
+        }
+    }
+    for key in allowed {
+        if !map.contains_key(*key) {
+            return Err(format!("{context}: `{key}` is missing"));
+        }
+    }
+    Ok(())
+}

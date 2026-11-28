@@ -1,3 +1,9 @@
+use grapt_artifact::ArtifactStore;
+
+use super::{
+    budget, capture, store, ArtifactRef, CaptureDisposition, FetchError, PathBuf, Scratch, Verified,
+};
+
 // ---------------------------------------------------------------- round trip
 
 #[test]
@@ -73,12 +79,12 @@ fn the_reference_decision_reads_zero_payload_bytes() {
     );
 }
 
-fn find_object(root: &std::path::Path, id: &str) -> PathBuf {
+pub(super) fn find_object(root: &std::path::Path, id: &str) -> PathBuf {
     let prefix = id.get(..2).unwrap_or("__");
     root.join("objects").join(prefix).join(id)
 }
 
-fn find_meta(root: &std::path::Path, id: &str) -> PathBuf {
+pub(super) fn find_meta(root: &std::path::Path, id: &str) -> PathBuf {
     let prefix = id.get(..2).unwrap_or("__");
     root.join("meta").join(prefix).join(id)
 }

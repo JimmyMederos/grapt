@@ -34,7 +34,9 @@ impl ProviderCompletionDisposition {
 
 #[cfg(test)]
 mod tests {
-    use super::ProviderCompletionDisposition::*;
+    use super::ProviderCompletionDisposition::{
+        AssertedComplete, AssertedContinue, Truncated, Unstated,
+    };
 
     #[test]
     fn only_asserted_complete_is_completion() {

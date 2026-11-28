@@ -138,7 +138,11 @@ impl VerificationReceipt {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        ArtifactRef, EffectiveGraphId, ToolDefinitionId, VerificationDisposition,
+        VerificationProvenance, VerificationReceipt, VerificationReceiptId, VerifierEnvironmentId,
+        VerifierVersion,
+    };
     use crate::artifact::{ArtifactDigest, ArtifactId};
 
     fn graph() -> Option<EffectiveGraphId> {

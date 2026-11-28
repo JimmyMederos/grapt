@@ -1,3 +1,10 @@
+use grapt_artifact::ArtifactStore;
+
+use super::identity_and_integrity::find_meta;
+use super::{
+    bound, budget, capture, store, ArtifactKind, Scratch, Sensitivity, StatError, Verified,
+};
+
 // -------------------------------------------------------------------- secrets
 
 #[test]

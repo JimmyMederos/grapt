@@ -110,7 +110,7 @@ impl VcsBaseline {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{BranchName, BranchState, GitCommitId, VcsBaseline, VcsUnavailableReason};
 
     fn head() -> Option<GitCommitId> {
         GitCommitId::new("0123456789abcdef0123456789abcdef01234567")

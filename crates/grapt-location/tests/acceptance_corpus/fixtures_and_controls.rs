@@ -1,4 +1,8 @@
-fn manifest_fixture() -> String {
+use super::manifest_owner_actions::{parse_manifest, Scenario};
+use super::support;
+use super::typed_nested_semantics::PLACEHOLDER_PREFIX;
+
+pub(super) fn manifest_fixture() -> String {
     let scenarios: Vec<String> = support::OWNED_SCENARIOS
         .iter()
         .map(|row| {
@@ -24,7 +28,7 @@ fn manifest_fixture() -> String {
 }
 
 /// The fixed port the control fixture pretends was observed.
-const FIXTURE_PORT: &str = "40001";
+pub(super) const FIXTURE_PORT: &str = "40001";
 
 fn fixture_host(row: &support::OwnedScenario) -> String {
     format!(r#"{{"{}":"{}"}}"#, row.host.key(), row.host.value())
@@ -76,7 +80,7 @@ fn fixture_object(pairs: &[(String, String)]) -> String {
 /// Built from the inventory rather than hand-written, so it cannot drift from
 /// what the validator requires — if a scenario gains a pinned key, this fixture
 /// gains it too or panics naming the key.
-fn actions_fixture() -> String {
+pub(super) fn actions_fixture() -> String {
     let mut lines = Vec::new();
     let mut ordinal = 0;
     for row in support::OWNED_SCENARIOS.iter() {
@@ -142,23 +146,23 @@ fn actions_fixture() -> String {
 /// terminal bind's own producing ordinal" are separable failures: naming the
 /// first borrow is well-formed, precedes, and is a real producer, yet is still
 /// not the port the terminal bind carries.
-struct PlaceholderControl {
-    log: String,
+pub(super) struct PlaceholderControl {
+    pub(super) log: String,
     /// The token the terminal fixed bind carries.
-    terminal: String,
+    pub(super) terminal: String,
     /// A different producer in the same scenario: equally well-formed, equally
     /// real, and equally preceding — but not the terminal bind's port.
-    other: String,
+    pub(super) other: String,
     /// The exact emitted fragment at each position a port can occupy, so a
     /// negative test corrupts the position it means rather than whichever one
     /// happens to appear first. Each belongs to whichever scenario carries it.
-    observed_address: String,
-    refusal_address: String,
-    connect_target: String,
+    pub(super) observed_address: String,
+    pub(super) refusal_address: String,
+    pub(super) connect_target: String,
 }
 
 #[expect(clippy::too_many_lines, reason = "legacy")]
-fn placeholder_control() -> PlaceholderControl {
+pub(super) fn placeholder_control() -> PlaceholderControl {
     let mut lines = Vec::new();
     let mut ordinal = 0;
     let mut terminal = String::new();
@@ -305,7 +309,7 @@ fn placeholder_refusal_value(key: &str, classification: &str, token: Option<&str
     }
 }
 
-fn parse_or_panic(src: &str) -> Vec<Scenario> {
+pub(super) fn parse_or_panic(src: &str) -> Vec<Scenario> {
     match parse_manifest(src) {
         Ok(scenarios) => scenarios,
         Err(error) => panic!("fixture manifest must parse: {error}"),
@@ -315,7 +319,7 @@ fn parse_or_panic(src: &str) -> Vec<Scenario> {
 /// Swaps the symbolic token inside an emitted fragment for a plain decimal,
 /// leaving the position and every other byte alone. This is the exact shape of
 /// the R3 closure survivor: same position, same host, a literal port.
-fn with_literal_port(fragment: &str, literal: &str) -> String {
+pub(super) fn with_literal_port(fragment: &str, literal: &str) -> String {
     let Some(start) = fragment.find(PLACEHOLDER_PREFIX) else {
         panic!("the fragment {fragment:?} must carry a placeholder to replace");
     };
@@ -328,7 +332,7 @@ fn with_literal_port(fragment: &str, literal: &str) -> String {
 
 /// Replaces the first occurrence of `from` with `to`, refusing if absent so a
 /// negative test can never silently assert against an unmodified fixture.
-fn corrupt(src: &str, from: &str, to: &str) -> String {
+pub(super) fn corrupt(src: &str, from: &str, to: &str) -> String {
     assert!(
         src.contains(from),
         "the corruption target {from:?} is not present in the fixture"

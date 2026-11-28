@@ -1,5 +1,9 @@
-use super::support::*;
-use super::*;
+use super::support::{anchor, anchor_with};
+use crate::checkpoint::{
+    CaptureRefusalReason, CaptureSkipReason, CheckpointCaptureOutcome, CheckpointFidelity,
+    CheckpointHeadId, CheckpointLineage, CheckpointProviderId, CheckpointProviderVersion,
+    FidelityLoss, WorkspaceCheckpointId, WorkspaceCheckpointRef,
+};
 
 #[test]
 fn skipped_capture_is_evidence_not_absence() {

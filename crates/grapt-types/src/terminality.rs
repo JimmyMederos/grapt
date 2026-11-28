@@ -291,7 +291,11 @@ impl CleanupTerminal {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        AmbiguityEvidence, AttemptTerminalReason, CleanupTerminal, DeliveryFailure,
+        DeliveryTerminal, ExternalEffectState, OperationTerminal, ProviderCompletionDisposition,
+        ProviderFailureClass, StepTerminalReason,
+    };
 
     #[test]
     fn a_completed_operation_may_still_be_undelivered_and_undrained() {

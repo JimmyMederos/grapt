@@ -1,3 +1,9 @@
+use super::{
+    sound_parts, ArtifactClass, CleanupInventory, DeclaredArtifact, EngineProcessCount,
+    EvidenceTier, MappingBasis, MappingReceipt, ObservedPath, OperatorPlan, OperatorRefusal,
+    ReceiptRoot, RetainedOwnerMapping, RetainedSource, TierCaps, TimeoutBudget,
+};
+
 // --------------------------------------------------------------------------
 // The remaining reachable refusals, each witnessed once.
 // --------------------------------------------------------------------------

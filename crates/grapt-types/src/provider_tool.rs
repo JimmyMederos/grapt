@@ -304,7 +304,10 @@ impl ProviderToolHandle {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        AccountId, AdapterOpenCloseReceipt, PhysicalAttemptId, ProviderId, ProviderStreamScope,
+        ProviderToolCallValue, ProviderToolHandle, ProviderToolInputKey,
+    };
 
     fn scope(provider: &str, account: &str, attempt: &str) -> Option<ProviderStreamScope> {
         Some(ProviderStreamScope::enter(

@@ -1,3 +1,11 @@
+use grapt_artifact::ArtifactStore;
+
+use super::identity_and_integrity::find_object;
+use super::{
+    bound, budget, capture, store, ArtifactKind, CaptureDisposition, FetchError, Scratch,
+    Sensitivity, Verified,
+};
+
 // ------------------------------------------------------------------ budgeting
 
 #[test]

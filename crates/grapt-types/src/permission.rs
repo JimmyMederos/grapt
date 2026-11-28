@@ -60,7 +60,7 @@ pub enum PermissionSuspensionReason {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{PermissionReply, PermissionSuspensionReason};
 
     #[test]
     fn session_and_always_are_distinct_authorities() {

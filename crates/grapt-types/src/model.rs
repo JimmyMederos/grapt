@@ -145,7 +145,7 @@ crate::id::opaque_id! {
 mod catalog;
 mod issuance;
 mod reference;
-mod target;
+pub(crate) mod target;
 
 pub use catalog::{ModelCatalog, ModelCatalogEntry, ModelCatalogRecord};
 pub use issuance::{

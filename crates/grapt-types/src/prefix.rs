@@ -421,7 +421,13 @@ pub enum PrefixInvalidation {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        AdapterVersion, CommittedPrefixId, ContextEpoch, ContextPrefixReceipt,
+        ContextPrefixReceiptParts, ContributionId, PolicyVersion, PrefixBoundsError,
+        PrefixComponentId, PrefixComponentOrdinal, PrefixComponentReceipt, PrefixIdentityBounds,
+        PrefixKeyRealm, PrefixKeyVersion, PrefixLabelError, PrefixLabelKind, PrefixReceiptError,
+        ProtocolVersion, ProviderCacheNamespace, COMMITTED_PREFIX_ID_BYTES, MAX_PREFIX_LABEL_BYTES,
+    };
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

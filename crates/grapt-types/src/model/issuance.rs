@@ -15,8 +15,8 @@
 use super::catalog::{ModelCatalog, ModelCatalogEntry, ModelCatalogRecord};
 use super::target::ResolvedModelTarget;
 use super::{ModelCatalogVersion, ModelId, ModelRouteId, ModelVariantId, ProviderId};
-use crate::authority::PolicyVersion;
 use crate::credential::{AccountId, CredentialVersion};
+use crate::policy_version::PolicyVersion;
 use core::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 

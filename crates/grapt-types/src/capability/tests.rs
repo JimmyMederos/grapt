@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    AuthorityLease, CapabilityGrant, CapabilityId, EffectClass, EgressAuthority,
+    FilesystemAuthority, GrantScope, RealizedEnforcement, ResolvedCapability, SessionGrant,
+    SessionId,
+};
+use crate::location::ProjectId;
+use crate::path::PathIdentity;
 
 fn path(raw: &str) -> PathIdentity {
     PathIdentity::canonical(raw)

@@ -125,7 +125,10 @@ impl NormalizedContentSequence {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        ArtifactRef, ContentKind, ContentOrdinal, NormalizedContentItem, NormalizedContentSequence,
+        ToolCallId,
+    };
 
     use crate::artifact::{ArtifactDigest, ArtifactId};
 

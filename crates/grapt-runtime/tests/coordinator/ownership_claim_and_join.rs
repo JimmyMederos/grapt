@@ -1,3 +1,8 @@
+use super::{
+    session, steer, within, Arc, CoordinatorError, Gate, Hook, Inbox, InterruptOutcome,
+    SessionCoordinator, TestApp, WakeOutcome,
+};
+
 // ---------------------------------------------------------------------------
 // A) An interrupt that lands before the run subscribes must not be lost
 // ---------------------------------------------------------------------------

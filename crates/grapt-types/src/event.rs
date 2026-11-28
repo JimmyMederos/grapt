@@ -107,7 +107,7 @@ pub enum EventFencing {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{EventFencing, EventSeq, EventVersion, WriterEpoch};
 
     #[test]
     fn sequence_is_zero_based_and_monotonic() {

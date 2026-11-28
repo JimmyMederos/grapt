@@ -1,3 +1,9 @@
+use super::{
+    attributed_version, controller, owner, registered, store_holding_version, ControlRefusal,
+    ElectedControllerAuthority, FixedClock, RegistrationRecord, ReplacementOutcome, Retirement,
+    UpgradeTransitionRefusal, VersionOrderError, VersionUpgradeRefusal, R,
+};
+
 // ---------------------------------------------------------------------------
 // Distinct upgrade transition — final R4D-2C law closure
 // ---------------------------------------------------------------------------

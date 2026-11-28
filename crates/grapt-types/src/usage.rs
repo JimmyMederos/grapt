@@ -13,7 +13,7 @@
 //! reads/writes. A single `input_tokens` counter cannot carry both meanings.
 
 use crate::authority::PolicyVersion;
-use crate::usage_compat::TokenCount;
+use crate::token_count::TokenCount;
 
 /// The arithmetic rule that produced a leaf the provider did not state
 /// directly. The vocabulary is provider-neutral: routes choose a rule, but no
@@ -684,7 +684,11 @@ fn provenance_rank(provenance: &UsageProvenance) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        reconcile_recorded_usage, reconcile_usage, AttemptUsage, LegacyAttemptUsage,
+        RecordedAttemptUsage, TokenCount, UsageDerivation, UsageField, UsageFieldKind,
+        UsageObservationPhase, UsageProvenance,
+    };
 
     fn count(value: u64) -> TokenCount {
         TokenCount::new(value).unwrap_or_else(|error| panic!("test count: {error}"))

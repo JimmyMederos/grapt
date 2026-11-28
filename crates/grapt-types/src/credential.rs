@@ -61,7 +61,7 @@ impl CredentialStorageMode {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{AccountId, CredentialRecordId, CredentialStorageMode, CredentialVersion};
 
     #[test]
     fn credential_identities_are_distinct_non_empty() {

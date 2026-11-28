@@ -1,3 +1,10 @@
+use super::{
+    attributed, attributed_version, controller, owner, owner_in, record, registered, store_holding,
+    version, AttachmentRefusal, ControlRefusal, ElectedControllerAuthority, EnsureOutcome,
+    FixedClock, Observation, ProbeOutcome, ReplacementOutcome, ReplacementReason, Retirement,
+    StopOutcome, ENVIRONMENT, R, SLOT,
+};
+
 #[test]
 fn every_own_refusal_label_maps_from_exactly_one_distinct_variant() -> R {
     // The R4D-2A review's lesson, applied here: a hand-written list of labels

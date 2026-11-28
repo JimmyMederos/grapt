@@ -1,3 +1,6 @@
+use super::identity_and_integrity::{find_meta, find_object};
+use super::{capture, store, CarryDigestBudget, CarryObservation, Scratch};
+
 // -------------------------------------------------------- carry admission
 
 // The admission-time observation: the reference's claims checked against

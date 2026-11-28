@@ -1,6 +1,17 @@
-use super::*;
 pub(super) use crate::authority::test_support::{FixedClock, FixedIds};
+use crate::authority::{DeterministicAuthorities, Timestamp};
+use crate::capability::{
+    CheckpointRestoreAuthorityLease, CheckpointRestoreCapabilityId, RealizedEnforcement,
+};
+use crate::checkpoint::{
+    CheckpointFidelity, CheckpointLaneId, CheckpointOperationId, CheckpointProviderId,
+    CheckpointProviderVersion, CheckpointRestorePlanId, PlanPreconditionObservation,
+    RestoreAdmission, RestoreConsequences, RestorePrecondition, RestoreRescue, SettledRestorePlan,
+    SettledRestorePlanParts, UnusualRestoreCondition, WorkspaceCheckpointId,
+    WorkspaceCheckpointRef,
+};
 pub(super) use crate::path::PathIdentity;
+use crate::recovery::{RecoveryAnchor, RecoveryAnchorId, WorktreeIdentity};
 pub(super) use crate::vcs::{BranchName, BranchState, GitCommitId, VcsBaseline};
 
 pub(super) fn checkpoint_ref() -> Option<WorkspaceCheckpointRef> {

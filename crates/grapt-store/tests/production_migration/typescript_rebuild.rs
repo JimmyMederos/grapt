@@ -1,3 +1,9 @@
+use super::{
+    index_columns, index_is_unique, legacy_rows, migrated, opened, scratch,
+    typescript_era_database, Connection, EventStore, MigrationOutcome, TestResult, WriteError,
+    FROZEN_MS,
+};
+
 #[test]
 fn migrates_a_typescript_era_database_and_a_real_store_opens_it() -> TestResult {
     let dir = scratch("open")?;

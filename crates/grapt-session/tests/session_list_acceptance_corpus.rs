@@ -313,5 +313,7 @@ fn the_corpus_manifest_validates_against_the_ratified_schema() -> TestResult {
     Ok(())
 }
 
-include!("session_list_acceptance_corpus/execution.rs");
-include!("session_list_acceptance_corpus/comparison.rs");
+#[path = "session_list_acceptance_corpus/comparison.rs"]
+mod comparison;
+#[path = "session_list_acceptance_corpus/execution.rs"]
+mod execution;

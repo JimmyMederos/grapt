@@ -1,4 +1,4 @@
 {
- "comment": "Zero-carrier ban on include!() in production src/. Never add an entry.",
+ "comment": "Zero-carrier ban on include!() in workspace Rust files. Never add an entry.",
  "carriers": {}
 }

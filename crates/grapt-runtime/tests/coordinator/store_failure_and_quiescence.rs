@@ -1,3 +1,8 @@
+use super::{
+    session, steer, within, Arc, CoordinatorError, Gate, Hook, Inbox, SessionCoordinator, TestApp,
+    WakeOutcome,
+};
+
 // ---------------------------------------------------------------------------
 // Round-2: the remaining races
 // ---------------------------------------------------------------------------

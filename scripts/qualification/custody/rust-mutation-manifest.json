@@ -108,7 +108,7 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/coordinator.rs",
       "test_target": "coordinator",
-      "test": "a_second_wake_joins_and_never_drains_concurrently",
+      "test": "concurrent_drain_order_placement::a_second_wake_joins_and_never_drains_concurrently",
       "old": "                if slot.active {\n                    slot.wake_pending = true;",
       "new": "                if false {\n                    slot.wake_pending = true;",
       "expected_diagnostic": "the second wake never registered against the active drain within the deadline"

@@ -1,5 +1,13 @@
-use super::support::*;
-use super::*;
+use super::support::{
+    apply_at, apply_with, lease_for, observation_for, rescue_for, settled_plan, settled_plan_with,
+    work_root, FixedClock, FixedIds, SETTLED_MS, TTL_MS,
+};
+use crate::authority::{DeterministicAuthorities, Timestamp};
+use crate::checkpoint::{
+    CheckpointLaneId, PlanPreconditionObservation, RestorePrecondition, RestoreRefusalReason,
+    RestoreRescueEvidence,
+};
+use crate::terminality::ExternalEffectState;
 
 #[test]
 fn an_admission_never_claims_the_external_effect_happened() -> Result<(), Box<dyn std::error::Error>>

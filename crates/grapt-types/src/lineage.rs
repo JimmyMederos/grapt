@@ -392,7 +392,10 @@ impl ForkLineageBuilder {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        EventSeq, ForkBoundary, ForkBoundaryError, ForkLineage, ForkLineageBuilder,
+        ForkLineageError, LineageCap, ParentSeq, SessionId,
+    };
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

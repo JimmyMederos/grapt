@@ -128,7 +128,7 @@ impl RequestCacheFingerprint {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{RequestCacheFingerprint, RequestComponents, RequestHash, MAX_PREFIX_ITEMS};
     fn fingerprint(items: u32, values: &[RequestHash]) -> Result<RequestCacheFingerprint, String> {
         RequestCacheFingerprint::new(
             RequestComponents {

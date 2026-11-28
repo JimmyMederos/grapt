@@ -1,382 +1,17 @@
-use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
-#[test]
-fn every_direct_include_carrier_is_pinned_rustfmt_clean() -> Result<(), Box<dyn Error>> {
-    // Held for the whole walk: a sibling test creates a real directory under
-    // crates/, and an entry appearing mid-walk moves this census.
-    let _tree = lock_tree();
-    let root = workspace_root();
-    let inventory = inventory(&root)?;
-    let mut sites = Vec::new();
-    for (path, bytes) in &inventory.files {
-        let discovered = detect_sites(path, bytes).map_err(|error| format!("{path}: {error}"))?;
-        let mut admitted = sites.len();
-        add_bounded(&mut admitted, discovered.len(), MAX_SITES, "include sites")?;
-        sites.extend(discovered);
-    }
-    sites.sort_by(|left, right| (&left.carrier, left.start).cmp(&(&right.carrier, right.start)));
-    if sites.is_empty() {
-        return Err("the direct-include formatting gate found no sites".into());
-    }
-    let targets: BTreeSet<&str> = sites.iter().map(|site| site.target.as_str()).collect();
-    let mut carriers = BTreeSet::new();
-    for site in &sites {
-        insert_bounded_carrier(&mut carriers, &site.carrier)?;
-    }
-    if targets.len() != sites.len() {
-        return Err("a direct-include fragment has more than one owner".into());
-    }
-    let carrier_count = carriers.len();
-    for site in &sites {
-        resolve_target(&root, &site.carrier, &site.target, &inventory.files)?;
-    }
-    reject_graph_cycles(&sites)?;
-    let fragment_bytes = targets.iter().try_fold(0_usize, |mut total, target| {
-        add_bounded(
-            &mut total,
-            inventory.files[*target].len(),
-            MAX_FRAGMENT_BYTES,
-            "fragment bytes",
-        )?;
-        Ok::<usize, String>(total)
-    })?;
-    let fragment_lines: usize = targets
-        .iter()
-        .map(|target| physical_lines(&inventory.files[*target]))
-        .sum();
-    let integration = sites
-        .iter()
-        .filter(|site| site.carrier.split('/').nth(2) == Some("tests"))
-        .count();
-    let version = run_bounded(&["--version"], None)?;
-    if version.status != 0 || version.stdout != EXPECTED_VERSION || !version.stderr.is_empty() {
-        return Err(format!(
-            "wrong rustfmt toolchain/version: {:?} {:?}",
-            version.stdout, version.stderr
-        )
-        .into());
-    }
-    let mut subprocesses = 1;
-    let mut total_expanded = 0;
-    for carrier in carriers {
-        add_bounded(&mut subprocesses, 1, MAX_SUBPROCESSES, "subprocesses")?;
-        let carrier_sites: Vec<Site> = sites
-            .iter()
-            .filter(|site| site.carrier == carrier)
-            .cloned()
-            .collect();
-        let expanded = expand_carrier(
-            &inventory.files[carrier],
-            &carrier_sites,
-            &inventory.files,
-            MAX_EXPANDED_BYTES,
-            &mut total_expanded,
-            MAX_TOTAL_EXPANDED_BYTES,
-        )?;
-        if !detect_sites(carrier, &expanded)?.is_empty() {
-            return Err(
-                format!("logical carrier {carrier} retained an unexpanded include macro").into(),
-            );
-        }
-        let fragments: Vec<&str> = carrier_sites
-            .iter()
-            .map(|site| site.target.as_str())
-            .collect();
-        require_carrier_format(carrier, &fragments, &expanded, format_bytes(&expanded))?;
-    }
-    // Counts describe this source tree; bounds and structural checks govern it.
-    // Every discovered carrier above must have reached the pinned formatter.
-    assert_eq!(subprocesses, carrier_count + 1);
-    assert!(!inventory.files.is_empty());
-    assert!(inventory.total_bytes > 0);
-    println!(
-        "formatted {carrier_count} carriers, {} sites, {integration} integration; \
-         {fragment_lines} fragment lines/{fragment_bytes} bytes; {} Rust files, {} directories, {} entries",
-        sites.len(), inventory.files.len(), inventory.directories, inventory.entries
-    );
-    Ok(())
-}
-
-#[test]
-fn bounded_lexer_and_path_controls_are_non_vacuous() -> Result<(), Box<dyn Error>> {
-    let accepted = b"// include!(\"ignored.rs\");\nconst TEXT: &str = \"include!(\\\"ignored.rs\\\");\";\n/* outer /* include!(\"ignored.rs\"); */ */\ninclude!(\"part.rs\");\n";
-    let sites = detect_sites("crates/example/tests/carrier.rs", accepted)?;
-    assert_eq!(sites.len(), 1);
-    assert_eq!(sites[0].target, "crates/example/tests/part.rs");
-    for bad in [
-        b"include !(\"part.rs\");\n".as_slice(),
-        b"include!(r\"part.rs\");\n",
-        b"include!(PATH);\n",
-        b"include!(\"part.rs\"); trailing\n",
-    ] {
-        assert!(detect_sites("crates/example/tests/carrier.rs", bad).is_err());
-    }
-    for bad in [
-        "",
-        "/x.rs",
-        "C:/x.rs",
-        "a\\x.rs",
-        "a//x.rs",
-        "./x.rs",
-        "../x.rs",
-        "a/../x.rs",
-        "a:x.rs",
-        "x",
-        "x\0.rs",
-    ] {
-        assert!(validate_include_path(bad).is_err(), "admitted {bad:?}");
-    }
-    assert!(validate_include_path("nested/part.rs").is_ok());
-    assert!(require_utf8(&[0xff], "invalid.rs").is_err());
-    let permission = map_read_result::<()>(
-        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
-        Path::new("unreadable.rs"),
-        "read",
-    );
-    assert!(permission.is_err());
-    let mut folded = BTreeMap::new();
-    assert!(insert_case_folded(&mut folded, "crates/a/src/Part.rs").is_ok());
-    assert!(insert_case_folded(&mut folded, "crates/a/src/part.rs").is_err());
-    Ok(())
-}
-
-#[test]
-fn every_declared_bound_has_exact_plus_one_and_overflow_controls() {
-    for (label, cap) in [
-        ("depth", MAX_DEPTH),
-        ("directories", MAX_DIRECTORIES),
-        ("entries", MAX_ENTRIES),
-        ("files", MAX_FILES),
-        ("file bytes", MAX_FILE_BYTES),
-        ("total file bytes", MAX_TOTAL_FILE_BYTES),
-        ("carriers", MAX_CARRIERS),
-        ("sites", MAX_SITES),
-        ("fragment bytes", MAX_FRAGMENT_BYTES),
-        ("expanded bytes", MAX_EXPANDED_BYTES),
-        ("total expanded bytes", MAX_TOTAL_EXPANDED_BYTES),
-        ("diagnostics", MAX_DIAGNOSTIC_BYTES),
-        ("subprocesses", MAX_SUBPROCESSES),
-    ] {
-        let mut exact = 0;
-        assert!(add_bounded(&mut exact, cap, cap, label).is_ok());
-        assert_eq!(exact, cap);
-        assert!(add_bounded(&mut exact, 1, cap, label).is_err());
-        let mut overflow = usize::MAX;
-        assert!(add_bounded(&mut overflow, 1, usize::MAX, label).is_err());
-    }
-
-    const TEST_CAP: usize = 8;
-    let exact_source = [b'x'; TEST_CAP];
-    let mut exact_total = 0;
-    let exact = expand_carrier(
-        &exact_source,
-        &[],
-        &BTreeMap::new(),
-        TEST_CAP,
-        &mut exact_total,
-        TEST_CAP,
-    );
-    assert_eq!(exact.map(|bytes| bytes.len()), Ok(TEST_CAP));
-    assert_eq!(exact_total, TEST_CAP);
-
-    let over_source = [b'x'; TEST_CAP + 1];
-    let mut over_total = 0;
-    assert!(expand_carrier(
-        &over_source,
-        &[],
-        &BTreeMap::new(),
-        TEST_CAP,
-        &mut over_total,
-        usize::MAX,
-    )
-    .is_err());
-
-    let mut overflow_total = usize::MAX;
-    assert_eq!(
-        expand_carrier(
-            b"x",
-            &[],
-            &BTreeMap::new(),
-            TEST_CAP,
-            &mut overflow_total,
-            usize::MAX,
-        ),
-        Err("expanded carrier byte count overflow".to_owned()),
-        "expand_carrier must refuse arithmetic overflow through its own seam"
-    );
-    assert_eq!(overflow_total, usize::MAX);
-}
-
-#[test]
-fn resolver_and_graph_refusals_are_independent() {
-    assert!(admit_entry(
-        EntryFacts {
-            symlink: true,
-            reparse: false,
-            contained: true
-        },
-        "symlink"
-    )
-    .is_err());
-    assert!(admit_entry(
-        EntryFacts {
-            symlink: false,
-            reparse: true,
-            contained: true
-        },
-        "reparse"
-    )
-    .is_err());
-    assert!(admit_entry(
-        EntryFacts {
-            symlink: false,
-            reparse: false,
-            contained: false
-        },
-        "escape"
-    )
-    .is_err());
-    assert!(require_inventory_target(&BTreeMap::new(), "crates/a/src/missing.rs").is_err());
-    let site = Site {
-        carrier: "crates/a/src/a.rs".to_owned(),
-        target: "crates/a/src/a.rs".to_owned(),
-        start: 0,
-        end: 1,
-    };
-    assert!(reject_graph_cycles(&[site]).is_err());
-    let mutual = vec![
-        Site {
-            carrier: "crates/a/src/a.rs".to_owned(),
-            target: "crates/a/src/b.rs".to_owned(),
-            start: 0,
-            end: 1,
-        },
-        Site {
-            carrier: "crates/a/src/b.rs".to_owned(),
-            target: "crates/a/src/a.rs".to_owned(),
-            start: 0,
-            end: 1,
-        },
-    ];
-    assert!(reject_graph_cycles(&mutual).is_err());
-}
-
-#[test]
-fn misformatted_fragment_and_skipped_expansion_cannot_mask_each_other() -> Result<(), Box<dyn Error>>
-{
-    let source = b"fn wrapper() {\ninclude!(\"part.rs\");\n}\n";
-    let sites = detect_sites("crates/example/tests/carrier.rs", source)?;
-    let files = BTreeMap::from([(
-        "crates/example/tests/part.rs".to_owned(),
-        b"fn badly_formatted( ){ }\n".to_vec(),
-    )]);
-    let mut total_expanded = 0;
-    let expanded = expand_carrier(
-        source,
-        &sites,
-        &files,
-        MAX_EXPANDED_BYTES,
-        &mut total_expanded,
-        MAX_TOTAL_EXPANDED_BYTES,
-    )?;
-    assert_ne!(
-        format_bytes(&expanded)?,
-        expanded,
-        "production-migration-class misformat was not detected"
-    );
-    let skipped = expand_carrier(
-        source,
-        &[],
-        &files,
-        MAX_EXPANDED_BYTES,
-        &mut total_expanded,
-        MAX_TOTAL_EXPANDED_BYTES,
-    )?;
-    assert_eq!(skipped, source);
-    assert_eq!(
-        detect_sites("crates/example/tests/carrier.rs", &skipped)?.len(),
-        1,
-        "skipped expansion erased raw/consumed inequality evidence"
-    );
-    Ok(())
-}
-
-#[test]
-fn formatter_failure_classes_remain_distinct() {
-    let nonzero = ProcessResult {
-        status: 1,
-        stdout: Vec::new(),
-        stderr: b"bad input".to_vec(),
-    };
-    let failure = match validate_formatter_result(nonzero) {
-        Ok(_) => panic!("nonzero rustfmt was admitted"),
-        Err(error) => error,
-    };
-    assert!(failure.contains("bad input"));
-}
-
-#[test]
-fn formatter_wait_accepts_load_delay_and_the_last_probe() -> Result<(), Box<dyn Error>> {
-    assert_eq!(
-        FORMATTER_POLL_DELAY.checked_mul(u32::try_from(FORMATTER_POLLS)?),
-        Some(Duration::from_secs(u64::try_from(FORMATTER_WAIT_SECONDS)?)),
-    );
-    // 500 probes outlive the historical 400-probe budget; the final probe
-    // witnesses an exit during the last permitted sleep. No wall-clock wait.
-    for completed_probe in [500, FORMATTER_POLLS + 1] {
-        let mut probes = 0;
-        let mut pauses = 0;
-        let status = poll_formatter(
-            || {
-                probes += 1;
-                Ok((probes == completed_probe).then_some(0))
-            },
-            || pauses += 1,
-        )?;
-        assert_eq!(status, 0);
-        assert_eq!(probes, completed_probe);
-        assert_eq!(pauses, completed_probe - 1);
-    }
-    Ok(())
-}
-
-#[test]
-fn formatter_timeout_and_format_diff_name_the_carrier_separately() {
-    let carrier = "crates/example/tests/carrier.rs";
-    let fragments = ["crates/example/tests/part.rs"];
-    let source = b"fn badly_formatted( ){ }\n";
-    let mut probes = 0;
-    let mut pauses = 0;
-    let timeout = poll_formatter(
-        || {
-            probes += 1;
-            Ok(None::<()>)
-        },
-        || pauses += 1,
-    )
-    .map(|()| Vec::new());
-    let timeout_error = require_carrier_format(carrier, &fragments, source, timeout)
-        .err()
-        .unwrap_or_else(|| panic!("a timed-out formatter was admitted"));
-    assert_eq!(probes, FORMATTER_POLLS + 1);
-    assert_eq!(pauses, FORMATTER_POLLS);
-    assert!(timeout_error.contains(carrier));
-    assert!(timeout_error.contains("rustfmt timed out after its 60s poll sleep budget"));
-    assert!(!timeout_error.contains("not pinned-rustfmt clean"));
-
-    let formatted = validate_formatter_result(ProcessResult {
-        status: 0,
-        stdout: b"fn badly_formatted() {}\n".to_vec(),
-        stderr: Vec::new(),
-    });
-    let diff_error = require_carrier_format(carrier, &fragments, source, formatted)
-        .err()
-        .unwrap_or_else(|| panic!("a real format diff was admitted"));
-    assert!(diff_error.contains(carrier));
-    assert!(diff_error.contains(fragments[0]));
-    assert!(diff_error.contains("not pinned-rustfmt clean"));
-    assert!(!diff_error.contains("timed out"));
-}
+use super::capture::{capture_bounded, drain_pipe, CaptureFailure};
+use super::{
+    add_bounded, ignored_relatives, insert_case_folded, inventory, is_ignored, map_read_result,
+    require_utf8, workspace_root, MAX_DEPTH, MAX_DIAGNOSTIC_BYTES, MAX_DIRECTORIES, MAX_ENTRIES,
+    MAX_FILES, MAX_FILE_BYTES, MAX_IGNORED_LISTING_BYTES, MAX_IGNORED_STDERR_BYTES,
+    MAX_TOTAL_FILE_BYTES,
+};
 
 /// Removes the owned scratch copy, including when an assertion panics.
 struct WitnessArtifact {
@@ -720,14 +355,9 @@ fn both_pipe_caps_are_in_the_declared_bound_inventory() {
     // exercised through `add_bounded` the way the counters are. Their inventory
     // is `drain_pipe` at exactly the cap and at exactly one over, driven through
     // an in-memory reader so it is deterministic and needs no child at all.
-    //
-    // The formatter's two caps are included as well: they were always pipe caps
-    // and the counter inventory could never have exercised them either.
     for (label, cap) in [
         ("ignored listing", MAX_IGNORED_LISTING_BYTES),
         ("ignored stderr", MAX_IGNORED_STDERR_BYTES),
-        ("diagnostics", MAX_DIAGNOSTIC_BYTES),
-        ("formatter", FORMATTER_BYTE_LIMIT),
     ] {
         assert!(cap > 0, "{label} cap must be non-zero");
 
@@ -780,5 +410,39 @@ fn both_pipe_caps_are_in_the_declared_bound_inventory() {
             Err(error) => panic!("{label} far over its cap must still return: {error}"),
         }
         assert!(flag.load(Ordering::SeqCst), "{label} far over its cap");
+    }
+}
+
+#[test]
+fn the_source_inventory_reports_read_and_path_errors() {
+    assert!(require_utf8(&[0xff], "invalid.rs").is_err());
+    let permission = map_read_result::<()>(
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+        Path::new("unreadable.rs"),
+        "read",
+    );
+    assert!(permission.is_err());
+    let mut folded = BTreeMap::new();
+    assert!(insert_case_folded(&mut folded, "crates/a/src/Part.rs").is_ok());
+    assert!(insert_case_folded(&mut folded, "crates/a/src/part.rs").is_err());
+}
+
+#[test]
+fn inventory_bounds_refuse_one_over_and_overflow() {
+    for (label, cap) in [
+        ("depth", MAX_DEPTH),
+        ("directories", MAX_DIRECTORIES),
+        ("entries", MAX_ENTRIES),
+        ("files", MAX_FILES),
+        ("file bytes", MAX_FILE_BYTES),
+        ("total file bytes", MAX_TOTAL_FILE_BYTES),
+        ("diagnostics", MAX_DIAGNOSTIC_BYTES),
+    ] {
+        let mut exact = 0;
+        assert!(add_bounded(&mut exact, cap, cap, label).is_ok());
+        assert_eq!(exact, cap);
+        assert!(add_bounded(&mut exact, 1, cap, label).is_err());
+        let mut overflow = usize::MAX;
+        assert!(add_bounded(&mut overflow, 1, usize::MAX, label).is_err());
     }
 }

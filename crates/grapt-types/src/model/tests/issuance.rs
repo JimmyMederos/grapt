@@ -1,7 +1,10 @@
 use super::{load_exact, row, PROVIDER};
 use crate::authority::PolicyVersion;
 use crate::credential::{AccountId, CredentialVersion};
-use crate::model::*;
+use crate::model::{
+    CatalogGeneration, IncapableContract, IssuanceRefusal, ModelCatalogVersion, ModelId,
+    ModelRegistry, ModelRouteId, ProviderId, ResolvedModelTarget, RoutingRequest,
+};
 
 const MODEL: &str = "claude-opus-5";
 const BASE: &str = "claude-opus-5";

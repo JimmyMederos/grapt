@@ -1,8 +1,10 @@
+use super::{require_closed_keys, require_str, support, Value};
+
 /// The exact placeholder grammar. The corpus is language-neutral, so a port the
 /// scenario did not choose is written as a reference to the exact earlier record
 /// that observed it — never as free prose. Anything else between angle brackets
 /// is not a port.
-const PLACEHOLDER_PREFIX: &str = "<port observed at ordinal ";
+pub(super) const PLACEHOLDER_PREFIX: &str = "<port observed at ordinal ";
 
 /// Returns the ordinal a placeholder names, or `None` if the token is not
 /// exactly `<port observed at ordinal N>` with `N` a plain decimal.
@@ -47,7 +49,7 @@ fn ordinal_of(row: &Value, scenario: &str) -> Result<u64, String> {
 /// symbolic one is never coerced to a concrete value — this corpus is
 /// language-neutral and never guesses a runtime port.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum PortIdentity {
+pub(super) enum PortIdentity {
     /// A reference to the exact earlier record that observed the port.
     Symbolic { ordinal: u64 },
     /// A port the scenario states outright.
@@ -89,25 +91,29 @@ fn parse_port_identity(token: &str, context: &str) -> Result<PortIdentity, Strin
 }
 
 /// What a port at some position in a scenario is permitted to be.
-struct PortLaw<'a> {
+pub(super) struct PortLaw<'a> {
     /// Ordinals of records that actually OBSERVE a port: an ephemeral
     /// `listener.bind` that was not stated to have failed. A fixed bind reuses a
     /// port rather than observing a new one, and a bind that did not acquire
     /// observed nothing at all.
-    producers: &'a [u64],
+    pub(super) producers: &'a [u64],
     /// The ordinal of the record carrying this token. A symbolic identity may
     /// only name a port observed strictly before it.
-    at: u64,
+    pub(super) at: u64,
     /// The identity this scenario's terminal fixed bind carries, when it has
     /// one. Where a scenario establishes that relation, every port in it must be
     /// the same identity. An ephemeral-terminal scenario establishes no such
     /// relation and is left alone.
-    terminal: Option<PortIdentity>,
+    pub(super) terminal: Option<PortIdentity>,
 }
 
 /// A port token is judged as an identity, not as a spelling: parsed once, then
 /// related to whatever identity the scenario's terminal fixed bind established.
-fn check_observed_port_token(token: &str, law: &PortLaw, context: &str) -> Result<(), String> {
+pub(super) fn check_observed_port_token(
+    token: &str,
+    law: &PortLaw,
+    context: &str,
+) -> Result<(), String> {
     let identity = parse_port_identity(token, context)?;
 
     // A symbolic identity must name a real, earlier producer whatever the
@@ -257,7 +263,7 @@ fn check_plan_port(
 /// Types every nested payload of every scenario, and relates the observation to
 /// the bind plan it claims to be observing.
 #[expect(clippy::too_many_lines, reason = "legacy")]
-fn check_nested_semantics(collected: &[(String, String, Value)]) -> Result<(), String> {
+pub(super) fn check_nested_semantics(collected: &[(String, String, Value)]) -> Result<(), String> {
     for admitted in support::OWNED_SCENARIOS.iter() {
         let rows: Vec<&(String, String, Value)> = collected
             .iter()

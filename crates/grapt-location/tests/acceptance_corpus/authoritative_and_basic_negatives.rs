@@ -1,3 +1,11 @@
+use super::fixtures_and_controls::{
+    actions_fixture, corrupt, manifest_fixture, parse_or_panic, FIXTURE_PORT,
+};
+use super::manifest_owner_actions::{
+    check_actions, check_owners, corpus_dir, parse_manifest, read_required,
+};
+use super::{support, TARGET_SOURCE};
+
 #[test]
 fn the_corpus_is_structurally_valid_and_every_scenario_is_executably_owned() {
     let dir = corpus_dir();

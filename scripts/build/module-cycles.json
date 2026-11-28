@@ -777,22 +777,6 @@
     "grapt_tui::ui",
     "grapt_tui::views"
    ]
-  ],
-  "grapt-types": [
-   [
-    "grapt_types::authority",
-    "grapt_types::capability",
-    "grapt_types::model",
-    "grapt_types::subagent"
-   ],
-   [
-    "grapt_types::checkpoint",
-    "grapt_types::recovery"
-   ],
-   [
-    "grapt_types::usage",
-    "grapt_types::usage_compat"
-   ]
   ]
  },
  "edges": {
@@ -36788,52 +36772,6 @@
    [
     "grapt_tui::views",
     "grapt_tui::ui"
-   ]
-  ],
-  "grapt-types": [
-   [
-    "grapt_types::authority",
-    "grapt_types::capability"
-   ],
-   [
-    "grapt_types::authority",
-    "grapt_types::model"
-   ],
-   [
-    "grapt_types::authority",
-    "grapt_types::subagent"
-   ],
-   [
-    "grapt_types::capability",
-    "grapt_types::authority"
-   ],
-   [
-    "grapt_types::checkpoint",
-    "grapt_types::recovery"
-   ],
-   [
-    "grapt_types::model",
-    "grapt_types::authority"
-   ],
-   [
-    "grapt_types::model",
-    "grapt_types::capability"
-   ],
-   [
-    "grapt_types::recovery",
-    "grapt_types::checkpoint"
-   ],
-   [
-    "grapt_types::subagent",
-    "grapt_types::model"
-   ],
-   [
-    "grapt_types::usage",
-    "grapt_types::usage_compat"
-   ],
-   [
-    "grapt_types::usage_compat",
-    "grapt_types::usage"
    ]
   ]
  },

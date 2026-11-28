@@ -90,7 +90,7 @@ impl InboxInputClass {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{DeliveryMode, HarnessDirectiveId, InboxInputClass, MessageId, PendingInputId};
 
     #[test]
     fn background_completion_is_never_user_speech() -> Result<(), Box<dyn std::error::Error>> {

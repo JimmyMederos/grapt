@@ -1,3 +1,10 @@
+use super::{
+    json, AggregateId, AppendInput, BoundedSearch, Connection, EventStore, EventVersion, Fallible,
+    LocationRef, MigrationOutcome, NonNegativeMs, ParentFilter, PathBuf, Projector, SessionId,
+    SessionListCriteria, SessionListDirection, SessionListError, SessionListKey, SessionListLimits,
+    SessionListOrder, SessionListProjector, SessionListScope, SessionListStore, Value, WorkspaceId,
+};
+
 // ---------------------------------------------------------------------------
 // Execution
 // ---------------------------------------------------------------------------
@@ -21,14 +28,14 @@ impl Projector for FailingProjector {
     }
 }
 
-struct Run {
-    root: PathBuf,
-    db: PathBuf,
-    store: EventStore,
+pub(super) struct Run {
+    pub(super) root: PathBuf,
+    pub(super) db: PathBuf,
+    pub(super) store: EventStore,
     projector: SessionListProjector,
-    api: Vec<Value>,
-    events: Vec<Value>,
-    durable: Vec<Value>,
+    pub(super) api: Vec<Value>,
+    pub(super) events: Vec<Value>,
+    pub(super) durable: Vec<Value>,
 }
 
 fn seed_projection_row(
@@ -161,7 +168,7 @@ impl Run {
 }
 
 #[expect(clippy::too_many_lines, reason = "legacy")]
-fn execute(actions: &[Value], initial: &Value) -> Fallible<Run> {
+pub(super) fn execute(actions: &[Value], initial: &Value) -> Fallible<Run> {
     let root =
         std::env::temp_dir().join(format!("grapt-session-list-corpus-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -552,4 +559,24 @@ fn item_ids(page: &grapt_session::SessionListPage) -> Vec<String> {
         .iter()
         .map(|item| item.key.session_id().to_string())
         .collect()
+}
+
+fn page_ids(store: &mut EventStore, size: usize) -> Fallible<Vec<String>> {
+    let criteria = SessionListCriteria::new(
+        SessionListScope::All,
+        None,
+        None,
+        ParentFilter::Any,
+        SessionListOrder::Ascending,
+        SessionListDirection::Next,
+        None,
+        size,
+        SessionListLimits::production(),
+    )?;
+    Ok(SessionListStore::over(store)
+        .list(&criteria)?
+        .items()
+        .iter()
+        .map(|item| item.key.session_id().as_str().to_owned())
+        .collect())
 }

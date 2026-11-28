@@ -32,11 +32,12 @@
 
 use super::audit::{
     AuthorityPrincipal, AuthoritySource, DenialProvenance, PermissionSettlement,
-    PermissionSettlementParts, PolicyVersion,
+    PermissionSettlementParts,
 };
 use super::determinism::{DeterministicAuthorities, Timestamp};
-use crate::capability::{CapabilityId, GrantScope, RealizedEnforcement};
+use crate::effect_capability::{CapabilityId, GrantScope, RealizedEnforcement};
 use crate::permission::{PermissionId, PermissionReply};
+use crate::policy_version::PolicyVersion;
 use crate::session::SessionId;
 use crate::subagent::EffectiveGraphId;
 use crate::transport::{AuthenticatedClientId, DecisionNonce, RequestId};

@@ -1,3 +1,9 @@
+use super::{
+    agent, decision, event, project, store_at, AuthenticatedClientId, CasOutcome, EventId,
+    EventLog, PermissionHttpError, PermissionHttpReply, PermissionHttpSource, PermissionHttpState,
+    PermissionId, PermissionOwner, PermissionReplyCommand, ProjectId, SessionId, TestResult,
+};
+
 #[test]
 fn canonical_event_replay_rebuilds_every_http_coordinate_in_a_new_database() -> TestResult {
     let dir = std::env::temp_dir().join(format!(

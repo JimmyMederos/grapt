@@ -123,7 +123,7 @@ pub(crate) use prefixed_id;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{parse_prefixed, IdError};
 
     #[test]
     fn accepts_real_oracle_shapes() {

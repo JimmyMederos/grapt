@@ -3,7 +3,9 @@ use crate::authority::PolicyVersion;
 use crate::capability::ModelTargetCapabilityId;
 use crate::credential::{AccountId, CredentialVersion};
 use crate::model::test_catalog::{catalog, model_ref};
-use crate::model::*;
+use crate::model::{
+    ModelCatalog, ModelId, ModelRef, ModelRouteId, ModelVariantId, ProviderId, ResolvedModelTarget,
+};
 
 #[test]
 fn a_resolved_target_derives_its_own_capability() -> Result<(), Box<dyn std::error::Error>> {

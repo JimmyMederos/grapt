@@ -121,7 +121,11 @@ fn sound_parts() -> OperatorPlanParts {
     }
 }
 
-include!("operator_contract/plan.rs");
-include!("operator_contract/capability.rs");
-include!("operator_contract/phase.rs");
-include!("operator_contract/refusal.rs");
+#[path = "operator_contract/capability.rs"]
+mod capability;
+#[path = "operator_contract/phase.rs"]
+mod phase;
+#[path = "operator_contract/plan.rs"]
+mod plan;
+#[path = "operator_contract/refusal.rs"]
+mod refusal;

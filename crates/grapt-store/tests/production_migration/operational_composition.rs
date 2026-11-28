@@ -1,3 +1,15 @@
+use super::{
+    migrated, opened, scratch, AggregateId, ArtifactDigest, ArtifactId, ArtifactRef,
+    AttemptOrdinal, AttemptRecordCeiling, BoundedAttemptId, BoundedSessionId, CompactionAttempt,
+    CompactionDescriptor, CompactionDescriptorParts, CompactionId, CompactionSummary,
+    CompactionTrigger, Connection, ContextEpoch, ContextWindowId, DurableAttemptReceipt, EventId,
+    EventStore, LostEffect, MailboxBody, MailboxCursor, MailboxMessageId, MailboxPageEntry,
+    MailboxSourceCursor, NextRequestRef, PhysicalAttemptId, Projector, ProtocolVersion,
+    ReceiptDisposition, RequestSentMarker, ReserveInput, ReservedMarker, RetainedHistory,
+    RetentionPolicyVersion, SeatMailboxMessage, SeatMessageKind, SeatRecipientId, SessionId,
+    StepNumber, TerminalCoordinates, TestResult, Timestamp,
+};
+
 // ---------------------------------------------------------------------------
 // F5 JOIN COMPOSITION WITNESS
 // ---------------------------------------------------------------------------
@@ -26,7 +38,7 @@
 
 /// Puts `event`/`event_sequence` back into the pre-target shape, preserving
 /// every row, so the real migration has something real to rebuild.
-fn downgrade_event_tables(db: &std::path::Path) -> TestResult {
+pub(super) fn downgrade_event_tables(db: &std::path::Path) -> TestResult {
     let conn = Connection::open(db)?;
     conn.execute_batch(
         "PRAGMA foreign_keys = OFF;

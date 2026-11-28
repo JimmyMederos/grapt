@@ -475,7 +475,12 @@ impl SeatMailboxMessage {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        MailboxAdmissionSeq, MailboxBody, MailboxCursor, MailboxError, MailboxIdentityError,
+        MailboxMessageId, MailboxSourceCursor, ProtocolVersion, SeatMailboxMessage,
+        SeatMessageKind, SeatRecipientId, MAX_MAILBOX_BODY_BYTES, MAX_MAILBOX_MESSAGE_ID_BYTES,
+        MAX_SEAT_RECIPIENT_ID_BYTES,
+    };
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

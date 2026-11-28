@@ -1,3 +1,9 @@
+use super::{
+    construct_differential_plan, sound_parts, BoundaryKind, DifferentialMatrix,
+    EntrypointCapability, GateConclusion, HostBoundsSource, NegativeControl, Operation,
+    OperatorPlan, OperatorRefusal, ParkReason, PhaseGate, RunAuthorization, RunPhase,
+};
+
 // --------------------------------------------------------------------------
 // Phase gating — the parked half, which is all an external caller can reach.
 // --------------------------------------------------------------------------

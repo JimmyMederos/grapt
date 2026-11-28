@@ -1,17 +1,20 @@
+use super::typed_nested_semantics::check_nested_semantics;
+use super::{require_closed_keys, require_str, support, BTreeSet, Path, PathBuf, Value};
+
 /// Every payload key any action record may carry. A kind's allowed payload is
 /// this universe minus that kind's forbidden list, which is what makes the
 /// vocabulary closed rather than merely enumerated.
 const PAYLOAD_KEYS: [&str; 4] = ["plan", "expect", "answers", "target"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Scenario {
-    id: String,
-    evidence_path: String,
+pub(super) struct Scenario {
+    pub(super) id: String,
+    pub(super) evidence_path: String,
     test_target: String,
     test: String,
 }
 
-fn repo_root() -> PathBuf {
+pub(super) fn repo_root() -> PathBuf {
     let mut root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     // crates/grapt-location -> crates -> repository root
     root.pop();
@@ -19,27 +22,18 @@ fn repo_root() -> PathBuf {
     root
 }
 
-fn corpus_dir() -> PathBuf {
+pub(super) fn corpus_dir() -> PathBuf {
     repo_root().join("fixtures/rust-reconstruction/r4-host-auth-foundation")
 }
 
 /// Reads a required corpus file, refusing absence and unreadability alike.
-fn read_required(path: &Path) -> String {
+pub(super) fn read_required(path: &Path) -> String {
     match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) => panic!(
             "the corpus file {} must exist and be readable, but it could not be read: {error}",
             path.display()
         ),
-    }
-}
-
-fn require_str(object: &Value, key: &str, context: &str) -> Result<String, String> {
-    match object.get(key) {
-        Some(Value::String(value)) if !value.is_empty() => Ok(value.clone()),
-        Some(Value::String(_)) => Err(format!("{context}: `{key}` is empty")),
-        Some(_) => Err(format!("{context}: `{key}` is not a string")),
-        None => Err(format!("{context}: `{key}` is missing")),
     }
 }
 
@@ -59,36 +53,6 @@ fn require_object<'a>(object: &'a Value, key: &str, context: &str) -> Result<&'a
         Some(_) => Err(format!("{context}: `{key}` is not a JSON object")),
         None => Err(format!("{context}: `{key}` is missing")),
     }
-}
-
-/// Refuses any key outside `allowed`, and any key inside `forbidden`.
-fn require_closed_keys(
-    object: &Value,
-    allowed: &[&str],
-    forbidden: &[&str],
-    context: &str,
-) -> Result<(), String> {
-    let Some(map) = object.as_object() else {
-        return Err(format!("{context}: not a JSON object"));
-    };
-    for key in map.keys() {
-        if forbidden.contains(&key.as_str()) {
-            return Err(format!(
-                "{context}: `{key}` is forbidden here and must not be declared"
-            ));
-        }
-        if !allowed.contains(&key.as_str()) {
-            return Err(format!(
-                "{context}: `{key}` is not part of the declared contract; allowed keys are {allowed:?}"
-            ));
-        }
-    }
-    for key in allowed {
-        if !map.contains_key(*key) {
-            return Err(format!("{context}: `{key}` is missing"));
-        }
-    }
-    Ok(())
 }
 
 fn require_nonempty_string_array(object: &Value, key: &str, context: &str) -> Result<(), String> {
@@ -115,7 +79,7 @@ fn require_nonempty_string_array(object: &Value, key: &str, context: &str) -> Re
 /// Validates the manifest as a closed `grapt-location-acceptance-corpus/v1`
 /// document and returns its scenarios in declared order.
 #[expect(clippy::too_many_lines, reason = "legacy")]
-fn parse_manifest(src: &str) -> Result<Vec<Scenario>, String> {
+pub(super) fn parse_manifest(src: &str) -> Result<Vec<Scenario>, String> {
     let root: Value = match serde_json::from_str(src) {
         Ok(value) => value,
         Err(error) => return Err(format!("manifest is not valid JSON: {error}")),
@@ -241,7 +205,7 @@ fn parse_manifest(src: &str) -> Result<Vec<Scenario>, String> {
 ///
 /// `target_source` is injected so the negative tests can present a target that
 /// does not contain the owner without touching the repository.
-fn check_owners(scenarios: &[Scenario], target_source: &str) -> Result<(), String> {
+pub(super) fn check_owners(scenarios: &[Scenario], target_source: &str) -> Result<(), String> {
     if scenarios.len() != support::OWNED_SCENARIO_COUNT {
         return Err(format!(
             "the corpus declares {} scenarios, but exactly {} are admitted",
@@ -386,7 +350,7 @@ fn check_action_payload(row: &Value, kind: &str, context: &str) -> Result<(), St
 
 /// Validates the action log: closed vocabulary, kind-specific payloads, and the
 /// outcome each scenario's claim requires.
-fn check_actions(src: &str, scenarios: &[Scenario]) -> Result<(), String> {
+pub(super) fn check_actions(src: &str, scenarios: &[Scenario]) -> Result<(), String> {
     let known: BTreeSet<&str> = scenarios.iter().map(|row| row.id.as_str()).collect();
     let mut covered = BTreeSet::new();
     let mut previous_ordinal: Option<i64> = None;

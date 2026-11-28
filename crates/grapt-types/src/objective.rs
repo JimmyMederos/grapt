@@ -59,7 +59,7 @@ pub enum ObjectiveClaim {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{ObjectiveClaim, ObjectiveId, ObjectiveStatus, WorkBlockerId, WorkItemId};
 
     #[test]
     fn objective_identities_are_distinct_non_empty() {

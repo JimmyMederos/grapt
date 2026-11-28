@@ -61,7 +61,7 @@ pub enum FormSuspensionReason {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{FormAnswer, FormOwner, McpElicitationId, SessionId};
 
     #[test]
     fn empty_answer_is_not_an_answer() {

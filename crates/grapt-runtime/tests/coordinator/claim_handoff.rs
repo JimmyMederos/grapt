@@ -1,3 +1,8 @@
+use super::{
+    queued, session, steer, within, Arc, AtomicUsize, Duration, Gate, Hook, Inbox,
+    InterruptOutcome, Ordering, SessionCoordinator, TestApp, WakeOutcome,
+};
+
 // A caller that prepared before owning a drain hands its cancellation over
 // at the claim, and a claimed drain still waiting for capacity can be
 // interrupted: an interrupt the caller acknowledged is never lost between

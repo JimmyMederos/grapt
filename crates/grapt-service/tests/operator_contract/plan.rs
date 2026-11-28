@@ -1,3 +1,9 @@
+use super::{
+    mapping_receipt, sound_parts, BoundaryKind, ComparisonScope, DifferentialMatrix,
+    EntrypointCapability, KillDiscipline, MappingBasis, Operation, OperatorPlan, OperatorRefusal,
+    OwnerCoordinate, RetainedOwnerMapping, RetainedSource, ShapeObservation,
+};
+
 // --------------------------------------------------------------------------
 // The positive control for the whole plan.
 // --------------------------------------------------------------------------

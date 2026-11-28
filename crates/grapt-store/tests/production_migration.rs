@@ -10,6 +10,8 @@
 //! only an open runs `verify_columns` four times, the four-arm target-shape
 //! probe and the index column-shape verification.
 
+use operational_composition::downgrade_event_tables;
+
 use grapt_store::{
     AggregateId, AttemptRecordCeiling, CompactionAttempt, EventStore, MailboxPageEntry,
     MigrationOutcome, Projector, ReserveInput, TerminalCoordinates, WriteError,
@@ -144,8 +146,10 @@ fn opened(db: &std::path::Path) -> EventStore {
     }
 }
 
-include!("production_migration/typescript_rebuild.rs");
-include!("production_migration/operational_composition.rs");
+#[path = "production_migration/operational_composition.rs"]
+mod operational_composition;
+#[path = "production_migration/typescript_rebuild.rs"]
+mod typescript_rebuild;
 
 /// Every row the retired campaign draft feature could leave, read byte-exact.
 const RETIRED_ROWS: [&str; 7] = [

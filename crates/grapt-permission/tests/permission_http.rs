@@ -639,9 +639,10 @@ fn durable_permission_list_converges_after_process_state_is_recreated() -> TestR
     Ok(())
 }
 
-include!("permission_http/replay_and_saved_rules.rs");
 #[path = "permission_http/call_literals.rs"]
 mod call_literals;
+#[path = "permission_http/replay_and_saved_rules.rs"]
+mod replay_and_saved_rules;
 #[path = "permission_http/rule_revocation.rs"]
 mod rule_revocation;
 #[path = "permission_http/tool_cancellation.rs"]

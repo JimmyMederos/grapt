@@ -1,6 +1,6 @@
 use super::{exact_row, load_exact, row, PROVIDER};
 use crate::model::test_catalog::{catalog, record};
-use crate::model::*;
+use crate::model::{ModelCatalog, ModelCatalogVersion, ModelId, ModelVariantId, ProviderId};
 
 #[test]
 fn a_catalog_that_contradicts_itself_is_refused() -> Result<(), Box<dyn std::error::Error>> {

@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    CoreField, Endpoint, EnvironmentReceipt, OwnerReceipt, ProcessId, ReplacementOutcome,
+    SemanticVersion, ServiceGeneration, ServiceInstanceId, ServiceRegistrationVersion,
+    ServiceSlotId, UpgradeDisposition, UpgradeRefusal, VersionOrderError,
+};
 
 #[test]
 fn pid_zero_is_unrepresentable() {

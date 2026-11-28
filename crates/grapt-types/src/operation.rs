@@ -77,7 +77,7 @@ pub enum DeliveryState {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{DeliveryState, OperationKind, OperationState};
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum ShellTerminal {

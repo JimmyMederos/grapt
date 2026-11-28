@@ -476,11 +476,16 @@ async fn within<F: std::future::Future>(what: &str, future: F) -> F::Output {
     }
 }
 
-include!("coordinator/ownership_claim_and_join.rs");
-include!("coordinator/concurrent_drain_order_placement.rs");
-include!("coordinator/interrupt_steer_idle.rs");
-include!("coordinator/store_failure_and_quiescence.rs");
-include!("coordinator/claim_handoff.rs");
+#[path = "coordinator/claim_handoff.rs"]
+mod claim_handoff;
+#[path = "coordinator/concurrent_drain_order_placement.rs"]
+mod concurrent_drain_order_placement;
+#[path = "coordinator/interrupt_steer_idle.rs"]
+mod interrupt_steer_idle;
+#[path = "coordinator/ownership_claim_and_join.rs"]
+mod ownership_claim_and_join;
+#[path = "coordinator/store_failure_and_quiescence.rs"]
+mod store_failure_and_quiescence;
 
 // ---------------------------------------------------------------------------
 // Whole-candidate correction: one bounded active/capacity authority

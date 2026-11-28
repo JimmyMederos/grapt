@@ -1,12 +1,19 @@
-//! Bounded acquisition for a child process's stdout and stderr.
-//!
-//! Split out of `direct_include_format.rs` when that file crossed the
-//! god-file ceiling at 1_061 lines against a 1_000 limit. The ratchet
-//! refused the growth and was right to: this is a subsystem — a failure
-//! vocabulary, a capture routine and the ignored-path policy built on it —
-//! and it had been accreting inside a file about include formatting.
+//! Bounded acquisition of Git's ignored-path listing.
 
-use super::*;
+use std::collections::BTreeSet;
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use super::{MAX_IGNORED_LISTING_BYTES, MAX_IGNORED_STDERR_BYTES};
+
+const LISTING_WAIT_SECONDS: usize = 60;
+const LISTING_POLLS: usize = LISTING_WAIT_SECONDS * 40;
+const LISTING_POLL_DELAY: Duration = Duration::from_millis(25);
 
 /// Why a bounded child capture failed.
 ///
@@ -101,9 +108,7 @@ pub(crate) struct BoundedCapture {
 /// `cap + 1`, so a child that keeps producing then blocks forever writing into a
 /// pipe nobody is emptying — joining would hang. The overflow flags are POLLED,
 /// the child is killed the moment either trips, and only then are the threads
-/// joined. This mirrors [`run_bounded`], which already solved the same problem
-/// for the formatter; the timeout budget is deliberately the same pair of
-/// constants rather than a second policy free to drift from it.
+/// joined.
 pub(crate) fn capture_bounded(
     mut command: Command,
     stdout_cap: usize,
@@ -135,7 +140,7 @@ pub(crate) fn capture_bounded(
 
     let mut status = None;
     let mut forced = None;
-    for _ in 0..FORMATTER_POLLS {
+    for _ in 0..LISTING_POLLS {
         if out_over.load(Ordering::SeqCst) || err_over.load(Ordering::SeqCst) {
             let _ = child.kill();
             status = Some(
@@ -151,7 +156,7 @@ pub(crate) fn capture_bounded(
         if status.is_some() {
             break;
         }
-        thread::sleep(FORMATTER_POLL_DELAY);
+        thread::sleep(LISTING_POLL_DELAY);
     }
     let status = match status {
         Some(status) => status,
@@ -207,13 +212,12 @@ pub(crate) fn ignored_listing_command(root: &Path) -> Command {
         "--ignored",
         "--exclude-standard",
         "--directory",
-        "--",
-        "crates",
+        "-z",
     ]);
     command
 }
 
-/// Every path under `crates/` that git ignores, as normalized relatives.
+/// Every path under the workspace root that Git ignores, as normalized relatives.
 ///
 /// # Why this exists
 ///
@@ -263,8 +267,7 @@ pub(crate) fn ignored_relatives(root: &Path) -> Result<BTreeSet<String>, String>
     let listing = String::from_utf8(capture.stdout)
         .map_err(|error| CaptureFailure::NotUtf8(error.to_string()).describe())?;
     Ok(listing
-        .lines()
-        .map(str::trim_end)
+        .split_terminator('\0')
         .filter(|line| !line.is_empty())
         .map(|line| line.trim_end_matches('/').to_owned())
         .collect())
