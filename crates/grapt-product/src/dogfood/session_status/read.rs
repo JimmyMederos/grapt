@@ -1,5 +1,5 @@
 //! The execution registry confirms whether a journaled active owner still exists.
-use crate::dogfood::execution::LiveActiveExecutions;
+use super::LiveActiveExecutions;
 use crate::dogfood::session_status::ConfirmationError;
 use grapt_types::{ExecutionId, SessionId};
 use serde_json::{Map, Value};

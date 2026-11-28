@@ -539,9 +539,6 @@
     "crates/grapt-product/src/dogfood/execution.rs": {
       "impl LocationRuntime for LiveLocation::fn open_chain :: clippy::too_many_lines": 1
     },
-    "crates/grapt-product/src/dogfood/execution/active.rs": {
-      "mod tests::fn a_settle_between_snapshot_capture_and_hydration_omits_the_stale_busy :: clippy::too_many_lines": 1
-    },
     "crates/grapt-product/src/dogfood/execution/compose.rs": {
       "impl LiveExecutor::fn open_mode :: clippy::too_many_lines": 1
     },

@@ -1,5 +1,11 @@
 //! Unix shell supervision shares the effect owner and bounded capture path.
-use super::*;
+use super::{collect_shell, containment_notice, shell_cancelled, ShellOutcome, ShellWait};
+use crate::dogfood::process_control::ShellControl;
+#[cfg(target_os = "linux")]
+use crate::dogfood::tools::sandbox;
+use grapt_tools_local::terminal::stop::STOP_SETTLE_BOUND;
+use grapt_types::RealizedEnforcement;
+use std::time::Duration;
 
 #[cfg(test)]
 pub(in crate::dogfood::tools) async fn supervise(
@@ -162,7 +168,7 @@ async fn stop(
     } else {
         child.start_kill().map_err(|error| error.to_string())
     };
-    let deadline = tokio::time::Instant::now() + terminal::STOP_SETTLE_BOUND;
+    let deadline = tokio::time::Instant::now() + STOP_SETTLE_BOUND;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let confirmed = confirm(group, child.id(), deadline).await;
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -220,7 +226,7 @@ async fn root_exited(child: &mut tokio::process::Child) -> std::io::Result<()> {
     }
     #[cfg(target_os = "macos")]
     {
-        terminal::macos_cleanup::root_exited(child).await
+        crate::dogfood::process_control::macos::root_exited(child).await
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     child.wait().await.map(|_| ())
@@ -242,7 +248,7 @@ async fn confirm(
                 .is_empty(),
             #[cfg(target_os = "linux")]
             processkit::Mechanism::ProcessGroup => {
-                terminal::linux_cleanup::group_running(
+                crate::dogfood::process_control::linux::group_running(
                     leader.ok_or("shell group leader identity is unavailable")?,
                     deadline,
                 )
@@ -250,7 +256,7 @@ async fn confirm(
             }
             #[cfg(target_os = "macos")]
             processkit::Mechanism::ProcessGroup => {
-                terminal::macos_cleanup::group_running(
+                crate::dogfood::process_control::macos::group_running(
                     leader.ok_or("shell group leader identity is unavailable")?,
                     deadline,
                 )

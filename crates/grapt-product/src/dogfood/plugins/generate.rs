@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use super::authority::Authorized;
 use super::ProductPluginHost;
+use crate::dogfood::{execution_types::TransientContext, generation_patch::check_generation_patch};
 
 const MAX_PROMPT_BYTES: usize = 1024 * 1024;
 const MAX_CONTEXT_ITEMS: usize = 512;
@@ -44,7 +45,7 @@ impl ProductPluginHost {
                 .transient_generate(
                     session,
                     prompt,
-                    super::super::execution::TransientContext::Plugin {
+                    TransientContext::Plugin {
                         history,
                         hook: context_hook,
                     },
@@ -105,7 +106,7 @@ impl ProductPluginHost {
                     call: format!("session-generate:{}", call.grant.id()),
                 },
                 (super::OnCallbackFailure::Skip, &mut Vec::new()),
-                &|hooked| super::super::execution::check_generation_patch(&patch(hooked)),
+                &|hooked| check_generation_patch(&patch(hooked)),
             )?
             .map(|hooked| patch(&hooked)))
     }

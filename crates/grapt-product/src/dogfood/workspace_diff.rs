@@ -234,7 +234,7 @@ async fn git(
     // configuration roots so global ignore rules still apply; provider secrets
     // and directory/execution overrides stay out.
     command.env_clear();
-    super::tools::allow_shell_environment(&mut command)?;
+    super::shell_environment::allow_shell_environment(&mut command)?;
     for key in [
         "PATH",
         "HOME",

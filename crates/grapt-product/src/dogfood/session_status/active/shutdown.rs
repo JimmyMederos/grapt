@@ -1,17 +1,18 @@
 //! Lifecycle cancellation stays on the exact execution entry.
-use super::*;
+use super::{LiveActiveExecutions, StopReason};
+use grapt_types::{ExecutionId, SessionId};
 impl LiveActiveExecutions {
-    pub(in crate::dogfood::execution) fn shutdown_reason(
+    pub(in crate::dogfood) fn shutdown_reason(
         &self,
         session: &SessionId,
         execution: Option<&ExecutionId>,
-    ) -> Option<crate::dogfood::lifecycle::StopReason> {
+    ) -> Option<StopReason> {
         self.lock()
             .get(session)
             .filter(|entry| execution.is_none_or(|expected| expected == &entry.execution))
             .and_then(|entry| entry.shutdown)
     }
-    pub(in crate::dogfood::execution) fn interruption_source(
+    pub(in crate::dogfood) fn interruption_source(
         &self,
         session: &SessionId,
     ) -> grapt_types::InterruptionSource {
@@ -21,16 +22,16 @@ impl LiveActiveExecutions {
             grapt_types::InterruptionSource::User
         }
     }
-    pub(in crate::dogfood::execution) fn cancel_for_user(&self, session: &SessionId) {
+    pub(in crate::dogfood) fn cancel_for_user(&self, session: &SessionId) {
         if let Some(entry) = self.lock().get(session) {
             entry.cancel.send_replace(true);
         }
     }
-    pub(in crate::dogfood::execution) fn cancel_for_shutdown(
+    pub(in crate::dogfood) fn cancel_for_shutdown(
         &self,
         session: &SessionId,
         execution: &ExecutionId,
-        reason: crate::dogfood::lifecycle::StopReason,
+        reason: StopReason,
     ) -> Result<(), String> {
         let mut active = self.lock();
         let entry = active

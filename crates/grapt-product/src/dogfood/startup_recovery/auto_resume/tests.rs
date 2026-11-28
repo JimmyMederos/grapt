@@ -2,10 +2,19 @@ use super::store::{
     has_pending_approval_or_form, has_unresolved_or_quarantined_attempt, interrupted_turn,
     load_row, synthetic_message_id, upsert_row, ResumeState,
 };
-use super::*;
+use super::{
+    enqueue_if_eligible, ensure_schema_within, fence_pre_recovery_form_sessions,
+    has_ambiguous_process_loss_step, list_runnable_after, settle_for_execution_within,
+    synthetic_input_progress, upsert_row_with_input, SyntheticProgress, AUTO_RESUME_PAGE_SIZE,
+    MAX_AUTO_RESUME_ATTEMPTS,
+};
+use grapt_service_state::{Action, Change, Kind, Reason, State};
+use grapt_store::EventStore;
 use grapt_store::{AggregateId, AppendInput, Appended, OsRandomIds, SystemClock};
+use grapt_types::{ClockAuthority, SessionId};
 use grapt_types::{DeterministicAuthorities, EventId, EventVersion, ExecutionId, IdAuthority};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 fn test_store() -> Result<(EventStore, OsRandomIds, SystemClock), String> {
     let mut store = EventStore::open_in_memory().map_err(|error| error.to_string())?;
@@ -859,7 +868,7 @@ fn retired_auto_resume_input_is_skipped_by_inbox_promotion() -> Result<(), Strin
             wake: grapt_inbox::WakeDisposition::Settled
         }
     );
-    assert!(!crate::dogfood::support::should_execute(&retried));
+    assert!(!crate::dogfood::wake_admission::should_execute(&retried));
     assert_eq!(pending_rows(inbox.store().connection())?, 0);
     let human_id: grapt_types::MessageId = "msg_newer_human".parse().map_err(|e| format!("{e}"))?;
     let ev_human: EventId = format!("evt_{}", ids.mint().as_str())
@@ -1315,7 +1324,7 @@ fn promoted_and_retired_resume_retry_returns_settled_not_wake_advised() -> Resul
             wake: grapt_inbox::WakeDisposition::Settled
         }
     );
-    assert!(!crate::dogfood::support::should_execute(&retried));
+    assert!(!crate::dogfood::wake_admission::should_execute(&retried));
     Ok(())
 }
 

@@ -1,11 +1,13 @@
 //! Real configured argv regressions for lifecycle planning, without provider I/O.
-use super::*;
 use crate::dogfood::catalog_config::CatalogDocument;
 use crate::dogfood::hooks::config::HookSettings;
-use crate::dogfood::tools::shell_environment::Environment;
+use crate::dogfood::hooks::{plan::LifecyclePlan, Event, HookRuntime};
+use crate::dogfood::shell_environment::Environment;
 use grapt_types::IdAuthority;
+use grapt_types::SessionId;
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 static CHILD_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 

@@ -1,0 +1,275 @@
+//! Shell environment construction.
+//! Copyright 2025 OpenAI.
+//! SPDX-License-Identifier: Apache-2.0
+//! Modified by Grapt: bounded JSONC config, OS-native values, mandatory final
+//! credential filtering, and a prepared snapshot shared by shell/PTY adapters.
+use grapt_config::ConfigValue;
+use grapt_types::SessionId;
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+
+use super::catalog_config::CatalogDocument;
+
+mod agent;
+mod config;
+pub(super) mod configured_program;
+mod hooks;
+#[cfg(test)]
+mod tests;
+
+const MAX_ENTRIES: usize = 1024;
+const MAX_BYTES: usize = 256 * 1024;
+const MAX_VALUE_BYTES: usize = 32 * 1024;
+const MAX_NAME_BYTES: usize = 256;
+
+#[derive(Default, Clone, Copy)]
+enum Inherit {
+    #[default]
+    All,
+    Core,
+    None,
+}
+
+#[derive(Default)]
+struct Policy {
+    inherit: Inherit,
+    exclude: Vec<regex::Regex>,
+    include_only: Vec<regex::Regex>,
+    set: BTreeMap<OsString, OsString>,
+    credentials: Vec<String>,
+}
+
+/// Values stay private and never enter Debug, approval metadata or diagnostics.
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::dogfood) struct Environment(BTreeMap<OsString, OsString>);
+
+impl std::fmt::Debug for Environment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShellEnvironment")
+            .field("names", &self.names())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The surface value StateEngine's seat tooling expects; it is its id, not
+/// the product's display name.
+const SEAT_SURFACE: &str = "secode"; // grapt-rename: keep
+
+impl Environment {
+    /// Stamp runtime identity after user policy and launcher credentials are removed.
+    pub(super) fn with_session(mut self, session: &SessionId) -> Result<Self, String> {
+        self.0.retain(|name, _| {
+            !["CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"]
+                .iter()
+                .any(|key| {
+                    name.to_str()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(key))
+                })
+        });
+        insert(
+            &mut self.0,
+            "SECODE_SESSION_ID".into(),
+            session.as_str().into(),
+            cfg!(windows),
+        )?;
+        insert(
+            &mut self.0,
+            "STATEENGINE_SEAT_SURFACE".into(),
+            SEAT_SURFACE.into(),
+            cfg!(windows),
+        )?;
+        insert(
+            &mut self.0,
+            "GIT_TERMINAL_PROMPT".into(),
+            "0".into(),
+            cfg!(windows),
+        )?;
+        insert(
+            &mut self.0,
+            "GIT_EDITOR".into(),
+            "true".into(),
+            cfg!(windows),
+        )?;
+        insert(
+            &mut self.0,
+            "GCM_INTERACTIVE".into(),
+            "never".into(),
+            cfg!(windows),
+        )?;
+        insert(&mut self.0, "GIT_ASKPASS".into(), "".into(), cfg!(windows))?;
+        insert(&mut self.0, "SSH_ASKPASS".into(), "".into(), cfg!(windows))?;
+        insert(
+            &mut self.0,
+            "SSH_ASKPASS_REQUIRE".into(),
+            "never".into(),
+            cfg!(windows),
+        )?;
+        if self.0.len() > MAX_ENTRIES
+            || self.0.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>() > MAX_BYTES
+        {
+            return Err("shell environment exceeds 1024 entries or 256 KiB".into());
+        }
+        Ok(self)
+    }
+
+    pub(super) fn for_agent(
+        parent: impl IntoIterator<Item = (OsString, OsString)>,
+        documents: &[CatalogDocument],
+        credentials: &[String],
+    ) -> Result<Self, String> {
+        let mut policy = Policy::fold(documents.iter().map(|document| &document.value))?
+            .for_agent(cfg!(windows))?;
+        policy.credentials.extend_from_slice(credentials);
+        Self::from_parent(parent, &policy, cfg!(windows))
+    }
+
+    #[cfg(test)]
+    pub(super) fn filtered_parent(
+        parent: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> Result<Self, String> {
+        Self::from_parent(parent, &Policy::default(), cfg!(windows))
+    }
+
+    #[cfg(test)]
+    pub(super) fn parent() -> Result<Self, String> {
+        Self::filtered_parent(std::env::vars_os())
+    }
+
+    fn from_parent(
+        parent: impl IntoIterator<Item = (OsString, OsString)>,
+        policy: &Policy,
+        windows: bool,
+    ) -> Result<Self, String> {
+        let mut values = BTreeMap::new();
+        let mut bytes = 0usize;
+        for (index, (name, value)) in parent.into_iter().enumerate() {
+            bytes = bytes.saturating_add(name.len()).saturating_add(value.len());
+            if index >= MAX_ENTRIES || bytes > MAX_BYTES {
+                return Err("parent shell environment exceeds 1024 entries or 256 KiB".into());
+            }
+            // A name that cannot be matched safely cannot bypass filtering.
+            let Some(text) = name.to_str() else { continue };
+            if (windows && text.starts_with('=')) || secret_name(text, &policy.credentials) {
+                continue;
+            }
+            if matches!(policy.inherit, Inherit::None)
+                || (matches!(policy.inherit, Inherit::Core) && !core_name(text, windows))
+                || policy.exclude.iter().any(|p| p.is_match(text))
+            {
+                continue;
+            }
+            insert(&mut values, name, value, windows)?;
+        }
+        for (name, value) in &policy.set {
+            insert(&mut values, name.clone(), value.clone(), windows)?;
+        }
+        values.retain(|name, _| {
+            name.to_str().is_some_and(|text| {
+                !secret_name(text, &policy.credentials)
+                    && (policy.include_only.is_empty()
+                        || policy.include_only.iter().any(|p| p.is_match(text)))
+            })
+        });
+        if values.len() > MAX_ENTRIES
+            || values.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>() > MAX_BYTES
+        {
+            return Err("shell environment exceeds 1024 entries or 256 KiB".into());
+        }
+        Ok(Self(values))
+    }
+
+    pub(in crate::dogfood) fn names(&self) -> Vec<String> {
+        self.0
+            .keys()
+            .filter_map(|k| k.to_str().map(str::to_owned))
+            .collect()
+    }
+
+    pub(in crate::dogfood) fn iter(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
+        self.0.iter().map(|(k, v)| (k.as_os_str(), v.as_os_str()))
+    }
+}
+
+fn insert(
+    values: &mut BTreeMap<OsString, OsString>,
+    name: OsString,
+    value: OsString,
+    windows: bool,
+) -> Result<(), String> {
+    let text = name.to_str().ok_or("shell environment name is not UTF-8")?;
+    if text.is_empty()
+        || text.len() > MAX_NAME_BYTES
+        || text.contains(['=', '\0'])
+        || value.len() > MAX_VALUE_BYTES
+        || value.as_encoded_bytes().contains(&0)
+    {
+        return Err("shell environment has an invalid name or value bound".into());
+    }
+    if windows {
+        values.retain(|existing, _| !existing.to_string_lossy().eq_ignore_ascii_case(text));
+    }
+    values.insert(name, value);
+    Ok(())
+}
+
+pub(super) fn secret_name(name: &str, credentials: &[String]) -> bool {
+    let upper = name.to_ascii_uppercase();
+    grapt_service::launcher_environment::is_launcher_identity(OsStr::new(name))
+        || ["KEY", "SECRET", "TOKEN", "PASSWORD"]
+            .iter()
+            .any(|p| upper.contains(p))
+        || credentials.iter().any(|p| p.eq_ignore_ascii_case(name))
+}
+
+fn core_name(name: &str, windows: bool) -> bool {
+    let core: &[&str] = if windows {
+        &[
+            "PATH",
+            "PATHEXT",
+            "SHELL",
+            "COMSPEC",
+            "SYSTEMROOT",
+            "WINDIR",
+            "SYSTEMDRIVE",
+            "USERNAME",
+            "USERDOMAIN",
+            "USERPROFILE",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "PROGRAMFILES",
+            "PROGRAMFILES(X86)",
+            "PROGRAMW6432",
+            "PROGRAMDATA",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "TEMP",
+            "TMP",
+            "TMPDIR",
+            "POWERSHELL",
+            "PWSH",
+        ]
+    } else {
+        &[
+            "PATH", "SHELL", "TMPDIR", "TEMP", "TMP", "HOME", "LANG", "LC_ALL", "LC_CTYPE",
+            "LOGNAME", "USER",
+        ]
+    };
+    core.iter().any(|p| p.eq_ignore_ascii_case(name))
+}
+
+#[cfg(windows)]
+pub(in crate::dogfood) fn allow_shell_environment(
+    command: &mut tokio::process::Command,
+) -> Result<(), String> {
+    let root = std::env::var_os("SystemRoot")
+        .ok_or_else(|| "SystemRoot is unavailable for the shell adapter".to_owned())?;
+    command.env("SystemRoot", root);
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(in crate::dogfood) fn allow_shell_environment(
+    _command: &mut tokio::process::Command,
+) -> Result<(), String> {
+    Ok(())
+}

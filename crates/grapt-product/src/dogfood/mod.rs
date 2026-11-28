@@ -25,11 +25,13 @@ mod elicitation;
 mod elicitation_registry_tests;
 mod ephemeral;
 mod execution;
+mod execution_types;
 pub(crate) mod first_use;
 mod followup;
 mod fork_route;
 pub(crate) mod form;
 pub(crate) mod form_catalog;
+mod generation_patch;
 pub(crate) mod global_form;
 mod global_form_events;
 pub(crate) mod history;
@@ -65,16 +67,20 @@ mod permission_view;
 #[cfg(feature = "loopback-provider-testkit")]
 mod permission_view_fault;
 pub(crate) mod plugins;
+mod process_control;
 pub(crate) mod production;
 pub(crate) mod projects;
 pub(crate) mod prompt_driver;
+mod prompt_extensions;
 mod prompt_images;
 mod prompt_submission;
 pub(crate) mod provider_capacity;
 mod provider_errors;
 mod provider_generation;
+mod public_content;
 mod public_terminal;
 mod read_projection;
+mod read_refusal;
 mod reconcile_route;
 mod rewind_route;
 pub(crate) mod sandbox_worktree_config;
@@ -87,6 +93,7 @@ mod session_info;
 mod session_snapshot;
 mod session_status;
 pub(crate) mod session_title;
+mod shell_environment;
 mod side_route;
 mod skills_watch;
 mod source_cache;
@@ -99,7 +106,6 @@ pub(crate) mod stateengine_seat;
 mod step_events;
 pub(crate) mod stream_diagnostics;
 mod subagent;
-pub(crate) mod support;
 #[cfg(test)]
 mod test_provider;
 mod tools;
@@ -110,6 +116,10 @@ pub(crate) use tools::sandbox::preflight as sandbox_policy_preflight;
 pub(crate) use tools::shim_main as terminal_shim_main;
 mod undo_route;
 mod usage;
+mod wake_admission;
+pub(crate) mod wire_dto;
+// Existing route imports use this path for wire DTOs.
+pub(crate) use wire_dto as support;
 mod web_search;
 pub(crate) mod workspace_diff;
 pub(crate) mod workspace_worktree;
@@ -122,13 +132,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use grapt_api::u3a::SessionListQueryDto;
 use grapt_api::u3a::{
     ApplicationFuture, InterruptRequestDto, InvalidRequestErrorDto, NoContent,
-    ProjectCurrentLocationQueryDto, PromptRequestDto, PromptResponseDto, ServerConnectedEvent,
-    SessionLookupApplicationError, SessionPromptApplicationError, SessionResponseDto, SseLimits,
-    WireId,
+    ProjectCurrentLocationQueryDto, ServerConnectedEvent, SessionLookupApplicationError,
+    SessionPromptApplicationError, SessionResponseDto, SseLimits, WireId,
 };
 use grapt_api::{DogfoodEventHub, SealedPrincipal};
 use grapt_artifact::{ArtifactStore, ReadBudget};
-use grapt_inbox::{AdmitOutcome, Inbox};
+use grapt_inbox::Inbox;
 use grapt_permission::{PermissionHttpState, ToolPermissionAuthority};
 use grapt_platform::{CredentialAuthority, ProviderTargetAuthority};
 use grapt_runtime::SessionPorts;
@@ -146,20 +155,15 @@ use tokio::sync::watch;
 pub(crate) use self::execution::LiveEndpoint;
 use self::execution::{LiveDependencies, LiveExecutor};
 use self::production::ProductionProviderLimits;
+use self::public_content::{public_content, PUBLIC_CONTENT_BYTES};
 pub(crate) use self::public_terminal::{public_terminal, terminal_fragments};
-use self::support::{
-    conflict, decode, invalid, not_found, public_content, ready, should_execute, static_dto,
-    unknown,
-};
 use self::usage::CompleteUsage;
+use self::wire_dto::{conflict, decode, invalid, not_found, ready, static_dto, unknown};
 
 const MAX_ACTIVE_EXECUTIONS: usize = 64;
 const ATTEMPT_RECEIPT_BYTES: u32 = 2_048;
 /// Durable/runtime capture ceiling: one bounded provider block may be 1 MiB.
 const ARTIFACT_READ_BYTES: u64 = grapt_runtime::MAX_BLOCK_CAPTURE_BYTES;
-/// Public U3a string ceiling. This is deliberately separate from the durable
-/// capture bound: the public projection may compact, but never narrow truth.
-const PUBLIC_CONTENT_BYTES: usize = 256 * 1_024;
 /// Artifact key of the live production execution backend.
 pub(crate) const PRODUCTION_ARTIFACT_KEY: &[u8] = b"secode-live-headless1-artifacts-v1";
 

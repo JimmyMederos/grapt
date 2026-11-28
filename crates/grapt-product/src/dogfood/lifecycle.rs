@@ -2,47 +2,8 @@
 // Shutdown fencing/reporting.
 // Modified for the existing execution registry, managed cancellation and hub.
 //! The owning service names shutdown; provider cancellation never invents it.
+pub(crate) use super::execution_types::StopReason;
 use grapt_types::{ClockAuthority, IdAuthority};
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StopReason {
-    ServeWindowExpired,
-    ServiceStopped,
-    TerminalClosed,
-}
-impl StopReason {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::ServeWindowExpired => "serve-window-expired",
-            Self::ServiceStopped => "service-stopped",
-            Self::TerminalClosed => "terminal-closed",
-        }
-    }
-    pub(super) fn durable(self) -> grapt_session::execution::InterruptionReason {
-        match self {
-            Self::ServeWindowExpired => {
-                grapt_session::execution::InterruptionReason::ServeWindowExpired
-            }
-            _ => grapt_session::execution::InterruptionReason::Shutdown,
-        }
-    }
-    /// Why a service stop should let the turn continue later, or none when the
-    /// stop was the user's own decision.
-    ///
-    /// A service restart is not a statement about the work, so its turn stays
-    /// continuable. A terminal close is the user closing the session (F23), and
-    /// it stays closed; it is never recorded as resumable.
-    pub(super) fn resume_cause(self) -> Option<grapt_session::interrupted_turn::StoppedBy> {
-        match self {
-            Self::ServiceStopped => {
-                Some(grapt_session::interrupted_turn::StoppedBy::ServiceShutdown)
-            }
-            Self::ServeWindowExpired => {
-                Some(grapt_session::interrupted_turn::StoppedBy::ServeWindowExpired)
-            }
-            Self::TerminalClosed => None,
-        }
-    }
-}
 impl super::ExecutionBackend {
     pub(super) fn shutdown(
         &self,

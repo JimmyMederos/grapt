@@ -1,4 +1,25 @@
-use super::*;
+use grapt_api::u3a::{
+    ApplicationFuture, PromptRequestDto, PromptResponseDto, SessionPromptApplicationError, WireId,
+};
+use grapt_api::SealedPrincipal;
+use grapt_inbox::AdmitOutcome;
+use grapt_runtime::SessionPorts;
+use grapt_types::{
+    ClockAuthority, DeliveryMode, DeterministicAuthorities, ExecutionId, IdAuthority, MessageId,
+    SessionId,
+};
+use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::Arc;
+use tokio::sync::watch;
+
+use super::prompt_extensions::compose_prompt_extensions;
+use super::wake_admission::should_execute;
+use super::wire_dto::{conflict, decode, invalid, not_found, ready};
+use super::{
+    backend_result, background_child, continuation, input_events, prompt_driver, prompt_images,
+    sandbox_worktree_config, session_title, subagent, ExecutionRequest, ServerApplication,
+};
 
 pub(in crate::dogfood) mod auto_resume;
 mod owned;
@@ -152,7 +173,7 @@ impl ServerApplication {
             .ok_or_else(|| {
                 SessionPromptApplicationError::InvalidRequest(invalid("prompt text is absent"))
             })?;
-        let text = support::compose_prompt_extensions(request, text)
+        let text = compose_prompt_extensions(request, text)
             .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
         let input = request
             .get("id")

@@ -99,13 +99,31 @@ pub(super) fn models(catalog: &CatalogProjection) -> Value {
             if let Some(family) = row.get("family") { value["family"] = family.clone(); }
             value
         }).collect()),
-        None => json!([super::support::model(catalog)]),
+        None => json!([fallback_model(catalog)]),
     }
 }
 
 /// The retained DTO uses false/empty arrays for unreported capabilities.
 /// Reported fields are carried through even on a provider-listing row; only
 /// unreported ones take the unknown spelling, kept explicit in settings.
+fn fallback_model(catalog: &CatalogProjection) -> Value {
+    json!({
+        "id": catalog.model,
+        "modelID": catalog.model,
+        "providerID": catalog.provider,
+        "name": "Live Headless Model",
+        "package": "builtin:live",
+        "capabilities": {"tools": false, "input": ["text"], "output": ["reasoning", "text"]},
+        "variants": [],
+        "settings": {"metadata":{"default_effort": catalog.default_effort.as_ref().map(|effort| effort.as_str())}},
+        "time": {"released": 0.0},
+        "cost": [],
+        "status": "active",
+        "enabled": true,
+        "limit": {"context": 65536, "output": 65536},
+    })
+}
+
 fn wire_capabilities(metadata: &Value) -> Value {
     let known = |reported: &Value, unknown: Value| {
         if reported.is_null() {
@@ -138,7 +156,8 @@ fn wire_output_limit(metadata: &Value) -> Value {
 
 #[cfg(test)]
 mod output_limit_tests {
-    use super::*;
+    use super::wire_output_limit;
+    use serde_json::{json, Value};
 
     #[test]
     fn an_unreported_account_limit_is_normalized_only_at_the_wire_boundary() {
@@ -172,7 +191,8 @@ mod output_limit_tests {
 
 #[cfg(test)]
 mod listing_capability_tests {
-    use super::*;
+    use super::{models, CatalogProjection};
+    use serde_json::json;
 
     #[test]
     fn review_out_of_range_optional_output_cannot_make_the_model_dto_unreadable(
@@ -365,8 +385,9 @@ mod tests {
     //! halves of that contract against a real composed inventory rather than a
     //! hand-built stub, so a projection that quietly reports the whole catalog
     //! as connected, or stamps one provider onto every row, cannot pass.
-    use super::*;
+    use super::{accepts, default_model, models, providers, resolve, CatalogProjection};
     use grapt_types::ProjectId;
+    use serde_json::{json, Value};
 
     const CATALOG: &str = r#"{
   "openai":{"id":"openai","name":"OpenAI","npm":"@ai-sdk/openai","models":{

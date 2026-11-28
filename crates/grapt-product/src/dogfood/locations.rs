@@ -381,7 +381,31 @@ async fn run(command: tokio::process::Command) -> Result<(i32, String), String> 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        discover, git, output, remote_identity, repository_root_below, resolve, CatalogProjection,
+        ProjectId, MAX_ANCESTORS, MAX_DISCOVERY_BYTES, MAX_PATH_BYTES,
+    };
+    use crate::dogfood::wire_dto::{decode, invalid};
+    use serde_json::json;
+
+    fn catalog_response<T, Q, E>(
+        catalog: std::sync::Arc<CatalogProjection>,
+        query: Q,
+        data: serde_json::Value,
+        refusal: fn(String) -> E,
+    ) -> grapt_api::u3a::ApplicationFuture<T, E>
+    where
+        T: serde::de::DeserializeOwned + Send + 'static,
+        Q: serde::Serialize + Send + 'static,
+        E: Send + 'static,
+    {
+        Box::pin(async move {
+            let query = serde_json::to_value(query).map_err(|error| refusal(error.to_string()))?;
+            let query = decode(query).map_err(refusal)?;
+            let location = resolve(&catalog, &query).await.map_err(refusal)?;
+            decode(json!({"location": location.wire(), "data": data})).map_err(refusal)
+        })
+    }
 
     #[test]
     fn repository_ceiling_excludes_parent_but_preserves_selected_and_nested_repositories() {
@@ -518,8 +542,7 @@ mod tests {
             credential_record: None,
         };
         for value in [json!({}), json!({"location":{"directory":directory}})] {
-            let query = super::super::support::decode(value)
-                .unwrap_or_else(|error| panic!("query fixture: {error}"));
+            let query = decode(value).unwrap_or_else(|error| panic!("query fixture: {error}"));
             let resolved = resolve(&configured, &query)
                 .await
                 .unwrap_or_else(|error| panic!("default discovery refused: {error}"));
@@ -547,19 +570,14 @@ mod tests {
             credential_record: None,
         });
         let query: grapt_api::u3a::ProviderLocationQueryDto =
-            super::super::support::decode(json!({"location": {"directory": directory}}))
+            decode(json!({"location": {"directory": directory}}))
                 .unwrap_or_else(|error| panic!("catalog query evidence failed: {error}"));
         let data =
             json!([{"id": "openai", "name": "Configured provider", "package": "builtin:live"}]);
         let response: grapt_api::u3a::ProviderListResponseDto =
-            super::super::support::catalog_response(
-                default,
-                query,
-                data.clone(),
-                super::super::support::invalid,
-            )
-            .await
-            .unwrap_or_else(|error| panic!("selected catalog refused: {error:?}"));
+            catalog_response(default, query, data.clone(), invalid)
+                .await
+                .unwrap_or_else(|error| panic!("selected catalog refused: {error:?}"));
         let response = serde_json::to_value(response)
             .unwrap_or_else(|error| panic!("catalog evidence failed to encode: {error}"));
         assert_eq!(

@@ -5,7 +5,6 @@ pub(super) mod ask;
 mod call_input;
 mod catalog;
 pub(in crate::dogfood) mod codemode_failure;
-mod configured_program;
 mod decision_wait;
 mod diagnostics;
 mod failure_detail;
@@ -31,8 +30,6 @@ use catalog::{
     tool_definition, EDIT_DESCRIPTION, HISTORY_DESCRIPTION, READ_DESCRIPTION, SHELL_DESCRIPTION,
     SUBAGENT_DESCRIPTION,
 };
-pub(super) use effects::allow_shell_environment;
-pub(in crate::dogfood) use effects::ShellControl;
 #[cfg(test)]
 use failure_detail::EARLY_FAILURE_DETAIL_BYTES;
 use failure_detail::{captured_failure, failed_with_detail};
@@ -42,10 +39,6 @@ use paths::{filesystem_capability, protected_paths, resolve_existing};
 pub(super) use selection::{ephemeral_definitions, offered_definitions};
 pub(super) use skill::public_missing_detail as public_missing_skill_detail;
 pub(super) use terminal::exec_description;
-#[cfg(target_os = "linux")]
-pub(in crate::dogfood) use terminal::linux_cleanup::group_running;
-#[cfg(target_os = "macos")]
-pub(in crate::dogfood) use terminal::macos_cleanup;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

@@ -1,5 +1,6 @@
 //! Bind journaled status observations to the registry's current execution.
-use crate::dogfood::execution::LiveActiveExecutions;
+use super::LiveActiveExecutions;
+use crate::dogfood::execution_types::StatusInputs;
 use crate::dogfood::human_input;
 use grapt_service_state::{Action, Change, Kind, Reason, Snapshot, State};
 use grapt_types::{ExecutionId, SessionId};
@@ -8,19 +9,6 @@ pub(crate) enum ConfirmationError {
     OwnerChanged,
     OwnerGone,
     CommitUnavailable,
-}
-
-/// A single registry observation; never retained as a second activity map.
-#[derive(Clone)]
-pub(crate) struct StatusInputs {
-    pub execution: ExecutionId,
-    pub retry: Option<grapt_api::u3a::SessionStatusInfo>,
-    pub phase: Option<grapt_api::u3a::SessionStatusPhase>,
-    pub available: bool,
-    pub human_input: Option<human_input::Kind>,
-    pub preparing: bool,
-    pub cancelled: bool,
-    pub shutdown: Option<crate::dogfood::lifecycle::StopReason>,
 }
 
 impl LiveActiveExecutions {

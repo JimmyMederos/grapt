@@ -22,7 +22,7 @@ pub(in crate::dogfood) mod session_end;
 mod waiting;
 pub(in crate::dogfood) use decision::{HookError, HookResult, PermissionDecision};
 pub(in crate::dogfood) mod plan;
-use super::tools::shell_environment::Environment;
+use super::shell_environment::Environment;
 pub(in crate::dogfood) use config::Event;
 pub(in crate::dogfood) use config::HookSettings;
 
@@ -46,7 +46,7 @@ pub(in crate::dogfood) struct HookRuntime {
     environment: Option<Environment>,
     workspace: PathBuf,
     notices: Option<NoticeContext>,
-    process_owner: Option<Arc<super::tools::TerminalRegistry>>,
+    process_owner: Option<Arc<super::process_control::ShellOwners>>,
 }
 impl HookRuntime {
     pub(in crate::dogfood) fn load_ephemeral(
@@ -97,9 +97,9 @@ impl HookRuntime {
     }
     pub(in crate::dogfood) fn with_process_owner(
         mut self,
-        terminals: Arc<super::tools::TerminalRegistry>,
+        shells: Arc<super::process_control::ShellOwners>,
     ) -> Self {
-        self.process_owner = Some(terminals);
+        self.process_owner = Some(shells);
         self
     }
     pub(in crate::dogfood) async fn fire(
@@ -172,10 +172,10 @@ impl HookRuntime {
                 );
                 let output = match (input, &self.process_owner) {
                     (Err(reason), _) => Err(HookError::Failed(reason)),
-                    (Ok(input), Some(terminals)) => {
+                    (Ok(input), Some(shells)) => {
                         let hook = hook.clone();
                         let environment = environment.clone();
-                        terminals
+                        shells
                             .run_helper_owned(session.clone(), move |control| async move {
                                 Ok(command::run_controlled(
                                     &hook,

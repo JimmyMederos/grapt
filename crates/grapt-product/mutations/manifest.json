@@ -288,7 +288,7 @@
       "package": "grapt-product",
       "test_target": "lib",
       "test": "stable_retry_rechecks_durable_pending_work_through_the_coordinator",
-      "file": "crates/grapt-product/src/dogfood/support.rs",
+      "file": "crates/grapt-product/src/dogfood/wake_admission.rs",
       "old": "        AdmitOutcome::Admitted {\n            wake: WakeDisposition::WakeAdvised,\n            ..\n        } | AdmitOutcome::Reconciled {\n            wake: WakeDisposition::WakeAdvised,\n        }",
       "new": "        AdmitOutcome::Admitted {\n            wake: WakeDisposition::WakeAdvised,\n            ..\n        }",
       "red": "stable_retry_rechecks_durable_pending_work_through_the_coordinator"

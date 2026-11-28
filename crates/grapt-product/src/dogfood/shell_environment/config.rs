@@ -1,4 +1,4 @@
-use super::*;
+use super::{insert, ConfigValue, Inherit, Policy};
 
 const MAX_PATTERNS: usize = 64;
 const MAX_PATTERN_BYTES: usize = 256;

@@ -1,8 +1,9 @@
 use super::tests::{execution, hub, session};
-use super::*;
+use super::{LiveActiveExecutions, SessionStatusEmitter};
 use grapt_api::u3a::{DogfoodEventSubscription, SessionStatusInfo};
 use grapt_runtime::step::RetryNotice;
 use grapt_store::{OsRandomIds, SystemClock};
+use std::sync::Arc;
 use std::time::Duration;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn drain(sub: &DogfoodEventSubscription) -> Result<Vec<String>> {
@@ -16,17 +17,15 @@ fn drain(sub: &DogfoodEventSubscription) -> Result<Vec<String>> {
 }
 fn setup() -> Result<(
     Arc<LiveActiveExecutions>,
-    Arc<super::super::super::session_status::SessionStatusEmitter>,
+    Arc<SessionStatusEmitter>,
     Arc<grapt_api::u3a::DogfoodEventHub>,
 )> {
     let hub = hub();
-    let emitter = Arc::new(
-        super::super::super::session_status::SessionStatusEmitter::new(
-            Arc::new(OsRandomIds::seed()?),
-            Arc::new(SystemClock),
-            Arc::clone(&hub),
-        ),
-    );
+    let emitter = Arc::new(SessionStatusEmitter::new(
+        Arc::new(OsRandomIds::seed()?),
+        Arc::new(SystemClock),
+        Arc::clone(&hub),
+    ));
     let active = Arc::new(LiveActiveExecutions::with_status(Arc::clone(&emitter)));
     let (a, e) = (Arc::clone(&active), Arc::clone(&emitter));
     assert!(hub.install_status_hydrator(Box::new(move || {
@@ -37,9 +36,7 @@ fn setup() -> Result<(
     })));
     Ok((active, emitter, hub))
 }
-fn waiting(
-    emitter: &super::super::super::session_status::SessionStatusEmitter,
-) -> SessionStatusInfo {
+fn waiting(emitter: &SessionStatusEmitter) -> SessionStatusInfo {
     emitter
         .waiting_info(
             &grapt_types::ProviderId::new("fixture").unwrap_or_else(|| panic!("fixture provider")),

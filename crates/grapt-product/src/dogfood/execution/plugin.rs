@@ -1,4 +1,13 @@
-use super::*;
+use grapt_api::SealedPrincipal;
+use grapt_runtime::{BoundedToolInput, SessionPorts};
+use grapt_types::{
+    AgentId, DeterministicAuthorities, IdAuthority, MessageId, SessionId, ToolCallId,
+    ToolTerminalOutcome,
+};
+use std::path::Path;
+use std::sync::Arc;
+
+use super::{registry_location, LiveExecutor, LiveLocation, PermissionToolRunner};
 
 impl LiveLocation {
     pub(super) fn shell_description(&self, workspace: &Path) -> Result<String, String> {
@@ -32,7 +41,7 @@ impl LiveLocation {
             .map(str::to_owned)
             .collect();
         super::super::hooks::HookRuntime::load(workspace, &self.service_root, &credentials)
-            .map(|hooks| hooks.with_process_owner(Arc::clone(&self.terminals)))
+            .map(|hooks| hooks.with_process_owner(self.terminals.shell_owners()))
     }
 }
 

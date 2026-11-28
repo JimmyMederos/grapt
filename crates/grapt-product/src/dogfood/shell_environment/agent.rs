@@ -2,7 +2,7 @@
 //! Copyright 2025 OpenAI.
 //! SPDX-License-Identifier: Apache-2.0
 //! Modified by Grapt: explicit user overrides win; CI identifies this harness.
-use super::*;
+use super::{insert, Policy};
 
 // These affect command children only, never the service or R TUI environment.
 // Keep them before explicit set and the final include/credential filters.

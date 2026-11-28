@@ -132,7 +132,7 @@ fn validate(text: &str, powershell: bool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{shell, Context};
     #[tokio::test]
     async fn plugin_paths_reach_only_the_child_without_shell_reinterpretation() -> Result<(), String>
     {
@@ -155,7 +155,7 @@ mod tests {
             required: false,
         };
         assert!(shell("echo '${CLAUDE_PLUGIN_ROOT}'", &context).is_err());
-        let environment = crate::dogfood::tools::shell_environment::Environment::parent()?;
+        let environment = crate::dogfood::shell_environment::Environment::parent()?;
         let before: Vec<_> = environment
             .iter()
             .map(|(key, value)| (key.to_owned(), value.to_owned()))

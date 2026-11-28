@@ -1,9 +1,15 @@
 //! Hook commands are user authority: project environment changes may remove
 //! values but must never inject loader/interpreter settings or restore names.
-use super::*;
+use super::{
+    configured_program, core_name, insert, secret_name, Environment, Inherit, Policy, MAX_BYTES,
+    MAX_ENTRIES, MAX_VALUE_BYTES,
+};
 use crate::dogfood::catalog_config::{
     user_owned, CatalogDocument, CatalogEnvironment, CatalogSources,
 };
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::Path;
 
 impl Environment {
     pub(in crate::dogfood) fn for_hooks(
@@ -41,7 +47,7 @@ impl Environment {
             if name.to_str().is_some_and(|name| {
                 name == "PATH" || cfg!(windows) && name.eq_ignore_ascii_case("PATH")
             }) {
-                *value = super::super::configured_program::search_path(workspace, value)?;
+                *value = configured_program::search_path(workspace, value)?;
             }
         }
         // Windows command shims must not consult the workspace before PATH.
@@ -113,7 +119,7 @@ impl Environment {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{CatalogDocument, Environment, OsString};
     use serde_json::{json, Value};
     fn source(origin: grapt_plugin::PluginOrigin, value: Value) -> Result<CatalogDocument, String> {
         let value = grapt_config::decode(

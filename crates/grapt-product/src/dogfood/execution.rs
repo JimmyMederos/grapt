@@ -13,12 +13,11 @@ use grapt_inbox::Inbox;
 use grapt_permission::{PermissionHttpState, ToolPermissionAuthority};
 use grapt_platform::{CredentialAuthority, CredentialResolutionRequest, ProviderTargetAuthority};
 use grapt_provider::{
-    AttemptFragment, AttemptOpener, CodexDeadlines, CodexLimits, EndpointConfig, StreamValidator,
-    TokenUsage,
+    AttemptFragment, AttemptOpener, CodexDeadlines, CodexLimits, EndpointConfig, TokenUsage,
 };
 use grapt_runtime::{
-    AttemptPlan, BoundedToolInput, Clock, CommittedFactSink, DurableAttemptOwner, DurableFact,
-    EventIds, HistoryCursor, HistoryGeneration, LocationError, LocationRuntime, LocationServiceMap,
+    AttemptPlan, Clock, CommittedFactSink, DurableAttemptOwner, DurableFact, EventIds,
+    HistoryCursor, HistoryGeneration, LocationError, LocationRuntime, LocationServiceMap,
     Promotion, ProviderAttemptSource, RuntimeApplication, SessionCoordinator, SessionPorts,
     StepChain, StepPolicy, WakeOutcome,
 };
@@ -26,16 +25,19 @@ use grapt_store::{AttemptRecordCeiling, OsRandomIds, SystemClock};
 use grapt_types::{
     AgentId, ClockAuthority, ContentKind, DeterministicAuthorities, EventId, ExecutionId,
     IdAuthority, LocationId, MessageId, ModelId, PhysicalAttemptId, ProviderId,
-    ResolvedModelTarget, SessionId, StepNumber, ToolCallId, ToolTerminalOutcome,
+    ResolvedModelTarget, SessionId, StepNumber,
 };
 
+#[cfg(test)]
+use grapt_types::{ToolCallId, ToolTerminalOutcome};
+
 use super::continuation::DurableContinuation;
+use super::execution_types::ExecutionRefusal;
 use super::production::{PlatformTargets, ProductPlan, ProductionProviderLimits};
 use super::tools::PermissionToolRunner;
 use super::usage::costed_usage_dto;
 use durable_history::DurableHistory;
 
-mod active;
 pub(super) mod artifacts;
 use artifacts::open_artifacts;
 mod authorities;
@@ -53,17 +55,16 @@ mod live_sink;
 mod location;
 mod observations;
 mod plugin;
+mod principals;
 #[cfg(test)]
 #[path = "session_status_revision_tests.rs"]
 mod revision_order_tests;
 mod side_context;
 mod state;
-mod transient;
-pub(in crate::dogfood) use transient::{check_generation_patch, TransientContext};
-mod principals;
 mod task_application;
 mod timing;
 mod tool_events;
+mod transient;
 mod wake_custody;
 #[cfg(test)]
 mod workspace_custody_tests;
@@ -75,10 +76,10 @@ pub(super) fn open_checkpoint_artifacts(service: &Path) -> Result<FilesystemArti
     open_artifacts(service).map_err(ExecutionRefusal::reason)
 }
 
-pub(in crate::dogfood) use self::active::LiveActiveExecutions;
 pub(super) use self::authorities::{RuntimeClock, RuntimeEventIds};
 use self::location::registry_location;
 use self::principals::{PromptPrincipal, PromptPrincipals};
+use super::session_status::LiveActiveExecutions;
 
 const MAX_PUBLICATION_REFUSALS: usize = 64;
 const MAX_TRANSIENT_GENERATION_BYTES: usize = 4 * 1024 * 1024;
@@ -97,16 +98,6 @@ pub(in crate::dogfood) mod run;
 use interrupt_truth::InterruptTruth;
 pub(super) use publication::PublicationLedger;
 use publication::{PublishedSnapshotGuard, PublishedSnapshots};
-
-#[derive(Debug, thiserror::Error)]
-pub enum ExecutionRefusal {
-    #[error("live provider composition refused: {0}")]
-    Compose(String),
-    #[error("live provider execution refused: {0}")]
-    Run(String),
-    #[error("live provider execution refused: {0}")]
-    PublishedFailure(String),
-}
 
 pub enum LiveEndpoint {
     Production(EndpointConfig),

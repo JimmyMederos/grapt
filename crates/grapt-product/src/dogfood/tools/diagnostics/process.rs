@@ -1,6 +1,12 @@
 //! One contained language-server exchange, retained by its session process owner.
-use super::*;
-use crate::dogfood::tools::shell_environment::Environment;
+use super::{config, protocol, Context, Document};
+use crate::dogfood::shell_environment::Environment;
+use grapt_runtime::ToolCancellation;
+use serde_json::Value;
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Stdio;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub(super) async fn collect(
@@ -43,7 +49,7 @@ struct Stage {
 impl Stage {
     async fn run(
         &self,
-        control: Option<&crate::dogfood::tools::ShellControl>,
+        control: Option<&crate::dogfood::process_control::ShellControl>,
     ) -> Result<Vec<Value>, String> {
         let Self {
             root,
@@ -60,7 +66,12 @@ impl Stage {
             .command
             .split_first()
             .ok_or("LSP command is absent; configure command argv in user settings")?;
-        let image = super::super::configured_program::resolve(program, root, &environment, "LSP")?;
+        let image = crate::dogfood::shell_environment::configured_program::resolve(
+            program,
+            root,
+            &environment,
+            "LSP",
+        )?;
         let mut command = tokio::process::Command::new(image);
         #[cfg(unix)]
         if !Path::new(program).is_absolute() {

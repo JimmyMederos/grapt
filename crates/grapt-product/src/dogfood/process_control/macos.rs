@@ -71,7 +71,7 @@ fn cleanup(
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn cancel(group: i32) -> Result<(), String> {
+pub(in crate::dogfood) fn cancel(group: i32) -> Result<(), String> {
     cleanup(
         group,
         |group| {
@@ -276,7 +276,8 @@ async fn census_async(deadline: tokio::time::Instant) -> Result<Vec<u8>, String>
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{cleanup, parse};
+    use nix::errno::Errno;
 
     #[test]
     fn denied_group_cleanup_requires_a_complete_census_without_live_members() -> Result<(), String>

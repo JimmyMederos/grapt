@@ -2,10 +2,15 @@
 //!
 //! Modified by Grapt: safe adapters, reserved leader PID through group cleanup,
 //! filtered parent environment and bounded resource ownership.
-use super::*;
-#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
-#[path = "macos_cleanup.rs"]
-pub(in crate::dogfood) mod macos_cleanup;
+#[cfg(not(windows))]
+use super::STOP_SETTLE_BOUND;
+use super::{lock, ExecSpec};
+#[cfg(target_os = "macos")]
+use crate::dogfood::process_control::macos;
+use grapt_types::RealizedEnforcement;
+use std::sync::{Arc, Mutex};
+#[cfg(not(windows))]
+use std::time::Duration;
 #[cfg(windows)]
 #[path = "windows_process.rs"]
 mod windows;
@@ -96,14 +101,14 @@ pub(super) struct Control {
 struct GroupCleanup {
     deadline: tokio::time::Instant,
     signal_error: Option<String>,
-    observation: Option<super::linux_cleanup::Observation>,
+    observation: Option<crate::dogfood::process_control::linux::Observation>,
 }
 
 #[cfg(target_os = "linux")]
 impl GroupCleanup {
     fn poll(&mut self, pid: u32) -> Result<Option<bool>, String> {
         if self.observation.is_none() {
-            self.observation = super::linux_cleanup::start(pid, self.deadline)?;
+            self.observation = crate::dogfood::process_control::linux::start(pid, self.deadline)?;
         }
         let Some(observation) = self.observation.as_mut() else {
             return Ok(None);
@@ -137,7 +142,7 @@ impl Control {
                 i32::try_from(self.pid).map_err(|_| "terminal PID exceeds platform bounds")?;
             #[cfg(target_os = "macos")]
             {
-                macos_cleanup::cancel(pid)
+                macos::cancel(pid)
             }
             #[cfg(not(target_os = "macos"))]
             {

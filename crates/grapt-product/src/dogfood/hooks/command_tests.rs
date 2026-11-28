@@ -1,9 +1,10 @@
 //! Real argv subprocess witnesses; no process-wide environment mutation.
-use super::*;
+use super::{Environment, HookCommand, MAX_STREAM_BYTES};
 use crate::dogfood::catalog_config::CatalogDocument;
 use grapt_types::IdAuthority;
 use serde_json::json;
 use std::path::PathBuf;
+use std::time::Duration;
 
 // The test harness may run tests concurrently, but this slice admits only one
 // hook process tree at a time (including its cleanup assertion).
@@ -34,7 +35,7 @@ impl Fixture {
     }
 
     fn environment(&self) -> Result<Environment, String> {
-        Environment::read(&self.root, &self.root, &[])
+        Environment::for_hooks(&self.root, &self.root, &[])
     }
 
     /// Resolve exactly the documented public JSONC declaration shape instead of

@@ -21,6 +21,8 @@ use grapt_service_state::Snapshot;
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{ClockAuthority, EventId, IdAuthority, SessionId};
 
+mod active;
+pub(in crate::dogfood) use active::LiveActiveExecutions;
 mod feedback;
 mod hydration;
 mod journal;
@@ -30,7 +32,7 @@ mod owner;
 mod read;
 pub(crate) use hydration::{install_hydration, install_volatile_hydration};
 pub(crate) use lifecycle::project as lifecycle_event;
-pub(crate) use owner::{ConfirmationError, StatusInputs};
+pub(crate) use owner::ConfirmationError;
 pub(crate) use read::fields as state_fields;
 mod retry;
 pub(crate) use journal::{wire as state_wire, Presentation};
@@ -385,7 +387,13 @@ impl SessionStatusEmitter {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{LastKnown, SessionStatusEmitter, StatusKind, LAST_KNOWN_CAP};
+    use grapt_api::u3a::{SessionStatusInfo, WireId};
+    use grapt_api::DogfoodEventHub;
+    use grapt_store::{OsRandomIds, SystemClock};
+    use grapt_types::{EventId, SessionId};
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::Arc;
 
     fn ids() -> Arc<OsRandomIds> {
         Arc::new(OsRandomIds::seed().unwrap_or_else(|error| panic!("fixture ids: {error}")))

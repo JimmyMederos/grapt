@@ -1,9 +1,11 @@
 //! Execution-owned advisory status, ordered with hydration and settlement.
-use super::*;
+use super::{LiveActiveExecutions, SessionStatusEmitter};
+use grapt_api::u3a::DogfoodEvent;
+use grapt_types::{ExecutionId, SessionId};
 impl LiveActiveExecutions {
     pub(in crate::dogfood) fn offer_status_hydration(
         &self,
-        emitter: &crate::dogfood::session_status::SessionStatusEmitter,
+        emitter: &SessionStatusEmitter,
         frames: &mut Vec<DogfoodEvent>,
     ) -> Vec<SessionId> {
         let active = self.lock();

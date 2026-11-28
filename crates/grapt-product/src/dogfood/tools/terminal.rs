@@ -2,23 +2,34 @@
 //!
 //! Modified by Grapt: typed session ownership, bounded reservations and
 //! output capture acknowledgement; no parallel durable operation store.
-use super::*;
+#[cfg(all(not(windows), test))]
+use super::supervise_shell;
+use super::{lock, mcp_call, path_text, sandbox, shell_environment, EffectTarget, PreparedEffect};
+use crate::dogfood::process_control::{ShellOwners, GLOBAL_RESOURCES, SESSION_RESOURCES};
+use grapt_inbox::Inbox;
+use grapt_runtime::BoundedToolInput;
 use grapt_shell::{CleanupState, PipeState, ShellTerminal};
+use grapt_store::{OsRandomIds, SystemClock};
+#[cfg(windows)]
+use grapt_types::ClockAuthority;
 use grapt_types::OperationId;
+use grapt_types::{
+    CapabilityId, EffectClass, EgressAuthority, FilesystemAuthority, RealizedEnforcement,
+    ResolvedCapability, SessionId, ToolFailureReason,
+};
 use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, Notify, OwnedSemaphorePermit, Semaphore};
 mod arguments;
 mod grants;
 pub(super) use grants::GrantLease;
 mod command;
-#[cfg(target_os = "linux")]
-pub(super) mod linux_cleanup;
 mod observed;
 use grapt_tools_local::terminal::output;
 mod process;
-#[cfg(target_os = "macos")]
-pub(in crate::dogfood) use process::macos_cleanup;
 #[cfg(windows)]
 pub(super) use process::{launch_path, shell_cwd};
 pub(in crate::dogfood) mod recovery;
@@ -65,8 +76,6 @@ pub(in crate::dogfood) fn exec_description(environment: &shell_environment::Envi
 }
 pub(super) const STDIN_DESCRIPTION: &str = "Poll exec_command or send chars (empty polls). Poll wait 5..300s; write 250..30000ms. Opaque. Pass back exactly the output_cursor from the most recent response to continue; do not add page lengths or compute it. Handles expire on eviction/restart: use history; never rerun. Failed/cancelled input stops process; never replay uncertain input. Windows Ctrl-C stops the owned job without PTY; tty=true sends console Ctrl-C.";
 
-const GLOBAL_RESOURCES: usize = 64;
-const SESSION_RESOURCES: usize = 8;
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 pub(super) use grapt_tools_local::terminal::stop::STOP_SETTLE_BOUND;
 /// How long a console Ctrl-C may take to end a Windows terminal command
@@ -118,7 +127,7 @@ pub(in crate::dogfood) struct TerminalRegistry {
     entries: Mutex<Entries>,
     capacity: Arc<Semaphore>,
     history: Option<Arc<observed::History>>,
-    shells: shell_owners::ShellOwners,
+    shells: Arc<ShellOwners>,
 }
 
 impl std::fmt::Debug for TerminalRegistry {
@@ -135,7 +144,7 @@ impl Default for TerminalRegistry {
             entries: Mutex::new(Entries::default()),
             capacity: Arc::new(Semaphore::new(GLOBAL_RESOURCES)),
             history: None,
-            shells: shell_owners::ShellOwners::default(),
+            shells: Arc::new(ShellOwners::default()),
         }
     }
 }
@@ -330,7 +339,7 @@ impl TerminalRegistry {
             entries: Mutex::new(Entries::default()),
             capacity: Arc::new(Semaphore::new(GLOBAL_RESOURCES)),
             history: Some(Arc::new(observed::History::new(inbox, ids, clock))),
-            shells: shell_owners::ShellOwners::default(),
+            shells: Arc::new(ShellOwners::default()),
         }
     }
 

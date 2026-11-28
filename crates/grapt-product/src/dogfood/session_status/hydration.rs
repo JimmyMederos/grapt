@@ -1,5 +1,5 @@
 //! Hydrate quiescence through the registry's ordered offer port.
-use crate::dogfood::execution::LiveActiveExecutions;
+use super::LiveActiveExecutions;
 use grapt_api::DogfoodEventHub;
 use std::sync::Arc;
 pub(crate) fn install_hydration(

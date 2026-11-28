@@ -18,11 +18,27 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use grapt_runtime::BoundedToolInput;
+use grapt_tools_local::read_window;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-// A private sibling of the module whose effects these are; the glob keeps the
-// split a MOVE rather than an interface change.
-use super::*;
+#[cfg(windows)]
+use super::terminal;
+use super::{
+    coding, decode_input, native_failure, protected_paths, resolve_existing, sandbox,
+    shell_environment, BoundedU64, EditArguments, EffectTarget, PreparedEffect, ReadArguments,
+    ShellArguments, FILE_EFFECT_MAX_BYTES, SHELL_DEFAULT_TIMEOUT_MS, SHELL_STREAM_MAX_BYTES,
+    SHELL_TOOL,
+};
+use crate::dogfood::process_control::{ShellCleanup, ShellControl};
+#[cfg(test)]
+use grapt_runtime::ToolCancellation;
+use grapt_types::{
+    CapabilityId, EffectClass, EgressAuthority, FilesystemAuthority, PathIdentity, ProgramIdentity,
+    RealizedEnforcement, ResolvedCapability,
+};
+#[cfg(not(windows))]
+use std::process::Stdio;
+use std::time::Duration;
 
 pub(super) fn run_read(
     root: &Path,
@@ -221,95 +237,6 @@ pub(super) async fn run_shell(
         },
     )
     .await
-}
-
-pub(in crate::dogfood) struct ShellControl {
-    pub(in crate::dogfood) observed_ms: Option<u64>,
-    pub(in crate::dogfood) cancellation: ToolCancellation,
-    pub(in crate::dogfood) cleanup: ShellCleanup,
-}
-
-/// Separate process settlement from the command's success or cancellation.
-#[derive(Clone)]
-pub(in crate::dogfood) struct ShellCleanup(Arc<Mutex<Option<Result<(), String>>>>);
-
-impl Default for ShellCleanup {
-    fn default() -> Self {
-        Self(Arc::new(Mutex::new(Some(Ok(())))))
-    }
-}
-
-impl ShellCleanup {
-    pub(in crate::dogfood) fn started(&self) {
-        *lock(&self.0) = None;
-    }
-
-    pub(in crate::dogfood) fn settled(&self, result: Result<(), String>) {
-        *lock(&self.0) = Some(result);
-    }
-
-    pub(in crate::dogfood) fn pending(&self) -> bool {
-        lock(&self.0).is_none()
-    }
-
-    pub(in crate::dogfood) fn result(&self) -> Result<(), String> {
-        lock(&self.0)
-            .clone()
-            .unwrap_or_else(|| Err("shell cleanup has not settled".into()))
-    }
-
-    pub(in crate::dogfood) async fn failed_spawn(
-        &self,
-        group: &processkit::ProcessGroup,
-        error: &processkit::Error,
-    ) -> Result<(), String> {
-        let cleanup = async {
-            let terminated = group.kill_all().map_err(|error| {
-                format!("failed launch group termination failed: {error}")
-            });
-            let deadline = tokio::time::Instant::now() + terminal::STOP_SETTLE_BOUND;
-            loop {
-                let empty = match group.mechanism() {
-                    processkit::Mechanism::CgroupV2 | processkit::Mechanism::ProcessReaper => group
-                        .members()
-                        .map_err(|error| format!("failed launch tree census failed: {error}"))?
-                        .is_empty(),
-                    #[cfg(windows)]
-                    processkit::Mechanism::JobObject => group
-                        .members_info()
-                        .map_err(|error| format!("failed launch job census failed: {error}"))?
-                        .is_empty(),
-                    processkit::Mechanism::ProcessGroup => {
-                        // A missing executable fails before user code runs, and
-                        // POSIX spawn waits for the failed child. Only then can
-                        // this fresh group's empty tracked set witness no work.
-                        if !matches!(
-                            error.reason(),
-                            processkit::ErrorReason::Spawn { source, .. }
-                                if source.kind() == std::io::ErrorKind::NotFound
-                        ) {
-                            return Err("failed launch has no reserved group leader; cleanup is unconfirmed".into());
-                        }
-                        group
-                            .members()
-                            .map_err(|error| format!("failed launch group census failed: {error}"))?
-                            .is_empty()
-                    }
-                    _ => return Err("failed launch has no supported group exit witness; cleanup is unconfirmed".into()),
-                };
-                if empty {
-                    return terminated;
-                }
-                if tokio::time::Instant::now() >= deadline {
-                    return Err("failed launch group did not exit within the cleanup bound".into());
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        }
-        .await;
-        self.settled(cleanup.clone());
-        cleanup
-    }
 }
 
 /// The session shell owner retains this future through cleanup receipt capture.
@@ -863,23 +790,6 @@ pub(super) fn isolated_environment_names() -> Vec<String> {
 #[cfg(not(windows))]
 pub(super) fn isolated_environment_names() -> Vec<String> {
     Vec::new()
-}
-
-#[cfg(windows)]
-pub(in crate::dogfood) fn allow_shell_environment(
-    command: &mut tokio::process::Command,
-) -> Result<(), String> {
-    let root = std::env::var_os("SystemRoot")
-        .ok_or_else(|| "SystemRoot is unavailable for the shell adapter".to_owned())?;
-    command.env("SystemRoot", root);
-    Ok(())
-}
-
-#[cfg(not(windows))]
-pub(in crate::dogfood) fn allow_shell_environment(
-    _command: &mut tokio::process::Command,
-) -> Result<(), String> {
-    Ok(())
 }
 
 pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

@@ -1,8 +1,8 @@
 //! Resolve installed command images without granting workspace PATH authority.
-use super::shell_environment::Environment;
+use super::Environment;
 use std::path::{Path, PathBuf};
 
-pub(super) fn resolve(
+pub(in crate::dogfood) fn resolve(
     program: &str,
     root: &Path,
     environment: &Environment,

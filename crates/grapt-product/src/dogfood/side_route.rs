@@ -1,6 +1,19 @@
 //! A side question uses an uncommitted conversation snapshot and ordinary provider I/O.
-use super::*;
-use grapt_api::u3a::{SideQuestionRequestDto, SideQuestionResponseDto};
+use std::sync::Arc;
+
+use grapt_api::u3a::{
+    ApplicationFuture, SessionLookupApplicationError, SideQuestionRequestDto,
+    SideQuestionResponseDto,
+};
+use grapt_types::SessionId;
+use serde_json::json;
+
+use super::{
+    context,
+    execution_types::TransientContext,
+    wire_dto::{invalid, static_dto},
+    ServerApplication,
+};
 
 impl ServerApplication {
     pub(crate) fn answer_side_question(
@@ -20,11 +33,7 @@ impl ServerApplication {
             }
             let executor = &executor.0;
             let text = executor
-                .transient_generate(
-                    session,
-                    prompt.to_owned(),
-                    execution::TransientContext::SideQuestion,
-                )
+                .transient_generate(session, prompt.to_owned(), TransientContext::SideQuestion)
                 .await
                 .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
             Ok(static_dto::<SideQuestionResponseDto>(json!({"text":text})))

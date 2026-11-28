@@ -1,9 +1,8 @@
 //! The registry supplies owned observations to the session-status owner.
-use super::*;
-use crate::dogfood::{
-    human_input::Waits,
-    session_status::{SessionStatusEmitter, StatusInputs},
-};
+use super::{LiveActiveExecutions, SessionStatusEmitter, Waits};
+use crate::dogfood::execution_types::StatusInputs;
+use grapt_types::{ExecutionId, SessionId};
+use std::sync::Arc;
 
 impl LiveActiveExecutions {
     pub(in crate::dogfood) fn status_emitter(&self) -> Option<&SessionStatusEmitter> {
@@ -52,11 +51,7 @@ impl LiveActiveExecutions {
         }
     }
 
-    pub(in crate::dogfood::execution) fn release_state(
-        &self,
-        session: &SessionId,
-        execution: &ExecutionId,
-    ) {
+    pub(in crate::dogfood) fn release_state(&self, session: &SessionId, execution: &ExecutionId) {
         let released = self.status_inputs(session, Some(execution));
         self.settle(session, execution);
         if let Some(released) = released {

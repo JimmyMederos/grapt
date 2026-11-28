@@ -1,5 +1,5 @@
 //! A published failure needs no fallback invalidation; its public text is unchanged.
-use super::execution::ExecutionRefusal;
+use super::execution_types::ExecutionRefusal;
 
 #[derive(Debug)]
 pub(super) enum ExecutionFailure {
@@ -27,7 +27,7 @@ impl ExecutionFailure {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{ExecutionFailure, ExecutionRefusal};
 
     #[test]
     fn publication_status_preserves_the_public_started_error_text() {

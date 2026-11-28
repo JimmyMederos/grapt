@@ -3,7 +3,7 @@ use std::future::Future;
 use std::process::ExitStatus;
 use std::time::Duration;
 
-use crate::dogfood::tools::ShellControl;
+use crate::dogfood::process_control::ShellControl;
 use grapt_runtime::ToolCancellation;
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::time::Instant;
@@ -149,7 +149,7 @@ async fn root_exited(child: &mut Child) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     {
-        crate::dogfood::tools::macos_cleanup::root_exited(child)
+        crate::dogfood::process_control::macos::root_exited(child)
             .await
             .map_err(|error| format!("configured helper exit observation failed: {error}"))
     }
@@ -182,7 +182,7 @@ async fn confirm(
             }
             #[cfg(target_os = "linux")]
             processkit::Mechanism::ProcessGroup => {
-                crate::dogfood::tools::group_running(
+                crate::dogfood::process_control::linux::group_running(
                     leader.ok_or("configured helper group leader identity is unavailable")?,
                     deadline,
                 )
@@ -190,7 +190,7 @@ async fn confirm(
             }
             #[cfg(target_os = "macos")]
             processkit::Mechanism::ProcessGroup => {
-                crate::dogfood::tools::macos_cleanup::group_running(
+                crate::dogfood::process_control::macos::group_running(
                     leader.ok_or("configured helper group leader identity is unavailable")?,
                     deadline,
                 )

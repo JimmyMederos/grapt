@@ -1,23 +1,30 @@
-use super::*;
-use grapt_inbox::WakeDisposition;
-
-use super::support::bounded_message;
+use super::{
+    locations,
+    prompt_extensions::compose_prompt_extensions,
+    wake_admission::should_execute,
+    wire_dto::{bounded_message, decode},
+    CatalogProjection,
+};
+use grapt_api::u3a::ProjectCurrentLocationQueryDto;
+use grapt_inbox::{AdmitOutcome, WakeDisposition};
+use grapt_types::ProjectId;
+use serde_json::json;
 
 #[test]
 fn empty_prompt_collections_remain_empty_and_content_is_never_discarded() {
     assert_eq!(
-        support::compose_prompt_extensions(&json!({"files":[], "agents":[]}), "hello".to_owned()),
+        compose_prompt_extensions(&json!({"files":[], "agents":[]}), "hello".to_owned()),
         Ok("hello".to_owned())
     );
     assert_eq!(
-        support::compose_prompt_extensions(
+        compose_prompt_extensions(
             &json!({"files":[{"uri":"data:image/png;base64,AA==","name":"image.png"}]}),
             "look".to_owned(),
         ),
         Ok("look\n\n[Image attached: image.png]".to_owned())
     );
     assert_eq!(
-        support::compose_prompt_extensions(
+        compose_prompt_extensions(
             &json!({"files":[{"uri":"file:///work/notes.txt","name":"notes.txt"}]}),
             "read".to_owned(),
         ),
@@ -29,7 +36,7 @@ fn empty_prompt_collections_remain_empty_and_content_is_never_discarded() {
         json!({"files":null}),
         json!({"metadata":{}}),
     ] {
-        assert!(support::compose_prompt_extensions(&value, "text".to_owned()).is_err());
+        assert!(compose_prompt_extensions(&value, "text".to_owned()).is_err());
     }
 }
 
@@ -81,7 +88,7 @@ async fn retained_location_refuses_invalid_or_unresolved_workspace_without_fallb
 #[test]
 fn seat_startup_metadata_is_a_closed_presentation_label_not_arbitrary_metadata() {
     assert_eq!(
-        support::compose_prompt_extensions(
+        compose_prompt_extensions(
             &json!({"metadata":{"origin":"seat-startup"}}),
             "packet".into()
         ),
@@ -92,9 +99,6 @@ fn seat_startup_metadata_is_a_closed_presentation_label_not_arbitrary_metadata()
         json!({"origin":"seat-startup","bypass":true}),
         json!({"origin":true}),
     ] {
-        assert!(
-            support::compose_prompt_extensions(&json!({"metadata":metadata}), "packet".into())
-                .is_err()
-        );
+        assert!(compose_prompt_extensions(&json!({"metadata":metadata}), "packet".into()).is_err());
     }
 }

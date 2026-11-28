@@ -1,5 +1,8 @@
-use super::*;
+use super::{LiveExecutor, LiveLocation, PromptPrincipal};
+use crate::dogfood::{execution_types::ExecutionRefusal, session_status::LiveActiveExecutions};
+use grapt_api::DogfoodEventHub;
 use grapt_session::execution::{Failure, Observation, Outcome};
+use grapt_types::{DeterministicAuthorities, ExecutionId, SessionId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ObservationPublication {
@@ -51,7 +54,7 @@ pub(super) fn start(
             &format!("session {session}: execution start could not be projected: {error}"),
         ),
     }
-    if let Some(status) = &location.active.status {
+    if let Some(status) = location.active.status_emitter() {
         if let Err(error) = status.publish_current(session, |snapshot| {
             location
                 .active
@@ -113,15 +116,6 @@ pub(super) fn record_config_notices(
             ignored.key,
             ignored.reason,
         );
-    }
-}
-
-impl ExecutionRefusal {
-    /// The product-authored reason, without the refusal's own label.
-    pub(super) fn reason(self) -> String {
-        match self {
-            Self::Compose(reason) | Self::Run(reason) | Self::PublishedFailure(reason) => reason,
-        }
     }
 }
 
@@ -464,7 +458,7 @@ pub(super) fn announce(
     }
     // Keep legacy terminal activity last; the revisioned detail is already
     // committed, and a failed live offer cannot swallow its lifecycle frame.
-    let status_published = active.status.as_ref().is_none_or(|status| {
+    let status_published = active.status_emitter().is_none_or(|status| {
         let result = status.publish_current(session, |snapshot| {
             active
                 .status_presentation(session, snapshot)
