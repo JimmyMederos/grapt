@@ -6,6 +6,9 @@
 use grapt_types::RealizedEnforcement;
 use std::path::PathBuf;
 
+mod policy;
+pub use policy::{NetworkAccess, Policy};
+
 mod process;
 pub use process::ProcessRequest;
 #[cfg(windows)]
@@ -24,26 +27,6 @@ mod seatbelt;
 #[cfg(target_os = "linux")]
 pub use linux::{Bwrap, LinuxInterrupts, PipedCommand};
 pub use seatbelt::Seatbelt;
-
-/// Network policy for the contained process and its descendants.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NetworkAccess {
-    Off,
-    On,
-}
-
-/// Native filesystem paths, resolved by the effect owner before spawning.
-/// Protected paths remain readable but cannot be written, even beneath a
-/// writable root; denied paths cannot be read either. Missing protected paths
-/// are valid so creating a new config file cannot evade the restriction.
-#[derive(Debug, Clone)]
-pub struct Policy {
-    pub readable_roots: Vec<PathBuf>,
-    pub writable_roots: Vec<PathBuf>,
-    pub protected_paths: Vec<PathBuf>,
-    pub denied_paths: Vec<PathBuf>,
-    pub network: NetworkAccess,
-}
 
 /// A native Windows command line, or POSIX shell source on Linux and macOS.
 /// Environment entries are explicit `NAME=VALUE` strings; nothing ambient is
@@ -187,19 +170,15 @@ impl ContainedShellSpawner for Mxc {
         targets: &[WriteTarget],
     ) -> Result<ContainedShell, SpawnFailure> {
         let mut request = request.clone();
-        request.policy = request
-            .policy
-            .with_write_targets(targets)
+        request.policy = write_target::apply_to_policy(&request.policy, targets)
             .map_err(|reason| SpawnFailure::refused(reason, false))?;
         request
             .validate()
             .map_err(|reason| SpawnFailure::refused(reason, false))?;
         #[cfg(windows)]
         {
-            native::spawn(&request).map(|child| ContainedShell {
-                child,
-                _write_targets: targets.to_vec(),
-            })
+            native::spawn(&request)
+                .map(|child| ContainedShell::new(Box::new(child), targets.to_vec()))
         }
         #[cfg(not(windows))]
         {
@@ -211,18 +190,47 @@ impl ContainedShellSpawner for Mxc {
     }
 }
 
+pub(crate) trait SandboxChild: Send {
+    fn wait(&mut self) -> std::io::Result<i32>;
+    fn try_wait(&mut self) -> std::io::Result<Option<i32>>;
+    fn kill(&mut self) -> std::io::Result<()>;
+    #[cfg(target_os = "linux")]
+    fn interrupt(&mut self) -> std::io::Result<()>;
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) type BoxedChild =
+    Box<dyn SandboxChild + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe>;
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub(crate) type BoxedChild = Box<dyn SandboxChild + Sync>;
+#[cfg(windows)]
+pub(crate) type BoxedChild = Box<dyn SandboxChild>;
+
 /// Opaque contained process. Blocking methods run on the terminal supervisor's
 /// thread; the adapter does not start another runtime or collect tool output.
 pub struct ContainedShell {
-    #[cfg(windows)]
-    child: native::Child,
-    #[cfg(target_os = "linux")]
-    child: linux::Child,
-    #[cfg(target_os = "macos")]
-    child: seatbelt::native::Child,
+    child: BoxedChild,
     // Fields drop in declaration order: native child cleanup precedes pins.
     _write_targets: Vec<WriteTarget>,
 }
+
+#[cfg(target_os = "macos")]
+const _: () = {
+    fn assert_traits<T: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
+    let _ = assert_traits::<ContainedShell>;
+};
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+const _: () = {
+    fn assert_sync<T: Send + Sync>() {}
+    let _ = assert_sync::<ContainedShell>;
+};
+
+#[cfg(windows)]
+const _: () = {
+    fn assert_send<T: Send>() {}
+    let _ = assert_send::<ContainedShell>;
+};
 
 impl std::fmt::Debug for ContainedShell {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -231,6 +239,18 @@ impl std::fmt::Debug for ContainedShell {
 }
 
 impl ContainedShell {
+    pub(crate) fn new(child: BoxedChild, write_targets: Vec<WriteTarget>) -> Self {
+        Self {
+            child,
+            _write_targets: write_targets,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn interrupt(&mut self) -> std::io::Result<()> {
+        self.child.interrupt()
+    }
+
     /// Available only after native process creation has succeeded.
     pub fn enforcement(&self) -> RealizedEnforcement {
         RealizedEnforcement::PlatformSandbox {
@@ -246,42 +266,15 @@ impl ContainedShell {
     }
 
     pub fn wait(&mut self) -> std::io::Result<i32> {
-        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-        {
-            self.child.wait()
-        }
-        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-        {
-            Err(std::io::Error::other(
-                "MXC child is unavailable on this platform",
-            ))
-        }
+        self.child.wait()
     }
 
     pub fn try_wait(&mut self) -> std::io::Result<Option<i32>> {
-        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-        {
-            self.child.try_wait()
-        }
-        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-        {
-            Err(std::io::Error::other(
-                "MXC child is unavailable on this platform",
-            ))
-        }
+        self.child.try_wait()
     }
 
     pub fn kill(&mut self) -> std::io::Result<()> {
-        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-        {
-            self.child.kill()
-        }
-        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-        {
-            Err(std::io::Error::other(
-                "MXC child is unavailable on this platform",
-            ))
-        }
+        self.child.kill()
     }
 }
 

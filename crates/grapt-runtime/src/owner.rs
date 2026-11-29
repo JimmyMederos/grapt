@@ -45,7 +45,7 @@ pub enum DurableFact {
         call: ToolCallId,
         tool: grapt_types::ToolDefinitionId,
         catalog: grapt_types::ToolSchemaVersion,
-        input: crate::tool_protocol::BoundedToolInput,
+        input: crate::budgets::BoundedToolInput,
     },
     /// A tool reached exactly one terminal state.
     ToolTerminal {

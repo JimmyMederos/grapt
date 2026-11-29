@@ -117,9 +117,7 @@ impl ContainedShellSpawner for Bwrap {
         targets: &[crate::WriteTarget],
     ) -> Result<ContainedShell, SpawnFailure> {
         let mut request = request.clone();
-        request.policy = request
-            .policy
-            .with_write_targets(targets)
+        request.policy = crate::write_target::apply_to_policy(&request.policy, targets)
             .map_err(|e| refused(e, false))?;
         request
             .validate()
@@ -228,15 +226,15 @@ impl ContainedShellSpawner for Bwrap {
                 .map_err(|e| refused(format!("Linux sandbox stderr forwarding failed: {e}"), true))
         })();
         match started {
-            Ok((forwarder, namespace)) => Ok(ContainedShell {
-                _write_targets: targets.to_vec(),
-                child: Child {
+            Ok((forwarder, namespace)) => Ok(ContainedShell::new(
+                Box::new(Child {
                     process,
                     namespace,
                     forwarder: Some(forwarder),
                     mounts: Some(mounts),
-                },
-            }),
+                }),
+                targets.to_vec(),
+            )),
             Err(error) => {
                 let _kill = process.kill();
                 let _wait = process.wait();
@@ -309,20 +307,20 @@ pub(super) struct Child {
     mounts: Option<mounts::Mounts>,
 }
 
-impl Child {
+impl crate::SandboxChild for Child {
     fn interrupt(&mut self) -> std::io::Result<()> {
         match rustix::process::pidfd_send_signal(&self.namespace, rustix::process::Signal::INT) {
             Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
             Err(error) => Err(error.into()),
         }
     }
-    pub fn wait(&mut self) -> std::io::Result<i32> {
+    fn wait(&mut self) -> std::io::Result<i32> {
         let status = self.process.wait()?;
         self.join_stderr()?;
         self.mounts.take();
         Ok(status)
     }
-    pub fn try_wait(&mut self) -> std::io::Result<Option<i32>> {
+    fn try_wait(&mut self) -> std::io::Result<Option<i32>> {
         let status = self.process.try_wait()?;
         if status.is_some() {
             self.join_stderr()?;
@@ -330,7 +328,7 @@ impl Child {
         }
         Ok(status)
     }
-    pub fn kill(&mut self) -> std::io::Result<()> {
+    fn kill(&mut self) -> std::io::Result<()> {
         // Killing namespace PID 1 stops every contained descendant, including
         // commands that moved into another process group. Keep the monitor
         // alive to reap the namespace and release its native target leases.
@@ -339,7 +337,9 @@ impl Child {
             Err(error) => Err(error.into()),
         }
     }
+}
 
+impl Child {
     fn join_stderr(&mut self) -> std::io::Result<()> {
         if let Some(forwarder) = self.forwarder.take() {
             forwarder.join().map_err(|_| {
@@ -353,7 +353,7 @@ impl Child {
 impl Drop for Child {
     fn drop(&mut self) {
         if !matches!(self.process.try_wait(), Ok(Some(_))) {
-            let _kill = self.kill();
+            let _kill = crate::SandboxChild::kill(self);
             let _wait = self.process.wait();
         }
         let _joined = self.join_stderr();

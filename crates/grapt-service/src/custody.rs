@@ -32,82 +32,8 @@
 
 use std::num::{NonZeroU32, NonZeroU64};
 
-use crate::operator::OperatorRefusal;
-
-/// What kind of thing a declared artifact is.
-///
-/// Closed, and the closure is the point: two of these variants are inadmissible,
-/// and they exist so that an inadmissible artifact has to be **named** rather
-/// than being unrepresentable. A law nothing can express is a law nothing can
-/// witness — the same reasoning the landed [`crate::BoundProvenance`] applies to
-/// its two inadmissible sources.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum ArtifactClass {
-    /// The run's own receipt: window, caps observed, phases entered, outcomes.
-    RunReceipt,
-    /// A recorded owner mapping and its refusal, with no wire read in it.
-    OwnerMapping,
-    /// Status codes, header names and body **digests** for the exercised
-    /// operations. Admissible precisely because it is shape and status, never
-    /// content.
-    ShapeAndStatusObservation,
-    /// A cleanup enumeration: what was present, by path, with its mtime.
-    CleanupEnumeration,
-    /// Response body content from a session listing. **Inadmissible.** Session
-    /// bodies are workspace state; comparing them would record a data
-    /// difference as an engine difference, and retaining them would put a
-    /// user's workspace content in a run receipt.
-    SessionBodyContent,
-    /// A service registration file. **Inadmissible.** Every registration
-    /// observed on this host carries a `password` field, so copying one moves a
-    /// credential into the evidence tree.
-    CredentialBearingRegistration,
-}
-
-impl ArtifactClass {
-    pub fn label(self) -> &'static str {
-        match self {
-            ArtifactClass::RunReceipt => "run-receipt",
-            ArtifactClass::OwnerMapping => "owner-mapping",
-            ArtifactClass::ShapeAndStatusObservation => "shape-and-status-observation",
-            ArtifactClass::CleanupEnumeration => "cleanup-enumeration",
-            ArtifactClass::SessionBodyContent => "session-body-content",
-            ArtifactClass::CredentialBearingRegistration => "credential-bearing-registration",
-        }
-    }
-
-    pub fn from_label(label: &str) -> Option<Self> {
-        ArtifactClass::ALL
-            .into_iter()
-            .find(|candidate| candidate.label() == label)
-    }
-
-    /// Whether an artifact of this class may be retained at all.
-    ///
-    /// Stated as a property of the class rather than checked at the call site,
-    /// so a seventh class cannot be added without a reviewer deciding which side
-    /// of this line it falls on.
-    pub fn is_retainable(self) -> bool {
-        match self {
-            ArtifactClass::RunReceipt
-            | ArtifactClass::OwnerMapping
-            | ArtifactClass::ShapeAndStatusObservation
-            | ArtifactClass::CleanupEnumeration => true,
-            ArtifactClass::SessionBodyContent | ArtifactClass::CredentialBearingRegistration => {
-                false
-            }
-        }
-    }
-
-    pub const ALL: [ArtifactClass; 6] = [
-        ArtifactClass::RunReceipt,
-        ArtifactClass::OwnerMapping,
-        ArtifactClass::ShapeAndStatusObservation,
-        ArtifactClass::CleanupEnumeration,
-        ArtifactClass::SessionBodyContent,
-        ArtifactClass::CredentialBearingRegistration,
-    ];
-}
+use crate::operator_refusal::OperatorRefusal;
+pub use crate::vocabulary::ArtifactClass;
 
 /// One artifact a run declares it will retain.
 #[derive(Debug, Clone, PartialEq, Eq)]

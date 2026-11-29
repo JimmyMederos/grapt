@@ -52,7 +52,7 @@ impl ToolRunner for NeverTools {
         &self,
         _call: ToolCallId,
         _tool: String,
-        _input: crate::tool_protocol::BoundedToolInput,
+        _input: crate::budgets::BoundedToolInput,
     ) -> BoxFuture<'static, ToolTerminalOutcome> {
         panic!("provider-hosted tools must not enter the local tool runner")
     }
@@ -67,7 +67,7 @@ impl ToolRunner for SignalledTools {
         &self,
         _call: ToolCallId,
         _tool: String,
-        _input: crate::tool_protocol::BoundedToolInput,
+        _input: crate::budgets::BoundedToolInput,
     ) -> BoxFuture<'static, ToolTerminalOutcome> {
         let completed = Arc::clone(&self.completed);
         Box::pin(async move {
@@ -115,7 +115,7 @@ impl ToolRunner for NeverReturningTools {
         &self,
         _call: ToolCallId,
         _tool: String,
-        _input: crate::tool_protocol::BoundedToolInput,
+        _input: crate::budgets::BoundedToolInput,
     ) -> BoxFuture<'static, ToolTerminalOutcome> {
         Box::pin(std::future::pending())
     }
@@ -130,7 +130,7 @@ impl ToolRunner for InputRecordingTools {
         &self,
         _call: ToolCallId,
         _tool: String,
-        input: crate::tool_protocol::BoundedToolInput,
+        input: crate::budgets::BoundedToolInput,
     ) -> BoxFuture<'static, ToolTerminalOutcome> {
         let observed = Arc::clone(&self.observed);
         let input = input.as_bytes().to_vec();

@@ -64,12 +64,15 @@
 mod bounds;
 mod controller;
 mod differential;
+mod differential_refusal;
 pub mod installation;
 pub mod launcher_environment;
+mod operator_refusal;
 mod receipt;
 mod registration;
 mod selection;
 mod store;
+mod vocabulary;
 
 pub use bounds::{BoundProvenance, HostBoundName, RecordedBound, RecordedHostBounds};
 pub use controller::{

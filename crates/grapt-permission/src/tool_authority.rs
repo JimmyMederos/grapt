@@ -8,6 +8,15 @@ use tokio::sync::oneshot;
 
 pub const MAX_PENDING_TOOL_PERMISSIONS: usize = 64;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionCreateEffect {
+    Ask,
+    Allow,
+    /// A narrowing authority (the Session's preset, the owner floor, or
+    /// configuration) refuses the action; no approval can lift it.
+    Deny,
+}
+
 #[derive(Debug)]
 struct ToolEffectLease(CapabilityId);
 
@@ -189,12 +198,12 @@ impl ToolPermissionAuthority {
 
     pub(crate) fn begin(
         &self,
-        effect: crate::service::PermissionCreateEffect,
+        effect: PermissionCreateEffect,
         permission: PermissionId,
         session: SessionId,
         capability: CapabilityId,
     ) -> Result<PendingToolEffect, ToolAuthorizationError> {
-        if effect == crate::service::PermissionCreateEffect::Allow {
+        if effect == PermissionCreateEffect::Allow {
             let (sender, receiver) = oneshot::channel();
             let _ = sender.send(Ok(ToolEffectLease(capability)));
             return Ok(PendingToolEffect {
@@ -303,7 +312,7 @@ mod tests {
         let permission: PermissionId = id("per_once");
         let session: SessionId = id("ses_once");
         let pending = authority.begin(
-            crate::service::PermissionCreateEffect::Ask,
+            PermissionCreateEffect::Ask,
             permission.clone(),
             session.clone(),
             capability(),
@@ -343,7 +352,7 @@ mod tests {
         let authority = ToolPermissionAuthority::default();
         let expected = capability();
         let pending = authority.begin(
-            crate::service::PermissionCreateEffect::Allow,
+            PermissionCreateEffect::Allow,
             id("per_preapproved"),
             id("ses_preapproved"),
             expected.clone(),
@@ -359,7 +368,7 @@ mod tests {
         let permission: PermissionId = id("per_reject");
         let session: SessionId = id("ses_reject");
         let pending = authority.begin(
-            crate::service::PermissionCreateEffect::Ask,
+            PermissionCreateEffect::Ask,
             permission.clone(),
             session,
             capability(),
@@ -390,7 +399,7 @@ mod tests {
         let permission: PermissionId = id("per_cancelled");
         let session: SessionId = id("ses_cancelled");
         let pending = authority.begin(
-            crate::service::PermissionCreateEffect::Ask,
+            PermissionCreateEffect::Ask,
             permission.clone(),
             session.clone(),
             capability(),

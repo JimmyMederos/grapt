@@ -44,7 +44,7 @@
       "package": "grapt-platform",
       "test_target": "__lib__",
       "test": "credential::tests::a_configured_credential_source_cannot_widen_where_the_platform_reads",
-      "file": "crates/grapt-platform/src/credential.rs",
+      "file": "crates/grapt-platform/src/config.rs",
       "old": "        plain.then(|| Self(name.to_owned()))",
       "new": "        let _ = plain; // MUTATED: DUB04\n        Some(Self(name.to_owned()))",
       "red": "credential source \"../elsewhere.credential\" was admitted"

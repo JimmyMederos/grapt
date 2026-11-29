@@ -13,6 +13,8 @@
 //! event + projects the `form_request` row inside ONE immediate transaction
 //! via `append_within`.
 
+mod global;
+
 use grapt_store::{
     AggregateId, AppendInput, EventStore, GovernedTransaction, HeldWriters, ProjectionId,
     Projector, ProjectorError, WriteError,

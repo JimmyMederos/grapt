@@ -1,3 +1,4 @@
+pub use crate::model::JournalError;
 use crate::model::{ProviderRefusal, ReconciledState, MAX_CHECKPOINT_LANES, MAX_JOURNAL_BYTES};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
@@ -351,26 +352,4 @@ fn validate_applying(record: &ApplyingRestore) -> Result<(), JournalError> {
         }
     }
     Ok(())
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum JournalError {
-    #[error("restore journal root is not a preprovisioned ordinary directory")]
-    RootNotProvisioned,
-    #[error("restore journal is unavailable")]
-    Unavailable,
-    #[error("restore journal record is missing")]
-    Missing,
-    #[error("restore journal record is corrupt")]
-    Corrupt,
-    #[error(
-        "restore journal initial record is incomplete; a fresh validated restore plan is required"
-    )]
-    Incomplete,
-    #[error("restore journal record exceeds its bound")]
-    OverBound,
-    #[error("restore journal already has a durable owner")]
-    Busy,
-    #[error("restore journal transition conflicts with durable state")]
-    Conflict,
 }

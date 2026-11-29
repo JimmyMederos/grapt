@@ -20,6 +20,9 @@ use grapt_types::{
 };
 
 use crate::config::CredentialGrant;
+pub use crate::config::CredentialSourceName;
+#[cfg(test)]
+use crate::config::CREDENTIAL_FILE;
 
 /// Finite capture ceiling for provider credentials.
 ///
@@ -30,7 +33,6 @@ use crate::config::CredentialGrant;
 pub const MAX_CREDENTIAL_BYTES: usize = 4 * 1_024;
 const MAX_STORED_CREDENTIAL_BYTES: usize =
     grapt_login::profile_security::stored_bound(MAX_CREDENTIAL_BYTES);
-const CREDENTIAL_FILE: &str = "provider.credential";
 
 mod adc;
 mod aws;
@@ -39,40 +41,6 @@ mod connection_use;
 mod renewal;
 mod vault;
 pub use renewal::ReloadableCredentialAuthority;
-
-/// A validated credential source file name directly inside the service root.
-///
-/// Configuration may name WHICH bounded local input carries a second account's
-/// credential; it may never name where the platform is allowed to read. A
-/// separator, drive prefix, parent hop, dotfile or foreign suffix is refused
-/// here, before any path is built, so the exact-source identity checks in
-/// [`open_exact_source`] keep the same meaning they had for the one fixed name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CredentialSourceName(String);
-
-impl CredentialSourceName {
-    /// The established primary input, unchanged from the single-account form.
-    pub(crate) fn primary() -> Self {
-        Self(CREDENTIAL_FILE.to_owned())
-    }
-
-    pub(crate) fn new(name: &str) -> Option<Self> {
-        let plain = !name.is_empty()
-            && name.len() <= 64
-            && name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-            && !name.starts_with('.')
-            && !name.contains("..")
-            && !name.contains([':', '/', '\\'])
-            && name.ends_with(".credential");
-        plain.then(|| Self(name.to_owned()))
-    }
-
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-}
 
 #[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -767,11 +735,13 @@ mod tests {
             );
         }
         assert_eq!(
-            CredentialSourceName::new("openrouter.credential"),
-            Some(CredentialSourceName("openrouter.credential".to_owned()))
+            CredentialSourceName::new("openrouter.credential")
+                .as_ref()
+                .map(CredentialSourceName::as_str),
+            Some("openrouter.credential")
         );
         assert_eq!(
-            CredentialSourceName::new(CREDENTIAL_FILE),
+            CredentialSourceName::new(crate::config::CREDENTIAL_FILE),
             Some(CredentialSourceName::primary())
         );
     }

@@ -2,7 +2,7 @@
 //! Copyright 2025 OpenAI.
 //! Apache-2.0. Modified: existing native objects only, identity revalidation,
 //! protected-resource exclusions and no implicit parent-directory grants.
-use crate::Policy;
+use crate::policy::Policy;
 use same_file::Handle;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -186,34 +186,32 @@ fn open_identity(path: &Path) -> std::io::Result<Handle> {
     }
 }
 
-impl Policy {
-    /// Native adapters retain the targets through binding and child lifetime.
-    /// Never export the amended paths as standalone authority to another owner.
-    pub(crate) fn with_write_targets(&self, targets: &[WriteTarget]) -> Result<Self, String> {
-        if targets.len() > 128 {
-            return Err("Sandbox write targets exceed 128 paths".into());
-        }
-        let mut policy = self.clone();
-        for target in targets {
-            let current = WriteTarget::resolve(self, target.path())?;
-            if current.path != target.path || current.identity != target.identity {
-                return Err("Sandbox write target changed; request approval again".into());
-            }
-            if policy.writable_roots.contains(&target.path) {
-                continue;
-            }
-            if policy.readable_roots.len()
-                + policy.writable_roots.len()
-                + policy.protected_paths.len()
-                + policy.denied_paths.len()
-                >= 128
-            {
-                return Err("Sandbox policy exceeds 128 paths".into());
-            }
-            policy.writable_roots.push(target.path.clone());
-        }
-        Ok(policy)
+/// Native adapters retain the targets through binding and child lifetime.
+/// Never export the amended paths as standalone authority to another owner.
+pub(crate) fn apply_to_policy(policy: &Policy, targets: &[WriteTarget]) -> Result<Policy, String> {
+    if targets.len() > 128 {
+        return Err("Sandbox write targets exceed 128 paths".into());
     }
+    let mut amended = policy.clone();
+    for target in targets {
+        let current = WriteTarget::resolve(policy, target.path())?;
+        if current.path != target.path || current.identity != target.identity {
+            return Err("Sandbox write target changed; request approval again".into());
+        }
+        if amended.writable_roots.contains(&target.path) {
+            continue;
+        }
+        if amended.readable_roots.len()
+            + amended.writable_roots.len()
+            + amended.protected_paths.len()
+            + amended.denied_paths.len()
+            >= 128
+        {
+            return Err("Sandbox policy exceeds 128 paths".into());
+        }
+        amended.writable_roots.push(target.path.clone());
+    }
+    Ok(amended)
 }
 
 fn validate_path(path: &Path) -> Result<(), String> {

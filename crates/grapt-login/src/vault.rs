@@ -166,11 +166,29 @@ impl VaultSecret {
     ) -> Result<Self, VaultError> {
         material::watsonx(key, token).map(|value| Self(Secret::new(value)))
     }
-    pub fn oauth(tokens: crate::chatgpt::Tokens) -> Result<Self, VaultError> {
+    pub fn oauth(tokens: Tokens) -> Result<Self, VaultError> {
         material::oauth(tokens).map(|value| Self(Secret::new(value)))
     }
     pub fn expose(&self) -> CredentialView<'_> {
         self.0.expose().view()
+    }
+}
+
+/// A signed-in account's tokens. `Debug` never shows a token.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Tokens {
+    pub access: String,
+    pub refresh: String,
+    pub expires_at: grapt_types::Timestamp,
+    pub account: String,
+}
+
+impl std::fmt::Debug for Tokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tokens")
+            .field("expires_at", &self.expires_at)
+            .field("account", &self.account)
+            .finish_non_exhaustive()
     }
 }
 

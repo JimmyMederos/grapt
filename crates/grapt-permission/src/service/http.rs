@@ -59,14 +59,7 @@ pub struct PermissionHttpPage {
     pub has_more: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PermissionCreateEffect {
-    Ask,
-    Allow,
-    /// A narrowing authority (the Session's preset, the owner floor, or
-    /// configuration) refuses the action; no approval can lift it.
-    Deny,
-}
+pub use crate::tool_authority::PermissionCreateEffect;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionHttpReply {

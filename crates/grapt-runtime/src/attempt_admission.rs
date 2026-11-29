@@ -23,6 +23,28 @@ use grapt_types::InterruptionSource;
 
 type ReaderFactory<R> = Box<dyn FnOnce() -> R + Send>;
 
+/// Payload-free diagnosis of the context operation currently being prepared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextPreparationStage {
+    Context,
+    Lifecycle,
+    Continuity,
+    NativeMail,
+    Request,
+}
+
+impl ContextPreparationStage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Context => "context",
+            Self::Lifecycle => "lifecycle",
+            Self::Continuity => "continuity",
+            Self::NativeMail => "native-mail",
+            Self::Request => "request",
+        }
+    }
+}
+
 /// Closed pre-provider refusal. It is operational truth, not an effect result.
 ///
 /// The U2 variants below are the production provider source failing closed:
@@ -52,9 +74,7 @@ pub enum AttemptAdmissionRefusal {
     },
     /// Context preparation exhausted its inactivity budget before a provider opened.
     #[error("context preparation timed out at {stage:?}; send a follow-up prompt to retry")]
-    ContextPreparationTimedOut {
-        stage: crate::step::ContextPreparationStage,
-    },
+    ContextPreparationTimedOut { stage: ContextPreparationStage },
     /// No attempt exists yet; the owning Step may perform its bounded rebuild.
     #[error("context requires compaction before provider admission: {trigger:?}")]
     CompactionRequired {

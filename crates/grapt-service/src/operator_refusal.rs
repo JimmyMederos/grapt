@@ -1,7 +1,115 @@
-use super::{
-    ArtifactClass, BoundaryKind, DifferentialMatrix, DifferentialRefusal, EntrypointCapability,
-    Error, EvidenceTier, NegativeControl, Operation, OwnerCoordinate, RetainedSource, RunPhase,
+//! Entrypoint capability and closed refusal vocabulary for the operator contract.
+
+use thiserror::Error;
+
+use crate::differential_refusal::DifferentialRefusal;
+use crate::tier::EvidenceTier;
+use crate::vocabulary::{
+    ArtifactClass, BoundaryKind, DifferentialMatrix, NegativeControl, Operation, OwnerCoordinate,
+    RetainedSource, RunPhase,
 };
+
+/// What the Rust engine's entrypoint actually serves.
+///
+/// Closed, and ordered by capability. The middle variant is the ruled scope of
+/// the first entrypoint lane: exactly one served route, health, with a negative
+/// control proving a second product route fails the gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum EntrypointCapability {
+    /// No entrypoint. The state at this canonical: zero binary targets, no
+    /// product route, and every request refused by the credential ruling.
+    NoHostRuns,
+    /// One route: `v2.health.get`. The first entrypoint lane's ruled scope.
+    ExactlyOneHealthRoute,
+    /// Health plus the session listing. Requires a separately reviewed session
+    /// route lane; it does not exist today and is named so the law that depends
+    /// on it can be stated and witnessed now.
+    HealthAndSessionList,
+}
+
+impl EntrypointCapability {
+    pub fn label(self) -> &'static str {
+        match self {
+            EntrypointCapability::NoHostRuns => "no-host-runs",
+            EntrypointCapability::ExactlyOneHealthRoute => "exactly-one-health-route",
+            EntrypointCapability::HealthAndSessionList => "health-and-session-list",
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        EntrypointCapability::ALL
+            .into_iter()
+            .find(|candidate| candidate.label() == label)
+    }
+
+    /// The operations this entrypoint serves.
+    pub fn serves(self) -> &'static [Operation] {
+        match self {
+            EntrypointCapability::NoHostRuns => &[],
+            EntrypointCapability::ExactlyOneHealthRoute => &[Operation::HealthGet],
+            EntrypointCapability::HealthAndSessionList => {
+                &[Operation::HealthGet, Operation::SessionList]
+            }
+        }
+    }
+
+    /// Whether this entrypoint can serve a matrix's landed minimum subset.
+    ///
+    /// # The contradiction this law exists to hold
+    ///
+    /// Three of the four landed minimum subsets name `v2.session.list`. The
+    /// first entrypoint lane is scoped to serve **exactly one** operation. Both
+    /// decisions are defensible alone; together they mean an entrypoint-scoped
+    /// engine can never satisfy the differential or sleep/resume matrices, and
+    /// the long-session matrix has no operation at all. Only `restart`, whose
+    /// minimum is health alone, survives.
+    ///
+    /// The resolution ruled for this lane is to scope the run to `restart` and
+    /// leave the subsets untouched — so this function **reads** the landed
+    /// subsets and refuses, rather than narrowing them. Amending a minimum
+    /// subset would delete the law that makes the differential mean anything,
+    /// and that law is not this lane's to delete.
+    ///
+    /// The missing operations are reported in the landed subset's own order, so
+    /// a refusal names them the way the contract enumerates them rather than the
+    /// way this function happened to iterate.
+    pub fn satisfies(self, matrix: DifferentialMatrix) -> Result<(), OperatorRefusal> {
+        let served = self.serves();
+        let missing: Vec<Operation> = matrix
+            .minimum_subset()
+            .iter()
+            .copied()
+            .filter(|required| !served.contains(required))
+            .collect();
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(OperatorRefusal::MatrixUnservableAtEntrypoint {
+                matrix,
+                entrypoint: self,
+                missing,
+            })
+        }
+    }
+
+    /// Every matrix this entrypoint can serve, in the landed declaration order.
+    ///
+    /// Derived by asking [`satisfies`](Self::satisfies) about each matrix rather
+    /// than by a second hand-written table. A table would be a place for this
+    /// lane's answer to drift from R4D-2A's subsets.
+    pub fn servable_matrices(self) -> Vec<DifferentialMatrix> {
+        DifferentialMatrix::ALL
+            .into_iter()
+            .filter(|matrix| self.satisfies(*matrix).is_ok())
+            .collect()
+    }
+
+    pub const ALL: [EntrypointCapability; 3] = [
+        EntrypointCapability::NoHostRuns,
+        EntrypointCapability::ExactlyOneHealthRoute,
+        EntrypointCapability::HealthAndSessionList,
+    ];
+}
 
 /// Why the operator contract refused.
 ///

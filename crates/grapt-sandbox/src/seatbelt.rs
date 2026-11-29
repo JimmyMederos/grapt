@@ -147,12 +147,8 @@ impl ContainedShellSpawner for Seatbelt {
         let profile = profile::prepare(&request.policy).map_err(|reason| refused(reason, false))?;
         #[cfg(target_os = "macos")]
         {
-            native::spawn(&self.executable, &self.helper, request, profile).map(|child| {
-                ContainedShell {
-                    child,
-                    _write_targets: Vec::new(),
-                }
-            })
+            native::spawn(&self.executable, &self.helper, request, profile)
+                .map(|child| ContainedShell::new(Box::new(child), Vec::new()))
         }
         #[cfg(not(target_os = "macos"))]
         {

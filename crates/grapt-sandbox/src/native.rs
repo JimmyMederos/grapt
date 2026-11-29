@@ -37,6 +37,18 @@ impl Child {
     }
 }
 
+impl crate::SandboxChild for Child {
+    fn wait(&mut self) -> std::io::Result<i32> {
+        Child::wait(self)
+    }
+    fn try_wait(&mut self) -> std::io::Result<Option<i32>> {
+        Child::try_wait(self)
+    }
+    fn kill(&mut self) -> std::io::Result<()> {
+        Child::kill(self)
+    }
+}
+
 fn supported_host() -> Result<(), SpawnFailure> {
     use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
     let version = RegKey::predef(HKEY_LOCAL_MACHINE)

@@ -40,6 +40,7 @@
 //! `secode-artifact/id/2`: a structural change to what identity covers has to be
 //! a visible version bump, not a silent re-hash.
 
+mod carry;
 mod commit;
 mod initialization;
 mod memory;

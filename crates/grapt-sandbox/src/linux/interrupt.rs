@@ -43,7 +43,7 @@ impl LinuxInterrupts {
             }
             match self.pending() {
                 Some(signal_hook::consts::SIGTERM) => child.kill()?,
-                Some(_) => child.child.interrupt()?,
+                Some(_) => child.interrupt()?,
                 None => {}
             }
         }

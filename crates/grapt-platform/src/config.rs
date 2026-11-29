@@ -38,6 +38,42 @@ impl BuildAttribution {
     }
 }
 
+pub(crate) const CREDENTIAL_FILE: &str = "provider.credential";
+
+/// A validated credential source file name directly inside the service root.
+///
+/// Configuration may name WHICH bounded local input carries a second account's
+/// credential; it may never name where the platform is allowed to read. A
+/// separator, drive prefix, parent hop, dotfile or foreign suffix is refused
+/// here, before any path is built, so the exact-source identity checks keep
+/// the same meaning they had for the one fixed name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialSourceName(String);
+
+impl CredentialSourceName {
+    /// The established primary input, unchanged from the single-account form.
+    pub(crate) fn primary() -> Self {
+        Self(CREDENTIAL_FILE.to_owned())
+    }
+
+    pub(crate) fn new(name: &str) -> Option<Self> {
+        let plain = !name.is_empty()
+            && name.len() <= 64
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+            && !name.starts_with('.')
+            && !name.contains("..")
+            && !name.contains([':', '/', '\\'])
+            && name.ends_with(".credential");
+        plain.then(|| Self(name.to_owned()))
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// The exact non-secret grant bound to the local dogfood credential source.
 ///
 /// Fields and construction stay private to the platform configuration owner.
@@ -56,7 +92,7 @@ pub struct CredentialGrant {
     version: CredentialVersion,
     placement: CredentialPlacement,
     storage: CredentialStorageMode,
-    source: crate::credential::CredentialSourceName,
+    source: CredentialSourceName,
     credential_format: grapt_connections::store::CredentialFormat,
     /// The environment variable a `ProcessEnvironment` grant reads (J01): a
     /// name only; the value is read when the credential loads.
@@ -99,7 +135,7 @@ impl CredentialGrant {
 
     /// Which bounded local input this grant's secret is read from. Crate-private
     /// so a downstream caller cannot redirect a grant at another file.
-    pub(crate) fn source(&self) -> &crate::credential::CredentialSourceName {
+    pub(crate) fn source(&self) -> &CredentialSourceName {
         &self.source
     }
 
@@ -263,7 +299,7 @@ struct AccountSpec {
     label: Option<String>,
     routing: RoutingRequest,
     protocol_family: ProtocolFamily,
-    credential_source: crate::credential::CredentialSourceName,
+    credential_source: CredentialSourceName,
     credential_format: grapt_connections::store::CredentialFormat,
     /// `Some(NAME)` when the credential is the user's exported variable NAME
     /// (`provider.credential: "env:NAME"`, J01); the profile holds only the

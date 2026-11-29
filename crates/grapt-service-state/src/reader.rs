@@ -1,8 +1,38 @@
 //! Current-owner selection precedes revision ordering, including after restart.
-use super::*;
-use grapt_session::execution as observations;
-use grapt_types::SessionId;
+use crate::{Action, Kind, Reason, Snapshot, State};
+use grapt_session::execution::{self, self as observations};
+use grapt_session::CommittedPosition;
+use grapt_types::{ExecutionId, SessionId};
 use rusqlite::{OptionalExtension, ToSql};
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Data {
+    #[serde(rename = "sessionID")]
+    pub(crate) session: String,
+    #[serde(rename = "executionID")]
+    pub(crate) execution: String,
+    pub(crate) state: State,
+}
+
+/// Decode the owned journal payload at the read boundary.
+fn decode(raw: &str, session: &SessionId, position: CommittedPosition) -> Result<Snapshot, String> {
+    let data: Data = serde_json::from_str(raw).map_err(|error| error.to_string())?;
+    if data.session != session.as_str() {
+        return Err("session status names a different session".into());
+    }
+    data.state.validate()?;
+    if data.state.kind == Kind::Idle {
+        return Err("an owned session status cannot be idle".into());
+    }
+    let execution =
+        ExecutionId::new(data.execution).ok_or("session status execution is invalid")?;
+    Ok(Snapshot {
+        position,
+        execution: Some(execution),
+        state: data.state,
+    })
+}
 
 // One statement fixes the owner and its observation at the same SQLite snapshot.
 const CURRENT: &str = "WITH owner AS (
@@ -115,7 +145,7 @@ pub fn read(connection: &rusqlite::Connection, session: &SessionId) -> Result<Sn
         return unstarted(connection, session);
     };
     let execution = if owner.kind == "session.status.started.1" {
-        journal::decode(&owner.raw, session, owner.position)?
+        decode(&owner.raw, session, owner.position)?
             .execution
             .ok_or("session status owner is absent")?
     } else {
@@ -136,7 +166,7 @@ pub fn read(connection: &rusqlite::Connection, session: &SessionId) -> Result<Sn
         row.kind.as_str(),
         "session.status.started.1" | "session.status.changed.1"
     ) {
-        return journal::decode(&row.raw, session, row.position);
+        return decode(&row.raw, session, row.position);
     }
     lifecycle(connection, session, &execution, row)
 }

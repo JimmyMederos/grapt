@@ -304,7 +304,7 @@ pub(super) fn spawn_tool<T: ToolRunner>(
     mut cancel: watch::Receiver<Option<AttemptCancelCause>>,
     call: ToolCallId,
     tool: String,
-    input: crate::tool_protocol::BoundedToolInput,
+    input: crate::budgets::BoundedToolInput,
     residency: Residency,
     // The attempt that admitted this call, from the loop that owns it. Carried
     // so the executor can name WHICH dispatch raised a nested effect; the

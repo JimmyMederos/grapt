@@ -41,36 +41,28 @@
 //! exactly as that lane carries R4D-1's, so there is one vocabulary per fact
 //! across all three lanes.
 
-use thiserror::Error;
-
-use crate::attribution::{ComparisonScope, OwnerCoordinate, RetainedOwnerMapping, RetainedSource};
+use crate::attribution::{ComparisonScope, RetainedOwnerMapping};
 use crate::bounds::RecordedHostBounds;
-use crate::custody::{
-    ArtifactClass, ArtifactCustody, EngineProcessCount, KillDiscipline, TimeoutBudget,
-};
-use crate::differential::{
-    DifferentialMatrix, DifferentialPlan, DifferentialRefusal, MatrixEvidence, Operation,
-    OperationSubset,
-};
+use crate::custody::{ArtifactCustody, EngineProcessCount, KillDiscipline, TimeoutBudget};
+use crate::differential::{DifferentialMatrix, DifferentialPlan, MatrixEvidence, OperationSubset};
 use crate::receipt::{AdmittedDifferential, SelectorState};
 use crate::tier::{EvidenceTier, RunAuthorization, TierCaps};
 
-mod capability;
 mod phase;
 mod plan;
-mod refusal;
 
-pub use capability::{BoundaryKind, EntrypointCapability, NegativeControl};
+pub use crate::operator_refusal::{EntrypointCapability, OperatorRefusal};
+pub use crate::vocabulary::{BoundaryKind, NegativeControl};
 pub use phase::{ComponentReceipt, GateConclusion, PhaseGate, RunPhase};
 pub use plan::{
     construct_differential_plan, DifferentialConstruction, HostBoundsSource, OperatorPlan,
     OperatorPlanParts,
 };
-pub use refusal::OperatorRefusal;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ArtifactClass, DifferentialRefusal, Operation, OwnerCoordinate, RetainedSource};
 
     #[test]
     fn only_the_restart_matrix_survives_a_one_route_entrypoint() {

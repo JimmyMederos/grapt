@@ -69,6 +69,29 @@ pub const PROVIDER_CHANNEL_CAPACITY: usize = 64;
 /// deadlocks.
 pub const TOOL_CHANNEL_CAPACITY: usize = TOOL_TERMINAL_CAPACITY;
 
+/// Checked tool input. The executor never receives an unbounded input string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundedToolInput(Box<[u8]>);
+
+impl BoundedToolInput {
+    pub fn new(bytes: Vec<u8>) -> Result<Self, ToolInputTooLarge> {
+        if bytes.len() > TOOL_INPUT_MAX_BYTES {
+            return Err(ToolInputTooLarge { bytes: bytes.len() });
+        }
+        Ok(Self(bytes.into_boxed_slice()))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("tool input is {bytes} bytes; the limit is {TOOL_INPUT_MAX_BYTES}")]
+pub struct ToolInputTooLarge {
+    pub bytes: usize,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

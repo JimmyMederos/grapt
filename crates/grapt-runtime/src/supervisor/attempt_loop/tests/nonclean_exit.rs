@@ -34,7 +34,7 @@ impl ToolRunner for ApprovalTools {
         &self,
         _call: ToolCallId,
         _tool: String,
-        _input: crate::tool_protocol::BoundedToolInput,
+        _input: crate::budgets::BoundedToolInput,
     ) -> BoxFuture<'static, ToolTerminalOutcome> {
         let waiting = Arc::clone(&self.waiting);
         let mut approved = self.approved.clone();

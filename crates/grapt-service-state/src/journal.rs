@@ -1,12 +1,13 @@
 //! Bounded reads and fenced, deduplicated session-state observations.
-use super::*;
+use crate::reader::{read, Data};
+use crate::{Kind, Reason, Snapshot, State};
 use grapt_event::EventKind;
 use grapt_session::execution as observations;
-use grapt_session::SessionStore;
+use grapt_session::{CommittedPosition, SessionStore};
 use grapt_store::{
     AggregateId, AppendInput, Appended, EventStore, FencedWriter, GovernedTransaction,
 };
-use grapt_types::{DeterministicAuthorities, EventId, SessionId};
+use grapt_types::{DeterministicAuthorities, EventId, ExecutionId, SessionId};
 
 const MAX_DATA_BYTES: usize = 4096;
 
@@ -48,15 +49,6 @@ impl Change {
         }
         Ok(())
     }
-}
-
-#[derive(Serialize, Deserialize)]
-struct Data {
-    #[serde(rename = "sessionID")]
-    session: String,
-    #[serde(rename = "executionID")]
-    execution: String,
-    state: State,
 }
 
 /// A phase cannot revive a terminal or mutate a successor's state; an old
@@ -163,28 +155,5 @@ pub(crate) fn record_within(
         },
         execution: Some(execution.clone()),
         state,
-    })
-}
-
-/// Decode the owned journal payload at the read boundary.
-pub(super) fn decode(
-    raw: &str,
-    session: &SessionId,
-    position: CommittedPosition,
-) -> Result<Snapshot, String> {
-    let data: Data = serde_json::from_str(raw).map_err(|error| error.to_string())?;
-    if data.session != session.as_str() {
-        return Err("session status names a different session".into());
-    }
-    data.state.validate()?;
-    if data.state.kind == Kind::Idle {
-        return Err("an owned session status cannot be idle".into());
-    }
-    let execution =
-        ExecutionId::new(data.execution).ok_or("session status execution is invalid")?;
-    Ok(Snapshot {
-        position,
-        execution: Some(execution),
-        state: data.state,
     })
 }

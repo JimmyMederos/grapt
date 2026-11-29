@@ -10,7 +10,9 @@
 //! An active status is the durable mark that a crash interrupted its Session,
 //! so the caller's per-Session work runs before it is recorded disconnected;
 //! if that work fails, the Session stays active for the next start to find.
-use super::*;
+use crate::journal::{record, Change};
+use crate::reader::read;
+use crate::{Action, Kind, Reason, State};
 use grapt_store::EventStore;
 use grapt_types::{DeterministicAuthorities, SessionId};
 

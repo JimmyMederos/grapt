@@ -2,7 +2,7 @@
 //! Copyright 2025 OpenAI.
 //! Apache-2.0. Synthetic targets are owned by inode and removed only if empty.
 use super::targets::{self, Target};
-use crate::Policy;
+use crate::policy::Policy;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};

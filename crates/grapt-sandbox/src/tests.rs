@@ -19,7 +19,7 @@ fn write_targets_stay_exact_and_protected_resources_cannot_be_granted(
         network: NetworkAccess::Off,
     };
     let target = WriteTarget::resolve(&policy, &ordinary)?;
-    let retry = policy.with_write_targets(std::slice::from_ref(&target))?;
+    let retry = crate::write_target::apply_to_policy(&policy, std::slice::from_ref(&target))?;
     assert_eq!(retry.writable_roots, vec![ordinary.clone()]);
     assert_eq!(retry.protected_paths, policy.protected_paths);
     assert_eq!(retry.denied_paths, policy.denied_paths);
@@ -40,9 +40,7 @@ fn write_targets_stay_exact_and_protected_resources_cannot_be_granted(
         std::fs::remove_file(link)?;
     }
     policy.protected_paths.push(ordinary);
-    assert!(policy
-        .with_write_targets(std::slice::from_ref(&target))
-        .is_err());
+    assert!(crate::write_target::apply_to_policy(&policy, std::slice::from_ref(&target)).is_err());
     drop(target);
     std::fs::remove_dir_all(root)?;
     Ok(())
@@ -85,16 +83,16 @@ fn write_target_replacement_requires_new_approval() -> Result<(), Box<dyn std::e
         std::fs::rename(&path, &original)?;
         std::fs::write(&path, "same-name replacement")?;
         assert!(WriteTarget::from_file(&policy, &path, target.duplicate_file()?).is_err());
-        assert!(policy.with_write_targets(&[transferred]).is_err());
-        assert!(policy
-            .with_write_targets(std::slice::from_ref(&target))
-            .is_err());
+        assert!(crate::write_target::apply_to_policy(&policy, &[transferred]).is_err());
+        assert!(
+            crate::write_target::apply_to_policy(&policy, std::slice::from_ref(&target)).is_err()
+        );
         std::fs::remove_file(&path)?;
         std::fs::write(&other, "replacement")?;
         std::os::unix::fs::symlink(&other, &path)?;
-        assert!(policy
-            .with_write_targets(std::slice::from_ref(&target))
-            .is_err());
+        assert!(
+            crate::write_target::apply_to_policy(&policy, std::slice::from_ref(&target)).is_err()
+        );
         // The native binding source stays on the approved object after the
         // approved name becomes a symlink, never on its replacement.
         use std::os::fd::AsRawFd;
@@ -106,8 +104,7 @@ fn write_target_replacement_requires_new_approval() -> Result<(), Box<dyn std::e
         assert_eq!(std::fs::read_to_string(&other)?, "replacement");
         let fresh = WriteTarget::resolve(&policy, &path)?;
         assert_eq!(
-            policy
-                .with_write_targets(std::slice::from_ref(&fresh))?
+            crate::write_target::apply_to_policy(&policy, std::slice::from_ref(&fresh))?
                 .writable_roots,
             vec![other]
         );

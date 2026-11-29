@@ -26,7 +26,16 @@ use grapt_provider::{FinishReason, NormalizedFinish};
 use grapt_store::{Appended, FencedWriter};
 use grapt_types::{EventId, PhysicalAttemptId, SessionId, StepNumber, ToolCallId};
 
-use crate::application::{Clock, EventIds};
+/// Mints durable event identities. Infallible by signature: a promotion
+/// boundary must never end part-complete for want of an id.
+pub trait EventIds: std::fmt::Debug + Send + Sync + 'static {
+    fn mint(&self) -> grapt_types::EventId;
+}
+
+/// Wall-clock milliseconds for durable `created` stamps.
+pub trait Clock: std::fmt::Debug + Send + Sync + 'static {
+    fn now_ms(&self) -> i64;
+}
 use crate::owner::{AttemptOwner, DurableFact, Observation, OwnerError, StepFailure};
 
 /// Coordinates captured once for one logical Step, before its first physical

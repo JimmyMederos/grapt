@@ -69,7 +69,7 @@ pub(super) fn key(value: Zeroizing<String>) -> Result<Material, VaultError> {
     }
     Ok(Material::ApiKey { value })
 }
-pub(super) fn oauth(tokens: crate::chatgpt::Tokens) -> Result<Material, VaultError> {
+pub(super) fn oauth(tokens: super::Tokens) -> Result<Material, VaultError> {
     let material = Material::OAuth {
         access: Zeroizing::new(tokens.access),
         refresh: Zeroizing::new(tokens.refresh),

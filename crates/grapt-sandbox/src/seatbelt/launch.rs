@@ -135,6 +135,19 @@ impl Child {
     }
 }
 
+#[cfg(target_os = "macos")]
+impl crate::SandboxChild for Child {
+    fn wait(&mut self) -> io::Result<i32> {
+        Child::wait(self)
+    }
+    fn try_wait(&mut self) -> io::Result<Option<i32>> {
+        Child::try_wait(self)
+    }
+    fn kill(&mut self) -> io::Result<()> {
+        Child::kill(self)
+    }
+}
+
 impl Drop for Child {
     fn drop(&mut self) {
         if self.pid.is_some() && !matches!(self.try_wait(), Ok(Some(_))) {

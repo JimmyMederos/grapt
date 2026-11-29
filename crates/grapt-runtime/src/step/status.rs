@@ -14,24 +14,4 @@ pub struct RetryNotice {
     pub capacity_wait: Option<Duration>,
 }
 
-/// Payload-free diagnosis of the context operation currently being prepared.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ContextPreparationStage {
-    Context,
-    Lifecycle,
-    Continuity,
-    NativeMail,
-    Request,
-}
-
-impl ContextPreparationStage {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Context => "context",
-            Self::Lifecycle => "lifecycle",
-            Self::Continuity => "continuity",
-            Self::NativeMail => "native-mail",
-            Self::Request => "request",
-        }
-    }
-}
+pub use crate::attempt_admission::ContextPreparationStage;

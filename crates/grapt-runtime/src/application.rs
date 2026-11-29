@@ -72,7 +72,7 @@ use grapt_provider::NormalizedFinish;
 use grapt_session::{SessionStore, SessionStoreError};
 use grapt_store::AggregateId;
 use grapt_types::{
-    EventId, LocationId, PendingInputId, ProviderCompletionDisposition, SessionId, StepNumber,
+    LocationId, PendingInputId, ProviderCompletionDisposition, SessionId, StepNumber,
     StepTerminalReason,
 };
 
@@ -268,16 +268,7 @@ where
     }
 }
 
-/// Mints durable event identities. Infallible by signature: a promotion
-/// boundary must never end part-complete for want of an id.
-pub trait EventIds: std::fmt::Debug + Send + Sync + 'static {
-    fn mint(&self) -> EventId;
-}
-
-/// Wall-clock milliseconds for durable `created` stamps.
-pub trait Clock: std::fmt::Debug + Send + Sync + 'static {
-    fn now_ms(&self) -> i64;
-}
+pub use crate::settlement::{Clock, EventIds};
 
 /// How far a chain has got. Diagnostics only: a drain never exposes the
 /// provider-side state of a chain in flight, just its progress.

@@ -259,7 +259,7 @@ where
                                 } else {
                                 match execution {
                                     ToolExecution::Local => {
-                                        match crate::tool_protocol::BoundedToolInput::new(
+                                        match crate::budgets::BoundedToolInput::new(
                                             input.as_bytes().to_vec(),
                                         ) {
                                             Ok(input) => Some((call.clone(), tool.clone(), input)),

@@ -67,12 +67,12 @@ use grapt_types::{
 use tokio::sync::{mpsc, watch, Semaphore};
 use tokio::task::JoinSet;
 
+use crate::budgets::BoundedToolInput;
 use crate::budgets::{
     ATTEMPT_TOOL_BUDGET, ATTEMPT_TOOL_CALL_LIMIT, PROVIDER_CHANNEL_CAPACITY, TOOL_CHANNEL_CAPACITY,
 };
 use crate::owner::{AttemptOwner, DurableFact, Observation, OwnerError, ToolOutcome};
 use crate::residency::Residency;
-use crate::tool_protocol::BoundedToolInput;
 
 /// A boxed future, so a trait method can be async without the trait losing
 /// object safety. Avoids pulling in `futures` for one type alias.

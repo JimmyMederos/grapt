@@ -610,7 +610,29 @@ pub enum CheckpointError {
     #[error("the provider cannot prove a rescue checkpoint before restore")]
     RescueUnsupported,
     #[error("restore lifecycle journal failure: {0}")]
-    Journal(#[from] crate::journal::JournalError),
+    Journal(#[from] JournalError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum JournalError {
+    #[error("restore journal root is not a preprovisioned ordinary directory")]
+    RootNotProvisioned,
+    #[error("restore journal is unavailable")]
+    Unavailable,
+    #[error("restore journal record is missing")]
+    Missing,
+    #[error("restore journal record is corrupt")]
+    Corrupt,
+    #[error(
+        "restore journal initial record is incomplete; a fresh validated restore plan is required"
+    )]
+    Incomplete,
+    #[error("restore journal record exceeds its bound")]
+    OverBound,
+    #[error("restore journal already has a durable owner")]
+    Busy,
+    #[error("restore journal transition conflicts with durable state")]
+    Conflict,
 }
 
 pub(crate) fn validate_identity(raw: &str) -> Result<(), CheckpointError> {

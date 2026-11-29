@@ -10,18 +10,6 @@
     "grapt_api::directory"
    ]
   ],
-  "grapt-artifact": [
-   [
-    "grapt_artifact::carry_workers",
-    "grapt_artifact::fs"
-   ]
-  ],
-  "grapt-checkpoint": [
-   [
-    "grapt_checkpoint::journal",
-    "grapt_checkpoint::model"
-   ]
-  ],
   "grapt-client-transport": [
    [
     "grapt_client_transport::connection",
@@ -30,36 +18,6 @@
     "grapt_client_transport::preset",
     "grapt_client_transport::transport",
     "grapt_client_transport::wire"
-   ]
-  ],
-  "grapt-form": [
-   [
-    "grapt_form::global",
-    "grapt_form::service"
-   ]
-  ],
-  "grapt-login": [
-   [
-    "grapt_login::chatgpt",
-    "grapt_login::vault"
-   ]
-  ],
-  "grapt-login[all-features]": [
-   [
-    "grapt_login::chatgpt",
-    "grapt_login::vault"
-   ]
-  ],
-  "grapt-permission": [
-   [
-    "grapt_permission::service",
-    "grapt_permission::tool_authority"
-   ]
-  ],
-  "grapt-platform": [
-   [
-    "grapt_platform::config",
-    "grapt_platform::credential"
    ]
   ],
   "grapt-product": [
@@ -306,76 +264,6 @@
    [
     "grapt_product::dogfood::fork_route",
     "grapt_product::dogfood::pending_list"
-   ]
-  ],
-  "grapt-runtime": [
-   [
-    "grapt_runtime::application",
-    "grapt_runtime::settlement"
-   ],
-   [
-    "grapt_runtime::attempt_admission",
-    "grapt_runtime::step"
-   ],
-   [
-    "grapt_runtime::owner",
-    "grapt_runtime::supervisor",
-    "grapt_runtime::tool_protocol"
-   ]
-  ],
-  "grapt-runtime[all-features]": [
-   [
-    "grapt_runtime::application",
-    "grapt_runtime::settlement"
-   ],
-   [
-    "grapt_runtime::attempt_admission",
-    "grapt_runtime::step"
-   ],
-   [
-    "grapt_runtime::owner",
-    "grapt_runtime::supervisor",
-    "grapt_runtime::tool_protocol"
-   ]
-  ],
-  "grapt-sandbox": [
-   [
-    "grapt_sandbox::ContainedShell",
-    "grapt_sandbox::linux"
-   ],
-   [
-    "grapt_sandbox::Policy",
-    "grapt_sandbox::write_target"
-   ]
-  ],
-  "grapt-service": [
-   [
-    "grapt_service::attribution",
-    "grapt_service::custody",
-    "grapt_service::operator"
-   ],
-   [
-    "grapt_service::bounds",
-    "grapt_service::differential"
-   ]
-  ],
-  "grapt-service-state": [
-   [
-    "grapt_service_state::journal",
-    "grapt_service_state::lifecycle",
-    "grapt_service_state::reader",
-    "grapt_service_state::recovery"
-   ]
-  ],
-  "grapt-service[all-features]": [
-   [
-    "grapt_service::attribution",
-    "grapt_service::custody",
-    "grapt_service::operator"
-   ],
-   [
-    "grapt_service::bounds",
-    "grapt_service::differential"
    ]
   ],
   "grapt-stateengine-api": [
@@ -436,26 +324,6 @@
     "grapt_api::auth"
    ]
   ],
-  "grapt-artifact": [
-   [
-    "grapt_artifact::carry_workers",
-    "grapt_artifact::fs"
-   ],
-   [
-    "grapt_artifact::fs",
-    "grapt_artifact::carry_workers"
-   ]
-  ],
-  "grapt-checkpoint": [
-   [
-    "grapt_checkpoint::journal",
-    "grapt_checkpoint::model"
-   ],
-   [
-    "grapt_checkpoint::model",
-    "grapt_checkpoint::journal"
-   ]
-  ],
   "grapt-client-transport": [
    [
     "grapt_client_transport::connection",
@@ -500,56 +368,6 @@
    [
     "grapt_client_transport::wire",
     "grapt_client_transport::transport"
-   ]
-  ],
-  "grapt-form": [
-   [
-    "grapt_form::global",
-    "grapt_form::service"
-   ],
-   [
-    "grapt_form::service",
-    "grapt_form::global"
-   ]
-  ],
-  "grapt-login": [
-   [
-    "grapt_login::chatgpt",
-    "grapt_login::vault"
-   ],
-   [
-    "grapt_login::vault",
-    "grapt_login::chatgpt"
-   ]
-  ],
-  "grapt-login[all-features]": [
-   [
-    "grapt_login::chatgpt",
-    "grapt_login::vault"
-   ],
-   [
-    "grapt_login::vault",
-    "grapt_login::chatgpt"
-   ]
-  ],
-  "grapt-permission": [
-   [
-    "grapt_permission::service",
-    "grapt_permission::tool_authority"
-   ],
-   [
-    "grapt_permission::tool_authority",
-    "grapt_permission::service"
-   ]
-  ],
-  "grapt-platform": [
-   [
-    "grapt_platform::config",
-    "grapt_platform::credential"
-   ],
-   [
-    "grapt_platform::credential",
-    "grapt_platform::config"
    ]
   ],
   "grapt-product": [
@@ -2818,186 +2636,6 @@
    [
     "grapt_product::startup",
     "grapt_product::compose"
-   ]
-  ],
-  "grapt-runtime": [
-   [
-    "grapt_runtime::application",
-    "grapt_runtime::settlement"
-   ],
-   [
-    "grapt_runtime::attempt_admission",
-    "grapt_runtime::step"
-   ],
-   [
-    "grapt_runtime::owner",
-    "grapt_runtime::tool_protocol"
-   ],
-   [
-    "grapt_runtime::settlement",
-    "grapt_runtime::application"
-   ],
-   [
-    "grapt_runtime::step",
-    "grapt_runtime::attempt_admission"
-   ],
-   [
-    "grapt_runtime::supervisor",
-    "grapt_runtime::owner"
-   ],
-   [
-    "grapt_runtime::supervisor",
-    "grapt_runtime::tool_protocol"
-   ],
-   [
-    "grapt_runtime::tool_protocol",
-    "grapt_runtime::supervisor"
-   ]
-  ],
-  "grapt-runtime[all-features]": [
-   [
-    "grapt_runtime::application",
-    "grapt_runtime::settlement"
-   ],
-   [
-    "grapt_runtime::attempt_admission",
-    "grapt_runtime::step"
-   ],
-   [
-    "grapt_runtime::owner",
-    "grapt_runtime::tool_protocol"
-   ],
-   [
-    "grapt_runtime::settlement",
-    "grapt_runtime::application"
-   ],
-   [
-    "grapt_runtime::step",
-    "grapt_runtime::attempt_admission"
-   ],
-   [
-    "grapt_runtime::supervisor",
-    "grapt_runtime::owner"
-   ],
-   [
-    "grapt_runtime::supervisor",
-    "grapt_runtime::tool_protocol"
-   ],
-   [
-    "grapt_runtime::tool_protocol",
-    "grapt_runtime::supervisor"
-   ]
-  ],
-  "grapt-sandbox": [
-   [
-    "grapt_sandbox::ContainedShell",
-    "grapt_sandbox::linux"
-   ],
-   [
-    "grapt_sandbox::Policy",
-    "grapt_sandbox::write_target"
-   ],
-   [
-    "grapt_sandbox::linux",
-    "grapt_sandbox::ContainedShell"
-   ],
-   [
-    "grapt_sandbox::write_target",
-    "grapt_sandbox::Policy"
-   ]
-  ],
-  "grapt-service": [
-   [
-    "grapt_service::attribution",
-    "grapt_service::operator"
-   ],
-   [
-    "grapt_service::bounds",
-    "grapt_service::differential"
-   ],
-   [
-    "grapt_service::custody",
-    "grapt_service::operator"
-   ],
-   [
-    "grapt_service::differential",
-    "grapt_service::bounds"
-   ],
-   [
-    "grapt_service::operator",
-    "grapt_service::attribution"
-   ],
-   [
-    "grapt_service::operator",
-    "grapt_service::custody"
-   ]
-  ],
-  "grapt-service-state": [
-   [
-    "grapt_service_state::journal",
-    "grapt_service_state::lifecycle"
-   ],
-   [
-    "grapt_service_state::journal",
-    "grapt_service_state::reader"
-   ],
-   [
-    "grapt_service_state::journal",
-    "grapt_service_state::recovery"
-   ],
-   [
-    "grapt_service_state::lifecycle",
-    "grapt_service_state::journal"
-   ],
-   [
-    "grapt_service_state::reader",
-    "grapt_service_state::journal"
-   ],
-   [
-    "grapt_service_state::reader",
-    "grapt_service_state::lifecycle"
-   ],
-   [
-    "grapt_service_state::reader",
-    "grapt_service_state::recovery"
-   ],
-   [
-    "grapt_service_state::recovery",
-    "grapt_service_state::journal"
-   ],
-   [
-    "grapt_service_state::recovery",
-    "grapt_service_state::lifecycle"
-   ],
-   [
-    "grapt_service_state::recovery",
-    "grapt_service_state::reader"
-   ]
-  ],
-  "grapt-service[all-features]": [
-   [
-    "grapt_service::attribution",
-    "grapt_service::operator"
-   ],
-   [
-    "grapt_service::bounds",
-    "grapt_service::differential"
-   ],
-   [
-    "grapt_service::custody",
-    "grapt_service::operator"
-   ],
-   [
-    "grapt_service::differential",
-    "grapt_service::bounds"
-   ],
-   [
-    "grapt_service::operator",
-    "grapt_service::attribution"
-   ],
-   [
-    "grapt_service::operator",
-    "grapt_service::custody"
    ]
   ],
   "grapt-stateengine-api": [

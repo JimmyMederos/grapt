@@ -111,23 +111,7 @@ pub struct DeviceCode {
     interval: Duration,
 }
 
-/// A signed-in account's tokens. `Debug` never shows a token.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Tokens {
-    pub access: String,
-    pub refresh: String,
-    pub expires_at: Timestamp,
-    pub account: String,
-}
-
-impl fmt::Debug for Tokens {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Tokens")
-            .field("expires_at", &self.expires_at)
-            .field("account", &self.account)
-            .finish_non_exhaustive()
-    }
-}
+pub use crate::vault::Tokens;
 
 /// Ask the issuer for a device code.
 pub async fn request_code(
