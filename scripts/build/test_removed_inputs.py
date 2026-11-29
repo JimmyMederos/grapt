@@ -56,17 +56,10 @@ class RemovedInputTests(unittest.TestCase):
                 })
             # The product rename moved this test; a dated receipt's captured
             # panic log still quotes the old path, and recorded output stays as run.
-            moved = 'crates/secode-product/tests/dogfood_headless/cli_compatibility.rs'  # grapt-rename: keep
+            moved = 'crates/secode-product/tests/dogfood_headless/cli_compatibility.rs'
             if moved in removed:
                 self.assertEqual(retained.pop(moved, set()), {
                     'docs/cli-compatibility/receipts/windows/ccm-w5-ccm111-mutant-20260925T103445Z.json',
-                    'scripts/build/test_removed_inputs.py',
-                })
-            # The rename's reviewed table records the exact pre-rename lines it applies to.
-            table_path = 'crates/secode-release/mutations/r6mr/run.py'  # grapt-rename: keep
-            if table_path in removed:
-                self.assertEqual(retained.pop(table_path, set()), {
-                    'scripts/rename/box-rename-table.json',
                     'scripts/build/test_removed_inputs.py',
                 })
             # The retired module-size baseline was deleted; these files only

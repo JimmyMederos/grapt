@@ -33,38 +33,6 @@ class AddedLineTests(unittest.TestCase):
                 added = publication_scan.commit_added_lines(git(root, "rev-parse", "HEAD"))
             self.assertEqual(added, [("new/lib.rs", "line seven")])
 
-    def test_rename_aware_exempts_only_lines_whose_change_is_the_rename(self):
-        script = Path(__file__).resolve().parents[1] / "rename" / "grapt.py"
-        # Spelled indirectly so the rename this case judges cannot rewrite it.
-        old = "se" + "code"
-        crate, ident = f"{old}-demo", f"{old}_demo"
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            git(root, "init", "-q")
-            git(root, "config", "user.email", "fixture@example.invalid")
-            git(root, "config", "user.name", "fixture")
-            (root / "scripts" / "rename").mkdir(parents=True)
-            (root / "scripts" / "rename" / "grapt.py").write_text(script.read_text())
-            (root / "crates" / crate / "src").mkdir(parents=True)
-            (root / "crates" / crate / "Cargo.toml").write_text(f'[package]\nname = "{crate}"\n')
-            (root / "crates" / crate / "src" / "lib.rs").write_text(f"use {ident}::Thing;\n")
-            git(root, "add", "-A")
-            git(root, "commit", "-q", "-m", "seed")
-            (root / "crates" / crate / "src" / "lib.rs").write_text(
-                "use grapt_demo::Thing;\nlet fresh = 1;\n"
-            )
-            git(root, "add", "-A")
-            git(root, "commit", "-q", "-m", "rename")
-            head = git(root, "rev-parse", "HEAD")
-            with patch.object(publication_scan, "_git",
-                              lambda *args: subprocess.check_output(["git", *args], cwd=root).decode()):
-                plain = publication_scan.commit_added_lines(head)
-                aware = publication_scan.commit_added_lines(head, rename_aware=True)
-            lib = f"crates/{crate}/src/lib.rs"
-            self.assertEqual(plain, [(lib, "use grapt_demo::Thing;"), (lib, "let fresh = 1;")])
-            self.assertEqual(aware, [(lib, "let fresh = 1;")])
-
-
 
 class HygieneTests(unittest.TestCase):
     # Flagged words are assembled so this file never carries them literally.

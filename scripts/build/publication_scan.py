@@ -115,7 +115,7 @@ HYGIENE = (
     # real segment is — including one that starts with a non-ASCII character,
     # which an ASCII-only class would silently exempt.
     ("real-path", re.compile(
-        r"/home/(?!example(?:/|\b)|user(?:/|\b))[^/\\\s\"'`,;:)\]}>][^/\s]*|/mnt/[^/\s]+/(?:secode|grapt)|[A-Z]:[/\\](?:secode|rust-secode|grapt|rust-grapt)|[A-Z]:[/\\]Users[/\\](?!example(?:[/\\]|\b))[^/\\\s\"'`,;:)\]}>][^/\\\s]*")),  # grapt-rename: keep
+        r"/home/(?!example(?:/|\b)|user(?:/|\b))[^/\\\s\"'`,;:)\]}>][^/\s]*|/mnt/[^/\s]+/(?:secode|grapt)|[A-Z]:[/\\](?:secode|rust-secode|grapt|rust-grapt)|[A-Z]:[/\\]Users[/\\](?!example(?:[/\\]|\b))[^/\\\s\"'`,;:)\]}>][^/\\\s]*")),
     ("seat-id", re.compile(r"agt-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}")),
     ("floor-msg-id", re.compile(r"msg-[0-9a-f]{8,}")),
     ("seat-name", re.compile(r"(^|[^A-Za-z])(Alpha|Beta|Gamma|Delta|Epsilon|Zeta|Theta|Iota|"
@@ -141,33 +141,12 @@ def commits_between(base, head="HEAD"):
     return _git("rev-list", base + ".." + head).split()
 
 
-def rename_mapper(base):
-    """The product rename as a text function for `base`, or None without one."""
-    script = os.path.join(_git("rev-parse", "--show-toplevel").strip(), "scripts", "rename", "grapt.py")
-    if not os.path.exists(script):
-        return None
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("grapt_rename", script)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.mapper_for(base)
-
-
-def commit_added_lines(sha, rename_aware=False):
-    """Lines this commit adds to its first parent, per destination path.
-
-    Rename-aware (the product rename's freeze run): an added line that is
-    exactly the rename of a line the commit removes is not new text, so it is
-    exempt; every other line is scanned as usual. The whole commit's removed
-    lines count, because a moved file whose rename git did not detect arrives
-    as a deletion in one block and an addition in another."""
+def commit_added_lines(sha):
+    """Lines this commit adds to its first parent, per destination path."""
     parents = _git("log", "-1", "--format=%P", sha).split()
     base = parents[0] if parents else EMPTY_TREE
-    mapper = rename_mapper(base) if rename_aware and parents else None
-    renamed_removed = set()
     out = []
     path = None
-    old_path = None
     in_hunk = False
     # Rename detection: a moved file's unchanged lines already exist in the
     # repository, so only lines the move edits count as new text.
@@ -178,25 +157,16 @@ def commit_added_lines(sha, rename_aware=False):
         # mistaken for a file header.
         if line.startswith("diff --git "):
             path = None
-            old_path = None
             in_hunk = False
         elif line.startswith("@@"):
             in_hunk = True
         elif not in_hunk:
-            if line.startswith("--- "):
-                old_path = line[4:].strip()
-                if old_path.startswith("a/"):
-                    old_path = old_path[2:]
-            elif line.startswith("+++ "):
+            if line.startswith("+++ "):
                 path = line[4:].strip()
                 if path.startswith("b/"):
                     path = path[2:]
-        elif line.startswith("-") and mapper is not None:
-            renamed_removed.add(mapper(line[1:], old_path or ""))
         elif line.startswith("+") and path is not None and path != "/dev/null":
             out.append((path, line[1:]))
-    if mapper is not None:
-        out = [(path, line) for path, line in out if line not in renamed_removed]
     return out
 
 
@@ -318,14 +288,11 @@ def _identity_from(commit):
             REQUIRED_AUTHOR_EMAIL or _git('log', '-1', '--format=%ae', commit).strip())
 
 
-def check_commits(shas, identity=None, rename_aware=False, contributor=False):
+def check_commits(shas, identity=None, contributor=False):
     """Return the violation lines for exactly these commits and the lines they add.
 
-    `rename_aware` (or PUBLICATION_SCAN_RENAME_AWARE=1) exempts lines whose
-    only change is the product rename; it is for the rename's freeze run.
     `contributor` checks only the added content, for a pull request whose
     commits are not landed as written: any author, message or trailer."""
-    rename_aware = rename_aware or os.environ.get("PUBLICATION_SCAN_RENAME_AWARE") == "1"
     if identity is None:
         # Anonymous checkout: the oldest commit's parent supplies what git config lacks.
         oldest = shas[-1] if shas else None
@@ -334,7 +301,7 @@ def check_commits(shas, identity=None, rename_aware=False, contributor=False):
     out = []
     for sha in shas:
         out.extend(_scan_commit(sha, identity, contributor))
-        for path, line in commit_added_lines(sha, rename_aware):
+        for path, line in commit_added_lines(sha):
             if path == SELF_PATH or not line.strip():
                 continue
             rule = _hygiene_violation(line, identity[0], path)
@@ -343,9 +310,9 @@ def check_commits(shas, identity=None, rename_aware=False, contributor=False):
     return out
 
 
-def check(base, head="HEAD", rename_aware=False, contributor=False):
+def check(base, head="HEAD", contributor=False):
     """Return the violation lines for the new commits and the lines they add."""
     # An installed controller can be imported outside a repository. Resolve an
     # anonymous hosted checkout's identity only when a scan has an accepted base.
-    return check_commits(commits_between(base, head), _identity_from(base), rename_aware,
-                         contributor)
+    return check_commits(commits_between(base, head), _identity_from(base),
+                         contributor=contributor)
