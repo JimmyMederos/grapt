@@ -39,7 +39,7 @@ async fn reaches_the_session(
     label: &str,
     key: fn(i64) -> rusqlite::types::Value,
 ) -> Result<(), String> {
-    let (fixture, app, _driver) = long_session(label)?;
+    let (fixture, app, _driver) = long_session(label).await?;
     unlistable_rows(&fixture, 130, key)?;
     let host = grapt_api::PreparedApiHost::new(
         crate::compose_host::bind_loopback()
@@ -102,7 +102,7 @@ async fn a_run_of_oversized_text_keys_pages_through_to_the_healthy_session() -> 
 #[tokio::test(flavor = "current_thread")]
 async fn a_stale_continuation_is_a_bad_cursor_that_says_to_restart() -> Result<(), String> {
     use base64::Engine;
-    let (fixture, app, _driver) = long_session("list-cursor-stale")?;
+    let (fixture, app, _driver) = long_session("list-cursor-stale").await?;
     // More skipped rows than one request reads past, so its cursor names a row.
     unlistable_rows(&fixture, 700, |index| {
         rusqlite::types::Value::Blob(index.to_be_bytes().to_vec())
@@ -159,7 +159,7 @@ async fn a_stale_continuation_is_a_bad_cursor_that_says_to_restart() -> Result<(
 /// own row out of a directory-scoped list; the list itself still answers.
 #[tokio::test(flavor = "current_thread")]
 async fn a_directory_scope_answers_past_rows_whose_directory_does_not_read() -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("list-directory-unreadable")?;
+    let (fixture, app, _driver) = long_session("list-directory-unreadable").await?;
     let raw = rusqlite::Connection::open(&fixture.database).map_err(|error| error.to_string())?;
     let directory: String = raw
         .query_row(
@@ -217,7 +217,7 @@ async fn a_directory_scope_answers_past_rows_whose_directory_does_not_read() -> 
 /// client is not handed an empty page while healthy Sessions follow.
 #[tokio::test(flavor = "current_thread")]
 async fn one_request_reads_past_a_page_of_skipped_rows() -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("list-server-follows")?;
+    let (fixture, app, _driver) = long_session("list-server-follows").await?;
     unlistable_rows(&fixture, 130, |index| {
         rusqlite::types::Value::Blob(index.to_be_bytes().to_vec())
     })?;
@@ -300,7 +300,7 @@ fn lists(page: &serde_json::Value, id: &str) -> bool {
 /// request goes on to the Session after them.
 #[tokio::test(flavor = "current_thread")]
 async fn rows_the_wire_refuses_do_not_stop_the_read() -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("list-wire-refused")?;
+    let (fixture, app, _driver) = long_session("list-wire-refused").await?;
     wire_refused_rows(&fixture, 3)?;
     let page = body(&served(&app, "/api/session?limit=2").await?)?;
     assert!(
@@ -316,7 +316,7 @@ async fn rows_the_wire_refuses_do_not_stop_the_read() -> Result<(), String> {
 /// empty page that passes for a store with no Sessions.
 #[tokio::test(flavor = "current_thread")]
 async fn a_list_of_only_unreadable_rows_is_not_an_empty_one() -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("list-only-unreadable")?;
+    let (fixture, app, _driver) = long_session("list-only-unreadable").await?;
     unlistable_rows(&fixture, 3, |index| {
         rusqlite::types::Value::Blob(index.to_be_bytes().to_vec())
     })?;
@@ -331,7 +331,7 @@ async fn a_list_of_only_unreadable_rows_is_not_an_empty_one() -> Result<(), Stri
 /// Reading back toward newer rows also goes on past rows the wire refuses.
 #[tokio::test(flavor = "current_thread")]
 async fn a_previous_page_reads_past_rows_the_wire_refuses() -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("list-wire-refused-previous")?;
+    let (fixture, app, _driver) = long_session("list-wire-refused-previous").await?;
     // Enough that each walk needs every follow the request allows.
     wire_refused_rows(&fixture, 10)?;
     // A Session the wire can carry, newer than every refused row.

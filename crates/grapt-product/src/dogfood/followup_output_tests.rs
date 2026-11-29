@@ -23,7 +23,7 @@ fn observe(fixture: &Fixture, execution: &ExecutionId, outcome: Option<Outcome>)
     Ok(())
 }
 
-fn answer(fixture: &Fixture, marker: &str) -> TestResult {
+async fn answer(fixture: &Fixture, marker: &str) -> TestResult {
     use grapt_provider::{AdapterState, AttemptFragment, BlockOrdinal, FinishReason};
     use grapt_runtime::{AttemptOwner, DurableAttemptOwner, DurableFact, NoLiveSubscribers};
     let step = crate::dogfood::execution::next_step(&fixture.app.inbox, &fixture.child)?;
@@ -40,7 +40,9 @@ fn answer(fixture: &Fixture, marker: &str) -> TestResult {
     let attempt =
         grapt_types::PhysicalAttemptId::new(format!("pat_{}", fixture.app.ids.mint().as_str()))
             .ok_or("attempt")?;
-    owner.commit(DurableFact::AttemptStarted { attempt })?;
+    owner
+        .commit(DurableFact::AttemptStarted { attempt })
+        .await?;
     let block = BlockOrdinal::new(0);
     for fragment in [
         AttemptFragment::TextOpened {
@@ -57,13 +59,17 @@ fn answer(fixture: &Fixture, marker: &str) -> TestResult {
             state: AdapterState::none(),
         },
     ] {
-        owner.commit(DurableFact::Fragment {
-            fragment: Box::new(fragment),
-        })?;
+        owner
+            .commit(DurableFact::Fragment {
+                fragment: Box::new(fragment),
+            })
+            .await?;
     }
-    owner.commit(DurableFact::StepEnded {
-        finish: FinishReason::Stop,
-    })?;
+    owner
+        .commit(DurableFact::StepEnded {
+            finish: FinishReason::Stop,
+        })
+        .await?;
     Ok(())
 }
 
@@ -72,7 +78,7 @@ async fn followup_output_never_uses_an_old_or_later_answer() -> TestResult {
     let fixture = Fixture::new(SubagentMode::Background)?;
     let old = ExecutionId::new("exe_old").ok_or("old execution")?;
     observe(&fixture, &old, None)?;
-    answer(&fixture, "old-child-answer")?;
+    answer(&fixture, "old-child-answer").await?;
     observe(&fixture, &old, Some(Outcome::Succeeded))?;
     for (name, outcome) in [
         ("empty", Outcome::Succeeded),
@@ -89,9 +95,9 @@ async fn followup_output_never_uses_an_old_or_later_answer() -> TestResult {
     }
     let next = ExecutionId::new("exe_next").ok_or("next execution")?;
     observe(&fixture, &next, None)?;
-    answer(&fixture, "exact-followup-answer")?;
+    answer(&fixture, "exact-followup-answer").await?;
     observe(&fixture, &next, Some(Outcome::Succeeded))?;
-    answer(&fixture, "later-answer-must-not-leak")?;
+    answer(&fixture, "later-answer-must-not-leak").await?;
     let text = child_output_for_execution(&fixture.app, &fixture.child, &next)
         .map_err(|error| error.reason().to_owned())?;
     assert!(text.contains("exact-followup-answer"), "{text}");

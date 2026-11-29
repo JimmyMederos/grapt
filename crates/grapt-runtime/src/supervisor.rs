@@ -347,10 +347,9 @@ impl Drop for OwnedTask {
     }
 }
 
-/// Commit synchronously, then notify. Never the other way round, and never
-/// past a refusal.
-fn commit<O: AttemptOwner>(owner: &mut O, fact: DurableFact) -> Result<(), OwnerError> {
-    owner.commit(fact.clone())?;
+/// Commit, then notify. Never the other way round, and never past a refusal.
+async fn commit<O: AttemptOwner>(owner: &mut O, fact: DurableFact) -> Result<(), OwnerError> {
+    owner.commit(fact.clone()).await?;
     owner.notify(&fact);
     Ok(())
 }

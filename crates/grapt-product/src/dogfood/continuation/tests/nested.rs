@@ -1,8 +1,9 @@
 use super::*;
 
-#[test]
+#[tokio::test]
 #[expect(clippy::too_many_lines, reason = "legacy")]
-fn final_files_follow_call_order_and_require_sensitive_complete_artifacts() -> Result<(), String> {
+async fn final_files_follow_call_order_and_require_sensitive_complete_artifacts(
+) -> Result<(), String> {
     for sensitivity in [Sensitivity::SecretBearing, Sensitivity::Ordinary] {
         let fixture = Fixture::new("final-files")?;
         let mut owner = DurableAttemptOwner::elect_inbox_owned(
@@ -20,6 +21,7 @@ fn final_files_follow_call_order_and_require_sensitive_complete_artifacts() -> R
             .commit(DurableFact::AttemptStarted {
                 attempt: PhysicalAttemptId::new("files-attempt").ok_or("attempt")?,
             })
+            .await
             .map_err(|error| error.to_string())?;
         let parent = ToolCallId::new("files-parent").ok_or("parent")?;
         let mut outcomes = Vec::new();
@@ -35,6 +37,7 @@ fn final_files_follow_call_order_and_require_sensitive_complete_artifacts() -> R
                     input: grapt_runtime::BoundedToolInput::new(b"{}".to_vec())
                         .map_err(|error| error.to_string())?,
                 })
+                .await
                 .map_err(|error| error.to_string())?;
             let binary = fixture
                 .artifacts()?
@@ -73,7 +76,10 @@ fn final_files_follow_call_order_and_require_sensitive_complete_artifacts() -> R
             });
         }
         for outcome in outcomes.into_iter().rev() {
-            owner.commit(outcome).map_err(|error| error.to_string())?;
+            owner
+                .commit(outcome)
+                .await
+                .map_err(|error| error.to_string())?;
         }
         let inbox = lock(fixture.inbox()?);
         let collected = files::collect(
@@ -114,10 +120,10 @@ fn final_files_follow_call_order_and_require_sensitive_complete_artifacts() -> R
     Ok(())
 }
 
-#[test]
+#[tokio::test]
 #[expect(clippy::too_many_lines, reason = "legacy")]
-fn missing_nested_results_quarantine_continuation_but_unknown_ones_admit_it() -> Result<(), String>
-{
+async fn missing_nested_results_quarantine_continuation_but_unknown_ones_admit_it(
+) -> Result<(), String> {
     for unknown in [false, true] {
         let fixture = Fixture::new(if unknown {
             "nested-unknown"
@@ -139,6 +145,7 @@ fn missing_nested_results_quarantine_continuation_but_unknown_ones_admit_it() ->
             .commit(DurableFact::AttemptStarted {
                 attempt: PhysicalAttemptId::new("quarantine-attempt").ok_or("attempt")?,
             })
+            .await
             .map_err(|error| error.to_string())?;
         let call = ToolCallId::new("quarantine-child").ok_or("call")?;
         let parent = ToolCallId::new("execute-parent").ok_or("parent")?;
@@ -151,6 +158,7 @@ fn missing_nested_results_quarantine_continuation_but_unknown_ones_admit_it() ->
                 input: grapt_runtime::BoundedToolInput::new(b"{}".to_vec())
                     .map_err(|error| error.to_string())?,
             })
+            .await
             .map_err(|error| error.to_string())?;
         {
             let inbox = lock(fixture.inbox()?);
@@ -182,6 +190,7 @@ fn missing_nested_results_quarantine_continuation_but_unknown_ones_admit_it() ->
                     ToolTerminalOutcome::Completed { output: None }
                 },
             })
+            .await
             .map_err(|error| error.to_string())?;
         {
             let inbox = lock(fixture.inbox()?);
@@ -201,6 +210,7 @@ fn missing_nested_results_quarantine_continuation_but_unknown_ones_admit_it() ->
                 call: parent.clone(),
                 outcome: ToolTerminalOutcome::Completed { output: None },
             })
+            .await
             .map_err(|error| error.to_string())?;
         drop(owner);
         let inbox = lock(fixture.inbox()?);
@@ -237,8 +247,8 @@ fn missing_nested_results_quarantine_continuation_but_unknown_ones_admit_it() ->
     Ok(())
 }
 
-#[test]
-fn nested_binary_result_never_enters_model_text_fetch() -> Result<(), String> {
+#[tokio::test]
+async fn nested_binary_result_never_enters_model_text_fetch() -> Result<(), String> {
     for is_nested in [true, false] {
         let fixture = Fixture::new(if is_nested {
             "nested-binary"
@@ -261,6 +271,7 @@ fn nested_binary_result_never_enters_model_text_fetch() -> Result<(), String> {
             .commit(DurableFact::AttemptStarted {
                 attempt: PhysicalAttemptId::new("binary-attempt").ok_or("attempt")?,
             })
+            .await
             .map_err(|error| error.to_string())?;
         if is_nested {
             owner
@@ -272,6 +283,7 @@ fn nested_binary_result_never_enters_model_text_fetch() -> Result<(), String> {
                     input: grapt_runtime::BoundedToolInput::new(b"{}".to_vec())
                         .map_err(|error| error.to_string())?,
                 })
+                .await
                 .map_err(|error| error.to_string())?;
         }
         let captured = fixture
@@ -296,6 +308,7 @@ fn nested_binary_result_never_enters_model_text_fetch() -> Result<(), String> {
                     ),
                 },
             })
+            .await
             .map_err(|error| error.to_string())?;
         let inbox = lock(fixture.inbox()?);
         let result = stored_outputs(
@@ -326,8 +339,8 @@ fn nested_binary_result_never_enters_model_text_fetch() -> Result<(), String> {
 /// Review HOLD on 8e584dcc: shown unknown effects never crowd an older,
 /// unshown one out of the 16-notice bound, and the overflow marker appears
 /// only when an unshown one is actually omitted.
-#[test]
-fn shown_unknown_effects_never_crowd_out_an_older_unshown_notice() -> Result<(), String> {
+#[tokio::test]
+async fn shown_unknown_effects_never_crowd_out_an_older_unshown_notice() -> Result<(), String> {
     let fixture = Fixture::new("nested-unknown-bound")?;
     let mut owner = DurableAttemptOwner::elect_inbox_owned(
         Arc::clone(fixture.inbox()?),
@@ -344,6 +357,7 @@ fn shown_unknown_effects_never_crowd_out_an_older_unshown_notice() -> Result<(),
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("bound-attempt").ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.to_string())?;
     let parent = ToolCallId::new("bound-parent").ok_or("parent")?;
     for index in 0..18 {
@@ -357,6 +371,7 @@ fn shown_unknown_effects_never_crowd_out_an_older_unshown_notice() -> Result<(),
                 input: grapt_runtime::BoundedToolInput::new(b"{}".to_vec())
                     .map_err(|error| error.to_string())?,
             })
+            .await
             .map_err(|error| error.to_string())?;
         owner
             .commit(DurableFact::ToolTerminal {
@@ -366,6 +381,7 @@ fn shown_unknown_effects_never_crowd_out_an_older_unshown_notice() -> Result<(),
                     detail: None,
                 },
             })
+            .await
             .map_err(|error| error.to_string())?;
     }
     drop(owner);
@@ -440,8 +456,8 @@ impl grapt_runtime::application::Clock for ReconcileClock {
 /// an unknown effect, never touches a recorded terminal, and is idempotent.
 /// An unreadable terminal settles nothing: its call gets one readable unknown
 /// effect beside it, and the unreadable row stays, warned about, unused.
-#[test]
-fn reconcile_settles_only_orphans_once_and_never_replaces_a_terminal() -> Result<(), String> {
+#[tokio::test]
+async fn reconcile_settles_only_orphans_once_and_never_replaces_a_terminal() -> Result<(), String> {
     let fixture = Fixture::new("nested-reconcile")?;
     let mut owner = DurableAttemptOwner::elect_inbox_owned(
         Arc::clone(fixture.inbox()?),
@@ -458,6 +474,7 @@ fn reconcile_settles_only_orphans_once_and_never_replaces_a_terminal() -> Result
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("reconcile-attempt").ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.to_string())?;
     let parent = ToolCallId::new("reconcile-parent").ok_or("parent")?;
     for child in ["lost-child", "settled-child", "unreadable-child"] {
@@ -471,6 +488,7 @@ fn reconcile_settles_only_orphans_once_and_never_replaces_a_terminal() -> Result
                 input: grapt_runtime::BoundedToolInput::new(b"{}".to_vec())
                     .map_err(|error| error.to_string())?,
             })
+            .await
             .map_err(|error| error.to_string())?;
         if child != "lost-child" {
             owner
@@ -478,6 +496,7 @@ fn reconcile_settles_only_orphans_once_and_never_replaces_a_terminal() -> Result
                     call,
                     outcome: ToolTerminalOutcome::Completed { output: None },
                 })
+                .await
                 .map_err(|error| error.to_string())?;
         }
     }
@@ -542,8 +561,8 @@ fn reconcile_settles_only_orphans_once_and_never_replaces_a_terminal() -> Result
 
 /// Review HOLD on 3513d1c9: completed history longer than the pending bound
 /// never counts against it; only the unresolved start is returned.
-#[test]
-fn a_long_completed_nested_history_stays_within_the_orphan_bound() -> Result<(), String> {
+#[tokio::test]
+async fn a_long_completed_nested_history_stays_within_the_orphan_bound() -> Result<(), String> {
     let fixture = Fixture::new("nested-long-history")?;
     let mut owner = DurableAttemptOwner::elect_inbox_owned(
         Arc::clone(fixture.inbox()?),
@@ -560,6 +579,7 @@ fn a_long_completed_nested_history_stays_within_the_orphan_bound() -> Result<(),
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("long-attempt").ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.to_string())?;
     let parent = ToolCallId::new("long-parent").ok_or("parent")?;
     let completed = grapt_runtime::MAX_ORPHANED_NESTED + 108;
@@ -574,6 +594,7 @@ fn a_long_completed_nested_history_stays_within_the_orphan_bound() -> Result<(),
                 input: grapt_runtime::BoundedToolInput::new(b"{}".to_vec())
                     .map_err(|error| error.to_string())?,
             })
+            .await
             .map_err(|error| error.to_string())?;
         // The middle start stays unresolved; every other one completes.
         if index != completed / 2 {
@@ -582,6 +603,7 @@ fn a_long_completed_nested_history_stays_within_the_orphan_bound() -> Result<(),
                     call,
                     outcome: ToolTerminalOutcome::Completed { output: None },
                 })
+                .await
                 .map_err(|error| error.to_string())?;
         }
     }

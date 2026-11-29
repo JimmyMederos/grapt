@@ -64,7 +64,7 @@ pub(super) fn assert_plan_recovers(
     .map_err(|refusal| format!("ordinary product plan did not recover: {}", refusal.detail))
 }
 
-pub(super) fn step_owner(
+pub(super) async fn step_owner(
     fixture: &Fixture,
     step: u32,
 ) -> Result<DurableAttemptOwner<'static, FilesystemArtifactStore, NoLiveSubscribers>, String> {
@@ -83,18 +83,19 @@ pub(super) fn step_owner(
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new(format!("swr-{step}")).ok_or("attempt")?,
         })
+        .await
         .map_err(|e| e.to_string())?;
     Ok(owner)
 }
 
 /// One ordinary settled Step of `calls` tiny successful tool exchanges.
-pub(super) fn settled_step(
+pub(super) async fn settled_step(
     fixture: &Fixture,
     step: u32,
     calls: usize,
     label: &str,
 ) -> Result<(), String> {
-    let mut owner = step_owner(fixture, step)?;
+    let mut owner = step_owner(fixture, step).await?;
     for index in 0..calls {
         let call = ToolCallId::new(format!("{label}-{step}-{index}")).ok_or("call")?;
         owner
@@ -107,18 +108,21 @@ pub(super) fn settled_step(
                     state: AdapterState::none(),
                 }),
             })
+            .await
             .map_err(|e| e.to_string())?;
         owner
             .commit(DurableFact::ToolTerminal {
                 call,
                 outcome: ToolTerminalOutcome::Completed { output: None },
             })
+            .await
             .map_err(|e| e.to_string())?;
     }
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::ToolCalls,
         })
+        .await
         .map_err(|e| e.to_string())
 }
 
@@ -319,18 +323,18 @@ pub(super) fn append_malformed_session_event(
     Ok(())
 }
 
-fn usage_step(fixture: &Fixture, step: u32, input: u64) -> Result<PhysicalAttemptId, String> {
-    usage_step_output(fixture, step, input, 0)
+async fn usage_step(fixture: &Fixture, step: u32, input: u64) -> Result<PhysicalAttemptId, String> {
+    usage_step_output(fixture, step, input, 0).await
 }
 
-fn usage_step_output(
+async fn usage_step_output(
     fixture: &Fixture,
     step: u32,
     input: u64,
     output: u64,
 ) -> Result<PhysicalAttemptId, String> {
     let attempt = PhysicalAttemptId::new(format!("swr-{step}")).ok_or("attempt")?;
-    let mut owner = step_owner(fixture, step)?;
+    let mut owner = step_owner(fixture, step).await?;
     let usage = grapt_provider::TokenUsage::new(
         UsageField::reported(TokenCount::new(input).map_err(|error| error.to_string())?),
         UsageField::ABSENT,
@@ -348,16 +352,19 @@ fn usage_step_output(
                 state: AdapterState::none(),
             }),
         })
+        .await
         .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::AttemptEnded {
             finish: FinishReason::Stop,
         })
+        .await
         .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::Stop,
         })
+        .await
         .map_err(|error| error.to_string())?;
     Ok(attempt)
 }
@@ -365,13 +372,13 @@ fn usage_step_output(
 /// Steps of 32 settled calls that fill the continuation page bound exactly.
 const STEPS_OF_32: u32 = (MAX_CONTINUATION_ROWS / 32) as u32;
 
-#[test]
-fn swr_c1_tiny_settled_calls_compact_before_the_page_bound() -> Result<(), String> {
+#[tokio::test]
+async fn swr_c1_tiny_settled_calls_compact_before_the_page_bound() -> Result<(), String> {
     let fixture = Fixture::new("swr-c1-calls")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     // The recorded exchange's call plus these: one past the page bound.
     for step in 2..=STEPS_OF_32 + 1 {
-        settled_step(&fixture, step, 32, "tiny")?;
+        settled_step(&fixture, step, 32, "tiny").await?;
     }
     let continuation = fixture.continuation(fixture.input.clone())?;
     let mut plan = product_plan(&fixture, fixture.input.clone(), "use the tool")?;
@@ -394,8 +401,8 @@ fn swr_c1_tiny_settled_calls_compact_before_the_page_bound() -> Result<(), Strin
     Ok(())
 }
 
-#[test]
-fn swr_c1_promoted_inputs_compact_before_the_page_bound() -> Result<(), String> {
+#[tokio::test]
+async fn swr_c1_promoted_inputs_compact_before_the_page_bound() -> Result<(), String> {
     let fixture = Fixture::new("swr-c1-users")?;
     for index in 0..=MAX_CONTINUATION_ROWS {
         let input = format!("msg_swr_user_{index:03}")
@@ -412,7 +419,7 @@ fn swr_c1_promoted_inputs_compact_before_the_page_bound() -> Result<(), String> 
         .parse::<MessageId>()
         .map_err(|e| e.to_string())?;
     let prompt = format!("prompt {MAX_CONTINUATION_ROWS}");
-    settled_step(&fixture, 1, 1, "user-window")?;
+    settled_step(&fixture, 1, 1, "user-window").await?;
     let error = fixture
         .continuation(last.clone())?
         .request_input(&prompt, false)
@@ -437,10 +444,10 @@ fn swr_c1_promoted_inputs_compact_before_the_page_bound() -> Result<(), String> 
     Ok(())
 }
 
-#[test]
-fn swr_c2_a_tight_cut_suffix_advances_through_another_compaction() -> Result<(), String> {
+#[tokio::test]
+async fn swr_c2_a_tight_cut_suffix_advances_through_another_compaction() -> Result<(), String> {
     let fixture = Fixture::new("swr-c2")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let retained_cut = last_assistant_opened(&fixture)?;
     stage_cut(&fixture, "swr-c2-cut", retained_cut)?;
     let continuation = fixture.continuation(fixture.input.clone())?;
@@ -460,9 +467,9 @@ fn swr_c2_a_tight_cut_suffix_advances_through_another_compaction() -> Result<(),
         "{error}"
     );
     for step in 2..=STEPS_OF_32 + 1 {
-        settled_step(&fixture, step, 32, "suffix")?;
+        settled_step(&fixture, step, 32, "suffix").await?;
     }
-    settled_step(&fixture, STEPS_OF_32 + 2, 1, "suffix")?;
+    settled_step(&fixture, STEPS_OF_32 + 2, 1, "suffix").await?;
     let mut plan = product_plan(&fixture, fixture.input.clone(), "use the tool")?;
     assert_structural_refusal(&mut plan)?;
     let error = continuation
@@ -482,15 +489,16 @@ fn swr_c2_a_tight_cut_suffix_advances_through_another_compaction() -> Result<(),
     Ok(())
 }
 
-#[test]
-fn swr_c3_a_retained_suffix_over_the_event_bound_compacts_a_bounded_window() -> Result<(), String> {
+#[tokio::test]
+async fn swr_c3_a_retained_suffix_over_the_event_bound_compacts_a_bounded_window(
+) -> Result<(), String> {
     let fixture = seeded("swr-c3")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     stage_cut_at_head(&fixture, "swr-c3-cut")?;
     // Two events per pair, one fifth before the settled step: past the bound.
     let pairs = grapt_session::MAX_HISTORY_ROWS / 2 + 1;
     execution_rows(&fixture, pairs / 5, 0x4000_0000)?;
-    settled_step(&fixture, 2, 1, "event-window")?;
+    settled_step(&fixture, 2, 1, "event-window").await?;
     execution_rows(&fixture, pairs - pairs / 5, 0x4100_0000)?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let mut plan = product_plan(&fixture, fixture.input.clone(), "use the tool")?;
@@ -513,13 +521,13 @@ fn swr_c3_a_retained_suffix_over_the_event_bound_compacts_a_bounded_window() -> 
     Ok(())
 }
 
-#[test]
-fn swr_c4_prior_attempt_usage_ignores_unrelated_session_lifetime() -> Result<(), String> {
+#[tokio::test]
+async fn swr_c4_prior_attempt_usage_ignores_unrelated_session_lifetime() -> Result<(), String> {
     let fixture = seeded("swr-c4")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     execution_rows(&fixture, 2_501, 0x5000_0000)?;
-    let attempt = usage_step(&fixture, 2, 41)?;
-    let foreign = usage_step(&fixture, 3, 99)?;
+    let attempt = usage_step(&fixture, 2, 41).await?;
+    let foreign = usage_step(&fixture, 3, 99).await?;
     stage_cut_at_head(&fixture, "swr-c4-cut")?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     assert!(
@@ -555,11 +563,11 @@ fn swr_c4_prior_attempt_usage_ignores_unrelated_session_lifetime() -> Result<(),
     Ok(())
 }
 
-#[test]
-fn swr_d3_compaction_keeps_the_newest_complete_exchange_exact() -> Result<(), String> {
+#[tokio::test]
+async fn swr_d3_compaction_keeps_the_newest_complete_exchange_exact() -> Result<(), String> {
     let fixture = Fixture::new("swr-tail")?;
-    fixture.record_exchange()?;
-    settled_step(&fixture, 2, 1, "working-tail")?;
+    fixture.record_exchange().await?;
+    settled_step(&fixture, 2, 1, "working-tail").await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let id = CompactionId::new("swr-tail").ok_or("compaction")?;
     let selected = continuation.prepare_summary("use the tool", &id, 128_000)?;
@@ -583,10 +591,10 @@ fn swr_d3_compaction_keeps_the_newest_complete_exchange_exact() -> Result<(), St
     Ok(())
 }
 
-#[test]
-fn swr_t1_legacy_failure_without_detail_does_not_invent_one() -> Result<(), String> {
+#[tokio::test]
+async fn swr_t1_legacy_failure_without_detail_does_not_invent_one() -> Result<(), String> {
     let fixture = Fixture::new("swr-early")?;
-    fixture.record_exchange_state(true, true)?;
+    fixture.record_exchange_state(true, true).await?;
     let request = fixture
         .continuation(fixture.input.clone())?
         .request_input("use the tool", false)?;
@@ -608,10 +616,13 @@ fn swr_t1_legacy_failure_without_detail_does_not_invent_one() -> Result<(), Stri
     Ok(())
 }
 
-#[test]
-fn swr_t2_legacy_non_utf8_tool_output_has_an_explicit_projection_marker() -> Result<(), String> {
+#[tokio::test]
+async fn swr_t2_legacy_non_utf8_tool_output_has_an_explicit_projection_marker() -> Result<(), String>
+{
     let fixture = Fixture::new("swr-utf8")?;
-    fixture.record_exchange_output(true, false, false, READ_TOOL, "read", &[b'a', 0xC3])?;
+    fixture
+        .record_exchange_output(true, false, false, READ_TOOL, "read", &[b'a', 0xC3])
+        .await?;
     let request = fixture
         .continuation(fixture.input.clone())?
         .request_input("use the tool", true)?;
@@ -629,12 +640,12 @@ fn swr_t2_legacy_non_utf8_tool_output_has_an_explicit_projection_marker() -> Res
     Ok(())
 }
 
-#[test]
+#[tokio::test]
 #[expect(clippy::too_many_lines, reason = "legacy")]
-fn swr_d1_history_lists_with_a_cursor_and_refuses_foreign_calls() -> Result<(), String> {
+async fn swr_d1_history_lists_with_a_cursor_and_refuses_foreign_calls() -> Result<(), String> {
     let fixture = Fixture::new("swr-history-list")?;
-    fixture.record_exchange()?;
-    settled_step(&fixture, 2, 32, "history-list")?;
+    fixture.record_exchange().await?;
+    settled_step(&fixture, 2, 32, "history-list").await?;
     let ids = CountingIds(AtomicU64::new(0x7200_0000));
     let clock = FixedClock;
     let authorities = DeterministicAuthorities::new(&clock, &ids);
@@ -666,6 +677,7 @@ fn swr_d1_history_lists_with_a_cursor_and_refuses_foreign_calls() -> Result<(), 
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("swr-history-other").ok_or("attempt")?,
         })
+        .await
         .map_err(|error| format!("other attempt start: {error}"))?;
     other
         .commit(DurableFact::Fragment {
@@ -677,17 +689,20 @@ fn swr_d1_history_lists_with_a_cursor_and_refuses_foreign_calls() -> Result<(), 
                 state: AdapterState::none(),
             }),
         })
+        .await
         .map_err(|error| format!("other tool call: {error}"))?;
     other
         .commit(DurableFact::ToolTerminal {
             call: foreign.clone(),
             outcome: ToolTerminalOutcome::Completed { output: None },
         })
+        .await
         .map_err(|error| format!("other tool terminal: {error}"))?;
     other
         .commit(DurableFact::StepEnded {
             finish: FinishReason::ToolCalls,
         })
+        .await
         .map_err(|error| format!("other step terminal: {error}"))?;
     drop(other);
     let first: serde_json::Value = serde_json::from_slice(&history(
@@ -741,10 +756,10 @@ fn swr_d1_history_lists_with_a_cursor_and_refuses_foreign_calls() -> Result<(), 
     Ok(())
 }
 
-#[test]
-fn swr_d4_history_shows_a_corrupt_output_as_unreadable_after_restart() -> Result<(), String> {
+#[tokio::test]
+async fn swr_d4_history_shows_a_corrupt_output_as_unreadable_after_restart() -> Result<(), String> {
     let mut fixture = Fixture::new("swr-history-corrupt")?;
-    let reference = fixture.record_exchange()?;
+    let reference = fixture.record_exchange().await?;
     let identity = reference.id().as_str();
     let prefix = identity.get(..2).ok_or("artifact identity had no shard")?;
     let object = fixture
@@ -782,10 +797,10 @@ fn swr_d4_history_shows_a_corrupt_output_as_unreadable_after_restart() -> Result
     Ok(())
 }
 
-#[test]
-fn swr_d1_history_list_skips_a_malformed_terminal() -> Result<(), String> {
+#[tokio::test]
+async fn swr_d1_history_list_skips_a_malformed_terminal() -> Result<(), String> {
     let fixture = Fixture::new("swr-history-list-corrupt")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     append_malformed_session_event(
         &fixture,
         "evt_swr_malformed_terminal",
@@ -815,11 +830,14 @@ fn swr_d1_history_list_skips_a_malformed_terminal() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn swr_d2_history_pages_exact_model_visible_output_on_utf8_boundaries() -> Result<(), String> {
+#[tokio::test]
+async fn swr_d2_history_pages_exact_model_visible_output_on_utf8_boundaries() -> Result<(), String>
+{
     let mut fixture = Fixture::new("swr-history-output")?;
     let output = format!("{}é-tail", "a".repeat(65_535));
-    fixture.record_exchange_output(true, false, false, READ_TOOL, "read", output.as_bytes())?;
+    fixture
+        .record_exchange_output(true, false, false, READ_TOOL, "read", output.as_bytes())
+        .await?;
     let call = ToolCallId::new("call_d2a_read").ok_or("call")?;
     let first: serde_json::Value = serde_json::from_slice(&history(
         fixture.inbox()?,

@@ -167,14 +167,14 @@ pub(super) fn commit_descriptor(
     Ok(())
 }
 
-#[test]
-fn pending_call_serializes_to_its_call_line_only() -> Result<(), String> {
+#[tokio::test]
+async fn pending_call_serializes_to_its_call_line_only() -> Result<(), String> {
     let fixture = Fixture::new("srp-pending")?;
     {
         let conn = raw_conn(&fixture)?;
         seed_promoted_rows(&conn, &fixture.session)?;
     }
-    fixture.record_incomplete_exchange()?;
+    fixture.record_incomplete_exchange().await?;
     commit_descriptor(
         &fixture,
         "evt_srp_anchor_pending",
@@ -194,14 +194,14 @@ fn pending_call_serializes_to_its_call_line_only() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn completed_exchange_serializes_call_and_result_lines() -> Result<(), String> {
+#[tokio::test]
+async fn completed_exchange_serializes_call_and_result_lines() -> Result<(), String> {
     let fixture = Fixture::new("srp-completed")?;
     {
         let conn = raw_conn(&fixture)?;
         seed_promoted_rows(&conn, &fixture.session)?;
     }
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     commit_descriptor(
         &fixture,
         "evt_srp_anchor_completed",
@@ -223,10 +223,10 @@ fn completed_exchange_serializes_call_and_result_lines() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn missing_artifact_refuses_the_projection() -> Result<(), String> {
+#[tokio::test]
+async fn missing_artifact_refuses_the_projection() -> Result<(), String> {
     let fixture = Fixture::new("srp-missing-artifact")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     std::fs::remove_dir_all(fixture.artifact_root.join("objects"))
         .map_err(|error| format!("fixture artifact objects survived removal: {error}"))?;
     let head = {
@@ -303,10 +303,10 @@ fn over_bound_promoted_rows_refuse_the_window() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn duplicate_terminal_refuses_the_window() -> Result<(), String> {
+#[tokio::test]
+async fn duplicate_terminal_refuses_the_window() -> Result<(), String> {
     let fixture = Fixture::new("srp-duplicate-terminal")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let head = {
         let conn = raw_conn(&fixture)?;
         max_session_seq(&conn, &fixture.session)?
@@ -333,10 +333,10 @@ fn duplicate_terminal_refuses_the_window() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn orphan_terminal_refuses_the_window() -> Result<(), String> {
+#[tokio::test]
+async fn orphan_terminal_refuses_the_window() -> Result<(), String> {
     let fixture = Fixture::new("srp-orphan-terminal")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let head = {
         let conn = raw_conn(&fixture)?;
         max_session_seq(&conn, &fixture.session)?

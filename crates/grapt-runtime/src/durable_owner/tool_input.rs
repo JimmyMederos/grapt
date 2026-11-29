@@ -32,7 +32,7 @@ impl Identity {
         Ok(())
     }
 }
-impl<A: ArtifactStore, S: CommittedFactSink> DurableAttemptOwner<'_, A, S> {
+impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S> {
     // Validate and stamp before capture; the identity is published with its
     // input in the caller's transaction, before any local tool can start.
     pub(super) fn tool_identity(

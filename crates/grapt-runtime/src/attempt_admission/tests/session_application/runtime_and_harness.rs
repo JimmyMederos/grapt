@@ -94,10 +94,37 @@ struct StoreOwner {
     committed: usize,
     record_only: bool,
     notifications: Arc<Mutex<Vec<DurableFact>>>,
+    begin_gate: Option<Arc<BeginGate>>,
+}
+
+/// Holds an owner's Step preparation until the witness opens it.
+#[derive(Debug)]
+struct BeginGate {
+    entered: tokio::sync::Notify,
+    open: tokio::sync::Semaphore,
+}
+
+impl BeginGate {
+    fn closed() -> Self {
+        Self {
+            entered: tokio::sync::Notify::new(),
+            open: tokio::sync::Semaphore::new(0),
+        }
+    }
 }
 
 impl AttemptOwner for StoreOwner {
-    fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
+    async fn begin_step(&mut self, _step: StepNumber) -> Result<(), OwnerError> {
+        if let Some(gate) = &self.begin_gate {
+            gate.entered.notify_one();
+            drop(gate.open.acquire().await.map_err(|_| OwnerError {
+                reason: "the preparation gate closed".to_owned(),
+            })?);
+        }
+        Ok(())
+    }
+
+    async fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
         if let Some(limit) = self.refuse_after {
             if self.committed >= limit {
                 return Err(OwnerError {
@@ -347,6 +374,7 @@ struct TestLocation {
     refuse_chain: bool,
     record_only: bool,
     notifications: Arc<Mutex<Vec<DurableFact>>>,
+    begin_gate: Option<Arc<BeginGate>>,
 }
 
 impl LocationRuntime for TestLocation {
@@ -424,6 +452,7 @@ impl LocationRuntime for TestLocation {
                 committed: 0,
                 record_only: self.record_only,
                 notifications: Arc::clone(&self.notifications),
+                begin_gate: self.begin_gate.clone(),
             },
         })
     }
@@ -531,6 +560,7 @@ struct LocationSpec {
     refuse_chain: bool,
     record_only: bool,
     close_gate: Option<Arc<CloseGate>>,
+    begin_gate: Option<Arc<BeginGate>>,
 }
 
 fn build(
@@ -570,6 +600,7 @@ fn build(
             refuse_chain: spec.refuse_chain,
             record_only: spec.record_only,
             notifications: Arc::new(Mutex::new(Vec::new())),
+            begin_gate: spec.begin_gate,
         });
         map.register(Arc::clone(&runtime));
         runtimes.push(runtime);

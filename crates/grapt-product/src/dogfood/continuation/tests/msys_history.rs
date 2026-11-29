@@ -1,7 +1,7 @@
 use super::*;
 
-#[test]
-fn msys_permission_history_keeps_shell_identity_without_accepting_foreign_tools(
+#[tokio::test]
+async fn msys_permission_history_keeps_shell_identity_without_accepting_foreign_tools(
 ) -> Result<(), String> {
     for tool in [
         "exec_command",
@@ -12,13 +12,15 @@ fn msys_permission_history_keeps_shell_identity_without_accepting_foreign_tools(
     ] {
         for terminal in [false, true] {
             let mut fixture = Fixture::new("msys-history")?;
-            fixture.record_exchange_call(
-                (terminal, false, false),
-                tool,
-                grapt_permission::SANDBOX_MSYS_ACTION,
-                b"MSYS command outcome",
-                r#"{"cmd":"bash -c true","msys_unconfined":true}"#,
-            )?;
+            fixture
+                .record_exchange_call(
+                    (terminal, false, false),
+                    tool,
+                    grapt_permission::SANDBOX_MSYS_ACTION,
+                    b"MSYS command outcome",
+                    r#"{"cmd":"bash -c true","msys_unconfined":true}"#,
+                )
+                .await?;
             let call = ToolCallId::new("call_d2a_read").ok_or("call")?;
             let projected = tool_projection(
                 fixture.inbox()?,

@@ -59,7 +59,7 @@ pub(super) async fn get(address: std::net::SocketAddr, path: &str) -> Result<Str
 }
 
 async fn independent_read(route: &str) -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("http-reader-isolation")?;
+    let (fixture, app, _driver) = long_session("http-reader-isolation").await?;
     let path = match route {
         "list" => "/api/session?limit=1".to_owned(),
         "info" => format!("/api/session/{}", fixture.session),
@@ -161,7 +161,7 @@ async fn single_message_http_does_not_wait_for_writer_ownership() -> Result<(), 
 #[tokio::test(flavor = "current_thread")]
 async fn saturated_history_http_returns_unavailable_while_writer_and_timers_progress(
 ) -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("http-reader-capacity")?;
+    let (fixture, app, _driver) = long_session("http-reader-capacity").await?;
     let pool = lock(&app.inbox)
         .store()
         .read_pool()
@@ -210,10 +210,10 @@ async fn saturated_history_http_returns_unavailable_while_writer_and_timers_prog
     Ok(())
 }
 
-#[test]
-fn provider_confirmed_usage_does_not_wait_for_writer_ownership() -> Result<(), String> {
+#[tokio::test]
+async fn provider_confirmed_usage_does_not_wait_for_writer_ownership() -> Result<(), String> {
     let fixture = Fixture::new("usage-read-isolation")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let attempt = PhysicalAttemptId::new("pat_d2a_read").ok_or("attempt")?;
     let guard = lock(fixture.inbox()?);
@@ -248,7 +248,7 @@ fn history_unavailable_deadline_includes_the_blocking_dispatch_queue() -> Result
         .build()
         .map_err(|error| error.to_string())?
         .block_on(async {
-            let (fixture, app, _driver) = long_session("http-reader-dispatch-deadline")?;
+            let (fixture, app, _driver) = long_session("http-reader-dispatch-deadline").await?;
             let pool = lock(&app.inbox)
                 .store()
                 .read_pool()
@@ -308,7 +308,7 @@ async fn abandoning_an_active_sql_read_releases_capacity_without_poisoning_reuse
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_async_projection_does_not_recycle_its_reader_into_the_pool() -> Result<(), String>
 {
-    let (_fixture, app, _driver) = long_session("async-failed-projection-recycle")?;
+    let (_fixture, app, _driver) = long_session("async-failed-projection-recycle").await?;
     let pool = lock(&app.inbox)
         .store()
         .read_pool()
@@ -367,7 +367,7 @@ async fn a_failed_async_projection_does_not_recycle_its_reader_into_the_pool() -
 }
 
 async fn cancel_active_read_after(delay: Duration) -> Result<(), String> {
-    let (_fixture, app, _driver) = long_session("http-reader-cancellation")?;
+    let (_fixture, app, _driver) = long_session("http-reader-cancellation").await?;
     let pool = lock(&app.inbox)
         .store()
         .read_pool()

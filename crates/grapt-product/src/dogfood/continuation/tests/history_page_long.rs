@@ -61,11 +61,11 @@ fn traverse(
     Ok(rows)
 }
 
-#[test]
+#[tokio::test]
 #[expect(clippy::too_many_lines, reason = "legacy")]
-fn more_than_128_inputs_failures_and_notices_page_end_to_end_with_compactions() -> Result<(), String>
-{
-    let (mut fixture, app, _driver) = long_session("history-lifetime-pages")?;
+async fn more_than_128_inputs_failures_and_notices_page_end_to_end_with_compactions(
+) -> Result<(), String> {
+    let (mut fixture, app, _driver) = long_session("history-lifetime-pages").await?;
     bind_artifacts(&mut fixture, &app)?;
     for ordinal in 1..=150u32 {
         let input: MessageId = format!("msg_history_long_{ordinal}")
@@ -78,7 +78,7 @@ fn more_than_128_inputs_failures_and_notices_page_end_to_end_with_compactions() 
             &format!("history input {ordinal}"),
         )?;
         fixture.input = input;
-        text_step(&app, &fixture, STEPS + ordinal)?;
+        text_step(&app, &fixture, STEPS + ordinal).await?;
         let execution = grapt_types::ExecutionId::new(format!("exe_history_long_{ordinal}"))
             .ok_or("execution")?;
         let authorities = grapt_types::DeterministicAuthorities::new(&*app.clock, &*app.ids);
@@ -188,13 +188,13 @@ fn more_than_128_inputs_failures_and_notices_page_end_to_end_with_compactions() 
     Ok(())
 }
 
-#[test]
-fn a_selected_compaction_reads_past_128_prior_descriptors_in_bounded_batches() -> Result<(), String>
-{
-    let (mut fixture, app, _driver) = long_session("history-compaction-pages")?;
+#[tokio::test]
+async fn a_selected_compaction_reads_past_128_prior_descriptors_in_bounded_batches(
+) -> Result<(), String> {
+    let (mut fixture, app, _driver) = long_session("history-compaction-pages").await?;
     bind_artifacts(&mut fixture, &app)?;
     for ordinal in 1..=130u32 {
-        text_step(&app, &fixture, STEPS + ordinal)?;
+        text_step(&app, &fixture, STEPS + ordinal).await?;
         compact(&fixture, ordinal)?;
     }
     let (last, _) = page(&app, &fixture.session, json!({"limit":"1"}))?;
@@ -221,10 +221,10 @@ fn a_selected_compaction_reads_past_128_prior_descriptors_in_bounded_batches() -
     Ok(())
 }
 
-#[test]
-fn duplicate_sequences_on_the_next_page_boundary_refuse_instead_of_disappearing(
+#[tokio::test]
+async fn duplicate_sequences_on_the_next_page_boundary_refuse_instead_of_disappearing(
 ) -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("history-duplicate-boundary")?;
+    let (fixture, app, _driver) = long_session("history-duplicate-boundary").await?;
     let (before, _) = page(&app, &fixture.session, json!({"limit":"1","order":"asc"}))?;
     let cursor = before["cursor"]["next"].clone();
     let input: MessageId = "msg_history_duplicate"
@@ -257,10 +257,10 @@ fn duplicate_sequences_on_the_next_page_boundary_refuse_instead_of_disappearing(
     Ok(())
 }
 
-#[test]
-fn malformed_old_message_facts_are_named_only_on_pages_that_select_the_message(
+#[tokio::test]
+async fn malformed_old_message_facts_are_named_only_on_pages_that_select_the_message(
 ) -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("history-old-fact")?;
+    let (fixture, app, _driver) = long_session("history-old-fact").await?;
     {
         let raw =
             rusqlite::Connection::open(&fixture.database).map_err(|error| error.to_string())?;
@@ -297,15 +297,15 @@ fn names_a_gap(response: &serde_json::Value) -> bool {
     })
 }
 
-#[test]
-fn malformed_or_oversized_old_notices_spare_new_pages_and_keep_unknown_diagnostics(
+#[tokio::test]
+async fn malformed_or_oversized_old_notices_spare_new_pages_and_keep_unknown_diagnostics(
 ) -> Result<(), String> {
     let oversized = json!({
         "kind":"future-too-large", "padding":"x".repeat(grapt_session::notice::MAX_NOTICE_DATA_BYTES)
     })
     .to_string();
     for bad_data in ["{", oversized.as_str()] {
-        let (fixture, app, _driver) = long_session("history-old-notice")?;
+        let (fixture, app, _driver) = long_session("history-old-notice").await?;
         let authorities = grapt_types::DeterministicAuthorities::new(&*app.clock, &*app.ids);
         let execution = grapt_types::ExecutionId::new("exe_notice_page").ok_or("execution")?;
         let (bad, unknown) = {
@@ -367,12 +367,12 @@ fn malformed_or_oversized_old_notices_spare_new_pages_and_keep_unknown_diagnosti
     Ok(())
 }
 
-#[test]
-fn api01_a_page_replays_each_compaction_lineage_step_once() -> Result<(), String> {
-    let (mut fixture, app, _driver) = long_session("api01-lineage-work")?;
+#[tokio::test]
+async fn api01_a_page_replays_each_compaction_lineage_step_once() -> Result<(), String> {
+    let (mut fixture, app, _driver) = long_session("api01-lineage-work").await?;
     bind_artifacts(&mut fixture, &app)?;
     for ordinal in 1..=12u32 {
-        text_step(&app, &fixture, STEPS + ordinal)?;
+        text_step(&app, &fixture, STEPS + ordinal).await?;
         compact(&fixture, ordinal)?;
     }
     for order in ["asc", "desc"] {

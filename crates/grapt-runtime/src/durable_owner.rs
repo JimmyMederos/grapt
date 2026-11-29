@@ -122,7 +122,7 @@ pub enum DurableOwnerError {
 /// Injected rather than assumed: this owner must not decide what live delivery
 /// means, and a sink that did nothing would be indistinguishable from a
 /// forgotten call. The trait makes the absence a CHOICE a caller states.
-pub trait CommittedFactSink: std::fmt::Debug {
+pub trait CommittedFactSink: std::fmt::Debug + Send {
     fn offer(&mut self, fact: &DurableFact);
 
     /// Optional typed content notices, synchronous and strictly after commit.
@@ -191,10 +191,10 @@ impl HeldReasoning {
 /// Generic over the artifact store because [`ArtifactStore::capture`] is
 /// generic and therefore not object-safe. The event store is shared behind a
 /// `Mutex` because the inbox and the drain hold the same store; the guard is
-/// taken and released inside one synchronous method, so it physically cannot
+/// taken and released inside one synchronous helper, so it physically cannot
 /// reach an `.await`.
 #[derive(Debug)]
-pub struct DurableAttemptOwner<'a, A: ArtifactStore, S: CommittedFactSink> {
+pub struct DurableAttemptOwner<'a, A: ArtifactStore + Send, S: CommittedFactSink> {
     timing: Option<Arc<dyn grapt_types::timing::TimingObserver>>,
     selection: Option<grapt_event::session_message::AssistantSelection>,
     store: DurableStore,
@@ -324,7 +324,7 @@ impl DurableStore {
     }
 }
 
-impl<'a, A: ArtifactStore, S: CommittedFactSink> DurableAttemptOwner<'a, A, S> {
+impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, A, S> {
     /// Constructs the owner and ELECTS its writer.
     ///
     /// Election happens here rather than lazily on first commit because it is
@@ -557,6 +557,21 @@ impl<'a, A: ArtifactStore, S: CommittedFactSink> DurableAttemptOwner<'a, A, S> {
         Ok(())
     }
 
+    /// Commit the held reasoning and close every open block, so no observed
+    /// byte is left behind the Step terminal.
+    fn drain_pending(&mut self) -> Result<(), OwnerError> {
+        let mut first_failure = self.commit_held().err();
+        while let Some((block, _)) = self.blocks.first() {
+            if let Err(error) = self.close_block(*block) {
+                first_failure.get_or_insert(error);
+            }
+        }
+        match first_failure {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
     /// Writes the Step's ONE terminal.
     ///
     /// The guard is here and not only in the read fold because this is the last
@@ -575,7 +590,7 @@ impl<'a, A: ArtifactStore, S: CommittedFactSink> DurableAttemptOwner<'a, A, S> {
         // Cancellation can arrive between deltas and the provider's close.
         // Capture those already observed bytes before committing the terminal,
         // so reconnecting cannot erase output the user saw while streaming.
-        let capture_failure = self.prepare_step_terminal().err();
+        let capture_failure = self.drain_pending().err();
         let terminal = if capture_failure.is_some() {
             Terminal::Failed(
                 StepFailedFact::new(
@@ -637,7 +652,7 @@ impl<'a, A: ArtifactStore, S: CommittedFactSink> DurableAttemptOwner<'a, A, S> {
     }
 }
 
-impl<A: ArtifactStore, S: CommittedFactSink> DurableAttemptOwner<'static, A, S> {
+impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'static, A, S> {
     /// Production composition with owned authorities and the one Inbox-owned
     /// store. Owning the adapters lets a Location return this owner without a
     /// self-borrow escaping `open_chain`.
@@ -670,7 +685,7 @@ enum Terminal {
     Failed(StepFailedFact),
 }
 
-impl<A: ArtifactStore, S: CommittedFactSink> AttemptOwner for DurableAttemptOwner<'_, A, S> {
+impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAttemptOwner<'_, A, S> {
     fn timing_context(&self) -> Option<grapt_types::timing::TimingContext> {
         self.timing
             .as_ref()
@@ -684,7 +699,7 @@ impl<A: ArtifactStore, S: CommittedFactSink> AttemptOwner for DurableAttemptOwne
             })
     }
 
-    fn begin_step(&mut self, step: StepNumber) -> Result<(), OwnerError> {
+    async fn begin_step(&mut self, step: StepNumber) -> Result<(), OwnerError> {
         if step == self.step {
             return Ok(());
         }
@@ -710,17 +725,8 @@ impl<A: ArtifactStore, S: CommittedFactSink> AttemptOwner for DurableAttemptOwne
         self.attempt_visible
     }
 
-    fn prepare_step_terminal(&mut self) -> Result<(), OwnerError> {
-        let mut first_failure = self.commit_held().err();
-        while let Some((block, _)) = self.blocks.first() {
-            if let Err(error) = self.close_block(*block) {
-                first_failure.get_or_insert(error);
-            }
-        }
-        match first_failure {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+    async fn prepare_step_terminal(&mut self) -> Result<(), OwnerError> {
+        self.drain_pending()
     }
 
     fn step_terminal_committed(
@@ -750,7 +756,7 @@ impl<A: ArtifactStore, S: CommittedFactSink> AttemptOwner for DurableAttemptOwne
         self.capture_diagnostic(text)
     }
 
-    fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
+    async fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
         if self.settled
             && !matches!(
                 fact,

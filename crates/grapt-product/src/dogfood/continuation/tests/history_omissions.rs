@@ -25,9 +25,9 @@ fn corrupt(fixture: &Fixture, kind: &str, order: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn an_assistant_page_marks_unreadable_content() -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("history-assistant-omission")?;
+#[tokio::test]
+async fn an_assistant_page_marks_unreadable_content() -> Result<(), String> {
+    let (fixture, app, _driver) = long_session("history-assistant-omission").await?;
     corrupt(&fixture, "session.content.appended.1", "DESC")?;
     let (response, _) = page(&app, &fixture.session, json!({"limit":"200"}))?;
     // The gap is DATA on the row that lost the item, addressed by its durable
@@ -48,9 +48,9 @@ fn an_assistant_page_marks_unreadable_content() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn an_omission_does_not_rewrite_the_users_words() -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("history-user-omission")?;
+#[tokio::test]
+async fn an_omission_does_not_rewrite_the_users_words() -> Result<(), String> {
+    let (fixture, app, _driver) = long_session("history-user-omission").await?;
     corrupt(&fixture, "session.content.appended.1", "ASC")?;
     let (response, _) = page(
         &app,
@@ -72,9 +72,9 @@ fn an_omission_does_not_rewrite_the_users_words() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn an_unreadable_opening_spares_other_public_messages() -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("history-opening-omission")?;
+#[tokio::test]
+async fn an_unreadable_opening_spares_other_public_messages() -> Result<(), String> {
+    let (fixture, app, _driver) = long_session("history-opening-omission").await?;
     corrupt(&fixture, "session.assistant-message.opened", "ASC")?;
     let (response, _) = page(
         &app,
@@ -100,9 +100,9 @@ fn an_unreadable_opening_spares_other_public_messages() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn a_descending_page_does_not_mark_omissions_from_older_pages() -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("history-descending-omission")?;
+#[tokio::test]
+async fn a_descending_page_does_not_mark_omissions_from_older_pages() -> Result<(), String> {
+    let (fixture, app, _driver) = long_session("history-descending-omission").await?;
     corrupt(&fixture, "session.content.appended.1", "ASC")?;
     let latest: MessageId = "msg_after_omission"
         .parse()
@@ -120,9 +120,9 @@ fn a_descending_page_does_not_mark_omissions_from_older_pages() -> Result<(), St
 /// its upper bound gave the newest row `[newest, older)` — empty — and parked
 /// every gap in the page on the oldest row. The gap is placed by durable
 /// sequence here, and asserted through the public response.
-#[test]
-fn a_descending_page_places_each_gap_on_the_row_that_owns_it() -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("history-descending-range")?;
+#[tokio::test]
+async fn a_descending_page_places_each_gap_on_the_row_that_owns_it() -> Result<(), String> {
+    let (fixture, app, _driver) = long_session("history-descending-range").await?;
     // Corrupt the NEWEST assistant content row, which a descending page returns
     // first: its own row must carry the marker, not an older one.
     corrupt(&fixture, "session.content.appended.1", "DESC")?;

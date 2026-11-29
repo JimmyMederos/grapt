@@ -8,7 +8,7 @@ use crate::dogfood::continuation::summarization::{
 };
 
 /// Commit one assistant text Step to the fixture's Session.
-fn text_step(fixture: &Fixture, step: u32, text: String) -> Result<(), String> {
+async fn text_step(fixture: &Fixture, step: u32, text: String) -> Result<(), String> {
     let mut owner = DurableAttemptOwner::elect_inbox_owned(
         fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
@@ -24,6 +24,7 @@ fn text_step(fixture: &Fixture, step: u32, text: String) -> Result<(), String> {
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new(format!("framing-{step}")).ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.to_string())?;
     let block = grapt_provider::BlockOrdinal::new(0);
     for fragment in [
@@ -45,19 +46,22 @@ fn text_step(fixture: &Fixture, step: u32, text: String) -> Result<(), String> {
             .commit(DurableFact::Fragment {
                 fragment: Box::new(fragment),
             })
+            .await
             .map_err(|error| error.to_string())?;
     }
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::Stop,
         })
+        .await
         .map_err(|error| error.to_string())
 }
 
-#[test]
-fn a_summary_request_frames_the_history_as_data_and_ends_with_its_task() -> Result<(), String> {
+#[tokio::test]
+async fn a_summary_request_frames_the_history_as_data_and_ends_with_its_task() -> Result<(), String>
+{
     let fixture = Fixture::new("summary-framing")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let first = grapt_types::CompactionId::new("framing-first").ok_or("compaction")?;
     let selected = continuation.prepare_summary("use the tool", &first, 128_000)?;
@@ -72,8 +76,8 @@ fn a_summary_request_frames_the_history_as_data_and_ends_with_its_task() -> Resu
     // A second epoch of history after the first summary; the newest Step
     // stays verbatim as the exact tail, the one before it is summarized.
     // Keep this framing witness above the exact working-set budget.
-    text_step(&fixture, 2, "Observed work. ".repeat(3000))?;
-    text_step(&fixture, 3, "Tail answer.".to_owned())?;
+    text_step(&fixture, 2, "Observed work. ".repeat(3000)).await?;
+    text_step(&fixture, 3, "Tail answer.".to_owned()).await?;
     // A later instruction, so the earlier turns are history to summarize.
     let next: MessageId = "msg_framing_next"
         .parse()

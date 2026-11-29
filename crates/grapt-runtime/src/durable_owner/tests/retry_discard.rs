@@ -52,7 +52,10 @@ fn step_failed(reason: StepTerminalReason) -> DurableFact {
 
 /// Drive `facts` through a fresh owner; return the folded content kinds and
 /// payload lengths, the terminal, and how many discards the sink saw.
-fn run(label: &str, facts: Vec<DurableFact>) -> (Vec<(ContentKind, u64)>, StepTerminal, usize) {
+async fn run(
+    label: &str,
+    facts: Vec<DurableFact>,
+) -> (Vec<(ContentKind, u64)>, StepTerminal, usize) {
     let scratch = Scratch::new(label);
     let store = store();
     let clock = FrozenClock;
@@ -70,7 +73,7 @@ fn run(label: &str, facts: Vec<DurableFact>) -> (Vec<(ContentKind, u64)>, StepTe
         Ok(owner) => owner,
         Err(error) => panic!("the owner must elect: {error}"),
     };
-    drive(&mut owner, facts);
+    drive(&mut owner, facts).await;
     let discarded = owner.sink.discarded;
     let history = history(&store);
     let messages = match history.messages() {
@@ -103,8 +106,8 @@ fn run(label: &str, facts: Vec<DurableFact>) -> (Vec<(ContentKind, u64)>, StepTe
 
 /// The partial reasoning and text of the dropped attempt leave no item; the
 /// retry's answer is the message's only content, at the first ordinal.
-#[test]
-fn sc_rel_02b_a_retried_attempt_leaves_no_trace_of_its_unfinished_blocks() {
+#[tokio::test]
+async fn sc_rel_02b_a_retried_attempt_leaves_no_trace_of_its_unfinished_blocks() {
     let (items, terminal, discarded) = run(
         "retry-discard",
         vec![
@@ -127,7 +130,8 @@ fn sc_rel_02b_a_retried_attempt_leaves_no_trace_of_its_unfinished_blocks() {
                 finish: FinishReason::Stop,
             },
         ],
-    );
+    )
+    .await;
     assert_eq!(items, vec![(ContentKind::Text, 6)]);
     assert!(matches!(terminal, StepTerminal::Ended { .. }));
     assert_eq!(discarded, 1);
@@ -135,8 +139,8 @@ fn sc_rel_02b_a_retried_attempt_leaves_no_trace_of_its_unfinished_blocks() {
 
 /// Edge (b): the bound refuses the last retry. The final failure stands and
 /// the Step terminal resurrects no partial block.
-#[test]
-fn sc_rel_02b_exhausted_retries_fail_the_step_without_resurrecting_a_partial() {
+#[tokio::test]
+async fn sc_rel_02b_exhausted_retries_fail_the_step_without_resurrecting_a_partial() {
     let (items, terminal, discarded) = run(
         "retry-exhausted",
         vec![
@@ -153,15 +157,16 @@ fn sc_rel_02b_exhausted_retries_fail_the_step_without_resurrecting_a_partial() {
                 class: TerminalClass::RateLimit,
             }),
         ],
-    );
+    )
+    .await;
     assert_eq!(items, Vec::new());
     assert!(matches!(terminal, StepTerminal::Failed { .. }));
     assert_eq!(discarded, 1);
 }
 
 /// A no-progress stall before visible output retries like a transport drop.
-#[test]
-fn sc_rel_02b_a_stall_mid_reasoning_discards_the_partial_before_its_retry() {
+#[tokio::test]
+async fn sc_rel_02b_a_stall_mid_reasoning_discards_the_partial_before_its_retry() {
     let (items, _, discarded) = run(
         "retry-stall",
         vec![
@@ -183,15 +188,16 @@ fn sc_rel_02b_a_stall_mid_reasoning_discards_the_partial_before_its_retry() {
                 finish: FinishReason::Stop,
             },
         ],
-    );
+    )
+    .await;
     assert_eq!(items, vec![(ContentKind::Text, 6)]);
     assert_eq!(discarded, 1);
 }
 
 /// Edge (a): an interrupt and a failure that ends the Step keep today's
 /// behaviour — the Step terminal closes the partial into the failed Step.
-#[test]
-fn sc_rel_02b_an_interrupt_or_terminal_failure_keeps_the_partial() {
+#[tokio::test]
+async fn sc_rel_02b_an_interrupt_or_terminal_failure_keeps_the_partial() {
     let interrupted = AttemptTerminalReason::Interrupted {
         by: InterruptionSource::User,
     };
@@ -225,7 +231,7 @@ fn sc_rel_02b_an_interrupt_or_terminal_failure_keeps_the_partial() {
         facts.push(step_failed(StepTerminalReason::Interrupted {
             by: InterruptionSource::User,
         }));
-        let (items, terminal, discarded) = run(label, facts);
+        let (items, terminal, discarded) = run(label, facts).await;
         assert_eq!(items, vec![(ContentKind::Text, 7)], "{label}");
         assert!(matches!(terminal, StepTerminal::Failed { .. }), "{label}");
         assert_eq!(discarded, 0, "{label}");
@@ -235,8 +241,8 @@ fn sc_rel_02b_an_interrupt_or_terminal_failure_keeps_the_partial() {
 /// Edge (c): a block that closed before the failure is visible output, so
 /// the Step stops; that block is committed exactly once and the partial after
 /// it is kept as the failed Step's truth.
-#[test]
-fn sc_rel_02b_a_closed_block_before_the_failure_commits_exactly_once() {
+#[tokio::test]
+async fn sc_rel_02b_a_closed_block_before_the_failure_commits_exactly_once() {
     let (items, terminal, discarded) = run(
         "retry-closed",
         vec![
@@ -254,7 +260,8 @@ fn sc_rel_02b_a_closed_block_before_the_failure_commits_exactly_once() {
                 class: TerminalClass::Transport,
             }),
         ],
-    );
+    )
+    .await;
     assert_eq!(
         items,
         vec![(ContentKind::Text, 5), (ContentKind::Reasoning, 7)]
@@ -266,8 +273,8 @@ fn sc_rel_02b_a_closed_block_before_the_failure_commits_exactly_once() {
 /// Process loss after a discard: the owner is dropped with no Step terminal,
 /// as a crash would leave it. Folding the log twice yields the retry's item
 /// alone, at the first ordinal, and no terminal for the restart to resurrect.
-#[test]
-fn sc_rel_02b_a_crash_after_a_discard_folds_only_committed_items() {
+#[tokio::test]
+async fn sc_rel_02b_a_crash_after_a_discard_folds_only_committed_items() {
     let scratch = Scratch::new("retry-crash");
     let store = store();
     let clock = FrozenClock;
@@ -303,7 +310,8 @@ fn sc_rel_02b_a_crash_after_a_discard_folds_only_committed_items() {
                 text_delta(0, "answer"),
                 text_closed(0),
             ],
-        );
+        )
+        .await;
     }
     let fold = |store: &Arc<Mutex<EventStore>>| {
         let history = history(store);
@@ -335,8 +343,8 @@ fn sc_rel_02b_a_crash_after_a_discard_folds_only_committed_items() {
 
 /// SC-REL-02c: finished reasoning with nothing visible after it is held, so
 /// a drop discards it with the unfinished text; the retry re-thinks.
-#[test]
-fn sc_rel_02c_a_drop_after_finished_reasoning_discards_it_and_rethinks() {
+#[tokio::test]
+async fn sc_rel_02c_a_drop_after_finished_reasoning_discards_it_and_rethinks() {
     let (items, terminal, discarded) = run(
         "retry-finished-reasoning",
         vec![
@@ -363,7 +371,8 @@ fn sc_rel_02c_a_drop_after_finished_reasoning_discards_it_and_rethinks() {
                 finish: FinishReason::Stop,
             },
         ],
-    );
+    )
+    .await;
     assert_eq!(
         items,
         vec![(ContentKind::Reasoning, 9), (ContentKind::Text, 6)],
@@ -375,8 +384,8 @@ fn sc_rel_02c_a_drop_after_finished_reasoning_discards_it_and_rethinks() {
 
 /// Held reasoning is the failed Step's truth when nothing retries: an
 /// interrupt commits it once, at the Step terminal.
-#[test]
-fn sc_rel_02c_an_interrupt_after_finished_reasoning_commits_it_once() {
+#[tokio::test]
+async fn sc_rel_02c_an_interrupt_after_finished_reasoning_commits_it_once() {
     let (items, terminal, discarded) = run(
         "keep-finished-reasoning",
         vec![
@@ -393,7 +402,8 @@ fn sc_rel_02c_an_interrupt_after_finished_reasoning_commits_it_once() {
                 by: InterruptionSource::User,
             }),
         ],
-    );
+    )
+    .await;
     assert_eq!(items, vec![(ContentKind::Reasoning, 13)]);
     assert!(matches!(terminal, StepTerminal::Failed { .. }));
     assert_eq!(discarded, 0);
@@ -401,8 +411,8 @@ fn sc_rel_02c_an_interrupt_after_finished_reasoning_commits_it_once() {
 
 /// Past the hold bound the reasoning is committed early, which the owner
 /// reports, so the Step stops instead of retrying from a changed history.
-#[test]
-fn sc_rel_02c_reasoning_past_the_hold_bound_commits_and_forbids_the_retry() {
+#[tokio::test]
+async fn sc_rel_02c_reasoning_past_the_hold_bound_commits_and_forbids_the_retry() {
     let scratch = Scratch::new("retry-hold-bound");
     let store = store();
     let clock = FrozenClock;
@@ -431,7 +441,8 @@ fn sc_rel_02c_reasoning_past_the_hold_bound_commits_and_forbids_the_retry() {
             reasoning_delta(0, &half),
             reasoning_closed(0),
         ],
-    );
+    )
+    .await;
     assert!(!owner.committed_output(), "within the bound it is held");
     drive(
         &mut owner,
@@ -441,7 +452,8 @@ fn sc_rel_02c_reasoning_past_the_hold_bound_commits_and_forbids_the_retry() {
             reasoning_delta(1, "!"),
             reasoning_closed(1),
         ],
-    );
+    )
+    .await;
     assert!(owner.committed_output(), "past the bound it is committed");
     drive(
         &mut owner,
@@ -452,7 +464,8 @@ fn sc_rel_02c_reasoning_past_the_hold_bound_commits_and_forbids_the_retry() {
                 class: TerminalClass::Transport,
             }),
         ],
-    );
+    )
+    .await;
     assert_eq!(owner.sink.discarded, 0);
     let history = history(&store);
     let messages = match history.messages() {
@@ -472,8 +485,8 @@ fn sc_rel_02c_reasoning_past_the_hold_bound_commits_and_forbids_the_retry() {
 
 /// Empty finished blocks hold nothing, and tiny ones are bounded by count as
 /// well as bytes: the sixteenth is held, the seventeenth forces the commit.
-#[test]
-fn sc_rel_02c_held_reasoning_is_bounded_by_count_and_ignores_empty_blocks() {
+#[tokio::test]
+async fn sc_rel_02c_held_reasoning_is_bounded_by_count_and_ignores_empty_blocks() {
     let scratch = Scratch::new("retry-hold-count");
     let store = store();
     let clock = FrozenClock;
@@ -496,13 +509,15 @@ fn sc_rel_02c_held_reasoning_is_bounded_by_count_and_ignores_empty_blocks() {
         vec![DurableFact::AttemptStarted {
             attempt: attempt("pat_1"),
         }],
-    );
+    )
+    .await;
     let mut block = 0u32;
     for _ in 0..100 {
         drive(
             &mut owner,
             vec![reasoning_opened(block), reasoning_closed(block)],
-        );
+        )
+        .await;
         block += 1;
     }
     assert!(
@@ -517,7 +532,8 @@ fn sc_rel_02c_held_reasoning_is_bounded_by_count_and_ignores_empty_blocks() {
                 reasoning_delta(block, "r"),
                 reasoning_closed(block),
             ],
-        );
+        )
+        .await;
         block += 1;
         assert_eq!(owner.held.len(), count);
         assert!(!owner.committed_output());
@@ -529,7 +545,8 @@ fn sc_rel_02c_held_reasoning_is_bounded_by_count_and_ignores_empty_blocks() {
             reasoning_delta(block, "r"),
             reasoning_closed(block),
         ],
-    );
+    )
+    .await;
     assert!(
         owner.held.is_empty(),
         "past the count bound the hold commits"

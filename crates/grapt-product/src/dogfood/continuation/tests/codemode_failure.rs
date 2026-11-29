@@ -1,7 +1,7 @@
 //! Durable writer-to-public projection, including hostile/legacy identities.
 use super::*;
 
-fn failed(
+async fn failed(
     label: &str,
     tool: &str,
     execution: ToolExecution,
@@ -29,6 +29,7 @@ fn failed(
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("pat_codemode_failure").ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.reason)?;
     let call = ToolCallId::new("call_codemode_failure").ok_or("call")?;
     owner
@@ -41,6 +42,7 @@ fn failed(
                 state: AdapterState::none(),
             }),
         })
+        .await
         .map_err(|error| error.reason)?;
     let detail = if let Some(cause) = cause {
         let captured = fixture
@@ -67,11 +69,13 @@ fn failed(
                 detail,
             },
         })
+        .await
         .map_err(|error| error.reason)?;
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::ToolCalls,
         })
+        .await
         .map_err(|error| error.reason)?;
     drop(owner);
     Ok(fixture)
@@ -89,8 +93,8 @@ fn public(fixture: &Fixture) -> Result<serde_json::Value, String> {
     serde_json::from_str(&raw).map_err(|error| error.to_string())
 }
 
-#[test]
-fn typed_codemode_causes_survive_public_history_and_model_reopen_without_secrets(
+#[tokio::test]
+async fn typed_codemode_causes_survive_public_history_and_model_reopen_without_secrets(
 ) -> Result<(), String> {
     let secret = "PRIVATE_SCHEMA_TOKEN秘密".repeat(200);
     let cause = crate::dogfood::tools::codemode_failure::capture(
@@ -103,7 +107,8 @@ fn typed_codemode_causes_survive_public_history_and_model_reopen_without_secrets
         "execute",
         ToolExecution::Local,
         Some(&cause),
-    )?;
+    )
+    .await?;
     let value = public(&fixture)?;
     let message = value["error"]["message"]
         .as_str()
@@ -133,8 +138,8 @@ fn typed_codemode_causes_survive_public_history_and_model_reopen_without_secrets
     Ok(())
 }
 
-#[test]
-fn foreign_codemode_lookalikes_keep_the_generic_public_failure() -> Result<(), String> {
+#[tokio::test]
+async fn foreign_codemode_lookalikes_keep_the_generic_public_failure() -> Result<(), String> {
     let cause = crate::dogfood::tools::codemode_failure::capture(
         grapt_codemode::GuestFailure::GuestError,
         Some(grapt_codemode::HostFailure::AuthorityUnavailable),
@@ -144,7 +149,7 @@ fn foreign_codemode_lookalikes_keep_the_generic_public_failure() -> Result<(), S
         ("codemode-hosted", "execute", ToolExecution::ProviderHosted),
         ("codemode-foreign", "foreign_execute", ToolExecution::Local),
     ] {
-        let fixture = failed(label, tool, execution, Some(&cause))?;
+        let fixture = failed(label, tool, execution, Some(&cause)).await?;
         let value = public(&fixture)?;
         assert_eq!(value["error"]["message"], "Tool failed: EffectFailed");
         assert!(!value.to_string().contains("permission_refused"));
@@ -153,9 +158,9 @@ fn foreign_codemode_lookalikes_keep_the_generic_public_failure() -> Result<(), S
     Ok(())
 }
 
-#[test]
-fn codemode_failure_budget_charges_exact_framing_with_and_without_artifacts() -> Result<(), String>
-{
+#[tokio::test]
+async fn codemode_failure_budget_charges_exact_framing_with_and_without_artifacts(
+) -> Result<(), String> {
     let capture = crate::dogfood::tools::codemode_failure::capture(
         grapt_codemode::GuestFailure::GuestError,
         Some(grapt_codemode::HostFailure::InvalidArguments),
@@ -165,7 +170,7 @@ fn codemode_failure_budget_charges_exact_framing_with_and_without_artifacts() ->
         ("codemode-budget-detail", Some(capture.as_str())),
         ("codemode-budget-absent", None),
     ] {
-        let fixture = failed(label, "execute", ToolExecution::Local, detail)?;
+        let fixture = failed(label, "execute", ToolExecution::Local, detail).await?;
         let inbox = lock(fixture.inbox()?);
         let window = BoundedWindow {
             from: None,
@@ -215,8 +220,8 @@ fn codemode_failure_budget_charges_exact_framing_with_and_without_artifacts() ->
     Ok(())
 }
 
-#[test]
-fn a_corrupt_codemode_cause_keeps_the_generic_failure() -> Result<(), String> {
+#[tokio::test]
+async fn a_corrupt_codemode_cause_keeps_the_generic_failure() -> Result<(), String> {
     let cause = crate::dogfood::tools::codemode_failure::capture(
         grapt_codemode::GuestFailure::GuestError,
         Some(grapt_codemode::HostFailure::InvalidArguments),
@@ -227,7 +232,8 @@ fn a_corrupt_codemode_cause_keeps_the_generic_failure() -> Result<(), String> {
         "execute",
         ToolExecution::Local,
         Some(&cause),
-    )?;
+    )
+    .await?;
     super::corrupt_outputs::corrupt_terminal_artifacts(&fixture)?;
     let value = public(&fixture)?;
     assert!(

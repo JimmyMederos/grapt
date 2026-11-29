@@ -13,7 +13,7 @@ const OBJECTIVE: &str = "## Objective\n- continue the user task; the seed files 
 const ORIGINAL: &str = "ORIGINAL-TASK: preserve the complete recovery contract";
 
 /// Settled tool calls, `groups` Steps of `calls`, each output one captured value.
-fn prehistory(root: &Path, session: &str, shape: (u32, u32), output: &str) -> TestResult {
+async fn prehistory(root: &Path, session: &str, shape: (u32, u32), output: &str) -> TestResult {
     let (groups, calls) = shape;
     let session: SessionId = session.parse()?;
     let artifacts = || {
@@ -49,6 +49,7 @@ fn prehistory(root: &Path, session: &str, shape: (u32, u32), output: &str) -> Te
             .commit(DurableFact::AttemptStarted {
                 attempt: PhysicalAttemptId::new(format!("pat_over_{group}")).ok_or("attempt")?,
             })
+            .await
             .map_err(|error| error.reason)?;
         for index in 0..calls {
             let call = ToolCallId::new(format!("call_over_{group}_{index}")).ok_or("call")?;
@@ -62,6 +63,7 @@ fn prehistory(root: &Path, session: &str, shape: (u32, u32), output: &str) -> Te
                         state: AdapterState::none(),
                     }),
                 })
+                .await
                 .map_err(|error| error.reason)?;
             owner
                 .commit(DurableFact::ToolTerminal {
@@ -76,12 +78,14 @@ fn prehistory(root: &Path, session: &str, shape: (u32, u32), output: &str) -> Te
                         ),
                     },
                 })
+                .await
                 .map_err(|error| error.reason)?;
         }
         owner
             .commit(DurableFact::StepEnded {
                 finish: FinishReason::ToolCalls,
             })
+            .await
             .map_err(|error| error.reason)?;
     }
     Ok(())
@@ -148,7 +152,7 @@ fn compacts_in_one_pass(
     carried(&root, address, &session, "msg_over_original");
     child.stop_after_witness(&root);
     drop(child);
-    prehistory(&root, &session, shape, output)?;
+    seed_now(prehistory(&root, &session, shape, output))??;
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     json(

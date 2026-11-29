@@ -13,12 +13,12 @@ use super::*;
 
 /// Settle tiny calls in Steps of at most 32 until the window holds `total`
 /// calls, counting the recorded exchange's one call.
-fn settle_to(fixture: &Fixture, total: usize, label: &str) -> Result<(), String> {
+async fn settle_to(fixture: &Fixture, total: usize, label: &str) -> Result<(), String> {
     let mut held = 1;
     let mut step = 2;
     while held < total {
         let calls = (total - held).min(32);
-        settled_step(fixture, step, calls, label)?;
+        settled_step(fixture, step, calls, label).await?;
         held += calls;
         step += 1;
     }
@@ -51,11 +51,11 @@ fn plan_with_window(
 /// W1: 200 small calls, far under the token threshold, are no reason to
 /// compact (the old 128-call bound compacted at the 129th); the same window
 /// under a model window it fills compacts on the token threshold.
-#[test]
-fn w1_two_hundred_small_calls_compact_only_on_tokens() -> Result<(), String> {
+#[tokio::test]
+async fn w1_two_hundred_small_calls_compact_only_on_tokens() -> Result<(), String> {
     let fixture = Fixture::new("fix1-w1")?;
-    fixture.record_exchange()?;
-    settle_to(&fixture, 200, "w1")?;
+    fixture.record_exchange().await?;
+    settle_to(&fixture, 200, "w1").await?;
     let step = StepNumber::new(1).ok_or("step")?;
     let mut plan = plan_with_window(&fixture, 128_000)?;
     let planned = plan
@@ -76,11 +76,11 @@ fn w1_two_hundred_small_calls_compact_only_on_tokens() -> Result<(), String> {
 
 /// Exactly the tool-call page bound plans and builds; one call more is the
 /// structural refusal.
-#[test]
-fn the_tool_call_page_bound_plans_and_one_more_is_structural() -> Result<(), String> {
+#[tokio::test]
+async fn the_tool_call_page_bound_plans_and_one_more_is_structural() -> Result<(), String> {
     let fixture = Fixture::new("fix1-calls-at-bound")?;
-    fixture.record_exchange()?;
-    settle_to(&fixture, MAX_CONTINUATION_ROWS, "at")?;
+    fixture.record_exchange().await?;
+    settle_to(&fixture, MAX_CONTINUATION_ROWS, "at").await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     continuation
         .request_input("use the tool", true)
@@ -93,15 +93,15 @@ fn the_tool_call_page_bound_plans_and_one_more_is_structural() -> Result<(), Str
     )
     .map_err(|refusal| format!("the bound itself compacted: {}", refusal.detail))?;
 
-    settled_step(&fixture, 1_000, 1, "over")?;
+    settled_step(&fixture, 1_000, 1, "over").await?;
     let mut plan = product_plan(&fixture, fixture.input.clone(), "use the tool")?;
     assert_structural_refusal(&mut plan)
 }
 
 /// Exactly the promoted page bound of inputs plans and builds; the
 /// first-over case is `swr_c1_promoted_inputs_compact_before_the_page_bound`.
-#[test]
-fn the_promoted_page_bound_plans() -> Result<(), String> {
+#[tokio::test]
+async fn the_promoted_page_bound_plans() -> Result<(), String> {
     let fixture = Fixture::new("fix1-users-at-bound")?;
     let mut last = None;
     for index in 0..MAX_CONTINUATION_ROWS {
@@ -118,7 +118,7 @@ fn the_promoted_page_bound_plans() -> Result<(), String> {
     }
     let last = last.ok_or("no input")?;
     let prompt = format!("prompt {}", MAX_CONTINUATION_ROWS - 1);
-    settled_step(&fixture, 1, 1, "users-at")?;
+    settled_step(&fixture, 1, 1, "users-at").await?;
     fixture
         .continuation(last.clone())?
         .request_input(&prompt, false)
@@ -136,17 +136,17 @@ fn the_promoted_page_bound_plans() -> Result<(), String> {
 /// Many large artifacts: every call's output declares 64 KiB, 64 MiB over
 /// the window. The request refuses into a structural compaction having
 /// fetched no more than the request byte bound plus one artifact.
-#[test]
-fn many_large_outputs_refuse_before_their_payloads_are_read() -> Result<(), String> {
+#[tokio::test]
+async fn many_large_outputs_refuse_before_their_payloads_are_read() -> Result<(), String> {
     const OUTPUT_BYTES: usize = 64 * 1024;
     let fixture = Fixture::new("fix1-many-large")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let output = "x".repeat(OUTPUT_BYTES);
     let mut held = 1;
     let mut step = 2;
     while held < MAX_CONTINUATION_ROWS {
         let calls = (MAX_CONTINUATION_ROWS - held).min(32);
-        let mut owner = step_owner(&fixture, step)?;
+        let mut owner = step_owner(&fixture, step).await?;
         for index in 0..calls {
             let call = ToolCallId::new(format!("large-{step}-{index}")).ok_or("call")?;
             owner
@@ -159,6 +159,7 @@ fn many_large_outputs_refuse_before_their_payloads_are_read() -> Result<(), Stri
                         state: AdapterState::none(),
                     }),
                 })
+                .await
                 .map_err(|error| error.to_string())?;
             let captured = owner
                 .capture_hosted_output(&output)
@@ -170,12 +171,14 @@ fn many_large_outputs_refuse_before_their_payloads_are_read() -> Result<(), Stri
                         output: Some(captured),
                     },
                 })
+                .await
                 .map_err(|error| error.to_string())?;
         }
         owner
             .commit(DurableFact::StepEnded {
                 finish: FinishReason::ToolCalls,
             })
+            .await
             .map_err(|error| error.to_string())?;
         held += calls;
         step += 1;
@@ -201,11 +204,11 @@ fn many_large_outputs_refuse_before_their_payloads_are_read() -> Result<(), Stri
 /// bound, so one malformed tool row past them is the tool probe's alone: it
 /// must ask for a structural compaction rather than leave the page read to
 /// refuse.
-#[test]
-fn the_tool_probe_counts_a_malformed_row_past_the_page_bound() -> Result<(), String> {
+#[tokio::test]
+async fn the_tool_probe_counts_a_malformed_row_past_the_page_bound() -> Result<(), String> {
     let fixture = Fixture::new("fix1-tool-probe")?;
-    fixture.record_exchange()?;
-    settle_to(&fixture, MAX_CONTINUATION_ROWS, "probe")?;
+    fixture.record_exchange().await?;
+    settle_to(&fixture, MAX_CONTINUATION_ROWS, "probe").await?;
     let mut plan = product_plan(&fixture, fixture.input.clone(), "use the tool")?;
     plan.plan(
         StepNumber::new(1).ok_or("step")?,
@@ -228,11 +231,11 @@ fn the_tool_probe_counts_a_malformed_row_past_the_page_bound() -> Result<(), Str
 /// choice cut near the start and left the whole rest retained. The oldest
 /// rows leave the quote, as a prior-art compactor drops the oldest item of an
 /// input that does not fit.
-#[test]
-fn history_past_the_read_bounds_summarizes_its_newest_window() -> Result<(), String> {
+#[tokio::test]
+async fn history_past_the_read_bounds_summarizes_its_newest_window() -> Result<(), String> {
     let fixture = Fixture::new("fix1-newest-window")?;
-    fixture.record_exchange()?;
-    settle_to(&fixture, MAX_CONTINUATION_ROWS + 256, "newest")?;
+    fixture.record_exchange().await?;
+    settle_to(&fixture, MAX_CONTINUATION_ROWS + 256, "newest").await?;
     let id = grapt_types::CompactionId::new("cmp_newest_window").ok_or("compaction id")?;
     let mut continuation = fixture.continuation(fixture.input.clone())?;
     // A 40k-token window leaves the quote about 23 KB: far under the history.
@@ -271,13 +274,14 @@ fn history_past_the_read_bounds_summarizes_its_newest_window() -> Result<(), Str
 /// exceeding the 4 MiB request ceiling, yet their projected inline previews
 /// total <= 160 KiB. The pre-projection structural SQL guard must charge the
 /// bounded preview size for previewed external tools so the exchange succeeds.
-#[test]
-fn five_900kib_mcp_outputs_in_one_exchange_succeed_under_preview_budget() -> Result<(), String> {
+#[tokio::test]
+async fn five_900kib_mcp_outputs_in_one_exchange_succeed_under_preview_budget() -> Result<(), String>
+{
     const OUTPUT_BYTES: usize = 900 * 1024;
     let fixture = Fixture::new("fix1-five-mcp-900k")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let payload = "m".repeat(OUTPUT_BYTES);
-    let mut owner = step_owner(&fixture, 2)?;
+    let mut owner = step_owner(&fixture, 2).await?;
     for index in 0..5 {
         let call = ToolCallId::new(format!("mcp-900k-{index}")).ok_or("call")?;
         owner
@@ -290,6 +294,7 @@ fn five_900kib_mcp_outputs_in_one_exchange_succeed_under_preview_budget() -> Res
                     state: AdapterState::none(),
                 }),
             })
+            .await
             .map_err(|error| error.to_string())?;
         let captured = owner
             .capture_hosted_output(&payload)
@@ -301,12 +306,14 @@ fn five_900kib_mcp_outputs_in_one_exchange_succeed_under_preview_budget() -> Res
                     output: Some(captured),
                 },
             })
+            .await
             .map_err(|error| error.to_string())?;
     }
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::ToolCalls,
         })
+        .await
         .map_err(|error| error.to_string())?;
 
     let continuation = fixture.continuation(fixture.input.clone())?;
@@ -357,7 +364,7 @@ fn capture_secret_mcp_artifact(
         .ok_or_else(|| "terminal artifact".to_owned())
 }
 
-fn commit_mcp_call(
+async fn commit_mcp_call(
     owner: &mut impl grapt_runtime::AttemptOwner,
     call: &ToolCallId,
     outcome: ToolTerminalOutcome,
@@ -372,12 +379,14 @@ fn commit_mcp_call(
                 state: AdapterState::none(),
             }),
         })
+        .await
         .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::ToolTerminal {
             call: call.clone(),
             outcome,
         })
+        .await
         .map_err(|error| error.to_string())
 }
 
@@ -430,10 +439,10 @@ fn read_all_public_history_pages(
 /// the complete durable artifact, read cleanly across offset pages via the
 /// real public `history` tool, AND replay cleanly with status prefixes
 /// projected under 32 KiB.
-#[test]
-fn near_cap_mcp_output_with_hook_note_survives_history_and_replay() -> Result<(), String> {
+#[tokio::test]
+async fn near_cap_mcp_output_with_hook_note_survives_history_and_replay() -> Result<(), String> {
     let fixture = Fixture::new("fix1-mcp-hook-near-cap")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let raw_success = format!("MCP_OK_HEAD_{}_MCP_OK_TAIL", "m".repeat(1_048_040));
     let raw_refusal = format!("MCP_ERR_HEAD_{}_MCP_ERR_TAIL", "e".repeat(1_048_038));
     assert_eq!(
@@ -459,7 +468,7 @@ fn near_cap_mcp_output_with_hook_note_survives_history_and_replay() -> Result<()
     let ok_artifact = capture_secret_mcp_artifact(artifacts, &annotated_success)?;
     let err_artifact = capture_secret_mcp_artifact(artifacts, annotated_refusal.as_bytes())?;
 
-    let mut owner = step_owner(&fixture, 2)?;
+    let mut owner = step_owner(&fixture, 2).await?;
     let ok_call = ToolCallId::new("mcp-near-cap-ok").ok_or("ok call")?;
     let err_call = ToolCallId::new("mcp-near-cap-err").ok_or("err call")?;
     commit_mcp_call(
@@ -468,7 +477,8 @@ fn near_cap_mcp_output_with_hook_note_survives_history_and_replay() -> Result<()
         ToolTerminalOutcome::Completed {
             output: Some(ok_artifact),
         },
-    )?;
+    )
+    .await?;
     commit_mcp_call(
         &mut owner,
         &err_call,
@@ -476,11 +486,13 @@ fn near_cap_mcp_output_with_hook_note_survives_history_and_replay() -> Result<()
             reason: grapt_types::ToolFailureReason::EffectFailed,
             detail: Some(err_artifact),
         },
-    )?;
+    )
+    .await?;
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::ToolCalls,
         })
+        .await
         .map_err(|error| error.to_string())?;
 
     let (paged_ok, ok_pages) = read_all_public_history_pages(&fixture, &ok_call)?;
@@ -523,10 +535,11 @@ fn near_cap_mcp_output_with_hook_note_survives_history_and_replay() -> Result<()
 /// A 1,000,003-byte JSON-expanding or quote-heavy MCP result plus a 2-byte
 /// hook note must not expand via JSON re-serialization past
 /// `TOOL_ARTIFACT_MAX_BYTES`, and must read cleanly through public `history`.
-#[test]
-fn json_expanding_mcp_output_with_hook_note_fits_cap_and_reads_via_history() -> Result<(), String> {
+#[tokio::test]
+async fn json_expanding_mcp_output_with_hook_note_fits_cap_and_reads_via_history(
+) -> Result<(), String> {
     let fixture = Fixture::new("fix2-mcp-json-expand")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let expanding_json = format!("[{}1]", "1e9,".repeat(250_000));
     let quote_heavy = format!("\"{}\"", "\\\"".repeat(500_000) + "x");
     assert_eq!(expanding_json.len(), 1_000_003);
@@ -560,7 +573,7 @@ fn json_expanding_mcp_output_with_hook_note_fits_cap_and_reads_via_history() -> 
     let exp_artifact = capture_secret_mcp_artifact(artifacts, &annotated_expanding)?;
     let quote_artifact = capture_secret_mcp_artifact(artifacts, &annotated_quotes)?;
 
-    let mut owner = step_owner(&fixture, 2)?;
+    let mut owner = step_owner(&fixture, 2).await?;
     let exp_call = ToolCallId::new("mcp-json-expand").ok_or("exp call")?;
     let quote_call = ToolCallId::new("mcp-quote-heavy").ok_or("quote call")?;
     commit_mcp_call(
@@ -569,18 +582,21 @@ fn json_expanding_mcp_output_with_hook_note_fits_cap_and_reads_via_history() -> 
         ToolTerminalOutcome::Completed {
             output: Some(exp_artifact),
         },
-    )?;
+    )
+    .await?;
     commit_mcp_call(
         &mut owner,
         &quote_call,
         ToolTerminalOutcome::Completed {
             output: Some(quote_artifact),
         },
-    )?;
+    )
+    .await?;
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::ToolCalls,
         })
+        .await
         .map_err(|error| error.to_string())?;
 
     let (paged_exp, exp_pages) = read_all_public_history_pages(&fixture, &exp_call)?;
@@ -596,12 +612,13 @@ fn json_expanding_mcp_output_with_hook_note_fits_cap_and_reads_via_history() -> 
 /// 120 × 900 KiB (~105 MiB raw) external/MCP outputs stay bounded in projected
 /// request context (<= 32 KiB each, <= 4 MiB total) because each previewed
 /// terminal is projected immediately at read time rather than aggregated raw.
-#[test]
-fn one_hundred_twenty_900kib_mcp_outputs_stay_bounded_in_projected_request() -> Result<(), String> {
+#[tokio::test]
+async fn one_hundred_twenty_900kib_mcp_outputs_stay_bounded_in_projected_request(
+) -> Result<(), String> {
     const OUTPUT_BYTES: usize = 900 * 1024;
     const COUNT: usize = 120;
     let fixture = Fixture::new("fix1-120-mcp-900k")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let payload = "m".repeat(OUTPUT_BYTES);
     let shared_artifact = capture_secret_mcp_artifact(fixture.artifacts()?, payload.as_bytes())?;
 
@@ -610,7 +627,7 @@ fn one_hundred_twenty_900kib_mcp_outputs_stay_bounded_in_projected_request() -> 
     let mut index = 0usize;
     while remaining > 0 {
         let batch = remaining.min(30);
-        let mut owner = step_owner(&fixture, step)?;
+        let mut owner = step_owner(&fixture, step).await?;
         for _ in 0..batch {
             let call = ToolCallId::new(format!("mcp-120-{index:03}")).ok_or("call")?;
             commit_mcp_call(
@@ -619,13 +636,15 @@ fn one_hundred_twenty_900kib_mcp_outputs_stay_bounded_in_projected_request() -> 
                 ToolTerminalOutcome::Completed {
                     output: Some(shared_artifact.clone()),
                 },
-            )?;
+            )
+            .await?;
             index += 1;
         }
         owner
             .commit(DurableFact::StepEnded {
                 finish: FinishReason::ToolCalls,
             })
+            .await
             .map_err(|error| error.to_string())?;
         remaining -= batch;
         step += 1;
@@ -678,12 +697,12 @@ fn one_hundred_twenty_900kib_mcp_outputs_stay_bounded_in_projected_request() -> 
 /// After a compaction that did not fit, history still past the read bounds
 /// runs the next input as a trimmed request from the newest window those
 /// bounds serve, not as another compaction.
-#[test]
-fn a_trimmed_retry_past_the_read_bounds_plans_instead_of_compacting() -> Result<(), String> {
+#[tokio::test]
+async fn a_trimmed_retry_past_the_read_bounds_plans_instead_of_compacting() -> Result<(), String> {
     let fixture = Fixture::new("fix1-trim-past-bounds")?;
-    fixture.record_exchange()?;
-    settle_to(&fixture, MAX_CONTINUATION_ROWS, "at")?;
-    settled_step(&fixture, 1_000, 1, "over")?;
+    fixture.record_exchange().await?;
+    settle_to(&fixture, MAX_CONTINUATION_ROWS, "at").await?;
+    settled_step(&fixture, 1_000, 1, "over").await?;
     let mut ordinary = product_plan(&fixture, fixture.input.clone(), "use the tool")?;
     assert_structural_refusal(&mut ordinary)?;
 

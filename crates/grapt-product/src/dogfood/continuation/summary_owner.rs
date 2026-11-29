@@ -150,7 +150,7 @@ impl AttemptOwner for SummaryOwner {
     }
 
     #[expect(clippy::too_many_lines, reason = "legacy")]
-    fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
+    async fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
         match fact {
             DurableFact::AttemptStarted { attempt } => {
                 if self.coordinates.is_some() {

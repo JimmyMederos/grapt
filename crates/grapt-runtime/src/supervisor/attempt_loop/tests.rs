@@ -253,8 +253,8 @@ impl crate::owner::AttemptOwner for CapturingRecorder {
                 reason: "fixture capture disposition".into(),
             })
     }
-    fn commit(&mut self, fact: DurableFact) -> Result<(), crate::owner::OwnerError> {
-        crate::owner::AttemptOwner::commit(&mut self.inner, fact)
+    async fn commit(&mut self, fact: DurableFact) -> Result<(), crate::owner::OwnerError> {
+        crate::owner::AttemptOwner::commit(&mut self.inner, fact).await
     }
     fn notify(&mut self, fact: &DurableFact) {
         crate::owner::AttemptOwner::notify(&mut self.inner, fact);
@@ -780,8 +780,8 @@ impl crate::owner::AttemptOwner for TimedOwner {
     fn timing_context(&self) -> Option<grapt_types::timing::TimingContext> {
         Some(self.context.clone())
     }
-    fn commit(&mut self, fact: DurableFact) -> Result<(), crate::owner::OwnerError> {
-        self.inner.commit(fact)
+    async fn commit(&mut self, fact: DurableFact) -> Result<(), crate::owner::OwnerError> {
+        self.inner.commit(fact).await
     }
     fn notify(&mut self, fact: &DurableFact) {
         self.inner.notify(fact);

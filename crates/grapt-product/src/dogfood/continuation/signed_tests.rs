@@ -2,11 +2,11 @@ use super::*;
 use grapt_event::session_message::AssistantSelection;
 use grapt_provider::BlockOrdinal;
 
-fn signed_exchange(fixture: &Fixture, replay: &str) -> Result<(), String> {
-    signed_exchange_at(fixture, replay, 1)
+async fn signed_exchange(fixture: &Fixture, replay: &str) -> Result<(), String> {
+    signed_exchange_at(fixture, replay, 1).await
 }
 
-fn signed_exchange_at(fixture: &Fixture, replay: &str, step: u32) -> Result<(), String> {
+async fn signed_exchange_at(fixture: &Fixture, replay: &str, step: u32) -> Result<(), String> {
     if step == 1 {
         promote_test_input(
             fixture.inbox()?,
@@ -38,6 +38,7 @@ fn signed_exchange_at(fixture: &Fixture, replay: &str, step: u32) -> Result<(), 
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new(format!("pat_pc_signed_{step}")).ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.to_string())?;
     let block = BlockOrdinal::new(0);
     let call = ToolCallId::new(format!("call_pc_signed_{step}")).ok_or("call")?;
@@ -67,6 +68,7 @@ fn signed_exchange_at(fixture: &Fixture, replay: &str, step: u32) -> Result<(), 
             .commit(DurableFact::Fragment {
                 fragment: Box::new(fragment),
             })
+            .await
             .map_err(|error| error.to_string())?;
     }
     fixture.ask_permission(
@@ -82,11 +84,13 @@ fn signed_exchange_at(fixture: &Fixture, replay: &str, step: u32) -> Result<(), 
                 detail: None,
             },
         })
+        .await
         .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::ToolCalls,
         })
+        .await
         .map_err(|error| error.to_string())?;
     Ok(())
 }
@@ -95,9 +99,10 @@ fn replay() -> String {
     serde_json::json!({"kind":"anthropic-thinking-v1","thinking":"inspect the file","signature":"PC_SIGNATURE_NEVER_PROSE","binding":vec![0u8;32]}).to_string()
 }
 
-#[test]
+#[tokio::test]
 #[expect(clippy::too_many_lines, reason = "legacy")]
-fn native_text_replaces_only_its_exact_adjacent_rendering_after_restart() -> Result<(), String> {
+async fn native_text_replaces_only_its_exact_adjacent_rendering_after_restart() -> Result<(), String>
+{
     const RENDERED: &str = "answer [fixture](https://example.com)";
     for (label, visible) in [("exact", RENDERED), ("different", "other visible text")] {
         let mut fixture = Fixture::new(&format!("native-text-{label}"))?;
@@ -130,6 +135,7 @@ fn native_text_replaces_only_its_exact_adjacent_rendering_after_restart() -> Res
             .commit(DurableFact::AttemptStarted {
                 attempt: PhysicalAttemptId::new("pat_native_text").ok_or("attempt")?,
             })
+            .await
             .map_err(|error| error.to_string())?;
         let replay = serde_json::json!({"kind":"anthropic-text-v1","binding":vec![0u8;32],
             "rendered":RENDERED,"item":{"type":"text","text":"answer","citations":[{
@@ -161,6 +167,7 @@ fn native_text_replaces_only_its_exact_adjacent_rendering_after_restart() -> Res
                     .commit(DurableFact::Fragment {
                         fragment: Box::new(fragment),
                     })
+                    .await
                     .map_err(|error| error.to_string())?;
             }
         }
@@ -168,6 +175,7 @@ fn native_text_replaces_only_its_exact_adjacent_rendering_after_restart() -> Res
             .commit(DurableFact::StepEnded {
                 finish: FinishReason::Stop,
             })
+            .await
             .map_err(|error| error.to_string())?;
         drop(owner);
         fixture.close();
@@ -210,9 +218,9 @@ fn native_text_replaces_only_its_exact_adjacent_rendering_after_restart() -> Res
     Ok(())
 }
 
-#[test]
+#[tokio::test]
 #[expect(clippy::too_many_lines, reason = "legacy")]
-fn fork_omits_inherited_thinking_but_keeps_its_own_across_restart() -> Result<(), String> {
+async fn fork_omits_inherited_thinking_but_keeps_its_own_across_restart() -> Result<(), String> {
     let mut fixture = Fixture::new("fork-signed")?;
     let ids = CountingIds(AtomicU64::new(1_000_000));
     let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &ids);
@@ -235,7 +243,7 @@ fn fork_omits_inherited_thinking_but_keeps_its_own_across_restart() -> Result<()
         .session
     };
     fixture.session = parent.clone();
-    signed_exchange(&fixture, &replay())?;
+    signed_exchange(&fixture, &replay()).await?;
     let parent_input = fixture
         .continuation(fixture.input.clone())?
         .request_input("use the tool", true)?;
@@ -308,6 +316,7 @@ fn fork_omits_inherited_thinking_but_keeps_its_own_across_restart() -> Result<()
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("pat_child_signed").ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.to_string())?;
     for fragment in [
         AttemptFragment::ReasoningOpened {
@@ -323,12 +332,14 @@ fn fork_omits_inherited_thinking_but_keeps_its_own_across_restart() -> Result<()
             .commit(DurableFact::Fragment {
                 fragment: Box::new(fragment),
             })
+            .await
             .map_err(|error| error.to_string())?;
     }
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::Stop,
         })
+        .await
         .map_err(|error| error.to_string())?;
     drop(owner);
     let input = fixture
@@ -347,11 +358,11 @@ fn fork_omits_inherited_thinking_but_keeps_its_own_across_restart() -> Result<()
     Ok(())
 }
 
-#[test]
-fn pc_signed_history_survives_tool_followup_restart_and_summary_without_signature_prose(
+#[tokio::test]
+async fn pc_signed_history_survives_tool_followup_restart_and_summary_without_signature_prose(
 ) -> Result<(), String> {
     let mut fixture = Fixture::new("pc-signed")?;
-    signed_exchange(&fixture, &replay())?;
+    signed_exchange(&fixture, &replay()).await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let input = continuation.request_input("use the tool", true)?;
     assert!(matches!(
@@ -385,6 +396,7 @@ fn pc_signed_history_survives_tool_followup_restart_and_summary_without_signatur
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("pat_pc_summary").ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.to_string())?;
     let selected = continuation.prepare_summary("use the tool", &compaction, 128_000)?;
     assert!(!selected.text.contains("PC_SIGNATURE_NEVER_PROSE"));
@@ -396,14 +408,15 @@ fn pc_signed_history_survives_tool_followup_restart_and_summary_without_signatur
     Ok(())
 }
 
-#[test]
-fn pc_corrupt_or_missing_signature_artifact_refuses_followup_after_restart() -> Result<(), String> {
+#[tokio::test]
+async fn pc_corrupt_or_missing_signature_artifact_refuses_followup_after_restart(
+) -> Result<(), String> {
     for payload in [
         "{",
         r#"{"kind":"anthropic-thinking-v1","thinking":"x","signature":""}"#,
     ] {
         let mut fixture = Fixture::new("pc-corrupt-replay")?;
-        signed_exchange(&fixture, payload)?;
+        signed_exchange(&fixture, payload).await?;
         fixture.close();
         let reopened = fixture.reopen(fixture.input.clone())?;
         assert!(reopened.request_input("use the tool", true).is_err());
@@ -411,11 +424,11 @@ fn pc_corrupt_or_missing_signature_artifact_refuses_followup_after_restart() -> 
     Ok(())
 }
 
-#[test]
-fn pc_missing_or_corrupt_opaque_object_refuses_restarted_request() -> Result<(), String> {
+#[tokio::test]
+async fn pc_missing_or_corrupt_opaque_object_refuses_restarted_request() -> Result<(), String> {
     for missing in [true, false] {
         let mut fixture = Fixture::new("pc-opaque-object")?;
-        signed_exchange(&fixture, &replay())?;
+        signed_exchange(&fixture, &replay()).await?;
         let reference = {
             let inbox = lock(fixture.inbox()?);
             let history = SessionHistoryStore::over(inbox.store())
@@ -461,8 +474,9 @@ fn pc_missing_or_corrupt_opaque_object_refuses_restarted_request() -> Result<(),
     Ok(())
 }
 
-#[test]
-fn pc_public_hydration_never_reads_or_displays_private_replay_artifacts() -> Result<(), String> {
+#[tokio::test]
+async fn pc_public_hydration_never_reads_or_displays_private_replay_artifacts() -> Result<(), String>
+{
     let mut fixture = Fixture::new("pc-public-replay")?;
     fixture.close();
     let store =
@@ -498,6 +512,7 @@ fn pc_public_hydration_never_reads_or_displays_private_replay_artifacts() -> Res
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("pat_pc_private").ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.to_string())?;
     let block = BlockOrdinal::new(0);
     for fragment in [
@@ -514,12 +529,14 @@ fn pc_public_hydration_never_reads_or_displays_private_replay_artifacts() -> Res
             .commit(DurableFact::Fragment {
                 fragment: Box::new(fragment),
             })
+            .await
             .map_err(|error| error.to_string())?;
     }
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::Stop,
         })
+        .await
         .map_err(|error| error.to_string())?;
     drop(owner);
     let message = {
@@ -557,8 +574,9 @@ fn pc_public_hydration_never_reads_or_displays_private_replay_artifacts() -> Res
     Ok(())
 }
 
-#[test]
-fn a_rewritten_summary_drops_old_thinking_and_keeps_the_tool_exchange() -> Result<(), String> {
+#[tokio::test]
+async fn a_rewritten_summary_drops_old_thinking_and_keeps_the_tool_exchange() -> Result<(), String>
+{
     for (label, replay) in [
         ("signed", replay()),
         (
@@ -569,7 +587,7 @@ fn a_rewritten_summary_drops_old_thinking_and_keeps_the_tool_exchange() -> Resul
         ),
     ] {
         let mut fixture = Fixture::new(&format!("rewritten-thinking-{label}"))?;
-        signed_exchange(&fixture, &replay)?;
+        signed_exchange(&fixture, &replay).await?;
         let continuation = fixture.continuation(fixture.input.clone())?;
         assert!(continuation
             .request_input("use the tool", true)?
@@ -599,7 +617,7 @@ fn a_rewritten_summary_drops_old_thinking_and_keeps_the_tool_exchange() -> Resul
             .iter()
             .any(|item| matches!(item, CodexInputItem::ToolOutput { .. })));
         assert_eq!(continuation.request_input("use the tool", true)?, rebuilt);
-        signed_exchange_at(&fixture, &replay, 2)?;
+        signed_exchange_at(&fixture, &replay, 2).await?;
         let followup = continuation.request_input("use the tool", true)?;
         assert_eq!(
             followup

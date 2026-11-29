@@ -12,7 +12,7 @@ const ROWS: u32 = MAX_CONTINUATION_ROWS as u32;
 
 /// One settled Step of `texts` text blocks and then `calls` tiny read calls,
 /// all called before any returns, as one response's parallel calls are.
-fn exchange(fixture: &Fixture, step: u32, texts: u32, calls: u32) -> Result<(), String> {
+async fn exchange(fixture: &Fixture, step: u32, texts: u32, calls: u32) -> Result<(), String> {
     let mut owner = DurableAttemptOwner::elect_inbox_owned(
         Arc::clone(fixture.inbox()?),
         open_artifacts(&fixture.artifact_root)?,
@@ -28,6 +28,7 @@ fn exchange(fixture: &Fixture, step: u32, texts: u32, calls: u32) -> Result<(), 
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new(format!("split-{step}")).ok_or("attempt")?,
         })
+        .await
         .map_err(|e| e.to_string())?;
     let calls = (0..calls)
         .map(|index| ToolCallId::new(format!("call_split_{step}_{index}")).ok_or("call"))
@@ -63,6 +64,7 @@ fn exchange(fixture: &Fixture, step: u32, texts: u32, calls: u32) -> Result<(), 
             .commit(DurableFact::Fragment {
                 fragment: Box::new(fragment),
             })
+            .await
             .map_err(|e| e.to_string())?;
     }
     for call in calls {
@@ -71,12 +73,14 @@ fn exchange(fixture: &Fixture, step: u32, texts: u32, calls: u32) -> Result<(), 
                 call,
                 outcome: ToolTerminalOutcome::Completed { output: None },
             })
+            .await
             .map_err(|e| e.to_string())?;
     }
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::ToolCalls,
         })
+        .await
         .map_err(|e| e.to_string())
 }
 
@@ -97,16 +101,16 @@ fn event_at(fixture: &Fixture, seq: u64) -> Result<(String, Option<String>), Str
 
 /// Steps 2..=ROWS+1 of one text block and one call each: four context items
 /// apiece (the text, its response's first item, the call, its terminal).
-fn spoken_calls(fixture: &Fixture) -> Result<(), String> {
-    fixture.record_exchange()?;
+async fn spoken_calls(fixture: &Fixture) -> Result<(), String> {
+    fixture.record_exchange().await?;
     for step in 2..=ROWS + 1 {
-        exchange(fixture, step, 1, 1)?;
+        exchange(fixture, step, 1, 1).await?;
     }
     Ok(())
 }
 
-#[test]
-fn a_structural_bound_inside_an_exchange_summarizes_below_it() -> Result<(), String> {
+#[tokio::test]
+async fn a_structural_bound_inside_an_exchange_summarizes_below_it() -> Result<(), String> {
     let fixture = Fixture::new("split-exchange")?;
     // One promoted input more puts the first context item past the item bound
     // (four per row) on a call's terminal, as in the soak, and makes the calls
@@ -114,10 +118,10 @@ fn a_structural_bound_inside_an_exchange_summarizes_below_it() -> Result<(), Str
     let input: MessageId = "msg_split_current"
         .parse()
         .map_err(|error: grapt_types::IdError| error.to_string())?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     promote_test_input(fixture.inbox()?, &fixture.session, &input, "read on")?;
     for step in 2..=ROWS + 1 {
-        exchange(&fixture, step, 1, 1)?;
+        exchange(&fixture, step, 1, 1).await?;
     }
     let continuation = fixture.continuation(input)?;
     let bound = continuation
@@ -145,10 +149,10 @@ fn a_structural_bound_inside_an_exchange_summarizes_below_it() -> Result<(), Str
     Ok(())
 }
 
-#[test]
-fn a_structural_bound_between_exchanges_is_unchanged() -> Result<(), String> {
+#[tokio::test]
+async fn a_structural_bound_between_exchanges_is_unchanged() -> Result<(), String> {
     let fixture = Fixture::new("split-between")?;
-    spoken_calls(&fixture)?;
+    spoken_calls(&fixture).await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let bound = continuation
         .structural_boundary()?
@@ -163,9 +167,9 @@ fn a_structural_bound_between_exchanges_is_unchanged() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn one_split_exchange_with_nothing_before_it_refuses_without_an_empty_summary() -> Result<(), String>
-{
+#[tokio::test]
+async fn one_split_exchange_with_nothing_before_it_refuses_without_an_empty_summary(
+) -> Result<(), String> {
     let fixture = Fixture::new("split-alone")?;
     // One call past the bound in one response: the call bound falls among
     // them, after a bound's worth of calls whose terminals all follow it.
@@ -175,7 +179,7 @@ fn one_split_exchange_with_nothing_before_it_refuses_without_an_empty_summary() 
         &fixture.input,
         "use the tool",
     )?;
-    exchange(&fixture, 1, 0, ROWS + 1)?;
+    exchange(&fixture, 1, 0, ROWS + 1).await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let bound = continuation
         .structural_admission()?

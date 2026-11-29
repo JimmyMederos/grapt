@@ -102,9 +102,11 @@ async fn scc_summary_shares_receipt_custody_without_reusing_attempt_ordinals(
     drop(first);
     drop(rebuilt);
     let mut owner = harness.take_owner();
-    owner.commit(DurableFact::StepEnded {
-        finish: FinishReason::Stop,
-    })?;
+    owner
+        .commit(DurableFact::StepEnded {
+            finish: FinishReason::Stop,
+        })
+        .await?;
     assert_eq!(harness.source.ledger().held(), 0);
     assert!(receipt_row(&harness.inbox, &summary.attempt).is_none());
     Ok(())

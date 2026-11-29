@@ -11,17 +11,19 @@ fn report(done: bool) -> Vec<u8> {
     .into_bytes()
 }
 
-#[test]
-fn detached_work_is_recovered_after_database_and_artifact_reopen_without_replay(
+#[tokio::test]
+async fn detached_work_is_recovered_after_database_and_artifact_reopen_without_replay(
 ) -> Result<(), String> {
     let mut fixture = Fixture::new("background-restart")?;
-    fixture.record_exchange_call(
-        (true, false, false),
-        "exec_command",
-        "shell",
-        &report(false),
-        r#"{"cmd":"never replay this command"}"#,
-    )?;
+    fixture
+        .record_exchange_call(
+            (true, false, false),
+            "exec_command",
+            "shell",
+            &report(false),
+            r#"{"cmd":"never replay this command"}"#,
+        )
+        .await?;
     let input = fixture.input.clone();
     fixture.close();
     let continuation = fixture.reopen(input)?;
@@ -66,9 +68,9 @@ fn detached_work_is_recovered_after_database_and_artifact_reopen_without_replay(
     Ok(())
 }
 
-#[test]
-fn final_observations_and_server_tool_impostors_do_not_become_background_work() -> Result<(), String>
-{
+#[tokio::test]
+async fn final_observations_and_server_tool_impostors_do_not_become_background_work(
+) -> Result<(), String> {
     for (execution, tool, action, done) in [
         (ToolExecution::Local, "exec_command", "shell", true),
         (
@@ -81,14 +83,16 @@ fn final_observations_and_server_tool_impostors_do_not_become_background_work() 
         (ToolExecution::Local, "exec_command", "mcp.remote", false),
     ] {
         let fixture = Fixture::new("background-provenance")?;
-        fixture.record_owned_exchange_call(
-            (true, false, false),
-            tool,
-            action,
-            &report(done),
-            "{}",
-            execution,
-        )?;
+        fixture
+            .record_owned_exchange_call(
+                (true, false, false),
+                tool,
+                action,
+                &report(done),
+                "{}",
+                execution,
+            )
+            .await?;
         let actual = super::super::background::notice(
             fixture.inbox()?,
             fixture.artifacts()?,
@@ -107,18 +111,20 @@ fn final_observations_and_server_tool_impostors_do_not_become_background_work() 
     Ok(())
 }
 
-#[test]
-fn unrelated_reads_keep_recovery_and_a_later_final_poll_removes_it() -> Result<(), String> {
+#[tokio::test]
+async fn unrelated_reads_keep_recovery_and_a_later_final_poll_removes_it() -> Result<(), String> {
     let fixture = Fixture::new("background-latest")?;
-    fixture.record_exchange_call(
-        (true, false, false),
-        "exec_command",
-        "shell",
-        &report(false),
-        "{}",
-    )?;
+    fixture
+        .record_exchange_call(
+            (true, false, false),
+            "exec_command",
+            "shell",
+            &report(false),
+            "{}",
+        )
+        .await?;
     // Source reads do not count toward the native terminal recovery window.
-    super::sustained_defects::settled_step(&fixture, 2, 70, "later-read")?;
+    super::sustained_defects::settled_step(&fixture, 2, 70, "later-read").await?;
     let registry = TerminalRegistry::default();
     assert!(super::super::background::notice(
         fixture.inbox()?,
@@ -127,7 +133,7 @@ fn unrelated_reads_keep_recovery_and_a_later_final_poll_removes_it() -> Result<(
         &registry
     )?
     .is_some());
-    let mut owner = super::sustained_defects::step_owner(&fixture, 3)?;
+    let mut owner = super::sustained_defects::step_owner(&fixture, 3).await?;
     let call = ToolCallId::new("final-poll").ok_or("call")?;
     owner
         .commit(DurableFact::Fragment {
@@ -139,6 +145,7 @@ fn unrelated_reads_keep_recovery_and_a_later_final_poll_removes_it() -> Result<(
                 state: AdapterState::none(),
             }),
         })
+        .await
         .map_err(|error| error.to_string())?;
     let captured = fixture
         .artifacts()?
@@ -158,11 +165,13 @@ fn unrelated_reads_keep_recovery_and_a_later_final_poll_removes_it() -> Result<(
                 output: Some(output),
             },
         })
+        .await
         .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::ToolCalls,
         })
+        .await
         .map_err(|error| error.to_string())?;
     assert!(
         super::super::background::notice(
@@ -177,9 +186,9 @@ fn unrelated_reads_keep_recovery_and_a_later_final_poll_removes_it() -> Result<(
     Ok(())
 }
 
-#[test]
+#[tokio::test]
 #[expect(clippy::too_many_lines, reason = "legacy")]
-fn background_nested_terminal_results_survive_a_silent_execute_parent_and_remain_owner_only(
+async fn background_nested_terminal_results_survive_a_silent_execute_parent_and_remain_owner_only(
 ) -> Result<(), String> {
     for tool in ["exec_command", "mcp.remote_exec"] {
         let mut fixture = Fixture::new("background-nested")?;
@@ -189,7 +198,7 @@ fn background_nested_terminal_results_survive_a_silent_execute_parent_and_remain
             &fixture.input,
             "use the tool",
         )?;
-        let mut owner = super::sustained_defects::step_owner(&fixture, 1)?;
+        let mut owner = super::sustained_defects::step_owner(&fixture, 1).await?;
         let parent = ToolCallId::new("execute-parent").ok_or("parent")?;
         let call = ToolCallId::new("terminal-child").ok_or("call")?;
         owner
@@ -202,6 +211,7 @@ fn background_nested_terminal_results_survive_a_silent_execute_parent_and_remain
                     state: AdapterState::none(),
                 }),
             })
+            .await
             .map_err(|error| error.to_string())?;
         owner
             .commit(DurableFact::NestedToolCalled {
@@ -213,6 +223,7 @@ fn background_nested_terminal_results_survive_a_silent_execute_parent_and_remain
                 input: grapt_runtime::BoundedToolInput::new(b"{}".to_vec())
                     .map_err(|error| error.to_string())?,
             })
+            .await
             .map_err(|error| error.to_string())?;
         let captured = fixture
             .artifacts()?
@@ -236,17 +247,20 @@ fn background_nested_terminal_results_survive_a_silent_execute_parent_and_remain
                     ),
                 },
             })
+            .await
             .map_err(|error| error.to_string())?;
         owner
             .commit(DurableFact::ToolTerminal {
                 call: parent,
                 outcome: ToolTerminalOutcome::Completed { output: None },
             })
+            .await
             .map_err(|error| error.to_string())?;
         owner
             .commit(DurableFact::StepEnded {
                 finish: FinishReason::ToolCalls,
             })
+            .await
             .map_err(|error| error.to_string())?;
         drop(owner);
         let input = fixture.input.clone();

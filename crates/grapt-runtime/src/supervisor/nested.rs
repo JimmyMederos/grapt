@@ -175,7 +175,7 @@ impl NestedState {
     pub(super) fn contains(&self, call: &ToolCallId) -> bool {
         self.seen.contains(call)
     }
-    pub(super) fn handle<O: AttemptOwner>(
+    pub(super) async fn handle<O: AttemptOwner>(
         &mut self,
         request: NestedRequest,
         owner: &mut O,
@@ -213,7 +213,9 @@ impl NestedState {
                         catalog,
                         input,
                     },
-                ) {
+                )
+                .await
+                {
                     let _sent = reply.send(Err(NestedCallError::Durability));
                     return Err(error);
                 }
@@ -236,18 +238,20 @@ impl NestedState {
                         call: call.clone(),
                         outcome,
                     },
-                ) {
+                )
+                .await
+                {
                     let _sent = reply.send(Err(NestedCallError::Durability));
                     return Err(error);
                 }
                 self.open.remove(&call);
                 let _sent = reply.send(Ok(()));
             }
-            NestedRequest::Abandoned { call } => self.close_call(owner, &call, tools)?,
+            NestedRequest::Abandoned { call } => self.close_call(owner, &call, tools).await?,
         }
         Ok(())
     }
-    fn close_call<O: AttemptOwner>(
+    async fn close_call<O: AttemptOwner>(
         &mut self,
         owner: &mut O,
         call: &ToolCallId,
@@ -282,12 +286,13 @@ impl NestedState {
                     call: call.clone(),
                     outcome: ToolOutcome::Failed { reason, detail },
                 },
-            )?;
+            )
+            .await?;
             self.open.remove(call);
         }
         Ok(())
     }
-    pub(super) fn close_parent<O: AttemptOwner>(
+    pub(super) async fn close_parent<O: AttemptOwner>(
         &mut self,
         owner: &mut O,
         parent: &ToolCallId,
@@ -301,11 +306,11 @@ impl NestedState {
             .map(|(call, _)| call.clone())
             .collect();
         for call in calls {
-            self.close_call(owner, &call, tools)?;
+            self.close_call(owner, &call, tools).await?;
         }
         Ok(())
     }
-    pub(super) fn close_all<O: AttemptOwner>(
+    pub(super) async fn close_all<O: AttemptOwner>(
         &mut self,
         owner: &mut O,
         tools: &dyn ToolRunner,
@@ -313,7 +318,7 @@ impl NestedState {
         self.parents.clear();
         let calls: Vec<_> = self.open.keys().cloned().collect();
         for call in calls {
-            self.close_call(owner, &call, tools)?;
+            self.close_call(owner, &call, tools).await?;
         }
         Ok(())
     }

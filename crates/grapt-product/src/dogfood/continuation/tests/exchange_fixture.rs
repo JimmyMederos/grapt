@@ -1,7 +1,7 @@
 use super::*;
 
 impl Fixture {
-    pub(super) fn record_owned_exchange_call(
+    pub(super) async fn record_owned_exchange_call(
         &self,
         (include_terminal, failed_before_permission, interrupted): (bool, bool, bool),
         tool: &str,
@@ -32,6 +32,7 @@ impl Fixture {
             .commit(DurableFact::AttemptStarted {
                 attempt: attempt.clone(),
             })
+            .await
             .map_err(|error| error.reason)?;
         owner
             .commit(DurableFact::Fragment {
@@ -43,6 +44,7 @@ impl Fixture {
                     state: AdapterState::none(),
                 }),
             })
+            .await
             .map_err(|error| error.reason)?;
         if failed_before_permission {
             owner
@@ -53,11 +55,13 @@ impl Fixture {
                         detail: None,
                     },
                 })
+                .await
                 .map_err(|error| error.reason)?;
             owner
                 .commit(DurableFact::StepEnded {
                     finish: FinishReason::ToolCalls,
                 })
+                .await
                 .map_err(|error| error.reason)?;
             return Ok(None);
         }
@@ -76,11 +80,36 @@ impl Fixture {
                             "fixture lost tool outcome",
                         ),
                     })
+                    .await
                     .map_err(|error| error.reason)?;
             }
             return Ok(None);
         }
 
+        let (output_ref, output) = self.capture_output(output)?;
+        owner
+            .commit(DurableFact::ToolTerminal {
+                call,
+                outcome: ToolTerminalOutcome::Completed {
+                    output: Some(output),
+                },
+            })
+            .await
+            .map_err(|error| error.reason)?;
+        owner
+            .commit(DurableFact::StepEnded {
+                finish: FinishReason::ToolCalls,
+            })
+            .await
+            .map_err(|error| error.reason)?;
+        Ok(Some(output_ref))
+    }
+
+    /// Capture a tool's output as the artifact its terminal names.
+    fn capture_output(
+        &self,
+        output: &[u8],
+    ) -> Result<(grapt_types::ArtifactRef, ToolTerminalArtifact), String> {
         let bound = CaptureBound::new(MAX_BLOCK_CAPTURE_BYTES, 64 * 1_024)
             .ok_or_else(|| "artifact bound was refused".to_owned())?;
         let captured = self
@@ -95,19 +124,6 @@ impl Fixture {
         let output_ref = captured.reference().clone();
         let output = ToolTerminalArtifact::new(output_ref.clone(), captured.disposition())
             .ok_or_else(|| "terminal artifact was refused".to_owned())?;
-        owner
-            .commit(DurableFact::ToolTerminal {
-                call,
-                outcome: ToolTerminalOutcome::Completed {
-                    output: Some(output),
-                },
-            })
-            .map_err(|error| error.reason)?;
-        owner
-            .commit(DurableFact::StepEnded {
-                finish: FinishReason::ToolCalls,
-            })
-            .map_err(|error| error.reason)?;
-        Ok(Some(output_ref))
+        Ok((output_ref, output))
     }
 }

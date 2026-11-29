@@ -2,7 +2,7 @@ use super::*;
 use grapt_event::session_tool_nested::{self, NestedToolStartedFact};
 use grapt_types::{ToolDefinitionId, ToolSchemaVersion, ToolTerminalArtifact};
 
-impl<A: ArtifactStore, S: CommittedFactSink> DurableAttemptOwner<'_, A, S> {
+impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S> {
     pub(super) fn append_nested(
         &mut self,
         parent: &ToolCallId,

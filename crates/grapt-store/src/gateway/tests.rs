@@ -54,6 +54,14 @@ async fn a_failed_rollback_stops_the_writer_and_keeps_earlier_commits() -> TestR
             })
             .await
     });
+    // The queue is FIFO; `failing` must be ahead of `queued` in it.
+    for _ in 0..5_000 {
+        if gateway.queued() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(gateway.queued(), 1);
     let handle = gateway.clone();
     let queued = tokio::spawn(async move { handle.write_full(insert("queued")).await });
     for _ in 0..5_000 {

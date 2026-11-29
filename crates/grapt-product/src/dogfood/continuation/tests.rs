@@ -232,27 +232,29 @@ impl Fixture {
         Ok(())
     }
 
-    fn record_exchange(&self) -> Result<grapt_types::ArtifactRef, String> {
-        self.record_exchange_state(true, false)?
+    async fn record_exchange(&self) -> Result<grapt_types::ArtifactRef, String> {
+        self.record_exchange_state(true, false)
+            .await?
             .ok_or_else(|| "complete exchange omitted its output artifact".to_owned())
     }
 
-    fn record_incomplete_exchange(&self) -> Result<(), String> {
-        if self.record_exchange_state(false, false)?.is_some() {
+    async fn record_incomplete_exchange(&self) -> Result<(), String> {
+        if self.record_exchange_state(false, false).await?.is_some() {
             return Err("incomplete exchange unexpectedly captured output".to_owned());
         }
         Ok(())
     }
 
-    fn record_exchange_state(
+    async fn record_exchange_state(
         &self,
         include_terminal: bool,
         failed_before_permission: bool,
     ) -> Result<Option<grapt_types::ArtifactRef>, String> {
         self.record_exchange_failure(include_terminal, failed_before_permission, false)
+            .await
     }
 
-    fn record_exchange_failure(
+    async fn record_exchange_failure(
         &self,
         include_terminal: bool,
         failed_before_permission: bool,
@@ -265,12 +267,13 @@ impl Fixture {
             READ_TOOL,
             "read",
         )
+        .await
     }
 
     /// The same, with the identity's recorded TOOL NAME and its permission's
     /// recorded ACTION chosen, so a witness can make the two disagree. They
     /// describe one event, so a history where they differ is corrupt.
-    fn record_exchange_named(
+    async fn record_exchange_named(
         &self,
         include_terminal: bool,
         failed_before_permission: bool,
@@ -286,9 +289,10 @@ impl Fixture {
             action,
             b"fixture output",
         )
+        .await
     }
 
-    fn record_exchange_output(
+    async fn record_exchange_output(
         &self,
         include_terminal: bool,
         failed_before_permission: bool,
@@ -304,10 +308,11 @@ impl Fixture {
             output,
             r#"{"path":"fixture.txt"}"#,
         )
+        .await
     }
 
     /// The same, with the call's stored arguments chosen.
-    fn record_exchange_call(
+    async fn record_exchange_call(
         &self,
         (include_terminal, failed_before_permission, interrupted): (bool, bool, bool),
         tool: &str,
@@ -323,6 +328,7 @@ impl Fixture {
             arguments,
             ToolExecution::Local,
         )
+        .await
     }
 
     fn close(&mut self) {
@@ -384,8 +390,8 @@ fn assert_exchange(input: &[CodexInputItem]) -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn next_prompt_and_reopen_preserve_prior_user_and_assistant_context() -> Result<(), String> {
+#[tokio::test]
+async fn next_prompt_and_reopen_preserve_prior_user_and_assistant_context() -> Result<(), String> {
     let mut fixture = Fixture::new("conversation-memory")?;
     promote_test_input(
         fixture.inbox()?,
@@ -409,6 +415,7 @@ fn next_prompt_and_reopen_preserve_prior_user_and_assistant_context() -> Result<
             attempt: PhysicalAttemptId::new("pat_context_memory")
                 .ok_or("fixture attempt invalid")?,
         })
+        .await
         .map_err(|error| error.reason)?;
     for fragment in [
         AttemptFragment::TextOpened {
@@ -425,6 +432,7 @@ fn next_prompt_and_reopen_preserve_prior_user_and_assistant_context() -> Result<
             .commit(DurableFact::Fragment {
                 fragment: Box::new(fragment),
             })
+            .await
             .map_err(|error| error.reason)?;
     }
     // Interruption still preserves observed assistant bytes for future input.
@@ -437,6 +445,7 @@ fn next_prompt_and_reopen_preserve_prior_user_and_assistant_context() -> Result<
                 "fixture interrupt",
             ),
         })
+        .await
         .map_err(|error| error.reason)?;
     drop(owner);
     let next: MessageId = "msg_context_recall"
@@ -479,10 +488,10 @@ fn next_prompt_and_reopen_preserve_prior_user_and_assistant_context() -> Result<
     Ok(())
 }
 
-#[test]
-fn reopened_history_retains_prior_exchange_as_context_for_new_input() -> Result<(), String> {
+#[tokio::test]
+async fn reopened_history_retains_prior_exchange_as_context_for_new_input() -> Result<(), String> {
     let mut fixture = Fixture::new("reopen")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let new_input = "msg_d2a_new_input"
         .parse::<MessageId>()
         .map_err(|error| error.to_string())?;
@@ -514,10 +523,10 @@ fn reopened_history_retains_prior_exchange_as_context_for_new_input() -> Result<
     Ok(())
 }
 
-#[test]
-fn failure_before_permission_keeps_identity_output_and_reopen_truth() -> Result<(), String> {
+#[tokio::test]
+async fn failure_before_permission_keeps_identity_output_and_reopen_truth() -> Result<(), String> {
     let mut fixture = Fixture::new("failure-before-permission")?;
-    fixture.record_exchange_state(true, true)?;
+    fixture.record_exchange_state(true, true).await?;
     let call = ToolCallId::new("call_d2a_read").ok_or("invalid fixture call")?;
     let projection = tool_projection(
         fixture.inbox()?,
@@ -554,8 +563,9 @@ fn failure_before_permission_keeps_identity_output_and_reopen_truth() -> Result<
 /// every history read, and with it the turn. Malformed arguments are now a
 /// diagnostic beside the call; the durable outcome still decides its state
 /// (review HOLD on b0d40602).
-#[test]
-fn a_stored_call_with_unparseable_arguments_keeps_its_durable_outcome() -> Result<(), String> {
+#[tokio::test]
+async fn a_stored_call_with_unparseable_arguments_keeps_its_durable_outcome() -> Result<(), String>
+{
     // (arguments, include_terminal, failed_before_permission, step_terminal)
     // -> public status and whether the diagnostic is reported.
     let cases = [
@@ -569,13 +579,15 @@ fn a_stored_call_with_unparseable_arguments_keeps_its_durable_outcome() -> Resul
         cases.into_iter().enumerate()
     {
         let fixture = Fixture::new(&format!("invalid-arguments-{index}"))?;
-        fixture.record_exchange_call(
-            (terminal, failed, false),
-            READ_TOOL,
-            "read",
-            b"fixture output",
-            arguments,
-        )?;
+        fixture
+            .record_exchange_call(
+                (terminal, failed, false),
+                READ_TOOL,
+                "read",
+                b"fixture output",
+                arguments,
+            )
+            .await?;
         let call = ToolCallId::new("call_d2a_read").ok_or("invalid fixture call")?;
         let projection = tool_projection(
             fixture.inbox()?,
@@ -621,10 +633,10 @@ fn a_stored_call_with_unparseable_arguments_keeps_its_durable_outcome() -> Resul
     Ok(())
 }
 
-#[test]
-fn missing_terminal_refuses_continuation() -> Result<(), String> {
+#[tokio::test]
+async fn missing_terminal_refuses_continuation() -> Result<(), String> {
     let fixture = Fixture::new("missing")?;
-    fixture.record_incomplete_exchange()?;
+    fixture.record_incomplete_exchange().await?;
     let refusal = fixture
         .continuation(fixture.input.clone())?
         .request_input("use the tool", true)
@@ -634,10 +646,10 @@ fn missing_terminal_refuses_continuation() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn new_input_after_failed_tool_preserves_uncertainty_without_replay() -> Result<(), String> {
+#[tokio::test]
+async fn new_input_after_failed_tool_preserves_uncertainty_without_replay() -> Result<(), String> {
     let mut fixture = Fixture::new("failed-tool-new-input")?;
-    fixture.record_exchange_failure(false, false, true)?;
+    fixture.record_exchange_failure(false, false, true).await?;
     let next: MessageId = "msg_after_failed_tool"
         .parse()
         .map_err(|error: grapt_types::IdError| error.to_string())?;
@@ -692,10 +704,10 @@ fn new_input_after_failed_tool_preserves_uncertainty_without_replay() -> Result<
     Ok(())
 }
 
-#[test]
-fn new_input_cannot_hide_an_unsettled_tool_step() -> Result<(), String> {
+#[tokio::test]
+async fn new_input_cannot_hide_an_unsettled_tool_step() -> Result<(), String> {
     let fixture = Fixture::new("live-tool-new-input")?;
-    fixture.record_incomplete_exchange()?;
+    fixture.record_incomplete_exchange().await?;
     let next: MessageId = "msg_after_live_tool"
         .parse()
         .map_err(|error: grapt_types::IdError| error.to_string())?;
@@ -711,8 +723,8 @@ fn new_input_cannot_hide_an_unsettled_tool_step() -> Result<(), String> {
 
 /// R5: an unreadable terminal row is no evidence. The next prompt continues,
 /// the call reads as having no outcome, and the row gets its own notice.
-#[test]
-fn unreadable_terminal_row_degrades_with_notice() -> Result<(), String> {
+#[tokio::test]
+async fn unreadable_terminal_row_degrades_with_notice() -> Result<(), String> {
     for (label, corrupt) in [
         ("unreadable-json", "{"),
         ("unreadable-fact", r#"{"call":"call_d2a_read"}"#),
@@ -723,7 +735,7 @@ fn unreadable_terminal_row_degrades_with_notice() -> Result<(), String> {
         ),
     ] {
         let mut fixture = Fixture::new(label)?;
-        fixture.record_exchange()?;
+        fixture.record_exchange().await?;
         let next: MessageId = "msg_after_unreadable"
             .parse()
             .map_err(|error: grapt_types::IdError| error.to_string())?;
@@ -771,10 +783,10 @@ fn unreadable_terminal_row_degrades_with_notice() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn duplicate_permission_call_refuses_continuation() -> Result<(), String> {
+#[tokio::test]
+async fn duplicate_permission_call_refuses_continuation() -> Result<(), String> {
     let fixture = Fixture::new("duplicate")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let call =
         ToolCallId::new("call_d2a_read").ok_or_else(|| "call identity was refused".to_owned())?;
     fixture.ask_permission(
@@ -858,18 +870,20 @@ fn an_empty_durable_action_is_refused() {
 /// This is the counterexample for that fix. Without the agreement check a
 /// replay could attribute a completed call to a tool the permission never
 /// authorised, which is exactly the shape an approval exists to prevent.
-#[test]
-fn a_recorded_identity_conflicting_with_its_permission_is_refused() -> Result<(), String> {
+#[tokio::test]
+async fn a_recorded_identity_conflicting_with_its_permission_is_refused() -> Result<(), String> {
     let scratch = Fixture::new("conflicting-name")?;
     let call = ToolCallId::new("call_d2a_read").ok_or_else(|| "call refused".to_owned())?;
     // The identity says one qualified name; the permission records another.
-    scratch.record_exchange_named(
-        true,
-        false,
-        false,
-        "journey_journey_echo",
-        "journey_other_tool",
-    )?;
+    scratch
+        .record_exchange_named(
+            true,
+            false,
+            false,
+            "journey_journey_echo",
+            "journey_other_tool",
+        )
+        .await?;
     let _ = call;
 
     // The reconstruction happens when the continuation BUILDS ITS INPUT, not
@@ -900,16 +914,18 @@ fn a_recorded_identity_conflicting_with_its_permission_is_refused() -> Result<()
 /// The tool name here is the qualified `journey_journey_echo`, which is what
 /// the live journeys record, and it must survive the round trip unchanged
 /// rather than being normalised to some built-in.
-#[test]
-fn a_reopened_session_retains_its_mcp_tool_exchange() -> Result<(), String> {
+#[tokio::test]
+async fn a_reopened_session_retains_its_mcp_tool_exchange() -> Result<(), String> {
     let mut fixture = Fixture::new("reopen-mcp")?;
-    fixture.record_exchange_named(
-        true,
-        false,
-        false,
-        "journey_journey_echo",
-        "journey_journey_echo",
-    )?;
+    fixture
+        .record_exchange_named(
+            true,
+            false,
+            false,
+            "journey_journey_echo",
+            "journey_journey_echo",
+        )
+        .await?;
     fixture.close();
 
     let reopened = fixture.reopen(fixture.input.clone())?;
@@ -937,11 +953,13 @@ mod reasoning_tests;
 #[path = "provider_compaction_tests.rs"]
 mod provider_compaction_tests;
 
-#[test]
-fn fu11_new_coding_actions_survive_history_reopen() -> Result<(), String> {
+#[tokio::test]
+async fn fu11_new_coding_actions_survive_history_reopen() -> Result<(), String> {
     for (name, action) in [("glob", "glob"), ("grep", "grep"), ("write", "fs.create")] {
         let mut fixture = Fixture::new(&format!("fu-replay-{name}"))?;
-        fixture.record_exchange_named(true, false, false, name, action)?;
+        fixture
+            .record_exchange_named(true, false, false, name, action)
+            .await?;
         fixture.close();
         let reopened = fixture.reopen(fixture.input.clone())?;
         let context = reopened.request_input("use the tool", true)?;

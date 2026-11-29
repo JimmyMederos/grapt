@@ -2,8 +2,8 @@ use super::*;
 use grapt_event::session_tool_nested;
 use grapt_types::{ToolDefinitionId, ToolFailureReason, ToolSchemaVersion};
 
-#[test]
-fn nested_input_is_durable_but_not_model_content() -> Result<(), Box<dyn std::error::Error>> {
+#[tokio::test]
+async fn nested_input_is_durable_but_not_model_content() -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new("nested-private-input");
     let store = store();
     let clock = FrozenClock;
@@ -20,24 +20,30 @@ fn nested_input_is_durable_but_not_model_content() -> Result<(), Box<dyn std::er
     )?;
     let parent = ToolCallId::new("parent-execute").ok_or("parent")?;
     let child = ToolCallId::new("nested-child").ok_or("child")?;
-    owner.commit(DurableFact::AttemptStarted {
-        attempt: attempt("pat_nested"),
-    })?;
+    owner
+        .commit(DurableFact::AttemptStarted {
+            attempt: attempt("pat_nested"),
+        })
+        .await?;
     let before = rows(&store).len();
-    owner.commit(DurableFact::NestedToolCalled {
-        parent,
-        call: child.clone(),
-        tool: ToolDefinitionId::new("private-tool").ok_or("tool")?,
-        catalog: ToolSchemaVersion::new("catalog-1").ok_or("catalog")?,
-        input: crate::BoundedToolInput::new(br#"{"secret":"nested-only"}"#.to_vec())?,
-    })?;
-    owner.commit(DurableFact::ToolTerminal {
-        call: child,
-        outcome: ToolTerminalOutcome::Failed {
-            reason: ToolFailureReason::EffectUnknown,
-            detail: None,
-        },
-    })?;
+    owner
+        .commit(DurableFact::NestedToolCalled {
+            parent,
+            call: child.clone(),
+            tool: ToolDefinitionId::new("private-tool").ok_or("tool")?,
+            catalog: ToolSchemaVersion::new("catalog-1").ok_or("catalog")?,
+            input: crate::BoundedToolInput::new(br#"{"secret":"nested-only"}"#.to_vec())?,
+        })
+        .await?;
+    owner
+        .commit(DurableFact::ToolTerminal {
+            call: child,
+            outcome: ToolTerminalOutcome::Failed {
+                reason: ToolFailureReason::EffectUnknown,
+                detail: None,
+            },
+        })
+        .await?;
     let persisted = rows(&store);
     let added = &persisted[before..];
     assert_eq!(added.len(), 2);

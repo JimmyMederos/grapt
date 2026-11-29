@@ -56,7 +56,7 @@ impl Fixture {
 
     /// A call whose Step ended without its outcome, as a crash leaves it:
     /// asked or not, and answered with `reply` if given.
-    fn record_lost_call(
+    async fn record_lost_call(
         &self,
         asked: bool,
         reply: Option<PermissionHttpReply>,
@@ -80,6 +80,7 @@ impl Fixture {
         .map_err(|error| error.to_string())?;
         owner
             .commit(DurableFact::AttemptStarted { attempt })
+            .await
             .map_err(|error| error.reason)?;
         owner
             .commit(DurableFact::Fragment {
@@ -91,6 +92,7 @@ impl Fixture {
                     state: AdapterState::none(),
                 }),
             })
+            .await
             .map_err(|error| error.reason)?;
         if asked {
             self.ask_permission("evt_d2a_permission", "per_d2a_permission", &call)?;
@@ -105,13 +107,14 @@ impl Fixture {
                     "fixture process lost its tool outcome",
                 ),
             })
+            .await
             .map_err(|error| error.reason)?;
         Ok(call)
     }
 }
 
-#[test]
-fn an_unsettled_call_says_whether_its_effect_can_have_happened() -> Result<(), String> {
+#[tokio::test]
+async fn an_unsettled_call_says_whether_its_effect_can_have_happened() -> Result<(), String> {
     // (asked, reply) -> whether the effect provably never ran.
     let cases = [
         // Auto-allowed by a rule: no ask, so the log cannot tell.
@@ -126,7 +129,7 @@ fn an_unsettled_call_says_whether_its_effect_can_have_happened() -> Result<(), S
     ];
     for (index, (asked, reply, never_ran)) in cases.into_iter().enumerate() {
         let fixture = Fixture::new(&format!("lost-call-{index}"))?;
-        let call = fixture.record_lost_call(asked, reply)?;
+        let call = fixture.record_lost_call(asked, reply).await?;
         let projection = tool_projection(
             fixture.inbox()?,
             fixture.artifacts()?,

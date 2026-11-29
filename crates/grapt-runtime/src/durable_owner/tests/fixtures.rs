@@ -15,6 +15,12 @@ pub(super) fn attempt(raw: &str) -> PhysicalAttemptId {
     }
 }
 
+pub(super) fn started(raw: &str) -> DurableFact {
+    DurableFact::AttemptStarted {
+        attempt: attempt(raw),
+    }
+}
+
 pub(super) fn step(value: u32) -> StepNumber {
     match StepNumber::new(value) {
         Some(step) => step,
@@ -183,12 +189,12 @@ pub(super) fn history(store: &Arc<Mutex<EventStore>>) -> MessageHistory {
     history
 }
 
-pub(super) fn drive<S: CommittedFactSink>(
+pub(super) async fn drive<S: CommittedFactSink>(
     owner: &mut DurableAttemptOwner<'_, FilesystemArtifactStore, S>,
     facts: Vec<DurableFact>,
 ) {
     for fact in facts {
-        if let Err(error) = owner.commit(fact) {
+        if let Err(error) = owner.commit(fact).await {
             panic!("the owner must accept this fact: {error}");
         }
     }

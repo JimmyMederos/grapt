@@ -1,7 +1,7 @@
 //! A rejected native call retains its receipt through both history projections.
 use super::*;
 
-fn rejected(tool: &str, execution: ToolExecution, cause: &str) -> Result<Fixture, String> {
+async fn rejected(tool: &str, execution: ToolExecution, cause: &str) -> Result<Fixture, String> {
     let fixture = Fixture::new("msys-rejection")?;
     promote_test_input(
         fixture.inbox()?,
@@ -24,6 +24,7 @@ fn rejected(tool: &str, execution: ToolExecution, cause: &str) -> Result<Fixture
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("pat_msys_rejected").ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.reason)?;
     let call = ToolCallId::new("call_msys_rejected").ok_or("call")?;
     owner
@@ -36,6 +37,7 @@ fn rejected(tool: &str, execution: ToolExecution, cause: &str) -> Result<Fixture
                 state: AdapterState::none(),
             }),
         })
+        .await
         .map_err(|error| error.reason)?;
     if execution == ToolExecution::Local && matches!(tool, "exec_command" | "shell") {
         fixture.ask_permission_for(
@@ -65,19 +67,21 @@ fn rejected(tool: &str, execution: ToolExecution, cause: &str) -> Result<Fixture
                 ),
             },
         })
+        .await
         .map_err(|error| error.reason)?;
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::ToolCalls,
         })
+        .await
         .map_err(|error| error.reason)?;
     drop(owner);
     Ok(fixture)
 }
 
-#[test]
+#[tokio::test]
 #[expect(clippy::too_many_lines, reason = "legacy")]
-fn rejected_msys_receipt_survives_public_and_recent_history_without_foreign_details(
+async fn rejected_msys_receipt_survives_public_and_recent_history_without_foreign_details(
 ) -> Result<(), String> {
     let rejection =
         "the permission request was rejected; do not repeat the call unless the decision changes";
@@ -118,7 +122,7 @@ fn rejected_msys_receipt_survives_public_and_recent_history_without_foreign_deta
             false,
         ),
     ] {
-        let fixture = rejected(tool, execution, detail)?;
+        let fixture = rejected(tool, execution, detail).await?;
         let projection = tool_projection(
             fixture.inbox()?,
             fixture.artifacts()?,

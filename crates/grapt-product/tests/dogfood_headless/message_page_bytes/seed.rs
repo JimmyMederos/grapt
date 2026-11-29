@@ -5,24 +5,25 @@ use grapt_provider::{AdapterState, AttemptFragment, FinishReason, ToolExecution}
 use grapt_runtime::{AttemptOwner, DurableAttemptOwner, DurableFact, NoLiveSubscribers};
 use grapt_types::{PhysicalAttemptId, StepNumber, ToolCallId, ToolTerminalArtifact};
 
-pub(super) fn outputs(
+pub(super) async fn outputs(
     root: &Path,
     session: &str,
     count: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    seed(root, session, count, 1).map(|_| ())
+    seed(root, session, count, 1).await.map(|_| ())
 }
 
-pub(super) fn oversized_row(
+pub(super) async fn oversized_row(
     root: &Path,
     session: &str,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    seed(root, session, 1, 45)?
+    seed(root, session, 1, 45)
+        .await?
         .pop()
         .ok_or_else(|| "missing oversized row".into())
 }
 
-fn seed(
+async fn seed(
     root: &Path,
     session: &str,
     count: usize,
@@ -71,6 +72,7 @@ fn seed(
                 attempt: PhysicalAttemptId::new(format!("pat_api01_{parts}_{index}"))
                     .ok_or("attempt")?,
             })
+            .await
             .map_err(|error| error.reason)?;
         messages.push(owner.message().ok_or("opened message")?.as_str().to_owned());
         for part in 0..parts {
@@ -86,6 +88,7 @@ fn seed(
                         state: AdapterState::none(),
                     }),
                 })
+                .await
                 .map_err(|error| error.reason)?;
             owner
                 .commit(DurableFact::ToolTerminal {
@@ -100,12 +103,14 @@ fn seed(
                         ),
                     },
                 })
+                .await
                 .map_err(|error| error.reason)?;
         }
         owner
             .commit(DurableFact::StepEnded {
                 finish: FinishReason::ToolCalls,
             })
+            .await
             .map_err(|error| error.reason)?;
     }
     Ok(messages)

@@ -55,7 +55,7 @@ impl Checkpointed {
     }
 }
 
-impl<A: ArtifactStore, S: CommittedFactSink> DurableAttemptOwner<'_, A, S> {
+impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S> {
     /// Checkpoint the open text block `block` when its cadence says so.
     pub(super) fn checkpoint_if_due(&mut self, block: u32) -> Result<(), OwnerError> {
         let now = self.now_ms();

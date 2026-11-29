@@ -47,9 +47,9 @@ fn compare(continuation: &DurableContinuation, targets: &[ToolCallId]) -> Result
     Ok(())
 }
 
-#[test]
-fn br_h_batch_keeps_outcome_arguments_withholding_capture_and_restart_truth() -> Result<(), String>
-{
+#[tokio::test]
+async fn br_h_batch_keeps_outcome_arguments_withholding_capture_and_restart_truth(
+) -> Result<(), String> {
     // (settled, failed before permission, interrupted, arguments, output bytes)
     for (index, (settled, failed, interrupted, arguments, bytes)) in [
         (true, false, false, "{}", 12),
@@ -69,13 +69,15 @@ fn br_h_batch_keeps_outcome_arguments_withholding_capture_and_restart_truth() ->
     .enumerate()
     {
         let mut fixture = Fixture::new(&format!("history-batch-{index}"))?;
-        fixture.record_exchange_call(
-            (settled, failed, interrupted),
-            READ_TOOL,
-            "read",
-            &vec![b'x'; bytes],
-            arguments,
-        )?;
+        fixture
+            .record_exchange_call(
+                (settled, failed, interrupted),
+                READ_TOOL,
+                "read",
+                &vec![b'x'; bytes],
+                arguments,
+            )
+            .await?;
         let target = ToolCallId::new("call_d2a_read").ok_or("fixture call")?;
         let input = fixture.input.clone();
         for restarted in [false, true] {
@@ -119,9 +121,9 @@ fn br_h_batch_keeps_outcome_arguments_withholding_capture_and_restart_truth() ->
     Ok(())
 }
 
-#[test]
-fn br_h_batch_retains_nested_progress_files_order_and_restart() -> Result<(), String> {
-    let (mut fixture, old, current) = super::accumulation::accumulated(true, true)?;
+#[tokio::test]
+async fn br_h_batch_retains_nested_progress_files_order_and_restart() -> Result<(), String> {
+    let (mut fixture, old, current) = super::accumulation::accumulated(true, true).await?;
     let targets = [old, current];
     let input = fixture.input.clone();
     for restarted in [false, true] {
@@ -159,10 +161,10 @@ fn br_h_batch_retains_nested_progress_files_order_and_restart() -> Result<(), St
     Ok(())
 }
 
-#[test]
-fn br_h_batch_does_not_retry_a_failed_store_into_absence() -> Result<(), String> {
+#[tokio::test]
+async fn br_h_batch_does_not_retry_a_failed_store_into_absence() -> Result<(), String> {
     let fixture = Fixture::new("history-batch-store-error")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let raw = rusqlite::Connection::open(&fixture.database).map_err(|error| error.to_string())?;
     raw.execute_batch("ALTER TABLE event RENAME TO unreadable_event")
         .map_err(|error| error.to_string())?;
@@ -192,10 +194,10 @@ fn br_h_batch_does_not_retry_a_failed_store_into_absence() -> Result<(), String>
     Ok(())
 }
 
-#[test]
-fn br_h_public_batch_preserves_eight_views_with_comparable_work_measurements() -> Result<(), String>
-{
-    let (fixture, _, _) = super::accumulation::accumulated(true, false)?;
+#[tokio::test]
+async fn br_h_public_batch_preserves_eight_views_with_comparable_work_measurements(
+) -> Result<(), String> {
+    let (fixture, _, _) = super::accumulation::accumulated(true, false).await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let targets = (0..8)
         .map(|index| ToolCallId::new(format!("prior-{index}")).ok_or("target"))
@@ -244,9 +246,10 @@ fn br_h_public_batch_preserves_eight_views_with_comparable_work_measurements() -
 /// SC-HIST-01: a render batch with more calls than one shared read selects
 /// projects every call through shared reads, in groups, up to the group cap.
 /// Before, every call past the first eight fell back to its own projection.
-#[test]
-fn a_render_batch_past_one_group_projects_every_call_through_shared_reads() -> Result<(), String> {
-    let (fixture, _, _) = super::accumulation::accumulated(true, false)?;
+#[tokio::test]
+async fn a_render_batch_past_one_group_projects_every_call_through_shared_reads(
+) -> Result<(), String> {
+    let (fixture, _, _) = super::accumulation::accumulated(true, false).await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let targets = |count: usize| {
         (0..count)
@@ -271,10 +274,10 @@ fn a_render_batch_past_one_group_projects_every_call_through_shared_reads() -> R
     Ok(())
 }
 
-#[test]
-fn br_h_grouped_calls_cross_the_eight_call_bound_without_individual_fallback() -> Result<(), String>
-{
-    let (fixture, _, _) = super::accumulation::accumulated(true, false)?;
+#[tokio::test]
+async fn br_h_grouped_calls_cross_the_eight_call_bound_without_individual_fallback(
+) -> Result<(), String> {
+    let (fixture, _, _) = super::accumulation::accumulated(true, false).await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     for count in [0, 1, 8, 9, 17] {
         let targets = (0..count)

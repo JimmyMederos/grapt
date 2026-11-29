@@ -101,7 +101,7 @@ fn api01_large_tool_history_pages_by_encoded_bytes_without_losing_rows(
     // durable writer. Reopening the real process exercises store replay,
     // artifact reads, DTO encoding and the authenticated HTTP route without
     // depending on compaction to construct a response-size fixture.
-    seed::outputs(&root, &session, SEEDED_OUTPUTS)?;
+    seed_now(seed::outputs(&root, &session, SEEDED_OUTPUTS))??;
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let first_path = format!("/api/session/{session}/message?order=desc&limit=50");
@@ -136,7 +136,7 @@ fn api01_large_tool_history_pages_by_encoded_bytes_without_losing_rows(
     assert_eq!(outputs, GROUPS * CALLS_PER_GROUP + SEEDED_OUTPUTS);
     child.stop_after_witness(&root);
     drop(child);
-    let oversized = seed::oversized_row(&root, &session)?;
+    let oversized = seed_now(seed::oversized_row(&root, &session))??;
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     for path in [

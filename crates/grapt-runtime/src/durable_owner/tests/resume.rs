@@ -20,8 +20,8 @@ use super::*;
 /// no authority at all — that is automatic continuation after visible output,
 /// which is the provider resurrection the assignment forbids, asserted as the
 /// law. See the refusal witnesses below for each combination it admitted.
-#[test]
-fn a_resumed_owner_continues_ordinals_from_durable_truth() {
+#[tokio::test]
+async fn a_resumed_owner_continues_ordinals_from_durable_truth() {
     let scratch = Scratch::new("resume");
     let store = store();
     let clock = FrozenClock;
@@ -51,7 +51,8 @@ fn a_resumed_owner_continues_ordinals_from_durable_truth() {
                 text_delta(0, "before"),
                 text_closed(0),
             ],
-        );
+        )
+        .await;
         first_message = match owner.message() {
             Some(message) => message.clone(),
             None => panic!("content minted a message"),
@@ -101,7 +102,8 @@ fn a_resumed_owner_continues_ordinals_from_durable_truth() {
             text_delta(0, "after"),
             text_closed(0),
         ],
-    );
+    )
+    .await;
 
     // ONE message, because the resumed owner adopted the identity the Step
     // already owned rather than minting a second one for the same Step. Its
@@ -224,8 +226,8 @@ fn a_resumption_the_contract_forbids_cannot_be_constructed() {
 /// do not answer "under which attempt", and a driver that opened a different
 /// one would grow the Step's message under an identity nobody authorized. The
 /// swap is refused at the attempt-start seam, where it is still preventable.
-#[test]
-fn a_resumed_owner_refuses_an_attempt_its_authority_did_not_name() {
+#[tokio::test]
+async fn a_resumed_owner_refuses_an_attempt_its_authority_did_not_name() {
     let scratch = Scratch::new("resume-swap");
     let store = store();
     let clock = FrozenClock;
@@ -261,9 +263,12 @@ fn a_resumed_owner_refuses_an_attempt_its_authority_did_not_name() {
         Ok(owner) => owner,
         Err(error) => panic!("the resumed owner must elect: {error}"),
     };
-    match owner.commit(DurableFact::AttemptStarted {
-        attempt: attempt("pat_4"),
-    }) {
+    match owner
+        .commit(DurableFact::AttemptStarted {
+            attempt: attempt("pat_4"),
+        })
+        .await
+    {
         Err(error) => assert!(
             error.reason.contains("authorized for ONE attempt"),
             "got: {}",
@@ -273,9 +278,12 @@ fn a_resumed_owner_refuses_an_attempt_its_authority_did_not_name() {
     }
     // And the authorized one still starts, so the guard refuses the SWAP
     // rather than refusing every attempt.
-    match owner.commit(DurableFact::AttemptStarted {
-        attempt: attempt("pat_3"),
-    }) {
+    match owner
+        .commit(DurableFact::AttemptStarted {
+            attempt: attempt("pat_3"),
+        })
+        .await
+    {
         Ok(()) => {}
         Err(error) => panic!("the authorized attempt must start: {}", error.reason),
     }

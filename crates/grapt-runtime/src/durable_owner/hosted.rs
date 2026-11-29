@@ -2,7 +2,7 @@
 //! supervisor commits the returned reference through the ordinary terminal.
 use super::*;
 
-impl<A: ArtifactStore, S: CommittedFactSink> DurableAttemptOwner<'_, A, S> {
+impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S> {
     pub(super) fn capture_hosted(
         &mut self,
         text: &str,

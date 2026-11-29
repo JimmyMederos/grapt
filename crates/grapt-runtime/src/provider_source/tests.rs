@@ -436,8 +436,8 @@ async fn prepare_without_a_terminal_handoff_fails_closed() {
     );
 }
 
-#[test]
-fn prepare_reserves_and_the_step_ended_commit_settles_and_releases() {
+#[tokio::test]
+async fn prepare_reserves_and_the_step_ended_commit_settles_and_releases() {
     let registry = ModelRegistry::install(catalog("u2-rt-reserve"));
     let opener = Arc::new(AttemptOpener::deterministic(
         [transcript_script()],
@@ -469,7 +469,7 @@ fn prepare_reserves_and_the_step_ended_commit_settles_and_releases() {
         finish: FinishReason::Stop,
     };
     let mut owner = harness.take_owner();
-    if let Err(error) = crate::AttemptOwner::commit(&mut owner, fact) {
+    if let Err(error) = crate::AttemptOwner::commit(&mut owner, fact).await {
         panic!("the terminal must commit: {error}");
     }
     assert_eq!(receipt_row(&harness.inbox, &attempt("pat_u2_1")), None);

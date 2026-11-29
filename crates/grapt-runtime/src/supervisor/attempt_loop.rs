@@ -92,7 +92,7 @@ where
     O: AttemptOwner,
 {
     let mut state = AttemptState::new(attempt, owner);
-    if let Err(outcome) = state.open() {
+    if let Err(outcome) = state.open().await {
         return state.report(outcome, Diagnostics::default());
     }
     let (fragment_tx, fragment_rx) = mpsc::channel(PROVIDER_CHANNEL_CAPACITY);
@@ -111,7 +111,7 @@ where
     state.settle_tools(&mut io).await;
     drop(tool_drain);
 
-    let outcome = state.settle_attempt(provider_ending);
+    let outcome = state.settle_attempt(provider_ending).await;
     let diagnostics = state.diagnostics(&io.shared, discarded, post_terminal);
     state.report(outcome, diagnostics)
 }
@@ -154,7 +154,7 @@ impl<O: AttemptOwner> AttemptState<O> {
         }
     }
 
-    fn open(&mut self) -> Result<(), StepOutcome> {
+    async fn open(&mut self) -> Result<(), StepOutcome> {
         // A refused start leaves no durable attempt and must open no reader.
         commit(
             &mut self.owner,
@@ -162,6 +162,7 @@ impl<O: AttemptOwner> AttemptState<O> {
                 attempt: self.attempt.clone(),
             },
         )
+        .await
         .map_err(|error| StepOutcome::OwnerRejected { error })?;
         if self
             .validator
@@ -174,7 +175,8 @@ impl<O: AttemptOwner> AttemptState<O> {
                 DurableFact::AttemptFailed {
                     failure: failure.clone(),
                 },
-            );
+            )
+            .await;
             return Err(StepOutcome::Failed { failure });
         }
         Ok(())
@@ -187,7 +189,7 @@ impl<O: AttemptOwner> AttemptState<O> {
 
                 // Nested commits must acknowledge before their parent finishes.
                 Some(request) = io.nested_rx.recv() => {
-                    if let Err(error) = self.nested.handle(request, &mut self.owner, &self.observed_calls, io.tools.as_ref()) {
+                    if let Err(error) = self.nested.handle(request, &mut self.owner, &self.observed_calls, io.tools.as_ref()).await {
                         self.owner_error = Some(error);
                         break;
                     }
@@ -198,12 +200,12 @@ impl<O: AttemptOwner> AttemptState<O> {
                     if self.settled_tools.contains_key(call.as_str()) {
                         continue;
                     }
-                    if let Err(error) = self.nested.close_parent(&mut self.owner, &call, io.tools.as_ref()) {
+                    if let Err(error) = self.nested.close_parent(&mut self.owner, &call, io.tools.as_ref()).await {
                         self.owner_error = Some(error);
                         break;
                     }
                     self.settled_tools.insert(call.as_str().to_owned(), outcome.clone());
-                    if let Err(error) = commit(&mut self.owner, DurableFact::ToolTerminal { call, outcome }) {
+                    if let Err(error) = commit(&mut self.owner, DurableFact::ToolTerminal { call, outcome }).await {
                         self.owner_error = Some(error);
                         break;
                     }
@@ -224,7 +226,7 @@ impl<O: AttemptOwner> AttemptState<O> {
                             .or_else(|| io.step.borrow().map(|by| AttemptCancelCause::Interrupted { by }));
                         break;
                     };
-                    match self.apply_fragment(fragment, io) {
+                    match self.apply_fragment(fragment, io).await {
                         Ok(true) => break,
                         Ok(false) => {}
                         Err(error) => {
@@ -239,7 +241,7 @@ impl<O: AttemptOwner> AttemptState<O> {
     }
 
     /// Returns whether the accepted fragment or validation failure ended input.
-    fn apply_fragment<T: ToolRunner>(
+    async fn apply_fragment<T: ToolRunner>(
         &mut self,
         fragment: AttemptFragment,
         io: &mut AttemptIo<T>,
@@ -276,19 +278,20 @@ impl<O: AttemptOwner> AttemptState<O> {
             DurableFact::Fragment {
                 fragment: Box::new(fragment),
             },
-        )?;
+        )
+        .await?;
         if let Some((call, outcome)) = hosted_terminal {
-            if let std::collections::btree_map::Entry::Vacant(entry) =
-                self.settled_tools.entry(call.as_str().to_owned())
-            {
+            if !self.settled_tools.contains_key(call.as_str()) {
+                let key = call.as_str().to_owned();
                 commit(
                     &mut self.owner,
                     DurableFact::ToolTerminal {
                         call,
                         outcome: outcome.clone(),
                     },
-                )?;
-                entry.insert(outcome);
+                )
+                .await?;
+                self.settled_tools.insert(key, outcome);
             }
         }
         if let Some(tool) = launch {
@@ -498,7 +501,7 @@ impl<O: AttemptOwner> AttemptState<O> {
                 biased;
 
                 Some(request) = io.nested_rx.recv(), if self.owner_error.is_none() => {
-                    if let Err(error) = self.nested.handle(request, &mut self.owner, &self.observed_calls, io.tools.as_ref()) {
+                    if let Err(error) = self.nested.handle(request, &mut self.owner, &self.observed_calls, io.tools.as_ref()).await {
                         self.owner_error = Some(error);
                         self.nested.stop_admission();
                         io.tasks.abort_all();
@@ -509,14 +512,14 @@ impl<O: AttemptOwner> AttemptState<O> {
                     if self.settled_tools.contains_key(call.as_str()) {
                         continue;
                     }
-                    if let Err(error) = self.nested.close_parent(&mut self.owner, &call, io.tools.as_ref()) {
+                    if let Err(error) = self.nested.close_parent(&mut self.owner, &call, io.tools.as_ref()).await {
                         self.owner_error = Some(error);
                         self.nested.stop_admission();
                         io.tasks.abort_all();
                         continue;
                     }
                     self.settled_tools.insert(call.as_str().to_owned(), outcome.clone());
-                    if let Err(error) = commit(&mut self.owner, DurableFact::ToolTerminal { call, outcome }) {
+                    if let Err(error) = commit(&mut self.owner, DurableFact::ToolTerminal { call, outcome }).await {
                         self.owner_error = Some(error);
                         io.tasks.abort_all();
                     }
@@ -545,7 +548,8 @@ impl<O: AttemptOwner> AttemptState<O> {
             tokio::time::timeout(Duration::from_secs(2), io.tools.settle_attempt())
                 .await
                 .unwrap_or(false);
-        self.drain_and_close_nested(&mut io.nested_rx, io.tools.as_ref());
+        self.drain_and_close_nested(&mut io.nested_rx, io.tools.as_ref())
+            .await;
 
         // Anything that landed after the last task joined.
         while let Ok(ToolMessage::Terminal { call, outcome }) = io.tool_rx.try_recv() {
@@ -556,7 +560,7 @@ impl<O: AttemptOwner> AttemptState<O> {
                 .insert(call.as_str().to_owned(), outcome.clone());
             if self.owner_error.is_none() {
                 if let Err(error) =
-                    commit(&mut self.owner, DurableFact::ToolTerminal { call, outcome })
+                    commit(&mut self.owner, DurableFact::ToolTerminal { call, outcome }).await
                 {
                     self.owner_error = Some(error);
                 }
@@ -565,51 +569,52 @@ impl<O: AttemptOwner> AttemptState<O> {
 
         // Classify anything that produced no terminal message as aborted, never as
         // success.
-        for (key, call) in &self.started_tools {
-            if self.settled_tools.contains_key(key.as_str()) {
-                continue;
-            }
-            let known_unexecuted = io.tools.known_unexecuted(call);
+        for (key, call) in self.unsettled(&self.started_tools) {
+            let known_unexecuted = io.tools.known_unexecuted(&call);
             let outcome = unsettled_tool_outcome(
                 &mut self.owner,
                 effects_settled,
                 self.cancelled,
                 known_unexecuted,
             );
-            self.settled_tools.insert(key.clone(), outcome.clone());
+            self.settled_tools.insert(key, outcome.clone());
             if self.owner_error.is_none() {
-                if let Err(error) = commit(
-                    &mut self.owner,
-                    DurableFact::ToolTerminal {
-                        call: call.clone(),
-                        outcome,
-                    },
-                ) {
+                if let Err(error) =
+                    commit(&mut self.owner, DurableFact::ToolTerminal { call, outcome }).await
+                {
                     self.owner_error = Some(error);
                 }
             }
         }
-        for (key, call) in &self.hosted_calls {
-            if self.settled_tools.contains_key(key.as_str()) {
-                continue;
-            }
-            self.settled_tools
-                .insert(key.clone(), ToolOutcome::ResultMissing);
+        for (key, call) in self.unsettled(&self.hosted_calls) {
+            self.settled_tools.insert(key, ToolOutcome::ResultMissing);
             if self.owner_error.is_none() {
                 if let Err(error) = commit(
                     &mut self.owner,
                     DurableFact::ToolTerminal {
-                        call: call.clone(),
+                        call,
                         outcome: ToolOutcome::ResultMissing,
                     },
-                ) {
+                )
+                .await
+                {
                     self.owner_error = Some(error);
                 }
             }
         }
     }
 
-    fn drain_and_close_nested(
+    /// The calls in `calls` with no settled terminal, owned so no borrow of
+    /// the attempt's maps crosses a commit.
+    fn unsettled(&self, calls: &BTreeMap<String, ToolCallId>) -> Vec<(String, ToolCallId)> {
+        calls
+            .iter()
+            .filter(|(key, _)| !self.settled_tools.contains_key(key.as_str()))
+            .map(|(key, call)| (key.clone(), call.clone()))
+            .collect()
+    }
+
+    async fn drain_and_close_nested(
         &mut self,
         nested_rx: &mut mpsc::Receiver<nested::NestedRequest>,
         tools: &dyn ToolRunner,
@@ -617,16 +622,17 @@ impl<O: AttemptOwner> AttemptState<O> {
         self.nested.stop_admission();
         while let Ok(request) = nested_rx.try_recv() {
             if self.owner_error.is_none() {
-                if let Err(error) =
-                    self.nested
-                        .handle(request, &mut self.owner, &self.observed_calls, tools)
+                if let Err(error) = self
+                    .nested
+                    .handle(request, &mut self.owner, &self.observed_calls, tools)
+                    .await
                 {
                     self.owner_error = Some(error);
                 }
             }
         }
         if self.owner_error.is_none() {
-            if let Err(error) = self.nested.close_all(&mut self.owner, tools) {
+            if let Err(error) = self.nested.close_all(&mut self.owner, tools).await {
                 self.owner_error = Some(error);
             }
         }

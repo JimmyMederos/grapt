@@ -2,8 +2,8 @@ use super::*;
 
 /// A block whose deltas exceed the named bound is captured TRUNCATED AT THE
 /// BOUNDARY, not silently trimmed and not held as an unbounded string.
-#[test]
-fn an_oversized_block_captures_truncated_rather_than_growing_without_bound() {
+#[tokio::test]
+async fn an_oversized_block_captures_truncated_rather_than_growing_without_bound() {
     let scratch = Scratch::new("oversize");
     let store = store();
     let clock = FrozenClock;
@@ -34,7 +34,8 @@ fn an_oversized_block_captures_truncated_rather_than_growing_without_bound() {
             text_delta(0, "more"),
             text_closed(0),
         ],
-    );
+    )
+    .await;
     let history = history(&store);
     let messages = match history.messages() {
         Ok(messages) => messages,
@@ -85,8 +86,8 @@ fn an_oversized_block_captures_truncated_rather_than_growing_without_bound() {
 /// coalescing-sized deltas, is captured WHOLE. The capture bound is its own
 /// literal: a capture tied to the (deliberately small) coalesced-delta
 /// ceiling would truncate ordinary long output.
-#[test]
-fn a_block_at_the_public_bound_is_captured_whole() {
+#[tokio::test]
+async fn a_block_at_the_public_bound_is_captured_whole() {
     let scratch = Scratch::new("public-bound");
     let store = store();
     let clock = FrozenClock;
@@ -114,7 +115,7 @@ fn a_block_at_the_public_bound_is_captured_whole() {
     let chunks = (256 * 1024) / chunk.len();
     facts.extend((0..chunks).map(|_| text_delta(0, &chunk)));
     facts.push(text_closed(0));
-    drive(&mut owner, facts);
+    drive(&mut owner, facts).await;
     let history = history(&store);
     let messages = match history.messages() {
         Ok(messages) => messages,

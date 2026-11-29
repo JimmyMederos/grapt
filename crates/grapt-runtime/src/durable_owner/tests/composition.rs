@@ -7,9 +7,9 @@ use grapt_artifact::{
 };
 use grapt_types::{ArtifactId, ArtifactRef};
 
-#[test]
-fn composed_tool_terminal_notifies_once_only_after_commit() -> Result<(), Box<dyn std::error::Error>>
-{
+#[tokio::test]
+async fn composed_tool_terminal_notifies_once_only_after_commit(
+) -> Result<(), Box<dyn std::error::Error>> {
     for refuse in [false, true] {
         let scratch = Scratch::new(if refuse {
             "tool-refused"
@@ -42,9 +42,11 @@ fn composed_tool_terminal_notifies_once_only_after_commit() -> Result<(), Box<dy
             Arc::new(TerminalClock),
         );
         let mut owner = StepSettlementOwner::new(inner, Arc::clone(&inbox), context);
-        owner.commit(DurableFact::AttemptStarted {
-            attempt: attempt("pat_composed_tool"),
-        })?;
+        owner
+            .commit(DurableFact::AttemptStarted {
+                attempt: attempt("pat_composed_tool"),
+            })
+            .await?;
         let _fault = if refuse {
             Some(commit_fault::CommitFault::install(
                 inbox.lock().map_err(|_| "poisoned")?.store_mut(),
@@ -59,11 +61,11 @@ fn composed_tool_terminal_notifies_once_only_after_commit() -> Result<(), Box<dy
             call: ToolCallId::new("call_composed_tool").ok_or("call")?,
             outcome: grapt_types::ToolTerminalOutcome::Completed { output: None },
         };
-        assert_eq!(owner.commit(fact.clone()).is_err(), refuse);
+        assert_eq!(owner.commit(fact.clone()).await.is_err(), refuse);
         owner.notify(&fact);
         owner.notify(&fact);
         if !refuse {
-            owner.commit(fact.clone())?;
+            owner.commit(fact.clone()).await?;
             owner.notify(&fact);
         }
         let inner = owner.into_inner();
@@ -145,7 +147,31 @@ impl ArtifactStore for CaptureFault {
     }
 }
 
-fn composed(fail_capture: bool, replay_terminal: bool) -> Result<(), Box<dyn std::error::Error>> {
+/// The settlement coordinates of composed Step `number`.
+fn composed_settlement(
+    inbox: &Mutex<Inbox>,
+    number: u32,
+) -> Result<StepSettlementContext, Box<dyn std::error::Error>> {
+    let writer = inbox
+        .lock()
+        .map_err(|_| "inbox poisoned")?
+        .store()
+        .fencing_token(&AggregateId::Session(session()))?;
+    Ok(StepSettlementContext::new(
+        session(),
+        step(number),
+        format!("evt_composed_terminal_{number}").parse()?,
+        1234,
+        writer,
+        Arc::new(TerminalIds),
+        Arc::new(TerminalClock),
+    ))
+}
+
+async fn composed(
+    fail_capture: bool,
+    replay_terminal: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new(if fail_capture {
         "composition-fault"
     } else if replay_terminal {
@@ -171,27 +197,14 @@ fn composed(fail_capture: bool, replay_terminal: bool) -> Result<(), Box<dyn std
     )?;
     let steps = if fail_capture { 1 } else { 2 };
     for number in 1..=steps {
-        inner.begin_step(step(number))?;
-        let writer = inbox
-            .lock()
-            .map_err(|_| "inbox poisoned")?
-            .store()
-            .fencing_token(&AggregateId::Session(session()))?;
-        let context = StepSettlementContext::new(
-            session(),
-            step(number),
-            format!("evt_composed_terminal_{number}").parse()?,
-            1234,
-            writer,
-            Arc::new(TerminalIds),
-            Arc::new(TerminalClock),
-        );
+        inner.begin_step(step(number)).await?;
+        let context = composed_settlement(&inbox, number)?;
         let mut owner = StepSettlementOwner::new(inner, Arc::clone(&inbox), context);
-        owner.commit(DurableFact::AttemptStarted {
-            attempt: attempt(&format!("pat_composed_{number}")),
-        })?;
-        owner.commit(text_opened(0))?;
-        owner.commit(text_delta(0, "partial"))?;
+        owner
+            .commit(started(&format!("pat_composed_{number}")))
+            .await?;
+        owner.commit(text_opened(0)).await?;
+        owner.commit(text_delta(0, "partial")).await?;
         // No provider close: preparation must capture before the outer writer
         // commits this terminal, including on a later Step using the same owner.
         let terminal = if number == 1 && !fail_capture {
@@ -208,7 +221,7 @@ fn composed(fail_capture: bool, replay_terminal: bool) -> Result<(), Box<dyn std
                 ),
             }
         };
-        let committed = owner.commit(terminal.clone());
+        let committed = owner.commit(terminal.clone()).await;
         if fail_capture {
             assert!(committed.is_err(), "capture failure became success");
         } else {
@@ -216,7 +229,7 @@ fn composed(fail_capture: bool, replay_terminal: bool) -> Result<(), Box<dyn std
             if replay_terminal && number == 1 {
                 // The first append committed, but its advisory was lost. Replay
                 // must reconcile the owner even though it earns no new notice.
-                owner.commit(terminal.clone())?;
+                owner.commit(terminal.clone()).await?;
             }
             owner.notify(&terminal);
         }
@@ -310,20 +323,20 @@ fn assert_composed_history(
     Ok(())
 }
 
-#[test]
-fn production_wrapper_preserves_partial_content_and_separates_successive_steps(
+#[tokio::test]
+async fn production_wrapper_preserves_partial_content_and_separates_successive_steps(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    composed(false, false)
+    composed(false, false).await
 }
 
-#[test]
-fn capture_failure_still_commits_one_typed_failure_terminal(
+#[tokio::test]
+async fn capture_failure_still_commits_one_typed_failure_terminal(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    composed(true, false)
+    composed(true, false).await
 }
 
-#[test]
-fn replayed_terminal_settles_owner_without_duplicate_notice_and_allows_next_step(
+#[tokio::test]
+async fn replayed_terminal_settles_owner_without_duplicate_notice_and_allows_next_step(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    composed(false, true)
+    composed(false, true).await
 }

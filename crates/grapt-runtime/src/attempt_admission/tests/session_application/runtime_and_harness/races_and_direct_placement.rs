@@ -10,7 +10,7 @@ use super::super::{
 };
 use super::{
     allowance, build, fast_policy, open_inbox, ran, stop_script, tool_script, AttemptLog,
-    LocationSpec, RecordingTools, TestLocation, TestMap,
+    BeginGate, LocationSpec, RecordingTools, TestLocation, TestMap,
 };
 use crate::{
     Boundary, CoordinatorError, Promotion, RuntimeApplication, SessionApplication, WakeOutcome,
@@ -360,6 +360,7 @@ async fn an_eligibility_pass_promotes_at_most_one_input() {
         record_only: false,
         step_limit: None,
         notifications: Arc::new(Mutex::new(Vec::new())),
+        begin_gate: None,
     }));
 
     let mut drain = match application.begin_drain(&ses).await {
@@ -405,6 +406,82 @@ async fn an_eligibility_pass_promotes_at_most_one_input() {
         application.next_eligible(&mut drain, Boundary::Steer).await,
         Ok(None)
     ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dropped_step_spends_its_drain_and_a_new_drain_recovers() {
+    let inbox = open_inbox();
+    let ses = session("prepare");
+    seed(&inbox, &ses, "/work/prepare");
+    admit(&inbox, &ses, "p1", DeliveryMode::Queue);
+    let gate = Arc::new(BeginGate::closed());
+    let (harness, _runtimes) = build(
+        Arc::clone(&inbox),
+        vec![(
+            "/work/prepare",
+            LocationSpec {
+                scripts: vec![stop_script(), stop_script()],
+                begin_gate: Some(Arc::clone(&gate)),
+                ..LocationSpec::default()
+            },
+        )],
+        fast_policy(1),
+        allowance(1),
+    );
+    let application = RuntimeApplication::new_internal(
+        Arc::clone(&inbox),
+        Arc::clone(&harness.map),
+        harness.ids.clone(),
+        harness.clock.clone(),
+        fast_policy(1),
+        Some(allowance(1)),
+    );
+    let mut drain = match application.begin_drain(&ses).await {
+        Ok(drain) => drain,
+        Err(error) => panic!("drain must begin: {error}"),
+    };
+    assert!(matches!(
+        application.next_eligible(&mut drain, Boundary::Idle).await,
+        Ok(Some(_))
+    ));
+    {
+        let (_interrupt, cancellation) = crate::step_interrupt();
+        let advance = application.advance(&mut drain, cancellation);
+        tokio::pin!(advance);
+        tokio::select! {
+            outcome = &mut advance => panic!("the Step ran past a closed preparation: {outcome:?}"),
+            () = within("preparation", gate.entered.notified()) => {}
+        }
+    }
+    gate.open.add_permits(8);
+    let (_interrupt, cancellation) = crate::step_interrupt();
+    match application.advance(&mut drain, cancellation).await {
+        Err(CoordinatorError::DrainAbandoned { .. }) => {}
+        other => panic!("a spent drain must refuse its next Step, got {other:?}"),
+    }
+    assert!(matches!(
+        application.next_eligible(&mut drain, Boundary::Idle).await,
+        Err(CoordinatorError::DrainAbandoned { .. })
+    ));
+    assert!(matches!(
+        drain.ensure_usable(),
+        Err(CoordinatorError::DrainAbandoned { session }) if session == ses
+    ));
+    drop(drain);
+
+    admit(&inbox, &ses, "p2", DeliveryMode::Queue);
+    let mut drain = match application.begin_drain(&ses).await {
+        Ok(drain) => drain,
+        Err(error) => panic!("a new drain must begin from durable state: {error}"),
+    };
+    assert!(matches!(
+        application.next_eligible(&mut drain, Boundary::Idle).await,
+        Ok(Some(_))
+    ));
+    let (_interrupt, cancellation) = crate::step_interrupt();
+    if let Err(error) = within("advance", application.advance(&mut drain, cancellation)).await {
+        panic!("the new drain must run its Step: {error}");
+    }
 }
 
 /// The single runtime a witness registered, for assertions about it.

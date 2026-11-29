@@ -70,7 +70,7 @@ async fn send(address: SocketAddr, method: &str, path: &str, body: &str) -> Resu
 
 #[tokio::test(flavor = "current_thread")]
 async fn fork_and_create_acknowledgments_do_not_need_a_free_reader() -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("ack-without-reader")?;
+    let (fixture, app, _driver) = long_session("ack-without-reader").await?;
     let (host, address) = start(&app).await?;
     let held = every_reader(&pool(&app)?).ok_or("pool was not idle")?;
     let created = tokio::time::timeout(
@@ -97,7 +97,7 @@ async fn fork_and_create_acknowledgments_do_not_need_a_free_reader() -> Result<(
 
 #[tokio::test(flavor = "current_thread")]
 async fn pending_list_waits_for_a_reader_without_parking_the_runtime() -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("pending-reader-wait")?;
+    let (fixture, app, _driver) = long_session("pending-reader-wait").await?;
     let (host, address) = start(&app).await?;
     let held = every_reader(&pool(&app)?).ok_or("pool was not idle")?;
     let ticks = Arc::new(AtomicU64::new(0));
@@ -148,12 +148,12 @@ async fn pending_list_waits_for_a_reader_without_parking_the_runtime() -> Result
     Ok(())
 }
 
-#[test]
-fn a_history_walk_holds_no_reader_while_its_consumer_runs() -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("history-walk-lease")?;
+#[tokio::test]
+async fn a_history_walk_holds_no_reader_while_its_consumer_runs() -> Result<(), String> {
+    let (fixture, app, _driver) = long_session("history-walk-lease").await?;
     // Past one 128-row page, so the walk takes a second lease.
     for step in 31..=140 {
-        text_step(&app, &fixture, step)?;
+        text_step(&app, &fixture, step).await?;
     }
     let pool = pool(&app)?;
     let mut rows = 0usize;

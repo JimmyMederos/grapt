@@ -12,7 +12,7 @@ pub(in crate::dogfood) fn assert_coding_final_turn(input: &[CodexInputItem]) {
 
 type Owner = DurableAttemptOwner<'static, FilesystemArtifactStore, NoLiveSubscribers>;
 
-fn owner(fixture: &Fixture, step: u32) -> Result<Owner, String> {
+async fn owner(fixture: &Fixture, step: u32) -> Result<Owner, String> {
     let mut owner = DurableAttemptOwner::elect_inbox_owned(
         Arc::clone(fixture.inbox()?),
         open_artifacts(&fixture.artifact_root)?,
@@ -28,11 +28,12 @@ fn owner(fixture: &Fixture, step: u32) -> Result<Owner, String> {
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new(format!("response-{step}")).ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.to_string())?;
     Ok(owner)
 }
 
-fn text(owner: &mut Owner, close: bool) -> Result<(), String> {
+async fn text(owner: &mut Owner, close: bool) -> Result<(), String> {
     let block = grapt_provider::BlockOrdinal::new(0);
     for held in [
         AttemptFragment::TextOpened {
@@ -45,7 +46,7 @@ fn text(owner: &mut Owner, close: bool) -> Result<(), String> {
             state: AdapterState::none(),
         },
     ] {
-        fragment(owner, held)?;
+        fragment(owner, held).await?;
     }
     if close {
         fragment(
@@ -54,20 +55,22 @@ fn text(owner: &mut Owner, close: bool) -> Result<(), String> {
                 block,
                 state: AdapterState::none(),
             },
-        )?;
+        )
+        .await?;
     }
     Ok(())
 }
 
-fn fragment(owner: &mut Owner, fragment: AttemptFragment) -> Result<(), String> {
+async fn fragment(owner: &mut Owner, fragment: AttemptFragment) -> Result<(), String> {
     owner
         .commit(DurableFact::Fragment {
             fragment: Box::new(fragment),
         })
+        .await
         .map_err(|error| error.to_string())
 }
 
-fn call(owner: &mut Owner, name: &str) -> Result<ToolCallId, String> {
+async fn call(owner: &mut Owner, name: &str) -> Result<ToolCallId, String> {
     let call = ToolCallId::new(name).ok_or("call")?;
     fragment(
         owner,
@@ -78,16 +81,18 @@ fn call(owner: &mut Owner, name: &str) -> Result<ToolCallId, String> {
             execution: ToolExecution::Local,
             state: AdapterState::none(),
         },
-    )?;
+    )
+    .await?;
     Ok(call)
 }
 
-fn result(owner: &mut Owner, call: ToolCallId) -> Result<(), String> {
+async fn result(owner: &mut Owner, call: ToolCallId) -> Result<(), String> {
     owner
         .commit(DurableFact::ToolTerminal {
             call,
             outcome: ToolTerminalOutcome::Completed { output: None },
         })
+        .await
         .map_err(|error| error.to_string())
 }
 
@@ -104,8 +109,8 @@ fn shape(input: &[CodexInputItem]) -> Vec<String> {
         .collect()
 }
 
-#[test]
-fn durable_parallel_results_follow_all_response_content_after_reopen() -> Result<(), String> {
+#[tokio::test]
+async fn durable_parallel_results_follow_all_response_content_after_reopen() -> Result<(), String> {
     // Closing text before, between or after calls changes its content ordinal.
     // In the last case it commits between asynchronous results: the C04 bug.
     for text_at in [0, 1, 2] {
@@ -124,19 +129,19 @@ fn durable_parallel_results_follow_all_response_content_after_reopen() -> Result
                 [fixture.session.as_str()],
             ).map_err(|error| error.to_string())?;
         }
-        let mut first = owner(&fixture, 1)?;
+        let mut first = owner(&fixture, 1).await?;
         if text_at == 0 {
-            text(&mut first, true)?;
+            text(&mut first, true).await?;
         }
         if text_at == 2 {
-            text(&mut first, false)?;
+            text(&mut first, false).await?;
         }
-        let a = call(&mut first, "call-a")?;
+        let a = call(&mut first, "call-a").await?;
         if text_at == 1 {
-            text(&mut first, true)?;
+            text(&mut first, true).await?;
         }
-        let b = call(&mut first, "call-b")?;
-        result(&mut first, a)?;
+        let b = call(&mut first, "call-b").await?;
+        result(&mut first, a).await?;
         if text_at == 2 {
             fragment(
                 &mut first,
@@ -144,13 +149,15 @@ fn durable_parallel_results_follow_all_response_content_after_reopen() -> Result
                     block: grapt_provider::BlockOrdinal::new(0),
                     state: AdapterState::none(),
                 },
-            )?;
+            )
+            .await?;
         }
-        result(&mut first, b)?;
+        result(&mut first, b).await?;
         first
             .commit(DurableFact::StepEnded {
                 finish: FinishReason::ToolCalls,
             })
+            .await
             .map_err(|error| error.to_string())?;
         drop(first);
         let continuation = fixture.continuation(fixture.input.clone())?;
@@ -196,8 +203,8 @@ fn durable_parallel_results_follow_all_response_content_after_reopen() -> Result
     Ok(())
 }
 
-#[test]
-fn consecutive_durable_responses_and_user_boundaries_stay_distinct() -> Result<(), String> {
+#[tokio::test]
+async fn consecutive_durable_responses_and_user_boundaries_stay_distinct() -> Result<(), String> {
     let mut fixture = Fixture::new("distinct-responses")?;
     promote_test_input(
         fixture.inbox()?,
@@ -206,12 +213,13 @@ fn consecutive_durable_responses_and_user_boundaries_stay_distinct() -> Result<(
         "inspect",
     )?;
     for step in [1, 2] {
-        let mut owner = owner(&fixture, step)?;
-        text(&mut owner, true)?;
+        let mut owner = owner(&fixture, step).await?;
+        text(&mut owner, true).await?;
         owner
             .commit(DurableFact::StepEnded {
                 finish: FinishReason::Stop,
             })
+            .await
             .map_err(|error| error.to_string())?;
     }
     let next: MessageId = "msg_next_response"
@@ -241,10 +249,10 @@ fn consecutive_durable_responses_and_user_boundaries_stay_distinct() -> Result<(
     Ok(())
 }
 
-#[test]
-fn interrupted_response_keeps_new_user_last_after_restart() -> Result<(), String> {
+#[tokio::test]
+async fn interrupted_response_keeps_new_user_last_after_restart() -> Result<(), String> {
     let mut fixture = Fixture::new("interrupted-final-turn")?;
-    fixture.record_exchange_failure(false, false, true)?;
+    fixture.record_exchange_failure(false, false, true).await?;
     let next: MessageId = "msg_after_interruption"
         .parse()
         .map_err(|e: grapt_types::IdError| e.to_string())?;
@@ -266,8 +274,9 @@ fn interrupted_response_keeps_new_user_last_after_restart() -> Result<(), String
     Ok(())
 }
 
-#[test]
-fn response_boundaries_participate_in_structural_compaction_admission() -> Result<(), String> {
+#[tokio::test]
+async fn response_boundaries_participate_in_structural_compaction_admission() -> Result<(), String>
+{
     let fixture = Fixture::new("response-marker-bound")?;
     promote_test_input(
         fixture.inbox()?,
@@ -279,14 +288,15 @@ fn response_boundaries_participate_in_structural_compaction_admission() -> Resul
     // response marker per step takes it one past. Every other family fits:
     // one user, a bound's worth of calls/results, bounded event count.
     for step in 1..=MAX_CONTINUATION_ROWS as u32 {
-        let mut current = owner(&fixture, step)?;
-        text(&mut current, true)?;
-        let called = call(&mut current, &format!("bound-{step}"))?;
-        result(&mut current, called)?;
+        let mut current = owner(&fixture, step).await?;
+        text(&mut current, true).await?;
+        let called = call(&mut current, &format!("bound-{step}")).await?;
+        result(&mut current, called).await?;
         current
             .commit(DurableFact::StepEnded {
                 finish: FinishReason::ToolCalls,
             })
+            .await
             .map_err(|error| error.to_string())?;
         if step == 128 {
             // SC-REL-03 / SC-CACHE-03: this short transcript used to
@@ -310,8 +320,8 @@ fn response_boundaries_participate_in_structural_compaction_admission() -> Resul
     Ok(())
 }
 
-#[test]
-fn instruction_update_committed_between_call_and_result_follows_the_complete_response_group(
+#[tokio::test]
+async fn instruction_update_committed_between_call_and_result_follows_the_complete_response_group(
 ) -> Result<(), String> {
     let fixture = Fixture::new("epoch-response-order")?;
     promote_test_input(
@@ -340,14 +350,15 @@ fn instruction_update_committed_between_call_and_result_follows_the_complete_res
         Ok(())
     };
     refresh("evt_epoch_before", "first rule")?;
-    let mut active = owner(&fixture, 1)?;
-    let invoked = call(&mut active, "epoch-call")?;
+    let mut active = owner(&fixture, 1).await?;
+    let invoked = call(&mut active, "epoch-call").await?;
     refresh("evt_epoch_between", "updated rule")?;
-    result(&mut active, invoked.clone())?;
+    result(&mut active, invoked.clone()).await?;
     active
         .commit(DurableFact::StepEnded {
             finish: FinishReason::ToolCalls,
         })
+        .await
         .map_err(|error| error.to_string())?;
     drop(active);
     let history = {

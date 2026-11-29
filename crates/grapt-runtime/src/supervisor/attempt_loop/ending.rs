@@ -31,7 +31,7 @@ impl<O: AttemptOwner> AttemptState<O> {
         }
     }
 
-    pub(super) fn settle_attempt(
+    pub(super) async fn settle_attempt(
         &mut self,
         provider_ending: Result<FinishReason, AttemptFailure>,
     ) -> StepOutcome {
@@ -79,7 +79,7 @@ impl<O: AttemptOwner> AttemptState<O> {
                     ),
                 }
             };
-            match commit(&mut self.owner, fact) {
+            match commit(&mut self.owner, fact).await {
                 Ok(()) => outcome,
                 Err(error) => StepOutcome::OwnerRejected { error },
             }

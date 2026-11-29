@@ -111,13 +111,13 @@ impl ToolRunner for Composition {
 
 struct RejectNested(RecordingOwner);
 impl AttemptOwner for RejectNested {
-    fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
+    async fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
         if matches!(fact, DurableFact::NestedToolCalled { .. }) {
             return Err(OwnerError {
                 reason: "injected nested admission refusal".into(),
             });
         }
-        self.0.commit(fact)
+        self.0.commit(fact).await
     }
     fn notify(&mut self, fact: &DurableFact) {
         self.0.notify(fact);
@@ -204,8 +204,8 @@ async fn refused_nested_admission_runs_zero_effects() {
     assert_eq!(tools.entered.load(Ordering::SeqCst), 0);
 }
 
-#[test]
-fn abandoned_child_has_one_unknown_effect_terminal() {
+#[tokio::test]
+async fn abandoned_child_has_one_unknown_effect_terminal() {
     let mut state = NestedState::default();
     let parent = call("parent");
     let child = call("child");
@@ -226,6 +226,7 @@ fn abandoned_child_has_one_unknown_effect_terminal() {
             &BTreeMap::new(),
             &DefaultRunner,
         )
+        .await
         .unwrap_or_else(|error| panic!("admission: {error:?}"));
     state
         .handle(
@@ -236,9 +237,11 @@ fn abandoned_child_has_one_unknown_effect_terminal() {
             &BTreeMap::new(),
             &DefaultRunner,
         )
+        .await
         .unwrap_or_else(|error| panic!("abandonment: {error:?}"));
     state
         .close_parent(&mut owner, &parent, &DefaultRunner)
+        .await
         .unwrap_or_else(|error| panic!("parent closure: {error:?}"));
     assert!(matches!(
         owner.tool_terminals().as_slice(),
@@ -252,43 +255,48 @@ fn abandoned_child_has_one_unknown_effect_terminal() {
     ));
 }
 
-#[test]
-fn nested_fanout_parent_scope_and_terminal_replay_are_bounded() {
+async fn admit(
+    state: &mut NestedState,
+    owner: &mut RecordingOwner,
+    parent: ToolCallId,
+    child: ToolCallId,
+) -> Result<(), NestedCallError> {
+    let (reply, mut received) = oneshot::channel();
+    state
+        .handle(
+            NestedRequest::Start {
+                parent,
+                call: child,
+                tool: tool(),
+                catalog: catalog(),
+                input: input(),
+                reply,
+            },
+            owner,
+            &BTreeMap::new(),
+            &DefaultRunner,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("bounded admission: {error:?}"));
+    received
+        .try_recv()
+        .unwrap_or_else(|error| panic!("admission acknowledgement missing: {error}"))
+}
+
+#[tokio::test]
+async fn nested_fanout_parent_scope_and_terminal_replay_are_bounded() {
     let mut state = NestedState::default();
     let parent = call("bounded-parent");
     state.register(parent.clone());
     let mut owner = RecordingOwner::new();
-    let admit = |state: &mut NestedState,
-                 owner: &mut RecordingOwner,
-                 parent: ToolCallId,
-                 child: ToolCallId| {
-        let (reply, mut received) = oneshot::channel();
-        state
-            .handle(
-                NestedRequest::Start {
-                    parent,
-                    call: child,
-                    tool: tool(),
-                    catalog: catalog(),
-                    input: input(),
-                    reply,
-                },
-                owner,
-                &BTreeMap::new(),
-                &DefaultRunner,
-            )
-            .unwrap_or_else(|error| panic!("bounded admission: {error:?}"));
-        received
-            .try_recv()
-            .unwrap_or_else(|error| panic!("admission acknowledgement missing: {error}"))
-    };
     assert_eq!(
         admit(
             &mut state,
             &mut owner,
             call("foreign-parent"),
             call("foreign-child")
-        ),
+        )
+        .await,
         Err(NestedCallError::Closed)
     );
     for ordinal in 0..64 {
@@ -298,21 +306,23 @@ fn nested_fanout_parent_scope_and_terminal_replay_are_bounded() {
                 &mut owner,
                 parent.clone(),
                 call(&format!("bounded-{ordinal}"))
-            ),
+            )
+            .await,
             Ok(())
         );
     }
     assert_eq!(
-        admit(&mut state, &mut owner, parent.clone(), call("bounded-0")),
+        admit(&mut state, &mut owner, parent.clone(), call("bounded-0")).await,
         Err(NestedCallError::Duplicate)
     );
     assert_eq!(
-        admit(&mut state, &mut owner, parent.clone(), call("bounded-64")),
+        admit(&mut state, &mut owner, parent.clone(), call("bounded-64")).await,
         Err(NestedCallError::Capacity)
     );
     // No abandonment message is delivered: parent closure owns every open child.
     state
         .close_parent(&mut owner, &parent, &DefaultRunner)
+        .await
         .unwrap_or_else(|error| panic!("closure: {error:?}"));
     assert_eq!(owner.tool_terminals().len(), 64);
     assert!(owner.tool_terminals().iter().all(|(_, outcome)| matches!(
@@ -335,12 +345,13 @@ fn nested_fanout_parent_scope_and_terminal_replay_are_bounded() {
             &BTreeMap::new(),
             &DefaultRunner,
         )
+        .await
         .unwrap_or_else(|error| panic!("late terminal: {error:?}"));
     assert_eq!(received.try_recv(), Ok(Err(NestedCallError::Closed)));
     assert_eq!(owner.committed.len(), before);
     state.register(parent.clone());
     assert_eq!(
-        admit(&mut state, &mut owner, parent, call("bounded-65")),
+        admit(&mut state, &mut owner, parent, call("bounded-65")).await,
         Err(NestedCallError::Capacity)
     );
 }
@@ -397,8 +408,8 @@ async fn nested_effect_waits_for_committed_admission() {
     assert_eq!(entered.load(Ordering::SeqCst), 0);
 }
 
-#[test]
-fn abandoned_nested_approval_reports_effect_failed_and_clears_tracker() {
+#[tokio::test]
+async fn abandoned_nested_approval_reports_effect_failed_and_clears_tracker() {
     use std::sync::Mutex;
 
     struct TrackedRunner {
@@ -447,9 +458,13 @@ fn abandoned_nested_approval_reports_effect_failed_and_clears_tracker() {
                 &top_level,
                 &runner,
             )
+            .await
             .is_ok());
     }
-    assert!(state.close_parent(&mut owner, &parent, &runner).is_ok());
+    assert!(state
+        .close_parent(&mut owner, &parent, &runner)
+        .await
+        .is_ok());
     assert!(
         runner
             .pending

@@ -19,16 +19,17 @@ fn promote(fixture: &Fixture, input: &str, text: &str) -> Result<MessageId, Stri
     Ok(input)
 }
 
-fn exchanges(fixture: &Fixture, steps: std::ops::RangeInclusive<u32>) -> Result<(), String> {
+async fn exchanges(fixture: &Fixture, steps: std::ops::RangeInclusive<u32>) -> Result<(), String> {
     for step in steps {
-        let mut current = owner(fixture, step)?;
-        text(&mut current, true)?;
-        let called = call(&mut current, &format!("cap-{step}"))?;
-        result(&mut current, called)?;
+        let mut current = owner(fixture, step).await?;
+        text(&mut current, true).await?;
+        let called = call(&mut current, &format!("cap-{step}")).await?;
+        result(&mut current, called).await?;
         current
             .commit(DurableFact::StepEnded {
                 finish: FinishReason::ToolCalls,
             })
+            .await
             .map_err(|error| error.to_string())?;
     }
     Ok(())
@@ -57,8 +58,8 @@ fn compact(fixture: &Fixture, current: &MessageId, prompt: &str, id: &str) -> Re
 }
 
 /// One settled step that answers with `size` bytes of assistant text.
-fn long_answer(fixture: &Fixture, step: u32, size: usize) -> Result<(), String> {
-    let mut current = owner(fixture, step)?;
+async fn long_answer(fixture: &Fixture, step: u32, size: usize) -> Result<(), String> {
+    let mut current = owner(fixture, step).await?;
     let block = grapt_provider::BlockOrdinal::new(0);
     for held in [
         AttemptFragment::TextOpened {
@@ -75,18 +76,19 @@ fn long_answer(fixture: &Fixture, step: u32, size: usize) -> Result<(), String> 
             state: AdapterState::none(),
         },
     ] {
-        fragment(&mut current, held)?;
+        fragment(&mut current, held).await?;
     }
     current
         .commit(DurableFact::StepEnded {
             finish: FinishReason::Stop,
         })
+        .await
         .map_err(|error| error.to_string())
 }
 
 /// A compacted history, then `steps` tool exchanges, `answers` text-only
 /// answers and `users` extra inputs, then the current input.
-fn item_suffix(
+async fn item_suffix(
     label: &str,
     steps: u32,
     answers: u32,
@@ -98,16 +100,16 @@ fn item_suffix(
         promote(&fixture, &format!("msg_cap_old_{index}"), "an old prompt")?;
     }
     let old = promote(&fixture, "msg_cap_old_3", "the last old prompt")?;
-    exchanges(&fixture, 1..=4)?;
+    exchanges(&fixture, 1..=4).await?;
     compact(
         &fixture,
         &old,
         "the last old prompt",
         &format!("{label}-first"),
     )?;
-    exchanges(&fixture, 5..=4 + steps)?;
+    exchanges(&fixture, 5..=4 + steps).await?;
     for answer in 0..answers {
-        long_answer(&fixture, 5 + steps + answer, 1)?;
+        long_answer(&fixture, 5 + steps + answer, 1).await?;
     }
     for user in 0..users {
         promote(&fixture, &format!("msg_cap_extra_{user}"), "and also")?;
@@ -127,8 +129,8 @@ fn request_items(fixture: &Fixture, current: MessageId) -> Result<usize, String>
 /// Grow the retained suffix until its own items are exactly the item bound,
 /// so the retained summary is the one item past it. A tool exchange is four
 /// items (answer, call, result, response marker), a text answer two, an input one.
-fn at_the_item_bound(label: &str) -> Result<(Fixture, MessageId), String> {
-    let (probe, current) = item_suffix(&format!("{label}-p"), 0, 0, 0, "current")?;
+async fn at_the_item_bound(label: &str) -> Result<(Fixture, MessageId), String> {
+    let (probe, current) = item_suffix(&format!("{label}-p"), 0, 0, 0, "current").await?;
     let base = request_items(&probe, current)?;
     let short = MAX_CONTEXT_ITEMS
         .checked_sub(base)
@@ -136,13 +138,13 @@ fn at_the_item_bound(label: &str) -> Result<(Fixture, MessageId), String> {
     let steps = u32::try_from(short / 4).map_err(|error| error.to_string())?;
     let rest = short % 4;
     let (answers, users) = (u32::from(rest >= 2), u32::from(rest % 2 == 1));
-    item_suffix(&format!("{label}-r"), steps, answers, users, "current")
+    item_suffix(&format!("{label}-r"), steps, answers, users, "current").await
 }
 
 /// The item probe sees response groups too, so this overflow is the request
 /// assembly's backstop; it is still a typed item capacity, never bytes.
-#[test]
-fn sc_rel_07a_a_response_group_overflow_is_an_item_capacity() -> Result<(), String> {
+#[tokio::test]
+async fn sc_rel_07a_a_response_group_overflow_is_an_item_capacity() -> Result<(), String> {
     let fixture = Fixture::new("cap-response-groups")?;
     promote_test_input(
         fixture.inbox()?,
@@ -152,7 +154,7 @@ fn sc_rel_07a_a_response_group_overflow_is_an_item_capacity() -> Result<(), Stri
     )?;
     // One user, then three rows and one response marker per step.
     let steps = u32::try_from(MAX_CONTEXT_ITEMS / 4).map_err(|error| error.to_string())?;
-    exchanges(&fixture, 1..=steps)?;
+    exchanges(&fixture, 1..=steps).await?;
     let error = fixture
         .continuation(fixture.input.clone())?
         .request_context("inspect", true, None, true)
@@ -177,10 +179,10 @@ fn sc_rel_07a_a_response_group_overflow_is_an_item_capacity() -> Result<(), Stri
 /// The structural item probe counts the retained suffix but not the summary
 /// or facts it is sent with, so a suffix exactly at the item bound passed every
 /// probe and was refused as `PlanRefused` on every later plan.
-#[test]
-fn sc_rel_07a_a_summary_and_retained_overflow_compacts_instead_of_refusing_the_plan(
+#[tokio::test]
+async fn sc_rel_07a_a_summary_and_retained_overflow_compacts_instead_of_refusing_the_plan(
 ) -> Result<(), String> {
-    let (fixture, current) = at_the_item_bound("cap-sr")?;
+    let (fixture, current) = at_the_item_bound("cap-sr").await?;
     let prompt = "current";
     let continuation = fixture.continuation(current.clone())?;
     assert!(
@@ -242,11 +244,11 @@ fn sc_rel_07a_a_summary_and_retained_overflow_compacts_instead_of_refusing_the_p
 /// the summary cannot be prepared, nothing is committed, and the next plan
 /// refuses the same way. The Step therefore ends in a bounded compaction
 /// failure (see the runtime's rebuild bound), never a `PlanRefused` loop.
-#[test]
-fn sc_rel_07a_an_overflow_compaction_cannot_shrink_stays_a_capacity_refusal() -> Result<(), String>
-{
+#[tokio::test]
+async fn sc_rel_07a_an_overflow_compaction_cannot_shrink_stays_a_capacity_refusal(
+) -> Result<(), String> {
     let prompt = "c".repeat(MAX_CONTEXT_BYTES);
-    let (fixture, current) = item_suffix("cap-np", 2, 1, 0, &prompt)?;
+    let (fixture, current) = item_suffix("cap-np", 2, 1, 0, &prompt).await?;
     let mut plan = product_plan(&fixture, current.clone(), &prompt)?;
     for generation in 1..=2 {
         let Err(refused) = plan_once(&mut plan, generation)? else {

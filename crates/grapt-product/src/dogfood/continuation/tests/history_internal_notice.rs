@@ -43,7 +43,7 @@ fn oversized_calibration(
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_oversized_calibration_notice_leaves_the_history_page_readable() -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("history-internal-notice")?;
+    let (fixture, app, _driver) = long_session("history-internal-notice").await?;
     oversized_calibration(&app, &fixture)?;
     let host = grapt_api::PreparedApiHost::new(
         crate::compose_host::bind_loopback()

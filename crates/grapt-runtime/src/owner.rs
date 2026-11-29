@@ -10,10 +10,13 @@
 //!
 //! Two rules are encoded here rather than left to discipline:
 //!
-//! 1. [`AttemptOwner::commit`] is **synchronous**. It takes `&mut self` and
-//!    returns a plain `Result` — there is no `async fn` to await, so a
-//!    database transaction or an aggregate borrow physically cannot be held
-//!    across an `.await` inside it. That is contract rule 5.
+//! 1. A commit's store work is **synchronous**. [`AttemptOwner::commit`]
+//!    returns a `Send` future, so a mutex guard or a database transaction,
+//!    neither of which is `Send`, cannot be held across an `.await` inside
+//!    it. That is contract rule 5.
+//!    The attempt loop commits from `select!` arm bodies, not from raced
+//!    futures, and interrupts are signalled rather than delivered by dropping
+//!    the Step, so an owner learns how each commit ended.
 //! 2. [`AttemptOwner::notify`] is called only after `commit` returns `Ok`.
 //!    Live notification is "a best-effort projection of already committed
 //!    facts"; it is never a condition of correctness.
@@ -22,6 +25,8 @@
 //! store crate owns the write path. [`DurableFact`] is the minimal shape the
 //! supervisor needs to prove ordering, and is expected to be replaced by the
 //! real event type once that path is accepted.
+
+use std::future::Future;
 
 use grapt_provider::{AttemptFailure, AttemptFragment, BoundedDetail, FinishReason, StragglerKind};
 use grapt_types::{PhysicalAttemptId, StepTerminalReason, ToolCallId, ToolTerminalOutcome};
@@ -193,12 +198,12 @@ pub enum TerminalPublication {
     SuppressReplay,
 }
 
-/// The synchronous durable owner.
+/// The durable owner.
 ///
-/// Implementors run inside the owner loop's single task. They must not spawn,
-/// await, or block: everything here is expected to be one SQLite transaction's
-/// worth of synchronous work.
-pub trait AttemptOwner {
+/// Implementors run inside the owner loop's single task. They must not spawn
+/// or block, and their store work is synchronous: each transaction opens and
+/// commits between two awaits.
+pub trait AttemptOwner: Send {
     /// Capture a provider-hosted result through the same artifact owner as
     /// local output. A reference reaches ToolTerminal only after capture.
     fn capture_hosted_output(
@@ -229,8 +234,11 @@ pub trait AttemptOwner {
     /// Enter the next logical Step when an application reuses this owner.
     /// The default is for owners with no Step-scoped state. Stateful owners
     /// must reset their message/capture state explicitly (DurableAttemptOwner).
-    fn begin_step(&mut self, _step: grapt_types::StepNumber) -> Result<(), OwnerError> {
-        Ok(())
+    fn begin_step(
+        &mut self,
+        _step: grapt_types::StepNumber,
+    ) -> impl Future<Output = Result<(), OwnerError>> + Send {
+        std::future::ready(Ok(()))
     }
 
     /// Whether this attempt committed output a retry's request would replay,
@@ -243,8 +251,8 @@ pub trait AttemptOwner {
     /// Commit bounded pending content before the outer Step terminal writer.
     /// The default declares that this owner buffers no content; a buffering
     /// implementation must drain its owned bytes here before terminal commit.
-    fn prepare_step_terminal(&mut self) -> Result<(), OwnerError> {
-        Ok(())
+    fn prepare_step_terminal(&mut self) -> impl Future<Output = Result<(), OwnerError>> + Send {
+        std::future::ready(Ok(()))
     }
 
     /// Observe the outer writer's committed terminal without writing it again.
@@ -266,8 +274,8 @@ pub trait AttemptOwner {
         self.notify(fact);
     }
 
-    /// Apply and commit one fact. Synchronous by signature, not by convention.
-    fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError>;
+    /// Apply and commit one fact.
+    fn commit(&mut self, fact: DurableFact) -> impl Future<Output = Result<(), OwnerError>> + Send;
 
     /// Best-effort live notification of an already-committed fact. Called only
     /// after [`AttemptOwner::commit`] returned `Ok`. Must not fail the attempt.
@@ -369,7 +377,7 @@ impl AttemptOwner for RecordingOwner {
                 })
     }
 
-    fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
+    async fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
         self.committed.push(fact);
         Ok(())
     }
@@ -387,8 +395,8 @@ impl AttemptOwner for RecordingOwner {
 mod tests {
     use super::*;
 
-    #[test]
-    fn recording_owner_reports_terminal_position_and_count() {
+    #[tokio::test]
+    async fn recording_owner_reports_terminal_position_and_count() {
         let mut owner = RecordingOwner::new();
         let call = match ToolCallId::new("call_1") {
             Some(call) => call,
@@ -399,12 +407,14 @@ mod tests {
                 call,
                 outcome: ToolOutcome::Completed { output: None },
             })
+            .await
             .is_ok());
         assert_eq!(owner.attempt_terminal_count(), 0);
         assert!(owner
             .commit(DurableFact::AttemptEnded {
                 finish: FinishReason::Stop
             })
+            .await
             .is_ok());
         assert_eq!(owner.attempt_terminal_count(), 1);
         assert_eq!(owner.attempt_terminal_index(), Some(1));

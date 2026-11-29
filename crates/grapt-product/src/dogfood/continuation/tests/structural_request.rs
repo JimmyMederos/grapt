@@ -20,10 +20,10 @@ fn plan_at(
     ))
 }
 
-#[test]
-fn a_structural_refusal_hands_the_compactor_the_request_last_sent() -> Result<(), String> {
+#[tokio::test]
+async fn a_structural_refusal_hands_the_compactor_the_request_last_sent() -> Result<(), String> {
     let fixture = Fixture::new("structural-request")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let slot = admission::DiagnosisSlot::default();
     let mut plan = product_plan(&fixture, fixture.input.clone(), "use the tool")?
         .with_admission_diagnosis(slot.clone());
@@ -62,7 +62,7 @@ fn a_structural_refusal_hands_the_compactor_the_request_last_sent() -> Result<()
 }
 
 /// A settled response of one text block, `text`, at `step`.
-fn answer(fixture: &Fixture, step: u32, text: &str) -> Result<(), String> {
+async fn answer(fixture: &Fixture, step: u32, text: &str) -> Result<(), String> {
     let mut owner = DurableAttemptOwner::elect_inbox_owned(
         Arc::clone(fixture.inbox()?),
         open_artifacts(&fixture.artifact_root)?,
@@ -78,6 +78,7 @@ fn answer(fixture: &Fixture, step: u32, text: &str) -> Result<(), String> {
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new(format!("answer-{step}")).ok_or("attempt")?,
         })
+        .await
         .map_err(|e| e.to_string())?;
     let block = grapt_provider::BlockOrdinal::new(0);
     for fragment in [
@@ -99,6 +100,7 @@ fn answer(fixture: &Fixture, step: u32, text: &str) -> Result<(), String> {
             .commit(DurableFact::Fragment {
                 fragment: Box::new(fragment),
             })
+            .await
             .map_err(|e| e.to_string())?;
     }
     for fact in [
@@ -109,7 +111,7 @@ fn answer(fixture: &Fixture, step: u32, text: &str) -> Result<(), String> {
             finish: FinishReason::Stop,
         },
     ] {
-        owner.commit(fact).map_err(|e| e.to_string())?;
+        owner.commit(fact).await.map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -135,13 +137,13 @@ const ANSWER_MARKER: &str = "ASSISTANT_ONLY_MARKER the request never carried";
 /// response's opening would replace text no compaction input held. The
 /// refusal site's own sequence (a new plan, then the reuse) runs on the shared
 /// snapshot, then the cut is committed and the request reopened.
-#[test]
-fn a_reused_request_never_covers_a_response_it_did_not_carry() -> Result<(), String> {
+#[tokio::test]
+async fn a_reused_request_never_covers_a_response_it_did_not_carry() -> Result<(), String> {
     let fixture = Fixture::new("coverage-response")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let slot = admission::DiagnosisSlot::default();
     let _plan = send_one(&fixture, &slot)?;
-    answer(&fixture, 2, ANSWER_MARKER)?;
+    answer(&fixture, 2, ANSWER_MARKER).await?;
     slot.clear();
     slot.reuse_previous_request();
     assert!(slot.coding_request().is_some());
@@ -170,8 +172,8 @@ const INPUT_MARKER: &str = "UNSEEN_PROMOTED_MARKER arrived after the request";
 /// The promoted-input path through the real plan: inputs that arrived after
 /// the reused request stay exact after the cut, though their own boundary is
 /// a legal cut for a summary of current history.
-#[test]
-fn a_reused_request_never_covers_inputs_that_arrived_after_it() -> Result<(), String> {
+#[tokio::test]
+async fn a_reused_request_never_covers_inputs_that_arrived_after_it() -> Result<(), String> {
     for provider in [true, false] {
         let label = if provider {
             "coverage-promoted-provider"
@@ -179,12 +181,12 @@ fn a_reused_request_never_covers_inputs_that_arrived_after_it() -> Result<(), St
             "coverage-promoted-text"
         };
         let fixture = Fixture::new(label)?;
-        fixture.record_exchange()?;
+        fixture.record_exchange().await?;
         let slot = admission::DiagnosisSlot::default();
         let mut plan = send_one(&fixture, &slot)?;
         // The response to that request, which it never carried: the bounded
         // cut falls at its opening and replaces the exchange before it.
-        answer(&fixture, 2, ANSWER_MARKER)?;
+        answer(&fixture, 2, ANSWER_MARKER).await?;
         let mut first = None;
         for index in 0..=MAX_CONTINUATION_ROWS {
             let input = format!("msg_coverage_{index:04}")
@@ -245,12 +247,12 @@ const EXCLUDED_MARKER: &str = "EXCLUDED_INPUT_MARKER past the facts budget";
 /// is no row of the request, so a summary standing for the request must not
 /// cut past it; its text (here past the bounded retained-facts block) stays
 /// exact in the request of the input after it.
-#[test]
-fn a_reused_request_never_covers_an_input_its_context_stopped_before() -> Result<(), String> {
+#[tokio::test]
+async fn a_reused_request_never_covers_an_input_its_context_stopped_before() -> Result<(), String> {
     let fixture = Fixture::new("coverage-ceiling")?;
     // An earlier turn, then the current input and the one after it, both
     // promoted before the plan reads the Session head.
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let id = |text: &str| text.parse::<MessageId>().map_err(|e| e.to_string());
     let (current, excluded, next) = (
         id("msg_coverage_current")?,
@@ -274,7 +276,7 @@ fn a_reused_request_never_covers_an_input_its_context_stopped_before() -> Result
         .request;
     assert!(!format!("{sent:?}").contains(EXCLUDED_MARKER));
     plan.admitted(&grapt_types::PhysicalAttemptId::new("att_coverage_ceiling").ok_or("attempt")?);
-    answer(&fixture, 2, "the current input's answer")?;
+    answer(&fixture, 2, "the current input's answer").await?;
     slot.clear();
     slot.reuse_previous_request();
 
@@ -304,11 +306,12 @@ fn a_reused_request_never_covers_an_input_its_context_stopped_before() -> Result
 /// history, but its quoted history still stops at the next input's ceiling.
 /// A cut past a long input that already waits there would replace text the
 /// summary never quoted, so the fallback refuses or keeps the input exact.
-#[test]
-fn a_text_fallback_never_cuts_past_an_input_its_payload_stopped_before() -> Result<(), String> {
+#[tokio::test]
+async fn a_text_fallback_never_cuts_past_an_input_its_payload_stopped_before() -> Result<(), String>
+{
     let fixture = Fixture::new("coverage-fallback")?;
-    fixture.record_exchange()?;
-    answer(&fixture, 2, "an older answer")?;
+    fixture.record_exchange().await?;
+    answer(&fixture, 2, "an older answer").await?;
     // A prior compaction retains from the head, so no older cut can advance.
     super::sustained_defects::stage_cut(
         &fixture,
@@ -335,7 +338,7 @@ fn a_text_fallback_never_cuts_past_an_input_its_payload_stopped_before() -> Resu
         product_plan(&fixture, current.clone(), "read on")?.with_admission_diagnosis(slot.clone());
     plan_at(&mut plan, 3)?.map_err(|refusal| refusal.detail)?;
     plan.admitted(&grapt_types::PhysicalAttemptId::new("att_fallback_sent").ok_or("attempt")?);
-    answer(&fixture, 4, "the current input's answer")?;
+    answer(&fixture, 4, "the current input's answer").await?;
     slot.clear();
     slot.reuse_previous_request();
 

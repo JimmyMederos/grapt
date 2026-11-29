@@ -1,9 +1,9 @@
 use super::*;
 
-#[test]
-fn cr_mixed_v1_v2_descriptors_rebuild_after_restart() -> Result<(), String> {
+#[tokio::test]
+async fn cr_mixed_v1_v2_descriptors_rebuild_after_restart() -> Result<(), String> {
     let mut fixture = Fixture::new("cr-mixed-version")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let first = grapt_types::CompactionId::new("cr-v1").ok_or("compaction")?;
     let selected = continuation.prepare_summary("use the tool", &first, 128_000)?;
@@ -29,6 +29,7 @@ fn cr_mixed_v1_v2_descriptors_rebuild_after_restart() -> Result<(), String> {
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("cr-second-epoch").ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.to_string())?;
     let block = grapt_provider::BlockOrdinal::new(0);
     for fragment in [
@@ -50,12 +51,14 @@ fn cr_mixed_v1_v2_descriptors_rebuild_after_restart() -> Result<(), String> {
             .commit(DurableFact::Fragment {
                 fragment: Box::new(fragment),
             })
+            .await
             .map_err(|error| error.to_string())?;
     }
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::Stop,
         })
+        .await
         .map_err(|error| error.to_string())?;
     drop(owner);
     let second = grapt_types::CompactionId::new("cr-v2").ok_or("compaction")?;
@@ -98,10 +101,12 @@ fn cr_mixed_v1_v2_descriptors_rebuild_after_restart() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn cr_completed_large_tool_result_can_compact_before_next_attempt() -> Result<(), String> {
+#[tokio::test]
+async fn cr_completed_large_tool_result_can_compact_before_next_attempt() -> Result<(), String> {
     let fixture = Fixture::new("cr-final-cut")?;
-    fixture.record_exchange_output(true, false, false, READ_TOOL, "read", &vec![b'x'; 550_033])?;
+    fixture
+        .record_exchange_output(true, false, false, READ_TOOL, "read", &vec![b'x'; 550_033])
+        .await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let id = grapt_types::CompactionId::new("cr-final-cut").ok_or("compaction")?;
     let selected = continuation.prepare_summary("use the tool", &id, 190_000)?;
@@ -113,13 +118,14 @@ fn cr_completed_large_tool_result_can_compact_before_next_attempt() -> Result<()
     Ok(())
 }
 
-#[test]
-fn hr_c01_large_output_selection_includes_later_instruction_and_recoverable_source(
+#[tokio::test]
+async fn hr_c01_large_output_selection_includes_later_instruction_and_recoverable_source(
 ) -> Result<(), String> {
     let mut fixture = Fixture::new("hr-large-output")?;
     let output = "x".repeat(550_033);
     let artifact = fixture
-        .record_exchange_output(true, false, false, READ_TOOL, "read", output.as_bytes())?
+        .record_exchange_output(true, false, false, READ_TOOL, "read", output.as_bytes())
+        .await?
         .ok_or("output artifact")?;
     let next: MessageId = "msg_hr_blue"
         .parse()
@@ -141,6 +147,7 @@ fn hr_c01_large_output_selection_includes_later_instruction_and_recoverable_sour
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("hr-large-overflow").ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.to_string())?;
     let continuation = fixture.continuation(next.clone())?;
     let compaction = grapt_types::CompactionId::new("hr-large-selection").ok_or("compaction")?;
@@ -190,12 +197,12 @@ fn hr_c01_large_output_selection_includes_later_instruction_and_recoverable_sour
     Ok(())
 }
 
-#[test]
+#[tokio::test]
 #[expect(clippy::too_many_lines, reason = "legacy")]
-fn scc_post_compaction_tool_history_survives_new_input_and_restart() -> Result<(), String> {
+async fn scc_post_compaction_tool_history_survives_new_input_and_restart() -> Result<(), String> {
     for outcome in ["complete", "failed", "missing-failed", "missing-live"] {
         let mut fixture = Fixture::new(outcome)?;
-        fixture.record_exchange()?;
+        fixture.record_exchange().await?;
         let mut owner = DurableAttemptOwner::elect_inbox_owned(
             fixture.inbox()?.clone(),
             open_artifacts(&fixture.artifact_root)?,
@@ -211,6 +218,7 @@ fn scc_post_compaction_tool_history_survives_new_input_and_restart() -> Result<(
             .commit(DurableFact::AttemptStarted {
                 attempt: PhysicalAttemptId::new("scc-after-cut").ok_or("attempt")?,
             })
+            .await
             .map_err(|error| error.to_string())?;
         let continuation = fixture.continuation(fixture.input.clone())?;
         let compaction = grapt_types::CompactionId::new("scc-post-cut").ok_or("compaction")?;
@@ -229,6 +237,7 @@ fn scc_post_compaction_tool_history_survives_new_input_and_restart() -> Result<(
                     state: AdapterState::none(),
                 }),
             })
+            .await
             .map_err(|error| error.to_string())?;
         fixture.ask_permission("evt_after_cut_permission", "per_after_cut", &call)?;
         if outcome == "complete" || outcome == "failed" {
@@ -262,11 +271,13 @@ fn scc_post_compaction_tool_history_survives_new_input_and_restart() -> Result<(
                     call: call.clone(),
                     outcome: terminal,
                 })
+                .await
                 .map_err(|error| error.to_string())?;
             owner
                 .commit(DurableFact::StepEnded {
                     finish: FinishReason::ToolCalls,
                 })
+                .await
                 .map_err(|error| error.to_string())?;
         } else if outcome == "missing-failed" {
             owner
@@ -278,6 +289,7 @@ fn scc_post_compaction_tool_history_survives_new_input_and_restart() -> Result<(
                         "fixture lost outcome",
                     ),
                 })
+                .await
                 .map_err(|error| error.to_string())?;
         }
         drop(owner);
@@ -345,10 +357,10 @@ fn scc_post_compaction_tool_history_survives_new_input_and_restart() -> Result<(
     Ok(())
 }
 
-#[test]
-fn scc_review_retained_older_tool_exchange_survives_budget_cut() -> Result<(), String> {
+#[tokio::test]
+async fn scc_review_retained_older_tool_exchange_survives_budget_cut() -> Result<(), String> {
     let mut fixture = Fixture::new("review-older-tool-cut")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let next: MessageId = "msg_review_next"
         .parse()
         .map_err(|e: grapt_types::IdError| e.to_string())?;
@@ -368,6 +380,7 @@ fn scc_review_retained_older_tool_exchange_survives_budget_cut() -> Result<(), S
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("scc-review-overflow").ok_or("attempt")?,
         })
+        .await
         .map_err(|e| e.to_string())?;
     drop(owner);
     let continuation = fixture.continuation(next.clone())?;
@@ -408,8 +421,9 @@ fn scc_review_retained_older_tool_exchange_survives_budget_cut() -> Result<(), S
     Ok(())
 }
 
-#[test]
-fn scc_summary_selection_keeps_tool_pairs_and_requires_removable_history() -> Result<(), String> {
+#[tokio::test]
+async fn scc_summary_selection_keeps_tool_pairs_and_requires_removable_history(
+) -> Result<(), String> {
     let empty = Fixture::new("scc-no-removable-history")?;
     promote_test_input(
         empty.inbox()?,
@@ -423,7 +437,7 @@ fn scc_summary_selection_keeps_tool_pairs_and_requires_removable_history() -> Re
         .prepare_summary("only current input", &empty_id, 128_000)
         .is_err());
     let fixture = Fixture::new("scc-prefix")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let compaction = grapt_types::CompactionId::new("scc-prefix").ok_or("compaction id")?;
     // V2 may cut after the settled exchange before another attempt opens;
@@ -446,6 +460,7 @@ fn scc_summary_selection_keeps_tool_pairs_and_requires_removable_history() -> Re
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("scc-overflow").ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.to_string())?;
     let selected = continuation.prepare_summary("use the tool", &compaction, 128_000)?;
     let items = summary_history(&selected.text)?;

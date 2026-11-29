@@ -197,11 +197,11 @@ struct SlowOwner {
 }
 
 impl AttemptOwner for SlowOwner {
-    fn commit(&mut self, fact: DurableFact) -> Result<(), crate::OwnerError> {
-        // Synchronous by signature — a blocking sleep is the honest way to
-        // model a slow transaction here, and proves the owner cannot await.
+    async fn commit(&mut self, fact: DurableFact) -> Result<(), crate::OwnerError> {
+        // A blocking sleep models a slow transaction holding the owner's
+        // task, as a store write does.
         std::thread::sleep(self.stall);
-        self.inner.commit(fact)
+        self.inner.commit(fact).await
     }
     fn notify(&mut self, fact: &DurableFact) {
         self.inner.notify(fact)
@@ -331,7 +331,7 @@ impl CommitGate {
 }
 
 impl AttemptOwner for HeldOwner {
-    fn commit(&mut self, fact: DurableFact) -> Result<(), crate::OwnerError> {
+    async fn commit(&mut self, fact: DurableFact) -> Result<(), crate::OwnerError> {
         if let DurableFact::Fragment { fragment } = &fact {
             self.received += 1;
             let text = matches!(**fragment, AttemptFragment::TextOpened { .. });
@@ -343,7 +343,7 @@ impl AttemptOwner for HeldOwner {
                 tokio::task::block_in_place(|| self.gate.wait());
             }
         }
-        self.inner.commit(fact)
+        self.inner.commit(fact).await
     }
     fn notify(&mut self, fact: &DurableFact) {
         self.inner.notify(fact)
@@ -375,14 +375,14 @@ impl RejectingOwner {
 }
 
 impl AttemptOwner for RejectingOwner {
-    fn commit(&mut self, fact: DurableFact) -> Result<(), crate::OwnerError> {
+    async fn commit(&mut self, fact: DurableFact) -> Result<(), crate::OwnerError> {
         if !self.fired && (self.reject)(&fact) {
             self.fired = true;
             return Err(crate::OwnerError {
                 reason: "store refused the fact".to_owned(),
             });
         }
-        self.inner.commit(fact)
+        self.inner.commit(fact).await
     }
     fn notify(&mut self, fact: &DurableFact) {
         self.inner.notify(fact)

@@ -1,7 +1,7 @@
 use super::*;
 
-#[test]
-fn large_shell_context_is_stable_after_append_and_reopen_while_history_stays_exact(
+#[tokio::test]
+async fn large_shell_context_is_stable_after_append_and_reopen_while_history_stays_exact(
 ) -> Result<(), String> {
     let mut fixture = Fixture::new("shell-preview-history")?;
     let bytes = format!(
@@ -16,7 +16,8 @@ fn large_shell_context_is_stable_after_append_and_reopen_while_history_stays_exa
             "shell",
             &bytes,
             r#"{"command":"fixture campaign status"}"#,
-        )?
+        )
+        .await?
         .ok_or("missing output")?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let before = continuation.request_input("use the tool", true)?;

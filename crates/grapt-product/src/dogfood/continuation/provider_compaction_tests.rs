@@ -92,7 +92,12 @@ fn commit_provider(
 
 /// Commit one more Step of `fixture`'s turn: an assistant text of `text`.
 /// `ids` seeds the Step's deterministic identities, distinct per Step.
-fn record_text_step(fixture: &Fixture, step: u32, ids: u64, text: &str) -> Result<(), String> {
+async fn record_text_step(
+    fixture: &Fixture,
+    step: u32,
+    ids: u64,
+    text: &str,
+) -> Result<(), String> {
     let mut owner = DurableAttemptOwner::elect_inbox_owned(
         fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
@@ -108,6 +113,7 @@ fn record_text_step(fixture: &Fixture, step: u32, ids: u64, text: &str) -> Resul
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new(format!("pc-step-{step}")).ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.to_string())?;
     let block = grapt_provider::BlockOrdinal::new(0);
     for fragment in [
@@ -129,12 +135,14 @@ fn record_text_step(fixture: &Fixture, step: u32, ids: u64, text: &str) -> Resul
             .commit(DurableFact::Fragment {
                 fragment: Box::new(fragment),
             })
+            .await
             .map_err(|error| error.to_string())?;
     }
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::Stop,
         })
+        .await
         .map_err(|error| error.to_string())
 }
 
@@ -155,8 +163,8 @@ fn compactions(input: &[CodexInputItem]) -> usize {
         .count()
 }
 
-fn compacted(fixture: &mut Fixture, text: &str) -> Result<Vec<CodexInputItem>, String> {
-    fixture.record_exchange()?;
+async fn compacted(fixture: &mut Fixture, text: &str) -> Result<Vec<CodexInputItem>, String> {
+    fixture.record_exchange().await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let before = continuation.request_input("use the tool", true)?;
     let id = grapt_types::CompactionId::new("pc-provider").ok_or("compaction")?;
@@ -165,10 +173,10 @@ fn compacted(fixture: &mut Fixture, text: &str) -> Result<Vec<CodexInputItem>, S
     Ok(before)
 }
 
-#[test]
-fn sc_provider_compaction_stands_in_for_the_history_it_covered() -> Result<(), String> {
+#[tokio::test]
+async fn sc_provider_compaction_stands_in_for_the_history_it_covered() -> Result<(), String> {
     let mut fixture = Fixture::new("sc-provider-stands")?;
-    let before = compacted(&mut fixture, &items(ProtocolFamily::ChatGptCodex)?)?;
+    let before = compacted(&mut fixture, &items(ProtocolFamily::ChatGptCodex)?).await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     continuation.select_target(&target()?, ProtocolFamily::ChatGptCodex);
     let after = continuation.request_input("use the tool", true)?;
@@ -199,8 +207,9 @@ fn sc_provider_compaction_stands_in_for_the_history_it_covered() -> Result<(), S
 /// Another binding (here the other Responses family on the same target) and
 /// an unreadable artifact both rebuild from the durable history the
 /// compaction covered: the request is the one before compaction.
-#[test]
-fn sc_another_binding_or_a_corrupt_item_recovers_from_durable_history() -> Result<(), String> {
+#[tokio::test]
+async fn sc_another_binding_or_a_corrupt_item_recovers_from_durable_history() -> Result<(), String>
+{
     for (label, text, family) in [
         (
             "binding",
@@ -219,7 +228,7 @@ fn sc_another_binding_or_a_corrupt_item_recovers_from_durable_history() -> Resul
         ),
     ] {
         let mut fixture = Fixture::new(&format!("sc-provider-{label}"))?;
-        let before = compacted(&mut fixture, &text)?;
+        let before = compacted(&mut fixture, &text).await?;
         let continuation = fixture.continuation(fixture.input.clone())?;
         continuation.select_target(&target()?, family);
         let after = continuation.request_input("use the tool", true)?;
@@ -230,10 +239,10 @@ fn sc_another_binding_or_a_corrupt_item_recovers_from_durable_history() -> Resul
 }
 
 /// The public history states a provider compaction and its counts.
-#[test]
-fn sc_provider_compaction_notice_states_the_fact_and_counts() -> Result<(), String> {
+#[tokio::test]
+async fn sc_provider_compaction_notice_states_the_fact_and_counts() -> Result<(), String> {
     let mut fixture = Fixture::new("sc-provider-notice")?;
-    compacted(&mut fixture, &items(ProtocolFamily::ChatGptCodex)?)?;
+    compacted(&mut fixture, &items(ProtocolFamily::ChatGptCodex)?).await?;
     let inbox = lock(fixture.inbox()?);
     let (_, _, descriptor) =
         grapt_store::compaction::latest_descriptor(inbox.store().connection(), &fixture.session)
@@ -315,10 +324,10 @@ fn sc_selection_records_the_server_outcome() -> Result<(), String> {
 
 /// A crash after the artifact is captured but before the descriptor commits
 /// leaves nothing in force: the descriptor is the only switch.
-#[test]
-fn sc_an_artifact_without_its_descriptor_changes_nothing() -> Result<(), String> {
+#[tokio::test]
+async fn sc_an_artifact_without_its_descriptor_changes_nothing() -> Result<(), String> {
     let fixture = Fixture::new("sc-provider-uncommitted")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     continuation.select_target(&target()?, ProtocolFamily::ChatGptCodex);
     let before = continuation.request_input("use the tool", true)?;
@@ -338,17 +347,17 @@ fn sc_an_artifact_without_its_descriptor_changes_nothing() -> Result<(), String>
 /// SE's own summary after a provider compaction sets the opaque summary aside
 /// and summarizes the durable history: the opaque content is never read as
 /// client text (CONTEXT-QUALITY-01 J04, as revised for server compaction).
-#[test]
-fn sc_own_summary_never_reads_the_provider_summary_as_text() -> Result<(), String> {
+#[tokio::test]
+async fn sc_own_summary_never_reads_the_provider_summary_as_text() -> Result<(), String> {
     const OPAQUE: &str = "Opaque provider-held summary.";
     for (label, text) in [
         ("items", items(ProtocolFamily::ChatGptCodex)?),
         ("unreadable", OPAQUE.to_owned()),
     ] {
         let mut fixture = Fixture::new(&format!("sc-own-summary-{label}"))?;
-        compacted(&mut fixture, &text)?;
+        compacted(&mut fixture, &text).await?;
         let continuation = fixture.continuation(fixture.input.clone())?;
-        record_text_step(&fixture, 2, 100, &"Observed work. ".repeat(1000))?;
+        record_text_step(&fixture, 2, 100, &"Observed work. ".repeat(1000)).await?;
         let head = {
             let inbox = lock(fixture.inbox()?);
             grapt_store::compaction::latest_descriptor(inbox.store().connection(), &fixture.session)
@@ -440,17 +449,18 @@ type Rounds = (Fixture, Vec<u64>, Vec<Vec<CodexInputItem>>);
 
 /// Four provider compactions over one long turn, each after two more large
 /// Steps, restarting the service after round `restart_after` when given.
-fn retention_rounds(label: &str, restart_after: Option<u32>) -> Result<Rounds, String> {
+async fn retention_rounds(label: &str, restart_after: Option<u32>) -> Result<Rounds, String> {
     let step = "Observed work. ".repeat(1000);
     let mut fixture = Fixture::new(label)?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let (mut froms, mut requests) = (Vec::new(), Vec::new());
     for round in 0..4u32 {
         // Two Steps between compactions: SE's own summary would keep the
         // newer as an exact tail, which the provider's item already covers.
         if round > 0 {
             for step_number in [2 * round, 2 * round + 1] {
-                record_text_step(&fixture, step_number, 1000 * u64::from(step_number), &step)?;
+                record_text_step(&fixture, step_number, 1000 * u64::from(step_number), &step)
+                    .await?;
             }
         }
         let id = grapt_types::CompactionId::new(format!("pc-round-{round}")).ok_or("id")?;
@@ -486,9 +496,9 @@ fn retention_rounds(label: &str, restart_after: Option<u32>) -> Result<Rounds, S
 /// provider's item stands in for the whole request it compacted, so EVERY
 /// successful provider compaction retains from past the prior one's cut,
 /// however long that history is to summarize as text.
-#[test]
-fn sc_every_provider_compaction_retains_from_past_the_prior_cut() -> Result<(), String> {
-    let (fixture, froms, requests) = retention_rounds("sc-provider-retention", None)?;
+#[tokio::test]
+async fn sc_every_provider_compaction_retains_from_past_the_prior_cut() -> Result<(), String> {
+    let (fixture, froms, requests) = retention_rounds("sc-provider-retention", None).await?;
     assert!(
         froms.windows(2).all(|pair| pair[1] > pair[0]),
         "a provider compaction did not retain past the prior cut: {froms:?}"
@@ -519,15 +529,15 @@ fn sc_every_provider_compaction_retains_from_past_the_prior_cut() -> Result<(), 
 /// 200 kB text Steps carry well past the 4 MiB raw-history bound while the
 /// coding request itself stays a few items. Every compaction still retains
 /// past the prior cut: the history a provider item covers is not read back.
-#[test]
-fn sc_provider_retention_stays_bounded_past_the_raw_history_wall() -> Result<(), String> {
+#[tokio::test]
+async fn sc_provider_retention_stays_bounded_past_the_raw_history_wall() -> Result<(), String> {
     let fixture = Fixture::new("sc-provider-retention-long")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let text = "Observed work. ".repeat(13_334);
     let mut prior = None;
     for round in 0..25u32 {
         if round > 0 {
-            record_text_step(&fixture, round + 1, 1000 * u64::from(round), &text)?;
+            record_text_step(&fixture, round + 1, 1000 * u64::from(round), &text).await?;
         }
         let continuation = fixture.continuation(fixture.input.clone())?;
         continuation.select_target(&target()?, ProtocolFamily::ChatGptCodex);
@@ -566,11 +576,11 @@ fn sc_provider_retention_stays_bounded_past_the_raw_history_wall() -> Result<(),
 /// provider compaction, replays the same request from the durable
 /// descriptor; the second compaction's cut is past the first's, and every
 /// later compaction selects the cut it would have without the restart.
-#[test]
-fn sc_a_restart_between_provider_compactions_keeps_every_cut() -> Result<(), String> {
-    let (_, froms, requests) = retention_rounds("sc-provider-retention-steady", None)?;
+#[tokio::test]
+async fn sc_a_restart_between_provider_compactions_keeps_every_cut() -> Result<(), String> {
+    let (_, froms, requests) = retention_rounds("sc-provider-retention-steady", None).await?;
     let (_, restarted, restarted_requests) =
-        retention_rounds("sc-provider-retention-restart", Some(0))?;
+        retention_rounds("sc-provider-retention-restart", Some(0)).await?;
     assert!(
         restarted[1] > restarted[0],
         "after the restart, compaction 2 retained from {} at or before compaction 1's cut {}",

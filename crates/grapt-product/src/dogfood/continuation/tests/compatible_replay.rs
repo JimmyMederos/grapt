@@ -5,7 +5,12 @@ use grapt_provider::{BlockOrdinal, CompatibleReasoningReplay, ProtocolFamily};
 fn target() -> Result<grapt_types::ResolvedModelTarget, String> {
     crate::dogfood::production::tests::projection_target()
 }
-fn record(fixture: &Fixture, step: u32, foreign: bool, reasons: &[&str]) -> Result<(), String> {
+async fn record(
+    fixture: &Fixture,
+    step: u32,
+    foreign: bool,
+    reasons: &[&str],
+) -> Result<(), String> {
     let target = target()?;
     let selection = AssistantSelection::new(
         AgentId::new("review-agent").ok_or("agent")?,
@@ -34,6 +39,7 @@ fn record(fixture: &Fixture, step: u32, foreign: bool, reasons: &[&str]) -> Resu
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new(format!("review-reasoning-{step}")).ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.to_string())?;
     for (index, reason) in reasons.iter().enumerate() {
         let block = BlockOrdinal::new(u32::try_from(index).map_err(|error| error.to_string())?);
@@ -56,6 +62,7 @@ fn record(fixture: &Fixture, step: u32, foreign: bool, reasons: &[&str]) -> Resu
                 .commit(DurableFact::Fragment {
                     fragment: Box::new(fragment),
                 })
+                .await
                 .map_err(|error| error.to_string())?;
         }
     }
@@ -79,12 +86,14 @@ fn record(fixture: &Fixture, step: u32, foreign: bool, reasons: &[&str]) -> Resu
             .commit(DurableFact::Fragment {
                 fragment: Box::new(fragment),
             })
+            .await
             .map_err(|error| error.to_string())?;
     }
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::Stop,
         })
+        .await
         .map_err(|error| error.to_string())
 }
 fn enable(continuation: &DurableContinuation) -> Result<(), String> {
@@ -113,14 +122,14 @@ fn begin(fixture: &Fixture) -> Result<(), String> {
         "use the tool",
     )
 }
-#[test]
-fn review_reasoning_restart_keeps_exact_blocks_and_omits_another_models_reasoning(
+#[tokio::test]
+async fn review_reasoning_restart_keeps_exact_blocks_and_omits_another_models_reasoning(
 ) -> Result<(), String> {
     let mut fixture = Fixture::new("compatible-replay-origin")?;
     begin(&fixture)?;
-    record(&fixture, 1, false, &["first π", "second 中"])?;
-    record(&fixture, 2, false, &["separate turn"])?;
-    record(&fixture, 3, true, &["foreign reasoning must stay private"])?;
+    record(&fixture, 1, false, &["first π", "second 中"]).await?;
+    record(&fixture, 2, false, &["separate turn"]).await?;
+    record(&fixture, 3, true, &["foreign reasoning must stay private"]).await?;
     let before = {
         let continuation = fixture.continuation(fixture.input.clone())?;
         enable(&continuation)?;
@@ -134,13 +143,13 @@ fn review_reasoning_restart_keeps_exact_blocks_and_omits_another_models_reasonin
     assert_eq!(reopened.request_input("use the tool", false)?, before);
     Ok(())
 }
-#[test]
-fn review_reasoning_required_missing_or_corrupt_artifact_refuses_without_fabrication(
+#[tokio::test]
+async fn review_reasoning_required_missing_or_corrupt_artifact_refuses_without_fabrication(
 ) -> Result<(), String> {
     for missing in [true, false] {
         let mut fixture = Fixture::new("compatible-replay-integrity")?;
         begin(&fixture)?;
-        record(&fixture, 1, false, &["private reasoning"])?;
+        record(&fixture, 1, false, &["private reasoning"]).await?;
         let reference = {
             let inbox = lock(fixture.inbox()?);
             let history = SessionHistoryStore::over(inbox.store())
@@ -182,15 +191,15 @@ fn review_reasoning_required_missing_or_corrupt_artifact_refuses_without_fabrica
     }
     Ok(())
 }
-#[test]
-fn review_reasoning_required_oversized_or_truncated_capture_refuses() -> Result<(), String> {
+#[tokio::test]
+async fn review_reasoning_required_oversized_or_truncated_capture_refuses() -> Result<(), String> {
     for size in [
         MAX_CODEX_TOOL_TEXT_BYTES + 1,
         usize::try_from(MAX_BLOCK_CAPTURE_BYTES).map_err(|error| error.to_string())? + 1,
     ] {
         let fixture = Fixture::new("compatible-replay-bound")?;
         begin(&fixture)?;
-        record(&fixture, 1, false, &[&"r".repeat(size)])?;
+        record(&fixture, 1, false, &[&"r".repeat(size)]).await?;
         let continuation = fixture.continuation(fixture.input.clone())?;
         enable(&continuation)?;
         let error = continuation

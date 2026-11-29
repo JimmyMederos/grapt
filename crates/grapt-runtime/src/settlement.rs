@@ -408,12 +408,12 @@ impl<O: AttemptOwner> AttemptOwner for StepSettlementOwner<O> {
         self.inner.timing_context()
     }
 
-    fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
+    async fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
         if matches!(
             fact,
             DurableFact::StepEnded { .. } | DurableFact::StepFailed { .. }
         ) {
-            if let Err(error) = self.inner.prepare_step_terminal() {
+            if let Err(error) = self.inner.prepare_step_terminal().await {
                 // Lost capture is a durability failure, not a successful or
                 // silently shortened response. Still settle if the store can
                 // commit; the caller receives OwnerRejected and cannot retry
@@ -438,7 +438,7 @@ impl<O: AttemptOwner> AttemptOwner for StepSettlementOwner<O> {
             DurableFact::StepEnded { finish } => self.commit_ended(*finish),
             DurableFact::AttemptStarted { attempt } => {
                 let attempt = attempt.clone();
-                self.inner.commit(fact)?;
+                self.inner.commit(fact).await?;
                 self.current_attempt = Some(attempt);
                 Ok(())
             }
@@ -458,7 +458,7 @@ impl<O: AttemptOwner> AttemptOwner for StepSettlementOwner<O> {
             DurableFact::Fragment { .. }
             | DurableFact::NestedToolCalled { .. }
             | DurableFact::AttemptEnded { .. }
-            | DurableFact::AttemptFailed { .. } => self.inner.commit(fact),
+            | DurableFact::AttemptFailed { .. } => self.inner.commit(fact).await,
         }
     }
 
@@ -656,13 +656,13 @@ mod tests {
     /// have failed did not exist. The inner owner is asserted EMPTY as well as
     /// the row being present — a dispatch that wrote durably AND delegated would
     /// leave two carriers of one terminal.
-    #[test]
-    fn a_successful_step_writes_a_durable_success_terminal() {
+    #[tokio::test]
+    async fn a_successful_step_writes_a_durable_success_terminal() {
         let (session, inbox, mut owner) = settled("ses_l4a_ended");
         let fact = DurableFact::StepEnded {
             finish: FinishReason::Stop,
         };
-        if let Err(error) = owner.commit(fact.clone()) {
+        if let Err(error) = owner.commit(fact.clone()).await {
             panic!("the success terminal must commit: {error}");
         }
         owner.notify(&fact);
@@ -690,13 +690,13 @@ mod tests {
     /// `ToolCalls` is the interesting one: it is a perfectly ordinary success
     /// that means "continue", and a codec keyed on the raw finish would store a
     /// provider word instead of the normalized disposition.
-    #[test]
-    fn the_durable_bytes_carry_the_normalized_disposition() {
+    #[tokio::test]
+    async fn the_durable_bytes_carry_the_normalized_disposition() {
         let (session, inbox, mut owner) = settled("ses_l4a_disposition");
         let fact = DurableFact::StepEnded {
             finish: FinishReason::ToolCalls,
         };
-        if let Err(error) = owner.commit(fact.clone()) {
+        if let Err(error) = owner.commit(fact.clone()).await {
             panic!("the success terminal must commit: {error}");
         }
         let data: String = {
@@ -727,11 +727,11 @@ mod tests {
     /// talked into writing a success terminal for a content-policy refusal, and
     /// because a rule stated at one end only is a rule with one place left to
     /// get it wrong.
-    #[test]
-    fn a_failure_shaped_finish_is_refused_rather_than_written_as_a_success() {
+    #[tokio::test]
+    async fn a_failure_shaped_finish_is_refused_rather_than_written_as_a_success() {
         for finish in [FinishReason::ContentFilter, FinishReason::Error] {
             let (session, inbox, mut owner) = settled("ses_l4a_refusal");
-            let error = match owner.commit(DurableFact::StepEnded { finish }) {
+            let error = match owner.commit(DurableFact::StepEnded { finish }).await {
                 Err(error) => error,
                 Ok(()) => panic!("{finish:?} must not commit as a success terminal"),
             };
@@ -752,14 +752,14 @@ mod tests {
     ///
     /// The success half gets the same discipline as the failure half rather
     /// than a second, differently-behaved path.
-    #[test]
-    fn same_owner_replay_of_the_success_terminal_is_idempotent() {
+    #[tokio::test]
+    async fn same_owner_replay_of_the_success_terminal_is_idempotent() {
         let (session, inbox, mut owner) = settled("ses_l4a_replay");
         let fact = DurableFact::StepEnded {
             finish: FinishReason::Stop,
         };
         for _ in 0..2 {
-            if let Err(error) = owner.commit(fact.clone()) {
+            if let Err(error) = owner.commit(fact.clone()).await {
                 panic!("same-owner replay must reconcile: {error}");
             }
             owner.notify(&fact);
@@ -776,8 +776,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn same_owner_replay_is_idempotent_and_suppresses_duplicate_advisory() {
+    #[tokio::test]
+    async fn same_owner_replay_is_idempotent_and_suppresses_duplicate_advisory() {
         let session: SessionId = match "ses_r2b3_idempotent".parse() {
             Ok(session) => session,
             Err(error) => panic!("session id must parse: {error}"),
@@ -828,7 +828,7 @@ mod tests {
             StepSettlementOwner::new(RecordingOwner::new(), Arc::clone(&inbox), context);
 
         for _ in 0..2 {
-            if let Err(error) = owner.commit(fact.clone()) {
+            if let Err(error) = owner.commit(fact.clone()).await {
                 panic!("same-owner replay must reconcile: {error}");
             }
             owner.notify(&fact);
@@ -856,8 +856,8 @@ mod tests {
         assert_eq!(rows, 1, "exact replay leaves one row and one sequence");
     }
 
-    #[test]
-    fn reused_call_token_is_scoped_by_physical_attempt_and_same_pair_is_idempotent() {
+    #[tokio::test]
+    async fn reused_call_token_is_scoped_by_physical_attempt_and_same_pair_is_idempotent() {
         let session: SessionId = match "ses_r2_tool_identity".parse() {
             Ok(session) => session,
             Err(error) => panic!("session id must parse: {error}"),
@@ -910,7 +910,7 @@ mod tests {
                 None => panic!("static attempt id must be valid"),
             };
             let started = DurableFact::AttemptStarted { attempt };
-            if let Err(error) = owner.commit(started.clone()) {
+            if let Err(error) = owner.commit(started.clone()).await {
                 panic!("attempt start must commit: {error}");
             }
             owner.notify(&started);
@@ -919,12 +919,12 @@ mod tests {
                 call: call.clone(),
                 outcome: outcome.clone(),
             };
-            if let Err(error) = owner.commit(terminal.clone()) {
+            if let Err(error) = owner.commit(terminal.clone()).await {
                 panic!("first terminal for the pair must commit: {error}");
             }
             owner.notify(&terminal);
             if attempt_name == "att_identity_a" {
-                if let Err(error) = owner.commit(terminal.clone()) {
+                if let Err(error) = owner.commit(terminal.clone()).await {
                     panic!("same pair retry must reconcile idempotently: {error}");
                 }
                 owner.notify(&terminal);

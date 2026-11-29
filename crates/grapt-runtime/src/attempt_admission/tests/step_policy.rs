@@ -321,14 +321,14 @@ impl RejectingOwner {
 }
 
 impl AttemptOwner for RejectingOwner {
-    fn commit(&mut self, fact: DurableFact) -> Result<(), crate::OwnerError> {
+    async fn commit(&mut self, fact: DurableFact) -> Result<(), crate::OwnerError> {
         if !self.fired && (self.reject)(&fact) {
             self.fired = true;
             return Err(crate::OwnerError {
                 reason: "store refused the fact".to_owned(),
             });
         }
-        self.inner.commit(fact)
+        self.inner.commit(fact).await
     }
     fn notify(&mut self, fact: &DurableFact) {
         self.inner.notify(fact)

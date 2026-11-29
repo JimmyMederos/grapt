@@ -167,7 +167,7 @@ fn fragment(fragment: AttemptFragment) -> DurableFact {
 }
 
 /// Runs one Step's worth of durable content against the shared store.
-fn run_step(
+async fn run_step(
     inbox: &Arc<Mutex<Inbox>>,
     scratch: &Scratch,
     clock: &FrozenClock,
@@ -236,7 +236,7 @@ fn run_step(
         },
     ];
     for fact in facts {
-        if let Err(error) = owner.commit(fact) {
+        if let Err(error) = owner.commit(fact).await {
             panic!("the owner must accept this fact: {error}");
         }
     }
@@ -244,8 +244,8 @@ fn run_step(
 
 /// THE SUCCESS CUT for the whole vertical: create, prompt, one Step, and all
 /// four reads agree.
-#[test]
-fn the_vertical_creates_admits_settles_and_reads_back() {
+#[tokio::test]
+async fn the_vertical_creates_admits_settles_and_reads_back() {
     let scratch = Scratch::new("vertical");
     let clock = FrozenClock;
     let ids = CountingIds::default();
@@ -275,7 +275,7 @@ fn the_vertical_creates_admits_settles_and_reads_back() {
         Err(error) => panic!("history must succeed: {error}"),
     }
 
-    run_step(&inbox, &scratch, &clock, &ids, &created.session, "answered");
+    run_step(&inbox, &scratch, &clock, &ids, &created.session, "answered").await;
 
     let messages = match ports.history(&created.session) {
         Ok(messages) => messages,
@@ -327,8 +327,8 @@ fn assert_session_visible_in_catalog(
 /// RESTART / RELIST EQUALITY. The store is closed and the FILE reopened. Every
 /// read returns exactly what it returned before, and the reopened process
 /// opens no provider stream to produce it.
-#[test]
-fn every_read_survives_closing_and_reopening_the_store_file() {
+#[tokio::test]
+async fn every_read_survives_closing_and_reopening_the_store_file() {
     let scratch = Scratch::new("restart");
     let clock = FrozenClock;
     let ids = CountingIds::default();
@@ -344,7 +344,7 @@ fn every_read_survives_closing_and_reopening_the_store_file() {
         if let Err(error) = ports.prompt(&created.session, "before", DeliveryMode::Queue, false) {
             panic!("prompt must succeed: {error}");
         }
-        run_step(&inbox, &scratch, &clock, &ids, &created.session, "durable");
+        run_step(&inbox, &scratch, &clock, &ids, &created.session, "durable").await;
         let record = match ports.get(&created.session) {
             Ok(record) => record,
             Err(error) => panic!("get must succeed: {error}"),

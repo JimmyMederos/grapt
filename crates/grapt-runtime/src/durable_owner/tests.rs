@@ -139,8 +139,8 @@ impl CommittedFactSink for CoordinateSink {
     }
 }
 
-#[test]
-fn reused_normalized_block_numbers_publish_exact_distinct_commits(
+#[tokio::test]
+async fn reused_normalized_block_numbers_publish_exact_distinct_commits(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new("reused-block");
     let store = store();
@@ -160,14 +160,17 @@ fn reused_normalized_block_numbers_publish_exact_distinct_commits(
         step(1),
         None,
     )?;
-    owner.commit(DurableFact::AttemptStarted {
-        attempt: attempt("pat_reused"),
-    })?;
+    owner
+        .commit(DurableFact::AttemptStarted {
+            attempt: attempt("pat_reused"),
+        })
+        .await?;
     for text in ["first", "other"] {
         drive(
             &mut owner,
             vec![text_opened(0), text_delta(0, text), text_closed(0)],
-        );
+        )
+        .await;
     }
     let notices = &owner.sink.notices;
     assert_eq!(notices.len(), 4);
@@ -193,8 +196,8 @@ use fixtures::*;
 /// THE SUCCESS CUT. One Step: reasoning then text then a clean terminal. The
 /// log folds to one message with two content items in emission order and one
 /// terminal.
-#[test]
-fn one_step_writes_one_message_with_ordered_content_and_one_terminal() {
+#[tokio::test]
+async fn one_step_writes_one_message_with_ordered_content_and_one_terminal() {
     let scratch = Scratch::new("success");
     let store = store();
     let clock = FrozenClock;
@@ -230,7 +233,8 @@ fn one_step_writes_one_message_with_ordered_content_and_one_terminal() {
                 finish: FinishReason::Stop,
             },
         ],
-    );
+    )
+    .await;
 
     let history = history(&store);
     let messages = match history.messages() {
@@ -269,8 +273,8 @@ fn one_step_writes_one_message_with_ordered_content_and_one_terminal() {
 /// The owner is dropped and the durable log is folded again. The second read
 /// touches no provider — there is none to touch — and yields exactly the same
 /// history, with exactly one terminal.
-#[test]
-fn replaying_the_durable_log_yields_the_same_history_and_one_terminal() {
+#[tokio::test]
+async fn replaying_the_durable_log_yields_the_same_history_and_one_terminal() {
     let scratch = Scratch::new("replay");
     let store = store();
     let clock = FrozenClock;
@@ -302,7 +306,8 @@ fn replaying_the_durable_log_yields_the_same_history_and_one_terminal() {
                     finish: FinishReason::Stop,
                 },
             ],
-        );
+        )
+        .await;
     }
     let first = match history(&store).messages() {
         Ok(messages) => messages,
@@ -329,17 +334,17 @@ fn replaying_the_durable_log_yields_the_same_history_and_one_terminal() {
 /// THE INTERRUPT FAILURE CUT. A Step interrupted mid-stream keeps the content
 /// that closed, writes its tool terminal, and settles ONCE as a failure —
 /// never as a success.
-#[test]
-fn an_interrupted_step_settles_once_as_a_failure_and_keeps_closed_content() {
-    interrupted_content(true);
+#[tokio::test]
+async fn an_interrupted_step_settles_once_as_a_failure_and_keeps_closed_content() {
+    interrupted_content(true).await;
 }
 
-#[test]
-fn interruption_before_block_close_preserves_the_observed_bytes_on_replay() {
-    interrupted_content(false);
+#[tokio::test]
+async fn interruption_before_block_close_preserves_the_observed_bytes_on_replay() {
+    interrupted_content(false).await;
 }
 
-fn interrupted_content(closed: bool) {
+async fn interrupted_content(closed: bool) {
     let scratch = Scratch::new(if closed {
         "interrupt"
     } else {
@@ -389,7 +394,7 @@ fn interrupted_content(closed: bool) {
     if closed {
         facts.insert(3, text_closed(0));
     }
-    drive(&mut owner, facts);
+    drive(&mut owner, facts).await;
 
     let history = history(&store);
     let messages = match history.messages() {
@@ -420,8 +425,8 @@ fn interrupted_content(closed: bool) {
 /// THE RESURRECTION MUTANT'S TARGET. A second Step terminal is refused BY THE
 /// OWNER, before it can reach the log. Without this guard the fold would be
 /// the only thing standing between a resurrected Step and a reader.
-#[test]
-fn a_second_step_terminal_is_refused_by_the_owner() {
+#[tokio::test]
+async fn a_second_step_terminal_is_refused_by_the_owner() {
     let scratch = Scratch::new("second-terminal");
     let store = store();
     let clock = FrozenClock;
@@ -449,10 +454,13 @@ fn a_second_step_terminal_is_refused_by_the_owner() {
                 finish: FinishReason::Stop,
             },
         ],
-    );
-    let refusal = owner.commit(DurableFact::StepEnded {
-        finish: FinishReason::Stop,
-    });
+    )
+    .await;
+    let refusal = owner
+        .commit(DurableFact::StepEnded {
+            finish: FinishReason::Stop,
+        })
+        .await;
     match refusal {
         Err(error) => assert!(
             error
@@ -474,8 +482,8 @@ fn a_second_step_terminal_is_refused_by_the_owner() {
 /// A finish that normalizes to a FAILURE cannot be written as a Step success.
 /// `ContentFilter` is a content-policy refusal, and publishing it as a clean
 /// completion would be a synthetic success terminal.
-#[test]
-fn a_failure_shaped_finish_cannot_be_written_as_a_step_success() {
+#[tokio::test]
+async fn a_failure_shaped_finish_cannot_be_written_as_a_step_success() {
     let scratch = Scratch::new("finish-failure");
     let store = store();
     let clock = FrozenClock;
@@ -493,9 +501,11 @@ fn a_failure_shaped_finish_cannot_be_written_as_a_step_success() {
         Ok(owner) => owner,
         Err(error) => panic!("the owner must elect: {error}"),
     };
-    let refusal = owner.commit(DurableFact::StepEnded {
-        finish: FinishReason::ContentFilter,
-    });
+    let refusal = owner
+        .commit(DurableFact::StepEnded {
+            finish: FinishReason::ContentFilter,
+        })
+        .await;
     match refusal {
         Err(error) => assert!(
             error.reason.contains("normalizes to a failure"),
@@ -511,8 +521,8 @@ fn a_failure_shaped_finish_cannot_be_written_as_a_step_success() {
 /// USAGE: an absent field stays absent through the durable round trip, and the
 /// terminal observation is a LATER fact than the stream one rather than an
 /// overwrite.
-#[test]
-fn usage_observations_reach_the_log_with_their_phase_and_absent_fields() {
+#[tokio::test]
+async fn usage_observations_reach_the_log_with_their_phase_and_absent_fields() {
     let scratch = Scratch::new("usage");
     let store = store();
     let clock = FrozenClock;
@@ -549,7 +559,8 @@ fn usage_observations_reach_the_log_with_their_phase_and_absent_fields() {
                 }),
             },
         ],
-    );
+    )
+    .await;
     let history = history(&store);
     let observed = history.usage_for(&attempt("pat_1"));
     assert_eq!(observed.len(), 2);
@@ -585,8 +596,8 @@ fn usage_observations_reach_the_log_with_their_phase_and_absent_fields() {
 /// CRASH CUT: the process disappears after a usage observation commits but
 /// before any provider or Step terminal. Restart folds the one versioned
 /// observation exactly once; replaying the read cannot resurrect another row.
-#[test]
-fn usage_survives_restart_before_terminal_without_duplication() {
+#[tokio::test]
+async fn usage_survives_restart_before_terminal_without_duplication() {
     let scratch = Scratch::new("usage-crash-cut");
     let store = store();
     let clock = FrozenClock;
@@ -617,7 +628,8 @@ fn usage_survives_restart_before_terminal_without_duplication() {
                     }),
                 },
             ],
-        );
+        )
+        .await;
         assert!(
             !owner.is_settled(),
             "the crash cut accidentally wrote a terminal"
@@ -654,8 +666,8 @@ fn usage_survives_restart_before_terminal_without_duplication() {
 
 /// An empty block mints no ordinal and no artifact. Capturing zero bytes would
 /// put an item in the transcript for content the model never emitted.
-#[test]
-fn an_empty_block_mints_no_content_item() {
+#[tokio::test]
+async fn an_empty_block_mints_no_content_item() {
     let scratch = Scratch::new("empty-block");
     let store = store();
     let clock = FrozenClock;
@@ -682,7 +694,8 @@ fn an_empty_block_mints_no_content_item() {
             text_opened(0),
             text_closed(0),
         ],
-    );
+    )
+    .await;
     // The attempt has a replayable identity, but no fabricated content item.
     assert!(owner.message().is_some());
     let recorded = rows(&store);
@@ -691,8 +704,8 @@ fn an_empty_block_mints_no_content_item() {
     assert_eq!(recorded[1].1, "session.content-block.opened.1");
 }
 
-#[test]
-fn attempt_opening_is_replayable_before_content_and_retries_reuse_it() {
+#[tokio::test]
+async fn attempt_opening_is_replayable_before_content_and_retries_reuse_it() {
     let scratch = Scratch::new("opening-retry");
     let store = store();
     let clock = FrozenClock;
@@ -715,7 +728,8 @@ fn attempt_opening_is_replayable_before_content_and_retries_reuse_it() {
         vec![DurableFact::AttemptStarted {
             attempt: attempt("pat_1"),
         }],
-    );
+    )
+    .await;
     let first = rows(&store);
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].1, "session.assistant-message.opened.1");
@@ -731,7 +745,8 @@ fn attempt_opening_is_replayable_before_content_and_retries_reuse_it() {
         vec![DurableFact::AttemptStarted {
             attempt: attempt("pat_2"),
         }],
-    );
+    )
+    .await;
     assert_eq!(owner.message(), message.as_ref());
     assert_eq!(rows(&store), first, "retry must not append another opening");
     drive(
@@ -741,15 +756,16 @@ fn attempt_opening_is_replayable_before_content_and_retries_reuse_it() {
             text_delta(0, "retry output"),
             text_closed(0),
         ],
-    );
+    )
+    .await;
     let recorded = rows(&store);
     assert_eq!(recorded.len(), 3);
     assert_eq!(recorded[0], first[0]);
 }
 
-#[test]
-fn selected_model_commits_with_opening_before_any_content() -> Result<(), Box<dyn std::error::Error>>
-{
+#[tokio::test]
+async fn selected_model_commits_with_opening_before_any_content(
+) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new("selection-opening");
     let store = store();
     let clock = FrozenClock;
@@ -776,7 +792,8 @@ fn selected_model_commits_with_opening_before_any_content() -> Result<(), Box<dy
         vec![DurableFact::AttemptStarted {
             attempt: attempt("pat_selected"),
         }],
-    );
+    )
+    .await;
     let recorded = rows(&store);
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].1, "session.assistant-message.opened.2");
@@ -790,8 +807,8 @@ fn selected_model_commits_with_opening_before_any_content() -> Result<(), Box<dy
 }
 
 /// Content before any attempt is refused rather than attributed to nothing.
-#[test]
-fn content_before_an_attempt_opens_is_refused() {
+#[tokio::test]
+async fn content_before_an_attempt_opens_is_refused() {
     let scratch = Scratch::new("no-attempt");
     let store = store();
     let clock = FrozenClock;
@@ -809,7 +826,7 @@ fn content_before_an_attempt_opens_is_refused() {
         Ok(owner) => owner,
         Err(error) => panic!("the owner must elect: {error}"),
     };
-    match owner.commit(text_opened(0)) {
+    match owner.commit(text_opened(0)).await {
         Err(error) => assert!(
             error.reason.contains("before any attempt opened"),
             "got: {}",
@@ -817,14 +834,14 @@ fn content_before_an_attempt_opens_is_refused() {
         ),
         Ok(()) => panic!("content with no attempt must be refused"),
     }
-    assert!(owner.commit(text_delta(0, "orphan")).is_err());
+    assert!(owner.commit(text_delta(0, "orphan")).await.is_err());
     assert!(rows(&store).is_empty());
 }
 
 /// Publication happens once per committed fact, and only for facts that
 /// committed. The refused second terminal is NOT offered.
-#[test]
-fn every_committed_fact_is_offered_once_and_a_refused_one_never_is() {
+#[tokio::test]
+async fn every_committed_fact_is_offered_once_and_a_refused_one_never_is() {
     let scratch = Scratch::new("sink");
     let store = store();
     let clock = FrozenClock;
@@ -855,12 +872,15 @@ fn every_committed_fact_is_offered_once_and_a_refused_one_never_is() {
                 finish: FinishReason::Stop,
             },
         ],
-    );
+    )
+    .await;
     let before = owner.sink.offered.len();
     assert_eq!(before, 5, "one offer per accepted fact");
-    let _ = owner.commit(DurableFact::StepEnded {
-        finish: FinishReason::Stop,
-    });
+    let _ = owner
+        .commit(DurableFact::StepEnded {
+            finish: FinishReason::Stop,
+        })
+        .await;
     assert_eq!(
         owner.sink.offered.len(),
         before,

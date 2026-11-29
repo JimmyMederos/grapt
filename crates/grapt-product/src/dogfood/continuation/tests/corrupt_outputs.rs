@@ -25,8 +25,9 @@ fn terminal_object(fixture: &Fixture) -> Result<std::path::PathBuf, String> {
 
 /// A non-JSON or undecodable terminal elsewhere in the Session neither hides a
 /// readable terminal's position nor declares bytes.
-#[test]
-fn foreign_unreadable_terminals_leave_positions_and_declared_bytes_alone() -> Result<(), String> {
+#[tokio::test]
+async fn foreign_unreadable_terminals_leave_positions_and_declared_bytes_alone(
+) -> Result<(), String> {
     for data in [
         r#"'{'"#,
         r#"'{"attempt":1,"call":1,"outcome":{"output":{"length":4000000000}}}'"#,
@@ -37,7 +38,7 @@ fn foreign_unreadable_terminals_leave_positions_and_declared_bytes_alone() -> Re
         r#"'{"call":"call_d2a_read","pad":"' || printf('%.*c', 70000, 'x') || '"}'"#,
     ] {
         let fixture = Fixture::new("unreadable-terminal-reads")?;
-        fixture.record_exchange()?;
+        fixture.record_exchange().await?;
         super::sustained_defects::append_malformed_session_event(
             &fixture,
             "evt_unreadable",
@@ -82,15 +83,18 @@ fn foreign_unreadable_terminals_leave_positions_and_declared_bytes_alone() -> Re
     Ok(())
 }
 
-#[test]
-fn corrupt_outputs_and_receipts_degrade_in_history_and_the_next_request() -> Result<(), String> {
+#[tokio::test]
+async fn corrupt_outputs_and_receipts_degrade_in_history_and_the_next_request() -> Result<(), String>
+{
     for (tool, action) in [
         (READ_TOOL, "read"),
         (crate::dogfood::tools::image::TOOL, "read"),
         (crate::dogfood::tools::EDIT_TOOL, "edit"),
     ] {
         let fixture = Fixture::new("corrupt-receipt")?;
-        fixture.record_exchange_output(true, false, false, tool, action, b"receipt")?;
+        fixture
+            .record_exchange_output(true, false, false, tool, action, b"receipt")
+            .await?;
         corrupt_terminal_artifacts(&fixture)?;
         let call = ToolCallId::new("call_d2a_read").ok_or("call")?;
         let projection = tool_projection(
@@ -139,10 +143,10 @@ fn corrupt_outputs_and_receipts_degrade_in_history_and_the_next_request() -> Res
     Ok(())
 }
 
-#[test]
-fn a_corrupt_nested_machine_output_omits_only_its_files() -> Result<(), String> {
+#[tokio::test]
+async fn a_corrupt_nested_machine_output_omits_only_its_files() -> Result<(), String> {
     let fixture = Fixture::new("corrupt-nested")?;
-    let parent = nested_child(&fixture, br#"{"value":{},"artifacts":[]}"#)?;
+    let parent = nested_child(&fixture, br#"{"value":{},"artifacts":[]}"#).await?;
     corrupt_terminal_artifacts(&fixture)?;
     let inbox = lock(fixture.inbox()?);
     let artifacts = fixture.artifacts()?;
@@ -152,8 +156,8 @@ fn a_corrupt_nested_machine_output_omits_only_its_files() -> Result<(), String> 
 
 /// One nested child of a new parent call, completed with `output` as its
 /// machine output; returns the parent.
-fn nested_child(fixture: &Fixture, output: &[u8]) -> Result<ToolCallId, String> {
-    let mut owner = super::sustained_defects::step_owner(fixture, 1)?;
+async fn nested_child(fixture: &Fixture, output: &[u8]) -> Result<ToolCallId, String> {
+    let mut owner = super::sustained_defects::step_owner(fixture, 1).await?;
     let (parent, call) = (
         ToolCallId::new("nested-parent").ok_or("parent")?,
         ToolCallId::new("nested-child").ok_or("call")?,
@@ -167,6 +171,7 @@ fn nested_child(fixture: &Fixture, output: &[u8]) -> Result<ToolCallId, String> 
             input: grapt_runtime::BoundedToolInput::new(b"{}".to_vec())
                 .map_err(|error| error.to_string())?,
         })
+        .await
         .map_err(|error| error.to_string())?;
     let captured = fixture
         .artifacts()?
@@ -186,19 +191,22 @@ fn nested_child(fixture: &Fixture, output: &[u8]) -> Result<ToolCallId, String> 
                 output: Some(output),
             },
         })
+        .await
         .map_err(|error| error.to_string())?;
     Ok(parent)
 }
 
 /// An image output whose first chunk verifies but whose tail does not is a
 /// failed output in the recent window; its notice is never parsed as a receipt.
-#[test]
-fn a_corrupt_image_tail_after_a_verified_first_chunk_degrades() -> Result<(), String> {
+#[tokio::test]
+async fn a_corrupt_image_tail_after_a_verified_first_chunk_degrades() -> Result<(), String> {
     let fixture = Fixture::new("corrupt-image-tail")?;
     let mut receipt = br#"{"kind":"secode-image-v1""#.to_vec();
     receipt.resize(100_000, b' ');
     let tool = crate::dogfood::tools::image::TOOL;
-    fixture.record_exchange_output(true, false, false, tool, "read", &receipt)?;
+    fixture
+        .record_exchange_output(true, false, false, tool, "read", &receipt)
+        .await?;
     let object = terminal_object(&fixture)?;
     let mut bytes = std::fs::read(&object).map_err(|error| error.to_string())?;
     let last = bytes.last_mut().ok_or("empty image artifact")?;
@@ -221,14 +229,14 @@ fn a_corrupt_image_tail_after_a_verified_first_chunk_degrades() -> Result<(), St
 
 /// A call whose only terminal is unreadable, even past the stored-terminal
 /// bound, stays listed and fetches as the notice it lists as.
-#[test]
-fn a_call_with_only_an_unreadable_terminal_fetches_its_notice() -> Result<(), String> {
+#[tokio::test]
+async fn a_call_with_only_an_unreadable_terminal_fetches_its_notice() -> Result<(), String> {
     for data in [
         r#"'{"call":"call_d2a_read"}'"#,
         r#"'{"call":"call_d2a_read","pad":"' || printf('%.*c', 70000, 'x') || '"}'"#,
     ] {
         let fixture = Fixture::new("unreadable-terminal-fetch")?;
-        fixture.record_exchange()?;
+        fixture.record_exchange().await?;
         raw_conn(&fixture)?
             .execute(
                 &format!("UPDATE event SET data = {data} WHERE type = 'session.tool.terminal.1'"),
@@ -266,10 +274,10 @@ fn a_call_with_only_an_unreadable_terminal_fetches_its_notice() -> Result<(), St
 }
 
 /// Malformed nested machine output omits that child's files; collection goes on.
-#[test]
-fn a_malformed_nested_machine_output_omits_only_its_files() -> Result<(), String> {
+#[tokio::test]
+async fn a_malformed_nested_machine_output_omits_only_its_files() -> Result<(), String> {
     let fixture = Fixture::new("malformed-nested")?;
-    let parent = nested_child(&fixture, b"{not json")?;
+    let parent = nested_child(&fixture, b"{not json").await?;
     let inbox = lock(fixture.inbox()?);
     let artifacts = fixture.artifacts()?;
     assert!(files::collect(inbox.store(), artifacts, &fixture.session, &parent)?.is_empty());
@@ -277,8 +285,8 @@ fn a_malformed_nested_machine_output_omits_only_its_files() -> Result<(), String
 }
 
 /// A malformed entry in a nested machine output costs only that entry.
-#[test]
-fn a_malformed_nested_file_entry_keeps_its_siblings() -> Result<(), String> {
+#[tokio::test]
+async fn a_malformed_nested_file_entry_keeps_its_siblings() -> Result<(), String> {
     let fixture = Fixture::new("malformed-nested-entry")?;
     let file = fixture
         .artifacts()?
@@ -293,7 +301,7 @@ fn a_malformed_nested_file_entry_keeps_its_siblings() -> Result<(), String> {
     let healthy = serde_json::json!({"id": file.id().as_str(), "digest": file.digest().as_str(),
         "length": file.length(), "mimeType": "text/plain", "sensitivity": "secret-bearing"});
     let output = serde_json::json!({"value": {}, "artifacts": [{}, healthy]}).to_string();
-    let parent = nested_child(&fixture, output.as_bytes())?;
+    let parent = nested_child(&fixture, output.as_bytes()).await?;
     let inbox = lock(fixture.inbox()?);
     let files = files::collect(
         inbox.store(),
@@ -307,14 +315,16 @@ fn a_malformed_nested_file_entry_keeps_its_siblings() -> Result<(), String> {
 
 /// A verified image output that is no receipt is a failed output, in the
 /// recent window and the next request alike.
-#[test]
-fn a_malformed_image_receipt_degrades_to_a_failed_output() -> Result<(), String> {
+#[tokio::test]
+async fn a_malformed_image_receipt_degrades_to_a_failed_output() -> Result<(), String> {
     // With and without the permission row: an explicit local identity alone
     // proves the image read, so a missing marker is corruption too.
     for unpermitted in [false, true] {
         let fixture = Fixture::new("malformed-image-receipt")?;
         let tool = crate::dogfood::tools::image::TOOL;
-        fixture.record_exchange_output(true, false, false, tool, "read", b"not a receipt")?;
+        fixture
+            .record_exchange_output(true, false, false, tool, "read", b"not a receipt")
+            .await?;
         if unpermitted {
             let conn = raw_conn(&fixture)?;
             conn.execute("DELETE FROM event WHERE type LIKE 'permission.%'", [])
@@ -351,10 +361,10 @@ fn a_malformed_image_receipt_degrades_to_a_failed_output() -> Result<(), String>
 }
 
 /// An unreadable terminal's call identity is shown bounded, whatever its length.
-#[test]
-fn an_unknown_effect_notice_bounds_the_identity_it_names() -> Result<(), String> {
+#[tokio::test]
+async fn an_unknown_effect_notice_bounds_the_identity_it_names() -> Result<(), String> {
     let fixture = Fixture::new("long-identity-notice")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let call = "\u{e9}".repeat(30_000);
     raw_conn(&fixture)?
         .execute(

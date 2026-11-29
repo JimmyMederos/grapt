@@ -1,8 +1,8 @@
 //! Captured images stay binary in model input and metadata in prose context.
 use super::*;
 
-#[test]
-fn captured_image_pixels_replay_fully_but_recent_prose_contains_only_the_description(
+#[tokio::test]
+async fn captured_image_pixels_replay_fully_but_recent_prose_contains_only_the_description(
 ) -> Result<(), String> {
     use base64::Engine as _;
     let fixture = Fixture::new("image-recent")?;
@@ -28,7 +28,9 @@ fn captured_image_pixels_replay_fully_but_recent_prose_contains_only_the_descrip
         let conn = raw_conn(&fixture)?;
         seed_promoted_rows(&conn, &fixture.session)?;
     }
-    fixture.record_exchange_output(true, false, false, "view_image", "read", receipt.as_bytes())?;
+    fixture
+        .record_exchange_output(true, false, false, "view_image", "read", receipt.as_bytes())
+        .await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let request = continuation.request_input("use the tool", true)?;
     let image = request
@@ -59,8 +61,8 @@ fn captured_image_pixels_replay_fully_but_recent_prose_contains_only_the_descrip
     Ok(())
 }
 
-#[test]
-fn malformed_native_image_receipts_degrade_in_recent_context_but_legacy_mcp_results_remain_text(
+#[tokio::test]
+async fn malformed_native_image_receipts_degrade_in_recent_context_but_legacy_mcp_results_remain_text(
 ) -> Result<(), String> {
     for (label, action, output, degrades) in [
         (
@@ -93,14 +95,9 @@ fn malformed_native_image_receipts_degrade_in_recent_context_but_legacy_mcp_resu
             let conn = raw_conn(&fixture)?;
             seed_promoted_rows(&conn, &fixture.session)?;
         }
-        fixture.record_exchange_output(
-            true,
-            false,
-            false,
-            "view_image",
-            action,
-            output.as_bytes(),
-        )?;
+        fixture
+            .record_exchange_output(true, false, false, "view_image", action, output.as_bytes())
+            .await?;
         commit_descriptor(
             &fixture,
             "evt_image_bad",
@@ -123,22 +120,25 @@ fn malformed_native_image_receipts_degrade_in_recent_context_but_legacy_mcp_resu
     Ok(())
 }
 
-#[test]
-fn hosted_image_name_collision_remains_provider_data_in_all_history_views() -> Result<(), String> {
+#[tokio::test]
+async fn hosted_image_name_collision_remains_provider_data_in_all_history_views(
+) -> Result<(), String> {
     let fixture = Fixture::new("hosted-image-collision")?;
     let output = r#"{"kind":"secode-image-v1","data":"HOSTED_RESULT"}"#;
     {
         let conn = raw_conn(&fixture)?;
         seed_promoted_rows(&conn, &fixture.session)?;
     }
-    fixture.record_owned_exchange_call(
-        (true, false, false),
-        "view_image",
-        "read",
-        output.as_bytes(),
-        "{}",
-        ToolExecution::ProviderHosted,
-    )?;
+    fixture
+        .record_owned_exchange_call(
+            (true, false, false),
+            "view_image",
+            "read",
+            output.as_bytes(),
+            "{}",
+            ToolExecution::ProviderHosted,
+        )
+        .await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let request = continuation.request_input("use the tool", true)?;
     assert!(!request
@@ -169,8 +169,8 @@ fn hosted_image_name_collision_remains_provider_data_in_all_history_views() -> R
 
 /// An explicit local image read needs no permission row or leading marker:
 /// its valid receipt renders in public history as the description, not data.
-#[test]
-fn an_unpermitted_explicit_image_receipt_renders_its_description() -> Result<(), String> {
+#[tokio::test]
+async fn an_unpermitted_explicit_image_receipt_renders_its_description() -> Result<(), String> {
     use base64::Engine as _;
     let fixture = Fixture::new("image-explicit-history")?;
     let mut png = std::io::Cursor::new(Vec::new());
@@ -182,7 +182,9 @@ fn an_unpermitted_explicit_image_receipt_renders_its_description() -> Result<(),
         " {{\"data\":\"{encoded}\",\"kind\":\"secode-image-v1\",\"mime\":\"image/png\",\"width\":8,\"height\":6,\"detail\":\"original\"}}"
     );
     let tool = crate::dogfood::tools::image::TOOL;
-    fixture.record_exchange_output(true, false, false, tool, "read", receipt.as_bytes())?;
+    fixture
+        .record_exchange_output(true, false, false, tool, "read", receipt.as_bytes())
+        .await?;
     raw_conn(&fixture)?
         .execute("DELETE FROM event WHERE type LIKE 'permission.%'", [])
         .map_err(|e| e.to_string())?;

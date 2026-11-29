@@ -1,6 +1,6 @@
 use super::*;
 
-fn owner(
+async fn owner(
     fixture: &Fixture,
     step: u32,
 ) -> Result<DurableAttemptOwner<'static, FilesystemArtifactStore, NoLiveSubscribers>, String> {
@@ -19,11 +19,12 @@ fn owner(
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new(format!("accumulation-{step}")).ok_or("attempt")?,
         })
+        .await
         .map_err(|e| e.to_string())?;
     Ok(owner)
 }
 
-fn call(
+async fn call(
     owner: &mut DurableAttemptOwner<'_, FilesystemArtifactStore, NoLiveSubscribers>,
     name: &str,
     children: usize,
@@ -40,6 +41,7 @@ fn call(
                 state: AdapterState::none(),
             }),
         })
+        .await
         .map_err(|e| e.to_string())?;
     for index in 0..children {
         let child = ToolCallId::new(format!("{name}-child-{index}")).ok_or("child")?;
@@ -52,6 +54,7 @@ fn call(
                 input: grapt_runtime::BoundedToolInput::new(b"{}".to_vec())
                     .map_err(|e| e.to_string())?,
             })
+            .await
             .map_err(|e| e.to_string())?;
         owner
             .commit(DurableFact::ToolTerminal {
@@ -64,6 +67,7 @@ fn call(
                     },
                 },
             })
+            .await
             .map_err(|e| e.to_string())?;
     }
     owner
@@ -71,6 +75,7 @@ fn call(
             call: parent.clone(),
             outcome: ToolTerminalOutcome::Completed { output: None },
         })
+        .await
         .map_err(|e| e.to_string())?;
     Ok(parent)
 }
@@ -102,35 +107,38 @@ fn file_output(fixture: &Fixture) -> Result<ToolTerminalArtifact, String> {
         .ok_or("output".into())
 }
 
-pub(super) fn accumulated(
+pub(super) async fn accumulated(
     compact: bool,
     nested: bool,
 ) -> Result<(Fixture, ToolCallId, ToolCallId), String> {
     let fixture = Fixture::new("accumulation")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let output = file_output(&fixture)?;
-    let mut before = owner(&fixture, 2)?;
+    let mut before = owner(&fixture, 2).await?;
     let old = call(
         &mut before,
         "old-call",
         if nested { 64 } else { 0 },
         &output,
-    )?;
+    )
+    .await?;
     for index in 0..if nested { 1 } else { 119 } {
         call(
             &mut before,
             &format!("prior-{index}"),
             if nested { 64 } else { 0 },
             &output,
-        )?;
+        )
+        .await?;
     }
     before
         .commit(DurableFact::StepEnded {
             finish: FinishReason::ToolCalls,
         })
+        .await
         .map_err(|e| e.to_string())?;
     drop(before);
-    let mut after = owner(&fixture, 3)?;
+    let mut after = owner(&fixture, 3).await?;
     if compact {
         let continuation = fixture.continuation(fixture.input.clone())?;
         let id = grapt_types::CompactionId::new("accumulation-cut").ok_or("compaction")?;
@@ -143,25 +151,27 @@ pub(super) fn accumulated(
         "current-call",
         if nested { 2 } else { 0 },
         &output,
-    )?;
+    )
+    .await?;
     if !nested {
         for index in 0..12 {
-            call(&mut after, &format!("later-{index}"), 0, &output)?;
+            call(&mut after, &format!("later-{index}"), 0, &output).await?;
         }
     }
     after
         .commit(DurableFact::StepEnded {
             finish: FinishReason::ToolCalls,
         })
+        .await
         .map_err(|e| e.to_string())?;
     drop(after);
     Ok((fixture, old, current))
 }
 
-#[test]
-fn completed_effects_do_not_limit_session_lifetime_or_target_history() -> Result<(), String> {
+#[tokio::test]
+async fn completed_effects_do_not_limit_session_lifetime_or_target_history() -> Result<(), String> {
     for nested in [false, true] {
-        let (mut fixture, old, current) = accumulated(true, nested)?;
+        let (mut fixture, old, current) = accumulated(true, nested).await?;
         let input = fixture.input.clone();
         for restarted in [false, true] {
             let continuation = if restarted {
@@ -227,11 +237,11 @@ fn completed_effects_do_not_limit_session_lifetime_or_target_history() -> Result
     Ok(())
 }
 
-#[test]
-fn pre_compaction_unresolved_effects_still_quarantine_after_restart() -> Result<(), String> {
+#[tokio::test]
+async fn pre_compaction_unresolved_effects_still_quarantine_after_restart() -> Result<(), String> {
     for unknown in [false, true] {
-        let (mut fixture, _, _) = accumulated(false, true)?;
-        let mut lost = owner(&fixture, 4)?;
+        let (mut fixture, _, _) = accumulated(false, true).await?;
+        let mut lost = owner(&fixture, 4).await?;
         let child = ToolCallId::new("lost-child").ok_or("child")?;
         lost.commit(DurableFact::NestedToolCalled {
             parent: ToolCallId::new("lost-parent").ok_or("parent")?,
@@ -241,6 +251,7 @@ fn pre_compaction_unresolved_effects_still_quarantine_after_restart() -> Result<
             input: grapt_runtime::BoundedToolInput::new(b"{}".to_vec())
                 .map_err(|e| e.to_string())?,
         })
+        .await
         .map_err(|e| e.to_string())?;
         if unknown {
             lost.commit(DurableFact::ToolTerminal {
@@ -250,10 +261,11 @@ fn pre_compaction_unresolved_effects_still_quarantine_after_restart() -> Result<
                     detail: None,
                 },
             })
+            .await
             .map_err(|e| e.to_string())?;
         }
         drop(lost);
-        let retained = owner(&fixture, 5)?;
+        let retained = owner(&fixture, 5).await?;
         drop(retained);
         let head: i64 = lock(fixture.inbox()?).store().connection().query_row(
             "SELECT MAX(seq) FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1",
@@ -323,9 +335,10 @@ fn requested_calls(items: &[CodexInputItem]) -> Vec<ToolCallId> {
 /// goes through the real continuation consumer, before and after the store
 /// reopens: it carries the parent's top-level call and result, never a nested
 /// call as one the model made, and runs nothing again.
-#[test]
+#[tokio::test]
 #[expect(clippy::too_many_lines, reason = "legacy")]
-fn a_fork_of_a_nested_tool_session_continues_with_only_top_level_calls() -> Result<(), String> {
+async fn a_fork_of_a_nested_tool_session_continues_with_only_top_level_calls() -> Result<(), String>
+{
     let mut fixture = Fixture::new("nested-fork")?;
     let ids = CountingIds(AtomicU64::new(0x7100_0000));
     let clock = FixedClock;
@@ -343,13 +356,14 @@ fn a_fork_of_a_nested_tool_session_continues_with_only_top_level_calls() -> Resu
             .map_err(|e| e.to_string())?
             .session
     };
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let output = file_output(&fixture)?;
-    let mut step = owner(&fixture, 2)?;
-    let top = call(&mut step, "fork-top", 2, &output)?;
+    let mut step = owner(&fixture, 2).await?;
+    let top = call(&mut step, "fork-top", 2, &output).await?;
     step.commit(DurableFact::StepEnded {
         finish: FinishReason::ToolCalls,
     })
+    .await
     .map_err(|e| e.to_string())?;
     drop(step);
     let nested: Vec<ToolCallId> = (0..2)

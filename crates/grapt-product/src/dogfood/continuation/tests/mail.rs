@@ -139,10 +139,10 @@ fn capture(
     tx.commit()?.discard();
     Ok((seq, incoming))
 }
-#[test]
-fn captured_mail_replays_after_tool_results_with_stable_prior_input() -> TestResult {
+#[tokio::test]
+async fn captured_mail_replays_after_tool_results_with_stable_prior_input() -> TestResult {
     let mut fixture = Fixture::new("captured-mail-order")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let before = fixture
         .continuation(fixture.input.clone())?
         .request_input("use the tool", true)?;
@@ -171,10 +171,10 @@ fn captured_mail_replays_after_tool_results_with_stable_prior_input() -> TestRes
     );
     Ok(())
 }
-#[test]
-fn mail_capture_honors_context_window_and_later_user_ceiling() -> TestResult {
+#[tokio::test]
+async fn mail_capture_honors_context_window_and_later_user_ceiling() -> TestResult {
     let fixture = Fixture::new("captured-mail-window")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let before = continuation.request_input("use the tool", true)?;
     let (seq, _) = capture(&fixture, "window-one", 2)?;
@@ -192,10 +192,10 @@ fn mail_capture_honors_context_window_and_later_user_ceiling() -> TestResult {
     assert_eq!(continuation.request_input("use the tool", true)?, captured);
     Ok(())
 }
-#[test]
-fn corrupt_captured_body_refuses_continuation_without_silent_omission() -> TestResult {
+#[tokio::test]
+async fn corrupt_captured_body_refuses_continuation_without_silent_omission() -> TestResult {
     let mut fixture = Fixture::new("captured-mail-corruption")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     capture(&fixture, "corrupt", 2)?;
     fixture.close();
     rusqlite::Connection::open(&fixture.database)?.execute("DELETE FROM mailbox_message", [])?;

@@ -1,7 +1,7 @@
 use super::*;
 
-#[test]
-fn hosted_identity_and_captured_terminal_survive_a_fresh_history_read(
+#[tokio::test]
+async fn hosted_identity_and_captured_terminal_survive_a_fresh_history_read(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new("hosted-persistence");
     let store = store();
@@ -18,25 +18,31 @@ fn hosted_identity_and_captured_terminal_survive_a_fresh_history_read(
         None,
     )?;
     let call = ToolCallId::new("hosted-call").ok_or("call")?;
-    owner.commit(DurableFact::AttemptStarted {
-        attempt: attempt("hosted-attempt"),
-    })?;
-    owner.commit(DurableFact::Fragment {
-        fragment: Box::new(AttemptFragment::ToolCalled {
-            call: call.clone(),
-            tool: "web_search".into(),
-            input: r#"{"query":"fixture"}"#.into(),
-            execution: grapt_types::ToolExecution::ProviderHosted,
-            state: AdapterState::none(),
-        }),
-    })?;
+    owner
+        .commit(DurableFact::AttemptStarted {
+            attempt: attempt("hosted-attempt"),
+        })
+        .await?;
+    owner
+        .commit(DurableFact::Fragment {
+            fragment: Box::new(AttemptFragment::ToolCalled {
+                call: call.clone(),
+                tool: "web_search".into(),
+                input: r#"{"query":"fixture"}"#.into(),
+                execution: grapt_types::ToolExecution::ProviderHosted,
+                state: AdapterState::none(),
+            }),
+        })
+        .await?;
     let captured = owner.capture_hosted_output("bounded hosted result")?;
-    owner.commit(DurableFact::ToolTerminal {
-        call: call.clone(),
-        outcome: ToolTerminalOutcome::Completed {
-            output: Some(captured.clone()),
-        },
-    })?;
+    owner
+        .commit(DurableFact::ToolTerminal {
+            call: call.clone(),
+            outcome: ToolTerminalOutcome::Completed {
+                output: Some(captured.clone()),
+            },
+        })
+        .await?;
     drop(owner);
     let rows = rows(&store);
     let (_, _, identity) = rows

@@ -1,17 +1,19 @@
 use super::*;
 
-#[test]
-fn reopened_hosted_result_is_retained_as_data_and_never_resurrected_as_a_function(
+#[tokio::test]
+async fn reopened_hosted_result_is_retained_as_data_and_never_resurrected_as_a_function(
 ) -> Result<(), String> {
     let mut fixture = Fixture::new("hosted-execution-ownership")?;
-    fixture.record_owned_exchange_call(
-        (true, false, false),
-        "web_search",
-        "web_search",
-        b"a recorded provider-hosted result",
-        r#"{"query":"fixture"}"#,
-        ToolExecution::ProviderHosted,
-    )?;
+    fixture
+        .record_owned_exchange_call(
+            (true, false, false),
+            "web_search",
+            "web_search",
+            b"a recorded provider-hosted result",
+            r#"{"query":"fixture"}"#,
+            ToolExecution::ProviderHosted,
+        )
+        .await?;
     let current = fixture.input.clone();
     fixture.close();
     let input = fixture
@@ -27,8 +29,8 @@ fn reopened_hosted_result_is_retained_as_data_and_never_resurrected_as_a_functio
     Ok(())
 }
 
-#[test]
-fn reopening_native_search_keeps_one_native_item_and_no_function_exchange(
+#[tokio::test]
+async fn reopening_native_search_keeps_one_native_item_and_no_function_exchange(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut fixture = Fixture::new("native-search-reopen")?;
     promote_test_input(
@@ -61,37 +63,47 @@ fn reopening_native_search_keeps_one_native_item_and_no_function_exchange(
         None,
     )?
     .with_selection(selection)?;
-    owner.commit(DurableFact::AttemptStarted {
-        attempt: PhysicalAttemptId::new("native-search-reopen").ok_or("attempt")?,
-    })?;
-    owner.commit(DurableFact::Fragment {
-        fragment: Box::new(AttemptFragment::ToolCalled {
-            call: call.clone(),
-            tool: "web_search".into(),
-            input: r#"{"type":"search","queries":["recorded question"]}"#.into(),
-            execution: ToolExecution::ProviderHosted,
-            state: AdapterState::none(),
-        }),
-    })?;
+    owner
+        .commit(DurableFact::AttemptStarted {
+            attempt: PhysicalAttemptId::new("native-search-reopen").ok_or("attempt")?,
+        })
+        .await?;
+    owner
+        .commit(DurableFact::Fragment {
+            fragment: Box::new(AttemptFragment::ToolCalled {
+                call: call.clone(),
+                tool: "web_search".into(),
+                input: r#"{"type":"search","queries":["recorded question"]}"#.into(),
+                execution: ToolExecution::ProviderHosted,
+                state: AdapterState::none(),
+            }),
+        })
+        .await?;
     let output =
         owner.capture_hosted_output("a recorded result with https://example.com/source")?;
-    owner.commit(DurableFact::Fragment {
-        fragment: Box::new(AttemptFragment::HostedToolResult {
-            call: call.clone(),
-            tool: "web_search".into(),
-            result: "a recorded result with https://example.com/source".into(),
-            state,
-        }),
-    })?;
-    owner.commit(DurableFact::ToolTerminal {
-        call,
-        outcome: ToolTerminalOutcome::Completed {
-            output: Some(output),
-        },
-    })?;
-    owner.commit(DurableFact::StepEnded {
-        finish: FinishReason::Stop,
-    })?;
+    owner
+        .commit(DurableFact::Fragment {
+            fragment: Box::new(AttemptFragment::HostedToolResult {
+                call: call.clone(),
+                tool: "web_search".into(),
+                result: "a recorded result with https://example.com/source".into(),
+                state,
+            }),
+        })
+        .await?;
+    owner
+        .commit(DurableFact::ToolTerminal {
+            call,
+            outcome: ToolTerminalOutcome::Completed {
+                output: Some(output),
+            },
+        })
+        .await?;
+    owner
+        .commit(DurableFact::StepEnded {
+            finish: FinishReason::Stop,
+        })
+        .await?;
     drop(owner);
     let next = "msg_after_native_search".parse::<MessageId>()?;
     promote_test_input(

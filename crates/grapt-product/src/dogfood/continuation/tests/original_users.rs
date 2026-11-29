@@ -153,10 +153,10 @@ fn lifetime_history_beyond_one_page_continues_after_compacted_restart() -> Resul
     Ok(())
 }
 
-#[test]
+#[tokio::test]
 #[expect(clippy::too_many_lines, reason = "legacy")]
-fn original_seed_summary_precedence_and_tool_pairs_survive_commit_and_restart() -> Result<(), String>
-{
+async fn original_seed_summary_precedence_and_tool_pairs_survive_commit_and_restart(
+) -> Result<(), String> {
     let mut fixture = Fixture::new("original-users-reopen")?;
     fixture
         .record_exchange_output(
@@ -166,9 +166,10 @@ fn original_seed_summary_precedence_and_tool_pairs_survive_commit_and_restart() 
             READ_TOOL,
             "read",
             &b"old output ".repeat(3000),
-        )?
+        )
+        .await?
         .ok_or("old output")?;
-    super::working_set::output_step(&fixture, 2, "recent exact result")?;
+    super::working_set::output_step(&fixture, 2, "recent exact result").await?;
     let current: MessageId = "msg_original_current".parse().map_err(|_| "current")?;
     promote_test_input(
         fixture.inbox()?,
@@ -280,9 +281,9 @@ fn original_seed_summary_precedence_and_tool_pairs_survive_commit_and_restart() 
     Ok(())
 }
 
-#[test]
+#[tokio::test]
 #[expect(clippy::too_many_lines, reason = "legacy")]
-fn fork_and_history_inheriting_child_keep_originals_after_compaction() -> Result<(), String> {
+async fn fork_and_history_inheriting_child_keep_originals_after_compaction() -> Result<(), String> {
     let mut fixture = Fixture::new("original-users-inheritance")?;
     let ids = CountingIds(AtomicU64::new(0x7200_0000));
     let clock = FixedClock;
@@ -304,7 +305,7 @@ fn fork_and_history_inheriting_child_keep_originals_after_compaction() -> Result
         .map_err(|error| error.to_string())?
         .session
     };
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let current: MessageId = "msg_inherited_current".parse().map_err(|_| "current")?;
     promote_test_input(
         fixture.inbox()?,
@@ -331,7 +332,7 @@ fn fork_and_history_inheriting_child_keep_originals_after_compaction() -> Result
     // forks rebuild the full durable conversation with fresh message IDs,
     // including the originals, but never the invoking tool call.
     let call = ToolCallId::new("original-child-call").ok_or("call")?;
-    let mut owner = super::sustained_defects::step_owner(&fixture, 2)?;
+    let mut owner = super::sustained_defects::step_owner(&fixture, 2).await?;
     owner
         .commit(DurableFact::Fragment {
             fragment: Box::new(AttemptFragment::ToolCalled {
@@ -342,11 +343,13 @@ fn fork_and_history_inheriting_child_keep_originals_after_compaction() -> Result
                 state: AdapterState::none(),
             }),
         })
+        .await
         .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::ToolCalls,
         })
+        .await
         .map_err(|error| error.to_string())?;
     drop(owner);
     let child = {
@@ -397,12 +400,12 @@ fn fork_and_history_inheriting_child_keep_originals_after_compaction() -> Result
     Ok(())
 }
 
-#[test]
-fn legacy_replay_stays_quoted_and_unknown_policy_refuses_instead_of_reinterpreting(
+#[tokio::test]
+async fn legacy_replay_stays_quoted_and_unknown_policy_refuses_instead_of_reinterpreting(
 ) -> Result<(), String> {
     for policy in ["scc-working-tail-v3", "scc-unknown-policy"] {
         let mut fixture = Fixture::new(policy)?;
-        fixture.record_exchange()?;
+        fixture.record_exchange().await?;
         let current: MessageId = "msg_policy_current".parse().map_err(|_| "current")?;
         promote_test_input(
             fixture.inbox()?,
@@ -472,14 +475,15 @@ fn every_original_counts_toward_combined_item_and_byte_bounds() -> Result<(), St
     Ok(())
 }
 
-#[test]
-fn an_over_budget_seed_falls_back_to_summary_without_failing_continuation() -> Result<(), String> {
+#[tokio::test]
+async fn an_over_budget_seed_falls_back_to_summary_without_failing_continuation(
+) -> Result<(), String> {
     let fixture = Fixture::new("original-users-fallback")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let seed: MessageId = "msg_oversized_original".parse().map_err(|_| "seed")?;
     let text = "not reusable ".repeat(1400);
     promote_test_input(fixture.inbox()?, &fixture.session, &seed, &text)?;
-    super::working_set::output_step(&fixture, 2, "seed acknowledged")?;
+    super::working_set::output_step(&fixture, 2, "seed acknowledged").await?;
     let current: MessageId = "msg_fallback_current".parse().map_err(|_| "current")?;
     promote_test_input(
         fixture.inbox()?,

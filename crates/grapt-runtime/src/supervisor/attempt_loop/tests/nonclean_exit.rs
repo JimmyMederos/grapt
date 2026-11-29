@@ -382,7 +382,7 @@ struct WaitForQueuedOutput {
 }
 
 impl crate::owner::AttemptOwner for WaitForQueuedOutput {
-    fn commit(&mut self, fact: DurableFact) -> Result<(), crate::owner::OwnerError> {
+    async fn commit(&mut self, fact: DurableFact) -> Result<(), crate::owner::OwnerError> {
         if matches!(&fact, Fragment { fragment } if matches!(fragment.as_ref(), ProviderTerminal { .. }))
         {
             // The second worker finishes enqueueing the invalid fragment before
@@ -392,7 +392,7 @@ impl crate::owner::AttemptOwner for WaitForQueuedOutput {
                 .recv_timeout(std::time::Duration::from_secs(2))
                 .is_ok());
         }
-        crate::owner::AttemptOwner::commit(&mut self.inner, fact)
+        crate::owner::AttemptOwner::commit(&mut self.inner, fact).await
     }
 
     fn notify(&mut self, fact: &DurableFact) {

@@ -18,9 +18,10 @@ impl IdAuthority for Fixed {
     }
 }
 
-#[test]
+#[tokio::test]
 #[expect(clippy::too_many_lines, reason = "legacy")]
-fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() -> Result<(), String> {
+async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() -> Result<(), String>
+{
     use grapt_provider::{AdapterState, BlockOrdinal, FinishReason};
     use grapt_types::{TokenCount, UsageField};
     let (continuation, _scratch) = DurableContinuation::empty_for_test("summary-rejection")?;
@@ -45,6 +46,7 @@ fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() -> Res
         .commit(DurableFact::AttemptStarted {
             attempt: grapt_types::PhysicalAttemptId::new("summary-attempt").ok_or("attempt")?,
         })
+        .await
         .map_err(|e| e.reason)?;
     for _ in 0..=super::compaction::MAX_COMPACTION_ITEMS {
         owner
@@ -55,6 +57,7 @@ fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() -> Res
                         .map_err(|e| format!("{e:?}"))?,
                 }),
             })
+            .await
             .map_err(|e| e.reason)?;
     }
     assert_eq!(owner.rejection, Some(Rejection::TooManyItems));
@@ -70,6 +73,7 @@ fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() -> Res
                 state: AdapterState::none(),
             }),
         })
+        .await
         .map_err(|e| e.reason)?;
     assert!(owner.text.is_empty());
     let field = |count| {
@@ -93,11 +97,13 @@ fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() -> Res
                 )),
             }),
         })
+        .await
         .map_err(|e| e.reason)?;
     owner
         .commit(DurableFact::AttemptEnded {
             finish: FinishReason::Stop,
         })
+        .await
         .map_err(|e| e.reason)?;
     let inbox = lock(&continuation.inbox);
     let raw: String = inbox

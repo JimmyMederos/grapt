@@ -1,7 +1,7 @@
 //! Bounded capture and durable content publication for the owning Step.
 use super::*;
 
-impl<A: ArtifactStore, S: CommittedFactSink> DurableAttemptOwner<'_, A, S> {
+impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S> {
     /// A close and its replay state share one synchronous database segment.
     pub(super) fn close_block(&mut self, block: u32) -> Result<(), OwnerError> {
         self.close_block_with_state(block, None)

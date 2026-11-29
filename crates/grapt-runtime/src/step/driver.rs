@@ -160,7 +160,7 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
 
         self.source.discard_preparation();
         let result = classification::with_retry_diagnosis(result, &self.receipts);
-        let result = settle_step(&mut owner, result);
+        let result = settle_step(&mut owner, result).await;
         (
             owner,
             StepReport {
@@ -426,28 +426,28 @@ fn step_outcome(outcome: StepOutcome, reason: Option<StepTerminalReason>) -> Ste
     }
 }
 
-fn settle_step(owner: &mut impl AttemptOwner, result: StepResult) -> StepResult {
+async fn settle_step(owner: &mut impl AttemptOwner, result: StepResult) -> StepResult {
     // Exactly ONE Step terminal for the whole logical Step, however many
     // attempts it took. An owner that already refused is not asked again.
     match &result {
         StepResult::OwnerRejected { .. } => result,
         StepResult::Ended { finish } => {
             let finish = *finish;
-            match commit_step(owner, DurableFact::StepEnded { finish }) {
+            match commit_step(owner, DurableFact::StepEnded { finish }).await {
                 Ok(()) => result,
                 Err(error) => StepResult::OwnerRejected { error },
             }
         }
         StepResult::Failed { failure } => {
             let failure = failure.clone();
-            match commit_step(owner, DurableFact::StepFailed { failure }) {
+            match commit_step(owner, DurableFact::StepFailed { failure }).await {
                 Ok(()) => result,
                 Err(error) => StepResult::OwnerRejected { error },
             }
         }
         StepResult::AdmissionRefused { failure, .. } => {
             let failure = failure.clone();
-            match commit_step(owner, DurableFact::StepFailed { failure }) {
+            match commit_step(owner, DurableFact::StepFailed { failure }).await {
                 Ok(()) => result,
                 Err(error) => StepResult::OwnerRejected { error },
             }
@@ -455,8 +455,8 @@ fn settle_step(owner: &mut impl AttemptOwner, result: StepResult) -> StepResult 
     }
 }
 
-fn commit_step<O: AttemptOwner>(owner: &mut O, fact: DurableFact) -> Result<(), OwnerError> {
-    owner.commit(fact.clone())?;
+async fn commit_step<O: AttemptOwner>(owner: &mut O, fact: DurableFact) -> Result<(), OwnerError> {
+    owner.commit(fact.clone()).await?;
     owner.notify(&fact);
     Ok(())
 }

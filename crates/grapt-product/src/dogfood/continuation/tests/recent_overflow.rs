@@ -166,10 +166,10 @@ fn a_latest_exchange_past_the_budget_alone_is_refused() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn an_input_promoted_inside_an_exchange_is_no_window_start() -> Result<(), String> {
+#[tokio::test]
+async fn an_input_promoted_inside_an_exchange_is_no_window_start() -> Result<(), String> {
     let fixture = Fixture::new("rel10-inside")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let mut owner = DurableAttemptOwner::elect_inbox_owned(
         Arc::clone(fixture.inbox()?),
         open_artifacts(&fixture.artifact_root)?,
@@ -185,6 +185,7 @@ fn an_input_promoted_inside_an_exchange_is_no_window_start() -> Result<(), Strin
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("rel10-inside").ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.to_string())?;
     let call = ToolCallId::new("call_rel10_inside").ok_or("call")?;
     owner
@@ -197,6 +198,7 @@ fn an_input_promoted_inside_an_exchange_is_no_window_start() -> Result<(), Strin
                 state: AdapterState::none(),
             }),
         })
+        .await
         .map_err(|error| error.to_string())?;
     let steer: MessageId = "msg_rel10_steer"
         .parse()
@@ -207,11 +209,13 @@ fn an_input_promoted_inside_an_exchange_is_no_window_start() -> Result<(), Strin
             call,
             outcome: ToolTerminalOutcome::Completed { output: None },
         })
+        .await
         .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::ToolCalls,
         })
+        .await
         .map_err(|error| error.to_string())?;
     drop(owner);
     let next: MessageId = "msg_rel10_next"

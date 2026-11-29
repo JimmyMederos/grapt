@@ -8,7 +8,7 @@ pub(super) struct ContentCapture<'a> {
     pub(super) withheld: u64,
 }
 
-impl<A: ArtifactStore, S: CommittedFactSink> DurableAttemptOwner<'_, A, S> {
+impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S> {
     /// Captures bytes and appends one content item at the next ordinal.
     ///
     /// The artifact commits FIRST and the referencing event afterwards, which

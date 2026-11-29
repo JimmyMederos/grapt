@@ -5,7 +5,7 @@ use grapt_event::session_message::AssistantSelection;
 use grapt_provider::BlockOrdinal;
 
 /// One Step whose reasoning items precede a failed `read` call.
-fn reasoning_exchange(fixture: &Fixture, items: &[String]) -> Result<(), String> {
+async fn reasoning_exchange(fixture: &Fixture, items: &[String]) -> Result<(), String> {
     promote_test_input(
         fixture.inbox()?,
         &fixture.session,
@@ -35,6 +35,7 @@ fn reasoning_exchange(fixture: &Fixture, items: &[String]) -> Result<(), String>
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("pat_rr").ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.to_string())?;
     let call = ToolCallId::new("call_rr").ok_or("call")?;
     let mut fragments = Vec::new();
@@ -63,6 +64,7 @@ fn reasoning_exchange(fixture: &Fixture, items: &[String]) -> Result<(), String>
             .commit(DurableFact::Fragment {
                 fragment: Box::new(fragment),
             })
+            .await
             .map_err(|error| error.to_string())?;
     }
     fixture.ask_permission("evt_rr", "per_rr", &call)?;
@@ -74,11 +76,13 @@ fn reasoning_exchange(fixture: &Fixture, items: &[String]) -> Result<(), String>
                 detail: None,
             },
         })
+        .await
         .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::ToolCalls,
         })
+        .await
         .map_err(|error| error.to_string())?;
     Ok(())
 }
@@ -104,10 +108,10 @@ fn reasoning(input: &[CodexInputItem]) -> Vec<&grapt_provider::ProviderReplay> {
         .collect()
 }
 
-#[test]
-fn rr_reasoning_replays_in_place_before_its_call() -> Result<(), String> {
+#[tokio::test]
+async fn rr_reasoning_replays_in_place_before_its_call() -> Result<(), String> {
     let fixture = Fixture::new("rr-in-place")?;
-    reasoning_exchange(&fixture, &[item("rs_rr_0", 16)])?;
+    reasoning_exchange(&fixture, &[item("rs_rr_0", 16)]).await?;
     let input = fixture
         .continuation(fixture.input.clone())?
         .request_input("use the tool", true)?;
@@ -127,9 +131,9 @@ fn rr_reasoning_replays_in_place_before_its_call() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn rr_reasoning_past_the_request_bound_is_not_replayed_and_the_oldest_stays() -> Result<(), String>
-{
+#[tokio::test]
+async fn rr_reasoning_past_the_request_bound_is_not_replayed_and_the_oldest_stays(
+) -> Result<(), String> {
     let fixture = Fixture::new("rr-bound")?;
     // 60 KiB items: seventeen fit the 1 MiB bound, the eighteenth does not.
     let each = 60 * 1024;
@@ -137,7 +141,7 @@ fn rr_reasoning_past_the_request_bound_is_not_replayed_and_the_oldest_stays() ->
     let items: Vec<String> = (0..=fit)
         .map(|index| item(&format!("rs_rr_{index:02}"), each))
         .collect();
-    reasoning_exchange(&fixture, &items)?;
+    reasoning_exchange(&fixture, &items).await?;
     let input = fixture
         .continuation(fixture.input.clone())?
         .request_input("use the tool", true)?;
@@ -153,10 +157,10 @@ fn rr_reasoning_past_the_request_bound_is_not_replayed_and_the_oldest_stays() ->
     Ok(())
 }
 
-#[test]
-fn rr_reasoning_a_summary_covers_is_not_replayed() -> Result<(), String> {
+#[tokio::test]
+async fn rr_reasoning_a_summary_covers_is_not_replayed() -> Result<(), String> {
     let fixture = Fixture::new("rr-summary")?;
-    reasoning_exchange(&fixture, &[item("rs_rr_0", 16)])?;
+    reasoning_exchange(&fixture, &[item("rs_rr_0", 16)]).await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     assert_eq!(
         reasoning(&continuation.request_input("use the tool", true)?).len(),

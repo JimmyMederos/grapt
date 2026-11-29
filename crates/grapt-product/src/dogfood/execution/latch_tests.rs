@@ -323,8 +323,8 @@ fn a_ceiling_sized_delta_of_worst_case_text_fits_one_live_event() -> Result<(), 
     Ok(())
 }
 
-#[test]
-fn a_hosted_tool_publishes_its_committed_v2_opening_and_terminal(
+#[tokio::test]
+async fn a_hosted_tool_publishes_its_committed_v2_opening_and_terminal(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use grapt_runtime::AttemptOwner as _;
     struct Profile(PathBuf);
@@ -354,39 +354,47 @@ fn a_hosted_tool_publishes_its_committed_v2_opening_and_terminal(
         StepNumber::new(1).ok_or("step")?,
         None,
     )?;
-    owner.commit(DurableFact::AttemptStarted {
-        attempt: PhysicalAttemptId::new("pat_hosted_publication").ok_or("attempt")?,
-    })?;
+    owner
+        .commit(DurableFact::AttemptStarted {
+            attempt: PhysicalAttemptId::new("pat_hosted_publication").ok_or("attempt")?,
+        })
+        .await?;
     let call = ToolCallId::new("ws_live_publication").ok_or("call")?;
-    owner.commit(DurableFact::Fragment {
-        fragment: Box::new(AttemptFragment::ToolCalled {
-            call: call.clone(),
-            tool: "web_search".into(),
-            input: r#"{"query":"fixture"}"#.into(),
-            execution: grapt_types::ToolExecution::ProviderHosted,
-            state: grapt_provider::AdapterState::none(),
-        }),
-    })?;
+    owner
+        .commit(DurableFact::Fragment {
+            fragment: Box::new(AttemptFragment::ToolCalled {
+                call: call.clone(),
+                tool: "web_search".into(),
+                input: r#"{"query":"fixture"}"#.into(),
+                execution: grapt_types::ToolExecution::ProviderHosted,
+                state: grapt_provider::AdapterState::none(),
+            }),
+        })
+        .await?;
     assert_eq!(
         publication.take(&session),
         None,
         "hosted opening refused publication"
     );
     let output = owner.capture_hosted_output("provider-hosted result")?;
-    owner.commit(DurableFact::ToolTerminal {
-        call,
-        outcome: ToolTerminalOutcome::Completed {
-            output: Some(output),
-        },
-    })?;
+    owner
+        .commit(DurableFact::ToolTerminal {
+            call,
+            outcome: ToolTerminalOutcome::Completed {
+                output: Some(output),
+            },
+        })
+        .await?;
     assert_eq!(
         publication.take(&session),
         None,
         "hosted terminal refused publication"
     );
-    owner.commit(DurableFact::StepEnded {
-        finish: grapt_provider::FinishReason::Stop,
-    })?;
+    owner
+        .commit(DurableFact::StepEnded {
+            finish: grapt_provider::FinishReason::Stop,
+        })
+        .await?;
     drop(owner);
     // Closing this test subscriber drains already queued frames and makes
     // missing publication fail without waiting for a future producer.

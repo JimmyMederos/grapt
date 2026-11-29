@@ -121,6 +121,7 @@ impl LiveApplication {
         // A busy Queue has its own WakeSlots owner waiting behind this task.
         // Finish this execution before that owner can promote and run it.
         // Steers still join at every safe boundary of the original task.
+        drain.runtime.ensure_usable()?;
         if drain.promoted && boundary == Boundary::Idle {
             return Ok(None);
         }

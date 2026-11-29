@@ -2,7 +2,7 @@
 use super::recent::raw_conn;
 use super::*;
 
-fn failed(
+async fn failed(
     label: &str,
     tool: &str,
     execution: ToolExecution,
@@ -30,6 +30,7 @@ fn failed(
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("pat_image_failure").ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.reason)?;
     let call = ToolCallId::new("call_image_failure").ok_or("call")?;
     owner
@@ -42,6 +43,7 @@ fn failed(
                 state: AdapterState::none(),
             }),
         })
+        .await
         .map_err(|error| error.reason)?;
     let captured = fixture
         .artifacts()?
@@ -62,11 +64,13 @@ fn failed(
                 detail: Some(detail),
             },
         })
+        .await
         .map_err(|error| error.reason)?;
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::ToolCalls,
         })
+        .await
         .map_err(|error| error.reason)?;
     drop(owner);
     Ok(fixture)
@@ -84,8 +88,8 @@ fn public(fixture: &Fixture) -> Result<serde_json::Value, String> {
     serde_json::from_str(&raw).map_err(|error| error.to_string())
 }
 
-#[test]
-fn native_image_causes_are_safe_without_permission_records() -> Result<(), String> {
+#[tokio::test]
+async fn native_image_causes_are_safe_without_permission_records() -> Result<(), String> {
     let cause = format!(
         "image decoder refused input: {}",
         "PRIVATE_PIXELS秘密".repeat(512)
@@ -95,7 +99,8 @@ fn native_image_causes_are_safe_without_permission_records() -> Result<(), Strin
         "view_image",
         ToolExecution::Local,
         &cause,
-    )?;
+    )
+    .await?;
     let value = public(&fixture)?;
     let text = value["content"][0]["text"]
         .as_str()
@@ -108,9 +113,9 @@ fn native_image_causes_are_safe_without_permission_records() -> Result<(), Strin
     Ok(())
 }
 
-#[test]
-fn legacy_foreign_and_hosted_image_lookalikes_do_not_disclose_failure_details() -> Result<(), String>
-{
+#[tokio::test]
+async fn legacy_foreign_and_hosted_image_lookalikes_do_not_disclose_failure_details(
+) -> Result<(), String> {
     for (name, execution, legacy) in [
         ("mcp.foreign.view_image", ToolExecution::Local, false),
         ("view_image", ToolExecution::ProviderHosted, false),
@@ -121,7 +126,8 @@ fn legacy_foreign_and_hosted_image_lookalikes_do_not_disclose_failure_details() 
             name,
             execution,
             "image decoder refused input: PRIVATE_RECEIPT secode-image-v1 BASE64_PIXELS",
-        )?;
+        )
+        .await?;
         if legacy {
             let conn = raw_conn(&fixture)?;
             conn.execute("UPDATE event SET type='session.tool.input.started.1', data=json_remove(data,'$.execution') WHERE type='session.tool.input.started.2'", []).map_err(|error| error.to_string())?;
@@ -136,15 +142,17 @@ fn legacy_foreign_and_hosted_image_lookalikes_do_not_disclose_failure_details() 
     Ok(())
 }
 
-#[test]
-fn missing_corrupt_and_contradictory_image_provenance_cannot_become_native() -> Result<(), String> {
+#[tokio::test]
+async fn missing_corrupt_and_contradictory_image_provenance_cannot_become_native(
+) -> Result<(), String> {
     for mutation in ["missing", "executor", "unknown", "permission"] {
         let fixture = failed(
             "image-invalid-provenance",
             "view_image",
             ToolExecution::Local,
             "PRIVATE_IMAGE_CAUSE",
-        )?;
+        )
+        .await?;
         if mutation == "permission" {
             fixture.ask_permission_for(
                 "evt_image_wrong_permission",
@@ -186,14 +194,15 @@ fn missing_corrupt_and_contradictory_image_provenance_cannot_become_native() -> 
     Ok(())
 }
 
-#[test]
-fn legacy_native_image_with_a_recorded_read_still_has_safe_detail() -> Result<(), String> {
+#[tokio::test]
+async fn legacy_native_image_with_a_recorded_read_still_has_safe_detail() -> Result<(), String> {
     let fixture = failed(
         "image-legacy-read",
         "view_image",
         ToolExecution::Local,
         "image container is truncated or corrupt",
-    )?;
+    )
+    .await?;
     fixture.ask_permission_for(
         "evt_image_legacy_read",
         "per_image_legacy_read",

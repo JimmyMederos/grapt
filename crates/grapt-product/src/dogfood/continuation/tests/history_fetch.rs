@@ -1,10 +1,13 @@
 use super::*;
 
-#[test]
-fn history_fetch_ignores_listing_cursor_and_preserves_exact_output_scope() -> Result<(), String> {
+#[tokio::test]
+async fn history_fetch_ignores_listing_cursor_and_preserves_exact_output_scope(
+) -> Result<(), String> {
     let fixture = Fixture::new("history-fetch-cursor")?;
     let output = format!("{}é-tail", "a".repeat(65_535));
-    fixture.record_exchange_output(true, false, false, READ_TOOL, "read", output.as_bytes())?;
+    fixture
+        .record_exchange_output(true, false, false, READ_TOOL, "read", output.as_bytes())
+        .await?;
     let call = ToolCallId::new("call_d2a_read").ok_or("call")?;
     let fetch = |session: &SessionId, call: &ToolCallId, cursor, offset| {
         history(

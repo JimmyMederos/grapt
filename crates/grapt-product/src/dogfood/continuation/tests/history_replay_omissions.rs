@@ -5,10 +5,10 @@
 //! reader keeps refusing rather than guessing which exchange to drop.
 use super::*;
 
-#[test]
-fn a_terminal_before_its_call_still_refuses_recent_projection() -> Result<(), String> {
+#[tokio::test]
+async fn a_terminal_before_its_call_still_refuses_recent_projection() -> Result<(), String> {
     let fixture = Fixture::new("replay-retrograde-result")?;
-    fixture.record_exchange()?;
+    fixture.record_exchange().await?;
     let connection = recent::raw_conn(&fixture)?;
     let position = |kind: &str| -> Result<i64, String> {
         connection

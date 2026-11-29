@@ -11,37 +11,55 @@ impl grapt_store::commit_executor::CommitExecutor for Commits {
     }
 }
 
-#[test]
-fn native_tool_replay_and_input_commit_atomically_with_identity(
-) -> Result<(), Box<dyn std::error::Error>> {
-    for refuse in [false, true] {
-        assert_tool_replay_commit(refuse)?;
-    }
-    Ok(())
-}
-
-fn assert_tool_replay_commit(refuse: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let scratch = Scratch::new("native-tool-replay");
-    let store = store();
-    let clock = FrozenClock;
-    let ids = CountingIds::default();
+/// An owner whose sink reads committed coordinates back from `store`, with
+/// its first attempt open.
+async fn opened<'a>(
+    scratch: &Scratch,
+    store: &Arc<Mutex<EventStore>>,
+    clock: &'a FrozenClock,
+    ids: &'a CountingIds,
+    name: &str,
+) -> Result<
+    DurableAttemptOwner<'a, FilesystemArtifactStore, CoordinateSink>,
+    Box<dyn std::error::Error>,
+> {
     let sink = CoordinateSink {
-        store: Arc::clone(&store),
+        store: Arc::clone(store),
         notices: Vec::new(),
     };
     let mut owner = DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        Arc::clone(store),
         scratch.artifacts(),
-        &clock,
-        &ids,
+        clock,
+        ids,
         sink,
         session(),
         step(1),
         None,
     )?;
-    owner.commit(DurableFact::AttemptStarted {
-        attempt: attempt("native-tool-replay"),
-    })?;
+    owner
+        .commit(DurableFact::AttemptStarted {
+            attempt: attempt(name),
+        })
+        .await?;
+    Ok(owner)
+}
+
+#[tokio::test]
+async fn native_tool_replay_and_input_commit_atomically_with_identity(
+) -> Result<(), Box<dyn std::error::Error>> {
+    for refuse in [false, true] {
+        assert_tool_replay_commit(refuse).await?;
+    }
+    Ok(())
+}
+
+async fn assert_tool_replay_commit(refuse: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let scratch = Scratch::new("native-tool-replay");
+    let store = store();
+    let clock = FrozenClock;
+    let ids = CountingIds::default();
+    let mut owner = opened(&scratch, &store, &clock, &ids, "native-tool-replay").await?;
     let _fault = if refuse {
         let mut guard = store.lock().map_err(|_| "store lock")?;
         Some(commit_fault::CommitFault::install(
@@ -60,15 +78,17 @@ fn assert_tool_replay_commit(refuse: bool) -> Result<(), Box<dyn std::error::Err
         .install_commit_executor(commits.clone());
     let replay = r#"{"functionCall":{"id":"signed-call","name":"read","args":{}},"thoughtSignature":"synthetic-signature"}"#;
     let input = r#"{"path":"example.txt"}"#;
-    let result = owner.commit(DurableFact::Fragment {
-        fragment: Box::new(AttemptFragment::ToolCalled {
-            call: ToolCallId::new("signed-call").ok_or("call")?,
-            tool: "read".into(),
-            input: input.into(),
-            execution: grapt_types::ToolExecution::Local,
-            state: AdapterState::retain(replay)?,
-        }),
-    });
+    let result = owner
+        .commit(DurableFact::Fragment {
+            fragment: Box::new(AttemptFragment::ToolCalled {
+                call: ToolCallId::new("signed-call").ok_or("call")?,
+                tool: "read".into(),
+                input: input.into(),
+                execution: grapt_types::ToolExecution::Local,
+                state: AdapterState::retain(replay)?,
+            }),
+        })
+        .await;
     assert_eq!(result.is_err(), refuse);
     let persisted = rows(&store);
     let identities: Vec<_> = persisted
@@ -122,8 +142,8 @@ fn assert_tool_replay_commit(refuse: bool) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 
-#[test]
-fn tool_identity_and_input_commit_together_or_neither_is_published(
+#[tokio::test]
+async fn tool_identity_and_input_commit_together_or_neither_is_published(
 ) -> Result<(), Box<dyn std::error::Error>> {
     for execution in [
         grapt_types::ToolExecution::Local,
@@ -136,23 +156,7 @@ fn tool_identity_and_input_commit_together_or_neither_is_published(
         let store = store();
         let clock = FrozenClock;
         let ids = CountingIds::default();
-        let sink = CoordinateSink {
-            store: Arc::clone(&store),
-            notices: Vec::new(),
-        };
-        let mut owner = DurableAttemptOwner::elect(
-            Arc::clone(&store),
-            scratch.artifacts(),
-            &clock,
-            &ids,
-            sink,
-            session(),
-            step(1),
-            None,
-        )?;
-        owner.commit(DurableFact::AttemptStarted {
-            attempt: attempt("tool-segment"),
-        })?;
+        let mut owner = opened(&scratch, &store, &clock, &ids, "tool-segment").await?;
         let call = ToolCallId::new("segment-call").ok_or("call")?;
         let fact = DurableFact::Fragment {
             fragment: Box::new(AttemptFragment::ToolCalled {
@@ -172,7 +176,7 @@ fn tool_identity_and_input_commit_together_or_neither_is_published(
                 0,
             )?
         };
-        assert!(owner.commit(fact.clone()).is_err());
+        assert!(owner.commit(fact.clone()).await.is_err());
         let refused = rows(&store);
         assert!(!refused
             .iter()
@@ -191,7 +195,7 @@ fn tool_identity_and_input_commit_together_or_neither_is_published(
             .lock()
             .map_err(|_| "store lock poisoned")?
             .install_commit_executor(commits.clone());
-        owner.commit(fact)?;
+        owner.commit(fact).await?;
         assert_eq!(
             commits.0.load(Ordering::SeqCst),
             1,
@@ -215,8 +219,8 @@ fn tool_identity_and_input_commit_together_or_neither_is_published(
     Ok(())
 }
 
-#[test]
-fn text_and_replay_remain_atomic_when_the_commit_is_vetoed(
+#[tokio::test]
+async fn text_and_replay_remain_atomic_when_the_commit_is_vetoed(
 ) -> Result<(), Box<dyn std::error::Error>> {
     for refuse in [false, true] {
         let scratch = Scratch::new("text-replay");
@@ -233,11 +237,13 @@ fn text_and_replay_remain_atomic_when_the_commit_is_vetoed(
             step(1),
             None,
         )?;
-        owner.commit(DurableFact::AttemptStarted {
-            attempt: attempt("text-replay"),
-        })?;
-        owner.commit(text_opened(0))?;
-        owner.commit(text_delta(0, "cited text"))?;
+        owner
+            .commit(DurableFact::AttemptStarted {
+                attempt: attempt("text-replay"),
+            })
+            .await?;
+        owner.commit(text_opened(0)).await?;
+        owner.commit(text_delta(0, "cited text")).await?;
         let _fault = if refuse {
             let mut guard = store.lock().map_err(|_| "store lock")?;
             Some(commit_fault::CommitFault::install(
@@ -254,12 +260,14 @@ fn text_and_replay_remain_atomic_when_the_commit_is_vetoed(
             .lock()
             .map_err(|_| "store lock")?
             .install_commit_executor(commits.clone());
-        let result = owner.commit(DurableFact::Fragment {
-            fragment: Box::new(AttemptFragment::TextClosed {
-                block: BlockOrdinal::new(0),
-                state: AdapterState::retain("native cited text replay")?,
-            }),
-        });
+        let result = owner
+            .commit(DurableFact::Fragment {
+                fragment: Box::new(AttemptFragment::TextClosed {
+                    block: BlockOrdinal::new(0),
+                    state: AdapterState::retain("native cited text replay")?,
+                }),
+            })
+            .await;
         assert_eq!(result.is_err(), refuse);
         let content: Vec<_> = rows(&store)
             .into_iter()
@@ -280,16 +288,28 @@ fn text_and_replay_remain_atomic_when_the_commit_is_vetoed(
     Ok(())
 }
 
-#[test]
-fn reasoning_and_opaque_replay_close_in_one_atomic_segment(
+#[tokio::test]
+async fn reasoning_and_opaque_replay_close_in_one_atomic_segment(
 ) -> Result<(), Box<dyn std::error::Error>> {
     for (refuse, visible) in [(false, false), (true, false), (false, true), (true, true)] {
-        assert_reasoning_segment(refuse, visible)?;
+        assert_reasoning_segment(refuse, visible).await?;
     }
     Ok(())
 }
 
-fn assert_reasoning_segment(refuse: bool, visible: bool) -> Result<(), Box<dyn std::error::Error>> {
+/// Commit a closed text block ahead of the reasoning.
+async fn visible_prefix(
+    owner: &mut DurableAttemptOwner<'_, FilesystemArtifactStore, CoordinateSink>,
+) -> Result<(), crate::owner::OwnerError> {
+    owner.commit(text_opened(0)).await?;
+    owner.commit(text_delta(0, "visible prefix")).await?;
+    owner.commit(text_closed(0)).await
+}
+
+async fn assert_reasoning_segment(
+    refuse: bool,
+    visible: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new(if refuse {
         "reasoning-segment-refused"
     } else {
@@ -298,27 +318,9 @@ fn assert_reasoning_segment(refuse: bool, visible: bool) -> Result<(), Box<dyn s
     let store = store();
     let clock = FrozenClock;
     let ids = CountingIds::default();
-    let sink = CoordinateSink {
-        store: Arc::clone(&store),
-        notices: Vec::new(),
-    };
-    let mut owner = DurableAttemptOwner::elect(
-        Arc::clone(&store),
-        scratch.artifacts(),
-        &clock,
-        &ids,
-        sink,
-        session(),
-        step(1),
-        None,
-    )?;
-    owner.commit(DurableFact::AttemptStarted {
-        attempt: attempt("reasoning-segment"),
-    })?;
+    let mut owner = opened(&scratch, &store, &clock, &ids, "reasoning-segment").await?;
     if visible {
-        owner.commit(text_opened(0))?;
-        owner.commit(text_delta(0, "visible prefix"))?;
-        owner.commit(text_closed(0))?;
+        visible_prefix(&mut owner).await?;
     }
     let contents_before = rows(&store)
         .iter()
@@ -326,8 +328,10 @@ fn assert_reasoning_segment(refuse: bool, visible: bool) -> Result<(), Box<dyn s
         .count();
     let ordinal_before = owner.next_ordinal;
     let block = if visible { 1 } else { 0 };
-    owner.commit(reasoning_opened(block))?;
-    owner.commit(reasoning_delta(block, "reasoning text"))?;
+    owner.commit(reasoning_opened(block)).await?;
+    owner
+        .commit(reasoning_delta(block, "reasoning text"))
+        .await?;
     let notices_before = owner.sink.notices.len();
     let _fault = if refuse {
         let mut guard = store.lock().map_err(|_| "store lock poisoned")?;
@@ -345,12 +349,14 @@ fn assert_reasoning_segment(refuse: bool, visible: bool) -> Result<(), Box<dyn s
         .lock()
         .map_err(|_| "store lock poisoned")?
         .install_commit_executor(commits.clone());
-    let result = owner.commit(DurableFact::Fragment {
-        fragment: Box::new(AttemptFragment::ReasoningClosed {
-            block: BlockOrdinal::new(block),
-            state: AdapterState::retain("opaque fixture replay")?,
-        }),
-    });
+    let result = owner
+        .commit(DurableFact::Fragment {
+            fragment: Box::new(AttemptFragment::ReasoningClosed {
+                block: BlockOrdinal::new(block),
+                state: AdapterState::retain("opaque fixture replay")?,
+            }),
+        })
+        .await;
     let result = if visible {
         result
     } else {
@@ -392,8 +398,8 @@ fn assert_reasoning_segment(refuse: bool, visible: bool) -> Result<(), Box<dyn s
     Ok(())
 }
 
-#[test]
-fn a_blocked_checkpoint_cannot_lose_committed_tool_input_owner_state(
+#[tokio::test]
+async fn a_blocked_checkpoint_cannot_lose_committed_tool_input_owner_state(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new("tool-reader-segment");
     std::fs::create_dir_all(&scratch.0)?;
@@ -401,23 +407,7 @@ fn a_blocked_checkpoint_cannot_lose_committed_tool_input_owner_state(
     let store = Arc::new(Mutex::new(EventStore::open(&path, "tool-reader")?));
     let clock = FrozenClock;
     let ids = CountingIds::default();
-    let sink = CoordinateSink {
-        store: Arc::clone(&store),
-        notices: Vec::new(),
-    };
-    let mut owner = DurableAttemptOwner::elect(
-        Arc::clone(&store),
-        scratch.artifacts(),
-        &clock,
-        &ids,
-        sink,
-        session(),
-        step(1),
-        None,
-    )?;
-    owner.commit(DurableFact::AttemptStarted {
-        attempt: attempt("tool-reader"),
-    })?;
+    let mut owner = opened(&scratch, &store, &clock, &ids, "tool-reader").await?;
     let reader = rusqlite::Connection::open(&path)?;
     reader.execute_batch("BEGIN; SELECT * FROM event")?;
     store
@@ -426,15 +416,17 @@ fn a_blocked_checkpoint_cannot_lose_committed_tool_input_owner_state(
         .connection()
         .busy_timeout(std::time::Duration::ZERO)?;
     let call = ToolCallId::new("reader-call").ok_or("call")?;
-    owner.commit(DurableFact::Fragment {
-        fragment: Box::new(AttemptFragment::ToolCalled {
-            call,
-            tool: "shell".into(),
-            input: r#"{"command":"echo reader"}"#.into(),
-            execution: grapt_types::ToolExecution::Local,
-            state: AdapterState::none(),
-        }),
-    })?;
+    owner
+        .commit(DurableFact::Fragment {
+            fragment: Box::new(AttemptFragment::ToolCalled {
+                call,
+                tool: "shell".into(),
+                input: r#"{"command":"echo reader"}"#.into(),
+                execution: grapt_types::ToolExecution::Local,
+                state: AdapterState::none(),
+            }),
+        })
+        .await?;
     assert_ne!(owner.next_ordinal, ContentOrdinal::FIRST);
     assert_eq!(owner.sink.notices.len(), 1);
     let old: i64 = reader.query_row(

@@ -1,10 +1,10 @@
 //! Reported context ceiling across schema refreshes and compaction.
 use super::*;
 
-#[test]
+#[tokio::test]
 #[expect(clippy::too_many_lines, reason = "legacy")]
-fn provider_reported_context_compacts_at_ninety_percent_before_the_next_call() -> Result<(), String>
-{
+async fn provider_reported_context_compacts_at_ninety_percent_before_the_next_call(
+) -> Result<(), String> {
     use grapt_provider::ProtocolFamily;
     for family in [
         ProtocolFamily::ChatGptCodex,
@@ -22,7 +22,7 @@ fn provider_reported_context_compacts_at_ninety_percent_before_the_next_call() -
                 // `auto: false` turns the proactive ceiling off.
                 let compact = compact && auto;
                 let fixture = seeded(&format!("early-compact-{family:?}-{output}"))?;
-                fixture.record_exchange()?;
+                fixture.record_exchange().await?;
                 let targets = crate::dogfood::production::tests::projection_targets_with_window(
                     family, 1_000_000,
                 )?;
@@ -56,7 +56,7 @@ fn provider_reported_context_compacts_at_ninety_percent_before_the_next_call() -
                     )
                     .map_err(|error| error.detail)?;
                 assert_eq!(plan.context_admission(&first), Ok(None));
-                let attempt = usage_step_output(&fixture, 2, 850_000, output)?;
+                let attempt = usage_step_output(&fixture, 2, 850_000, output).await?;
                 plan.admitted(&attempt);
                 assert_eq!(
                     fixture

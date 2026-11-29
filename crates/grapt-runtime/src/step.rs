@@ -679,7 +679,7 @@ impl<O: AttemptOwner> AttemptOwner for ProgressOwner<O> {
         self.inner.capture_diagnostic_detail(text)
     }
 
-    fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
+    async fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
         let provider_finished = matches!(
             &fact,
             DurableFact::Fragment { fragment }
@@ -688,7 +688,7 @@ impl<O: AttemptOwner> AttemptOwner for ProgressOwner<O> {
                     | grapt_provider::AttemptFragment::ProviderFailure { .. })
         );
         // Signal only on success: a refused commit is not progress.
-        self.inner.commit(fact)?;
+        self.inner.commit(fact).await?;
         if provider_finished {
             self.provider_finished.store(true, Ordering::Relaxed);
         }

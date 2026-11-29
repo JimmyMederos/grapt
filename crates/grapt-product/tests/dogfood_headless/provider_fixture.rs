@@ -637,6 +637,14 @@ pub(super) fn process_journey_custody() -> std::sync::MutexGuard<'static, ()> {
     }
 }
 
+/// Run a durable owner's seeding to completion on this thread. A journey
+/// holds its process custody, a std guard, so it never awaits.
+pub(super) fn seed_now<T>(work: impl std::future::Future<Output = T>) -> std::io::Result<T> {
+    Ok(tokio::runtime::Builder::new_current_thread()
+        .build()?
+        .block_on(work))
+}
+
 /// Wait for `lock`, bounded per HAND-OFF rather than in total.
 ///
 /// Journeys queue on one custody lock, so the last waiter's total wait grows

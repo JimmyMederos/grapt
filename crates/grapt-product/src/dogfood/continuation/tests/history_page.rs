@@ -26,7 +26,7 @@ const STEPS: u32 = 30;
 
 /// A real application over a Session of one prompt and [`STEPS`] assistant
 /// text Steps.
-fn long_session(
+async fn long_session(
     label: &str,
 ) -> Result<
     (
@@ -67,7 +67,7 @@ fn long_session(
     .map_err(|error| error.to_string())?;
     promote_test_input(&app.inbox, &fixture.session, &fixture.input, "use the tool")?;
     for step in 1..=STEPS {
-        text_step(&app, &fixture, step)?;
+        text_step(&app, &fixture, step).await?;
     }
     // Admit this Session before tests inject page-local corruption.
     crate::dogfood::context::session_record(&app, &fixture.session)
@@ -77,7 +77,7 @@ fn long_session(
 
 /// Commit one assistant text Step, `answer {step}`, to the application's
 /// Session.
-fn text_step(
+async fn text_step(
     app: &crate::dogfood::ServerApplication,
     fixture: &Fixture,
     step: u32,
@@ -103,6 +103,7 @@ fn text_step(
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new(format!("pat_page_{step}")).ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.to_string())?;
     let block = grapt_provider::BlockOrdinal::new(0);
     for fragment in [
@@ -124,12 +125,14 @@ fn text_step(
             .commit(DurableFact::Fragment {
                 fragment: Box::new(fragment),
             })
+            .await
             .map_err(|error| error.to_string())?;
     }
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::Stop,
         })
+        .await
         .map_err(|error| error.to_string())?;
     Ok(())
 }
@@ -162,9 +165,9 @@ fn ids(page: &serde_json::Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-#[test]
-fn a_one_row_page_of_a_long_history_renders_only_its_row() -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("history-page-cost")?;
+#[tokio::test]
+async fn a_one_row_page_of_a_long_history_renders_only_its_row() -> Result<(), String> {
+    let (fixture, app, _driver) = long_session("history-page-cost").await?;
     let (full, _) = page(&app, &fixture.session, json!({"limit":"200","order":"asc"}))?;
     let all = ids(&full);
     assert!(
@@ -209,9 +212,9 @@ fn a_one_row_page_of_a_long_history_renders_only_its_row() -> Result<(), String>
 
 /// A row that cannot be rendered refuses only the pages
 /// that include it, and names itself there.
-#[test]
-fn a_corrupt_row_refuses_only_its_pages_by_name() -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("history-page-corrupt")?;
+#[tokio::test]
+async fn a_corrupt_row_refuses_only_its_pages_by_name() -> Result<(), String> {
+    let (fixture, app, _driver) = long_session("history-page-corrupt").await?;
     let oldest = {
         let inbox = lock(&app.inbox);
         SessionHistoryStore::over(inbox.store())
@@ -260,9 +263,9 @@ fn a_corrupt_row_refuses_only_its_pages_by_name() -> Result<(), String> {
 /// A compaction row's public `recent` needs only the
 /// lineage at and before it. A later compaction that cannot be read refuses
 /// only the pages that reach it, by name; earlier pages still read.
-#[test]
-fn a_later_unreadable_compaction_spares_earlier_pages() -> Result<(), String> {
-    let (mut fixture, app, _driver) = long_session("history-page-lineage")?;
+#[tokio::test]
+async fn a_later_unreadable_compaction_spares_earlier_pages() -> Result<(), String> {
+    let (mut fixture, app, _driver) = long_session("history-page-lineage").await?;
     // The fixture's continuation compacts the application's own Session.
     fixture.inbox = Some(Arc::clone(&app.inbox));
     fixture.artifacts = Some(Arc::new(
@@ -275,7 +278,7 @@ fn a_later_unreadable_compaction_spares_earlier_pages() -> Result<(), String> {
     ));
     for round in 0..2u32 {
         if round > 0 {
-            text_step(&app, &fixture, STEPS + round)?;
+            text_step(&app, &fixture, STEPS + round).await?;
         }
         let id = grapt_types::CompactionId::new(format!("hp-lineage-{round}")).ok_or("id")?;
         let selected = fixture
@@ -354,9 +357,9 @@ fn a_later_unreadable_compaction_spares_earlier_pages() -> Result<(), String> {
 
 /// A later tool's prefetched failure must not supersede an earlier row's own
 /// artifact refusal. Both pages still name the first unreadable selected row.
-#[test]
-fn br_h_prefetched_tool_refusals_wait_for_their_selected_row() -> Result<(), String> {
-    let (fixture, app, _driver) = long_session("history-batch-error-order")?;
+#[tokio::test]
+async fn br_h_prefetched_tool_refusals_wait_for_their_selected_row() -> Result<(), String> {
+    let (fixture, app, _driver) = long_session("history-batch-error-order").await?;
     let artifacts = FilesystemArtifactStore::open(
         fixture._scratch.0.join("dogfood-artifacts"),
         crate::dogfood::PRODUCTION_ARTIFACT_KEY.to_vec(),
@@ -378,6 +381,7 @@ fn br_h_prefetched_tool_refusals_wait_for_their_selected_row() -> Result<(), Str
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("pat_batch_precedence").ok_or("attempt")?,
         })
+        .await
         .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::Fragment {
@@ -389,11 +393,13 @@ fn br_h_prefetched_tool_refusals_wait_for_their_selected_row() -> Result<(), Str
                 state: AdapterState::none(),
             }),
         })
+        .await
         .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::StepEnded {
             finish: FinishReason::ToolCalls,
         })
+        .await
         .map_err(|error| error.to_string())?;
     drop(owner);
     let history = app.message_history(&fixture.session)?;
@@ -445,10 +451,11 @@ mod lifetime;
 #[path = "history_omissions.rs"]
 mod omissions;
 
-#[test]
-fn model_history_recovers_public_chunks_and_refuses_foreign_coordinates() -> Result<(), String> {
+#[tokio::test]
+async fn model_history_recovers_public_chunks_and_refuses_foreign_coordinates() -> Result<(), String>
+{
     use crate::dogfood::tools::read_history::{read, Request};
-    let (fixture, app, _driver) = long_session("model-history")?;
+    let (fixture, app, _driver) = long_session("model-history").await?;
     let first: serde_json::Value = serde_json::from_slice(&read(
         &app,
         &fixture.session,
@@ -542,9 +549,10 @@ fn model_history_recovers_public_chunks_and_refuses_foreign_coordinates() -> Res
     Ok(())
 }
 
-#[test]
-fn compaction_history_exposes_only_supplied_admission_token_estimates() -> Result<(), String> {
-    let (mut fixture, app, _driver) = long_session("history-compaction-estimates")?;
+#[tokio::test]
+async fn compaction_history_exposes_only_supplied_admission_token_estimates() -> Result<(), String>
+{
+    let (mut fixture, app, _driver) = long_session("history-compaction-estimates").await?;
     fixture.inbox = Some(Arc::clone(&app.inbox));
     fixture.artifacts = Some(Arc::new(
         FilesystemArtifactStore::open(
@@ -564,7 +572,7 @@ fn compaction_history_exposes_only_supplied_admission_token_estimates() -> Resul
     .enumerate()
     {
         if round > 0 {
-            text_step(&app, &fixture, STEPS + round as u32)?;
+            text_step(&app, &fixture, STEPS + round as u32).await?;
         }
         let id = grapt_types::CompactionId::new(format!("history-estimate-{round}")).ok_or("id")?;
         let mut selected = fixture
