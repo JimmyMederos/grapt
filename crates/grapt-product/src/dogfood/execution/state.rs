@@ -1,13 +1,17 @@
-//! Execution exposes only its confirmation port to session read projection.
-use super::*;
+//! Read live execution state through its durable confirmation boundary.
+use grapt_types::{ExecutionId, SessionId};
 use serde_json::{Map, Value};
-impl crate::dogfood::ExecutionBackend {
+
+use super::LiveExecutor;
+use crate::dogfood::session_status;
+
+impl LiveExecutor {
     pub(in crate::dogfood) fn session_state_fields(
         &self,
         connection: &rusqlite::Connection,
         session: &SessionId,
     ) -> Map<String, Value> {
-        crate::dogfood::session_status::state_fields(&self.0.active, connection, session, None)
+        session_status::state_fields(&self.active, connection, session, None)
     }
 
     pub(in crate::dogfood) fn active_state_row(
@@ -16,12 +20,8 @@ impl crate::dogfood::ExecutionBackend {
         session: &SessionId,
         execution: &ExecutionId,
     ) -> Value {
-        let mut fields = crate::dogfood::session_status::state_fields(
-            &self.0.active,
-            connection,
-            session,
-            Some(execution),
-        );
+        let mut fields =
+            session_status::state_fields(&self.active, connection, session, Some(execution));
         fields.insert("type".into(), serde_json::json!("running"));
         fields.insert("executionID".into(), serde_json::json!(execution.as_str()));
         Value::Object(fields)

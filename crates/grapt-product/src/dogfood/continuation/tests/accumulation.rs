@@ -302,7 +302,7 @@ fn pre_compaction_unresolved_effects_still_quarantine_after_restart() -> Result<
             continue;
         }
         let error = request.err().ok_or("unresolved effect was ignored")?;
-        assert_eq!(error, super::super::queries::ORPHANED_REFUSAL);
+        assert_eq!(error, crate::dogfood::orphaned_effects::ORPHANED_REFUSAL);
     }
     Ok(())
 }

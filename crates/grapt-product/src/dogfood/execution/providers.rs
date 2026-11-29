@@ -182,7 +182,7 @@ fn opener(
                 family,
                 deadlines,
                 budget,
-                EndpointConfig::new()
+                grapt_provider::EndpointConfig::new()
                     .with_attempt_override(fixture)
                     .with_cloudflare(scope.clone()),
                 target.route().clone(),
@@ -199,7 +199,7 @@ fn opener(
                 family,
                 deadlines,
                 budget,
-                EndpointConfig::new()
+                grapt_provider::EndpointConfig::new()
                     .with_attempt_override(base.as_str())
                     .with_messages_auth(grapt_provider::MessagesAuthMode::Bearer),
                 target.route().clone(),

@@ -138,7 +138,7 @@ impl SessionStatusEmitter {
         let recovery = match grapt_service_state::recover(
             store,
             &grapt_types::DeterministicAuthorities::new(clock, ids),
-            crate::dogfood::MAX_ACTIVE_EXECUTIONS,
+            crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS,
             first,
         ) {
             Ok(recovery) => recovery,

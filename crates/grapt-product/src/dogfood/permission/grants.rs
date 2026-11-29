@@ -26,12 +26,6 @@ fn session_record(
         })
 }
 
-fn terminals(
-    application: &ServerApplication,
-) -> std::sync::Arc<super::super::tools::TerminalRegistry> {
-    application.executor.0.terminals()
-}
-
 pub(crate) fn list(
     application: &ServerApplication,
     session: SessionId,
@@ -57,7 +51,8 @@ pub(crate) fn list(
             data.push(json!({"scope":"project","resource":resource}));
         }
     }
-    for grant in terminals(application)
+    for grant in application
+        .executor
         .running_write_grants(&session)
         .map_err(failure)?
     {
@@ -173,7 +168,8 @@ pub(crate) fn revoke(
             }
             Ok(more)
         })();
-        let cleanup = terminals(&application)
+        let cleanup = application
+            .executor
             .revoke_write_grant(
                 &record.project,
                 (scope != SandboxGrantScopeDto::Project).then_some(&session),

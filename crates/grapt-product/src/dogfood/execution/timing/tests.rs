@@ -149,8 +149,8 @@ fn artifact_sync_boundaries_include_duplicate_object_but_not_duplicate_metadata(
 #[tokio::test]
 async fn stopped_stderr_drops_samples_and_releases_session_wake(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use super::super::wake_custody::WakeSlots;
-    use crate::dogfood::prompt_driver::Started;
+    use crate::dogfood::execution_started::Started;
+    use crate::dogfood::wake_custody::WakeSlots;
     use std::io::Read;
     let (mut reader, writer) = std::io::pipe()?;
     let (context, mut samples) = context()?;

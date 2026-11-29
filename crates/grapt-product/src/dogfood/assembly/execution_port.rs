@@ -1,0 +1,212 @@
+//! Adapt the live executor to the application's execution interface.
+use grapt_api::SealedPrincipal;
+use grapt_artifact::FilesystemArtifactStore;
+use grapt_platform::PreparedProviderInputs;
+use grapt_runtime::supervisor::BoxFuture;
+use grapt_types::{
+    AgentId, ExecutionId, MessageId, ModelRef, OperationId, PhysicalAttemptId, ProjectId, SessionId,
+};
+use serde_json::{Map, Value};
+
+use crate::dogfood::{
+    backend_result::ExecutionFailure,
+    execution::LiveExecutor,
+    execution_port::{ExecutionPort, ExecutionRequest},
+    execution_types::{RunningWriteGrant, StopReason, TransientContext},
+    provider_endpoint::LiveEndpoint,
+    provider_generation::Generation,
+    provider_limits::ProductionProviderLimits,
+};
+
+impl ExecutionPort for LiveExecutor {
+    fn run(&self, request: ExecutionRequest) -> BoxFuture<'_, Result<(), ExecutionFailure>> {
+        Box::pin(async move {
+            let ExecutionRequest {
+                started,
+                wake,
+                external_notice,
+                session,
+                admission_seq,
+                input,
+                interrupted,
+                principal,
+                agent,
+                execution,
+            } = request;
+            LiveExecutor::run(
+                self,
+                session,
+                admission_seq,
+                principal,
+                agent,
+                (
+                    execution,
+                    started,
+                    wake.ok_or_else(|| {
+                        ExecutionFailure::Unpublished("production wake custody is absent".into())
+                    })?,
+                    interrupted,
+                    input,
+                    external_notice,
+                ),
+            )
+            .await
+            .map(|_| ())
+            .map_err(ExecutionFailure::from)
+        })
+    }
+
+    fn waiting_for_input<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(LiveExecutor::waiting_for_input(self, session))
+    }
+
+    fn close_terminals(&self, session: &SessionId) {
+        LiveExecutor::close_terminals(self, session);
+    }
+
+    fn cancel_processes(&self, session: &SessionId) {
+        LiveExecutor::cancel_processes(self, session);
+    }
+
+    fn stop_terminals<'a>(&'a self, session: &'a SessionId) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(self.stop_processes(session))
+    }
+
+    fn artifacts(&self) -> &FilesystemArtifactStore {
+        LiveExecutor::artifacts(self)
+    }
+
+    fn session_target(&self, selected: Option<&Value>) -> Result<Option<ModelRef>, String> {
+        LiveExecutor::session_target(self, selected).map(|target| Some(target.model_ref().clone()))
+    }
+
+    fn cache_request_metadata(
+        &self,
+        session: &SessionId,
+        attempt: &PhysicalAttemptId,
+    ) -> Option<Value> {
+        LiveExecutor::cache_request_metadata(self, session, attempt)
+    }
+
+    fn active_executions(&self) -> Vec<(SessionId, ExecutionId)> {
+        LiveExecutor::active_executions(self)
+    }
+
+    fn interrupt(
+        &self,
+        session: &SessionId,
+        execution: Option<&ExecutionId>,
+    ) -> Result<Option<ExecutionId>, String> {
+        self.interrupt_target(session, execution)
+    }
+
+    fn close(&self, session: &SessionId) -> Result<(), String> {
+        // Closing the last window takes the same stop path as explicit stop.
+        // The application separately sets the durable hold on subsequent wakes.
+        LiveExecutor::interrupt(self, session, None)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    fn shutdown(
+        &self,
+        session: &SessionId,
+        execution: &ExecutionId,
+        reason: StopReason,
+    ) -> Result<(), String> {
+        LiveExecutor::shutdown(self, session, execution, reason).map_err(|error| error.to_string())
+    }
+
+    fn observe_abandoned(&self, session: &SessionId, execution: &ExecutionId) {
+        LiveExecutor::observe_abandoned(self, session, execution);
+    }
+
+    fn invalidate_config(&self, session: &SessionId) {
+        LiveExecutor::invalidate_config(self, session);
+    }
+
+    fn session_state_fields(
+        &self,
+        connection: &rusqlite::Connection,
+        session: &SessionId,
+    ) -> Map<String, Value> {
+        LiveExecutor::session_state_fields(self, connection, session)
+    }
+
+    fn active_state_row(
+        &self,
+        connection: &rusqlite::Connection,
+        session: &SessionId,
+        execution: &ExecutionId,
+    ) -> Value {
+        LiveExecutor::active_state_row(self, connection, session, execution)
+    }
+
+    fn transient_generate(
+        &self,
+        session: SessionId,
+        prompt: String,
+        source: TransientContext,
+    ) -> BoxFuture<'_, Result<String, String>> {
+        Box::pin(LiveExecutor::transient_generate(
+            self, session, prompt, source,
+        ))
+    }
+
+    fn plugin_shell_interpolation(
+        &self,
+        session: SessionId,
+        message: MessageId,
+        agent: AgentId,
+        principal: SealedPrincipal,
+        command: String,
+    ) -> BoxFuture<'_, Result<String, String>> {
+        Box::pin(LiveExecutor::plugin_shell_interpolation(
+            self, session, message, agent, principal, command,
+        ))
+    }
+
+    fn plugin_integration_command(
+        &self,
+        session: SessionId,
+        message: MessageId,
+        agent: AgentId,
+        principal: SealedPrincipal,
+        argv: Vec<String>,
+    ) -> BoxFuture<'_, Result<String, String>> {
+        Box::pin(LiveExecutor::plugin_integration_command(
+            self, session, message, agent, principal, argv,
+        ))
+    }
+
+    fn running_write_grants(&self, session: &SessionId) -> Result<Vec<RunningWriteGrant>, String> {
+        self.terminals().running_write_grants(session)
+    }
+
+    fn revoke_write_grant<'a>(
+        &'a self,
+        project: &'a ProjectId,
+        session: Option<&'a SessionId>,
+        resource: &'a str,
+        operation: Option<&'a OperationId>,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        let terminals = self.terminals();
+        Box::pin(async move {
+            terminals
+                .revoke_write_grant(project, session, resource, operation)
+                .await
+        })
+    }
+
+    fn prepare_provider_generation(
+        &self,
+        inputs: PreparedProviderInputs,
+        endpoint: &LiveEndpoint,
+        limits: ProductionProviderLimits,
+    ) -> Result<Generation, String> {
+        LiveExecutor::prepare_provider_generation(self, inputs, endpoint, limits)
+    }
+}

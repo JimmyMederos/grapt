@@ -16,7 +16,7 @@ async fn seat03_cancelled_wake_survives_duplicate_advisory_and_explicit_resume_w
             .lock()
             .await
             .use_test_port(NonZeroU16::new(listener.local_addr()?.port()).ok_or("port")?);
-        let (started, _accepted) = crate::dogfood::prompt_driver::Started::channel();
+        let (started, _accepted) = crate::dogfood::execution_started::Started::channel();
         let (_cancel, cancelled) = tokio::sync::watch::channel(false);
         let reservation = application.wake_slots.reserve(&session)?;
         let mut stop_signal = reservation.cancellation();

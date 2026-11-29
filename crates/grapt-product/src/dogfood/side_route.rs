@@ -31,7 +31,7 @@ impl ServerApplication {
                     "A side question must contain 1–65536 bytes of text.",
                 )));
             }
-            let executor = &executor.0;
+            let executor = &executor;
             let text = executor
                 .transient_generate(session, prompt.to_owned(), TransientContext::SideQuestion)
                 .await

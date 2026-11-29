@@ -22,7 +22,8 @@ mod probe;
 use driving::DriveState;
 pub(in crate::dogfood) use driving::MailDrive;
 mod wake;
-pub(in crate::dogfood) use wake::{NativeWakeFence, NativeWakeRefusal};
+
+pub(in crate::dogfood) use wake::NativeWakeFence;
 type CloseWork = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
 type OwnedWork<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;

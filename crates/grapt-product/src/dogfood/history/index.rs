@@ -3,8 +3,14 @@
 // Keyset direction and SQL limit.
 // Modified by Grapt: durable sequence, visible public sources, existing decoders.
 //! Select public identities before reading payloads or rendering a history page.
-use super::*;
+use super::{
+    failure_message, unreadable_message_row, History, IndexedRow, MessagePage, PageRefusal,
+    RowSource,
+};
+use crate::dogfood::history_compaction::compaction_at;
+use grapt_api::u3a::WireId;
 use grapt_store::commit_projection::ProjectionConnection as Connection;
+use grapt_types::{MessageId, SessionId};
 use std::collections::BTreeMap;
 
 struct PublicRow {
@@ -222,7 +228,7 @@ fn select_page_rows(
     Ok((ascending, rows, visited))
 }
 
-impl ServerApplication {
+impl History<'_> {
     /// The rows one page carries, and the unreadable owned rows inside the
     /// same span. The span is the page's own cursor range, not the returned
     /// rows': an unreadable row usually has no rendered peer, so a span taken
@@ -233,7 +239,7 @@ impl ServerApplication {
         page: &MessagePage,
     ) -> Result<(Vec<IndexedRow>, Vec<grapt_session::HistoryOmission>), PageRefusal> {
         let selected = {
-            let held = self.lock_inbox();
+            let held = self.application.lock_inbox();
             let connection = held.store().connection();
             let sql = sources(connection, session)?;
             let anchor = page
@@ -341,7 +347,7 @@ impl ServerApplication {
         id: &MessageId,
     ) -> Result<Option<IndexedRow>, String> {
         let row = {
-            let held = self.lock_inbox();
+            let held = self.application.lock_inbox();
             let connection = held.store().connection();
             lookup(
                 connection,
@@ -371,6 +377,7 @@ impl ServerApplication {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let coordinates = self
+            .application
             .lock_inbox()
             .admission_coordinate_page(&inputs)
             .map_err(|error| error.to_string())?;
@@ -396,7 +403,7 @@ impl ServerApplication {
                     .ok_or("selected input has no admission coordinates")?,
             )?,
             IndexSource::Assistant => {
-                let held = self.lock_inbox();
+                let held = self.application.lock_inbox();
                 let selected = grapt_session::SessionHistoryStore::over(held.store())
                     .message_at(session, grapt_types::EventSeq::new(row.seq));
                 match selected {
@@ -422,8 +429,7 @@ impl ServerApplication {
                 }
             }
             IndexSource::Compaction => {
-                let committed = self
-                    .compaction_at(session, row.seq)?
+                let committed = compaction_at(self.application, session, row.seq)?
                     .ok_or("selected compaction is absent")?;
                 IndexedRow {
                     seq: committed.seq,
@@ -432,7 +438,7 @@ impl ServerApplication {
                 }
             }
             IndexSource::Failure => {
-                let held = self.lock_inbox();
+                let held = self.application.lock_inbox();
                 let failure = grapt_session::execution::failure_at(
                     held.store().connection(),
                     session,
@@ -450,7 +456,7 @@ impl ServerApplication {
                 IndexedRow::rendered(failure.position.seq, row.id.clone(), raw)
             }
             IndexSource::Notice => {
-                let held = self.lock_inbox();
+                let held = self.application.lock_inbox();
                 let notices = grapt_session::notice::read_notice_at(
                     held.store().connection(),
                     session,

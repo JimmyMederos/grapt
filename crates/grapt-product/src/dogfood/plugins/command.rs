@@ -221,7 +221,6 @@ async fn evaluate_shell(
             .ok_or_else(|| "session agent identity is invalid".to_owned())?;
         let value = application
             .executor
-            .0
             .plugin_shell_interpolation(
                 session.clone(),
                 message.clone(),

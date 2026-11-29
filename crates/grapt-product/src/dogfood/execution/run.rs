@@ -11,11 +11,11 @@ impl LiveExecutor {
         agent: AgentId,
         startup: (
             ExecutionId,
-            super::super::prompt_driver::Started,
+            crate::dogfood::execution_started::Started,
             WakeCustody,
             tokio::sync::watch::Receiver<bool>,
             MessageId,
-            Option<super::super::host_control::ExternalNoticeFence>,
+            Option<super::super::native_notice_fence::ExternalNoticeFence>,
         ),
     ) -> Result<Option<WakeOutcome>, ExecutionRefusal> {
         let (execution, started, wake, shutdown, input, external_notice) = startup;
@@ -33,7 +33,7 @@ impl LiveExecutor {
             if task_application::already_promoted(&self.inbox, &session, &input)? {
                 return Ok(None);
             }
-            let max = super::super::MAX_ACTIVE_EXECUTIONS;
+            let max = crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS;
             let active = self
                 .active
                 .register(session.clone(), execution.clone(), max)?;
@@ -73,7 +73,7 @@ impl LiveExecutor {
         let entered = tokio::select! {
             biased;
             _ = wake_cancelled.wait_for(|stopped| *stopped) =>
-                super::wake_custody::WakeReservation::cancelled_result(restarting).map(|_| None),
+                crate::dogfood::wake_custody::WakeReservation::cancelled_result(restarting).map(|_| None),
             result = entered => result,
         };
         let (_wake, _active, _principal_custody, _mcp_location) = match entered {

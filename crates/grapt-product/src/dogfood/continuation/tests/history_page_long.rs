@@ -140,7 +140,7 @@ fn more_than_128_inputs_failures_and_notices_page_end_to_end_with_compactions() 
         descending, ascending,
         "direction or keyset boundaries lost/duplicated public rows"
     );
-    let one = app
+    let one = crate::dogfood::history::History::new(&app)
         .message_json(&fixture.session, &fixture.input)?
         .ok_or("single-message lookup failed after 128 inputs")?;
     assert!(one.contains("history input 150"));
@@ -180,7 +180,8 @@ fn more_than_128_inputs_failures_and_notices_page_end_to_end_with_compactions() 
         4
     );
     assert!(
-        app.message_json(&fixture.session, &fixture.input)?
+        crate::dogfood::history::History::new(&app)
+            .message_json(&fixture.session, &fixture.input)?
             .is_none(),
         "rewind resurrected a hidden input in single-message lookup"
     );

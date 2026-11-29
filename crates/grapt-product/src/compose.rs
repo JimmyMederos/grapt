@@ -98,7 +98,7 @@ fn run_with_platform(
         targets,
         credential,
         secondary_credentials,
-        crate::dogfood::production::provider_endpoint().map_err(ProductRefusal::Compose)?,
+        crate::dogfood::provider_endpoint::provider_endpoint().map_err(ProductRefusal::Compose)?,
         endpoint::provider_limits(service_root, &config)?,
         config.close_grace_ms.map_or(
             grapt_api::u3a::DEFAULT_CLOSE_GRACE,

@@ -3,7 +3,7 @@ use base64::Engine;
 use grapt_api::u3a::{
     MessageListQueryDto, SessionMessagesApplicationError, SessionMessagesResponseDto, WireId,
 };
-use grapt_types::{ExecutionId, IdAuthority, MessageId, SessionId};
+use grapt_types::{MessageId, SessionId};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -376,8 +376,12 @@ impl RowRenderer<'_> {
             ),
             RowSource::Compaction(committed) => {
                 let recent = recent.ok_or("compaction recent lineage was not read")?;
-                self.application
-                    .compaction_json(self.session, committed, recent)
+                super::history_compaction::compaction_json(
+                    self.application,
+                    self.session,
+                    committed,
+                    recent,
+                )
             }
         }
     }
@@ -476,7 +480,7 @@ pub(crate) fn messages_get(
     view: grapt_api::u3a::MessageListView,
 ) -> Result<SessionMessagesResponseDto, SessionMessagesApplicationError> {
     let page = MessagePage::parse(query)?;
-    let result = application
+    let result = History::new(application)
         .history_json(session, &page, view)
         .and_then(|raw| {
             serde_json::from_str::<SessionMessagesResponseDto>(&raw)
@@ -505,7 +509,7 @@ pub(crate) fn message_get(
             SessionLookupApplicationError::Unavailable => Error::Unavailable,
         },
     )?;
-    match application
+    match History::new(application)
         .message_json(session, message)
         .map_err(|error| Error::Unknown(super::unknown(error)))?
     {
@@ -535,7 +539,16 @@ pub(crate) fn message_get(
     }
 }
 
-impl ServerApplication {
+/// A read projection over one application or its pooled read lease.
+pub(crate) struct History<'a> {
+    application: &'a ServerApplication,
+}
+
+impl<'a> History<'a> {
+    pub(crate) fn new(application: &'a ServerApplication) -> Self {
+        Self { application }
+    }
+
     /// Rows stay in the internal (strict) form through the page
     /// pipeline: strict parsers touch every row after this point.
     /// The frozen string wire form is produced exactly once, by the
@@ -582,10 +595,12 @@ impl ServerApplication {
             &mut dyn FnMut(&[IndexedRow]) -> Result<Vec<String>, String>,
         ) -> Result<T, PageRefusal>,
     ) -> Result<T, PageRefusal> {
-        self.verify_session_carry_for_read(session)?;
+        self.application.verify_session_carry_for_read(session)?;
         let (rows, omissions) = self.public_page(session, page)?;
-        let skipped =
-            grapt_session::notice::skipped_kinds(self.lock_inbox().store().connection(), session)?;
+        let skipped = grapt_session::notice::skipped_kinds(
+            self.application.lock_inbox().store().connection(),
+            session,
+        )?;
         super::history_notices::append(
             session,
             grapt_session::notice::NoticeRead {
@@ -653,8 +668,8 @@ impl ServerApplication {
             cursor: None,
         };
         loop {
-            let (rendered, last) = self.read_blocking(
-                |reader| reader.rendered_page(session, &page),
+            let (rendered, last) = self.application.read_blocking(
+                |reader| History::new(reader).rendered_page(session, &page),
                 |detail| detail,
             )?;
             let Some(last) = last else {
@@ -686,9 +701,12 @@ impl ServerApplication {
         Ok((self.row_renderer(session).render_page(&rows)?, Some(last)))
     }
 
-    fn row_renderer<'a>(&'a self, session: &'a SessionId) -> RowRenderer<'a> {
+    fn row_renderer<'s>(&self, session: &'s SessionId) -> RowRenderer<'s>
+    where
+        'a: 's,
+    {
         RowRenderer {
-            application: self,
+            application: self.application,
             session,
             cache_diagnostics: false,
         }
@@ -700,7 +718,7 @@ impl ServerApplication {
         sequence: u64,
         coordinates: grapt_inbox::AdmissionCoordinates,
     ) -> Result<IndexedRow, String> {
-        let inbox = self.lock_inbox();
+        let inbox = self.application.lock_inbox();
         let sequence = grapt_types::EventSeq::new(sequence);
         let promoted = inbox
             .promoted_message_at(session, sequence)
@@ -754,11 +772,6 @@ impl ServerApplication {
             input.as_str().to_owned(),
             encoded,
         ))
-    }
-
-    pub(crate) fn mint_execution(&self) -> Result<ExecutionId, String> {
-        ExecutionId::new(format!("exe_{}", self.ids.mint().as_str()))
-            .ok_or_else(|| "execution identity was invalid".to_owned())
     }
 }
 

@@ -9,7 +9,7 @@ use grapt_types::{ClockAuthority, SessionId};
 use serde_json::Value;
 
 use super::{
-    execution,
+    wake_custody,
     wire_dto::{invalid, not_found, ready},
     ServerApplication,
 };
@@ -103,8 +103,8 @@ impl ServerApplication {
                     let target = self.executor.interrupt(&session, execution)?;
                     Ok((target, control))
                 }) {
-                Ok(execution::StopAdmission::Owner(fence, control)) => (fence, control),
-                Ok(execution::StopAdmission::Joined(receipt)) => {
+                Ok(wake_custody::StopAdmission::Owner(fence, control)) => (fence, control),
+                Ok(wake_custody::StopAdmission::Joined(receipt)) => {
                     return Box::pin(async move {
                         receipt.wait().await.map_err(|reason| {
                             SessionLookupApplicationError::InvalidRequest(invalid(reason))
@@ -149,8 +149,8 @@ impl ServerApplication {
                     processes_stopped,
                     failures.is_empty().then_some(&session),
                 ) {
-                    Ok(execution::StopRelease::ProcessesRequested) => continue,
-                    Ok(execution::StopRelease::Released(wake)) => break wake,
+                    Ok(wake_custody::StopRelease::ProcessesRequested) => continue,
+                    Ok(wake_custody::StopRelease::Released(wake)) => break wake,
                     Err(reason) => {
                         failures.push(reason);
                         break None;
@@ -180,7 +180,7 @@ impl ServerApplication {
         &self,
         principal: SealedPrincipal,
         session: SessionId,
-        wake: execution::WakeReservation,
+        wake: wake_custody::WakeReservation,
     ) -> Result<(), String> {
         let record = self.get_record(&session)?;
         let pending = self

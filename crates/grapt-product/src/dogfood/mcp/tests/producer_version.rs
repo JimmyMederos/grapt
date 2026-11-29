@@ -364,7 +364,7 @@ async fn location_churn_keeps_a_bound_producer_and_unsent_routes_recover_safely(
     let mut fixture = Fixture::new(false).await?;
     fixture.registry.retained_locations = 2;
     let session = "ses_retention_revision".parse::<grapt_types::SessionId>()?;
-    let mut custody = crate::dogfood::context::SessionCapabilities::default();
+    let mut custody = crate::dogfood::session_capabilities::SessionCapabilities::default();
     custody.put(session.clone(), "private-fixture-binding")?;
     let first_binding = custody
         .producer_bindings

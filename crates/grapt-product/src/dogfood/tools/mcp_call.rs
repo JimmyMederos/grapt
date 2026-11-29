@@ -94,7 +94,7 @@ pub(super) struct McpCallContext<'a> {
     pub service: Option<&'a Path>,
     pub session: &'a SessionId,
     pub tool: &'a str,
-    pub custody: &'a Mutex<crate::dogfood::context::SessionCapabilities>,
+    pub custody: &'a Mutex<crate::dogfood::session_capabilities::SessionCapabilities>,
     pub machine: Option<&'a BoundedArtifactWriter<FilesystemArtifactStore>>,
 }
 
@@ -149,7 +149,12 @@ pub(super) async fn run_mcp(
             .lock()
             .map_err(|_| "StateEngine capability lock poisoned")?;
         (
-            crate::dogfood::context::call_metadata(&inbox, &custody, session, &route.server)?,
+            crate::dogfood::session_capabilities::call_metadata(
+                &inbox,
+                &custody,
+                session,
+                &route.server,
+            )?,
             placement,
             crate::dogfood::continuation::progress::owner(inbox.store(), session, call)
                 .ok()

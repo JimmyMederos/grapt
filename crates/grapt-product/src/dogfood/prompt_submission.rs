@@ -13,12 +13,13 @@ use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::watch;
 
+use super::execution_port::ExecutionRequest;
 use super::prompt_extensions::compose_prompt_extensions;
 use super::wake_admission::should_execute;
 use super::wire_dto::{conflict, decode, invalid, not_found, ready};
 use super::{
     backend_result, background_child, continuation, input_events, prompt_driver, prompt_images,
-    sandbox_worktree_config, session_title, subagent, ExecutionRequest, ServerApplication,
+    sandbox_worktree_config, session_title, subagent, ServerApplication,
 };
 
 pub(in crate::dogfood) mod auto_resume;
@@ -254,7 +255,7 @@ impl ServerApplication {
         (
             Vec<grapt_types::ArtifactRef>,
             prompt_driver::Reservation,
-            super::execution::WakeReservation,
+            super::wake_custody::WakeReservation,
         ),
         SessionPromptApplicationError,
     > {
@@ -463,7 +464,7 @@ impl ServerApplication {
         seq: u64,
         agent: grapt_types::AgentId,
         reservation: prompt_driver::Reservation,
-        wake: Option<super::execution::WakeReservation>,
+        wake: Option<super::wake_custody::WakeReservation>,
         child_execution: Option<ExecutionId>,
         native_wake: Option<super::native_mail::custody::NativeWakeFence>,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<Option<String>, String>>, String> {
@@ -492,7 +493,7 @@ impl ServerApplication {
                 cancel_executor.shutdown(&cancel_session, &cancel_execution, reason);
             stop_waiter.send_replace(true);
         });
-        let (started, accepted) = prompt_driver::Started::channel();
+        let (started, accepted) = super::execution_started::Started::channel();
         let hub = Arc::clone(&self.hub);
         let failed_start = started.clone();
         let failed_hub = Arc::clone(&hub);
@@ -501,9 +502,7 @@ impl ServerApplication {
         let failed_execution = execution.clone();
         let failed = Arc::new(move || {
             failed_start.settle(Err("owned prompt task did not settle normally".into()));
-            failed_executor
-                .0
-                .observe_abandoned(&failed_session, &failed_execution);
+            failed_executor.observe_abandoned(&failed_session, &failed_execution);
             failed_hub.invalidate_session_because(&failed_session, &format!(
                 "session {failed_session}: prompt task for execution {failed_execution} did not settle normally"
             ));
@@ -579,12 +578,12 @@ impl ServerApplication {
     async fn acquire_wake_custody(
         &self,
         native_wake: &Option<super::native_mail::custody::NativeWakeFence>,
-        wake: Option<super::execution::WakeReservation>,
-        started: &prompt_driver::Started,
+        wake: Option<super::wake_custody::WakeReservation>,
+        started: &super::execution_started::Started,
         receiver: watch::Receiver<bool>,
-    ) -> Option<Option<super::execution::WakeCustody>> {
+    ) -> Option<Option<super::wake_custody::WakeCustody>> {
         let Some(fence) = native_wake else {
-            return Some(wake.map(super::execution::WakeCustody::Reserved));
+            return Some(wake.map(super::wake_custody::WakeCustody::Reserved));
         };
         let Some(reservation) = wake else {
             started.settle_queued("Native inbox execution custody is unavailable.".into());
@@ -609,6 +608,6 @@ impl ServerApplication {
             fence.settle(self, Some(refusal)).await;
             return None;
         }
-        Some(Some(super::execution::WakeCustody::Acquired(acquired)))
+        Some(Some(super::wake_custody::WakeCustody::Acquired(acquired)))
     }
 }

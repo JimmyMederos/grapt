@@ -3,7 +3,11 @@
 // canonical input claims, existing service custody, and authenticated rebind fences.
 //! Wake admission runs between driver selects and never waits for that driver.
 use super::*;
-use crate::dogfood::{input_events, ServerApplication};
+use crate::dogfood::{
+    input_events,
+    native_notice_fence::{ExternalNoticeFence, NativeWakeRefusal},
+    ServerApplication,
+};
 use grapt_inbox::{AdmitOutcome, PendingInput, SyntheticAdmitRequest};
 use grapt_store::{MailBindingExpectation, RemoteMailWakeClaim};
 use grapt_types::{DeliveryMode, MessageId};
@@ -11,23 +15,13 @@ use grapt_types::{DeliveryMode, MessageId};
 #[cfg(test)]
 mod tests;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(in crate::dogfood) enum NativeWakeRefusal {
-    #[error("Native inbox binding or capability changed; rebind before resuming its input.")]
-    Binding,
-    #[error("Native inbox connection is unavailable; its input remains queued.")]
-    Connection,
-}
-
 pub(in crate::dogfood) enum NativeWakeFence {
     Transport(TransportWakeFence),
-    External(crate::dogfood::host_control::ExternalNoticeFence),
+    External(ExternalNoticeFence),
 }
 
 impl NativeWakeFence {
-    pub(in crate::dogfood) fn external_notice(
-        &self,
-    ) -> Option<crate::dogfood::host_control::ExternalNoticeFence> {
+    pub(in crate::dogfood) fn external_notice(&self) -> Option<ExternalNoticeFence> {
         match self {
             Self::Transport(_) => None,
             Self::External(fence) => Some(fence.clone()),
@@ -46,10 +40,11 @@ impl NativeWakeFence {
         application: &ServerApplication,
         refusal: Option<NativeWakeRefusal>,
     ) {
-        match self {
-            Self::Transport(fence) => fence.settle(application, refusal).await,
-            Self::External(fence) => fence.settle(application, refusal).await,
+        if let Self::Transport(fence) = self {
+            fence.settle(application, refusal).await;
         }
+        // External notices retain the original queued key. Only an
+        // authenticated host reconciliation may request another wake.
     }
 }
 

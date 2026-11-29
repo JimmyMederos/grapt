@@ -9,8 +9,8 @@ use grapt_api::u3a::{
 };
 use grapt_api::SealedPrincipal;
 use grapt_checkpoint::RestoreApplyOutcome;
-use grapt_types::{MessageId, PermissionId, SessionId, WorkspaceCheckpointId};
-use serde_json::{json, Value};
+use grapt_types::{SessionId, WorkspaceCheckpointId};
+use serde_json::json;
 
 use super::{
     context, continuation, execution,
@@ -18,37 +18,6 @@ use super::{
     wire_dto::{conflict, decode, invalid, ready, unknown},
     ServerApplication,
 };
-
-/// Only this native command boundary can mint a file restore approval.
-pub(crate) struct ApprovedUndo {
-    root: PathBuf,
-    target: WorkspaceCheckpointId,
-    _principal: SealedPrincipal,
-}
-impl ApprovedUndo {
-    pub(crate) fn permission(
-        &self,
-        plan: &grapt_types::SettledRestorePlan,
-    ) -> Option<PermissionId> {
-        let principal = self._principal.principal();
-        // This is the identity of a native command consent, not a model-tool
-        // permission request. Bind the journal's evidence to its sealed actor
-        // and the exact settled restore capability.
-        let digest = grapt_event::canonical_hash_hex(&json!({
-            "subject":principal.receipt().subject().as_str(),
-            "policy":principal.receipt().policy().as_str(),
-            "directoryGeneration":principal.generation().value(),
-            "client":principal.client().as_str(),
-            "recipient":principal.recipient().as_str(),
-            "capability":plan.required_capability().as_str(),
-        }));
-        format!("per_native_undo_{digest}").parse().ok()
-    }
-
-    pub(crate) fn permits(&self, root: &Path, target: &WorkspaceCheckpointId) -> bool {
-        self.root == root && &self.target == target
-    }
-}
 
 impl grapt_api::u3a::SessionEditApplicationPort for ServerApplication {
     fn session_rewind_preview(
@@ -173,66 +142,25 @@ impl ServerApplication {
             .reserve_idle(&session)
             .map_err(|error| Error::Conflict(conflict(error)))?;
         let workspace = self.undo_workspace(&root)?;
-        let request =
-            serde_json::to_value(request).map_err(|error| Error::InvalidRequest(invalid(error)))?;
-        let target = request
-            .get("target")
-            .and_then(Value::as_str)
-            .filter(|value| value.len() <= 256)
-            .and_then(WorkspaceCheckpointId::new)
+        let target = request.target().get().as_str();
+        let target = (target.len() <= 256)
+            .then(|| WorkspaceCheckpointId::new(target))
+            .flatten()
             .ok_or_else(|| {
                 Error::InvalidRequest(invalid("file undo requires its reviewed target"))
             })?;
-        let input: MessageId = request
-            .get("inputID")
-            .and_then(Value::as_str)
-            .ok_or_else(|| Error::InvalidRequest(invalid("file undo needs its reviewed input")))?
-            .parse()
-            .map_err(|_| Error::InvalidRequest(invalid("file undo input identity is invalid")))?;
-        let selection;
-        {
-            let inbox = self.lock_inbox();
-            continuation::require_resolved_effects(inbox.store(), &session)
-                .map_err(|error| Error::Conflict(conflict(error)))?;
-            let pending: bool = inbox
-                .store()
-                .connection()
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM session_pending WHERE session_id = ?1)",
-                    [session.as_str()],
-                    |row| row.get(0),
-                )
-                .map_err(|error| Error::Unknown(unknown(error)))?;
-            if pending {
-                return Err(Error::Conflict(conflict(
-                    "settle pending input before file undo",
-                )));
-            }
-            selection = workspace
-                .select_input(inbox.store(), &session, &input)
-                .map_err(|error| Error::Conflict(conflict(error)))?;
-            if selection.target != target
-                || request.get("inputID").and_then(Value::as_str) != Some(selection.input.as_str())
-            {
-                return Err(Error::Conflict(conflict(
-                    "patch files changed since the undo preview; preview again",
-                )));
-            }
-        }
-        let approval = ApprovedUndo {
-            root: root.clone(),
-            target,
-            _principal: principal,
-        };
-        let outcome =
-            workspace
-                .restore(&selection, &idle, &approval)
-                .map_err(|error| match error {
-                    checkpoints::RestoreFailure::Refused(reason) => {
-                        Error::Conflict(conflict(reason))
-                    }
-                    checkpoints::RestoreFailure::Unknown(reason) => Error::Unknown(unknown(reason)),
-                })?;
+        let (selection, approval) = workspace
+            .approve_undo(
+                self.lock_inbox().store(),
+                &session,
+                request.input_id().get().as_inner(),
+                &target,
+                principal,
+            )
+            .map_err(restore_error)?;
+        let outcome = workspace
+            .restore(&selection, &idle, &approval)
+            .map_err(restore_error)?;
         let (status, message) = match outcome {
             RestoreApplyOutcome::Applied(_) => ("applied", "Patch files restored. Conversation history is unchanged."),
             RestoreApplyOutcome::Quarantined(_) => ("quarantined", "File undo has uncertain partial effects. Inspect files before further edits. This operation will not apply again."),
@@ -242,5 +170,12 @@ impl ServerApplication {
         };
         decode(json!({"data":{"sessionID":session.as_str(),"inputID":selection.input.as_str(),"target":selection.target.as_str(),"status":status,"message":message}}))
             .map_err(|error| Error::Unknown(unknown(error)))
+    }
+}
+
+fn restore_error(error: checkpoints::RestoreFailure) -> Error {
+    match error {
+        checkpoints::RestoreFailure::Refused(reason) => Error::Conflict(conflict(reason)),
+        checkpoints::RestoreFailure::Unknown(reason) => Error::Unknown(unknown(reason)),
     }
 }

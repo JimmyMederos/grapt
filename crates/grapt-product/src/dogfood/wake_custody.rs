@@ -1,12 +1,14 @@
 //! Serialize product principal lifetime while the runtime retains all decisions
 //! about promotion, Step boundaries and cancellation of active effects.
-use super::super::prompt_driver::Started;
+use super::execution_started::Started;
 use grapt_types::{ExecutionId, SessionId};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::sync::{watch, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
+
+pub(super) const MAX_ACTIVE_EXECUTIONS: usize = 64;
 
 const PER_SESSION: usize = 4;
 
@@ -101,7 +103,7 @@ impl Slot {
 /// global prompt capacity bounds this too: an admitted prompt holds a prompt
 /// permit from admission until its work ends, so one Session cannot queue more
 /// work than the whole service may run.
-const MAX_WAITING: usize = crate::dogfood::MAX_ACTIVE_EXECUTIONS;
+const MAX_WAITING: usize = MAX_ACTIVE_EXECUTIONS;
 
 #[derive(Debug)]
 struct StopFlight {
@@ -330,14 +332,14 @@ impl WakeSlots {
         Ok(match slots.get(&key).and_then(Weak::upgrade) {
             Some(slot) => slot,
             None => {
-                if slots.len() >= 2 * crate::dogfood::MAX_ACTIVE_EXECUTIONS {
+                if slots.len() >= 2 * MAX_ACTIVE_EXECUTIONS {
                     return Err("the Session wake capacity is unavailable".into());
                 }
                 let slot = Arc::new(Slot {
                     custody: Arc::new(tokio::sync::Mutex::new(())),
                     capacity: Arc::new(Semaphore::new(match &key {
                         SlotKey::Session(_) => PER_SESSION,
-                        SlotKey::Workspace(_) => crate::dogfood::MAX_ACTIVE_EXECUTIONS,
+                        SlotKey::Workspace(_) => MAX_ACTIVE_EXECUTIONS,
                     })),
                     owners_settled: tokio::sync::Notify::new(),
                     state: Mutex::new(SlotState::default()),
@@ -524,7 +526,7 @@ impl WakeSlots {
         root: &Path,
         idle: bool,
     ) -> Result<(Arc<Slot>, OwnedSemaphorePermit), String> {
-        let max = crate::dogfood::MAX_ACTIVE_EXECUTIONS;
+        let max = MAX_ACTIVE_EXECUTIONS;
         let mut slots = self
             .0
             .lock()
@@ -782,7 +784,7 @@ mod interrupt_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{watch, SessionId, Started, WakeCustody, WakeSlots, PER_SESSION};
 
     #[tokio::test]
     async fn acquired_followup_custody_cannot_run_another_session() -> Result<(), String> {

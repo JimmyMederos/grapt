@@ -1,4 +1,4 @@
-use super::wake_custody::*;
+use crate::dogfood::wake_custody::{workspace_key, WakeSlots};
 use grapt_types::{IdAuthority, SessionId};
 use std::path::PathBuf;
 
@@ -54,7 +54,7 @@ async fn pu_a_previously_unreadable_root_must_bind_custody_before_promotion() ->
     let wake = slots.reserve_for_workspace(&session, &missing)?;
     let idle = slots.reserve_workspace_idle(&root.0)?;
     std::fs::create_dir(&missing)?;
-    let (started, _response) = crate::dogfood::prompt_driver::Started::channel();
+    let (started, _response) = crate::dogfood::execution_started::Started::channel();
     let (_shutdown, stopped) = tokio::sync::watch::channel(false);
     let mut wake = wake
         .enter(&started, stopped)

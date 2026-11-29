@@ -357,7 +357,7 @@ struct ProjectToolExecutor {
     mcp: Arc<super::mcp::McpRegistry>,
     plugins: Arc<super::plugins::PluginRuntime>,
     plugin_generation: Option<Arc<grapt_plugin::PluginGeneration>>,
-    session_capabilities: Arc<Mutex<super::context::SessionCapabilities>>,
+    session_capabilities: Arc<Mutex<super::session_capabilities::SessionCapabilities>>,
     location: String,
     forms: super::elicitation::FormProducer,
     approvals: grapt_api::ApprovalWatch,
@@ -436,7 +436,7 @@ pub(super) struct PermissionToolRunner {
     mcp: Arc<super::mcp::McpRegistry>,
     plugins: Arc<super::plugins::PluginRuntime>,
     plugin_generation: Option<Arc<grapt_plugin::PluginGeneration>>,
-    session_capabilities: Arc<Mutex<super::context::SessionCapabilities>>,
+    session_capabilities: Arc<Mutex<super::session_capabilities::SessionCapabilities>>,
     location: String,
     /// The route a subagent tool call uses to run its child through the one
     /// execution owner.

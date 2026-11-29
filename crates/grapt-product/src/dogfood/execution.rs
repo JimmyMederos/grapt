@@ -12,9 +12,7 @@ use grapt_artifact::FilesystemArtifactStore;
 use grapt_inbox::Inbox;
 use grapt_permission::{PermissionHttpState, ToolPermissionAuthority};
 use grapt_platform::{CredentialAuthority, CredentialResolutionRequest, ProviderTargetAuthority};
-use grapt_provider::{
-    AttemptFragment, AttemptOpener, CodexDeadlines, CodexLimits, EndpointConfig, TokenUsage,
-};
+use grapt_provider::{AttemptFragment, AttemptOpener, CodexDeadlines, CodexLimits, TokenUsage};
 use grapt_runtime::{
     AttemptPlan, Clock, CommittedFactSink, DurableAttemptOwner, DurableFact, EventIds,
     HistoryCursor, HistoryGeneration, LocationError, LocationRuntime, LocationServiceMap,
@@ -34,7 +32,9 @@ use grapt_types::{ToolCallId, ToolTerminalOutcome};
 use super::context_trim_notice::TrimFeedback;
 use super::continuation::DurableContinuation;
 use super::execution_types::ExecutionRefusal;
-use super::production::{PlatformTargets, ProductPlan, ProductionProviderLimits};
+use super::production::ProductPlan;
+use super::provider_generation::PlatformTargets;
+use super::provider_limits::ProductionProviderLimits;
 use super::tools::PermissionToolRunner;
 use super::usage::costed_usage_dto;
 use durable_history::DurableHistory;
@@ -65,13 +65,11 @@ mod task_application;
 mod timing;
 mod tool_events;
 mod transient;
-mod wake_custody;
+use super::wake_custody;
+use super::wake_custody::WakeSlots;
 #[cfg(test)]
 mod workspace_custody_tests;
-pub(super) use wake_custody::{
-    StopAdmission, StopRelease, WakeCustody, WakeGuard, WakeReservation, WakeSlots,
-    WorkspaceIdleReservation,
-};
+use wake_custody::WakeCustody;
 pub(super) fn open_checkpoint_artifacts(service: &Path) -> Result<FilesystemArtifactStore, String> {
     open_artifacts(service).map_err(ExecutionRefusal::reason)
 }
@@ -91,21 +89,15 @@ fn coding_step_allowance() -> Option<grapt_runtime::StepAllowance> {
     None
 }
 
-pub(super) mod provider_generation;
+use super::provider_endpoint::LiveEndpoint;
+use super::provider_generation::{self, LiveProviders};
 mod provider_update;
 pub(super) mod providers;
 mod publication;
 pub(in crate::dogfood) mod run;
 use interrupt_truth::InterruptTruth;
-use provider_generation::LiveProviders;
 pub(super) use publication::PublicationLedger;
 use publication::{PublishedSnapshotGuard, PublishedSnapshots};
-
-pub enum LiveEndpoint {
-    Production(EndpointConfig),
-    #[cfg(feature = "loopback-provider-testkit")]
-    Loopback(grapt_provider::LoopbackBase),
-}
 
 #[derive(Debug)]
 struct LiveBlock {
@@ -194,7 +186,7 @@ struct LiveLocation {
     /// connection the catalog was read from rather than a second copy of it.
     mcp: Arc<super::mcp::McpRegistry>,
     plugins: Arc<super::plugins::PluginRuntime>,
-    session_capabilities: Arc<Mutex<super::context::SessionCapabilities>>,
+    session_capabilities: Arc<Mutex<super::session_capabilities::SessionCapabilities>>,
     native_mail: Arc<super::native_mail::custody::NativeMailOwners>,
     /// The route the subagent tool uses to run its child through the one
     /// execution owner.
@@ -670,7 +662,7 @@ pub(super) struct LiveDependencies {
     pub(super) tool_permissions: Arc<ToolPermissionAuthority>,
     pub(super) mcp: Arc<super::mcp::McpRegistry>,
     pub(super) plugins: Arc<super::plugins::PluginRuntime>,
-    pub(super) session_capabilities: Arc<Mutex<super::context::SessionCapabilities>>,
+    pub(super) session_capabilities: Arc<Mutex<super::session_capabilities::SessionCapabilities>>,
     pub(super) native_mail: Arc<super::native_mail::custody::NativeMailOwners>,
     /// The late-bound route back to the application, for the subagent tool.
     pub(super) child_seam: super::subagent::ChildSeam,

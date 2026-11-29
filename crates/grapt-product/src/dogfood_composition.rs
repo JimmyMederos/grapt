@@ -73,7 +73,7 @@ pub(crate) fn open_production_application(
 > {
     let plugins = crate::dogfood::plugins::PluginRuntime::compose(service_root)
         .map_err(ProductRefusal::Compose)?;
-    let (application, driver) = ServerApplication::open_production_with_external_host(
+    let (application, driver) = crate::dogfood::assembly::open(
         service_root,
         store,
         targets,
@@ -83,7 +83,7 @@ pub(crate) fn open_production_application(
         limits,
         Arc::clone(&hub),
         Arc::clone(&plugins),
-        external_host,
+        crate::dogfood::assembly::Mode::Persistent { external_host },
     )
     .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
     plugins

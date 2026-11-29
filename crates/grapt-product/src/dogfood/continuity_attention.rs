@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 /// Degraded Sessions held at once; one per capability Session at most.
-const HELD: usize = 128;
+pub(super) const HELD: usize = 128;
 
 impl std::fmt::Debug for ContinuityAttention {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -90,49 +90,6 @@ impl ContinuityAttention {
         });
         if let Some((_, location)) = removed {
             self.publish(session, ContinuityAttentionInfo::Ok, location);
-        }
-    }
-
-    /// After a start, mark every Session that needs continuity but holds no
-    /// capability as needing a rebind, so a window sees it before any turn.
-    pub(in crate::dogfood) fn seed_rebind(
-        &self,
-        inbox: &Mutex<grapt_inbox::Inbox>,
-        custody: &Mutex<super::context::SessionCapabilities>,
-    ) {
-        // Collected under inbox then custody, the service's order, and
-        // published only after both are released.
-        let unbound: Vec<(SessionId, LocationRef)> = {
-            let (Ok(inbox), Ok(custody)) = (inbox.lock(), custody.lock()) else {
-                crate::diagnostics::report(
-                    "stateengine-continuity rebind seeding skipped: a lock is poisoned".to_owned(),
-                );
-                return;
-            };
-            let sessions = match inbox.continuity_bound_sessions(HELD) {
-                Ok(sessions) => sessions,
-                Err(error) => {
-                    crate::diagnostics::report(format!(
-                        "stateengine-continuity rebind seeding skipped: {error}"
-                    ));
-                    return;
-                }
-            };
-            let store = grapt_session::SessionStore::over(inbox.store());
-            sessions
-                .into_iter()
-                .filter(|session| !custody.values.contains_key(session))
-                .filter_map(|session| {
-                    let placement = store.record(&session).ok()?.placement;
-                    Some((session, placement))
-                })
-                .collect()
-        };
-        let rebind = ContinuityAttentionInfo::Degraded {
-            reason: ContinuityDegradedReason::Capability,
-        };
-        for (session, location) in unbound {
-            self.set(&session, &location, rebind);
         }
     }
 

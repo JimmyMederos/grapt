@@ -56,7 +56,7 @@ pub(super) async fn open(
     )?);
     let hub = crate::dogfood::event_hub()?;
     let plugins = crate::dogfood::plugins::PluginRuntime::compose(&root.0)?;
-    let (application, driver) = ServerApplication::open_production(
+    let (application, driver) = crate::dogfood::assembly::open(
         &root.0,
         store,
         targets,
@@ -71,6 +71,9 @@ pub(super) async fn open(
         },
         hub,
         plugins.clone(),
+        crate::dogfood::assembly::Mode::Persistent {
+            external_host: false,
+        },
     )?;
     plugins.bind(&application)?;
     let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);

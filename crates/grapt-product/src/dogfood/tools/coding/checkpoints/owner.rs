@@ -1,14 +1,47 @@
 //! Live checkpoint composition uses the existing product owner and journal.
-use super::{attribution::UndoSelection, manifest, observer::Observer, provider};
-use crate::checkpoint::{CheckpointProductError, WorkspaceCheckpointProduct};
+use grapt_api::SealedPrincipal;
 use grapt_artifact::FilesystemArtifactStore;
 use grapt_checkpoint::{
     AuthorityEvidence, CheckpointEngine, FileRestoreJournal, RestoreApplyOutcome,
     RestoreAuthorityDecision, RestoreAuthorityPort, RestorePlanRequest, RestoreRecoveryOutcome,
 };
 use grapt_types::*;
+use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+use super::{attribution::UndoSelection, manifest, observer::Observer, provider};
+use crate::checkpoint::{CheckpointProductError, WorkspaceCheckpointProduct};
+use crate::dogfood::orphaned_effects::require_resolved_effects;
+
+/// Consent for one reviewed checkpoint in one native workspace.
+pub(in crate::dogfood) struct ApprovedUndo {
+    root: PathBuf,
+    target: WorkspaceCheckpointId,
+    input: MessageId,
+    principal: SealedPrincipal,
+}
+impl ApprovedUndo {
+    fn permission(&self, plan: &grapt_types::SettledRestorePlan) -> Option<PermissionId> {
+        let principal = self.principal.principal();
+        // This is the identity of a native command consent, not a model-tool
+        // permission request. Bind the journal's evidence to its sealed actor
+        // and the exact settled restore capability.
+        let digest = grapt_event::canonical_hash_hex(&json!({
+            "subject":principal.receipt().subject().as_str(),
+            "policy":principal.receipt().policy().as_str(),
+            "directoryGeneration":principal.generation().value(),
+            "client":principal.client().as_str(),
+            "recipient":principal.recipient().as_str(),
+            "capability":plan.required_capability().as_str(),
+        }));
+        format!("per_native_undo_{digest}").parse().ok()
+    }
+
+    fn permits(&self, root: &Path, target: &WorkspaceCheckpointId, input: &MessageId) -> bool {
+        self.root == root && &self.target == target && &self.input == input
+    }
+}
 
 #[derive(Debug)]
 struct Approved {
@@ -124,13 +157,44 @@ impl Workspace {
         super::receipts::select(store, &self.artifacts, &self.root, session)
     }
 
-    pub fn select_input(
+    /// Create restore consent only after the reviewed input is still eligible.
+    pub(in crate::dogfood) fn approve_undo(
         &self,
         store: &grapt_store::EventStore,
         session: &SessionId,
         input: &MessageId,
-    ) -> Result<UndoSelection, String> {
-        super::receipts::select_input(store, &self.artifacts, &self.root, session, input)
+        target: &WorkspaceCheckpointId,
+        principal: SealedPrincipal,
+    ) -> Result<(UndoSelection, ApprovedUndo), RestoreFailure> {
+        require_resolved_effects(store, session).map_err(RestoreFailure::Refused)?;
+        let pending: bool = store
+            .connection()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_pending WHERE session_id = ?1)",
+                [session.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|error| RestoreFailure::Unknown(error.to_string()))?;
+        if pending {
+            return Err(RestoreFailure::Refused(
+                "settle pending input before file undo".into(),
+            ));
+        }
+        let selection =
+            super::receipts::select_input(store, &self.artifacts, &self.root, session, input)
+                .map_err(RestoreFailure::Refused)?;
+        if &selection.target != target || &selection.input != input {
+            return Err(RestoreFailure::Refused(
+                "patch files changed since the undo preview; preview again".into(),
+            ));
+        }
+        let approval = ApprovedUndo {
+            root: self.root.clone(),
+            target: selection.target.clone(),
+            input: selection.input.clone(),
+            principal,
+        };
+        Ok((selection, approval))
     }
 
     pub(super) fn capture(
@@ -232,10 +296,12 @@ impl Workspace {
     pub fn restore(
         &self,
         selection: &UndoSelection,
-        idle: &crate::dogfood::execution::WorkspaceIdleReservation,
-        approval: &crate::dogfood::undo_route::ApprovedUndo,
+        idle: &crate::dogfood::wake_custody::WorkspaceIdleReservation,
+        approval: &ApprovedUndo,
     ) -> Result<RestoreApplyOutcome, RestoreFailure> {
-        if !idle.matches(&self.root) || !approval.permits(&self.root, &selection.target) {
+        if !idle.matches(&self.root)
+            || !approval.permits(&self.root, &selection.target, &selection.input)
+        {
             return Err(RestoreFailure::Refused(
                 "file undo lacks exact native approval or workspace custody".into(),
             ));

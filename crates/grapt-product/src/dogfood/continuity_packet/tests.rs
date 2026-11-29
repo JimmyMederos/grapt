@@ -1,18 +1,21 @@
-use super::*;
+use super::{read, Cache, Pointer, E, MAX_PACKET, MAX_POINTER, MAX_RETAINED, MAX_SESSIONS};
+use grapt_types::SessionId;
 use serde_json::json;
+use serde_json::Value;
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-pub(in crate::dogfood::stateengine_resume) struct Fixture {
+pub(in crate::dogfood) struct Fixture {
     directory: PathBuf,
-    pub(in crate::dogfood::stateengine_resume) path: PathBuf,
+    pub(in crate::dogfood) path: PathBuf,
 }
 
 impl Fixture {
-    pub(in crate::dogfood::stateengine_resume) fn new(bytes: &[u8]) -> std::io::Result<Self> {
+    pub(in crate::dogfood) fn new(bytes: &[u8]) -> std::io::Result<Self> {
         let directory = std::env::temp_dir().join(format!(
             "grapt-launch-packet-{}-{}",
             std::process::id(),
@@ -24,7 +27,7 @@ impl Fixture {
         Ok(Self { directory, path })
     }
 
-    pub(in crate::dogfood::stateengine_resume) fn pointer(&self, bytes: &[u8]) -> Value {
+    pub(in crate::dogfood) fn pointer(&self, bytes: &[u8]) -> Value {
         let sha256: String = ring::digest::digest(&ring::digest::SHA256, bytes)
             .as_ref()
             .iter()

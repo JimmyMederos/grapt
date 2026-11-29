@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use grapt_provider::AttemptOpener;
 use grapt_types::{ModelId, ProviderId, ResolvedModelTarget};
 
-use crate::dogfood::{production::PlatformTargets, provider_catalog::CatalogProjection};
+use super::provider_catalog::CatalogProjection;
 
 pub(in crate::dogfood) struct Generation {
     pub catalog: Arc<CatalogProjection>,
@@ -63,11 +63,11 @@ impl Generation {
 }
 
 pub(in crate::dogfood) struct LiveProviders {
-    pub(super) configured_provider: ProviderId,
-    pub(super) configured_model: ModelId,
-    pub(super) targets: Arc<PlatformTargets>,
-    pub(super) first_target: Mutex<Option<ResolvedModelTarget>>,
-    pub(super) openers: BTreeMap<ProviderId, Arc<AttemptOpener>>,
+    pub(in crate::dogfood) configured_provider: ProviderId,
+    pub(in crate::dogfood) configured_model: ModelId,
+    pub(in crate::dogfood) targets: Arc<PlatformTargets>,
+    pub(in crate::dogfood) first_target: Mutex<Option<ResolvedModelTarget>>,
+    pub(in crate::dogfood) openers: BTreeMap<ProviderId, Arc<AttemptOpener>>,
 }
 
 impl std::fmt::Debug for LiveProviders {
@@ -77,7 +77,7 @@ impl std::fmt::Debug for LiveProviders {
 }
 
 impl LiveProviders {
-    pub(super) fn selection_or_configured(
+    pub(in crate::dogfood) fn selection_or_configured(
         &self,
         selected: Option<&serde_json::Value>,
     ) -> serde_json::Value {
@@ -88,3 +88,9 @@ impl LiveProviders {
         })
     }
 }
+
+#[allow(
+    missing_debug_implementations,
+    reason = "the platform target authority owns the live model registry"
+)]
+pub(crate) struct PlatformTargets(pub(crate) grapt_platform::ProviderTargetAuthority);

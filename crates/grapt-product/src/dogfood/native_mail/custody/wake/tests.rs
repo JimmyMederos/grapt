@@ -62,8 +62,8 @@ async fn seat03_identical_capability_bytes_still_revoke_a_frozen_wake() -> TestR
 async fn seat03_a_busy_wait_rechecks_the_capability_before_any_execution() -> TestResult {
     let fence = fence()?;
     let session = fence.owner.context.lock().await.session.clone();
-    let slots = crate::dogfood::execution::WakeSlots::default();
-    let (started, _accepted) = crate::dogfood::prompt_driver::Started::channel();
+    let slots = crate::dogfood::wake_custody::WakeSlots::default();
+    let (started, _accepted) = crate::dogfood::execution_started::Started::channel();
     let (_cancel, cancelled) = tokio::sync::watch::channel(false);
     let active = slots
         .reserve(&session)?

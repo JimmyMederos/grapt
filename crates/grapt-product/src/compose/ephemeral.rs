@@ -40,7 +40,7 @@ pub(crate) fn run(root: &Path) -> Result<(), ProductRefusal> {
         .map_err(|error| ProductRefusal::Input(error.to_string()))?;
     let config = read_config(&root.join("service.conf"), build.as_str())?;
     let endpoint =
-        crate::dogfood::production::provider_endpoint().map_err(ProductRefusal::Compose)?;
+        crate::dogfood::provider_endpoint::provider_endpoint().map_err(ProductRefusal::Compose)?;
     let limits = super::endpoint::provider_limits(root, &config)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -55,7 +55,7 @@ pub(crate) fn run(root: &Path) -> Result<(), ProductRefusal> {
     crate::commit_executor::install(&mut store);
     let hub = crate::dogfood::event_hub().map_err(ProductRefusal::Compose)?;
     let plugins = crate::dogfood::plugins::PluginRuntime::compose_ephemeral(root);
-    let (application, driver) = crate::dogfood::ServerApplication::open_ephemeral(
+    let (application, driver) = crate::dogfood::assembly::open(
         root,
         store,
         targets,
@@ -65,6 +65,7 @@ pub(crate) fn run(root: &Path) -> Result<(), ProductRefusal> {
         limits,
         Arc::clone(&hub),
         Arc::clone(&plugins),
+        crate::dogfood::assembly::Mode::Ephemeral,
     )
     .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
     plugins

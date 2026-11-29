@@ -1,5 +1,5 @@
 use super::*;
-use crate::dogfood::{context::SessionCapabilities, native_mail::NativeMailContext};
+use crate::dogfood::{native_mail::NativeMailContext, session_capabilities::SessionCapabilities};
 use grapt_types::{ClockAuthority, IdAuthority, IdToken, InstructionKey, Timestamp};
 use std::sync::Mutex;
 

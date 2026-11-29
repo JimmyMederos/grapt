@@ -143,7 +143,7 @@ fn page(
     let query = crate::dogfood::decode(query)?;
     let page = MessagePage::parse(query).map_err(|error| format!("{error:?}"))?;
     RENDERED_ROWS.with(|rows| rows.set(0));
-    let raw = app
+    let raw = crate::dogfood::history::History::new(app)
         .history_json(session, &page, grapt_api::u3a::MessageListView::Durable)
         .map_err(|error| format!("{error:?}"))?;
     let rendered = RENDERED_ROWS.with(std::cell::Cell::get);

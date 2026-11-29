@@ -74,7 +74,7 @@ pub(super) enum Prepared {
     ),
     Update(
         Arc<ServerApplication>,
-        crate::dogfood::execution::provider_generation::Generation,
+        crate::dogfood::provider_generation::Generation,
     ),
 }
 
@@ -282,16 +282,15 @@ impl ConnectionSetup {
         if records.connections.is_empty() {
             let application = application
                 .ok_or_else(|| std::io::Error::other("no execution application is connected"))?;
-            let generation =
-                crate::dogfood::execution::provider_generation::Generation::disconnected(
-                    &application.catalog_snapshot(),
-                );
+            let generation = crate::dogfood::provider_generation::Generation::disconnected(
+                &application.catalog_snapshot(),
+            );
             return Ok(Prepared::Update(application, generation));
         }
         let endpoint =
-            super::super::production::provider_endpoint().map_err(std::io::Error::other)?;
+            super::super::provider_endpoint::provider_endpoint().map_err(std::io::Error::other)?;
         if let Some(application) = application {
-            let executor = &application.executor.0;
+            let executor = &application.executor;
             let inputs = grapt_platform::PreparedProviderInputs::prepare_pending_connections(
                 &self.root, records,
             )

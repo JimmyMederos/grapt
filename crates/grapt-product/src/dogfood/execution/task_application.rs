@@ -33,7 +33,7 @@ pub(super) struct TaskDrain {
     runtime: RuntimeDrain<LiveLocation>,
     task: Option<MessageId>,
     promoted: bool,
-    external_notice: Option<super::super::host_control::ExternalNoticeFence>,
+    external_notice: Option<super::super::native_notice_fence::ExternalNoticeFence>,
 }
 
 impl SessionApplication for LiveApplication {

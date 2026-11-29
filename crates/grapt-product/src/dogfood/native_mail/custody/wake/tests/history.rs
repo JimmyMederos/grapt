@@ -46,7 +46,7 @@ async fn retained_native_wake_history_survives_a_full_delivery_batch() -> TestRe
         json!({"order":"asc","limit":"20"}),
     )?)
     .map_err(|e| format!("{e:?}"))?;
-    let raw = application
+    let raw = crate::dogfood::history::History::new(&application)
         .history_json(&session, &page, grapt_api::u3a::MessageListView::Durable)
         .map_err(|e| format!("retained native history refused: {e:?}"))?;
     let public: grapt_api::u3a::SessionMessagesResponseDto = serde_json::from_str(&raw)?;

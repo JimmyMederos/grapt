@@ -1,5 +1,7 @@
 //! Native mail at the existing provider safe boundary; no task or second inbox.
-use super::{context::SessionCapabilities, stateengine_resume::ContinuityUnavailable as E};
+use super::{
+    session_capabilities::SessionCapabilities, stateengine_resume::ContinuityUnavailable as E,
+};
 mod convergence;
 pub(super) mod custody;
 mod endpoint;

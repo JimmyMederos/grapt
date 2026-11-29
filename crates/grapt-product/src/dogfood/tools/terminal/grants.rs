@@ -1,17 +1,12 @@
 //! Transient grant fencing and cancellation stay with the terminal owner.
 use super::*;
+use crate::dogfood::execution_types::RunningWriteGrant;
 use grapt_types::ProjectId;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::dogfood::tools) struct GrantLease {
     project: ProjectId,
     generation: u64,
-}
-
-#[derive(Debug)]
-pub(in crate::dogfood) struct RunningWriteGrant {
-    pub operation: OperationId,
-    pub resource: String,
 }
 
 impl TerminalRegistry {

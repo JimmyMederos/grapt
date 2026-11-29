@@ -9,8 +9,8 @@ use grapt_api::u3a::{
 use grapt_schema::Required;
 use serde_json::json;
 
-use super::execution::WorkspaceIdleReservation;
 use super::support::{bounded_message, decode, invalid, static_dto};
+use super::wake_custody::WorkspaceIdleReservation;
 use super::{locations, saved_location, ServerApplication};
 
 pub(crate) fn response(

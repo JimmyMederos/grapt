@@ -492,7 +492,7 @@ fn reconcile_settles_only_orphans_once_and_never_replaces_a_terminal() -> Result
     let mut inbox = lock(fixture.inbox()?);
     assert_eq!(
         require_resolved_effects(inbox.store(), &fixture.session),
-        Err(super::super::queries::ORPHANED_REFUSAL.to_owned())
+        Err(crate::dogfood::orphaned_effects::ORPHANED_REFUSAL.to_owned())
     );
     let terminals = |store: &EventStore| -> Result<Vec<(String, String)>, String> {
         let mut statement = store

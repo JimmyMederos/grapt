@@ -97,10 +97,12 @@ impl LiveExecutor {
         command: String,
     ) -> Result<String, String> {
         self.require_persistent_plugins()?;
-        let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-        let record = SessionPorts::new(Arc::clone(&self.inbox), &authorities)
-            .get(&session)
-            .map_err(|error| error.to_string())?;
+        let record = {
+            let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
+            SessionPorts::new(Arc::clone(&self.inbox), &authorities)
+                .get(&session)
+                .map_err(|error| error.to_string())?
+        };
         let root = std::fs::canonicalize(record.placement.directory())
             .map_err(|error| format!("Session tool directory is unreadable: {error}"))?;
         if !root.is_dir() {
@@ -114,15 +116,7 @@ impl LiveExecutor {
         .map_err(|error| error.to_string())?;
         let call = ToolCallId::new(format!("call_{}", self.ids.mint().as_str()))
             .ok_or_else(|| "shell interpolation call identity is invalid".to_owned())?;
-        let policy = super::super::permission_preset::effective(
-            &self.location.service_root,
-            &record,
-            |id| {
-                SessionPorts::new(Arc::clone(&self.inbox), &authorities)
-                    .get(id)
-                    .map_err(|error| error.to_string())
-            },
-        )?;
+        let policy = self.plugin_policy(&record)?;
         let runner = PermissionToolRunner::new(
             root,
             session.clone(),
@@ -226,18 +220,7 @@ impl LiveExecutor {
         .map_err(|error| error.to_string())?;
         let call = ToolCallId::new(format!("call_{}", self.ids.mint().as_str()))
             .ok_or_else(|| "integration command call identity is invalid".to_owned())?;
-        let policy = {
-            let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-            super::super::permission_preset::effective(
-                &self.location.service_root,
-                &record,
-                |id| {
-                    SessionPorts::new(Arc::clone(&self.inbox), &authorities)
-                        .get(id)
-                        .map_err(|error| error.to_string())
-                },
-            )?
-        };
+        let policy = self.plugin_policy(&record)?;
         let runner = PermissionToolRunner::new(
             root,
             session.clone(),
@@ -302,6 +285,18 @@ impl LiveExecutor {
                 Err("integration command result is missing".to_owned())
             }
         }
+    }
+
+    fn plugin_policy(
+        &self,
+        record: &grapt_session::SessionRecord,
+    ) -> Result<crate::dogfood::permission_preset::ResolvedPolicy, String> {
+        let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
+        crate::dogfood::permission_preset::effective(&self.location.service_root, record, |id| {
+            SessionPorts::new(Arc::clone(&self.inbox), &authorities)
+                .get(id)
+                .map_err(|error| error.to_string())
+        })
     }
 
     fn require_persistent_plugins(&self) -> Result<(), String> {

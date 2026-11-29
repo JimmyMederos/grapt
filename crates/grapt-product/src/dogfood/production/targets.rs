@@ -1,5 +1,6 @@
 //! Platform-owned target selection and read-only generation policy.
 use super::{thinking, ProductTargetAuthority};
+use crate::dogfood::provider_generation::PlatformTargets;
 use grapt_provider::ProtocolFamily;
 use grapt_types::ResolvedModelTarget;
 use std::sync::Arc;
@@ -55,12 +56,6 @@ fn effort_policy(
             .and_then(|value| grapt_provider::ReasoningEffort::parse(value.as_str())),
     }
 }
-
-#[allow(
-    missing_debug_implementations,
-    reason = "the platform target authority owns the live model registry"
-)]
-pub(crate) struct PlatformTargets(pub(crate) grapt_platform::ProviderTargetAuthority);
 
 fn missing_context(provider: &str, model: &str) -> String {
     if provider == "custom" || grapt_connections::catalog::endpoint_provider(provider).is_some() {

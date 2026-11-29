@@ -1,5 +1,7 @@
 //! Shared execution vocabulary for provider requests and their consumers.
 
+pub(super) const ATTEMPT_RECEIPT_BYTES: u32 = 2_048;
+
 #[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood) enum ExecutionRefusal {
     #[error("live provider composition refused: {0}")]
@@ -81,4 +83,10 @@ pub(in crate::dogfood) struct StatusInputs {
     pub preparing: bool,
     pub cancelled: bool,
     pub shutdown: Option<StopReason>,
+}
+
+#[derive(Debug)]
+pub(in crate::dogfood) struct RunningWriteGrant {
+    pub operation: grapt_types::OperationId,
+    pub resource: String,
 }

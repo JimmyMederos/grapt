@@ -1,60 +1,7 @@
 //! Versioned continuity identities and the authenticated context-read boundary.
-use super::{bounded_string, verify, ContinuityUnavailable as E};
+use super::ContinuityUnavailable as E;
+use crate::dogfood::continuity_principal::bounded_string;
 use serde_json::Value;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Principal {
-    NodeFingerprint(String),
-    RustSession(EngineSession),
-}
-
-/// The remote session is distinct from this harness's local Session identity.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct EngineSession(String);
-
-impl Principal {
-    pub(super) fn from_fingerprint(value: &str) -> Self {
-        Self::NodeFingerprint(value.to_owned())
-    }
-
-    pub(super) fn matches_fingerprint(&self, expected: &str) -> bool {
-        matches!(self, Self::NodeFingerprint(actual) if actual == expected)
-    }
-
-    pub(super) fn is_rust(&self) -> bool {
-        matches!(self, Self::RustSession(_))
-    }
-
-    pub(super) fn read(value: &Value, project: &str, agent: &str) -> Result<Self, E> {
-        match value.get("schema_version").and_then(Value::as_u64) {
-            Some(2) => {
-                verify(value, project, agent, None)?;
-                Ok(Self::from_fingerprint(bounded_string(
-                    value.get("principal").ok_or(E::Principal)?,
-                    "identity_fingerprint",
-                    128,
-                )?))
-            }
-            Some(1) => {
-                let principal = value.get("principal").ok_or(E::Principal)?;
-                if principal.pointer("/project/id").and_then(Value::as_str) != Some(project)
-                    || principal.pointer("/agent/id").and_then(Value::as_str) != Some(agent)
-                    || principal.get("preview") != Some(&Value::Bool(false))
-                {
-                    return Err(E::Principal);
-                }
-                // The approved MCP launch and Session capability authenticate
-                // these coordinates; display names grant no authority.
-                let session = bounded_string(principal, "session_id", 512)?;
-                if !session.bytes().all(|byte| byte.is_ascii_graphic()) {
-                    return Err(E::Principal);
-                }
-                Ok(Self::RustSession(EngineSession(session.to_owned())))
-            }
-            _ => Err(E::Contract),
-        }
-    }
-}
 
 /// The Rust schema represents an optional Cursor as a local reference or a
 /// nullable string. Only bounded local schema traversal is supported.

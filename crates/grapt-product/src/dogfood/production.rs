@@ -27,7 +27,6 @@ mod targets;
 mod thinking;
 mod tool_catalog;
 pub(crate) use super::provider_limits::ProductionProviderLimits;
-pub(crate) use targets::PlatformTargets;
 
 mod context_hook;
 mod image_input;
@@ -121,25 +120,6 @@ fn tool_visibility(name: &str) -> Result<ToolVisibility, String> {
         required,
         visible: true,
     })
-}
-
-/// Resolve the production endpoint at the composition edge. The loopback seam
-/// exists only under its named testkit feature; ordinary builds always return
-/// the provider's production endpoint policy.
-pub(crate) fn provider_endpoint() -> Result<super::LiveEndpoint, String> {
-    #[cfg(feature = "loopback-provider-testkit")]
-    if let Some(base) = std::env::var_os("GRAPT_LIVE_HEADLESS_LOOPBACK") {
-        let base = base
-            .into_string()
-            .map_err(|_| "loopback provider endpoint is not UTF-8".to_owned())?;
-        let base = grapt_provider::LoopbackBase::parse(&base).map_err(|_| {
-            "loopback provider endpoint must have exact bounded IPv4 loopback authority".to_owned()
-        })?;
-        return Ok(super::LiveEndpoint::Loopback(base));
-    }
-    Ok(super::LiveEndpoint::Production(
-        grapt_provider::EndpointConfig::new(),
-    ))
 }
 
 pub(super) struct ProductPlan {

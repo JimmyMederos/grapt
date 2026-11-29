@@ -4,7 +4,7 @@ use grapt_api::u3a::{
 };
 use grapt_types::{ClockAuthority, SessionId};
 
-use super::{host_control::refusal, wire_dto::not_found, ServerApplication};
+use super::{host_registration::refusal, wire_dto::not_found, ServerApplication};
 
 impl ServerApplication {
     pub(super) fn resume_host_native_mail(

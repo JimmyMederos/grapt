@@ -1,5 +1,5 @@
 //! Verified launcher packets, read once per delivery in existing Session custody.
-use super::ContinuityUnavailable as E;
+use grapt_session::execution::ContinuityFailure as E;
 use grapt_types::{Secret, SessionId};
 use serde::Deserialize;
 use serde_json::Value;

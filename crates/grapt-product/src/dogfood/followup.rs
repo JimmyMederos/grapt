@@ -17,10 +17,8 @@ use grapt_types::{
 use serde_json::{json, Value};
 use tokio::sync::watch;
 
-use super::{
-    background_child, execution, input_events, prompt_driver, subagent, ExecutionRequest,
-    ServerApplication,
-};
+use super::execution_port::ExecutionRequest;
+use super::{background_child, input_events, subagent, wake_custody, ServerApplication};
 
 struct RunIds {
     operation: OperationId,
@@ -256,7 +254,7 @@ fn abandon(
         };
         subagent::settle(app, &run.operation, &terminal)?;
         if reason == FollowupCancelReason::Unavailable {
-            app.executor.0.observe_abandoned(child, execution);
+            app.executor.observe_abandoned(child, execution);
         }
     } else {
         cancel_queued(app, message, reason)?;
@@ -301,7 +299,7 @@ impl Drop for PendingFollowup {
 
 fn claim_with_custody(
     app: &ServerApplication,
-    guard: &execution::WakeGuard,
+    guard: &wake_custody::WakeGuard,
     child: &SessionId,
     message: &MessageId,
     ids: &RunIds,
@@ -353,7 +351,7 @@ async fn drive(
     message: &MessageId,
     principal: SealedPrincipal,
     ids: RunIds,
-    wake: execution::WakeReservation,
+    wake: wake_custody::WakeReservation,
     mut cancelled: watch::Receiver<bool>,
     mut wake_cancelled: watch::Receiver<bool>,
     mut pending: PendingFollowup,
@@ -385,7 +383,7 @@ async fn drive(
             result=activity.changed()=>{result.map_err(|_|"followup activity owner closed")?;},
         }
     }
-    let (started, _accepted) = prompt_driver::Started::channel();
+    let (started, _accepted) = super::execution_started::Started::channel();
     let Some(guard) = wake.enter(&started, cancelled.clone()).await? else {
         return Ok(());
     };
@@ -423,11 +421,11 @@ async fn drive(
                     input_events::publish(&app.lock_inbox(), &app.hub, child, run.admitted_seq);
                 }
                 app.agent_activity.send_replace(());
-                let (started, _accepted) = prompt_driver::Started::channel();
+                let (started, _accepted) = super::execution_started::Started::channel();
                 app.execute_owned_prompt(
                     ExecutionRequest {
                         started,
-                        wake: Some(execution::WakeCustody::Acquired(guard)),
+                        wake: Some(wake_custody::WakeCustody::Acquired(guard)),
                         external_notice: None,
                         session: run.child,
                         admission_seq: run.admitted_seq,

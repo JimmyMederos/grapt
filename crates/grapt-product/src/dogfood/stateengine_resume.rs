@@ -1,6 +1,10 @@
 //! Exact-principal external continuity before a provider request is admitted.
-use super::context::SessionCapabilities;
+use super::continuity_packet as packet;
+#[cfg(test)]
+use super::continuity_principal::verify;
+use super::continuity_principal::{bounded_string, Principal};
 use super::mcp::{LaunchIdentity, McpRegistry, PublishedTools};
+use super::session_capability_store::SessionCapabilityStore;
 use grapt_api::u3a::ContinuityAttentionInfo;
 use grapt_inbox::Inbox;
 use grapt_instruction::InstructionService;
@@ -11,7 +15,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 mod diagnostic;
-pub(super) mod packet;
 mod protocol;
 mod reply;
 mod required_reads;
@@ -29,18 +32,22 @@ const CONTINUITY_CALL_BUDGET: Duration = Duration::from_secs(50);
 /// The bound on one Step's native inbox preparation, below the same watchdog.
 pub(super) const INBOX_PREPARATION_BUDGET: Duration = Duration::from_secs(50);
 
+/// Store only a completed, authenticated exchange. The resume path owns all
+/// fields and creates a checkpoint after it has rechecked the live binding.
 #[derive(Debug)]
 pub(super) struct Checkpoint {
     binding: String,
     agent: AgentId,
     window: Option<ContextWindowId>,
     launch: LaunchIdentity,
-    principal: protocol::Principal,
+    principal: Principal,
     cursor: Secret<String>,
     context: Secret<String>,
     packet_prefix_bytes: usize,
     packet: Option<Arc<packet::Verified>>,
 }
+
+pub(super) type SessionCapabilities = SessionCapabilityStore<Checkpoint>;
 
 pub(super) use grapt_session::execution::ContinuityFailure as ContinuityUnavailable;
 
@@ -353,7 +360,7 @@ impl ResumeContext {
         let mut principal = prior
             .as_ref()
             .map(|prior| prior.principal.clone())
-            .or_else(|| boot_fingerprint.map(protocol::Principal::from_fingerprint));
+            .or_else(|| boot_fingerprint.map(Principal::from_fingerprint));
         let mut context = String::new();
         let mut calls = 0;
         let mut resumed_cold = false;
@@ -382,7 +389,7 @@ impl ResumeContext {
                 continue;
             }
             let reply = reply::decode(&outcome)?;
-            let current = protocol::Principal::read(&reply, &project, &external_agent)?;
+            let current = Principal::read(&reply, &project, &external_agent)?;
             if principal.as_ref().is_some_and(|prior| prior != &current) {
                 return Err(E::Principal);
             }
@@ -398,7 +405,7 @@ impl ResumeContext {
                 bounded_string(
                     &reply,
                     "cursor",
-                    if principal.as_ref().is_some_and(protocol::Principal::is_rust) {
+                    if principal.as_ref().is_some_and(Principal::is_rust) {
                         4096
                     } else {
                         1024
@@ -409,7 +416,7 @@ impl ResumeContext {
             if let Some(current) = &cursor {
                 private_cursors.push(Secret::new(current.expose().clone()));
             }
-            if principal.as_ref().is_some_and(protocol::Principal::is_rust) {
+            if principal.as_ref().is_some_and(Principal::is_rust) {
                 protocol::admit_rust(&reply)?;
                 context.push_str(protocol::READ_GUIDANCE);
                 // Rust recovery commands carry opaque read positions. Keep
@@ -498,35 +505,12 @@ impl ResumeContext {
             prefix.push_str(&context);
             context = prefix;
         }
-        let checkpoint = Checkpoint {
-            binding: binding.clone(),
-            agent: self.agent.clone(),
-            window,
-            launch: route.launch.clone(),
-            principal: principal.ok_or(E::Principal)?,
-            cursor: cursor.ok_or(E::Incomplete)?,
-            context: Secret::new(context.clone()),
-            packet_prefix_bytes,
-            packet,
-        };
+        let principal = principal.ok_or(E::Principal)?;
+        let cursor = cursor.ok_or(E::Incomplete)?;
         // Rebind during I/O invalidates this answer. Re-read the durable tuple,
         // then compare the process capability before publishing any context.
         let inbox = self.inbox.lock().map_err(|_| E::Binding)?;
-        let entries =
-            InstructionService::entries(inbox.store(), &self.session).map_err(|_| E::Binding)?;
-        if !entries
-            .iter()
-            .any(|entry| entry.key.as_str() == "stateengine-identity" && entry.value == binding)
-        {
-            return Err(E::Rebound);
-        }
-        let current_packet = entries
-            .iter()
-            .find(|entry| entry.key.as_str() == "stateengine-packet")
-            .map(|entry| entry.value.as_str());
-        if current_packet != packet_source.as_deref() {
-            return Err(E::Rebound);
-        }
+        self.require_current_binding(&inbox, &binding, packet_source.as_deref())?;
         let mut held = self.custody.lock().map_err(|_| E::Capability)?;
         if !held
             .values
@@ -544,9 +528,45 @@ impl ResumeContext {
         if retained_bytes + context.len() > 1_048_576 {
             return Err(E::Bounds);
         }
+        let checkpoint = Checkpoint {
+            binding,
+            agent: self.agent.clone(),
+            window,
+            launch: route.launch.clone(),
+            principal,
+            cursor,
+            context: Secret::new(context.clone()),
+            packet_prefix_bytes,
+            packet,
+        };
         held.resumes
             .insert(self.session.clone(), Arc::new(checkpoint));
         self.input = Some(context_item(context));
+        Ok(())
+    }
+
+    fn require_current_binding(
+        &self,
+        inbox: &Inbox,
+        binding: &str,
+        packet_source: Option<&str>,
+    ) -> Result<(), ContinuityUnavailable> {
+        use ContinuityUnavailable as E;
+        let entries =
+            InstructionService::entries(inbox.store(), &self.session).map_err(|_| E::Binding)?;
+        if !entries
+            .iter()
+            .any(|entry| entry.key.as_str() == "stateengine-identity" && entry.value == binding)
+        {
+            return Err(E::Rebound);
+        }
+        let current_packet = entries
+            .iter()
+            .find(|entry| entry.key.as_str() == "stateengine-packet")
+            .map(|entry| entry.value.as_str());
+        if current_packet != packet_source {
+            return Err(E::Rebound);
+        }
         Ok(())
     }
 
@@ -638,40 +658,6 @@ impl ResumeContext {
     }
 }
 
-fn bounded_string<'a>(
-    value: &'a Value,
-    key: &str,
-    bound: usize,
-) -> Result<&'a str, ContinuityUnavailable> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .filter(|text| !text.is_empty() && text.len() <= bound)
-        .ok_or(ContinuityUnavailable::Contract)
-}
-fn verify(
-    value: &Value,
-    project: &str,
-    agent: &str,
-    fingerprint: Option<&str>,
-) -> Result<(), ContinuityUnavailable> {
-    use ContinuityUnavailable as E;
-    if value.get("schema_version").and_then(Value::as_u64) != Some(2) {
-        return Err(E::Contract);
-    }
-    let principal = value.get("principal").ok_or(E::Principal)?;
-    if principal.get("verified") != Some(&Value::Bool(true))
-        || principal.get("project_id").and_then(Value::as_str) != Some(project)
-        || principal.get("agent_id").and_then(Value::as_str) != Some(agent)
-    {
-        return Err(E::Principal);
-    }
-    let actual = bounded_string(principal, "identity_fingerprint", 128)?;
-    if fingerprint.is_some_and(|expected| expected != actual) {
-        return Err(E::Principal);
-    }
-    Ok(())
-}
 /// Schema v2 omits `required_reads` on a ready reply. An absent key is the
 /// no-reads shape and the only tolerated absence; a present non-array value
 /// is malformed protocol data and stays an Incomplete refusal, never a valid

@@ -41,7 +41,6 @@ impl ProductPluginHost {
         self.handle.block_on(async move {
             let text = application
                 .executor
-                .0
                 .transient_generate(
                     session,
                     prompt,
@@ -118,7 +117,7 @@ fn generation_context(
 ) -> Result<Vec<CodexInputItem>, String> {
     let mut context = Vec::new();
     let mut bytes = 0usize;
-    application.visit_history_rows(session, |raw| {
+    crate::dogfood::history::History::new(application).visit_history_rows(session, |raw| {
         let row: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
         let item = match row.get("type").and_then(Value::as_str) {
             Some("user" | "synthetic") => {

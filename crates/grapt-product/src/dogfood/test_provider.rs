@@ -1,4 +1,5 @@
 //! Application fixtures use the ordinary provider transport and execution owner.
+use super::provider_limits::ProductionProviderLimits;
 use super::*;
 use std::time::Duration;
 #[path = "../../tests/support/provider_profile.rs"]
@@ -101,7 +102,7 @@ pub(super) fn open(
     provider_profile::configure(&inputs, address).map_err(|error| failure(error.to_string()))?;
     let parts = provider_inputs(&inputs).map_err(failure)?;
     let capacity = std::num::NonZeroUsize::new(8).ok_or_else(|| failure("capacity".into()))?;
-    let (app, driver) = ServerApplication::open_production(
+    let (app, driver) = crate::dogfood::assembly::open(
         root,
         store,
         parts.targets,
@@ -116,6 +117,9 @@ pub(super) fn open(
         },
         hub,
         plugins,
+        crate::dogfood::assembly::Mode::Persistent {
+            external_host: false,
+        },
     )?;
     binding.bind(&app).map_err(failure)?;
     app._test_provider

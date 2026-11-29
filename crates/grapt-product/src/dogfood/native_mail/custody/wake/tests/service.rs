@@ -236,7 +236,7 @@ async fn seat03_capacity_release_retries_an_idle_wake_without_another_mail_signa
         .await
         .use_test_port(NonZeroU16::new(listener.local_addr()?.port()).ok_or("port")?);
     let mut held = Vec::new();
-    for _ in 0..crate::dogfood::MAX_ACTIVE_EXECUTIONS {
+    for _ in 0..crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS {
         held.push(application.prompt_mailbox.reserve()?);
     }
     let (entered, poll) = tokio::sync::oneshot::channel();
@@ -369,7 +369,7 @@ async fn seat03_the_driver_rechecks_revocation_after_a_busy_wait_before_provider
         .lock()
         .await
         .use_test_port(NonZeroU16::new(listener.local_addr()?.port()).ok_or("port")?);
-    let (started, _accepted) = crate::dogfood::prompt_driver::Started::channel();
+    let (started, _accepted) = crate::dogfood::execution_started::Started::channel();
     let (_cancel, cancelled) = tokio::sync::watch::channel(false);
     let active = application
         .wake_slots

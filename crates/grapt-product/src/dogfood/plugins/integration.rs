@@ -672,7 +672,6 @@ impl ProductPluginHost {
                     })?;
                     let credential = application
                         .executor
-                        .0
                         .plugin_integration_command(session, message, agent, principal, argv)
                         .await?;
                     let credential = credential.trim();

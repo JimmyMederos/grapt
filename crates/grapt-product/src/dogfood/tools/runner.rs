@@ -32,7 +32,7 @@ impl PermissionToolRunner {
         published: Arc<super::super::mcp::PublishedTools>,
         mcp: Arc<super::super::mcp::McpRegistry>,
         plugins: Arc<super::super::plugins::PluginRuntime>,
-        session_capabilities: Arc<Mutex<super::super::context::SessionCapabilities>>,
+        session_capabilities: Arc<Mutex<super::super::session_capabilities::SessionCapabilities>>,
         location: String,
         approval_location: grapt_types::LocationRef,
         child_seam: super::super::subagent::ChildSeam,

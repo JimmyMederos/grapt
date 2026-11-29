@@ -4,19 +4,6 @@
 //! The owning service names shutdown; provider cancellation never invents it.
 pub(crate) use super::execution_types::StopReason;
 use grapt_types::{ClockAuthority, IdAuthority};
-impl super::ExecutionBackend {
-    pub(super) fn shutdown(
-        &self,
-        session: &grapt_types::SessionId,
-        execution: &grapt_types::ExecutionId,
-        reason: StopReason,
-    ) -> Result<(), String> {
-        self.0
-            .shutdown(session, execution, reason)
-            .map_err(|error| error.to_string())
-    }
-}
-
 pub(super) fn attach_notice(
     driver: &mut super::prompt_driver::PromptDriver,
     application: &super::ServerApplication,

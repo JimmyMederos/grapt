@@ -5,7 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{Id, JoinSet};
 
 type Work = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
@@ -143,14 +143,19 @@ fn build_scan_indexes(inbox: &Mutex<grapt_inbox::Inbox>) {
 
 impl PromptMailbox {
     pub(super) fn new() -> (Self, PromptDriver) {
-        let (sender, receiver) = mpsc::channel(2 * super::MAX_ACTIVE_EXECUTIONS);
-        let capacity = Arc::new(Semaphore::new(super::MAX_ACTIVE_EXECUTIONS));
+        let (sender, receiver) =
+            mpsc::channel(2 * crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS);
+        let capacity = Arc::new(Semaphore::new(
+            crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS,
+        ));
         let admission = Arc::new(Mutex::new(None));
         (
             Self {
                 sender,
                 capacity: Arc::clone(&capacity),
-                controls: Arc::new(Semaphore::new(super::MAX_ACTIVE_EXECUTIONS)),
+                controls: Arc::new(Semaphore::new(
+                    crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS,
+                )),
                 admission: Arc::clone(&admission),
             },
             PromptDriver {
@@ -391,7 +396,7 @@ impl PromptDriver {
                 }
                 job = self.receiver.recv() => {
                     let Some(job) = job else { break Ok(()); };
-                    if self.cancellations.len() >= 2 * super::MAX_ACTIVE_EXECUTIONS {
+                    if self.cancellations.len() >= 2 * crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS {
                         (job.failed)();
                         continue;
                     }
@@ -477,42 +482,11 @@ impl PromptDriver {
     }
 }
 
-/// One startup acknowledgement: the admitted input has an execution owner.
-/// Every synchronously refusable custody dependency is resolved first, but
-/// MCP startup and chain planning come after it, before provider I/O; their
-/// failures are recorded as the execution's own.
-#[derive(Debug, Clone)]
-pub(super) struct Started(Arc<Mutex<Option<StartSender>>>);
-/// The acknowledgement: `Ok(None)` an owned execution, `Ok(Some(reason))` an
-/// admitted prompt whose turn was blocked and stays queued, `Err` a refusal.
-type StartSender = oneshot::Sender<Result<Option<String>, String>>;
-
-impl Started {
-    pub(super) fn channel() -> (Self, oneshot::Receiver<Result<Option<String>, String>>) {
-        let (sender, receiver) = oneshot::channel();
-        (Self(Arc::new(Mutex::new(Some(sender)))), receiver)
-    }
-    pub(super) fn settle(&self, result: Result<(), String>) {
-        self.send(result.map(|()| None));
-    }
-    /// Accept the prompt as queued: its turn was blocked before it began.
-    pub(super) fn settle_queued(&self, reason: String) {
-        self.send(Ok(Some(reason)));
-    }
-    fn send(&self, result: Result<Option<String>, String>) {
-        let sender = match self.0.lock() {
-            Ok(mut held) => held.take(),
-            Err(poisoned) => poisoned.into_inner().take(),
-        };
-        if let Some(sender) = sender {
-            let _dropped_http_receiver = sender.send(result);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dogfood::execution_started::Started;
+    use tokio::sync::oneshot;
 
     fn execution() -> Result<ExecutionId, String> {
         ExecutionId::new("exe_driver").ok_or_else(|| "execution fixture identity is invalid".into())
@@ -618,7 +592,7 @@ mod tests {
                 entered.await.map_err(|_| "neighbor never entered")?;
                 // More failures than the total custody bound expose retained
                 // cancellation entries even when capacity permits are released.
-                for _ in 0..=crate::dogfood::MAX_ACTIVE_EXECUTIONS {
+                for _ in 0..=crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS {
                     let failed_tx = failed_tx.clone();
                     let entered_count = Arc::clone(&failed_jobs_entered);
                     mailbox.reserve()?.submit(
@@ -643,11 +617,11 @@ mod tests {
                 }
                 assert_eq!(
                     failed_jobs_entered.load(std::sync::atomic::Ordering::SeqCst),
-                    crate::dogfood::MAX_ACTIVE_EXECUTIONS + 1,
+                    crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS + 1,
                     "leaked cancellation records rejected work before it ran"
                 );
                 let mut held = Vec::new();
-                for _ in 1..crate::dogfood::MAX_ACTIVE_EXECUTIONS {
+                for _ in 1..crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS {
                     held.push(mailbox.reserve()?);
                 }
                 assert!(

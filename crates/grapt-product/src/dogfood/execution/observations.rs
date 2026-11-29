@@ -128,7 +128,7 @@ impl LiveExecutor {
         session: &SessionId,
         execution: &ExecutionId,
         input: &grapt_types::MessageId,
-        started: &super::super::prompt_driver::Started,
+        started: &crate::dogfood::execution_started::Started,
         reason: String,
     ) -> Result<Option<super::WakeOutcome>, ExecutionRefusal> {
         let recorded = if notice_append_faulted() {

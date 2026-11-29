@@ -85,7 +85,7 @@ fn sections(
     let query: MessageListQueryDto =
         serde_json::from_str(WINDOW).map_err(|error| Error::Unknown(unknown(error)))?;
     let page = history::MessagePage::parse(query)?;
-    let (rows, cursor) = application
+    let (rows, cursor) = history::History::new(application)
         .history_typed(session, &page, MessageListView::Durable)
         .map_err(history::PageRefusal::into_application)?;
     let inbox = application.lock_inbox();

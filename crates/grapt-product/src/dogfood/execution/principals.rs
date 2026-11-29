@@ -13,10 +13,10 @@ const MAX_LIVE_PROMPT_PRINCIPALS: usize = 64;
 
 #[derive(Debug, Clone)]
 pub(super) struct PromptPrincipal {
-    pub(super) started: super::super::prompt_driver::Started,
+    pub(super) started: crate::dogfood::execution_started::Started,
     pub(super) execution: ExecutionId,
     pub(super) input: MessageId,
-    pub(super) external_notice: Option<super::super::host_control::ExternalNoticeFence>,
+    pub(super) external_notice: Option<super::super::native_notice_fence::ExternalNoticeFence>,
     pub(super) observed: Arc<std::sync::atomic::AtomicBool>,
     pub(super) principal: SealedPrincipal,
     pub(super) agent: AgentId,
@@ -41,12 +41,12 @@ impl PromptPrincipals {
         agent: AgentId,
         instruction_roots: super::super::instructions::InstructionRoots,
         startup: (
-            super::super::prompt_driver::Started,
+            crate::dogfood::execution_started::Started,
             ExecutionId,
             Arc<std::sync::atomic::AtomicBool>,
             std::path::PathBuf,
             MessageId,
-            Option<super::super::host_control::ExternalNoticeFence>,
+            Option<super::super::native_notice_fence::ExternalNoticeFence>,
         ),
     ) -> Result<PromptPrincipalCustody, ExecutionRefusal> {
         let mut entries = match self.entries.lock() {
