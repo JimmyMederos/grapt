@@ -1,8 +1,18 @@
 //! `session.compact` (CODING-QUALITY-01 /compact slice 3): admit a durable
 //! compaction request. It runs in the Session's next input's first Step
 //! (slice 2), so admission neither wakes nor runs anything.
-use super::*;
-use grapt_api::u3a::{CompactRequestDto, CompactResponseDto, SessionCompactApplicationError};
+use grapt_api::u3a::{
+    CompactRequestDto, CompactResponseDto, SessionCompactApplicationError,
+    SessionLookupApplicationError, WireId,
+};
+use grapt_types::{ClockAuthority, EventId, IdAuthority, MessageId, SessionId};
+use serde_json::json;
+
+use super::{
+    context,
+    wire_dto::{conflict, decode, invalid},
+    ServerApplication,
+};
 
 impl ServerApplication {
     pub(crate) fn submit_compact(

@@ -1,8 +1,14 @@
 //! Naming follows successful admission; it never changes admission's outcome.
 //! A live catalog hint follows each committed title change.
-use super::*;
+use grapt_api::u3a::{NoContent, SessionLookupApplicationError};
 use grapt_session::title::{name_from_first_prompt, rename_session, TitleError};
 use grapt_session::SessionStoreError;
+use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, SessionId};
+
+use super::{
+    wire_dto::{invalid, not_found},
+    ServerApplication,
+};
 
 pub(crate) fn automatic(application: &ServerApplication, session: &SessionId) {
     let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);

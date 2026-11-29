@@ -1,9 +1,14 @@
 //! Exercise the production Basic-authenticated HTTP host, not a bare router.
-use super::*;
+use std::sync::Arc;
+
+use base64::Engine as _;
 use grapt_runtime::SessionPorts;
 use grapt_store::EventStore;
 use grapt_types::DeterministicAuthorities;
+use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use crate::dogfood::ServerApplication;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

@@ -1,7 +1,10 @@
 //! Reconcile through the existing subagent and inbox owners at safe boundaries.
-use super::*;
+use std::sync::{Arc, Mutex};
+
 use grapt_inbox::operation_mail::OperationMailBatch;
+use grapt_inbox::Inbox;
 use grapt_subagent::{DeliveryLimits, SubagentService};
+use grapt_types::SessionId;
 
 pub(super) fn reconcile(inbox: &Arc<Mutex<Inbox>>, parent: &SessionId) -> Result<bool, String> {
     let mut held = match inbox.lock() {

@@ -1,7 +1,10 @@
 //! Explicit host resume changes native eligibility, never admits replacement input.
-use super::host_control::refusal;
-use super::*;
-use grapt_api::u3a::{HostNoticeBindingDto, NativeMailResumeRequestDto};
+use grapt_api::u3a::{
+    HostNoticeBindingDto, NativeMailResumeRequestDto, SessionPromptApplicationError,
+};
+use grapt_types::{ClockAuthority, SessionId};
+
+use super::{host_control::refusal, wire_dto::not_found, ServerApplication};
 
 impl ServerApplication {
     pub(super) fn resume_host_native_mail(

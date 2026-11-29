@@ -132,8 +132,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use grapt_api::u3a::SessionListQueryDto;
 use grapt_api::u3a::{
     ApplicationFuture, InterruptRequestDto, InvalidRequestErrorDto, NoContent,
-    ProjectCurrentLocationQueryDto, ServerConnectedEvent, SessionLookupApplicationError,
-    SessionPromptApplicationError, SessionResponseDto, SseLimits, WireId,
+    ServerConnectedEvent, SessionLookupApplicationError, SessionPromptApplicationError,
+    SessionResponseDto, SseLimits, WireId,
 };
 use grapt_api::{DogfoodEventHub, SealedPrincipal};
 use grapt_artifact::{ArtifactStore, ReadBudget};
