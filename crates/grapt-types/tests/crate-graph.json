@@ -275,12 +275,6 @@
    ],
    "dev": []
   },
-  "grapt-run-store": {
-   "deps": [
-    "grapt-types"
-   ],
-   "dev": []
-  },
   "grapt-runtime": {
    "deps": [
     "grapt-artifact",
@@ -326,13 +320,6 @@
    "deps": [
     "grapt-event",
     "grapt-store",
-    "grapt-types"
-   ],
-   "dev": []
-  },
-  "grapt-session-actor": {
-   "deps": [
-    "grapt-run-store",
     "grapt-types"
    ],
    "dev": []
