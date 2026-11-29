@@ -1,7 +1,8 @@
 //! The work the writer thread runs. A write runs in a transaction of its
 //! own and is answered from that transaction's outcome; an exclusive job
 //! takes the whole store. Either way the next job starts outside any
-//! transaction, or the writer stops.
+//! transaction, or the writer stops. [`write_on`] and [`exclusive_on`] run
+//! the same work, with the same answers, on a store the caller holds.
 use super::{Committed, Durability, GatewayError, WriteFailure};
 use crate::{EventStore, GovernedTransaction};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -48,7 +49,8 @@ pub(super) fn leave_transaction(store: &EventStore) -> Result<bool, String> {
         .map_err(|error| error.to_string())
 }
 
-type WriteReply<R, E> = oneshot::Sender<Result<Committed<R>, WriteFailure<E>>>;
+type WriteAnswer<R, E> = Result<Committed<R>, WriteFailure<E>>;
+type WriteReply<R, E> = oneshot::Sender<WriteAnswer<R, E>>;
 
 pub(super) struct Write<F, R, E> {
     durability: Durability,
@@ -83,18 +85,91 @@ where
             return Ok(());
         }
         let answer = transact(store, durability, work, || reply.is_closed());
-        let stopped = leave_transaction(store).map(drop);
-        let answer = match (&stopped, answer) {
-            (Err(error), _) => Some(Err(WriteFailure::Gateway(GatewayError::WriterStopped(
-                format!("the write's transaction could not be rolled back: {error}"),
-            )))),
-            (Ok(()), answer) => answer,
-        };
+        let (answer, stopped) = settle_write(store, answer);
         if let Some(answer) = answer {
             let _ = reply.send(answer);
         }
         stopped
     }
+}
+
+/// Return the connection to autocommit after a write. If that fails the
+/// connection cannot be trusted, which outranks the write's own answer.
+fn settle_write<R, E>(
+    store: &EventStore,
+    answer: Option<WriteAnswer<R, E>>,
+) -> (Option<WriteAnswer<R, E>>, Result<(), String>) {
+    let stopped = leave_transaction(store).map(drop);
+    let answer = match (&stopped, answer) {
+        (Err(error), _) => Some(Err(WriteFailure::Gateway(GatewayError::WriterStopped(
+            format!("the write's transaction could not be rolled back: {error}"),
+        )))),
+        (Ok(()), answer) => answer,
+    };
+    (answer, stopped)
+}
+
+/// Before work on a store the writer thread does not own: a transaction
+/// still open here was leaked by earlier work, so roll it back first, and
+/// refuse if that is impossible rather than run inside it.
+fn enter(store: &EventStore) -> Result<(), GatewayError> {
+    leave_transaction(store).map(drop).map_err(|error| {
+        GatewayError::WriterStopped(format!(
+            "a transaction left open on the store could not be rolled back: {error}"
+        ))
+    })
+}
+
+/// Run one write on `store` in the calling thread, with the writer
+/// thread's savepoint witness, panic handling and cleanup, so it answers
+/// exactly as [`super::GatewayHandle::write`] would. For a store the writer
+/// thread does not own yet; the caller must hold it exclusively.
+pub fn write_on<F, R, E>(
+    store: &mut EventStore,
+    durability: Durability,
+    work: F,
+) -> WriteAnswer<R, E>
+where
+    F: FnOnce(&GovernedTransaction<'_>) -> Result<R, E>,
+{
+    enter(store).map_err(WriteFailure::Gateway)?;
+    let answer = transact(store, durability, work, || false);
+    // Nobody can abandon this write, so `transact` always answers; the
+    // fallback is the conservative answer if that ever changes.
+    settle_write(store, answer)
+        .0
+        .unwrap_or(Err(WriteFailure::Gateway(GatewayError::OutcomeUnknown)))
+}
+
+/// Run one exclusive job on `store` in the calling thread, with the writer
+/// thread's panic handling and cleanup, so it answers exactly as
+/// [`super::GatewayHandle::exclusive`] would. For a store the writer thread
+/// does not own yet; the caller must hold it exclusively.
+pub fn exclusive_on<R>(
+    store: &mut EventStore,
+    work: impl FnOnce(&mut EventStore) -> R,
+) -> Result<R, GatewayError> {
+    enter(store)?;
+    run_exclusive(store, work).0
+}
+
+/// Run `work`, then return the connection to autocommit. The second value
+/// is `Err` when the connection could not be cleaned.
+fn run_exclusive<R>(
+    store: &mut EventStore,
+    work: impl FnOnce(&mut EventStore) -> R,
+) -> (Result<R, GatewayError>, Result<(), String>) {
+    let ran = catch_unwind(AssertUnwindSafe(|| work(store)));
+    let left = leave_transaction(store);
+    let answer = match (ran, &left) {
+        (_, Err(error)) => Err(GatewayError::WriterStopped(format!(
+            "the job left a transaction open that could not be rolled back: {error}"
+        ))),
+        (Err(_), Ok(_)) => Err(GatewayError::ExclusivePanicked),
+        (Ok(_), Ok(true)) => Err(GatewayError::LeftOpen),
+        (Ok(value), Ok(false)) => Ok(value),
+    };
+    (answer, left.map(drop))
 }
 
 /// A fresh savepoint name for one write's work. Its absence when the work
@@ -202,17 +277,8 @@ where
         if reply.is_closed() {
             return Ok(());
         }
-        let ran = catch_unwind(AssertUnwindSafe(|| work(store)));
-        let left = leave_transaction(store);
-        let answer = match (ran, &left) {
-            (_, Err(error)) => Err(GatewayError::WriterStopped(format!(
-                "the job left a transaction open that could not be rolled back: {error}"
-            ))),
-            (Err(_), Ok(_)) => Err(GatewayError::ExclusivePanicked),
-            (Ok(_), Ok(true)) => Err(GatewayError::LeftOpen),
-            (Ok(value), Ok(false)) => Ok(value),
-        };
+        let (answer, left) = run_exclusive(store, work);
         let _ = reply.send(answer);
-        left.map(drop)
+        left
     }
 }

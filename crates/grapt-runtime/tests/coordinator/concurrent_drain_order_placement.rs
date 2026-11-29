@@ -218,7 +218,7 @@ async fn placement_is_not_resolved_outside_a_drain() {
 
     // And the resolution is CARRIED: the drain context owns the placement, so
     // nothing downstream has a reason to ask again.
-    let drain = match app.begin_drain(&ses) {
+    let drain = match app.begin_drain(&ses).await {
         Ok(drain) => drain,
         Err(error) => panic!("begin_drain must resolve: {error}"),
     };

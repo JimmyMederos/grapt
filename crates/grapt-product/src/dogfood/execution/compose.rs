@@ -303,7 +303,6 @@ impl LiveExecutor {
             coordinator: SessionCoordinator::new(Arc::new(LiveApplication {
                 runtime: application,
                 principals: Arc::clone(&principals),
-                inbox: Arc::clone(&inbox),
             })),
             artifacts,
             inbox,

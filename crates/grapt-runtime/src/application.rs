@@ -67,9 +67,10 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use grapt_artifact::ArtifactStore;
-use grapt_inbox::{Inbox, InboxError, PromoteScope};
+use grapt_inbox::{Inbox, InboxError, InboxGateway, LentInbox, PromoteScope};
 use grapt_provider::NormalizedFinish;
 use grapt_session::{SessionStore, SessionStoreError};
+use grapt_store::gateway::GatewayError;
 use grapt_store::AggregateId;
 use grapt_types::{
     LocationId, PendingInputId, ProviderCompletionDisposition, SessionId, StepNumber,
@@ -354,6 +355,9 @@ pub struct RuntimeDrain<L: LocationRuntime> {
     session: SessionId,
     placement: Placement,
     runtime: Arc<L>,
+    gateway: InboxGateway,
+    /// Strangler-transitional: handed to Step settlement until it moves to
+    /// the gateway.
     inbox: Arc<Mutex<Inbox>>,
     ids: Arc<dyn EventIds>,
     clock: Arc<dyn Clock>,
@@ -473,14 +477,16 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
         let step =
             StepNumber::new(index).ok_or_else(|| failure("step numbers are 1-based".to_owned()))?;
         let aggregate = AggregateId::Session(session.clone());
-        let writer = {
-            let inbox = lock_shared_inbox(&inbox);
-            inbox.store().fencing_token(&aggregate).map_err(|error| {
+        let writer = self
+            .gateway
+            .exclusive(move |inbox| inbox.store().fencing_token(&aggregate))
+            .await
+            .map_err(|error| failure(format!("step {index} could not reach the inbox: {error}")))?
+            .map_err(|error| {
                 failure(format!(
                     "step {index} has no already-elected Session writer: {error}"
                 ))
-            })?
-        };
+            })?;
         // These are Step coordinates, not attempt or terminal coordinates.
         // Capture each authority exactly once after the Step is admitted and
         // before `StepDriver` can open its first provider reader. The terminal
@@ -715,12 +721,16 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
 
 /// The production application seam.
 ///
-/// Holds the store behind a synchronous mutex. Every guard below is taken and
-/// dropped inside one synchronous function — none survives an `.await`, which
-/// is the sync/async constitution's rule, made structural by using
-/// [`std::sync::Mutex`] rather than an async one.
+/// The drain path reaches the inbox through [`InboxGateway`]: its work runs
+/// in `Send + 'static` closures, so no store borrow or guard survives an
+/// `.await`.
 #[derive(Debug)]
 pub struct RuntimeApplication<M: LocationServiceMap> {
+    gateway: InboxGateway,
+    /// Strangler-transitional: still read directly by the synchronous
+    /// `session_exists` and handed to Step settlement, until those move to
+    /// the gateway too. Every guard on it is dropped inside one synchronous
+    /// function.
     inbox: Arc<Mutex<Inbox>>,
     locations: Arc<M>,
     ids: Arc<dyn EventIds>,
@@ -739,6 +749,7 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
         allowance: Option<StepAllowance>,
     ) -> Self {
         Self {
+            gateway: InboxGateway::shared(Arc::clone(&inbox)),
             inbox,
             locations,
             ids,
@@ -766,6 +777,11 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
         Self::new_internal(inbox, locations, ids, clock, policy, allowance)
     }
 
+    /// The inbox interface this application's drains use.
+    pub fn inbox_gateway(&self) -> &InboxGateway {
+        &self.gateway
+    }
+
     /// A poisoned store mutex means a panic inside a store operation. Recover
     /// the guard rather than propagating the panic: one Session's failure must
     /// not wedge every other Session in the process.
@@ -780,11 +796,13 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
     /// accepted evidence moves a Session after creation (see the scope note in
     /// this crate's witnesses), but a drain that re-read the seed is the seam
     /// where such a fact would take effect — one that cached it would not.
-    fn discover_placement(&self, session: &SessionId) -> Result<Placement, CoordinatorError> {
-        let reference = {
-            let inbox = self.lock_inbox();
-            SessionStore::over(inbox.store()).placement(session)
-        };
+    async fn discover_placement(&self, session: &SessionId) -> Result<Placement, CoordinatorError> {
+        let read = session.clone();
+        let reference = self
+            .gateway
+            .exclusive(move |inbox| SessionStore::over(inbox.store()).placement(&read))
+            .await
+            .map_err(|error| gateway_error(session, &error))?;
         match reference {
             Ok(reference) => Ok(Placement {
                 location: reference.canonical_id(),
@@ -802,14 +820,16 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
         }
     }
 
-    /// Authorize and promote under the same Inbox lock. A false predicate or
-    /// error leaves every pending input untouched. The caller owns the policy;
+    /// Authorize and promote in one inbox job, with nothing between them. A
+    /// false predicate or error leaves every pending input untouched. The caller owns the policy;
     /// runtime neither retains the predicate nor grants it any authority.
-    pub fn next_eligible_if(
+    pub async fn next_eligible_if(
         &self,
         drain: &mut RuntimeDrain<M::Runtime>,
         boundary: Boundary,
-        authorize: impl FnOnce(&Inbox) -> Result<bool, CoordinatorError>,
+        authorize: impl for<'s> FnOnce(&LentInbox<'s>) -> Result<bool, CoordinatorError>
+            + Send
+            + 'static,
     ) -> Result<Option<Promotion>, CoordinatorError> {
         let scope = match boundary {
             Boundary::Steer => PromoteScope::Steer,
@@ -817,18 +837,26 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
         };
         let created_ms = self.clock.now_ms();
         let ids = Arc::clone(&self.ids);
-        let mut mint = move || ids.mint();
-        let outcome = {
-            let mut inbox = self.lock_inbox();
-            if !authorize(&inbox)? {
-                return Ok(None);
-            }
-            inbox
-                .promote_next_with_retirement(&drain.session, scope, &mut mint, created_ms)
-                .map_err(|error| CoordinatorError::Inbox {
-                    session: drain.session.as_str().to_owned(),
-                    reason: error.to_string(),
-                })?
+        let session = drain.session.clone();
+        let outcome = self
+            .gateway
+            .exclusive(move |inbox| {
+                if !authorize(inbox)? {
+                    return Ok(None);
+                }
+                let mut mint = move || ids.mint();
+                inbox
+                    .promote_next_with_retirement(&session, scope, &mut mint, created_ms)
+                    .map(Some)
+                    .map_err(|error| CoordinatorError::Inbox {
+                        session: session.as_str().to_owned(),
+                        reason: error.to_string(),
+                    })
+            })
+            .await
+            .map_err(|error| gateway_error(&drain.session, &error))??;
+        let Some(outcome) = outcome else {
+            return Ok(None);
         };
         let promoted = match outcome {
             grapt_inbox::PromoteOutcome::Promoted(promoted) => promoted,
@@ -842,8 +870,33 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
             input: PendingInputId::new(promoted.input),
             delivery: promoted.delivery,
         };
-        self.join(drain, &promotion)?;
+        self.join(drain, &promotion).await?;
         Ok(Some(promotion))
+    }
+
+    async fn begin_drain_now(
+        &self,
+        session: &SessionId,
+    ) -> Result<RuntimeDrain<M::Runtime>, CoordinatorError> {
+        let placement = self.discover_placement(session).await?;
+        // The ONE resolution. Everything Location-scoped for this drain is
+        // reached through the runtime it returns.
+        let runtime = self.locations.get(&placement.location).map_err(|error| {
+            CoordinatorError::Placement {
+                session: session.as_str().to_owned(),
+                reason: error.to_string(),
+            }
+        })?;
+        Ok(RuntimeDrain {
+            session: session.clone(),
+            placement,
+            runtime,
+            gateway: self.gateway.clone(),
+            inbox: Arc::clone(&self.inbox),
+            ids: Arc::clone(&self.ids),
+            clock: Arc::clone(&self.clock),
+            chain: None,
+        })
     }
 
     /// Attach a durable promotion to the drain's chain.
@@ -851,21 +904,22 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
     /// A promotion either opens the chain or joins the one in flight. Opening
     /// grants the first batch its step allowance; joining is admitted to the
     /// batch already in progress, which has been granted its own.
-    fn join(
+    async fn join(
         &self,
         drain: &mut RuntimeDrain<M::Runtime>,
         promotion: &Promotion,
     ) -> Result<(), CoordinatorError> {
         let session = drain.session.as_str().to_owned();
-        let (cursor, maximum) = {
-            let inbox = self.lock_inbox();
-            let input = inbox
-                .promoted_input(&drain.session, promotion.input.message())
-                .map_err(|error| run_error(&drain.session, error))?;
-            let maximum = grapt_inbox::admission::options::max_steps(input.metadata.as_ref())
-                .map_err(|error| drain.run_failure(error.into()))?;
-            (input.seq, maximum)
-        };
+        let (read, message) = (drain.session.clone(), promotion.input.message().clone());
+        let input = self
+            .gateway
+            .read(move |inbox| inbox.promoted_input(&read, &message))
+            .await
+            .map_err(|error| gateway_error(&drain.session, &error))?
+            .map_err(|error| run_error(&drain.session, error))?;
+        let maximum = grapt_inbox::admission::options::max_steps(input.metadata.as_ref())
+            .map_err(|error| drain.run_failure(error.into()))?;
+        let cursor = input.seq;
         let agent_maximum = drain
             .runtime
             .input_step_limit(&drain.session)
@@ -950,6 +1004,15 @@ fn run_error(session: &SessionId, error: InboxError) -> CoordinatorError {
     }
 }
 
+/// The gateway did not run the work at all; like a failed read, that is a
+/// store error, never an unknown Session.
+fn gateway_error(session: &SessionId, error: &GatewayError) -> CoordinatorError {
+    CoordinatorError::Inbox {
+        session: session.as_str().to_owned(),
+        reason: error.to_string(),
+    }
+}
+
 fn store_error(session: &SessionId, error: SessionStoreError) -> CoordinatorError {
     // `Inbox` is the coordinator's store-read failure variant: a read that
     // failed is a store error and must never be reported as an unknown
@@ -971,37 +1034,23 @@ impl<M: LocationServiceMap> SessionApplication for RuntimeApplication<M> {
             .map_err(|error| store_error(session, error))
     }
 
-    fn begin_drain(&self, session: &SessionId) -> Result<Self::Drain, CoordinatorError> {
-        let placement = self.discover_placement(session)?;
-        // The ONE resolution. Everything Location-scoped for this drain is
-        // reached through the runtime it returns.
-        let runtime = self.locations.get(&placement.location).map_err(|error| {
-            CoordinatorError::Placement {
-                session: session.as_str().to_owned(),
-                reason: error.to_string(),
-            }
-        })?;
-        Ok(RuntimeDrain {
-            session: session.clone(),
-            placement,
-            runtime,
-            inbox: Arc::clone(&self.inbox),
-            ids: Arc::clone(&self.ids),
-            clock: Arc::clone(&self.clock),
-            chain: None,
-        })
+    fn begin_drain<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<Self::Drain, CoordinatorError>> {
+        Box::pin(self.begin_drain_now(session))
     }
 
     fn continuation_owed(&self, drain: &Self::Drain) -> bool {
         drain.chain.is_some()
     }
 
-    fn next_eligible(
-        &self,
-        drain: &mut Self::Drain,
+    fn next_eligible<'a>(
+        &'a self,
+        drain: &'a mut Self::Drain,
         boundary: Boundary,
-    ) -> Result<Option<Promotion>, CoordinatorError> {
-        self.next_eligible_if(drain, boundary, |_| Ok(true))
+    ) -> BoxFuture<'a, Result<Option<Promotion>, CoordinatorError>> {
+        Box::pin(self.next_eligible_if(drain, boundary, |_| Ok(true)))
     }
 
     fn advance<'a>(

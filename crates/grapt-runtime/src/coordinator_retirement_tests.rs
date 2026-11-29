@@ -37,26 +37,31 @@ impl SessionApplication for App {
         Ok(true)
     }
 
-    fn begin_drain(&self, _: &SessionId) -> Result<bool, CoordinatorError> {
-        Ok(matches!(self.end, End::Interrupted | End::Held))
+    fn begin_drain<'a>(
+        &'a self,
+        _: &'a SessionId,
+    ) -> BoxFuture<'a, Result<bool, CoordinatorError>> {
+        Box::pin(async move { Ok(matches!(self.end, End::Interrupted | End::Held)) })
     }
 
     fn continuation_owed(&self, drain: &bool) -> bool {
         *drain
     }
 
-    fn next_eligible(
-        &self,
-        _: &mut bool,
+    fn next_eligible<'a>(
+        &'a self,
+        _: &'a mut bool,
         _: Boundary,
-    ) -> Result<Option<Promotion>, CoordinatorError> {
-        if matches!(self.end, End::Error) {
-            return Err(CoordinatorError::Inbox {
-                session: "ses_retirement".into(),
-                reason: "fixture failure".into(),
-            });
-        }
-        Ok(None)
+    ) -> BoxFuture<'a, Result<Option<Promotion>, CoordinatorError>> {
+        Box::pin(async move {
+            if matches!(self.end, End::Error) {
+                return Err(CoordinatorError::Inbox {
+                    session: "ses_retirement".into(),
+                    reason: "fixture failure".into(),
+                });
+            }
+            Ok(None)
+        })
     }
 
     fn advance<'a>(

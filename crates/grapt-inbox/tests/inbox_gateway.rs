@@ -2,10 +2,11 @@
 //! reads, refused writes, resume authority durability, and close.
 use grapt_inbox::{AdmitRequest, Inbox, InboxGateway, InboxGatewayOwner, InboxProjector};
 use grapt_store::gateway::{GatewayConfig, GatewayError, WriteFailure};
-use grapt_store::{AggregateId, AppendInput, EventStore};
+use grapt_store::{AggregateId, AppendInput, EventStore, FencedWriter};
 use grapt_types::{DeliveryMode, EventId, EventVersion, MessageId, SessionId};
 use serde_json::json;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -200,4 +201,100 @@ async fn resume_origin(
         })
         .await??;
     Ok(origin)
+}
+
+type SharedInbox = Arc<Mutex<Inbox>>;
+
+async fn shared_backend(
+) -> Result<(SharedInbox, InboxGateway, SessionId, FencedWriter), Box<dyn std::error::Error>> {
+    let session: SessionId = "ses_shared".parse()?;
+    let mut store = EventStore::open_in_memory()?;
+    store.elect_writer(&AggregateId::Session(session.clone()))?;
+    let shared = Arc::new(Mutex::new(Inbox::new(store)?));
+    let gateway = InboxGateway::shared(Arc::clone(&shared));
+    let aggregate = AggregateId::Session(session.clone());
+    let writer = gateway
+        .exclusive(move |inbox| inbox.store().fencing_token(&aggregate))
+        .await??;
+    Ok((shared, gateway, session, writer))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_shared_backend_refuses_normal_resume_bindings_and_commits_full() -> TestResult {
+    let (shared, gateway, session, writer) = shared_backend().await?;
+    let input: MessageId = "msg_shared".parse()?;
+    let register = |session: SessionId, input: MessageId| {
+        move |tx: &grapt_store::GovernedTransaction<'_>| {
+            Inbox::register_resume_input_within(tx, writer, &session, &input, 3)
+        }
+    };
+    let normal = gateway
+        .write_normal(register(session.clone(), input.clone()))
+        .await;
+    assert!(
+        matches!(normal, Err(WriteFailure::Refused(_))),
+        "{normal:?}"
+    );
+    assert_eq!(resume_origin(&gateway, &session, &input).await?, None);
+
+    gateway
+        .write_full(register(session.clone(), input.clone()))
+        .await
+        .map_err(|e| e.to_string())?;
+    // Read back through the mutex itself, outside the gateway.
+    let inbox = shared.lock().map_err(|e| e.to_string())?;
+    let origin = Inbox::resume_input_origin(inbox.store().connection(), &session, input.as_str())?;
+    assert_eq!(origin, Some(3));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_write_that_ends_its_own_transaction_is_unknown_not_refused() -> TestResult {
+    let (_shared, gateway, session, writer) = shared_backend().await?;
+    let input: MessageId = "msg_escaped".parse()?;
+    let (bound, escaped) = (session.clone(), input.clone());
+    let answer = gateway
+        .write_full(move |tx| {
+            Inbox::register_resume_input_within(tx, writer, &bound, &escaped, 5)
+                .map_err(|e| e.to_string())?;
+            tx.execute_batch("COMMIT; BEGIN")
+                .map_err(|e| e.to_string())?;
+            Err::<(), String>("refused after committing".into())
+        })
+        .await;
+    assert!(
+        matches!(
+            answer,
+            Err(WriteFailure::Gateway(GatewayError::OutcomeUnknown))
+        ),
+        "{answer:?}"
+    );
+    // The escaped COMMIT did land, which is why Refused would be a lie.
+    assert_eq!(resume_origin(&gateway, &session, &input).await?, Some(5));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shared_work_that_leaves_a_transaction_open_hands_on_a_clean_connection() -> TestResult {
+    let (shared, gateway, _session, _writer) = shared_backend().await?;
+    let left = gateway
+        .exclusive(|inbox| inbox.store().connection().execute_batch("BEGIN"))
+        .await;
+    assert!(matches!(left, Err(GatewayError::LeftOpen)), "{left:?}");
+    let panicked = gateway
+        .exclusive(|inbox| {
+            if inbox.store().connection().execute_batch("BEGIN").is_ok() {
+                panic!("mid-transaction");
+            }
+        })
+        .await;
+    assert!(
+        matches!(panicked, Err(GatewayError::ExclusivePanicked)),
+        "{panicked:?}"
+    );
+    // Checked outside the gateway: the mutex was not poisoned and the
+    // connection is back in autocommit.
+    let inbox = shared.lock().map_err(|e| e.to_string())?;
+    assert!(inbox.store().connection().is_autocommit());
+    Ok(())
 }

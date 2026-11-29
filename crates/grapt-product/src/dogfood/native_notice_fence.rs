@@ -46,9 +46,9 @@ impl ExternalNoticeFence {
 
     /// The caller holds the Inbox lock through authorization and promotion.
     /// Capability mutation follows the same Inbox-then-custody lock order.
-    pub(in crate::dogfood) fn validate_within(
+    pub(in crate::dogfood) fn validate_within<S: grapt_inbox::ExposedStore>(
         &self,
-        inbox: &Inbox,
+        inbox: &Inbox<S>,
     ) -> Result<(), NativeWakeRefusal> {
         use NativeWakeRefusal as E;
         let custody = self.custody.lock().map_err(|_| E::Binding)?;

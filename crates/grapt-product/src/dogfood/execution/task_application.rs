@@ -25,7 +25,6 @@ impl LocationServiceMap for OneLocation {
 #[derive(Debug)]
 pub(super) struct LiveApplication {
     pub(super) runtime: RuntimeApplication<OneLocation>,
-    pub(super) inbox: Arc<Mutex<Inbox>>,
     pub(super) principals: Arc<PromptPrincipals>,
 }
 
@@ -43,19 +42,52 @@ impl SessionApplication for LiveApplication {
         self.runtime.session_exists(session)
     }
 
-    fn begin_drain(&self, session: &SessionId) -> Result<Self::Drain, CoordinatorError> {
-        let single_task = {
-            let inbox = self
-                .inbox
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            grapt_subagent::SubagentService::child_context_on(inbox.store(), session)
-                .map_err(|error| CoordinatorError::Inbox {
-                    session: session.as_str().into(),
-                    reason: error.to_string(),
-                })?
-                .is_some()
-        };
+    fn begin_drain<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<Self::Drain, CoordinatorError>> {
+        Box::pin(self.begin_task_drain(session))
+    }
+
+    fn continuation_owed(&self, drain: &Self::Drain) -> bool {
+        self.runtime.continuation_owed(&drain.runtime)
+    }
+
+    fn next_eligible<'a>(
+        &'a self,
+        drain: &'a mut Self::Drain,
+        boundary: Boundary,
+    ) -> BoxFuture<'a, Result<Option<Promotion>, CoordinatorError>> {
+        Box::pin(self.next_task_eligible(drain, boundary))
+    }
+
+    fn advance<'a>(
+        &'a self,
+        drain: &'a mut Self::Drain,
+        cancellation: Cancellation,
+    ) -> BoxFuture<'a, Result<RunOutcome, CoordinatorError>> {
+        self.runtime.advance(&mut drain.runtime, cancellation)
+    }
+}
+
+impl LiveApplication {
+    async fn begin_task_drain(&self, session: &SessionId) -> Result<TaskDrain, CoordinatorError> {
+        let child = session.clone();
+        let single_task = self
+            .runtime
+            .inbox_gateway()
+            .exclusive(move |inbox| {
+                grapt_subagent::SubagentService::child_context_on(inbox.store(), &child)
+                    .map(|context| context.is_some())
+                    .map_err(|error| error.to_string())
+            })
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|read| read)
+            .map_err(|reason| CoordinatorError::Inbox {
+                session: session.as_str().into(),
+                reason,
+            })?;
         let task = single_task
             .then(|| {
                 self.principals
@@ -68,7 +100,7 @@ impl SessionApplication for LiveApplication {
             })
             .transpose()?;
         Ok(TaskDrain {
-            runtime: self.runtime.begin_drain(session)?,
+            runtime: self.runtime.begin_drain(session).await?,
             task,
             promoted: false,
             external_notice: self
@@ -78,13 +110,9 @@ impl SessionApplication for LiveApplication {
         })
     }
 
-    fn continuation_owed(&self, drain: &Self::Drain) -> bool {
-        self.runtime.continuation_owed(&drain.runtime)
-    }
-
-    fn next_eligible(
+    async fn next_task_eligible(
         &self,
-        drain: &mut Self::Drain,
+        drain: &mut TaskDrain,
         boundary: Boundary,
     ) -> Result<Option<Promotion>, CoordinatorError> {
         // A busy Queue has its own WakeSlots owner waiting behind this task.
@@ -93,11 +121,11 @@ impl SessionApplication for LiveApplication {
         if drain.promoted && boundary == Boundary::Idle {
             return Ok(None);
         }
-        let external_notice = drain.external_notice.as_ref();
+        let external_notice = drain.external_notice.clone();
         let session = drain.runtime.session().clone();
         let promotion = self
             .runtime
-            .next_eligible_if(&mut drain.runtime, boundary, |inbox| {
+            .next_eligible_if(&mut drain.runtime, boundary, move |inbox| {
                 if let Some(fence) = external_notice {
                     fence
                         .validate_within(inbox)
@@ -107,7 +135,8 @@ impl SessionApplication for LiveApplication {
                         })?;
                 }
                 Ok(true)
-            })?;
+            })
+            .await?;
         if promotion.is_some() {
             // Later safe boundaries belong to the drain that actually started.
             drain.external_notice = None;
@@ -116,14 +145,6 @@ impl SessionApplication for LiveApplication {
             .as_ref()
             .is_some_and(|promotion| drain.task.as_ref() == Some(promotion.input.message()));
         Ok(promotion)
-    }
-
-    fn advance<'a>(
-        &'a self,
-        drain: &'a mut Self::Drain,
-        cancellation: Cancellation,
-    ) -> BoxFuture<'a, Result<RunOutcome, CoordinatorError>> {
-        self.runtime.advance(&mut drain.runtime, cancellation)
     }
 }
 

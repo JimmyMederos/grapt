@@ -36,6 +36,7 @@ mod writer;
 mod tests;
 
 pub use checkpoint::CheckpointStats;
+pub use job::{exclusive_on, write_on};
 use job::{Exclusive, Job, Write};
 use read::Readers;
 

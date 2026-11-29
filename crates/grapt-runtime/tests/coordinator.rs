@@ -273,26 +273,31 @@ impl SessionApplication for TestApp {
         Ok(self.known.iter().any(|known| known == session))
     }
 
-    fn begin_drain(&self, session: &SessionId) -> Result<Self::Drain, CoordinatorError> {
-        match self.placements.lock() {
-            Ok(mut map) => {
-                *map.entry(session.as_str().to_owned()).or_insert(0) += 1;
+    fn begin_drain<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<Self::Drain, CoordinatorError>> {
+        Box::pin(async move {
+            match self.placements.lock() {
+                Ok(mut map) => {
+                    *map.entry(session.as_str().to_owned()).or_insert(0) += 1;
+                }
+                Err(_) => panic!("placements lock poisoned"),
             }
-            Err(_) => panic!("placements lock poisoned"),
-        }
-        if self.fail_placement.iter().any(|failing| failing == session) {
-            return Err(CoordinatorError::Placement {
-                session: session.as_str().to_owned(),
-                reason: "location service map refused".to_owned(),
-            });
-        }
-        Ok(TestDrain {
-            session: session.clone(),
-            placement: Placement {
-                location: location("loc_main"),
-            },
-            steps_left: 0,
-            joined: Vec::new(),
+            if self.fail_placement.iter().any(|failing| failing == session) {
+                return Err(CoordinatorError::Placement {
+                    session: session.as_str().to_owned(),
+                    reason: "location service map refused".to_owned(),
+                });
+            }
+            Ok(TestDrain {
+                session: session.clone(),
+                placement: Placement {
+                    location: location("loc_main"),
+                },
+                steps_left: 0,
+                joined: Vec::new(),
+            })
         })
     }
 
@@ -300,91 +305,93 @@ impl SessionApplication for TestApp {
         drain.steps_left > 0
     }
 
-    fn next_eligible(
-        &self,
-        drain: &mut Self::Drain,
+    fn next_eligible<'a>(
+        &'a self,
+        drain: &'a mut Self::Drain,
         boundary: Boundary,
-    ) -> Result<Option<Promotion>, CoordinatorError> {
-        let session = drain.session.clone();
-        let call = self.eligible_calls.fetch_add(1, Ordering::SeqCst) + 1;
-        match self.passes.lock() {
-            Ok(mut passes) => passes.push((session.as_str().to_owned(), boundary)),
-            Err(_) => panic!("passes lock poisoned"),
-        }
-        if let Some(after) = self.fail_inbox_after {
-            if call > after {
-                return Err(CoordinatorError::Inbox {
-                    session: session.as_str().to_owned(),
-                    reason: "pending table unreadable".to_owned(),
-                });
+    ) -> BoxFuture<'a, Result<Option<Promotion>, CoordinatorError>> {
+        Box::pin(async move {
+            let session = drain.session.clone();
+            let call = self.eligible_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            match self.passes.lock() {
+                Ok(mut passes) => passes.push((session.as_str().to_owned(), boundary)),
+                Err(_) => panic!("passes lock poisoned"),
             }
-        }
+            if let Some(after) = self.fail_inbox_after {
+                if call > after {
+                    return Err(CoordinatorError::Inbox {
+                        session: session.as_str().to_owned(),
+                        reason: "pending table unreadable".to_owned(),
+                    });
+                }
+            }
 
-        let promotion = {
-            let mut inboxes = match self.inboxes.lock() {
-                Ok(inboxes) => inboxes,
-                Err(_) => panic!("inbox lock poisoned"),
+            let promotion = {
+                let mut inboxes = match self.inboxes.lock() {
+                    Ok(inboxes) => inboxes,
+                    Err(_) => panic!("inbox lock poisoned"),
+                };
+                match inboxes.get_mut(&session) {
+                    None => None,
+                    Some(inbox) => match boundary {
+                        Boundary::Steer => {
+                            if inbox.steers.is_empty() {
+                                None
+                            } else {
+                                Some(inbox.steers.remove(0))
+                            }
+                        }
+                        Boundary::Idle => {
+                            if inbox.queued.is_empty() {
+                                None
+                            } else {
+                                Some(inbox.queued.remove(0))
+                            }
+                        }
+                    },
+                }
             };
-            match inboxes.get_mut(&session) {
-                None => None,
-                Some(inbox) => match boundary {
-                    Boundary::Steer => {
-                        if inbox.steers.is_empty() {
-                            None
-                        } else {
-                            Some(inbox.steers.remove(0))
-                        }
-                    }
-                    Boundary::Idle => {
-                        if inbox.queued.is_empty() {
-                            None
-                        } else {
-                            Some(inbox.queued.remove(0))
-                        }
-                    }
-                },
-            }
-        };
 
-        // Synchronous hooks block the calling thread on purpose: this method is
-        // synchronous in the seam, so a gate here is a real cut.
-        if call == 1 {
-            if let Some(gate) = self.gate_for(Hook::FirstEligible) {
-                gate.reached.add_permits(1);
-                loop {
-                    if gate.release.try_acquire().is_ok() {
-                        break;
+            // Synchronous hooks block the calling thread on purpose: this method is
+            // synchronous in the seam, so a gate here is a real cut.
+            if call == 1 {
+                if let Some(gate) = self.gate_for(Hook::FirstEligible) {
+                    gate.reached.add_permits(1);
+                    loop {
+                        if gate.release.try_acquire().is_ok() {
+                            break;
+                        }
+                        std::thread::yield_now();
                     }
-                    std::thread::yield_now();
                 }
             }
-        }
-        if promotion.is_none() && boundary == Boundary::Idle {
-            if let Some(gate) = self.gate_for(Hook::FinalCut) {
-                gate.reached.add_permits(1);
-                loop {
-                    if gate.release.try_acquire().is_ok() {
-                        break;
+            if promotion.is_none() && boundary == Boundary::Idle {
+                if let Some(gate) = self.gate_for(Hook::FinalCut) {
+                    gate.reached.add_permits(1);
+                    loop {
+                        if gate.release.try_acquire().is_ok() {
+                            break;
+                        }
+                        std::thread::yield_now();
                     }
-                    std::thread::yield_now();
                 }
             }
-        }
 
-        if let Some(promotion) = promotion.as_ref() {
-            // The promotion JOINS the drain, exactly as production does: it
-            // guarantees the chain owes at least a full script of Steps. A
-            // steer joining a chain already owing more does not extend it.
-            drain.steps_left = drain.steps_left.max(self.steps_per_promotion);
-            drain
-                .joined
-                .push(promotion.input.message().as_str().to_owned());
-            match self.ran.lock() {
-                Ok(mut ran) => ran.push(promotion.input.message().as_str().to_owned()),
-                Err(_) => panic!("ran lock poisoned"),
+            if let Some(promotion) = promotion.as_ref() {
+                // The promotion JOINS the drain, exactly as production does: it
+                // guarantees the chain owes at least a full script of Steps. A
+                // steer joining a chain already owing more does not extend it.
+                drain.steps_left = drain.steps_left.max(self.steps_per_promotion);
+                drain
+                    .joined
+                    .push(promotion.input.message().as_str().to_owned());
+                match self.ran.lock() {
+                    Ok(mut ran) => ran.push(promotion.input.message().as_str().to_owned()),
+                    Err(_) => panic!("ran lock poisoned"),
+                }
             }
-        }
-        Ok(promotion)
+            Ok(promotion)
+        })
     }
 
     fn advance<'a>(

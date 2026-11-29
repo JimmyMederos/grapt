@@ -325,7 +325,7 @@ async fn an_eligibility_pass_promotes_at_most_one_input() {
     // placement seam — which is itself the proof that promotion is not reached
     // through the Location: the failure is Placement, never a silent empty
     // inbox.
-    match application.begin_drain(&ses) {
+    match application.begin_drain(&ses).await {
         Err(CoordinatorError::Placement { .. }) => {}
         other => panic!("expected a placement fault, got {other:?}"),
     }
@@ -362,7 +362,7 @@ async fn an_eligibility_pass_promotes_at_most_one_input() {
         notifications: Arc::new(Mutex::new(Vec::new())),
     }));
 
-    let mut drain = match application.begin_drain(&ses) {
+    let mut drain = match application.begin_drain(&ses).await {
         Ok(drain) => drain,
         Err(error) => panic!("drain must begin: {error}"),
     };
@@ -371,7 +371,7 @@ async fn an_eligibility_pass_promotes_at_most_one_input() {
         "a drain owes nothing before it promotes"
     );
 
-    match application.next_eligible(&mut drain, Boundary::Steer) {
+    match application.next_eligible(&mut drain, Boundary::Steer).await {
         Ok(Some(Promotion { input, delivery })) => {
             assert_eq!(input.message().as_str(), "msg_s1");
             assert_eq!(delivery, DeliveryMode::Steer);
@@ -391,7 +391,7 @@ async fn an_eligibility_pass_promotes_at_most_one_input() {
 
     // The second pass of the SAME batch promotes the second steer into the
     // chain the first one opened — one input per pass, one chain for the batch.
-    match application.next_eligible(&mut drain, Boundary::Steer) {
+    match application.next_eligible(&mut drain, Boundary::Steer).await {
         Ok(Some(Promotion { input, .. })) => assert_eq!(input.message().as_str(), "msg_s2"),
         other => panic!("expected the second steer, got {other:?}"),
     }
@@ -402,7 +402,7 @@ async fn an_eligibility_pass_promotes_at_most_one_input() {
         "the batch opened ONE chain"
     );
     assert!(matches!(
-        application.next_eligible(&mut drain, Boundary::Steer),
+        application.next_eligible(&mut drain, Boundary::Steer).await,
         Ok(None)
     ));
 }

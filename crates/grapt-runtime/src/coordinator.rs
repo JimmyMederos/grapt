@@ -220,7 +220,10 @@ pub trait SessionApplication: Send + Sync + 'static {
     /// Called exactly once per drain. It is the ONLY placement seam, which is
     /// what makes "one drain runs on one Location" structural rather than a
     /// convention every later call has to keep.
-    fn begin_drain(&self, session: &SessionId) -> Result<Self::Drain, CoordinatorError>;
+    fn begin_drain<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<Self::Drain, CoordinatorError>>;
 
     /// Whether the drain owes a Step: a chain that has not reached its
     /// terminal, including one that has just taken a promotion and not yet run.
@@ -236,11 +239,11 @@ pub trait SessionApplication: Send + Sync + 'static {
     /// the chain or was admitted into the one in flight, and it reset the step
     /// allowance (once for a batch of steers). The coordinator decides
     /// boundaries; the application owns what a promotion does to the chain.
-    fn next_eligible(
-        &self,
-        drain: &mut Self::Drain,
+    fn next_eligible<'a>(
+        &'a self,
+        drain: &'a mut Self::Drain,
         boundary: Boundary,
-    ) -> Result<Option<Promotion>, CoordinatorError>;
+    ) -> BoxFuture<'a, Result<Option<Promotion>, CoordinatorError>>;
 
     /// Run exactly ONE logical Step of the drain's chain.
     ///
@@ -638,7 +641,7 @@ impl<A: SessionApplication> SessionCoordinator<A> {
         // Placement is discovered HERE — once, when the drain starts — and the
         // Location runtime serving it is resolved into the context every Step
         // below reaches through.
-        let mut drain = self.app.begin_drain(session)?;
+        let mut drain = self.app.begin_drain(session).await?;
         let placement_lookups = 1u32;
         let mut passes = 0u32;
         let mut promotions = 0u32;
@@ -655,7 +658,7 @@ impl<A: SessionApplication> SessionCoordinator<A> {
             let mut steered = 0u32;
             loop {
                 passes += 1;
-                match self.app.next_eligible(&mut drain, Boundary::Steer)? {
+                match self.app.next_eligible(&mut drain, Boundary::Steer).await? {
                     Some(_) => {
                         promotions += 1;
                         steered += 1;
@@ -672,7 +675,8 @@ impl<A: SessionApplication> SessionCoordinator<A> {
                 passes += 1;
                 if self
                     .app
-                    .next_eligible(&mut drain, Boundary::Idle)?
+                    .next_eligible(&mut drain, Boundary::Idle)
+                    .await?
                     .is_some()
                 {
                     promotions += 1;
