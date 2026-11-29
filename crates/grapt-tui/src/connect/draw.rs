@@ -1,5 +1,5 @@
 use super::*;
-use grapt_tui_transcript::markdown::literal;
+use crate::transcript::markdown::literal;
 use ratatui::{
     text::Line,
     widgets::{Block, Borders, Clear, Paragraph, Wrap},

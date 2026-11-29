@@ -163,7 +163,7 @@ mod tests {
             truncated_bytes: 0,
         };
         let mut sync = RowSync::default();
-        let mut transcript = grapt_tui_transcript::transcript::Transcript::new();
+        let mut transcript = crate::transcript::view::Transcript::new();
         let mut rows = vec![
             row(SliceKind::Reasoning, "", false, 0),
             row(SliceKind::Text, "", false, 1),
@@ -192,7 +192,7 @@ mod tests {
             }
         }
         let text = transcript
-            .visible(120, 100, grapt_tui_transcript::palette::Palette::new(false))
+            .visible(120, 100, crate::transcript::palette::Palette::new(false))
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
@@ -248,7 +248,7 @@ mod tests {
         view.apply_durable(&message(tool.clone()), bounds)
             .unwrap_or_else(|e| panic!("tool row: {e}"));
         let mut sync = RowSync::default();
-        let mut transcript = grapt_tui_transcript::transcript::Transcript::new();
+        let mut transcript = crate::transcript::view::Transcript::new();
         let delta = sync.diff(&view.slices, true);
         transcript.update(delta.reset, delta.start, delta.rows);
         view.apply_durable(&user, bounds)
@@ -262,7 +262,7 @@ mod tests {
         assert!(delta.patches.is_empty());
         transcript.update(delta.reset, delta.start, delta.rows);
         transcript.from_top = true;
-        let first = transcript.visible(80, 20, grapt_tui_transcript::palette::Palette::new(false));
+        let first = transcript.visible(80, 20, crate::transcript::palette::Palette::new(false));
         assert!(!first.iter().any(|line| line
             .spans
             .iter()
@@ -281,7 +281,7 @@ mod tests {
         for (index, row) in delta.patches {
             transcript.update(false, index, vec![row]);
         }
-        let lines = transcript.visible(80, 20, grapt_tui_transcript::palette::Palette::new(false));
+        let lines = transcript.visible(80, 20, crate::transcript::palette::Palette::new(false));
         assert!(lines
             .iter()
             .any(|line| line.to_string().contains("Ran command")));
@@ -290,7 +290,7 @@ mod tests {
             .any(|line| line.to_string().contains("finished")));
         transcript.toggle_group(49_998);
         transcript.toggle_tool(49_998);
-        let lines = transcript.visible(80, 20, grapt_tui_transcript::palette::Palette::new(false));
+        let lines = transcript.visible(80, 20, crate::transcript::palette::Palette::new(false));
         assert!(lines
             .iter()
             .any(|line| line.spans.iter().any(|s| s.content.contains("finished"))));

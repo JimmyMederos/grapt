@@ -15,8 +15,6 @@ grapt-image = { path = "../grapt-image" }
 base64 = { workspace = true }
 arboard = { version = "=3.6.1", default-features = false, features = ["image-data"] }
 grapt-client = { path = "../grapt-client" }
-grapt-tui-transcript = { path = "../grapt-tui-transcript" }
-grapt-tui-forms = { path = "../grapt-tui-forms" }
 grapt-types = { path = "../grapt-types" }
 grapt-api = { path = "../grapt-api" }
 ratatui = { workspace = true, features = ["crossterm"] }
@@ -27,6 +25,11 @@ unicode-width = { workspace = true }
 tokio = { workspace = true, features = ["time", "rt", "net", "sync", "macros", "signal"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+pulldown-cmark = { version = "=0.10.3", default-features = false }
+syntect = { workspace = true, features = ["parsing", "default-themes", "regex-onig"] }
+# The pinned dependencies own the native regex implementation and its FFI.
+onig = { version = "=6.5.3", default-features = false }
+onig_sys = { version = "=69.9.3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 crossterm_winapi = "=0.9.1"
@@ -41,8 +44,10 @@ libc = { workspace = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "=0.13.2"
 
+[build-dependencies]
+serde_json = { workspace = true }
+syntect = { workspace = true, features = ["dump-create", "default-themes", "parsing", "regex-onig"] }
+two-face = { workspace = true, features = ["syntect-onig"] }
+
 [dev-dependencies]
-# The transcript's test-only views, for the TUI's integration tests only.
-grapt-tui-transcript = { path = "../grapt-tui-transcript", features = ["test-support"] }
-# The forms crate's read-only draft view, for the same tests.
-grapt-tui-forms = { path = "../grapt-tui-forms", features = ["test-support"] }
+two-face = { workspace = true, features = ["syntect-onig"] }

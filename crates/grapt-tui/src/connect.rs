@@ -2,6 +2,7 @@
 // . Modified for engine-owned
 // multi-provider authentication, bounded input, and cancellable HTTP attempts.
 use crate::config::Config;
+use crate::transcript::palette::Palette;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_api::u3a::{
     AzureProviderRequestDto, BedrockProviderRequestDto, ConnectionInfoDto, CredentialIdDto,
@@ -13,7 +14,6 @@ use grapt_api::u3a::{
     IntegrationOAuthMethodDto, IntegrationOAuthMode, IntegrationOAuthStatusResponseDto,
     IntegrationPromptDto, IntegrationWhenDto, IntegrationWhenOperator,
 };
-use grapt_tui_transcript::palette::Palette;
 use ratatui::{layout::Rect, Frame};
 use std::{collections::BTreeMap, sync::mpsc::SyncSender};
 mod cloudflare;

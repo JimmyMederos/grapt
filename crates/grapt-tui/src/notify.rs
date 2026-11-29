@@ -235,7 +235,7 @@ impl Notifier {
                 FormOwner::Global => true,
                 FormOwner::Unattributed(_) => false,
             })
-            .take(grapt_tui_forms::MAX_FORMS)
+            .take(crate::forms::MAX_FORMS)
             .map(|row| (row.owner.clone(), row.id.clone()))
             .collect();
         let question_arrived = questions.iter().any(|key| !self.questions.contains(key));

@@ -500,7 +500,7 @@ impl Lane {
         self.settled.outcomes.push((id, outcome));
     }
 
-    fn form(&mut self, id: CommandId, reply: grapt_tui_forms::Reply) {
+    fn form(&mut self, id: CommandId, reply: crate::forms::Reply) {
         self.settled.status = Some(reply.note.clone());
         self.outcome(id, Outcome::Form(reply));
     }

@@ -1,11 +1,11 @@
 //! Catalog names and choices.
 //! Copyright 2025 OpenAI (licenses/openai-codex/).
+use crate::transcript::{markdown::literal, palette::Palette};
 use crossterm::event::KeyCode;
 use grapt_client::{
     cells,
     wire::{ModelRow, Spelled},
 };
-use grapt_tui_transcript::{markdown::literal, palette::Palette};
 use ratatui::{
     layout::Rect,
     text::Line,

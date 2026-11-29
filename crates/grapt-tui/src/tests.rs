@@ -1,10 +1,10 @@
-use crate::ui::Ui;
-use grapt_client::{Slice, SliceKind};
-use grapt_tui_transcript::{
+use crate::transcript::{
     markdown::{self, Markdown},
     palette::Palette,
-    transcript::Transcript,
+    view::Transcript,
 };
+use crate::ui::Ui;
+use grapt_client::{Slice, SliceKind};
 use ratatui::{backend::TestBackend, Terminal};
 use unicode_width::UnicodeWidthStr;
 
@@ -237,12 +237,12 @@ fn styled_zwj_clusters_use_one_cell_symbol_and_clear_old_wide_text() -> Result<(
 fn composer_cursor_and_wrap_measure_joined_emoji_as_a_cluster() {
     let mut editor = ratatui_textarea::TextArea::default();
     editor.insert_str("👩🏽‍💻x");
-    let (rows, cursor) = grapt_tui_forms::editor::rows(&editor, 3, Palette::new(false));
+    let (rows, cursor) = crate::forms::editor::rows(&editor, 3, Palette::new(false));
     assert_eq!(cursor, 1);
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].width(), 3);
     assert!(rows[0].spans.iter().any(|span| span.content.contains("👩🏽‍💻")));
-    let (rows, _) = grapt_tui_forms::editor::rows(&editor, 2, Palette::new(false));
+    let (rows, _) = crate::forms::editor::rows(&editor, 2, Palette::new(false));
     assert!(rows.iter().all(|line| line.width() <= 2));
     assert!(rows
         .iter()

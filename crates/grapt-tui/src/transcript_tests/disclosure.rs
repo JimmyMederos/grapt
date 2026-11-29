@@ -1,8 +1,8 @@
+use crate::transcript::view::*;
 use crate::{backend::Backend, input_bytes::Parser, keys, mouse, ui::Ui};
 use crossterm::event::{Event, KeyModifiers};
 use crossterm::event::{KeyCode, KeyEvent};
 use grapt_client::{projection::ToolPhase, Slice, SliceKind};
-use grapt_tui_transcript::transcript::*;
 use ratatui::{backend::TestBackend, Terminal};
 use std::{sync::mpsc, time::Duration};
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;

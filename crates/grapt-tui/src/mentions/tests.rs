@@ -153,7 +153,7 @@ fn short_popup_keeps_selection_and_status_visible() -> Result<(), Box<dyn std::e
         picker.draw(
             frame,
             Rect::new(0, 5, 50, 3),
-            grapt_tui_transcript::palette::Palette::new(false),
+            crate::transcript::palette::Palette::new(false),
         )
     })?;
     let screen: String = terminal

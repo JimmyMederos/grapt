@@ -16,7 +16,7 @@ adapt `openai/codex`, `codex-rs/codex-mcp/src/elicitation.rs` and
 `codex-rs/rmcp-client/src/{elicitation_client_service,rmcp_client}.rs`, commit
 `bb64b894fd67158be0f874872e6d7bfe717e7368` (Apache-2.0;
 Copyright 2025 OpenAI). User-facing URL consent in
-`crates/grapt-tui-forms/src/draw.rs` adapts the same revision's
+`crates/grapt-tui/src/forms/draw.rs` adapts the same revision's
 `codex-rs/tui/src/bottom_pane/mcp_server_elicitation.rs`.
 The pinned root LICENSE and NOTICE were inspected before adaptation.
 

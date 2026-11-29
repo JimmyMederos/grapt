@@ -4,9 +4,9 @@
 //! Modified by Grapt for bounded typed roster snapshots and existing commands.
 //! A selected row's diagnostic longer than the detail band scrolls with
 //! PageUp and PageDown.
+use crate::transcript::{markdown::literal, palette::Palette};
 use crossterm::event::KeyCode;
 use grapt_client::wire::{AgentRow, AgentWireId};
-use grapt_tui_transcript::{markdown::literal, palette::Palette};
 use ratatui::{
     layout::Rect,
     text::Line,

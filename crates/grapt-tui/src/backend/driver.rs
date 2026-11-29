@@ -435,7 +435,7 @@ impl Driver<'_> {
         }
         let decoded_before = self.client.diagnostics().frames_decoded;
         let pumped = self.client.pump();
-        grapt_tui_transcript::profile::decoded(
+        crate::transcript::profile::decoded(
             self.client
                 .diagnostics()
                 .frames_decoded

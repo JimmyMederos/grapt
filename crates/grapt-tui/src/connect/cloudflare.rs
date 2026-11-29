@@ -111,7 +111,7 @@ impl Draft {
         Ok(request)
     }
     pub(super) fn draw(&self, lines: &mut Vec<ratatui::text::Line<'static>>) {
-        use grapt_tui_transcript::markdown::literal;
+        use crate::transcript::markdown::literal;
         use ratatui::text::Line;
         lines.push(Line::from(
             "Enter a Cloudflare API token with access to this account.",

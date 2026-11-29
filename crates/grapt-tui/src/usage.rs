@@ -2,9 +2,9 @@
 //! Copyright 2025 OpenAI (licenses/openai-codex/).
 //! Modified by Grapt: shared usage rows in a bounded, read-only viewport.
 //! The shared status presenter owns words; this pane owns only its viewport.
+use crate::transcript::palette::Palette;
 use crossterm::event::KeyCode;
 use grapt_client::view::status::Snapshot;
-use grapt_tui_transcript::palette::Palette;
 use ratatui::{
     layout::Rect,
     widgets::{Block, Borders, Clear, Paragraph},
@@ -57,7 +57,7 @@ impl Pane {
             rows.splice(
                 1..1,
                 grapt_client::cells::wrap(
-                    &grapt_tui_transcript::markdown::literal(policy).replace('\n', " "),
+                    &crate::transcript::markdown::literal(policy).replace('\n', " "),
                     usize::from(content.width.max(1)),
                 ),
             );

@@ -14,7 +14,7 @@ pub fn key(key: KeyEvent, ui: &mut Ui) -> bool {
             ui.status = "Wait for the current submission; draft kept".into();
         } else if text.trim_start().starts_with('/') {
             ui.status = "Enter runs slash commands; Tab queues a plain prompt".into();
-        } else if !text.is_empty() && !grapt_tui_transcript::prompt::valid_prompt(&text) {
+        } else if !text.is_empty() && !crate::transcript::prompt::valid_prompt(&text) {
             ui.status =
                 "Prompt is empty, too large or contains unsupported controls; draft kept".into();
         } else if !text.trim().is_empty() || ui.images.len() > 0 {

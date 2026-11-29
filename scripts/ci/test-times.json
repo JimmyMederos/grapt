@@ -2466,14 +2466,8 @@
     "grapt-tui-driver::tmux": {
       "total": 1.487
     },
-    "grapt-tui-forms": {
-      "total": 0.4320000000000001
-    },
-    "grapt-tui-transcript": {
-      "total": 11.969999999999994
-    },
     "grapt-tui::bin/grapt-tui": {
-      "total": 27.088
+      "total": 39.49
     },
     "grapt-tui::clipboard_lifetime": {
       "total": 6.242

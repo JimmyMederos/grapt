@@ -1,6 +1,6 @@
 //! The editor owns text/history. Presentation measures whole grapheme clusters,
 //! including when its scalar cursor falls within a joined emoji.
-use grapt_tui_transcript::palette::Palette;
+use crate::transcript::palette::Palette;
 use ratatui::text::Line;
 
 /// Paint the editor region completely, including stale characters and borders.

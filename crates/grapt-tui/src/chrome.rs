@@ -1,9 +1,9 @@
 // Copyright 2025 OpenAI. Licensed under Apache-2.0.
 // Modified by Grapt. Contextual footer and transient feedback.
 //! Compact session metadata and exceptional feedback fit whole terminal cells.
+use crate::transcript::{markdown::literal, palette::Palette};
 use crate::ui::Ui;
 use grapt_client::cells;
-use grapt_tui_transcript::{markdown::literal, palette::Palette};
 use ratatui::{
     layout::{Margin, Rect},
     style::Modifier,

@@ -1,10 +1,10 @@
 //! Retain the last complete canvas so typing does not revisit conversation layout.
+use crate::transcript::profile;
 use crate::{composer, output, ui::Ui};
 use crossterm::{
     execute,
     terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate},
 };
-use grapt_tui_transcript::profile;
 use ratatui::{
     backend::Backend, buffer::Buffer, layout::Rect, Frame, Terminal, TerminalOptions, Viewport,
 };
@@ -128,7 +128,7 @@ impl Presenter {
             && !ui.slash.visible()
         {
             if let Some(canvas) = &self.canvas {
-                let (rows, cursor) = grapt_tui_forms::editor::rows(
+                let (rows, cursor) = crate::forms::editor::rows(
                     &ui.composer,
                     frame.area().width.saturating_sub(4),
                     ui.palette,
@@ -202,7 +202,7 @@ struct Chrome {
     area: Rect,
     footer_height: u16,
     images: u64,
-    palette: grapt_tui_transcript::palette::Palette,
+    palette: crate::transcript::palette::Palette,
     agents: Vec<crate::backend::Agent>,
     model: Option<grapt_client::wire::ModelRow>,
     title: String,

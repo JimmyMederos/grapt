@@ -236,7 +236,7 @@ impl Images {
         &mut self,
         frame: &mut Frame<'_>,
         area: Rect,
-        palette: grapt_tui_transcript::palette::Palette,
+        palette: crate::transcript::palette::Palette,
     ) {
         self.area = Rect {
             height: area.height.min(self.items.len() as u16),
@@ -248,7 +248,7 @@ impl Images {
             .take(usize::from(self.area.height))
             .enumerate()
         {
-            let label = grapt_tui_transcript::markdown::literal(&image.label).replace('\n', " ");
+            let label = crate::transcript::markdown::literal(&image.label).replace('\n', " ");
             let line = format!("[Image {}] {}", index + 1, label);
             let line = grapt_client::cells::cut(&line, usize::from(area.width.saturating_sub(3)));
             let style = palette.normal().fg(if self.focus == Some(index) {

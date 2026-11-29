@@ -3,11 +3,11 @@
 //! 246f9db23a0471c7baf3778e70d55ad138fd3b90: marker, label, task, model, elapsed
 //! and ↓ context tokens per row. This is an independent Rust recreation; no code copied.
 use crate::ids::Agent;
+use crate::transcript::{markdown::literal, palette::Palette};
 use grapt_client::{
     cells::{cells, cut},
     wire::SessionWireId,
 };
-use grapt_tui_transcript::{markdown::literal, palette::Palette};
 use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},

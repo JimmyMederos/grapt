@@ -1,8 +1,8 @@
 //! A presentation of the existing Client's grant inventory; never authority.
+use crate::transcript::palette::Palette;
 use crossterm::event::KeyCode;
 use grapt_api::u3a::{SandboxGrantDto, SandboxGrantScopeDto};
 use grapt_client::{wire::SessionWireId, Client, Connection};
-use grapt_tui_transcript::palette::Palette;
 use ratatui::{
     layout::Rect,
     widgets::{Block, Borders, Clear, Paragraph},
@@ -135,7 +135,7 @@ impl Pane {
             self.snapshot.policy, self.snapshot.notice
         );
         frame.render_widget(
-            Paragraph::new(grapt_tui_transcript::markdown::literal(&heading)),
+            Paragraph::new(crate::transcript::markdown::literal(&heading)),
             Rect {
                 height: inner.height.min(3),
                 ..inner
@@ -147,7 +147,7 @@ impl Pane {
             ..inner
         };
         let rows = grapt_client::cells::wrap(
-            &grapt_tui_transcript::markdown::literal(&text),
+            &crate::transcript::markdown::literal(&text),
             usize::from(content.width.max(1)),
         );
         self.page = usize::from(content.height).max(1);

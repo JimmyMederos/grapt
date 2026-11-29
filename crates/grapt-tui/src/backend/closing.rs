@@ -50,7 +50,7 @@ pub(super) fn refuse(
                 Outcome::Submission(prompt.text, false, true)
             }
             Command::Followup(_) => Outcome::Followup(crate::followups::Custody::Refused),
-            Command::Form(request) => Outcome::Form(grapt_tui_forms::Reply {
+            Command::Form(request) => Outcome::Form(crate::forms::Reply {
                 target: request.target,
                 form: request.form.id,
                 state: None,

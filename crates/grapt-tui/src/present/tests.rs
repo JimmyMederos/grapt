@@ -230,7 +230,7 @@ fn cached_stream_frames_match_full_frames_through_metadata_and_overlay_changes(
             fresh.title = ui.title.clone();
         }
         if index % 41 == 0 {
-            ui.palette = grapt_tui_transcript::palette::Palette::new(!ui.palette.light);
+            ui.palette = crate::transcript::palette::Palette::new(!ui.palette.light);
             fresh.palette = ui.palette;
         }
         if index % 19 == 0 {

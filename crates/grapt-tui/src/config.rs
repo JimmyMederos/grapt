@@ -105,7 +105,7 @@ impl Config {
                     let text = args
                         .next()
                         .ok_or_else(|| option_error("missing value for --prompt"))?;
-                    if !grapt_tui_transcript::prompt::valid_prompt(&text) {
+                    if !crate::transcript::prompt::valid_prompt(&text) {
                         return Err("startup prompt must be nonempty text of at most 64 KiB".into());
                     }
                     prompt = Some(text);

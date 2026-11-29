@@ -20,7 +20,7 @@ pub struct Pins {
 }
 impl Pins {
     pub fn load(root: &Path) -> Result<Self, String> {
-        Self::read(root).map_err(|error| grapt_tui_transcript::markdown::literal(&error))
+        Self::read(root).map_err(|error| crate::transcript::markdown::literal(&error))
     }
     fn read(root: &Path) -> Result<Self, String> {
         let path = root.join("session-pins.json");

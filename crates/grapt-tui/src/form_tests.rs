@@ -1,5 +1,6 @@
 //! Form cases that drive the TUI: its draw, backend, keys and command pane.
-//! The board's own cases live with `grapt-tui-forms`.
+//! Draft and board cases live with the forms module.
+use crate::forms::{Board, Decision};
 use crate::{
     backend::{Backend, Command},
     keys,
@@ -10,7 +11,6 @@ use grapt_client::wire::{
     decode_session_forms, form_id, project_id, session_id, FormField, FormLocation, FormOwner,
     FormRow, FormValue,
 };
-use grapt_tui_forms::{Board, Decision};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::mpsc;

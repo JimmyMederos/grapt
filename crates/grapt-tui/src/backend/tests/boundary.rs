@@ -28,7 +28,7 @@ fn review_boundary_keeps_occupied_views_and_orders_failure_after_them() -> Resul
 
 fn transcript(stalled: bool) -> Result<String> {
     let fixture = Fixture::start()?;
-    let mut transcript = grapt_tui_transcript::transcript::Transcript::new();
+    let mut transcript = crate::transcript::view::Transcript::new();
     let reply: String = (0..500).map(|index| format!("word{index}中 ")).collect();
     let frames = fixture.turn(&reply)?;
     assert!(frames.len() >= 500);
@@ -65,11 +65,7 @@ fn transcript(stalled: bool) -> Result<String> {
         transcript.drain();
     }
     let text = transcript
-        .visible(
-            240,
-            1_000,
-            grapt_tui_transcript::palette::Palette::new(false),
-        )
+        .visible(240, 1_000, crate::transcript::palette::Palette::new(false))
         .iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>()
@@ -85,10 +81,7 @@ fn transcript(stalled: bool) -> Result<String> {
     assert!(built > 0);
     Ok(text)
 }
-fn install(
-    transcript: &mut grapt_tui_transcript::transcript::Transcript,
-    update: crate::backend::Update,
-) {
+fn install(transcript: &mut crate::transcript::view::Transcript, update: crate::backend::Update) {
     transcript.update(update.transcript.reset, update.start, update.rows);
     for (index, row) in update.patches {
         transcript.update(false, index, vec![row]);
@@ -263,7 +256,7 @@ fn review_boundary_footer_hides_connected_and_leads_with_the_connection_notice()
 #[ignore = "requires an explicit disposable protocol-profile output path"]
 fn review_boundary_decodes_the_whole_stream_without_the_ui_taking_a_view() -> Result {
     let path = std::env::var_os("GRAPT_TUI_R_PROFILE").ok_or("profile output path is required")?;
-    let mut capture = grapt_tui_transcript::profile::Capture::from_env()?;
+    let mut capture = crate::transcript::profile::Capture::from_env()?;
     let fixture = Fixture::start()?;
     capture.record(capture.begin(), 0)?;
     let frames = fixture.turn(&(0..500).map(|i| format!("piece{i} ")).collect::<String>())?;

@@ -1,7 +1,7 @@
 use crate::navigation::Navigation;
+use crate::transcript::palette::Palette;
+use crate::transcript::view::*;
 use grapt_client::{Slice, SliceKind};
-use grapt_tui_transcript::palette::Palette;
-use grapt_tui_transcript::transcript::*;
 
 fn conversation() -> Transcript {
     let mut transcript = Transcript::new();

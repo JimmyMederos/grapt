@@ -36,7 +36,7 @@ impl Driver<'_> {
             .cloned();
         let display_status = self.display_status();
         let connection = self.connection_update();
-        grapt_tui_transcript::profile::update();
+        crate::transcript::profile::update();
         let (navigation, navigation_dropped) = self.pages.take(self.lane.paging());
         Update {
             selection: self.selection.take(),

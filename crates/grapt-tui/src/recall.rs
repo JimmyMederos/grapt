@@ -1,12 +1,12 @@
 //! Adapt shared bounded history to the editor; recall never submits a prompt.
 //! Copyright 2025 OpenAI (licenses/openai-codex/).
 use crate::editor::Editor as TextArea;
+use crate::transcript::view::Transcript;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_client::{
     composer_history::{Draft, History, SearchStatus},
     wire::SessionWireId,
 };
-use grapt_tui_transcript::transcript::Transcript;
 use ratatui_textarea::CursorMove;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -197,7 +197,7 @@ impl Recall {
         });
         Some(format!(
             "Loaded history {status} · Enter edit · Esc cancel │ {} · Ctrl+R/↑ older · ↓ newer",
-            grapt_tui_transcript::markdown::literal(query).replace('\n', "\\n")
+            crate::transcript::markdown::literal(query).replace('\n', "\\n")
         ))
     }
 

@@ -1,7 +1,7 @@
 use crate::settings::{Notice, Setting};
+use crate::transcript::palette::Palette;
 use crate::ui::Ui;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use grapt_tui_transcript::palette::Palette;
 
 pub fn key(key: KeyEvent, ui: &mut Ui) {
     let Some(mut picker) = ui.settings.take() else {
@@ -34,9 +34,8 @@ pub fn key(key: KeyEvent, ui: &mut Ui) {
                         picker.notice = Some(Notice::Saved(setting.title()));
                     }
                     Err(error) => {
-                        picker.notice = Some(Notice::Failed(
-                            grapt_tui_transcript::markdown::literal(&error),
-                        ))
+                        picker.notice =
+                            Some(Notice::Failed(crate::transcript::markdown::literal(&error)))
                     }
                 }
             }

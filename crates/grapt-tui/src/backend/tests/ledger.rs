@@ -130,10 +130,10 @@ fn review_ledger_two_form_replies_reach_their_board_drafts() -> Result {
     assert_eq!(rows.len(), 2);
     let mut ids = Vec::new();
     for row in &rows {
-        ids.push(fixture.command(Command::Form(grapt_tui_forms::Request {
-            target: grapt_tui_forms::Target::Session(fixture.session.clone()),
+        ids.push(fixture.command(Command::Form(crate::forms::Request {
+            target: crate::forms::Target::Session(fixture.session.clone()),
             form: row.clone(),
-            decision: Some(grapt_tui_forms::Decision::Cancel),
+            decision: Some(crate::forms::Decision::Cancel),
         }))?);
     }
     let outcomes = fixture.outcomes(2)?;
@@ -520,8 +520,8 @@ fn review_ledger_a_stale_view_drops_form_replies_and_still_applies_session_messa
     let mut ui = Ui::new(false);
     ui.forms.update(Some(session.clone()), None, rows);
     let before = ui.forms.draft_state(0).cloned();
-    let reply = grapt_tui_forms::Reply {
-        target: grapt_tui_forms::Target::Session(session.clone()),
+    let reply = crate::forms::Reply {
+        target: crate::forms::Target::Session(session.clone()),
         form,
         state: Some(grapt_client::wire::FormState::Cancelled),
         validation_refused: false,

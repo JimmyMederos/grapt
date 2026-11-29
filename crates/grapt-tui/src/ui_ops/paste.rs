@@ -58,7 +58,7 @@ pub(crate) fn paste(text: &str, ui: &mut Ui) -> bool {
 }
 
 pub(crate) fn insert_paste(text: &str, ui: &mut Ui) -> bool {
-    if draft(ui).len().saturating_add(text.len()) <= grapt_tui_transcript::prompt::MAX_DRAFT {
+    if draft(ui).len().saturating_add(text.len()) <= crate::transcript::prompt::MAX_DRAFT {
         ui.composer.insert_str(text);
         ui.recall.edited();
         true

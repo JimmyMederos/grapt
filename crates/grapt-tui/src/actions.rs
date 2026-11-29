@@ -121,9 +121,7 @@ pub fn run(action: Action, ui: &mut Ui, backend: &Backend) -> Result<bool, Strin
         }
         Action::Agents => send(backend, Command::Roster)?,
         Action::Usage => ui.usage_pane = Some(crate::usage::Pane::default()),
-        Action::Theme => {
-            ui.palette = grapt_tui_transcript::palette::Palette::new(!ui.palette.light)
-        }
+        Action::Theme => ui.palette = crate::transcript::palette::Palette::new(!ui.palette.light),
         Action::Questions => {
             let focused = !ui.forms.focused;
             dismiss_views(ui);

@@ -183,5 +183,5 @@ impl Sending {
 }
 
 fn one_line(text: &str) -> String {
-    grapt_tui_transcript::markdown::literal(text).replace('\n', " ")
+    crate::transcript::markdown::literal(text).replace('\n', " ")
 }

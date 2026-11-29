@@ -538,7 +538,7 @@ fn custom<C: Connection>(
                     || lines
                         .iter()
                         .map(|v| {
-                            grapt_tui_transcript::markdown::literal(v)
+                            crate::transcript::markdown::literal(v)
                                 .len()
                                 .saturating_add(1)
                         })

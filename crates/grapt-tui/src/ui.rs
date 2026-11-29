@@ -1,7 +1,7 @@
 use crate::editor::Editor as TextArea;
 use crate::ids::Agent;
+use crate::transcript::{markdown::literal, palette::Palette, view::Transcript};
 use grapt_client::PermissionAsk;
-use grapt_tui_transcript::{markdown::literal, palette::Palette, transcript::Transcript};
 use ratatui::{
     layout::Rect,
     widgets::{Block, Paragraph},
@@ -27,7 +27,7 @@ pub struct Ui {
     pub transcript: Transcript,
     pub slash: crate::slash::Completion,
     pub recall: crate::recall::Recall,
-    pub forms: grapt_tui_forms::Board,
+    pub forms: crate::forms::Board,
     pub launch: crate::launch::Launch,
     pub composer: TextArea<'static>,
     pub mentions: crate::mentions::Mentions,
@@ -160,7 +160,7 @@ impl Ui {
             activity: crate::activity::Activity::default(),
             transcript: Transcript::new(),
             slash: crate::slash::Completion::default(),
-            forms: grapt_tui_forms::Board::default(),
+            forms: crate::forms::Board::default(),
             launch: crate::launch::Launch::default(),
             composer,
             mentions: crate::mentions::Mentions::default(),
@@ -608,7 +608,7 @@ impl Ui {
             return;
         }
         let (composer_rows, cursor_row) =
-            grapt_tui_forms::editor::rows(&self.composer, area.width.saturating_sub(4), p);
+            crate::forms::editor::rows(&self.composer, area.width.saturating_sub(4), p);
         let recovery = crate::recovery::rows(self, usize::from(crate::chrome::inner(area).width));
         let policy = self.policy_banner();
         let policy_rows = usize::from(policy.is_some());

@@ -17,6 +17,7 @@ mod console;
 mod editor;
 mod failed_draft;
 mod followups;
+mod forms;
 mod gap_notice;
 mod grants;
 mod ids;
@@ -55,6 +56,7 @@ mod terminal_loop;
 mod test_support;
 #[cfg(test)]
 mod tests;
+mod transcript;
 #[cfg(test)]
 mod transcript_tests;
 mod ui;
@@ -83,7 +85,7 @@ use std::{io, sync::mpsc};
 use terminal_loop::{deliver, PanicClose};
 use ui::Ui;
 
-use grapt_tui_transcript::prompt::MAX_DRAFT;
+use crate::transcript::prompt::MAX_DRAFT;
 use pacing::INTERVAL as FRAME_INTERVAL;
 
 fn main() -> std::process::ExitCode {
@@ -182,7 +184,7 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), String> {
     let bindings = keybindings::Bindings::load(&config.root)?;
     let preferences = settings::Preferences::load(&config.root)?;
     let pins = sessions::Pins::load(&config.root)?;
-    let capture = grapt_tui_transcript::profile::Capture::from_env().map_err(|e| e.to_string())?;
+    let capture = crate::transcript::profile::Capture::from_env().map_err(|e| e.to_string())?;
     let (wake, notification) = mpsc::sync_channel(1);
     let console = crate::console::Listener::new(wake.clone())?;
     let backend = Backend::start(config.clone(), wake.clone())?;

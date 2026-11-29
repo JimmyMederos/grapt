@@ -38,7 +38,7 @@ mod step;
 
 #[derive(Debug)]
 pub enum Command {
-    Form(grapt_tui_forms::Request),
+    Form(crate::forms::Request),
     SessionSearch(String),
     ManageSession(crate::sessions::Request),
     Submit(String),

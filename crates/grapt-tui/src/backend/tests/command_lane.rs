@@ -200,10 +200,10 @@ fn every_lane_command_held_at_the_service_never_holds_the_protocol_loop() -> Res
             source.raise_form(&fixture.session, "Held").ok_or("form")?;
             let list = WireRequest::new(Operation::SessionFormList, Some(&fixture.session), None)?;
             let rows = grapt_client::wire::decode_session_forms(&source.call(&list)?.body)?;
-            let request = grapt_tui_forms::Request {
-                target: grapt_tui_forms::Target::Session(fixture.session.clone()),
+            let request = crate::forms::Request {
+                target: crate::forms::Target::Session(fixture.session.clone()),
                 form: rows.into_iter().next().ok_or("form row")?,
-                decision: Some(grapt_tui_forms::Decision::Cancel),
+                decision: Some(crate::forms::Decision::Cancel),
             };
             Ok((Operation::SessionFormState, Command::Form(request)))
         },
@@ -288,10 +288,10 @@ fn a_quit_during_a_form_check_sends_no_decision() -> Result {
         rows.into_iter().next().ok_or("form row")?
     };
     fixture.gate.hold(Operation::SessionFormState)?;
-    let id = fixture.command(Command::Form(grapt_tui_forms::Request {
-        target: grapt_tui_forms::Target::Session(fixture.session.clone()),
+    let id = fixture.command(Command::Form(crate::forms::Request {
+        target: crate::forms::Target::Session(fixture.session.clone()),
         form: form.clone(),
-        decision: Some(grapt_tui_forms::Decision::Cancel),
+        decision: Some(crate::forms::Decision::Cancel),
     }))?;
     until(|| fixture.gate.blocked())?;
     fixture.barrier()?;

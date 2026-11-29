@@ -2,7 +2,7 @@
 // at bb64b894fd67158be0f874872e6d7bfe717e7368. Modified for typed native
 // settings, bounded search and immediate effects only after a successful save.
 mod preferences;
-pub(crate) use grapt_tui_transcript::palette::Palette;
+pub(crate) use crate::transcript::palette::Palette;
 pub use preferences::{Preferences, Values};
 use ratatui::{
     layout::Rect,

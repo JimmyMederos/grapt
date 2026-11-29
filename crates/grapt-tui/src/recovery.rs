@@ -1,11 +1,11 @@
 //! Apache-2.0, Copyright 2025 OpenAI.
 //! Modified by Grapt: normalized retry/failure banner with no replay policy.
 pub use crate::failed_draft::FailedDraft;
+use crate::transcript::markdown::literal;
 use crate::ui::Ui;
 use grapt_client::cells::ellipsize_words as ellipsize;
 #[cfg(test)]
 use grapt_client::{cells, projection::feedback::Feedback};
-use grapt_tui_transcript::markdown::literal;
 
 fn routine_status(status: &str) -> bool {
     matches!(

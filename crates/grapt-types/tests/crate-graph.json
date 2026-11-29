@@ -9,20 +9,6 @@
    ],
    "dev": []
   },
-  "grapt-tui-forms": {
-   "deps": [
-    "grapt-tui-transcript",
-    "grapt-client"
-   ],
-   "dev": []
-  },
-  "grapt-tui-transcript": {
-   "deps": [
-    "grapt-api",
-    "grapt-client"
-   ],
-   "dev": []
-  },
   "grapt-api": {
    "deps": [
     "grapt-auth-basic",
@@ -368,8 +354,6 @@
   },
   "grapt-tui": {
    "deps": [
-    "grapt-tui-forms",
-    "grapt-tui-transcript",
     "grapt-api",
     "grapt-cli",
     "grapt-client",

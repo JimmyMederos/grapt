@@ -161,13 +161,13 @@ pub fn session_message(ui: &mut Ui, message: Message) {
                 },
                 Err(error) => format!(
                     "Session unchanged or unconfirmed: {}",
-                    grapt_tui_transcript::markdown::literal(&error)
+                    crate::transcript::markdown::literal(&error)
                 ),
             };
             if let Some(error) = refresh_error {
                 ui.status.push_str(&format!(
                     "; list refresh failed: {}",
-                    grapt_tui_transcript::markdown::literal(&error)
+                    crate::transcript::markdown::literal(&error)
                 ));
             }
         }

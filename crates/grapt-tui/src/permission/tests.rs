@@ -377,7 +377,7 @@ fn expanding_permission_details_keeps_the_request_and_draft_until_an_explicit_re
     assert_eq!(answer.form.id, form.id);
     assert_eq!(
         answer.decision,
-        Some(grapt_tui_forms::Decision::Answer(
+        Some(crate::forms::Decision::Answer(
             [(
                 "answer".into(),
                 grapt_client::wire::FormValue::Text("unfinished answer".into()),

@@ -8,7 +8,7 @@ pub struct FailedDraft {
 }
 impl FailedDraft {
     pub fn submitted(&mut self, text: &str) {
-        self.submitted = grapt_tui_transcript::prompt::valid_prompt(text).then(|| text.to_owned());
+        self.submitted = crate::transcript::prompt::valid_prompt(text).then(|| text.to_owned());
     }
 
     pub fn restore(

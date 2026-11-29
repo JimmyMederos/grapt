@@ -253,9 +253,7 @@ fn the_admitted_set_is_actually_used() {
 
 #[test]
 fn crossterm_is_confined_to_the_admitted_terminal_crates() {
-    // Terminal dependencies belong to grapt-tui (including its console module for
-    // console events and close hygiene) and to the crates split out of it
-    // (grapt-tui-transcript, grapt-tui-forms). The CLI also admits crossterm
+    // The TUI owns terminal dependencies. The CLI also admits crossterm
     // for hidden key entry in the single module checked below.
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let crates = match std::fs::read_dir(root.join("crates")) {
@@ -264,10 +262,7 @@ fn crossterm_is_confined_to_the_admitted_terminal_crates() {
     };
     for entry in crates.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if matches!(
-            name.as_str(),
-            "grapt-tui" | "grapt-tui-transcript" | "grapt-tui-forms"
-        ) {
+        if name == "grapt-tui" {
             continue;
         }
         let path = entry.path().join("Cargo.toml");
@@ -284,7 +279,7 @@ fn crossterm_is_confined_to_the_admitted_terminal_crates() {
             }
             assert!(
                 !names.contains(admitted),
-                "{name} depends on {admitted}; only grapt-tui, grapt-tui-transcript, grapt-tui-forms and CLI hidden key entry are admitted"
+                "{name} depends on {admitted}; allowed for grapt-tui and CLI hidden key entry"
             );
         }
     }

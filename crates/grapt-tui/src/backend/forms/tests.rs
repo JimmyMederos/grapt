@@ -1,10 +1,10 @@
 use super::*;
+use crate::forms::{Decision, Reply, Request, Target};
 use grapt_client::wire::{FormRow, FormState, SessionWireId};
 use grapt_client::{
     Bounds, ContractDouble, FramePoll, Operation, Transport, TransportError, WireRequest,
     WireResponse,
 };
-use grapt_tui_forms::{Decision, Reply, Request, Target};
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 /// The loop's form reads driven synchronously through the same pieces: the
 /// due reads, the client's prepared request and its accept.

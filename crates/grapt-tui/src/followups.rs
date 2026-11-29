@@ -287,8 +287,7 @@ impl Queue {
         };
         let mut lines = vec![format!("Queued follow-ups ({}) · {action}", selected.len())];
         for draft in selected.iter().rev().take(2).rev() {
-            let text =
-                grapt_tui_transcript::markdown::literal(&draft.request.text).replace('\n', " ");
+            let text = crate::transcript::markdown::literal(&draft.request.text).replace('\n', " ");
             lines.push(if draft.request.files.is_empty() {
                 text
             } else {

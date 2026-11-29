@@ -50,7 +50,7 @@ fn moved_rows_match_full_paints_after_overlay_and_composer_geometry_changes() ->
             } else if step == 5 {
                 target.composer.insert_str("draft\nsecond line\nthird line");
             } else if step == 8 {
-                target.palette = grapt_tui_transcript::palette::Palette::new(true);
+                target.palette = crate::transcript::palette::Palette::new(true);
             }
         }
         if step == 10 {

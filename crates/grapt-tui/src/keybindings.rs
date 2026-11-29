@@ -77,7 +77,7 @@ impl Default for Bindings {
 }
 impl Bindings {
     pub fn load(root: &Path) -> Result<Self, String> {
-        config::load(root).map_err(|error| grapt_tui_transcript::markdown::literal(&error))
+        config::load(root).map_err(|error| crate::transcript::markdown::literal(&error))
     }
     pub fn label(&self, action: Action) -> String {
         self.shortcut(action).unwrap_or_else(|| "Unbound".into())

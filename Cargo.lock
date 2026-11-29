@@ -2647,15 +2647,18 @@ dependencies = [
  "grapt-image",
  "grapt-plugin-prompt",
  "grapt-schema",
- "grapt-tui-forms",
- "grapt-tui-transcript",
  "grapt-types",
  "libc",
+ "onig",
+ "onig_sys",
+ "pulldown-cmark",
  "ratatui",
  "ratatui-textarea",
  "serde",
  "serde_json",
+ "syntect",
  "tokio",
+ "two-face",
  "unicode-segmentation",
  "unicode-width",
  "url",
@@ -2667,39 +2670,6 @@ name = "grapt-tui-driver"
 version = "0.1.0"
 dependencies = [
  "tokio",
-]
-
-[[package]]
-name = "grapt-tui-forms"
-version = "0.1.0"
-dependencies = [
- "crossterm",
- "grapt-client",
- "grapt-tui-transcript",
- "ratatui",
- "ratatui-textarea",
- "serde_json",
- "unicode-segmentation",
-]
-
-[[package]]
-name = "grapt-tui-transcript"
-version = "0.1.0"
-dependencies = [
- "crossterm",
- "grapt-api",
- "grapt-client",
- "onig",
- "onig_sys",
- "pulldown-cmark",
- "ratatui",
- "serde",
- "serde_json",
- "syntect",
- "tokio",
- "two-face",
- "unicode-segmentation",
- "unicode-width",
 ]
 
 [[package]]

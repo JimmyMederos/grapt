@@ -20,7 +20,7 @@ type Screen<'a> = Terminal<CrosstermBackend<output::Output<'a, io::BufWriter<io:
 pub(super) struct TerminalLoop<'a> {
     pub(super) ui: Ui,
     pub(super) terminal: Screen<'a>,
-    pub(super) capture: grapt_tui_transcript::profile::Capture,
+    pub(super) capture: crate::transcript::profile::Capture,
     pub(super) bytes: &'a Cell<u64>,
     pub(super) batch: &'a output::Batch,
     pub(super) input: startup_input::Input,
@@ -50,7 +50,7 @@ impl TerminalLoop<'_> {
     pub(super) fn run(mut self) -> Result<(), String> {
         let mut guard = PanicClose::new(self.backend);
         loop {
-            grapt_tui_transcript::profile::iteration();
+            crate::transcript::profile::iteration();
             self.poll_console();
             self.refresh_connections();
             let previously_dirty = self.dirty;

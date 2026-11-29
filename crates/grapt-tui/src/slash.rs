@@ -203,7 +203,7 @@ impl Completion {
         &self,
         frame: &mut Frame<'_>,
         composer: Rect,
-        palette: grapt_tui_transcript::palette::Palette,
+        palette: crate::transcript::palette::Palette,
     ) {
         if !self.visible() || composer.y == 0 {
             return;
@@ -223,7 +223,7 @@ impl Completion {
             lines.push(Line::raw(" / commands · Tab complete · Esc close"));
         }
         if self.matches.is_empty() {
-            lines.push(Line::raw(grapt_tui_transcript::markdown::literal(
+            lines.push(Line::raw(crate::transcript::markdown::literal(
                 self.catalog
                     .note
                     .as_deref()
@@ -233,7 +233,7 @@ impl Completion {
             let start = self.selected.saturating_sub(page.saturating_sub(1));
             lines.extend(self.matches.iter().enumerate().skip(start).take(page).map(
                 |(i, (name, desc))| {
-                    Line::raw(grapt_tui_transcript::markdown::literal(&format!(
+                    Line::raw(crate::transcript::markdown::literal(&format!(
                         " {} /{name}  {desc}",
                         if i == self.selected { "›" } else { " " }
                     )))
@@ -400,7 +400,7 @@ mod viewport_tests {
                         width: 50,
                         height: 3,
                     },
-                    grapt_tui_transcript::palette::Palette::new(false),
+                    crate::transcript::palette::Palette::new(false),
                 )
             })?;
             let text = terminal

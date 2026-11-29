@@ -207,7 +207,7 @@ fn foreign_questions_and_settled_approvals_do_not_alert_and_keys_are_bounded() -
         ),
         [None, None, Some(QUESTION_WAITING)],
     );
-    assert_eq!(notifier.questions.len(), grapt_tui_forms::MAX_FORMS);
+    assert_eq!(notifier.questions.len(), crate::forms::MAX_FORMS);
     assert_eq!(
         notifier.lines(
             Some(&selected),

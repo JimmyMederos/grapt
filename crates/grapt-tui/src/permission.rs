@@ -1,8 +1,8 @@
 //! Content-sized approval panels.
 //! Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/
 //! Literal previews and authority decisions retain their existing owners.
+use crate::transcript::palette::Palette;
 use grapt_client::{view::permission, Paint, PermissionAsk, Token};
-use grapt_tui_transcript::palette::Palette;
 use ratatui::{
     layout::Rect,
     text::Line,

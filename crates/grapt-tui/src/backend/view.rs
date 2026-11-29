@@ -103,7 +103,7 @@ pub enum Outcome {
     Submission(String, bool, bool),
     Command(commands::Completion),
     Model(bool),
-    Form(grapt_tui_forms::Reply),
+    Form(crate::forms::Reply),
     Session(crate::sessions::Message),
 }
 

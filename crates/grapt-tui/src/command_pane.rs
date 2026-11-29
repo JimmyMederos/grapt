@@ -1,6 +1,6 @@
 //! Bounded read-only command results; no editor or protocol ownership.
+use crate::transcript::palette::Palette;
 use crossterm::event::KeyCode;
-use grapt_tui_transcript::palette::Palette;
 use ratatui::{
     layout::Rect,
     widgets::{Block, Borders, Clear, Paragraph},
@@ -25,7 +25,7 @@ impl Pane {
         let mut bytes = 0;
         let mut rows = rows.into_iter().peekable();
         while let Some(row) = rows.next() {
-            let mut row = grapt_tui_transcript::markdown::literal(&row);
+            let mut row = crate::transcript::markdown::literal(&row);
             let remaining = MAX_BYTES.saturating_sub(bytes);
             let truncated = row.len() > remaining;
             if truncated {

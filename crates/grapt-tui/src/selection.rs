@@ -149,7 +149,7 @@ impl Selection {
         &mut self,
         target: &mut Buffer,
         area: Rect,
-        palette: grapt_tui_transcript::palette::Palette,
+        palette: crate::transcript::palette::Palette,
     ) {
         let Some((first, last)) = self.ordered() else {
             return;

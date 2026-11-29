@@ -1,12 +1,12 @@
 // Copyright 2025 OpenAI. Licensed under Apache-2.0.
 // at bb64b894fd67158be0f874872e6d7bfe717e7368. Modified for existing native
 // actions, truthful availability and explicit command staging.
+use crate::transcript::{markdown::literal, palette::Palette};
 use crate::{
     actions::{self, Action},
     ui::Ui,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use grapt_tui_transcript::{markdown::literal, palette::Palette};
 use ratatui::{
     layout::Rect,
     text::Line,

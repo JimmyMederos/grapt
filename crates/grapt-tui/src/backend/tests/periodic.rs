@@ -3,10 +3,7 @@ use crate::backend::tests::boundary_fixture::{until, Fixture, Result};
 use grapt_client::{wire::Spelled, FramePoll, Operation, Transport, WireRequest};
 use std::time::Duration;
 use tokio::time::Instant;
-fn install(
-    transcript: &mut grapt_tui_transcript::transcript::Transcript,
-    update: crate::backend::Update,
-) {
+fn install(transcript: &mut crate::transcript::view::Transcript, update: crate::backend::Update) {
     transcript.update(update.transcript.reset, update.start, update.rows);
     for (index, row) in update.patches {
         transcript.update(false, index, vec![row]);
@@ -15,13 +12,9 @@ fn install(
         transcript.drain();
     }
 }
-fn text(transcript: &mut grapt_tui_transcript::transcript::Transcript) -> String {
+fn text(transcript: &mut crate::transcript::view::Transcript) -> String {
     transcript
-        .visible(
-            240,
-            1000,
-            grapt_tui_transcript::palette::Palette::new(false),
-        )
+        .visible(240, 1000, crate::transcript::palette::Palette::new(false))
         .iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>()
@@ -49,7 +42,7 @@ fn settles(frame: &FramePoll) -> Result<bool> {
 /// times out, its retry answers, and the result still applies once.
 fn held_stream(operation: Operation, hold: Duration, calls: usize) -> Result {
     let fixture = Fixture::ready()?;
-    let mut transcript = grapt_tui_transcript::transcript::Transcript::new();
+    let mut transcript = crate::transcript::view::Transcript::new();
     install(&mut transcript, fixture.take()?);
     {
         let mut source = fixture.source.lock().map_err(|_| "source lock")?;

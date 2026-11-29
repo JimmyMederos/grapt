@@ -366,7 +366,7 @@ impl Picker {
                 ..
             }) if query == &self.query => format!(
                 "Search unavailable: {} · local matches",
-                grapt_tui_transcript::markdown::literal(error)
+                crate::transcript::markdown::literal(error)
             ),
             Some(Search {
                 query,

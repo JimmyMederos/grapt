@@ -169,7 +169,7 @@ impl Mentions {
         &self,
         frame: &mut ratatui::Frame<'_>,
         composer: ratatui::layout::Rect,
-        palette: grapt_tui_transcript::palette::Palette,
+        palette: crate::transcript::palette::Palette,
     ) {
         use ratatui::{
             layout::Rect,
@@ -213,7 +213,7 @@ impl Mentions {
             })
             .collect();
         lines.push(Line::styled(
-            grapt_tui_transcript::markdown::literal(&self.note),
+            crate::transcript::markdown::literal(&self.note),
             palette.normal().fg(palette.muted),
         ));
         frame.render_widget(Clear, area);

@@ -3,10 +3,10 @@
 //! then read what became of it. A failed write or read after a committed
 //! one is reported, never replayed.
 use super::super::step::Turn;
+use crate::forms::{Decision, Reply, Request, Target};
 use grapt_client::{
     wire::FormState, Accepted, Client, ClientError, Connection, Done, FormAt, FormCall,
 };
-use grapt_tui_forms::{Decision, Reply, Request, Target};
 
 /// What a transaction settles with: the state it read, its note, and
 /// whether a matching validation receipt refused the decision.
@@ -155,7 +155,7 @@ fn decide<C: Connection>(
 ) -> Turn<Flow, Reply> {
     let call = match &request.decision {
         Some(Decision::Answer(answer)) => {
-            if let Err(note) = grapt_tui_forms::validate(&request.form, answer) {
+            if let Err(note) = crate::forms::validate(&request.form, answer) {
                 return Turn::Settle(reply(&request, Err(note)));
             }
             FormCall::Reply(answer.clone())

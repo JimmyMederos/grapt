@@ -1,6 +1,6 @@
 use super::*;
+use crate::transcript::{markdown::literal, palette::Palette};
 use grapt_client::cells::{cells, tail};
-use grapt_tui_transcript::{markdown::literal, palette::Palette};
 use ratatui::{
     layout::Rect,
     text::{Line, Span},
