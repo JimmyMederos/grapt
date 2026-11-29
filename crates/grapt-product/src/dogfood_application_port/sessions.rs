@@ -104,7 +104,10 @@ pub(super) fn session_pending_list(
     application: &ServerApplication,
     session_id: WireId<SessionId>,
 ) -> ApplicationFuture<SessionPendingListResponseDto, SessionLookupApplicationError> {
-    ready(application.pending_list(session_id))
+    application.read_projection(
+        move |application| application.pending_list(session_id),
+        |_| SessionLookupApplicationError::Unavailable,
+    )
 }
 
 pub(super) fn session_capability_put(

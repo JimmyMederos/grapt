@@ -149,8 +149,8 @@ use grapt_store::{AggregateId, OsRandomIds, SystemClock, WriteError};
 #[cfg(test)]
 use grapt_types::ResolvedModelTarget;
 use grapt_types::{
-    ClockAuthority, DeliveryMode, DeterministicAuthorities, EventId, ExecutionId, IdAuthority,
-    MessageId, SessionId,
+    ClockAuthority, DeterministicAuthorities, EventId, ExecutionId, IdAuthority, MessageId,
+    SessionId,
 };
 use serde_json::{json, Value};
 use tokio::sync::watch;

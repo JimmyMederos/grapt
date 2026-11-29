@@ -146,6 +146,36 @@ pub(crate) fn discard(inbox: Arc<Mutex<Inbox>>) {
 }
 
 impl ServerApplication {
+    /// Run a synchronous read on one private pooled snapshot, off the shared
+    /// inbox. Without a pool, or inside a projection that already holds a
+    /// snapshot, it reads `self`.
+    ///
+    /// It waits for a reader in place, so it is for synchronous callers off the
+    /// async runtime; an async route uses [`Self::read_projection`] instead.
+    /// Keep each call to one bounded page: the lease holds a read transaction.
+    pub(crate) fn read_blocking<T, E>(
+        &self,
+        project: impl FnOnce(&Self) -> Result<T, E>,
+        failed: fn(String) -> E,
+    ) -> Result<T, E> {
+        let Some(pool) = &self.readers else {
+            return project(self);
+        };
+        blocking(|| {
+            let mut reader = self.clone();
+            reader.readers = None;
+            reader.inbox = inbox_typed(pool).map_err(|error| failed(error.to_string()))?;
+            let result = project(&reader);
+            // Same rule as the async path: only a completed read recycles.
+            if result.is_err() {
+                discard(reader.inbox);
+                return result;
+            }
+            finish(reader.inbox).map_err(failed)?;
+            result
+        })
+    }
+
     pub(crate) fn read_projection<T: Send + 'static, E: Send + 'static>(
         &self,
         project: impl FnOnce(&Self) -> Result<T, E> + Send + 'static,

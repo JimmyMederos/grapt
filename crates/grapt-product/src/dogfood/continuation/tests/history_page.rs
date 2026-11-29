@@ -12,6 +12,9 @@ use serde_json::json;
 #[path = "history_read_isolation.rs"]
 mod read_isolation;
 
+#[path = "history_read_leases.rs"]
+mod read_leases;
+
 #[path = "session_list_cursor.rs"]
 mod session_list_cursor;
 

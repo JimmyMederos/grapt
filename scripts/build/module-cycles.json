@@ -31,10 +31,6 @@
     "grapt_product::dogfood::subagent",
     "grapt_product::dogfood::tools",
     "grapt_product::dogfood::undo_route"
-   ],
-   [
-    "grapt_product::dogfood::fork_route",
-    "grapt_product::dogfood::pending_list"
    ]
   ],
   "grapt-product[all-features]": [
@@ -54,10 +50,6 @@
     "grapt_product::dogfood::subagent",
     "grapt_product::dogfood::tools",
     "grapt_product::dogfood::undo_route"
-   ],
-   [
-    "grapt_product::dogfood::fork_route",
-    "grapt_product::dogfood::pending_list"
    ]
   ],
   "grapt-product[feature:checkpoint-fixture]": [
@@ -77,10 +69,6 @@
     "grapt_product::dogfood::subagent",
     "grapt_product::dogfood::tools",
     "grapt_product::dogfood::undo_route"
-   ],
-   [
-    "grapt_product::dogfood::fork_route",
-    "grapt_product::dogfood::pending_list"
    ]
   ],
   "grapt-product[feature:frozen-fixture]": [
@@ -100,10 +88,6 @@
     "grapt_product::dogfood::subagent",
     "grapt_product::dogfood::tools",
     "grapt_product::dogfood::undo_route"
-   ],
-   [
-    "grapt_product::dogfood::fork_route",
-    "grapt_product::dogfood::pending_list"
    ]
   ],
   "grapt-product[feature:handover-crash-fixture]": [
@@ -123,10 +107,6 @@
     "grapt_product::dogfood::subagent",
     "grapt_product::dogfood::tools",
     "grapt_product::dogfood::undo_route"
-   ],
-   [
-    "grapt_product::dogfood::fork_route",
-    "grapt_product::dogfood::pending_list"
    ]
   ],
   "grapt-product[feature:loopback-provider-testkit]": [
@@ -146,10 +126,6 @@
     "grapt_product::dogfood::subagent",
     "grapt_product::dogfood::tools",
     "grapt_product::dogfood::undo_route"
-   ],
-   [
-    "grapt_product::dogfood::fork_route",
-    "grapt_product::dogfood::pending_list"
    ]
   ],
   "grapt-stateengine-api": [
@@ -261,10 +237,6 @@
     "grapt_product::dogfood::tools"
    ],
    [
-    "grapt_product::dogfood::fork_route",
-    "grapt_product::dogfood::pending_list"
-   ],
-   [
     "grapt_product::dogfood::history",
     "grapt_product::dogfood"
    ],
@@ -303,10 +275,6 @@
    [
     "grapt_product::dogfood::native_mail",
     "grapt_product::dogfood::host_control"
-   ],
-   [
-    "grapt_product::dogfood::pending_list",
-    "grapt_product::dogfood::fork_route"
    ],
    [
     "grapt_product::dogfood::plugins",
@@ -419,10 +387,6 @@
     "grapt_product::dogfood::tools"
    ],
    [
-    "grapt_product::dogfood::fork_route",
-    "grapt_product::dogfood::pending_list"
-   ],
-   [
     "grapt_product::dogfood::history",
     "grapt_product::dogfood"
    ],
@@ -461,10 +425,6 @@
    [
     "grapt_product::dogfood::native_mail",
     "grapt_product::dogfood::host_control"
-   ],
-   [
-    "grapt_product::dogfood::pending_list",
-    "grapt_product::dogfood::fork_route"
    ],
    [
     "grapt_product::dogfood::plugins",
@@ -577,10 +537,6 @@
     "grapt_product::dogfood::tools"
    ],
    [
-    "grapt_product::dogfood::fork_route",
-    "grapt_product::dogfood::pending_list"
-   ],
-   [
     "grapt_product::dogfood::history",
     "grapt_product::dogfood"
    ],
@@ -619,10 +575,6 @@
    [
     "grapt_product::dogfood::native_mail",
     "grapt_product::dogfood::host_control"
-   ],
-   [
-    "grapt_product::dogfood::pending_list",
-    "grapt_product::dogfood::fork_route"
    ],
    [
     "grapt_product::dogfood::plugins",
@@ -735,10 +687,6 @@
     "grapt_product::dogfood::tools"
    ],
    [
-    "grapt_product::dogfood::fork_route",
-    "grapt_product::dogfood::pending_list"
-   ],
-   [
     "grapt_product::dogfood::history",
     "grapt_product::dogfood"
    ],
@@ -777,10 +725,6 @@
    [
     "grapt_product::dogfood::native_mail",
     "grapt_product::dogfood::host_control"
-   ],
-   [
-    "grapt_product::dogfood::pending_list",
-    "grapt_product::dogfood::fork_route"
    ],
    [
     "grapt_product::dogfood::plugins",
@@ -893,10 +837,6 @@
     "grapt_product::dogfood::tools"
    ],
    [
-    "grapt_product::dogfood::fork_route",
-    "grapt_product::dogfood::pending_list"
-   ],
-   [
     "grapt_product::dogfood::history",
     "grapt_product::dogfood"
    ],
@@ -935,10 +875,6 @@
    [
     "grapt_product::dogfood::native_mail",
     "grapt_product::dogfood::host_control"
-   ],
-   [
-    "grapt_product::dogfood::pending_list",
-    "grapt_product::dogfood::fork_route"
    ],
    [
     "grapt_product::dogfood::plugins",
@@ -1051,10 +987,6 @@
     "grapt_product::dogfood::tools"
    ],
    [
-    "grapt_product::dogfood::fork_route",
-    "grapt_product::dogfood::pending_list"
-   ],
-   [
     "grapt_product::dogfood::history",
     "grapt_product::dogfood"
    ],
@@ -1093,10 +1025,6 @@
    [
     "grapt_product::dogfood::native_mail",
     "grapt_product::dogfood::host_control"
-   ],
-   [
-    "grapt_product::dogfood::pending_list",
-    "grapt_product::dogfood::fork_route"
    ],
    [
     "grapt_product::dogfood::plugins",

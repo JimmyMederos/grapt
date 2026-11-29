@@ -640,6 +640,8 @@ impl ServerApplication {
 
     /// Visit public history in bounded pages. Consumers retain their own total
     /// item/byte limits instead of materializing a lifetime transcript first.
+    /// Each page is read and rendered on its own pooled lease, which ends
+    /// before `visit` runs, so no read transaction spans the walk.
     pub(crate) fn visit_history_rows(
         &self,
         session: &SessionId,
@@ -651,22 +653,37 @@ impl ServerApplication {
             cursor: None,
         };
         loop {
-            let (rows, _) = self
-                .public_page(session, &page)
-                .map_err(|error| format!("{error:?}"))?;
-            if rows.is_empty() {
+            let (rendered, last) = self.read_blocking(
+                |reader| reader.rendered_page(session, &page),
+                |detail| detail,
+            )?;
+            let Some(last) = last else {
                 return Ok(());
-            }
-            for raw in self.row_renderer(session).render_page(&rows)? {
+            };
+            for raw in rendered {
                 visit(raw)?;
             }
-            let last = rows.last().ok_or("history page has no final row")?;
             page.cursor = Some(Cursor {
-                id: WireId::parse(last.id.clone()).ok_or("history identity")?,
+                id: WireId::parse(last).ok_or("history identity")?,
                 order: Order::Asc,
                 direction: Direction::Next,
             });
         }
+    }
+
+    /// One rendered page and the identity of its final row, if it has rows.
+    fn rendered_page(
+        &self,
+        session: &SessionId,
+        page: &MessagePage,
+    ) -> Result<(Vec<String>, Option<String>), String> {
+        let (rows, _) = self
+            .public_page(session, page)
+            .map_err(|error| format!("{error:?}"))?;
+        let Some(last) = rows.last().map(|row| row.id.clone()) else {
+            return Ok((Vec::new(), None));
+        };
+        Ok((self.row_renderer(session).render_page(&rows)?, Some(last)))
     }
 
     fn row_renderer<'a>(&'a self, session: &'a SessionId) -> RowRenderer<'a> {

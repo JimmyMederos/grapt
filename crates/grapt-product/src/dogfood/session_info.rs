@@ -100,6 +100,9 @@ impl ServerApplication {
         })
     }
 
+    /// Reads whatever inbox `self` holds. Read routes call it inside a
+    /// projection's snapshot; create and fork acknowledge an already committed
+    /// write with it, so it never waits on reader capacity of its own.
     pub(crate) fn session_info(
         &self,
         record: &grapt_session::SessionRecord,
