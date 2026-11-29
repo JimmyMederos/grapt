@@ -323,8 +323,12 @@ fn harness_owned(
         planner,
     );
     source.begin_step(StepTerminalHandoff::new(step, terminal_event, created_ms));
-    let owner = StepSettlementOwner::new(recorder, Arc::clone(&inbox), context)
-        .with_receipts(source.receipt_settlement());
+    let owner = StepSettlementOwner::new(
+        recorder,
+        grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+        context,
+    )
+    .with_receipts(source.receipt_settlement());
     Harness {
         session,
         inbox,
@@ -999,3 +1003,6 @@ mod capacity_tests;
 
 #[path = "capacity_wire.rs"]
 mod capacity_wire;
+
+#[path = "custody_commit_tests.rs"]
+mod custody_commit_tests;

@@ -15,7 +15,7 @@ pub(super) enum Rejection {
 }
 
 pub(super) struct SummaryOwner {
-    pub inbox: Arc<Mutex<Inbox>>,
+    pub gateway: grapt_inbox::InboxGateway,
     pub artifacts: Arc<FilesystemArtifactStore>,
     pub session: SessionId,
     pub ids: Arc<dyn IdAuthority + Send + Sync>,
@@ -53,40 +53,51 @@ impl SummaryOwner {
         }
     }
 
-    fn append(&self, kind: &str, data: serde_json::Value) -> Result<(), OwnerError> {
+    async fn append(&self, kind: &'static str, data: serde_json::Value) -> Result<(), OwnerError> {
         let id: EventId = format!("evt_{}", self.ids.mint().as_str())
             .parse()
             .map_err(|error| OwnerError {
                 reason: format!("summary event identity: {error}"),
             })?;
-        let mut inbox = lock(&self.inbox);
-        let aggregate = grapt_store::AggregateId::Session(self.session.clone());
-        let writer = inbox
-            .store()
-            .fencing_token(&aggregate)
-            .map_err(owner_error)?;
-        let (_, notices) = inbox
-            .store_mut()
-            .append(
-                grapt_store::AppendInput {
-                    id: &id,
-                    aggregate,
-                    writer,
-                    kind_name: kind,
-                    version: EventVersion::new(1).ok_or_else(|| OwnerError {
-                        reason: "summary event version invalid".to_owned(),
-                    })?,
-                    created_ms: self.clock.now().as_millis(),
-                    data: &data,
-                },
-                &mut [],
-            )
-            .map_err(owner_error)?;
-        notices.discard();
-        Ok(())
+        let version = EventVersion::new(1).ok_or_else(|| OwnerError {
+            reason: "summary event version invalid".to_owned(),
+        })?;
+        let session = self.session.clone();
+        let created_ms = self.clock.now().as_millis();
+        self.gateway
+            .exclusive(move |inbox| {
+                let aggregate = grapt_store::AggregateId::Session(session);
+                let writer = inbox
+                    .store()
+                    .fencing_token(&aggregate)
+                    .map_err(owner_error)?;
+                let (_, notices) = inbox
+                    .store_mut()
+                    .append(
+                        grapt_store::AppendInput {
+                            id: &id,
+                            aggregate,
+                            writer,
+                            kind_name: kind,
+                            version,
+                            created_ms,
+                            data: &data,
+                        },
+                        &mut [],
+                    )
+                    .map_err(owner_error)?;
+                notices.discard();
+                Ok(())
+            })
+            .await
+            .map_err(owner_error)?
     }
 
-    fn usage(&self, usage: &TokenUsage, phase: UsageObservationPhase) -> Result<(), OwnerError> {
+    async fn usage(
+        &self,
+        usage: &TokenUsage,
+        phase: UsageObservationPhase,
+    ) -> Result<(), OwnerError> {
         let coordinates = self.coordinates.as_ref().ok_or_else(|| OwnerError {
             reason: "summary usage precedes its attempt".to_owned(),
         })?;
@@ -109,9 +120,10 @@ impl SummaryOwner {
             "session.compaction.call.usage",
             grapt_event::session_message::encode_observed(&fact),
         )
+        .await
     }
 
-    fn end(&self, outcome: CallEnd) -> Result<(), OwnerError> {
+    async fn end(&self, outcome: CallEnd) -> Result<(), OwnerError> {
         let coordinates = self.coordinates.as_ref().ok_or_else(|| OwnerError {
             reason: "summary terminal precedes its attempt".to_owned(),
         })?;
@@ -119,6 +131,78 @@ impl SummaryOwner {
             "session.compaction.call.ended",
             compaction_call::encode_ended(coordinates, outcome),
         )
+        .await
+    }
+
+    /// Folds one streamed fragment into the summary, draining a rejected
+    /// response without retaining its content.
+    async fn fragment(&mut self, fragment: Box<AttemptFragment>) -> Result<(), OwnerError> {
+        if self.rejection.is_some()
+            && !matches!(
+                &*fragment,
+                AttemptFragment::Usage { .. } | AttemptFragment::ProviderTerminal { .. }
+            )
+        {
+            self.rejected_fragments = self.rejected_fragments.saturating_add(1);
+            if self.rejected_fragments > 64 {
+                return Err(owner_error(
+                    "rejected summary exceeded its 64-fragment drain bound",
+                ));
+            }
+            return Ok(());
+        }
+        match *fragment {
+            AttemptFragment::TextDelta { text, .. } => {
+                if self.text.len().saturating_add(text.len()) > retained::MAX_SUMMARY_BYTES as usize
+                {
+                    self.reject(Rejection::TextBound);
+                    return Ok(());
+                }
+                self.text.push_str(&text);
+                Ok(())
+            }
+            AttemptFragment::ReasoningClosed { state, .. } => {
+                if let Some(text) = state
+                    .capture_bytes()
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                    .filter(|text| text.contains("\"openai-compaction-v1\""))
+                {
+                    if self.compaction_states.len() >= super::compaction::MAX_COMPACTION_ITEMS {
+                        self.reject(Rejection::TooManyItems);
+                        return Ok(());
+                    }
+                    self.compaction_states.push(text.to_owned());
+                } else {
+                    self.other_items = self.other_items.saturating_add(1);
+                }
+                Ok(())
+            }
+            AttemptFragment::TextClosed { .. } => {
+                self.other_items = self.other_items.saturating_add(1);
+                Ok(())
+            }
+            AttemptFragment::Usage { usage } => {
+                self.usage(&usage, UsageObservationPhase::DuringStream)
+                    .await
+            }
+            AttemptFragment::ProviderTerminal {
+                usage: Some(usage), ..
+            } => {
+                self.tokens = Some((usage.input_total().value(), usage.output().value()));
+                self.usage(&usage, UsageObservationPhase::Terminal).await
+            }
+            AttemptFragment::ToolInputOpened { .. }
+            | AttemptFragment::ToolInputDelta { .. }
+            | AttemptFragment::ToolInputClosed { .. }
+            | AttemptFragment::ToolInputInvalid { .. }
+            | AttemptFragment::ToolCalled { .. }
+            | AttemptFragment::HostedToolResult { .. }
+            | AttemptFragment::HostedToolFailed { .. } => {
+                self.reject(Rejection::ToolEffect);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -149,7 +233,6 @@ impl AttemptOwner for SummaryOwner {
             .ok_or_else(|| owner_error("summary hosted output disposition disagrees"))
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     async fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
         match fact {
             DurableFact::AttemptStarted { attempt } => {
@@ -164,85 +247,20 @@ impl AttemptOwner for SummaryOwner {
                 self.append(
                     "session.compaction.call.started",
                     compaction_call::encode_started(&coordinates),
-                )?;
+                )
+                .await?;
                 self.coordinates = Some(coordinates);
                 Ok(())
             }
-            DurableFact::Fragment { fragment } => {
-                if self.rejection.is_some()
-                    && !matches!(
-                        &*fragment,
-                        AttemptFragment::Usage { .. } | AttemptFragment::ProviderTerminal { .. }
-                    )
-                {
-                    self.rejected_fragments = self.rejected_fragments.saturating_add(1);
-                    if self.rejected_fragments > 64 {
-                        return Err(owner_error(
-                            "rejected summary exceeded its 64-fragment drain bound",
-                        ));
-                    }
-                    return Ok(());
-                }
-                match *fragment {
-                    AttemptFragment::TextDelta { text, .. } => {
-                        if self.text.len().saturating_add(text.len())
-                            > retained::MAX_SUMMARY_BYTES as usize
-                        {
-                            self.reject(Rejection::TextBound);
-                            return Ok(());
-                        }
-                        self.text.push_str(&text);
-                        Ok(())
-                    }
-                    AttemptFragment::ReasoningClosed { state, .. } => {
-                        if let Some(text) = state
-                            .capture_bytes()
-                            .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                            .filter(|text| text.contains("\"openai-compaction-v1\""))
-                        {
-                            if self.compaction_states.len()
-                                >= super::compaction::MAX_COMPACTION_ITEMS
-                            {
-                                self.reject(Rejection::TooManyItems);
-                                return Ok(());
-                            }
-                            self.compaction_states.push(text.to_owned());
-                        } else {
-                            self.other_items = self.other_items.saturating_add(1);
-                        }
-                        Ok(())
-                    }
-                    AttemptFragment::TextClosed { .. } => {
-                        self.other_items = self.other_items.saturating_add(1);
-                        Ok(())
-                    }
-                    AttemptFragment::Usage { usage } => {
-                        self.usage(&usage, UsageObservationPhase::DuringStream)
-                    }
-                    AttemptFragment::ProviderTerminal {
-                        usage: Some(usage), ..
-                    } => {
-                        self.tokens = Some((usage.input_total().value(), usage.output().value()));
-                        self.usage(&usage, UsageObservationPhase::Terminal)
-                    }
-                    AttemptFragment::ToolInputOpened { .. }
-                    | AttemptFragment::ToolInputDelta { .. }
-                    | AttemptFragment::ToolInputClosed { .. }
-                    | AttemptFragment::ToolInputInvalid { .. }
-                    | AttemptFragment::ToolCalled { .. }
-                    | AttemptFragment::HostedToolResult { .. }
-                    | AttemptFragment::HostedToolFailed { .. } => {
-                        self.reject(Rejection::ToolEffect);
-                        Ok(())
-                    }
-                    _ => Ok(()),
-                }
+            DurableFact::Fragment { fragment } => self.fragment(fragment).await,
+            DurableFact::AttemptEnded { .. } => {
+                self.end(if self.rejection.is_some() {
+                    CallEnd::Failed
+                } else {
+                    CallEnd::Completed
+                })
+                .await
             }
-            DurableFact::AttemptEnded { .. } => self.end(if self.rejection.is_some() {
-                CallEnd::Failed
-            } else {
-                CallEnd::Completed
-            }),
             DurableFact::AttemptFailed { failure } => {
                 let outcome = if matches!(
                     failure.reason(),
@@ -252,7 +270,7 @@ impl AttemptOwner for SummaryOwner {
                 } else {
                     CallEnd::Failed
                 };
-                self.end(outcome)
+                self.end(outcome).await
             }
             // NoSummaryTools exposes no effect executor. Its local refusal can
             // settle while the rejected provider response drains its usage.
@@ -265,6 +283,7 @@ impl AttemptOwner for SummaryOwner {
             )),
         }
     }
+
     fn notify(&mut self, _: &DurableFact) {}
     fn observe(&mut self, _: Observation) {}
 }

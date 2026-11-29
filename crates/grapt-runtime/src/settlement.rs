@@ -15,15 +15,16 @@
 //! this seam adds no third route.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 use grapt_event::session_step_ended::StepEndedFact;
 use grapt_event::session_step_failed::StepFailedFact;
 use grapt_event::session_step_observed::{CompletionObservedAt, ObservedStep};
 use grapt_event::session_tool_terminal::ToolTerminalFact;
-use grapt_inbox::Inbox;
+use grapt_inbox::InboxGateway;
 use grapt_provider::{FinishReason, NormalizedFinish};
-use grapt_store::{Appended, FencedWriter};
+use grapt_store::gateway::WriteFailure;
+use grapt_store::{Appended, FencedWriter, GovernedTransaction, WriteError};
 use grapt_types::{EventId, PhysicalAttemptId, SessionId, StepNumber, ToolCallId};
 
 /// Mints durable event identities. Infallible by signature: a promotion
@@ -95,7 +96,7 @@ struct ToolSettlementCoordinate {
 /// commit. The inner owner is returned to the active chain after the driver.
 pub(crate) struct StepSettlementOwner<O> {
     inner: O,
-    inbox: Arc<Mutex<Inbox>>,
+    gateway: InboxGateway,
     context: StepSettlementContext,
     advisory: StepTerminalAdvisory,
     terminal_position: Option<grapt_session::CommittedPosition>,
@@ -111,10 +112,10 @@ pub(crate) struct StepSettlementOwner<O> {
 }
 
 impl<O: AttemptOwner> StepSettlementOwner<O> {
-    pub(crate) fn new(inner: O, inbox: Arc<Mutex<Inbox>>, context: StepSettlementContext) -> Self {
+    pub(crate) fn new(inner: O, gateway: InboxGateway, context: StepSettlementContext) -> Self {
         Self {
             inner,
-            inbox,
+            gateway,
             context,
             advisory: StepTerminalAdvisory::None,
             terminal_position: None,
@@ -140,17 +141,6 @@ impl<O: AttemptOwner> StepSettlementOwner<O> {
         self.inner
     }
 
-    fn lock_inbox(&self) -> MutexGuard<'_, Inbox> {
-        let _lock = self.inner.timing_context().map(|mut context| {
-            context.scope.class = grapt_types::timing::TimingClass::Step;
-            context.span(grapt_types::timing::TimingStage::StoreLock)
-        });
-        match self.inbox.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
-    }
-
     // Capture once after provider/tool processing, then retain the same observation
     // for explicit same-owner replay. Reserved event coordinates never move.
     fn completion_time(&mut self) -> Result<CompletionObservedAt, OwnerError> {
@@ -171,7 +161,7 @@ impl<O: AttemptOwner> StepSettlementOwner<O> {
         Ok(at)
     }
 
-    fn commit_failure(&mut self, failure: &StepFailure) -> Result<(), OwnerError> {
+    async fn commit_failure(&mut self, failure: &StepFailure) -> Result<(), OwnerError> {
         // The other boundary where the detail is in hand and the durable fact
         // does not carry it.
         crate::failure_diagnostic::step_failed(&self.context.session, self.context.step, failure);
@@ -183,50 +173,22 @@ impl<O: AttemptOwner> StepSettlementOwner<O> {
             })?;
 
         let fact = ObservedStep::new(fact, self.completion_time()?);
-        let appended = {
-            let mut inbox = self.lock_inbox();
-            let store = inbox.store_mut();
-            let tx = store.governed_transaction().map_err(|error| OwnerError {
-                reason: format!("StepFailedV2 transaction refused: {error}"),
-            })?;
-            let appended = grapt_store::step_failed::record_observed(
-                &tx,
-                &self.context.session,
-                &self.context.event_id,
-                self.context.writer,
-                self.context.created_ms,
-                &fact,
-                &mut [],
-            )
-            .map_err(|error| OwnerError {
-                reason: format!("StepFailedV2 append refused: {error}"),
-            })?;
-            // Every reserved attempt receipt settles in the SAME transaction
-            // as the terminal it names — the store's atomic path. Custody is
-            // released only after the commit below succeeds.
-            let settled = match &self.receipts {
-                Some(receipts) => receipts
-                    .settle_within(&tx, self.context.writer, self.context.clock.now_ms())
-                    .map_err(|error| OwnerError {
-                        reason: format!("attempt receipt settlement refused: {error}"),
-                    })?,
-                None => Vec::new(),
-            };
-            let notices = tx.commit().map_err(|error| OwnerError {
-                reason: format!("StepFailedV2 commit refused: {error}"),
-            })?;
-            // R2b-3 has no feed owner. The committed carrier therefore receives
-            // its named lossy disposition here, before the existing advisory.
-            notices.discard();
-            if let Some(receipts) = &self.receipts {
-                let _release = self
-                    .inner
-                    .timing_context()
-                    .map(|context| context.span(grapt_types::timing::TimingStage::ReceiptRelease));
-                receipts.release(&settled);
-            }
-            appended
-        };
+        let session = self.context.session.clone();
+        let event_id = self.context.event_id.clone();
+        let (writer, created_ms) = (self.context.writer, self.context.created_ms);
+        let appended = self
+            .commit_terminal("StepFailedV2", move |tx| {
+                grapt_store::step_failed::record_observed(
+                    tx,
+                    &session,
+                    &event_id,
+                    writer,
+                    created_ms,
+                    &fact,
+                    &mut [],
+                )
+            })
+            .await?;
 
         self.terminal_position = Some(grapt_session::CommittedPosition {
             event: self.context.event_id.clone(),
@@ -255,7 +217,7 @@ impl<O: AttemptOwner> StepSettlementOwner<O> {
     /// that hands a `Failed`-normalizing finish to a success terminal must be
     /// told, not quietly obeyed. It is the second half of one rule stated at
     /// both ends, not a duplicate of the first.
-    fn commit_ended(&mut self, finish: FinishReason) -> Result<(), OwnerError> {
+    async fn commit_ended(&mut self, finish: FinishReason) -> Result<(), OwnerError> {
         let completion = match finish.normalize() {
             NormalizedFinish::Completed { completion } => completion,
             NormalizedFinish::Failed { class } => {
@@ -269,50 +231,22 @@ impl<O: AttemptOwner> StepSettlementOwner<O> {
         let fact = StepEndedFact::new(self.context.step, completion);
 
         let fact = ObservedStep::new(fact, self.completion_time()?);
-        let appended = {
-            let mut inbox = self.lock_inbox();
-            let store = inbox.store_mut();
-            let tx = store.governed_transaction().map_err(|error| OwnerError {
-                reason: format!("StepEndedV2 transaction refused: {error}"),
-            })?;
-            let appended = grapt_store::step_ended::record_observed(
-                &tx,
-                &self.context.session,
-                &self.context.event_id,
-                self.context.writer,
-                self.context.created_ms,
-                &fact,
-                &mut [],
-            )
-            .map_err(|error| OwnerError {
-                reason: format!("StepEndedV2 append refused: {error}"),
-            })?;
-            // Same discipline as the failure half: receipts settle in the
-            // terminal's own transaction, custody releases after its commit.
-            let settled = match &self.receipts {
-                Some(receipts) => receipts
-                    .settle_within(&tx, self.context.writer, self.context.clock.now_ms())
-                    .map_err(|error| OwnerError {
-                        reason: format!("attempt receipt settlement refused: {error}"),
-                    })?,
-                None => Vec::new(),
-            };
-            let notices = tx.commit().map_err(|error| OwnerError {
-                reason: format!("StepEndedV2 commit refused: {error}"),
-            })?;
-            // Same named lossy disposition as the failure half: there is no
-            // feed owner at this base, and the committed carrier is disposed of
-            // here rather than escaping the transaction.
-            notices.discard();
-            if let Some(receipts) = &self.receipts {
-                let _release = self
-                    .inner
-                    .timing_context()
-                    .map(|context| context.span(grapt_types::timing::TimingStage::ReceiptRelease));
-                receipts.release(&settled);
-            }
-            appended
-        };
+        let session = self.context.session.clone();
+        let event_id = self.context.event_id.clone();
+        let (writer, created_ms) = (self.context.writer, self.context.created_ms);
+        let appended = self
+            .commit_terminal("StepEndedV2", move |tx| {
+                grapt_store::step_ended::record_observed(
+                    tx,
+                    &session,
+                    &event_id,
+                    writer,
+                    created_ms,
+                    &fact,
+                    &mut [],
+                )
+            })
+            .await?;
 
         self.terminal_position = Some(grapt_session::CommittedPosition {
             event: self.context.event_id.clone(),
@@ -328,7 +262,53 @@ impl<O: AttemptOwner> StepSettlementOwner<O> {
         Ok(())
     }
 
-    fn commit_tool_terminal(
+    /// Commit the Step terminal `record` appends under `Durability::Full`.
+    /// Every reserved attempt receipt settles in the SAME transaction as the
+    /// terminal it names; custody is released only after the commit.
+    async fn commit_terminal(
+        &mut self,
+        label: &'static str,
+        record: impl FnOnce(&GovernedTransaction<'_>) -> Result<Appended, WriteError> + Send + 'static,
+    ) -> Result<Appended, OwnerError> {
+        let receipts = self.receipts.clone();
+        let (writer, settled_at) = (self.context.writer, self.context.clock.now_ms());
+        let committed = self
+            .gateway
+            .write_full(move |tx| {
+                // The custody this write settles rides back in its answer,
+                // which the writer hands over after COMMIT or ROLLBACK, so a
+                // caller that stops waiting cannot release it before COMMIT.
+                // A panic or failed COMMIT drops it with nothing committed.
+                match settle_terminal(tx, record, receipts.as_ref(), writer, settled_at) {
+                    Ok((appended, settled)) => Ok((appended, settled, receipts)),
+                    Err(refusal) => Err((refusal, receipts)),
+                }
+            })
+            .await
+            .map_err(|failure| match failure {
+                WriteFailure::Refused((TerminalRefusal::Receipts(error), _custody)) => OwnerError {
+                    reason: format!("attempt receipt settlement refused: {error}"),
+                },
+                WriteFailure::Refused((TerminalRefusal::Append(error), _custody)) => {
+                    refused(label, WriteFailure::Refused(error))
+                }
+                WriteFailure::Gateway(error) => refused(label, WriteFailure::Gateway(error)),
+            })?;
+        // R2b-3 has no feed owner. The committed carrier therefore receives
+        // its named lossy disposition here, before the existing advisory.
+        committed.notices.discard();
+        let (appended, settled, _custody) = committed.value;
+        if let Some(receipts) = &self.receipts {
+            let _release = self
+                .inner
+                .timing_context()
+                .map(|context| context.span(grapt_types::timing::TimingStage::ReceiptRelease));
+            receipts.release(&settled);
+        }
+        Ok(appended)
+    }
+
+    async fn commit_tool_terminal(
         &mut self,
         call: &ToolCallId,
         outcome: &grapt_types::ToolTerminalOutcome,
@@ -350,38 +330,71 @@ impl<O: AttemptOwner> StepSettlementOwner<O> {
             reason: "ToolTerminal coordinate allocation failed".to_owned(),
         })?;
         let fact = ToolTerminalFact::new(attempt, call.clone(), outcome.clone());
-
-        let appended = {
-            let mut inbox = self.lock_inbox();
-            let store = inbox.store_mut();
-            let tx = store.governed_transaction().map_err(|error| OwnerError {
-                reason: format!("ToolTerminalV1 transaction refused: {error}"),
-            })?;
-            let appended = grapt_store::tool_terminal::record(
-                &tx,
-                &self.context.session,
-                &coordinate.event_id,
-                self.context.writer,
-                coordinate.created_ms,
-                &fact,
-                &mut [],
-            )
-            .map_err(|error| OwnerError {
-                reason: format!("ToolTerminalV1 append refused: {error}"),
-            })?;
-            tx.commit()
-                .map_err(|error| OwnerError {
-                    reason: format!("ToolTerminalV1 commit refused: {error}"),
-                })?
-                .discard();
-            appended
-        };
+        let session = self.context.session.clone();
+        let event_id = coordinate.event_id.clone();
+        let created_ms = coordinate.created_ms;
+        let writer = self.context.writer;
+        let appended = self
+            .gateway
+            .write_full(move |tx| {
+                grapt_store::tool_terminal::record(
+                    tx,
+                    &session,
+                    &event_id,
+                    writer,
+                    created_ms,
+                    &fact,
+                    &mut [],
+                )
+            })
+            .await
+            .map_err(|failure| refused("ToolTerminalV1", failure))?;
+        // No feed owner at this base: the committed carrier's named lossy
+        // disposition.
+        appended.notices.discard();
+        let appended = appended.value;
         let advisory = match appended {
             Appended::Committed { .. } => StepTerminalAdvisory::NotifyCommitted,
             Appended::Idempotent { .. } => StepTerminalAdvisory::SuppressIdempotent,
         };
         self.tool_advisories.insert(key, advisory);
         Ok(())
+    }
+}
+
+/// Append a Step terminal and settle every held receipt in the same
+/// transaction.
+fn settle_terminal(
+    tx: &GovernedTransaction<'_>,
+    record: impl FnOnce(&GovernedTransaction<'_>) -> Result<Appended, WriteError>,
+    receipts: Option<&crate::provider_source::ProviderReceiptSettlement>,
+    writer: FencedWriter,
+    settled_at: i64,
+) -> Result<(Appended, Vec<PhysicalAttemptId>), TerminalRefusal> {
+    let appended = record(tx).map_err(TerminalRefusal::Append)?;
+    let settled = match receipts {
+        Some(receipts) => receipts
+            .settle_within(tx, writer, settled_at)
+            .map_err(TerminalRefusal::Receipts)?,
+        None => Vec::new(),
+    };
+    Ok((appended, settled))
+}
+
+/// Which half of a Step terminal's transaction refused it.
+enum TerminalRefusal {
+    Append(WriteError),
+    Receipts(WriteError),
+}
+
+fn refused(label: &str, failure: WriteFailure<WriteError>) -> OwnerError {
+    match failure {
+        WriteFailure::Refused(error) => OwnerError {
+            reason: format!("{label} append refused: {error}"),
+        },
+        WriteFailure::Gateway(error) => OwnerError {
+            reason: format!("{label} write failed: {error}"),
+        },
     }
 }
 
@@ -423,6 +436,7 @@ impl<O: AttemptOwner> AttemptOwner for StepSettlementOwner<O> {
                     grapt_provider::BoundedDetail::from(error.reason.as_str()),
                 );
                 self.commit_failure(&failure)
+                    .await
                     .map_err(|terminal_error| OwnerError {
                         reason: format!(
                             "{}; terminal settlement also failed: {}",
@@ -434,15 +448,17 @@ impl<O: AttemptOwner> AttemptOwner for StepSettlementOwner<O> {
             }
         }
         match &fact {
-            DurableFact::StepFailed { failure } => self.commit_failure(failure),
-            DurableFact::StepEnded { finish } => self.commit_ended(*finish),
+            DurableFact::StepFailed { failure } => self.commit_failure(failure).await,
+            DurableFact::StepEnded { finish } => self.commit_ended(*finish).await,
             DurableFact::AttemptStarted { attempt } => {
                 let attempt = attempt.clone();
                 self.inner.commit(fact).await?;
                 self.current_attempt = Some(attempt);
                 Ok(())
             }
-            DurableFact::ToolTerminal { call, outcome } => self.commit_tool_terminal(call, outcome),
+            DurableFact::ToolTerminal { call, outcome } => {
+                self.commit_tool_terminal(call, outcome).await
+            }
             // Delegated unchanged, and enumerated rather than swept.
             //
             // A wildcard here was correct for every fact that exists and wrong
@@ -543,8 +559,10 @@ mod tests {
 
     use super::*;
     use crate::owner::{RecordingOwner, StepFailure};
+    use grapt_inbox::Inbox;
     use grapt_store::{AggregateId, EventStore};
     use grapt_types::{InterruptionSource, PolicyVersion, StepTerminalReason, ToolTerminalOutcome};
+    use std::sync::{Mutex, MutexGuard};
 
     #[derive(Debug)]
     struct TestIds;
@@ -632,7 +650,11 @@ mod tests {
             Arc::new(TestIds),
             Arc::new(TestClock),
         );
-        let owner = StepSettlementOwner::new(RecordingOwner::new(), Arc::clone(&inbox), context);
+        let owner = StepSettlementOwner::new(
+            RecordingOwner::new(),
+            grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+            context,
+        );
         (session, inbox, owner)
     }
 
@@ -824,8 +846,11 @@ mod tests {
             Arc::new(TestIds),
             Arc::new(TestClock),
         );
-        let mut owner =
-            StepSettlementOwner::new(RecordingOwner::new(), Arc::clone(&inbox), context);
+        let mut owner = StepSettlementOwner::new(
+            RecordingOwner::new(),
+            grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+            context,
+        );
 
         for _ in 0..2 {
             if let Err(error) = owner.commit(fact.clone()).await {
@@ -894,8 +919,11 @@ mod tests {
             Arc::new(SequenceIds(AtomicUsize::new(0))),
             Arc::new(TestClock),
         );
-        let mut owner =
-            StepSettlementOwner::new(RecordingOwner::new(), Arc::clone(&inbox), context);
+        let mut owner = StepSettlementOwner::new(
+            RecordingOwner::new(),
+            grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+            context,
+        );
         let call = match ToolCallId::new("call_reused_by_provider") {
             Some(call) => call,
             None => panic!("static call id must be valid"),

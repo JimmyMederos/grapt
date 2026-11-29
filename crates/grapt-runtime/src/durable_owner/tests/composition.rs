@@ -41,7 +41,11 @@ async fn composed_tool_terminal_notifies_once_only_after_commit(
             Arc::new(TerminalIds),
             Arc::new(TerminalClock),
         );
-        let mut owner = StepSettlementOwner::new(inner, Arc::clone(&inbox), context);
+        let mut owner = StepSettlementOwner::new(
+            inner,
+            grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+            context,
+        );
         owner
             .commit(DurableFact::AttemptStarted {
                 attempt: attempt("pat_composed_tool"),
@@ -199,7 +203,11 @@ async fn composed(
     for number in 1..=steps {
         inner.begin_step(step(number)).await?;
         let context = composed_settlement(&inbox, number)?;
-        let mut owner = StepSettlementOwner::new(inner, Arc::clone(&inbox), context);
+        let mut owner = StepSettlementOwner::new(
+            inner,
+            grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+            context,
+        );
         owner
             .commit(started(&format!("pat_composed_{number}")))
             .await?;

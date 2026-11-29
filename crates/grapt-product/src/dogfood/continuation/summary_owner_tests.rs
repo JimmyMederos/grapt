@@ -27,7 +27,7 @@ async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() 
     let (continuation, _scratch) = DurableContinuation::empty_for_test("summary-rejection")?;
     let fixed = Arc::new(Fixed::default());
     let mut owner = SummaryOwner {
-        inbox: continuation.inbox.clone(),
+        gateway: grapt_inbox::InboxGateway::shared(continuation.inbox.clone()),
         artifacts: continuation.artifacts.clone(),
         session: continuation.session,
         ids: fixed.clone(),

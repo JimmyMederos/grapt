@@ -356,9 +356,6 @@ pub struct RuntimeDrain<L: LocationRuntime> {
     placement: Placement,
     runtime: Arc<L>,
     gateway: InboxGateway,
-    /// Strangler-transitional: handed to Step settlement until it moves to
-    /// the gateway.
-    inbox: Arc<Mutex<Inbox>>,
     ids: Arc<dyn EventIds>,
     clock: Arc<dyn Clock>,
     chain: Option<ActiveChain<L>>,
@@ -466,7 +463,6 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
     ) -> Result<RunOutcome, CoordinatorError> {
         let mut cancel = cancellation.signal();
         let session = self.session.clone();
-        let inbox = Arc::clone(&self.inbox);
         let ids = Arc::clone(&self.ids);
         let clock = Arc::clone(&self.clock);
         let failure = |reason: String| CoordinatorError::Run {
@@ -556,7 +552,7 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
             .await
             .map_err(|error| failure(format!("step {index} owner preparation failed: {error}")))?;
 
-        let owner = StepSettlementOwner::new(owner, inbox, settlement)
+        let owner = StepSettlementOwner::new(owner, self.gateway.clone(), settlement)
             .with_receipts(chain.attempts.receipt_settlement());
         let (returned, report) = StepDriver::run(
             step,
@@ -763,9 +759,6 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
 #[derive(Debug)]
 pub struct RuntimeApplication<M: LocationServiceMap> {
     gateway: InboxGateway,
-    /// Strangler-transitional: handed to Step settlement until it moves to
-    /// the gateway too.
-    inbox: Arc<Mutex<Inbox>>,
     locations: Arc<M>,
     ids: Arc<dyn EventIds>,
     clock: Arc<dyn Clock>,
@@ -783,8 +776,7 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
         allowance: Option<StepAllowance>,
     ) -> Self {
         Self {
-            gateway: InboxGateway::shared(Arc::clone(&inbox)),
-            inbox,
+            gateway: InboxGateway::shared(inbox),
             locations,
             ids,
             clock,
@@ -934,7 +926,6 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
             placement,
             runtime,
             gateway: self.gateway.clone(),
-            inbox: Arc::clone(&self.inbox),
             ids: Arc::clone(&self.ids),
             clock: Arc::clone(&self.clock),
             chain: None,
