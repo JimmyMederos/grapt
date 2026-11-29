@@ -1,26 +1,19 @@
 //! Keep submitted drafts and command completions through bounded protocol work.
 //! Startup intent.
 // Copyright 2025 OpenAI. Modified for the existing Session and command owners.
-use super::{commands, Command, CommandId};
+use super::{
+    commands,
+    delivery::{Delivered, Delivery, Retry},
+    Command, CommandId,
+};
 use crate::images::Settlement;
-use grapt_client::{wire::SessionWireId, Client, Connection};
+use grapt_client::{wire::SessionWireId, Client, ClientError, Connection};
 
 type Navigation = (grapt_client::client::HistoryMove, bool);
 pub(super) struct Dispatch {
     pub notice: String,
     pub navigation: Option<Navigation>,
     pub models: Option<Vec<grapt_client::wire::ModelRow>>,
-}
-
-struct Prepared {
-    session: SessionWireId,
-    prompt: String,
-    command: Option<commands::Completion>,
-    startup: bool,
-    files: Vec<grapt_api::u3a::PromptInputFileAttachmentDto>,
-    image: bool,
-    /// The command that started this held prompt, kept until it settles.
-    origin: CommandId,
 }
 
 struct OperatorCommand {
@@ -32,7 +25,10 @@ struct OperatorCommand {
 
 #[derive(Default)]
 pub(super) struct Submissions {
-    prepared: Option<Prepared>,
+    /// A prompt held until its launch permissions are confirmed.
+    prepared: Option<Delivery>,
+    /// A prompt ready to send, waiting for the command lane.
+    ready: Option<Delivery>,
     /// Each result names the command that started the work it settles.
     pub outcome: Option<(CommandId, (String, bool, bool))>,
     pub command: Option<(CommandId, commands::Completion)>,
@@ -43,7 +39,21 @@ pub(super) struct Submissions {
 
 impl Submissions {
     pub fn preparing(&self) -> bool {
-        self.prepared.is_some()
+        self.prepared.is_some() || self.ready.is_some()
+    }
+
+    /// The prompt to send now, if any. One for a Session no longer selected
+    /// is settled unsent, with the notice that says so.
+    pub fn take_ready<C: Connection>(
+        &mut self,
+        client: &Client<C>,
+    ) -> Option<Result<Delivery, String>> {
+        let ready = self.ready.take()?;
+        if client.selected() == Some(&ready.session) {
+            return Some(Ok(ready));
+        }
+        self.refuse_held(ready);
+        Some(Err("Session changed; first prompt kept unsent".into()))
     }
 
     pub fn submit<C: Connection>(
@@ -186,15 +196,15 @@ impl Submissions {
         (image, origin): (bool, CommandId),
     ) {
         if let Some(session) = client.selected() {
-            self.prepared = Some(Prepared {
-                session: session.clone(),
+            let held = Delivery::new(
+                session.clone(),
                 prompt,
                 command,
                 startup,
                 files,
-                image,
-                origin,
-            });
+                (image, origin),
+            );
+            self.prepared = Some(held);
         } else {
             self.outcome = Some((
                 origin,
@@ -216,27 +226,12 @@ impl Submissions {
             return None;
         }
         let held = self.prepared.take()?;
-        let origin = held.origin;
         if client.selected() != Some(&held.session) {
-            self.outcome = Some((
-                origin,
-                (
-                    held.command.map_or(held.prompt, |done| done.text),
-                    false,
-                    !held.startup,
-                ),
-            ));
-            self.image_result = rejected(held.image, origin);
+            self.refuse_held(held);
             return Some("Session changed; first prompt kept unsent".into());
         }
-        Some(self.finish(
-            client,
-            held.prompt,
-            held.command,
-            held.startup,
-            held.files,
-            (held.image, origin),
-        ))
+        self.ready = Some(held);
+        Some(SUBMITTING.into())
     }
 
     fn advance_operator<C: Connection>(&mut self, client: &mut Client<C>) -> Option<String> {
@@ -436,46 +431,72 @@ impl Submissions {
                 | Command::InterruptAndResume(_)
                 | Command::Quit(_)
         ) {
-            if let Some(held) = self.prepared.take() {
-                let origin = held.origin;
-                self.image_result = rejected(held.image, origin);
-                self.outcome = Some((
-                    origin,
-                    (
-                        held.command.map_or(held.prompt, |done| done.text),
-                        false,
-                        !held.startup,
-                    ),
-                ));
-            }
+            self.cancel_held();
         }
     }
 
+    /// Settle any held or ready prompt unsent.
+    pub fn cancel_held(&mut self) {
+        if let Some(held) = self.prepared.take().or_else(|| self.ready.take()) {
+            self.refuse_held(held);
+        }
+    }
+
+    /// A held or ready prompt that will not be sent, settled for the
+    /// command that started it.
+    fn refuse_held(&mut self, held: Delivery) {
+        self.image_result = rejected(held.image, held.origin);
+        self.outcome = Some(held.refused());
+    }
+
+    /// Ready a prompt for the command lane, which sends it.
     fn finish<C: Connection>(
         &mut self,
-        client: &mut Client<C>,
+        client: &Client<C>,
         prompt: String,
         command: Option<commands::Completion>,
         startup: bool,
         files: Vec<grapt_api::u3a::PromptInputFileAttachmentDto>,
         (image, origin): (bool, CommandId),
     ) -> String {
-        let mut files = files;
-        if let Some(done) = &command {
-            files.extend_from_slice(&done.prepared_files);
-        }
-        let result = if startup {
-            crate::launch::submit_startup(client, &prompt)
-        } else if files.is_empty() {
-            crate::launch::submit(client, &prompt)
-        } else {
-            crate::launch::submit_files(client, &prompt, &files)
+        let Some(session) = client.selected().cloned() else {
+            self.outcome = Some((
+                origin,
+                (command.map_or(prompt, |done| done.text), false, !startup),
+            ));
+            self.image_result = rejected(image, origin);
+            return ClientError::NoSelection.to_string();
         };
+        let ready = Delivery::new(session, prompt, command, startup, files, (image, origin));
+        self.ready = Some(ready);
+        SUBMITTING.into()
+    }
+
+    /// Settle a delivery the lane finished: its draft, its composer command
+    /// and its images, as the answer leaves them.
+    /// Everything is judged against the Session the prompt was bound to,
+    /// whatever is selected now. Also returns that Session if the prompt may
+    /// have started work there.
+    pub fn delivered<C: Connection>(
+        &mut self,
+        client: &Client<C>,
+        Delivered { delivery, result }: Delivered,
+    ) -> (String, Option<SessionWireId>) {
+        let Delivery {
+            session,
+            prompt,
+            command,
+            startup,
+            image,
+            origin,
+            ..
+        } = delivery;
+        let started = started_on(client, &session, &result);
         self.image_result = image.then(|| {
             let settlement = if result.is_ok() {
                 Settlement::Accepted
-            } else if client.has_unconfirmed_prompt() {
-                self.retry_image = client.selected().map(|id| (id.clone(), origin));
+            } else if client.holds_unconfirmed(&session) {
+                self.retry_image = Some((session.clone(), origin));
                 Settlement::Unconfirmed
             } else {
                 Settlement::Rejected
@@ -486,8 +507,9 @@ impl Submissions {
             .as_ref()
             .map_or_else(ToString::to_string, |()| "Connected".into());
         if let Some(mut done) = command {
-            done.session = client.selected().cloned();
+            done.session = Some(session);
             done.consume = result.is_ok();
+            done.sent = result.is_ok();
             if done.consume {
                 done.replacement = None;
             }
@@ -499,9 +521,74 @@ impl Submissions {
         } else {
             self.outcome = Some((origin, (prompt, result.is_ok(), !startup)));
         }
-        notice
+        (notice, started)
+    }
+
+    /// Send a ready prompt as the command lane would, on the client's own
+    /// connection, and settle it: how a test runs a delivery without the lane.
+    #[cfg(test)]
+    pub fn send_ready<C: Connection>(&mut self, client: &mut Client<C>) -> Option<String> {
+        let ready = match self.take_ready(client)? {
+            Ok(ready) => ready,
+            Err(notice) => return Some(notice),
+        };
+        let first = super::delivery::begin(client, ready);
+        let delivered = super::step::run(client, first, |flow, client, done| {
+            flow.advance(client, done)
+        });
+        Some(self.delivered(client, delivered).0)
+    }
+
+    /// Settle a retry the lane finished. A retry that may not clear the
+    /// composer reports that an earlier submission was sent instead. Also
+    /// returns the retried Session if the retry may have started work there.
+    pub fn retried<C: Connection>(
+        &mut self,
+        client: &Client<C>,
+        retry: Retry,
+    ) -> (Result<(), ClientError>, Option<SessionWireId>) {
+        let Retry {
+            origin,
+            session,
+            text,
+            result,
+        } = retry;
+        let started = session
+            .as_ref()
+            .and_then(|session| started_on(client, session, &result));
+        self.retry_result(session.as_ref(), result.is_ok());
+        let result = match result {
+            Ok(clear) => {
+                self.outcome = Some((origin, (text, clear, clear)));
+                if clear {
+                    Ok(())
+                } else {
+                    Err(ClientError::EarlierSubmitted)
+                }
+            }
+            Err(error) => {
+                self.outcome = Some((origin, (text, false, true)));
+                Err(error)
+            }
+        };
+        (result, started)
     }
 }
+
+/// `session` if a prompt for it may have started work there: it was
+/// accepted, an earlier one was confirmed, or one is still unconfirmed.
+fn started_on<C: Connection, T>(
+    client: &Client<C>,
+    session: &SessionWireId,
+    result: &Result<T, ClientError>,
+) -> Option<SessionWireId> {
+    let landed = result.is_ok()
+        || matches!(result, Err(ClientError::EarlierSubmitted))
+        || client.holds_unconfirmed(session);
+    landed.then(|| session.clone())
+}
+
+const SUBMITTING: &str = "Submitting; draft kept until confirmed";
 
 pub(super) fn ready<C: Connection>(client: &Client<C>, startup: crate::launch::Readiness) -> bool {
     startup.can_submit()

@@ -47,6 +47,11 @@ impl CatalogGate {
         }
     }
 
+    /// Whether a frame waits behind the catalog refresh.
+    pub(crate) fn holding(&self) -> bool {
+        self.held.is_some()
+    }
+
     /// The frame held from an earlier pass, which goes first.
     pub(crate) fn take(&mut self) -> Option<FramePoll> {
         self.held.take()

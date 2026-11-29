@@ -25,10 +25,12 @@ fn enter(
     };
     let mut submissions = crate::backend::first_prompt::Submissions::default();
     submissions.submit(client, text, false, CommandId::TEST);
+    submissions.send_ready(client);
     // Match the protocol worker's pump before publishing the next snapshot.
     // In particular, /commands invalidates its cached catalog for reload.
     client.pump()?;
     submissions.advance(client);
+    submissions.send_ready(client);
     assert!(
         !submissions.preparing(),
         "fixture submission did not settle"

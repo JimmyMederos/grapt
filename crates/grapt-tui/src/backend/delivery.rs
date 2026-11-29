@@ -1,0 +1,218 @@
+//! A prompt's delivery and an exact retry, run on the command lane. The open
+//! requests are re-read at the submission boundary before the prompt is
+//! sent, so a form settled elsewhere never leaves a stale block; a lost
+//! answer leaves the prompt held under its identity until a read confirms it.
+use super::{commands::Completion, step::Turn, CommandId};
+use grapt_api::u3a::PromptInputFileAttachmentDto;
+use grapt_client::{
+    wire::{SessionWireId, SubmissionOrigin},
+    Accepted, Client, ClientError, Connection, Done,
+};
+
+/// A prompt bound for one Session, and the command that started it.
+#[derive(Debug)]
+pub(super) struct Delivery {
+    pub(super) session: SessionWireId,
+    pub(super) prompt: String,
+    /// The composer command the prompt came from, settled with it.
+    pub(super) command: Option<Completion>,
+    pub(super) startup: bool,
+    pub(super) files: Vec<PromptInputFileAttachmentDto>,
+    pub(super) image: bool,
+    pub(super) origin: CommandId,
+}
+
+impl Delivery {
+    /// A prompt bound for `session`, carrying every file the composer command
+    /// it came from prepared, so none is lost however long it waits.
+    pub(super) fn new(
+        session: SessionWireId,
+        prompt: String,
+        command: Option<Completion>,
+        startup: bool,
+        mut files: Vec<PromptInputFileAttachmentDto>,
+        (image, origin): (bool, CommandId),
+    ) -> Self {
+        if let Some(done) = &command {
+            files.extend_from_slice(&done.prepared_files);
+        }
+        Self {
+            session,
+            prompt,
+            command,
+            startup,
+            files,
+            image,
+            origin,
+        }
+    }
+
+    /// The draft text a refusal hands back, and whether a human wrote it.
+    pub(super) fn refused(self) -> (CommandId, (String, bool, bool)) {
+        let human = !self.startup;
+        let text = self.command.map_or(self.prompt, |done| done.text);
+        (self.origin, (text, false, human))
+    }
+}
+
+/// What a delivery settled.
+#[derive(Debug)]
+pub(super) struct Delivered {
+    pub(super) delivery: Delivery,
+    pub(super) result: Result<(), ClientError>,
+}
+
+/// An exact retry on the lane, and what it settled.
+#[derive(Debug)]
+pub(super) struct Retry {
+    pub(super) origin: CommandId,
+    pub(super) session: Option<SessionWireId>,
+    pub(super) text: String,
+    /// Whether the composer may be cleared, once the retry settles.
+    pub(super) result: Result<bool, ClientError>,
+}
+
+/// Where a delivery stands: which request its next answer settles.
+#[derive(Debug)]
+enum Phase {
+    Permissions,
+    /// Forms, and how many times they have been read.
+    Forms(u8),
+    Prompt,
+}
+
+#[derive(Debug)]
+pub(super) struct Flow {
+    delivery: Delivery,
+    phase: Phase,
+}
+
+/// Start a delivery. Explicit launch intent must be confirmed first.
+pub(super) fn begin<C: Connection>(
+    client: &mut Client<C>,
+    delivery: Delivery,
+) -> Turn<Flow, Delivered> {
+    if client.selected() != Some(&delivery.session) {
+        return settle(delivery, Err(session_changed()));
+    }
+    match client.launch_preset_ready() {
+        Ok(true) => {}
+        Ok(false) => {
+            let error = ClientError::Preset("Preparing launch permissions; draft kept".into());
+            return settle(delivery, Err(error));
+        }
+        Err(error) => return settle(delivery, Err(error)),
+    }
+    let next = client.prepare_permissions_refresh().map(Accepted::Next);
+    Turn::Step(
+        Flow {
+            delivery,
+            phase: Phase::Permissions,
+        },
+        next,
+    )
+}
+
+impl Flow {
+    /// Whether the prompt is still being checked, before it is sent. Once
+    /// it is sent, every later step confirms it.
+    pub(super) fn checking(&self) -> bool {
+        matches!(self.phase, Phase::Permissions | Phase::Forms(_))
+    }
+
+    /// Re-read permissions, then forms; send the prompt only if no request
+    /// is open and no question arrived since its forms were read. Until the
+    /// prompt is sent, a moved selection keeps it unsent; once it is sent,
+    /// its outcome is the service's, whatever is selected by then.
+    pub(super) fn advance<C: Connection>(
+        self,
+        client: &mut Client<C>,
+        done: Result<Done, ClientError>,
+    ) -> Turn<Self, Delivered> {
+        let Self { delivery, phase } = self;
+        let reads = match phase {
+            Phase::Prompt => return settle(delivery, done.map(drop)),
+            Phase::Permissions => 0,
+            Phase::Forms(reads) => reads,
+        };
+        if let Err(error) = done {
+            return settle(delivery, Err(error));
+        }
+        if client.selected() != Some(&delivery.session) {
+            return settle(delivery, Err(session_changed()));
+        }
+        let (phase, next) = match phase {
+            Phase::Permissions => (Phase::Forms(1), client.prepare_forms_refresh()),
+            Phase::Forms(_) if client.session_forms_pending() && reads >= FORM_READS => {
+                return settle(delivery, Err(questions_changing()));
+            }
+            Phase::Forms(_) if client.session_forms_pending() => {
+                (Phase::Forms(reads + 1), client.prepare_forms_refresh())
+            }
+            Phase::Forms(_) if crate::launch::protected(client) => {
+                return settle(delivery, Err(ClientError::SelectionIncomplete));
+            }
+            Phase::Forms(_) | Phase::Prompt => {
+                let origin = if delivery.startup {
+                    SubmissionOrigin::SeatStartup
+                } else {
+                    SubmissionOrigin::Composer
+                };
+                let next = client.prepare_prompt(
+                    &delivery.session,
+                    &delivery.prompt,
+                    &delivery.files,
+                    origin,
+                );
+                (Phase::Prompt, next)
+            }
+        };
+        Turn::Step(Self { delivery, phase }, next)
+    }
+}
+
+/// The most form reads one delivery makes while questions keep arriving.
+const FORM_READS: u8 = 3;
+
+fn questions_changing() -> ClientError {
+    ClientError::InvalidInput("Questions changed while the prompt was checked; draft kept")
+}
+
+/// A delivery is bound to the Session it was written for: if the selection
+/// moved, the prompt is kept unsent rather than sent to another Session.
+fn session_changed() -> ClientError {
+    ClientError::InvalidInput("Session changed; prompt kept unsent")
+}
+
+fn settle(delivery: Delivery, result: Result<(), ClientError>) -> Turn<Flow, Delivered> {
+    Turn::Settle(Delivered { delivery, result })
+}
+
+impl Retry {
+    /// Start retrying the selected Session's held prompt.
+    pub(super) fn begin<C: Connection>(
+        client: &mut Client<C>,
+        origin: CommandId,
+        text: String,
+    ) -> (Self, Result<Accepted, ClientError>) {
+        let next = client.prepare_retry(&text);
+        let retry = Self {
+            origin,
+            session: client.selected().cloned(),
+            text,
+            result: Ok(false),
+        };
+        (retry, next)
+    }
+
+    pub(super) fn settle(self, done: Result<Done, ClientError>) -> Self {
+        let result = match done {
+            Ok(Done::Retried(clear)) => Ok(clear),
+            Ok(_) => Err(ClientError::InvalidInput(
+                "The retry settled without its outcome; Alt+R checks it again.",
+            )),
+            Err(error) => Err(error),
+        };
+        Self { result, ..self }
+    }
+}

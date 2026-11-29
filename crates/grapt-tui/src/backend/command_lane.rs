@@ -6,8 +6,14 @@
 //! effect after it. Each command is fenced to the attachment its first step
 //! was sent on: an answer from a revoked attachment is never applied.
 use super::{
-    closing::Holders, commands, forms, reads::Reads, sessions, setup, step::Turn, Command,
-    CommandId, Handoff, Outcome,
+    closing::Holders,
+    commands,
+    delivery::{self, Delivered, Delivery, Retry},
+    forms,
+    reads::Reads,
+    sessions, setup,
+    step::Turn,
+    Command, CommandId, Handoff, Outcome,
 };
 use crate::bridge::Bridge;
 use grapt_client::{
@@ -23,11 +29,16 @@ use std::sync::{atomic::AtomicBool, mpsc::Receiver, Arc};
 /// read in one pass.
 const HELD: usize = 16;
 
-/// Whether `command` runs on the lane.
+/// Whether `command` runs on the lane, or may start work that does: no
+/// command behind it runs until that work settles.
 fn runs_on_lane(command: &Command) -> bool {
     matches!(
         command,
-        Command::Reply(..)
+        Command::Submit(_)
+            | Command::SubmitImages(_)
+            | Command::StartupPrompt(_)
+            | Command::Retry(_)
+            | Command::Reply(..)
             | Command::Select(_)
             | Command::Browse(_)
             | Command::ChooseAgent(_)
@@ -54,6 +65,8 @@ enum Job {
     Manage(CommandId, sessions::Manage),
     Form(CommandId, Box<forms::Flow>),
     Grant(CommandId, commands::Withdrawal),
+    Deliver(Box<delivery::Flow>),
+    Retry(Box<Retry>),
 }
 
 /// The step in flight, and what the command's later steps are held to.
@@ -62,6 +75,8 @@ struct InFlight {
     job: Job,
     call: PreparedCall,
     fence: Fence,
+    /// The stream's interruptions when the step was sent.
+    interruptions: u64,
 }
 
 /// What a command's later steps are held to.
@@ -147,6 +162,21 @@ pub(super) struct Lane {
     quitting: bool,
     /// A managed Session left none selected.
     unselected: bool,
+    /// An answer that arrived, and how many live frames had been queued by
+    /// then. A prompt's checks are applied only once those frames have been
+    /// handed to the client, so a question the stream already carried is
+    /// never overtaken by an older answer.
+    parked: Option<Parked>,
+    /// Prompts and retries that settled, for the submissions holder.
+    deliveries: Vec<Delivered>,
+    retries: Vec<Retry>,
+}
+
+/// An answer waiting for the live frames queued before it.
+#[derive(Debug)]
+struct Parked {
+    response: Result<WireResponse, TransportError>,
+    queued: u64,
 }
 
 /// What settled commands leave for the loop, handed over once a pass.
@@ -164,6 +194,22 @@ struct Settled {
 impl Lane {
     pub(super) fn busy(&self) -> bool {
         self.in_flight.is_some()
+    }
+
+    /// Whether a prompt is being sent or retried.
+    pub(super) fn submitting(&self) -> bool {
+        matches!(
+            self.in_flight.as_ref().map(|in_flight| &in_flight.job),
+            Some(Job::Deliver(_) | Job::Retry(_))
+        )
+    }
+
+    /// The prompts and retries that settled, for their holders.
+    pub(super) fn take_submissions(&mut self) -> (Vec<Delivered>, Vec<Retry>) {
+        (
+            std::mem::take(&mut self.deliveries),
+            std::mem::take(&mut self.retries),
+        )
     }
 
     /// The page move in flight, which settles when its answer arrives.
@@ -256,10 +302,29 @@ impl Lane {
                 Turn::Step(withdrawal, call) => (Job::Grant(id, withdrawal), call),
                 Turn::Settle(done) => return self.completion(id, done),
             },
+            Command::Retry(text) => {
+                let (retry, call) = Retry::begin(client, id, text);
+                (Job::Retry(Box::new(retry)), call)
+            }
             // The protocol loop hands the lane only the commands above.
             _ => return,
         };
         self.drive((client, reads), job, first, Fence::default());
+    }
+
+    /// Send a prompt that is ready.
+    pub(super) fn deliver(
+        &mut self,
+        (client, reads): (&mut Client<Bridge>, &mut Reads),
+        ready: Delivery,
+    ) {
+        match delivery::begin(client, ready) {
+            Turn::Step(flow, call) => {
+                let job = Job::Deliver(Box::new(flow));
+                self.drive((client, reads), job, call, Fence::default());
+            }
+            Turn::Settle(delivered) => self.deliveries.push(delivered),
+        }
     }
 
     pub(super) fn open(
@@ -283,8 +348,26 @@ impl Lane {
     /// command's pinned attachment holds.
     pub(super) fn settle(&mut self, client: &mut Client<Bridge>, reads: &mut Reads) {
         if let Some(response) = reads.commanded() {
-            self.answer((client, reads), response);
+            self.parked = Some(Parked {
+                response,
+                queued: client.peer_mut().frames_queued(),
+            });
         }
+        let delivering = matches!(
+            self.in_flight.as_ref().map(|in_flight| &in_flight.job),
+            Some(Job::Deliver(_))
+        );
+        let ready = self.parked.as_ref().is_some_and(|parked| {
+            !delivering || client.peer_mut().frames_delivered_through(parked.queued)
+        });
+        if let Some(parked) = self.parked.take_if(|_| ready) {
+            self.answer((client, reads), parked.response);
+        }
+    }
+
+    /// Whether an answer is waiting for the frames queued before it.
+    pub(super) fn parked(&self) -> bool {
+        self.parked.is_some()
     }
 
     fn answer(
@@ -292,7 +375,13 @@ impl Lane {
         (client, reads): (&mut Client<Bridge>, &mut Reads),
         response: Result<WireResponse, TransportError>,
     ) {
-        let Some(InFlight { job, call, fence }) = self.in_flight.take() else {
+        let Some(InFlight {
+            job,
+            call,
+            fence,
+            interruptions,
+        }) = self.in_flight.take()
+        else {
             return;
         };
         let bridge = client.peer_mut();
@@ -300,14 +389,21 @@ impl Lane {
             .attachment
             .as_ref()
             .is_some_and(|attachment| bridge.attachment_current(attachment));
-        if current {
+        // A prompt's check read across a loss of live events, or a stream
+        // replacement, may predate a question the stream dropped: the prompt
+        // stays unsent rather than trust it.
+        let interrupted = bridge.stream_interruptions() != interruptions;
+        let checking = matches!(&job, Job::Deliver(flow) if flow.checking());
+        if current && interrupted && checking {
+            self.drive((client, reads), job, Err(stream_interrupted()), fence);
+        } else if current {
             // An answer on the live attachment counts toward its read health,
             // as a synchronous one does; a revoked one speaks for nothing.
             bridge.read_health.call(&call.request, &response);
             let next = client.accept(call, response);
             self.drive((client, reads), job, next, fence);
         } else {
-            self.revoked((client, reads), job, fence);
+            self.revoked((client, reads), (job, call), fence);
         }
     }
 
@@ -372,13 +468,21 @@ impl Lane {
                     }
                     Err(ClientError::InvalidInput("Closing; not sent"))
                 }
-                Ok(Accepted::Next(call)) => match reads.command(client, call.request.clone()) {
-                    Ok(sent_on) => {
+                Ok(Accepted::Next(call)) => match (
+                    client.peer_mut().stream_interruptions(),
+                    reads.command(client, call.request.clone()),
+                ) {
+                    (interruptions, Ok(sent_on)) => {
                         fence.attachment.get_or_insert(sent_on);
-                        self.in_flight = Some(InFlight { job, call, fence });
+                        self.in_flight = Some(InFlight {
+                            job,
+                            call,
+                            fence,
+                            interruptions,
+                        });
                         return;
                     }
-                    Err(error) => Err(error),
+                    (_, Err(error)) => Err(error),
                 },
                 Ok(Accepted::Done(done)) => Ok(done),
                 Err(error) => Err(error),
@@ -392,7 +496,16 @@ impl Lane {
 
     /// A step's answer arrived on a revoked attachment. A reply or an open is
     /// asked for again; any other command settles, or goes on, as failed.
-    fn revoked(&mut self, lanes: (&mut Client<Bridge>, &mut Reads), job: Job, fence: Fence) {
+    fn revoked(
+        &mut self,
+        lanes: (&mut Client<Bridge>, &mut Reads),
+        (job, call): (Job, PreparedCall),
+        fence: Fence,
+    ) {
+        let fence = Fence {
+            revoked: true,
+            ..fence
+        };
         match job {
             Job::Reply => {
                 self.settled.status = Some(
@@ -404,13 +517,16 @@ impl Lane {
                 self.settled.status =
                     Some("Session not opened: the service reconnected; open it again".into());
             }
-            job => {
-                let fence = Fence {
-                    revoked: true,
-                    ..fence
+            // The prompt may have landed before the reconnect: the client
+            // keeps it held under its identity, as for any lost answer.
+            job @ (Job::Deliver(_) | Job::Retry(_)) if call.writes() => {
+                let lost = TransportError::AfterSend {
+                    reason: "the service reconnected before it answered".into(),
                 };
-                self.drive(lanes, job, Err(reconnected()), fence);
+                let next = lanes.0.accept(call, Err(lost));
+                self.drive(lanes, job, next, fence);
             }
+            job => self.drive(lanes, job, Err(reconnected()), fence),
         }
     }
 
@@ -478,6 +594,11 @@ impl Lane {
                 Turn::Step(withdrawal, next) => return Some((Job::Grant(id, withdrawal), next)),
                 Turn::Settle(done) => self.completion(id, done),
             },
+            Job::Deliver(flow) => match flow.advance(client, done) {
+                Turn::Step(flow, next) => return Some((Job::Deliver(Box::new(flow)), next)),
+                Turn::Settle(delivered) => self.deliveries.push(delivered),
+            },
+            Job::Retry(retry) => self.retries.push(retry.settle(done)),
         }
         None
     }
@@ -509,6 +630,13 @@ impl Lane {
         self.settled.status = Some(done.notice.clone());
         self.outcome(id, Outcome::Command(done));
     }
+}
+
+/// A prompt's checks were read across a stream interruption.
+fn stream_interrupted() -> ClientError {
+    ClientError::InvalidInput(
+        "Live updates were interrupted while the prompt was checked; draft kept, send it again",
+    )
 }
 
 /// The failure every step of a command on a revoked attachment reports.

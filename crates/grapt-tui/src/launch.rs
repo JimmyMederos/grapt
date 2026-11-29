@@ -104,31 +104,8 @@ pub fn protected<C: Connection>(client: &Client<C>) -> bool {
 
 /// Recheck outstanding requests at the submission boundary. A form settled
 /// elsewhere must not leave R holding a stale permanent submission block.
+/// A prompt the command lane sends makes the same checks as prepared steps.
 pub fn submit<C: Connection>(client: &mut Client<C>, text: &str) -> Result<(), ClientError> {
-    submit_with_origin(client, text, false, &[])
-}
-
-pub fn submit_startup<C: Connection>(
-    client: &mut Client<C>,
-    text: &str,
-) -> Result<(), ClientError> {
-    submit_with_origin(client, text, true, &[])
-}
-
-pub fn submit_files<C: Connection>(
-    client: &mut Client<C>,
-    text: &str,
-    files: &[grapt_api::u3a::PromptInputFileAttachmentDto],
-) -> Result<(), ClientError> {
-    submit_with_origin(client, text, false, files)
-}
-
-fn submit_with_origin<C: Connection>(
-    client: &mut Client<C>,
-    text: &str,
-    startup: bool,
-    files: &[grapt_api::u3a::PromptInputFileAttachmentDto],
-) -> Result<(), ClientError> {
     if !client.launch_preset_ready()? {
         return Err(ClientError::Preset(
             "Preparing launch permissions; draft kept".into(),
@@ -139,11 +116,7 @@ fn submit_with_origin<C: Connection>(
     if protected(client) {
         return Err(ClientError::SelectionIncomplete);
     }
-    if startup {
-        client.submit_seat_startup(text)
-    } else {
-        client.submit_prompt_with_files(text, files)
-    }
+    client.submit_prompt(text)
 }
 
 #[cfg(test)]

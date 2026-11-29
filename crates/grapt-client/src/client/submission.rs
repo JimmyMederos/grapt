@@ -1,25 +1,11 @@
 //! A lost reply retains the original submission until positively reconciled.
 //! Editing the composer never replaces that identity or cancels admitted work.
 
+use super::held_input::{Check, Confirm, PendingPrompt, Prompt};
+use super::prepared::{Route, Step};
 use super::*;
 use crate::wire::SubmissionOrigin;
 use grapt_api::u3a::WireId;
-use grapt_types::MessageId;
-
-pub(super) struct PendingPrompt {
-    text: String,
-    files: Vec<grapt_api::u3a::PromptInputFileAttachmentDto>,
-    id: WireId<MessageId>,
-    origin: SubmissionOrigin,
-}
-
-impl std::fmt::Debug for PendingPrompt {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PendingPrompt")
-            .field("id", &self.id)
-            .finish_non_exhaustive()
-    }
-}
 
 impl<C: Connection> Client<C> {
     /// Send a new prompt or an exact retry. An edit of an unresolved prompt
@@ -58,6 +44,191 @@ impl<C: Connection> Client<C> {
         files: &[grapt_api::u3a::PromptInputFileAttachmentDto],
         origin: SubmissionOrigin,
     ) -> Result<(), ClientError> {
+        let check = match self.admit(text, files, origin)? {
+            Admission::Edit(check) => check,
+            Admission::Send {
+                session,
+                prompt,
+                body,
+            } => {
+                let answer = self
+                    .ingest(
+                        Operation::SessionPrompt,
+                        Some(&session),
+                        None,
+                        Some(body),
+                        None,
+                        None,
+                    )
+                    .map(drop);
+                match self.sent(session, prompt, answer)? {
+                    Some(check) => check,
+                    None => return Ok(()),
+                }
+            }
+        };
+        let confirmed = self.input_is_confirmed(&check);
+        self.checked(&check, confirmed)
+    }
+
+    /// Explicitly retry this session's original text under its original id.
+    /// Only an original human input matching the composer may clear it.
+    /// Automated retries preserve human drafts even when their text is equal.
+    pub fn retry_prompt(&mut self, composer: &str) -> Result<bool, ClientError> {
+        let (original, files, origin) = self.held_original()?;
+        self.submit_with_origin(&original, &files, origin)?;
+        Ok(origin == SubmissionOrigin::Composer && original == composer)
+    }
+
+    /// Build a prompt's delivery to `session` as prepared steps: the prompt,
+    /// then, if its answer is lost, the reads that may still confirm it. It
+    /// settles as [`Done::Applied`], with every outcome `submit_prompt` would
+    /// report. A prompt for a Session no longer selected is refused unsent.
+    pub fn prepare_prompt(
+        &mut self,
+        session: &SessionWireId,
+        text: &str,
+        files: &[grapt_api::u3a::PromptInputFileAttachmentDto],
+        origin: SubmissionOrigin,
+    ) -> Result<Accepted, ClientError> {
+        if self.selected.as_ref() != Some(session) {
+            return Err(ClientError::InvalidInput(
+                "The Session changed before the prompt was sent; draft kept.",
+            ));
+        }
+        self.prepare_admitted(text, files, origin, None)
+    }
+
+    /// Build `retry_prompt` as prepared steps. It settles as
+    /// [`Done::Retried`], carrying whether the composer may be cleared.
+    pub fn prepare_retry(&mut self, composer: &str) -> Result<Accepted, ClientError> {
+        let (original, files, origin) = self.held_original()?;
+        let clear = origin == SubmissionOrigin::Composer && original == composer;
+        self.prepare_admitted(&original, &files, origin, Some(clear))
+    }
+
+    fn prepare_admitted(
+        &mut self,
+        text: &str,
+        files: &[grapt_api::u3a::PromptInputFileAttachmentDto],
+        origin: SubmissionOrigin,
+        retry: Option<bool>,
+    ) -> Result<Accepted, ClientError> {
+        match self.admit(text, files, origin)? {
+            Admission::Edit(check) => self.prepare_check(check, false, retry),
+            Admission::Send {
+                session,
+                prompt,
+                body,
+            } => {
+                let route = Route {
+                    body: Some(body),
+                    ..Route::new(Operation::SessionPrompt, Some(&session))
+                };
+                let step = Step::Prompt(Box::new(Prompt {
+                    session: session.clone(),
+                    prompt,
+                    retry,
+                }));
+                self.prepare_call(step, route).map(Accepted::Next)
+            }
+        }
+    }
+
+    /// The next confirmation read: the pending list, then the newest history.
+    fn prepare_check(
+        &mut self,
+        check: Check,
+        history: bool,
+        retry: Option<bool>,
+    ) -> Result<Accepted, ClientError> {
+        let session = check.session.clone();
+        let route = if history {
+            Route {
+                page: Some(Page::First { order: "desc" }),
+                ..Route::new(Operation::MessageList, Some(&session))
+            }
+        } else {
+            Route::new(Operation::SessionPendingList, Some(&session))
+        };
+        let step = Step::Confirm(Box::new(Confirm {
+            check,
+            history,
+            retry,
+        }));
+        self.prepare_call(step, route).map(Accepted::Next)
+    }
+
+    /// A sent prompt's answer, applied as the synchronous send applies it.
+    pub(super) fn accept_prompt(
+        &mut self,
+        prompt: Prompt,
+        answer: Result<Vec<u8>, ClientError>,
+    ) -> Result<Accepted, ClientError> {
+        let Prompt {
+            session,
+            prompt,
+            retry,
+        } = prompt;
+        match self.sent(session, prompt, answer.map(drop))? {
+            Some(check) => self.prepare_check(check, false, retry),
+            None => Ok(Accepted::Done(settled(retry))),
+        }
+    }
+
+    /// A confirmation read's answer. A failed or unreadable read never proves
+    /// rejection: it only moves on to the next read, or concludes unconfirmed.
+    pub(super) fn accept_confirm(
+        &mut self,
+        confirm: Confirm,
+        answer: Result<Vec<u8>, ClientError>,
+    ) -> Result<Accepted, ClientError> {
+        let Confirm {
+            check,
+            history,
+            retry,
+        } = confirm;
+        let holds = answer.is_ok_and(|bytes| {
+            if history {
+                check.history_holds(&bytes)
+            } else {
+                check.pending_holds(&bytes)
+            }
+        });
+        if !holds && !history {
+            return self.prepare_check(check, true, retry);
+        }
+        self.checked(&check, holds)
+            .map(|()| Accepted::Done(settled(retry)))
+    }
+
+    /// The selected Session's held prompt: its text, files and origin.
+    fn held_original(
+        &self,
+    ) -> Result<
+        (
+            String,
+            Vec<grapt_api::u3a::PromptInputFileAttachmentDto>,
+            SubmissionOrigin,
+        ),
+        ClientError,
+    > {
+        let session = self.selected.as_ref().ok_or(ClientError::NoSelection)?;
+        let held = self
+            .pending
+            .get(session)
+            .ok_or(ClientError::NoUnconfirmedPrompt)?;
+        Ok((held.text.clone(), held.files.clone(), held.origin))
+    }
+
+    /// Check a submission against the Session's state: send it under its
+    /// identity, or, for an edit of a held prompt, only check the original.
+    fn admit(
+        &mut self,
+        text: &str,
+        files: &[grapt_api::u3a::PromptInputFileAttachmentDto],
+        origin: SubmissionOrigin,
+    ) -> Result<Admission, ClientError> {
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
         if self.undo.uncertain {
             return Err(ClientError::UndoUnconfirmed);
@@ -81,39 +252,49 @@ impl<C: Connection> Client<C> {
                 if !held.files.is_empty() {
                     return Err(ClientError::UnconfirmedEdit);
                 }
-                let id = held.id.clone();
-                let original = held.text.clone();
-                let origin = held.origin;
-                return if self.input_is_confirmed(&session, &id, &original, origin) {
-                    self.pending.remove(&session);
-                    Err(ClientError::EarlierSubmitted)
-                } else {
-                    Err(ClientError::UnconfirmedEdit)
-                };
+                return Ok(Admission::Edit(Check {
+                    id: held.id.clone(),
+                    text: held.text.clone(),
+                    origin: held.origin,
+                    session,
+                    edit: true,
+                }));
             }
         }
         let (prompt, body) = self.draft_input(&session, text, files, origin)?;
-        match self.ingest(
-            Operation::SessionPrompt,
-            Some(&session),
-            None,
-            Some(body),
-            None,
-            None,
-        ) {
-            Ok(_) => {
+        Ok(Admission::Send {
+            session,
+            prompt,
+            body,
+        })
+    }
+
+    /// Apply a sent prompt's answer: delivered, refused, or held under its
+    /// identity with the check that may still confirm it.
+    fn sent(
+        &mut self,
+        session: SessionWireId,
+        prompt: PendingPrompt,
+        answer: Result<(), ClientError>,
+    ) -> Result<Option<Check>, ClientError> {
+        match answer {
+            Ok(()) => {
                 self.pending.remove(&session);
-                Ok(())
+                Ok(None)
             }
             Err(error) if uncertain(&error) => {
-                let id = prompt.id.clone();
+                let check = Check {
+                    session: session.clone(),
+                    id: prompt.id.clone(),
+                    text: prompt.text.clone(),
+                    origin: prompt.origin,
+                    edit: false,
+                };
                 let text_only = prompt.files.is_empty();
                 // A failed retry cannot erase the original uncertain request.
-                self.pending.entry(session.clone()).or_insert(prompt);
-                if text_only && self.input_is_confirmed(&session, &id, text, origin) {
-                    self.pending.remove(&session);
-                    self.recovered = true;
-                    Ok(())
+                self.pending.entry(session).or_insert(prompt);
+                if text_only {
+                    Ok(Some(check))
                 } else {
                     Err(ClientError::Unconfirmed)
                 }
@@ -122,20 +303,26 @@ impl<C: Connection> Client<C> {
         }
     }
 
-    /// Explicitly retry this session's original text under its original id.
-    /// Only an original human input matching the composer may clear it.
-    /// Automated retries preserve human drafts even when their text is equal.
-    pub fn retry_prompt(&mut self, composer: &str) -> Result<bool, ClientError> {
-        let session = self.selected.as_ref().ok_or(ClientError::NoSelection)?;
-        let held = self
-            .pending
-            .get(session)
-            .ok_or(ClientError::NoUnconfirmedPrompt)?;
-        let original = held.text.clone();
-        let files = held.files.clone();
-        let origin = held.origin;
-        self.submit_with_origin(&original, &files, origin)?;
-        Ok(origin == SubmissionOrigin::Composer && original == composer)
+    /// Conclude a check. A confirmed prompt is no longer held; an edit is
+    /// refused either way, and a lost delivery is recovered only if confirmed.
+    fn checked(&mut self, check: &Check, confirmed: bool) -> Result<(), ClientError> {
+        if confirmed {
+            self.pending.remove(&check.session);
+        }
+        match (check.edit, confirmed) {
+            (true, true) => Err(ClientError::EarlierSubmitted),
+            (true, false) => Err(ClientError::UnconfirmedEdit),
+            (false, true) => {
+                self.recovered = true;
+                Ok(())
+            }
+            (false, false) => Err(ClientError::Unconfirmed),
+        }
+    }
+
+    /// Whether `session` holds a prompt the service has not confirmed.
+    pub fn holds_unconfirmed(&self, session: &SessionWireId) -> bool {
+        self.pending.contains_key(session)
     }
 
     pub fn has_unconfirmed_prompt(&self) -> bool {
@@ -231,38 +418,45 @@ impl<C: Connection> Client<C> {
     /// pending read covers admission before promotion; a later history read
     /// covers promotion between reads. Missing, paginated, malformed or failed
     /// reads never prove rejection: the request may still be in flight.
-    fn input_is_confirmed(
-        &mut self,
-        session: &SessionWireId,
-        id: &WireId<MessageId>,
-        text: &str,
-        origin: SubmissionOrigin,
-    ) -> bool {
+    fn input_is_confirmed(&mut self, check: &Check) -> bool {
         let pending = self.ingest(
             Operation::SessionPendingList,
-            Some(session),
+            Some(&check.session),
             None,
             None,
             None,
             None,
         );
-        if pending.is_ok_and(|bytes| {
-            crate::wire::pending_holds_input(&bytes, session, id, text, origin).unwrap_or(false)
-        }) {
+        if pending.is_ok_and(|bytes| check.pending_holds(&bytes)) {
             return true;
         }
         self.ingest(
             Operation::MessageList,
-            Some(session),
+            Some(&check.session),
             None,
             None,
             None,
             Some(Page::First { order: "desc" }),
         )
-        .is_ok_and(|bytes| {
-            crate::wire::history_holds_input(&bytes, id, text, origin.startup()).unwrap_or(false)
-        })
+        .is_ok_and(|bytes| check.history_holds(&bytes))
     }
+}
+
+/// What an admitted submission does next.
+enum Admission {
+    /// Send the prompt under its identity.
+    Send {
+        session: SessionWireId,
+        prompt: PendingPrompt,
+        body: Vec<u8>,
+    },
+    /// An edit of a held prompt: only check whether the original landed.
+    Edit(Check),
+}
+
+/// What a delivery that took effect settles as.
+fn settled(retry: Option<bool>) -> Done {
+    retry.map_or(Done::Applied, Done::Retried)
 }
 
 pub(super) fn uncertain(error: &ClientError) -> bool {

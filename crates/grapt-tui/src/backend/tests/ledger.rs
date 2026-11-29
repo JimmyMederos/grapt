@@ -409,6 +409,28 @@ fn review_ledger_not_current_only_defers_safety_and_still_settles_submissions() 
 }
 
 #[test]
+fn a_sent_command_settling_after_navigation_still_consumes_its_draft() {
+    let mut ui = Ui::new(false);
+    ui.composer.insert_str("/review the change");
+    ui.pending = Some("/review the change".into());
+    let sent = || {
+        let mut sent = commands::Completion::new("/review the change");
+        sent.consume = true;
+        sent.sent = true;
+        vec![settled(Outcome::Command(sent))]
+    };
+    crate::deliver(&mut ui, sent(), false);
+    assert_eq!(ui.composer.lines(), &[""]);
+    assert!(ui.pending.is_none());
+    // A newer retry's draft keeps both its text and its pending marker.
+    ui.composer.insert_str("newer draft");
+    ui.pending = Some("newer draft".into());
+    crate::deliver(&mut ui, sent(), false);
+    assert_eq!(ui.composer.lines(), &["newer draft"]);
+    assert_eq!(ui.pending.as_deref(), Some("newer draft"));
+}
+
+#[test]
 fn review_ledger_navigation_reshapes_every_pending_completion() -> Result {
     let mut results = Results::default();
     let old = session_id("ses_old")?;

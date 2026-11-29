@@ -26,6 +26,7 @@ fn completion(
         replacement,
         view,
         notice: "test".into(),
+        sent: false,
     }
 }
 #[test]

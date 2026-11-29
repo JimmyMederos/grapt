@@ -316,8 +316,9 @@ pub struct Client<C: Connection> {
     catalog_reach: CatalogReach,
     permissions: Vec<PermissionAsk>,
     reads: ReadWork,
-    /// Bumped by every acknowledged close, rename, create, reply or cancel, so
-    /// an off-loop snapshot issued before it is never applied over it.
+    /// Bumped by every acknowledged close, rename, create, reply or cancel, and
+    /// by every permission or form refresh a prepared step applies, so an
+    /// off-loop snapshot issued before it is never applied over it.
     acknowledged: u64,
     grants: grants::State,
     selected: Option<SessionWireId>,
@@ -382,7 +383,7 @@ pub struct Client<C: Connection> {
     input_ids: Option<std::sync::Arc<dyn grapt_types::IdAuthority + Send + Sync>>,
     /// Unresolved submissions retain their original text and identity per session.
     /// Definitely unsent drafts are not retained; switching sessions keeps uncertainty.
-    pending: BTreeMap<SessionWireId, submission::PendingPrompt>,
+    pending: BTreeMap<SessionWireId, held_input::PendingPrompt>,
     /// User rows appended by live promotion since selecting this session.
     promoted_inputs: std::collections::VecDeque<crate::wire::MessageWireId>,
     rewind_uncertain: Option<SessionWireId>,
@@ -937,6 +938,7 @@ mod launch;
 mod recovery;
 mod resume;
 pub use activity::SessionActivity;
+mod held_input;
 mod streaming;
 mod submission;
 mod tool_refresh;

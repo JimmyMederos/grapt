@@ -444,7 +444,7 @@ fn saved_choices_and_launch_effort_validate_before_submission() -> Result {
             client.peer_mut().disabled = disabled;
             assert_eq!(attach(&mut client, &session)?, Readiness::Loading);
             if !level.is_empty() {
-                assert!(submit_startup(&mut client, "early").is_err());
+                assert!(client.submit_seat_startup("early").is_err());
             }
             for _ in 0..3 {
                 client.pump()?;
@@ -458,7 +458,7 @@ fn saved_choices_and_launch_effort_validate_before_submission() -> Result {
             assert_eq!(readiness(&client), expected);
             if level == "unknown" {
                 assert!(client.catalog_status().ok_or("refusal")?.contains(level));
-                assert!(submit_startup(&mut client, "refused").is_err());
+                assert!(client.submit_seat_startup("refused").is_err());
             }
             let calls = &client.peer_mut().calls;
             assert!(!calls
@@ -472,7 +472,7 @@ fn saved_choices_and_launch_effort_validate_before_submission() -> Result {
             let bytes = client.peer_mut().inner.call(&request)?.body;
             let saved = grapt_client::wire::decode_session_model(&bytes)?.ok_or("saved model")?;
             assert_eq!(saved.variant.as_ref().map(Spelled::spelled), Some("high"));
-            submit_startup(&mut client, "start")?;
+            client.submit_seat_startup("start")?;
             // F3 uses this same owner to change the saved effort afterwards.
             let base = client
                 .models()

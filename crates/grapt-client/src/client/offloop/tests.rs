@@ -114,6 +114,28 @@ fn review_periodic_permissions_cannot_reopen_an_acknowledged_ask() -> Result {
 }
 
 #[test]
+fn review_periodic_permissions_cannot_undo_a_fresher_prepared_refresh() -> Result {
+    let mut client = client()?;
+    let session = selected(&client)?;
+    let (prepared, stale) = snapshot(&mut client, PeriodicRead::Permissions)?;
+    client
+        .peer_mut()
+        .ask_permission(&session, "Run a local command")
+        .ok_or("ask")?;
+    let call = client.prepare_permissions_refresh()?;
+    let response = client.peer_mut().call(&call.request);
+    client.accept(call, response)?;
+    assert_eq!(client.permissions().len(), 1);
+    assert!(!client.accept_read(prepared, Ok(stale))?);
+    assert_eq!(
+        client.permissions().len(),
+        1,
+        "an older snapshot erased a live ask"
+    );
+    Ok(())
+}
+
+#[test]
 fn review_periodic_forms_cannot_reopen_an_acknowledged_cancel() -> Result {
     let mut client = client()?;
     let session = selected(&client)?;

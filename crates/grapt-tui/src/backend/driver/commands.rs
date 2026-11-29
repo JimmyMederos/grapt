@@ -4,7 +4,7 @@ use crate::backend::{
     activity::selected_running, closing, first_prompt, import, interrupt, setup, Command,
     CommandId, QuitReply,
 };
-use grapt_client::ClientError;
+use grapt_client::{wire::SessionWireId, ClientError};
 
 impl Driver<'_> {
     pub(super) fn read_commands(&mut self) {
@@ -69,7 +69,10 @@ impl Driver<'_> {
                 self.submit_text(id, text, literal_startup);
                 return;
             }
-            Command::Retry(text) => self.retry_prompt(id, text),
+            Command::Retry(text) => {
+                self.retry_prompt(id, text);
+                return;
+            }
             Command::Select(request) => {
                 self.pages.clear();
                 self.startup = crate::launch::Readiness::Manual;
@@ -170,6 +173,7 @@ impl Driver<'_> {
         }
         let dispatched = self.submissions.submit_image(&mut self.client, prompt, id);
         self.apply_dispatch(id, dispatched);
+        self.deliver();
     }
 
     fn submit_text(&mut self, id: CommandId, text: String, literal_startup: bool) {
@@ -200,6 +204,7 @@ impl Driver<'_> {
             .submissions
             .submit(&mut self.client, text, literal_startup, id);
         self.apply_dispatch(id, dispatched);
+        self.deliver();
     }
 
     fn submission_refusal(&self) -> ClientError {
@@ -220,38 +225,97 @@ impl Driver<'_> {
         }
     }
 
-    fn retry_prompt(&mut self, id: CommandId, text: String) -> Result<(), ClientError> {
+    fn retry_prompt(&mut self, id: CommandId, text: String) {
         if !self.startup.can_submit() {
-            return Err(ClientError::SelectionIncomplete);
+            self.record_command_result(Err(ClientError::SelectionIncomplete));
+            return;
         }
         if self.stops.pending_for(self.client.selected()) {
             self.submissions.retry_result(self.client.selected(), false);
-            return Err(interrupt::submission_refused());
+            self.record_command_result(Err(interrupt::submission_refused()));
+            return;
         }
-        let result = self.client.retry_prompt(&text);
-        self.submissions
-            .retry_result(self.client.selected(), result.is_ok());
-        match result {
-            Ok(clear_human_draft) => {
-                self.submissions.outcome = Some((id, (text, clear_human_draft, clear_human_draft)));
-                if clear_human_draft {
-                    Ok(())
-                } else {
-                    Err(ClientError::EarlierSubmitted)
-                }
+        self.lane.start(
+            (&mut self.client, &mut self.reads),
+            id,
+            Command::Retry(text),
+        );
+        self.settle_submissions();
+    }
+
+    /// Send a ready prompt once the lane is free. None is sent while a quit
+    /// waits: it is settled unsent.
+    pub(super) fn deliver(&mut self) {
+        if self.lane.busy() {
+            return;
+        }
+        if !self.closing.is_empty() {
+            self.submissions.cancel_held();
+            return;
+        }
+        match self.submissions.take_ready(&self.client) {
+            Some(Ok(ready)) => {
+                self.lane
+                    .deliver((&mut self.client, &mut self.reads), ready);
+                self.settle_submissions();
             }
-            Err(error) => {
-                self.submissions.outcome = Some((id, (text, false, true)));
-                Err(error)
+            Some(Err(notice)) => {
+                self.status = notice;
+                self.publish = true;
             }
+            None => {}
+        }
+    }
+
+    /// Hand settled prompts and retries to their holder, each collected
+    /// before the next so none replaces another.
+    pub(super) fn settle_submissions(&mut self) {
+        let (deliveries, retries) = self.lane.take_submissions();
+        for delivered in deliveries {
+            let (notice, started) = self.submissions.delivered(&self.client, delivered);
+            self.status = notice;
+            self.closing_started(started);
+            self.publish = true;
+            self.collect_results();
+        }
+        for retry in retries {
+            let (result, started) = self.submissions.retried(&self.client, retry);
+            self.closing_started(started);
+            self.record_command_result(result);
+            self.publish = true;
+            self.collect_results();
+        }
+    }
+
+    /// A prompt that settled while quits waited may have started work in
+    /// `started`, which the close then stops.
+    fn closing_started(&mut self, started: Option<SessionWireId>) {
+        if !self.closing.is_empty() && started.is_some() {
+            self.close_started = started;
         }
     }
 
     fn quit(&mut self, reply: QuitReply) {
-        if self.imports.busy() {
+        self.close(reply, None);
+    }
+
+    /// Answer a quit. One that arrives while a prompt is in flight waits for
+    /// it; one whose wait saw a prompt start in a Session stops that Session.
+    pub(super) fn close(&mut self, reply: QuitReply, started: Option<SessionWireId>) {
+        if self.lane.submitting() {
+            self.closing.push(reply);
+        } else if self.imports.busy() {
             let _ = reply.try_send(Err(
                 "Import is still running; wait for its result before closing.".into(),
             ));
+        } else if let Some(session) = started {
+            // The prompt's own Session, wherever the selection is now.
+            self.status = self.stops.dispatch(
+                &mut self.client,
+                Command::InterruptSession(session),
+                Some(reply),
+                &self.wake,
+            );
         } else if selected_running(&self.client) || self.stops.pending_for(self.client.selected()) {
             // Close stops the execution without a per-execution fence.
             self.status = self.stops.dispatch(

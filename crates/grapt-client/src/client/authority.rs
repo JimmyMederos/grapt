@@ -3,6 +3,7 @@
 //! Split from `client.rs` by SUBJECT when that file passed this workspace's
 //! module ceiling. Every route, bound and refusal is unchanged.
 
+use super::prepared::{Route, Step};
 use super::*;
 
 /// Open asks built and bounded, not yet published.
@@ -68,6 +69,49 @@ impl<C: Connection> Client<C> {
         self.install_session_forms(&bytes)
     }
 
+    /// Build `refresh_forms` as a prepared step. With no Session selected
+    /// there is nothing to ask: the forms clear and it settles at once.
+    pub fn prepare_forms_refresh(&mut self) -> Result<Accepted, ClientError> {
+        let Some(session) = self.selected.clone() else {
+            self.forms.clear();
+            self.reads.forms.session_dirty = false;
+            return Ok(Accepted::Done(Done::Applied));
+        };
+        let route = Route::new(Operation::SessionFormList, Some(&session));
+        let hints = self.reads.forms.session_hints;
+        self.prepare_call(Step::SessionForms(session.clone(), hints), route)
+            .map(Accepted::Next)
+    }
+
+    /// Whether the selected Session's forms may have changed since they were
+    /// last read: a hint raised after that read is still pending.
+    pub fn session_forms_pending(&self) -> bool {
+        self.reads.forms.session_dirty
+    }
+
+    /// Forms read for a Session no longer selected are refused, never
+    /// installed: they say nothing about the Session now selected. Installed
+    /// forms fence any older periodic snapshot; a hint raised after the read
+    /// was issued is newer than its answer and stays pending.
+    pub(super) fn accept_forms_refresh(
+        &mut self,
+        session: &SessionWireId,
+        hints: u64,
+        answer: Result<Vec<u8>, ClientError>,
+    ) -> Result<Accepted, ClientError> {
+        let bytes = answer?;
+        if self.selected.as_ref() != Some(session) {
+            return Err(ClientError::InvalidInput(
+                "The Session changed before its open forms were read; nothing was sent.",
+            ));
+        }
+        let newer = self.reads.forms.session_hints != hints;
+        self.install_session_forms(&bytes)?;
+        self.reads.forms.session_dirty |= newer;
+        self.acknowledged = self.acknowledged.wrapping_add(1);
+        Ok(Accepted::Done(Done::Applied))
+    }
+
     pub(super) fn install_session_forms(&mut self, bytes: &[u8]) -> Result<(), ClientError> {
         self.forms = crate::wire::decode_session_forms(bytes)?
             .into_iter()
@@ -87,6 +131,12 @@ impl<C: Connection> Client<C> {
             None,
         )?;
         self.accept_permissions(bytes)
+    }
+
+    /// Build `refresh_permissions` as a prepared step.
+    pub fn prepare_permissions_refresh(&mut self) -> Result<PreparedCall, ClientError> {
+        let route = Route::new(Operation::PermissionRequestList, None);
+        self.prepare_call(Step::Permissions, route)
     }
 
     pub(super) fn accept_permissions(&mut self, bytes: Vec<u8>) -> Result<(), ClientError> {

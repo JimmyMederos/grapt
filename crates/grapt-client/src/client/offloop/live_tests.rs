@@ -85,3 +85,55 @@ fn review_periodic_a_form_hint_pumped_before_an_old_answer_still_requests_a_fres
     assert!(client.forms().iter().any(|row| row.id == form));
     Ok(())
 }
+
+#[test]
+fn a_form_hint_pumped_before_a_prepared_form_read_answers_stays_pending() -> Result {
+    let mut client = Client::new(
+        Peer {
+            inner: ContractDouble::new(),
+            frames: VecDeque::new(),
+        },
+        Bounds::PRODUCTION,
+    );
+    client.refresh_projects()?;
+    let project = client.projects().first().ok_or("project")?.clone();
+    client.select_project(&project)?;
+    let agent = client.agents().first().ok_or("agent")?.id.clone();
+    client.select_agent(&agent)?;
+    let model = client.models().first().ok_or("model")?.clone();
+    client.select_model(&model)?;
+    let session = client.create_session()?;
+    for _ in 0..8 {
+        if !client.pump()? {
+            break;
+        }
+    }
+    client.refresh_forms()?;
+    assert!(!client.session_forms_pending());
+    let crate::Accepted::Next(call) = client.prepare_forms_refresh()? else {
+        return Err("no forms read".into());
+    };
+    let response = client.peer_mut().call(&call.request);
+    client
+        .peer_mut()
+        .inner
+        .raise_form(&session, "Created during the read")
+        .ok_or("form")?;
+    let request = WireRequest::new(Operation::SessionFormList, Some(&session), None)?;
+    let rows: serde_json::Value = serde_json::from_slice(&client.peer_mut().call(&request)?.body)?;
+    let row = rows["data"]
+        .as_array()
+        .and_then(|rows| rows.first())
+        .ok_or("form row")?
+        .clone();
+    let frame = serde_json::json!({"id":"evt_prepared_interleaving","type":"form.created","created":1,
+        "durable":{"version":1,"seq":1,"aggregateID":session},"data":{"sessionID":session,"form":row}}).to_string();
+    client.peer_mut().frames.push_back(frame);
+    assert!(client.pump()?);
+    client.accept(call, response)?;
+    assert!(
+        client.session_forms_pending(),
+        "the older answer cleared a later form hint"
+    );
+    Ok(())
+}

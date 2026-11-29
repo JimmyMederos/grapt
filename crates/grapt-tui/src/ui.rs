@@ -300,6 +300,14 @@ impl Ui {
         current
     }
 
+    /// A command whose prompt the service accepted, settling for a Session no
+    /// longer shown: its unchanged draft is still consumed, as a submission's.
+    /// A newer submission or retry keeps its own pending marker.
+    pub fn settle_sent_command(&mut self, text: &str) -> bool {
+        self.pending.take_if(|pending| pending == text);
+        self.recall.submitted(text, &mut self.composer)
+    }
+
     /// A result for a session no longer shown keeps only a safety notice.
     pub fn defer_safety(&mut self, done: crate::backend::commands::Completion) -> bool {
         if !done.safety_only() {

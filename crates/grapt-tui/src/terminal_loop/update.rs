@@ -188,6 +188,7 @@ pub(crate) fn deliver(ui: &mut Ui, settled: Vec<backend::Settled>, current: bool
                 crate::ui_ops::sending::submission(ui, (text, accepted, human), current)
             }
             Outcome::Command(done) if current => ui.publish_command_result(Some(done)),
+            Outcome::Command(done) if done.sent => ui.settle_sent_command(&done.text),
             Outcome::Command(done) => ui.defer_safety(done),
             Outcome::Model(accepted) if current => {
                 ui.model_update(ui.model.clone(), None, Some(accepted))

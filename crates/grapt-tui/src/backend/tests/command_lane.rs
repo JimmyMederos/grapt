@@ -155,7 +155,13 @@ type LaneCommand = fn(&Fixture) -> Result<(Operation, Command)>;
 
 #[test]
 fn every_lane_command_held_at_the_service_never_holds_the_protocol_loop() -> Result {
-    let commands: [LaneCommand; 7] = [
+    let commands: [LaneCommand; 8] = [
+        |_| {
+            Ok((
+                Operation::SessionPrompt,
+                Command::Submit("held prompt".into()),
+            ))
+        },
         |_| {
             Ok((
                 Operation::MessageList,
@@ -237,6 +243,162 @@ fn every_lane_command_held_at_the_service_never_holds_the_protocol_loop() -> Res
                 || update.navigation.iter().any(|(moved, ..)| *moved == id)
                 || update.models.is_some()
         })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_quit_while_a_prompt_is_held_is_answered_once_the_prompt_settles() -> Result {
+    let fixture = Fixture::ready()?;
+    fixture.gate.hold(Operation::SessionPrompt)?;
+    let prompt = fixture.command(Command::Submit("held when the quit arrives".into()))?;
+    until(|| fixture.gate.blocked())?;
+    let (reply, received) = std::sync::mpsc::sync_channel(1);
+    crate::backend::request_quit(&fixture.backend, reply)?;
+    assert!(
+        received.recv_timeout(Duration::from_millis(300)).is_err(),
+        "the quit was answered while the prompt was held"
+    );
+    fixture.gate.release();
+    fixture.take_until(|update| {
+        update.outcomes.iter().any(|settled| {
+            settled.id == prompt && matches!(&settled.outcome, Outcome::Submission(_, true, _))
+        })
+    })?;
+    received.recv_timeout(Duration::from_secs(5))??;
+    // The prompt may have started an execution the view has not shown yet.
+    assert_eq!(fixture.gate.calls(Operation::SessionInterrupt)?, 1);
+    Ok(())
+}
+
+/// Hold the prompt's forms answer, then make live frames wait at the bridge
+/// behind a catalog read queued after it.
+fn hold_forms_and_frames(fixture: &Fixture, text: &str) -> Result<crate::backend::CommandId> {
+    fixture.gate.hold(Operation::SessionFormList)?;
+    let prompt = fixture.command(Command::Submit(text.into()))?;
+    until(|| fixture.gate.waiting(Operation::SessionFormList))?;
+    fixture.hint(Operation::SessionList);
+    until(|| !fixture.catalog.load(std::sync::atomic::Ordering::Acquire))?;
+    fixture.hint(Operation::SessionList);
+    Ok(prompt)
+}
+
+/// Raise a question in the service, after the held forms answer was built,
+/// and return the live frame that announces it.
+fn question_frame(fixture: &Fixture) -> Result<FramePoll> {
+    let mut source = fixture.source.lock().map_err(|_| "source lock")?;
+    source
+        .raise_form(&fixture.session, "Asked meanwhile")
+        .ok_or("form")?;
+    let list = WireRequest::new(Operation::SessionFormList, Some(&fixture.session), None)?;
+    let rows: serde_json::Value = serde_json::from_slice(&source.call(&list)?.body)?;
+    let row = rows["data"]
+        .as_array()
+        .and_then(|rows| rows.first())
+        .ok_or("form row")?;
+    let session = &fixture.session;
+    let created = serde_json::json!({"id":"evt_question_meanwhile","type":"form.created",
+        "created":1,"durable":{"version":1,"seq":1,"aggregateID":session},
+        "data":{"sessionID":session,"form":row}})
+    .to_string();
+    assert!(grapt_client::wire::session_form_changed(&created, session));
+    Ok(FramePoll::Frame(created))
+}
+
+/// No prompt reaches the service while held, and it settles refused.
+fn assert_kept_unsent(fixture: &Fixture, prompt: crate::backend::CommandId) -> Result {
+    let released = Instant::now();
+    while released.elapsed() < Duration::from_millis(500) {
+        let sent = fixture.gate.calls(Operation::SessionPrompt)?;
+        assert_eq!(sent, 0, "the prompt was sent over the question");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    fixture.gate.release();
+    let update =
+        fixture.take_until(|update| update.outcomes.iter().any(|settled| settled.id == prompt))?;
+    let settled = update.outcomes.iter().find(|settled| settled.id == prompt);
+    assert!(
+        settled.is_some_and(|settled| matches!(settled.outcome, Outcome::Submission(_, false, _))),
+        "the prompt was not refused"
+    );
+    assert_eq!(fixture.gate.calls(Operation::SessionPrompt)?, 0);
+    Ok(())
+}
+
+#[test]
+fn a_question_the_stream_carried_before_an_older_forms_answer_keeps_the_prompt_unsent() -> Result {
+    let fixture = Fixture::ready()?;
+    let prompt = hold_forms_and_frames(&fixture, "sent over a question")?;
+    fixture.frame(question_frame(&fixture)?)?;
+    fixture.gate.release_only(Operation::SessionFormList);
+    assert_kept_unsent(&fixture, prompt)
+}
+
+#[test]
+fn a_gap_that_drops_a_question_keeps_an_older_forms_answer_from_sending() -> Result {
+    let fixture = Fixture::ready()?;
+    let prompt = hold_forms_and_frames(&fixture, "sent over a lost question")?;
+    fixture.frame(question_frame(&fixture)?)?;
+    // The catalog read stays held, so the question waits at the bridge while
+    // the empty answer parks behind it; the gap then discards the question.
+    fixture.gate.hold(Operation::SessionList)?;
+    fixture.gate.release_only(Operation::SessionFormList);
+    until(|| fixture.gate.waiting(Operation::SessionList))?;
+    fixture.frame(FramePoll::Gap)?;
+    assert_kept_unsent(&fixture, prompt)
+}
+
+#[test]
+fn a_gap_while_a_sent_prompt_is_confirmed_still_confirms_it() -> Result {
+    let fixture = Fixture::ready()?;
+    let inputs = || -> Result<usize> {
+        let source = fixture.source.lock().map_err(|_| "source lock")?;
+        Ok(source.user_inputs(&fixture.session).len())
+    };
+    let before = inputs()?;
+    // The service accepts the prompt, but its answer is lost.
+    fixture.gate.drop_next(Operation::SessionPrompt)?;
+    fixture.gate.hold(Operation::MessageList)?;
+    let prompt = fixture.command(Command::Submit("confirmed across a gap".into()))?;
+    until(|| fixture.gate.waiting(Operation::MessageList))?;
+    fixture.frame(FramePoll::Gap)?;
+    std::thread::sleep(Duration::from_millis(100));
+    fixture.gate.release();
+    let update =
+        fixture.take_until(|update| update.outcomes.iter().any(|settled| settled.id == prompt))?;
+    let settled = update.outcomes.iter().find(|settled| settled.id == prompt);
+    assert!(
+        settled.is_some_and(|settled| matches!(settled.outcome, Outcome::Submission(_, true, _))),
+        "the sent prompt was not confirmed"
+    );
+    assert_eq!(inputs()?, before + 1);
+    Ok(())
+}
+
+#[test]
+fn frames_that_change_no_view_still_free_a_parked_prompt() -> Result {
+    let fixture = Fixture::ready()?;
+    let inputs = || -> Result<usize> {
+        let source = fixture.source.lock().map_err(|_| "source lock")?;
+        Ok(source.user_inputs(&fixture.session).len())
+    };
+    let before = inputs()?;
+    // No view is taken from here on, so no paint is due to wake the loop.
+    hold_forms_and_frames(&fixture, "freed by quiet frames")?;
+    // Many more quiet frames than one pump takes; none changes a view.
+    for n in 0..200 {
+        let quiet = serde_json::json!({"id":format!("evt_quiet_{n}"),
+            "type":"session.title.changed","created":1,"data":{"sessionID":fixture.session}});
+        fixture.frame(FramePoll::Frame(quiet.to_string()))?;
+    }
+    fixture.gate.release();
+    let released = Instant::now();
+    while inputs()? == before {
+        assert!(
+            released.elapsed() < Duration::from_secs(1),
+            "the parked prompt waited for an unrelated wake"
+        );
+        std::thread::sleep(Duration::from_millis(5));
     }
     Ok(())
 }

@@ -367,6 +367,7 @@ fn refused_init_expands_the_original_draft_while_search_preview_stays_visible(
         replacement: Some("Expanded guidance task".into()),
         view: None,
         notice: "refused".into(),
+        sent: false,
     });
     assert_eq!(crate::draft(&ui), "older alpha");
     handle_key(

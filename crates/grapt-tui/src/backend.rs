@@ -32,6 +32,7 @@ mod catalog;
 pub(super) use catalog::CatalogRefresh;
 mod closing;
 mod command_lane;
+mod delivery;
 mod pages;
 mod setup;
 mod step;

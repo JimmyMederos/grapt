@@ -222,29 +222,67 @@ fn client() -> Result<Client<Peer>, Box<dyn std::error::Error>> {
     Ok(client)
 }
 
+fn submit_now(
+    submissions: &mut Submissions,
+    client: &mut Client<Peer>,
+    text: String,
+    startup: bool,
+    origin: CommandId,
+) -> Dispatch {
+    let mut dispatched = submissions.submit(client, text, startup, origin);
+    if let Some(notice) = submissions.send_ready(client) {
+        dispatched.notice = notice;
+    }
+    dispatched
+}
+
+fn submit_image_now(
+    submissions: &mut Submissions,
+    client: &mut Client<Peer>,
+    prompt: crate::images::Prompt,
+    origin: CommandId,
+) -> Dispatch {
+    let mut dispatched = submissions.submit_image(client, prompt, origin);
+    if let Some(notice) = submissions.send_ready(client) {
+        dispatched.notice = notice;
+    }
+    dispatched
+}
+
+fn advance_now(submissions: &mut Submissions, client: &mut Client<Peer>) -> Option<String> {
+    let notice = submissions.advance(client);
+    submissions.send_ready(client).or(notice)
+}
+
 #[test]
 fn first_enter_waits_for_confirmed_policy_then_submits_exactly_once() -> TestResult {
     let mut client = client()?;
     let mut submissions = Submissions::default();
-    submissions.submit(&mut client, "first task".into(), false, CommandId::TEST);
+    submit_now(
+        &mut submissions,
+        &mut client,
+        "first task".into(),
+        false,
+        CommandId::TEST,
+    );
     assert!(submissions.preparing());
     assert_eq!(client.peer_mut().creates, 1);
     assert!(client.peer_mut().prompts.is_empty());
     for _ in 0..3 {
         client.pump()?;
-        assert!(submissions.advance(&mut client).is_none());
+        assert!(advance_now(&mut submissions, &mut client).is_none());
     }
     client.peer_mut().release = true;
     client.peer_mut().preparation.hold_readback = true;
     for _ in 0..3 {
         client.pump()?;
-        assert!(submissions.advance(&mut client).is_none());
+        assert!(advance_now(&mut submissions, &mut client).is_none());
     }
     assert!(client.peer_mut().prompts.is_empty());
     client.peer_mut().preparation.hold_readback = false;
     for _ in 0..4 {
         client.pump()?;
-        submissions.advance(&mut client);
+        advance_now(&mut submissions, &mut client);
     }
     assert_eq!(
         submissions.outcome.clone().map(|(_, outcome)| outcome),
@@ -258,19 +296,26 @@ fn first_enter_waits_for_confirmed_policy_then_submits_exactly_once() -> TestRes
         client.pump()?;
     }
     client.peer_mut().release = false;
-    submissions.submit(
+    submit_now(
+        &mut submissions,
         &mut client,
         "/mcp__book__review".into(),
         false,
         CommandId::TEST,
     );
     assert!(client.mcp_content_pending());
-    assert!(submissions.advance(&mut client).is_none());
+    assert!(advance_now(&mut submissions, &mut client).is_none());
     assert!(client.mcp_content_pending());
     assert!(submissions.command.is_none());
     assert_eq!(client.peer_mut().content_calls, 0);
     submissions.outcome.take().map(|(_, outcome)| outcome);
-    submissions.submit(&mut client, "/mcp verbose".into(), false, CommandId::TEST);
+    submit_now(
+        &mut submissions,
+        &mut client,
+        "/mcp verbose".into(),
+        false,
+        CommandId::TEST,
+    );
     assert_eq!(
         submissions.outcome.take().map(|(_, outcome)| outcome),
         Some(("/mcp verbose".into(), false, true))
@@ -288,7 +333,8 @@ fn assert_pending_operator_keeps_image(
     let file = serde_json::from_value(serde_json::json!({
         "uri":"data:image/png;base64,AA==", "name":"kept.png"
     }))?;
-    submissions.submit_image(
+    submit_image_now(
+        submissions,
         client,
         crate::images::Prompt {
             text: "/mcps".into(),
@@ -308,7 +354,7 @@ fn assert_pending_operator_keeps_image(
     assert!(client.mcp_content_pending());
     assert_eq!(client.peer_mut().content_calls, 0);
     client.peer_mut().release = true;
-    submissions.advance(client);
+    advance_now(submissions, client);
     assert_eq!(
         client.peer_mut().prompts.last().map(String::as_str),
         Some("MCP user context")
@@ -324,13 +370,19 @@ fn assert_pending_operator_keeps_image(
 fn literal_command_keeps_its_original_draft_completion_during_preparation() -> TestResult {
     let mut client = client()?;
     let mut submissions = Submissions::default();
-    submissions.submit(&mut client, "//literal".into(), false, CommandId::TEST);
+    submit_now(
+        &mut submissions,
+        &mut client,
+        "//literal".into(),
+        false,
+        CommandId::TEST,
+    );
     assert!(submissions.preparing());
     assert!(submissions.command.is_none());
     client.peer_mut().release = true;
     for _ in 0..4 {
         client.pump()?;
-        submissions.advance(&mut client);
+        advance_now(&mut submissions, &mut client);
     }
     let (_, done) = submissions.command.ok_or("command result")?;
     assert!(done.consume);
@@ -346,11 +398,17 @@ fn refused_creation_or_policy_retains_the_draft_without_a_prompt_retry() -> Test
         client.peer_mut().preparation.refuse_create = creation;
         client.peer_mut().preparation.refuse_policy = !creation;
         let mut submissions = Submissions::default();
-        submissions.submit(&mut client, "retained task".into(), false, CommandId::TEST);
+        submit_now(
+            &mut submissions,
+            &mut client,
+            "retained task".into(),
+            false,
+            CommandId::TEST,
+        );
         client.peer_mut().release = true;
         for _ in 0..4 {
             client.pump()?;
-            submissions.advance(&mut client);
+            advance_now(&mut submissions, &mut client);
         }
         assert_eq!(
             submissions.outcome.clone().map(|(_, outcome)| outcome),
@@ -367,11 +425,17 @@ fn refused_creation_or_policy_retains_the_draft_without_a_prompt_retry() -> Test
 fn session_navigation_cancels_preparation_without_sending_the_old_prompt() -> TestResult {
     let mut client = client()?;
     let mut submissions = Submissions::default();
-    submissions.submit(&mut client, "old task".into(), false, CommandId::TEST);
+    submit_now(
+        &mut submissions,
+        &mut client,
+        "old task".into(),
+        false,
+        CommandId::TEST,
+    );
     let first = client.selected().cloned().ok_or("first Session")?;
     let other = client.create_session()?;
     assert_ne!(first, other);
-    submissions.advance(&mut client);
+    advance_now(&mut submissions, &mut client);
     assert_eq!(
         submissions.outcome.clone().map(|(_, outcome)| outcome),
         Some(("old task".into(), false, true))
@@ -386,13 +450,19 @@ fn failed_or_malformed_policy_readback_keeps_the_first_draft_unsent() -> TestRes
     for malformed in [false, true] {
         let mut client = client()?;
         let mut submissions = Submissions::default();
-        submissions.submit(&mut client, "readback task".into(), false, CommandId::TEST);
+        submit_now(
+            &mut submissions,
+            &mut client,
+            "readback task".into(),
+            false,
+            CommandId::TEST,
+        );
         client.peer_mut().failed_readback = Some(malformed);
         client.peer_mut().release = true;
         let mut failure = None;
         for _ in 0..4 {
             client.pump()?;
-            if let Some(notice) = submissions.advance(&mut client) {
+            if let Some(notice) = advance_now(&mut submissions, &mut client) {
                 failure = Some(notice);
             }
         }
@@ -417,7 +487,8 @@ fn failed_or_malformed_policy_readback_keeps_the_first_draft_unsent() -> TestRes
 fn waiting_startup_keeps_its_origin_and_never_consumes_the_human_editor() -> TestResult {
     let mut client = client()?;
     let mut submissions = Submissions::default();
-    submissions.submit(
+    submit_now(
+        &mut submissions,
         &mut client,
         "automated startup".into(),
         true,
@@ -427,7 +498,7 @@ fn waiting_startup_keeps_its_origin_and_never_consumes_the_human_editor() -> Tes
     client.peer_mut().release = true;
     for _ in 0..4 {
         client.pump()?;
-        submissions.advance(&mut client);
+        advance_now(&mut submissions, &mut client);
     }
     assert_eq!(
         submissions.outcome.clone().map(|(_, outcome)| outcome),
@@ -447,7 +518,8 @@ fn uncertain_image_retry_settles_only_the_original_images_after_an_edited_enter(
     let image = |name: &str| prepared(name.into(), grapt_image::prepare_rgba(2, 2, vec![255; 16])?);
     images.add(image("original.png")?)?;
     client.peer_mut().lose_prompt_reply = true;
-    submissions.submit_image(
+    submit_image_now(
+        &mut submissions,
         &mut client,
         images.submission("original".into())?,
         CommandId::TEST,
@@ -456,7 +528,7 @@ fn uncertain_image_retry_settles_only_the_original_images_after_an_edited_enter(
     client.peer_mut().release = true;
     for _ in 0..4 {
         client.pump()?;
-        submissions.advance(&mut client);
+        advance_now(&mut submissions, &mut client);
     }
     assert!(client.has_unconfirmed_prompt());
     let (ticket, result) = submissions
@@ -466,7 +538,8 @@ fn uncertain_image_retry_settles_only_the_original_images_after_an_edited_enter(
     assert!(!images.settle(ticket, result));
     let session_a = client.selected().cloned().ok_or("session A")?;
     images.add(image("new.png")?)?;
-    submissions.submit_image(
+    submit_image_now(
+        &mut submissions,
         &mut client,
         images.submission("edited".into())?,
         CommandId::TEST,
@@ -479,7 +552,8 @@ fn uncertain_image_retry_settles_only_the_original_images_after_an_edited_enter(
     assert!(!images.settle(ticket, result));
     assert_eq!(client.peer_mut().prompts, ["original"]);
     for command in ["/status", "/new"] {
-        submissions.submit_image(
+        submit_image_now(
+            &mut submissions,
             &mut client,
             images.submission(command.into())?,
             CommandId::TEST,
@@ -501,7 +575,8 @@ fn uncertain_image_retry_settles_only_the_original_images_after_an_edited_enter(
     }
     assert_ne!(client.selected(), Some(&session_a));
     client.peer_mut().lose_prompt_reply = true;
-    submissions.submit_image(
+    submit_image_now(
+        &mut submissions,
         &mut client,
         images.submission("session B".into())?,
         CommandId::TEST,
@@ -553,11 +628,16 @@ where
         client.pump()?;
     }
     for command in ["//literal", "/init", "/review changes"] {
-        submissions.submit_image(client, images.submission(command.into())?, CommandId::TEST);
+        submit_image_now(
+            submissions,
+            client,
+            images.submission(command.into())?,
+            CommandId::TEST,
+        );
         images.sent(CommandId::TEST);
         for _ in 0..4 {
             client.pump()?;
-            submissions.advance(client);
+            advance_now(submissions, client);
         }
         let (ticket, result) = submissions
             .image_result
@@ -579,7 +659,12 @@ where
         images.add(image("new.png")?)?;
     }
     for command in ["/mcp__book__review", "/mcp read book docs://guide"] {
-        submissions.submit_image(client, images.submission(command.into())?, CommandId::TEST);
+        submit_image_now(
+            submissions,
+            client,
+            images.submission(command.into())?,
+            CommandId::TEST,
+        );
         images.sent(CommandId::TEST);
         let (ticket, result) = submissions.image_result.take().ok_or("MCP image outcome")?;
         assert!(!images.settle(ticket, result));
@@ -593,5 +678,200 @@ where
         assert_eq!(client.peer_mut().content_calls, 0);
         assert_eq!(images.submission("kept".into())?.files.len(), 1);
     }
+    Ok(())
+}
+
+#[test]
+fn a_command_prompt_held_for_launch_permissions_keeps_its_prepared_files() -> TestResult {
+    let mut client = client()?;
+    client.create_session()?;
+    let mut done = commands::Completion::new("/mcp__book__review");
+    done.prepared_files = serde_json::from_value(serde_json::json!([
+        {"uri":"data:image/png;base64,AA==", "name":"resource.png"}
+    ]))?;
+    let mut submissions = Submissions::default();
+    submissions.hold(
+        &client,
+        "MCP user context".into(),
+        Some(done),
+        false,
+        Vec::new(),
+        (false, CommandId::TEST),
+    );
+    assert!(submissions.preparing(), "the prompt waits for its policy");
+    client.peer_mut().release = true;
+    for _ in 0..4 {
+        client.pump()?;
+        advance_now(&mut submissions, &mut client);
+    }
+    assert_eq!(client.peer_mut().prompts, ["MCP user context"]);
+    assert_eq!(
+        client.peer_mut().prompt_images.last(),
+        Some(&vec!["resource.png".to_owned()])
+    );
+    Ok(())
+}
+
+#[test]
+fn a_delivery_whose_session_changes_before_its_checks_settle_sends_nothing() -> TestResult {
+    use crate::backend::{delivery, step::Turn};
+    use grapt_client::Accepted;
+    let mut client = client()?;
+    client.set_launch_preset(None);
+    let session = client.create_session()?;
+    let bound = delivery::Delivery::new(
+        session,
+        "bound to the first Session".into(),
+        None,
+        false,
+        Vec::new(),
+        (false, CommandId::TEST),
+    );
+    let Turn::Step(flow, Ok(Accepted::Next(permissions))) = delivery::begin(&mut client, bound)
+    else {
+        return Err("the delivery did not ask for permissions".into());
+    };
+    let response = client.peer_mut().call(&permissions.request);
+    let Accepted::Done(done) = client.accept(permissions, response)? else {
+        return Err("the permission read did not settle".into());
+    };
+    let Turn::Step(flow, Ok(Accepted::Next(forms))) = flow.advance(&mut client, Ok(done)) else {
+        return Err("the delivery did not ask for forms".into());
+    };
+    client.create_session()?;
+    let response = client.peer_mut().call(&forms.request);
+    let answer = client
+        .accept(forms, response)
+        .map(|_| grapt_client::Done::Applied);
+    assert!(answer.is_err(), "forms of the old Session were applied");
+    let Turn::Settle(delivered) = flow.advance(&mut client, answer) else {
+        return Err("the delivery went on after the Session changed".into());
+    };
+    assert!(delivered.result.is_err());
+    assert!(client.peer_mut().prompts.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_prompt_accepted_before_the_selection_moves_is_reported_accepted() -> TestResult {
+    use crate::backend::{delivery, step::Turn};
+    use grapt_client::Accepted;
+    let mut client = client()?;
+    client.set_launch_preset(None);
+    let session = client.create_session()?;
+    let bound = delivery::Delivery::new(
+        session,
+        "accepted before the move".into(),
+        None,
+        false,
+        Vec::new(),
+        (false, CommandId::TEST),
+    );
+    let mut turn = delivery::begin(&mut client, bound);
+    let delivered = loop {
+        let (flow, call) = match turn {
+            Turn::Settle(delivered) => break delivered,
+            Turn::Step(flow, Ok(Accepted::Next(call))) => (flow, call),
+            Turn::Step(_, other) => return Err(format!("unexpected step: {other:?}").into()),
+        };
+        let prompt = call.writes();
+        let response = client.peer_mut().call(&call.request);
+        let done = match client.accept(call, response)? {
+            Accepted::Done(done) => done,
+            Accepted::Next(_) => return Err("the step did not settle".into()),
+        };
+        if prompt {
+            // The service already has the prompt when the selection moves.
+            client.create_session()?;
+        }
+        turn = flow.advance(&mut client, Ok(done));
+    };
+    assert!(delivered.result.is_ok(), "{:?}", delivered.result);
+    assert_eq!(client.peer_mut().prompts, ["accepted before the move"]);
+    Ok(())
+}
+
+/// A Session holding an unconfirmed image prompt, then another selected.
+fn held_elsewhere() -> Result<(Client<Peer>, SessionWireId), Box<dyn std::error::Error>> {
+    let mut client = client()?;
+    client.set_launch_preset(None);
+    let held = client.create_session()?;
+    let files: Vec<grapt_api::u3a::PromptInputFileAttachmentDto> = serde_json::from_value(
+        serde_json::json!([{"uri":"data:image/png;base64,AA==", "name":"held.png"}]),
+    )?;
+    client.peer_mut().lose_prompt_reply = true;
+    assert!(client.submit_prompt_with_files("held", &files).is_err());
+    assert!(client.has_unconfirmed_prompt());
+    client.create_session()?;
+    assert!(!client.has_unconfirmed_prompt());
+    Ok((client, held))
+}
+
+fn delivered_to(
+    session: &SessionWireId,
+    image: bool,
+    result: Result<(), ClientError>,
+) -> Delivered {
+    let delivery = Delivery::new(
+        session.clone(),
+        "held".into(),
+        None,
+        false,
+        Vec::new(),
+        (image, CommandId::TEST),
+    );
+    Delivered { delivery, result }
+}
+
+#[test]
+fn a_settled_prompt_is_judged_by_its_own_session_after_the_selection_moves() -> TestResult {
+    let (client, held) = held_elsewhere()?;
+    let mut submissions = Submissions::default();
+    let settled = delivered_to(&held, true, Err(ClientError::Unconfirmed));
+    let (_, started) = submissions.delivered(&client, settled);
+    assert_eq!(
+        submissions.image_result,
+        Some((CommandId::TEST, Settlement::Unconfirmed))
+    );
+    assert_eq!(started.as_ref(), Some(&held));
+    Ok(())
+}
+
+#[test]
+fn an_earlier_prompt_confirmed_while_quitting_counts_as_started() -> TestResult {
+    let mut client = client()?;
+    let session = client.create_session()?;
+    let mut submissions = Submissions::default();
+    let settled = delivered_to(&session, false, Err(ClientError::EarlierSubmitted));
+    let (_, started) = submissions.delivered(&client, settled);
+    assert_eq!(started.as_ref(), Some(&session));
+    Ok(())
+}
+
+#[test]
+fn an_accepted_command_prompt_stays_sent_after_the_selection_moves() -> TestResult {
+    let mut client = client()?;
+    let session = client.create_session()?;
+    let other = client.create_session()?;
+    let delivery = Delivery::new(
+        session,
+        "Review the change".into(),
+        Some(commands::Completion::new("/review the change")),
+        false,
+        Vec::new(),
+        (false, CommandId::TEST),
+    );
+    let mut submissions = Submissions::default();
+    submissions.delivered(
+        &client,
+        Delivered {
+            delivery,
+            result: Ok(()),
+        },
+    );
+    let (_, mut done) = submissions.command.take().ok_or("completion")?;
+    assert!(!done.keep_for(Some(&other)));
+    assert!(done.consume, "an accepted prompt became a kept draft");
+    assert!(!done.notice.contains("draft kept"), "{}", done.notice);
     Ok(())
 }

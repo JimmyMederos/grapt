@@ -82,6 +82,19 @@ pub(super) struct Reader {
     pub(super) gap: SyncSender<()>,
     pub(super) authority: Arc<AtomicBool>,
     pub(super) sessions: Arc<AtomicBool>,
+    /// Frames queued in the handoff, shared with the backend.
+    pub(super) queued: Arc<AtomicU64>,
+}
+
+/// Queue `frame` for the backend, counted before it is sent so an answer that
+/// arrives meanwhile waits for it. False when the backend has gone.
+fn hand_off(reader: &Reader, frame: FramePoll) -> bool {
+    reader.queued.fetch_add(1, Ordering::AcqRel);
+    if reader.handoff.send(Delivery::Frame(frame)).is_ok() {
+        return true;
+    }
+    reader.queued.fetch_sub(1, Ordering::AcqRel);
+    false
 }
 
 /// Open one replacement and hand its barrier to the backend.
@@ -172,6 +185,9 @@ pub(super) fn read_events(mut reader: Reader) {
             // attachment stays valid so input and stop keep working
             // while the view resynchronises.
             if frame == FramePoll::Gap {
+                // Counted as queued, so an answer that arrives after it waits
+                // until the client has seen the loss.
+                reader.queued.fetch_add(1, Ordering::AcqRel);
                 if reader.gap.send(()).is_err() {
                     return;
                 }
@@ -181,7 +197,7 @@ pub(super) fn read_events(mut reader: Reader) {
             if frame == FramePoll::Closed {
                 // Preserve the live-only prefix, including a stop reason.
                 reader.valid.store(false, Ordering::Release);
-                if reader.handoff.send(Delivery::Frame(frame)).is_err() {
+                if !hand_off(&reader, frame) {
                     return;
                 }
                 let _ = reader.wake.try_send(());
@@ -204,7 +220,7 @@ pub(super) fn read_events(mut reader: Reader) {
             // Wait for room rather than drop: a view that falls
             // behind holds the stream back. Only the bridge going
             // away ends the wait.
-            if reader.handoff.send(Delivery::Frame(frame)).is_err() {
+            if !hand_off(&reader, frame) {
                 reader.valid.store(false, Ordering::Release);
                 return;
             }

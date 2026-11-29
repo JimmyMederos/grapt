@@ -59,6 +59,7 @@ fn a_not_found_open_from_a_revoked_attachment_forgets_nothing() -> Result {
                 attachment: Some(Arc::new(AtomicBool::new(false))),
                 ..Fence::default()
             },
+            interruptions: 0,
         }),
         ..Lane::default()
     };
@@ -166,6 +167,7 @@ fn search_on(
             attachment: Some(attachment),
             ..Fence::default()
         },
+        interruptions: 0,
     })
 }
 

@@ -45,6 +45,8 @@ pub struct Completion {
     pub notice: String,
     pub prepared_prompt: Option<String>,
     pub prepared_files: Vec<grapt_api::u3a::PromptInputFileAttachmentDto>,
+    /// The service accepted the prompt this command expanded to.
+    pub sent: bool,
 }
 impl Completion {
     pub(super) fn new(text: &str) -> Self {
@@ -57,6 +59,7 @@ impl Completion {
             notice: "Connected".into(),
             prepared_prompt: None,
             prepared_files: Vec::new(),
+            sent: false,
         }
     }
     /// A queued session selection may follow the command before publication.
@@ -64,6 +67,12 @@ impl Completion {
     pub fn keep_for(&mut self, session: Option<&grapt_client::wire::SessionWireId>) -> bool {
         if self.session.as_ref() == session {
             return true;
+        }
+        // Its prompt already reached the service: the draft was sent, and
+        // navigating away never turns that into a kept draft.
+        if self.sent {
+            self.notice = "Prompt sent in the Session it was written for.".into();
+            return false;
         }
         self.consume = false;
         self.replacement = None;
