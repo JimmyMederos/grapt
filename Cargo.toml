@@ -27,7 +27,6 @@ members = [
     "crates/grapt-sandbox",
     "crates/grapt-session",
     "crates/grapt-service-state",
-    "crates/grapt-session-history",
     "crates/grapt-toolchain",
     "crates/grapt-mcp",
     "crates/grapt-web",

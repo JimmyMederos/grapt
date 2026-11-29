@@ -3096,7 +3096,6 @@
   "grapt-service[all-features]",
   "grapt-session",
   "grapt-session-actor",
-  "grapt-session-history",
   "grapt-shell",
   "grapt-stateengine-api",
   "grapt-stateengine-ipc",

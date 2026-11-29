@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use grapt_session_history::history::OWNED_KINDS;
+use crate::history::OWNED_KINDS;
 use grapt_store::{AggregateId, AppendInput, Appended, EventStore, Projector, WriteError};
 use grapt_types::{
     DeterministicAuthorities, EventId, EventSeq, EventVersion, LocationRef, MessageId, SessionId,

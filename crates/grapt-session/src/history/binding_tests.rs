@@ -112,7 +112,7 @@ fn cq_evidence_for_an_unknown_or_nested_call_binds_nothing() {
     let folded = messages(&folded(&rows));
     assert_eq!(folded[0].usage_attempt, attempt("pat_only"));
     assert!(folded[0].usage.is_empty());
-    assert!(!store::OWNED_KINDS
+    assert!(!OWNED_KINDS
         .iter()
-        .any(|owned| store::BINDING_EVIDENCE_KINDS.contains(owned)));
+        .any(|owned| crate::history::kinds::BINDING_EVIDENCE_KINDS.contains(owned)));
 }

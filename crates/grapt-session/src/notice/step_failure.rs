@@ -1,5 +1,7 @@
 //! Advisory, fixed provider diagnosis after a committed Step failure.
-use super::*;
+use super::query::{append_in, kind_rows, kind_rows_at, MAX_NOTICE_DATA_BYTES};
+use crate::{CommittedPosition, SessionStore};
+use grapt_store::{AggregateId, EventStore};
 use grapt_types::{
     failure_diagnostic::{
         AdmissionRefusalWord, RetryExhaustion, RetryFailureClass, StaleCoordinateWord,
@@ -8,6 +10,8 @@ use grapt_types::{
     provider_limit::ProviderLimitReset,
     StepNumber,
 };
+use grapt_types::{DeterministicAuthorities, ExecutionId, SessionId};
+use serde::{Deserialize, Serialize};
 
 pub(super) const STEP_FAILURE: &str = "step-failure-detail";
 #[derive(Debug, Clone, PartialEq, Eq)]

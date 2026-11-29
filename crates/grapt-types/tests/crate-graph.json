@@ -334,7 +334,6 @@
   "grapt-session": {
    "deps": [
     "grapt-event",
-    "grapt-session-history",
     "grapt-store",
     "grapt-types"
    ],
@@ -343,14 +342,6 @@
   "grapt-session-actor": {
    "deps": [
     "grapt-run-store",
-    "grapt-types"
-   ],
-   "dev": []
-  },
-  "grapt-session-history": {
-   "deps": [
-    "grapt-event",
-    "grapt-store",
     "grapt-types"
    ],
    "dev": []

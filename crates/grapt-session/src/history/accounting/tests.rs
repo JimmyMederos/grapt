@@ -1,9 +1,11 @@
 use super::*;
 use grapt_event::session_message::{
-    AssistantMessageOpenedFact, ContentBlockKind, ContentBlockOpenedFact, UsageObservedFact,
+    self, AssistantMessageOpenedFact, ContentBlockKind, ContentBlockOpenedFact, UsageObservedFact,
 };
 use grapt_types::{AttemptUsage, TokenCount, UsageField, UsageObservationPhase};
+use grapt_types::{PhysicalAttemptId, StepNumber};
 use rusqlite::Connection;
+use serde_json::Value;
 mod compaction;
 mod inherited;
 mod seat_day;

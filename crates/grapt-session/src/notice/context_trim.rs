@@ -1,6 +1,10 @@
 //! An advisory record of the context actually omitted from one request.
-use super::*;
+use super::query::{kind_rows_at, record_data_notice};
+use crate::CommittedPosition;
+use grapt_store::EventStore;
 use grapt_types::EventSeq;
+use grapt_types::{DeterministicAuthorities, ExecutionId, SessionId};
+use serde::{Deserialize, Serialize};
 pub(super) const CONTEXT_TRIMMED: &str = "context-trimmed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

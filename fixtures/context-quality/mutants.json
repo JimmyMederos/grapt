@@ -62,9 +62,9 @@
    "test": "cq_a_tool_only_retry_carries_its_usage_to_the_step_message",
    "edits": [
     {
-     "path": "crates/grapt-session-history/src/history.rs",
-     "before": "                self.bind_tool_attempt(row)\n",
-     "after": "                Ok(())\n"
+     "path": "crates/grapt-session/src/history/fold.rs",
+     "before": "            (name, 1) if BINDING_EVIDENCE_KINDS.contains(&name) => self.bind_tool_attempt(row),\n",
+     "after": "            (name, 1) if BINDING_EVIDENCE_KINDS.contains(&name) => Ok(()),\n"
     }
    ]
   },

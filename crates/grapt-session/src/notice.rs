@@ -19,13 +19,9 @@
 //! Only a string kind can be unknown: a row with no kind, a kind of any
 //! other JSON type, or a malformed row still refuses.
 use crate::{CommittedPosition, SessionStore};
-use grapt_store::{
-    AggregateId, AppendInput, Appended, EventStore, FencedWriter, GovernedTransaction,
-};
-use grapt_types::{
-    DeterministicAuthorities, EventId, EventVersion, ExecutionId, MessageId, SessionId,
-};
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use grapt_store::{AggregateId, EventStore};
+use grapt_types::{DeterministicAuthorities, ExecutionId, MessageId, SessionId};
+use serde::{Deserialize, Serialize};
 
 use crate::interrupted_turn::INTERRUPTED_TURN;
 
@@ -36,7 +32,6 @@ pub use provider_error_detail::{
     ProviderErrorOutcome,
 };
 mod lifecycle_hook;
-mod page;
 use lifecycle_hook::LIFECYCLE_HOOK;
 pub use lifecycle_hook::{
     lifecycle_hook_notices, record_input_lifecycle_hook, record_lifecycle_hook,
@@ -44,6 +39,13 @@ pub use lifecycle_hook::{
     MAX_HOOK_RESULT_BYTES,
 };
 mod context_trim;
+mod query;
+pub(crate) use query::{append_in, kind_rows_at, matching_rows};
+use query::{bounded, conversation_rows, cut_to_bytes, record_data_notice, valid_text};
+pub use query::{
+    MAX_NOTICES, MAX_NOTICE_DATA_BYTES, MAX_NOTICE_TEXT_BYTES, MAX_SKIPPED_KINDS,
+    MAX_SKIPPED_KIND_BYTES, MAX_UNAVAILABLE,
+};
 mod sandbox_worktree_config;
 mod tool_excluded;
 use context_trim::CONTEXT_TRIMMED;
@@ -51,7 +53,6 @@ pub use context_trim::{record_context_trimmed, ContextEstimate, ContextTrimNotic
 pub use tool_excluded::{record_tool_excluded, ExcludedTool, ToolExcludedNotice};
 mod step_failure;
 mod token_calibration;
-pub use page::{public_notice_predicate, read_notice_at, skipped_kinds};
 use sandbox_worktree_config::SANDBOX_WORKTREE_CONFIG;
 pub use sandbox_worktree_config::{record_sandbox_worktree_config, SandboxWorktreeConfigNotice};
 use step_failure::STEP_FAILURE;
@@ -61,27 +62,11 @@ pub use token_calibration::{
     latest_token_calibration, record_token_calibration, CalibrationTarget, TokenCalibration,
 };
 
-const KIND: &str = "session.notice.recorded";
 const MCP_UNAVAILABLE: &str = "mcp-unavailable";
 const NOT_RUN_YET: &str = "not-run-yet";
 const CONTEXT_REPEATED: &str = "context-repeated";
 const CONFIG_IGNORED: &str = "config-ignored";
 const COMPACTION_FAILED: &str = "compaction-failed";
-/// The most sources one notice names.
-pub const MAX_UNAVAILABLE: usize = 64;
-/// The most bytes of one source or reason.
-pub const MAX_NOTICE_TEXT_BYTES: usize = 256;
-/// The most notices a transcript reader is given: the newest ones.
-pub const MAX_NOTICES: usize = 128;
-/// The most distinct unknown kinds one read reports, and the most bytes of
-/// each kind name it keeps.
-pub const MAX_SKIPPED_KINDS: usize = 8;
-pub const MAX_SKIPPED_KIND_BYTES: usize = 64;
-/// The most bytes one notice's stored data may have, at write and at read.
-/// Above the worst case: 64 sources of two 256-byte parts, every byte a
-/// quote or backslash escaped to two.
-pub const MAX_NOTICE_DATA_BYTES: usize = 128 * 1024;
-
 /// One source a turn could not use, and why, in product words.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Unavailable {
@@ -99,27 +84,6 @@ impl Unavailable {
             reason: bounded(reason),
         }
     }
-}
-
-/// `text` cut to at most `bytes` on a character boundary.
-fn cut_to_bytes(text: &str, bytes: usize) -> String {
-    let mut end = text.len().min(bytes);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
-}
-
-fn bounded(text: &str) -> String {
-    let text: String = text
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let mut end = text.len().min(MAX_NOTICE_TEXT_BYTES);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,49 +162,6 @@ pub fn record_mcp_unavailable(
         execution: execution.clone(),
         unavailable,
     }))
-}
-
-/// Append one notice row of any kind inside `tx`: the one bounded write
-/// every kind shares.
-pub(crate) fn append_in(
-    tx: &GovernedTransaction<'_>,
-    aggregate: AggregateId,
-    writer: FencedWriter,
-    authorities: &DeterministicAuthorities<'_>,
-    data: &serde_json::Value,
-) -> Result<CommittedPosition, String> {
-    if data.to_string().len() > MAX_NOTICE_DATA_BYTES {
-        return Err("notice data exceeds its byte bound".into());
-    }
-    let event: EventId = format!("evt_{}", authorities.mint().as_str())
-        .parse()
-        .map_err(|error: grapt_types::IdError| error.to_string())?;
-    let created_ms = authorities.now().as_millis();
-    if created_ms < 0 {
-        return Err("notice time is negative".into());
-    }
-    let appended = EventStore::append_within(
-        tx,
-        AppendInput {
-            id: &event,
-            aggregate,
-            writer,
-            kind_name: KIND,
-            version: EventVersion::new(1).ok_or("notice version refused")?,
-            created_ms,
-            data,
-        },
-        &mut [],
-    )
-    .map_err(|error| error.to_string())?;
-    let Appended::Committed { seq } = appended else {
-        return Err("notice event identity repeated".into());
-    };
-    Ok(CommittedPosition {
-        event,
-        seq,
-        created_ms,
-    })
 }
 
 /// A prompt admitted but not run yet: its turn was blocked before it began,
@@ -470,27 +391,6 @@ fn record_execution_notice(
     record_data_notice(store, authorities, session, &data)
 }
 
-fn record_data_notice(
-    store: &mut EventStore,
-    authorities: &DeterministicAuthorities<'_>,
-    session: &SessionId,
-    data: &serde_json::Value,
-) -> Result<CommittedPosition, String> {
-    let aggregate = AggregateId::Session(session.clone());
-    let writer = store
-        .fencing_token(&aggregate)
-        .map_err(|error| error.to_string())?;
-    let tx = store
-        .governed_transaction()
-        .map_err(|error| error.to_string())?;
-    SessionStore::new(&tx)
-        .record(session)
-        .map_err(|error| error.to_string())?;
-    let position = append_in(&tx, aggregate, writer, authorities, data)?;
-    tx.commit().map_err(|error| error.to_string())?.discard();
-    Ok(position)
-}
-
 /// The Session's newest notices of `kind` that name only their execution,
 /// validated.
 fn execution_notices(
@@ -626,108 +526,6 @@ fn config_ignored(
     })
 }
 
-/// Product text as every notice stores it: present, bounded, no controls.
-fn valid_text(text: &str) -> bool {
-    !text.is_empty() && text.len() <= MAX_NOTICE_TEXT_BYTES && !text.chars().any(char::is_control)
-}
-
-/// The Session's newest notice rows of one `kind`, at most [`MAX_NOTICES`],
-/// oldest first, each decoded whole: an oversized or malformed row refuses.
-fn kind_rows<T: DeserializeOwned>(
-    connection: &rusqlite::Connection,
-    session: &SessionId,
-    kind: &str,
-) -> Result<Vec<(CommittedPosition, T)>, String> {
-    matching_rows(connection, session, kind, None, MAX_NOTICES)
-}
-
-/// As [`kind_rows`], at most `limit` rows, only those naming `key` when it
-/// is given.
-pub(crate) fn matching_rows<T: DeserializeOwned>(
-    connection: &rusqlite::Connection,
-    session: &SessionId,
-    kind: &str,
-    key: Option<&str>,
-    limit: usize,
-) -> Result<Vec<(CommittedPosition, T)>, String> {
-    matching_rows_at(connection, session, kind, key, limit, None)
-}
-
-pub(crate) fn kind_rows_at<T: DeserializeOwned>(
-    connection: &rusqlite::Connection,
-    session: &SessionId,
-    kind: &str,
-    at: Option<u64>,
-) -> Result<Vec<(CommittedPosition, T)>, String> {
-    matching_rows_at(
-        connection,
-        session,
-        kind,
-        None,
-        if at.is_some() { 1 } else { MAX_NOTICES },
-        at,
-    )
-}
-
-fn matching_rows_at<T: DeserializeOwned>(
-    connection: &rusqlite::Connection,
-    session: &SessionId,
-    kind: &str,
-    key: Option<&str>,
-    limit: usize,
-    at: Option<u64>,
-) -> Result<Vec<(CommittedPosition, T)>, String> {
-    let at = at
-        .map(i64::try_from)
-        .transpose()
-        .map_err(|error| error.to_string())?;
-    let visible = conversation_rows(connection, session)?;
-    let mut query = connection
-        .prepare(&format!(
-            "SELECT CASE WHEN length(CAST(id AS BLOB)) <= 256 THEN id END, seq, created,
-             CASE WHEN length(CAST(data AS BLOB)) <= ?3 THEN data END
-             FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
-             AND type = 'session.notice.recorded.1' AND json_extract(data, '$.kind') = ?4
-             AND (?5 IS NULL OR json_extract(data, '$.key') = ?5) AND (?6 IS NULL OR seq = ?6)
-             AND {visible} ORDER BY seq DESC LIMIT ?2"
-        ))
-        .map_err(|error| error.to_string())?;
-    let limit = i64::try_from(limit).map_err(|error| error.to_string())?;
-    let mut rows = query
-        .query((
-            session.as_str(),
-            limit,
-            MAX_NOTICE_DATA_BYTES as i64,
-            kind,
-            key,
-            at,
-        ))
-        .map_err(|error| error.to_string())?;
-    let mut found = Vec::new();
-    while let Some(row) = rows.next().map_err(|error| error.to_string())? {
-        let id: String = row.get(0).map_err(|error| error.to_string())?;
-        let seq: i64 = row.get(1).map_err(|error| error.to_string())?;
-        let created_ms: i64 = row.get(2).map_err(|error| error.to_string())?;
-        let raw: String = row.get(3).map_err(|error| error.to_string())?;
-        if created_ms < 0 {
-            return Err(format!("{kind} notice time is negative"));
-        }
-        let data: T = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
-        found.push((
-            CommittedPosition {
-                event: id
-                    .parse()
-                    .map_err(|error: grapt_types::IdError| error.to_string())?,
-                seq: u64::try_from(seq).map_err(|error| error.to_string())?,
-                created_ms,
-            },
-            data,
-        ));
-    }
-    found.reverse();
-    Ok(found)
-}
-
 fn latest(
     connection: &rusqlite::Connection,
     session: &SessionId,
@@ -795,15 +593,6 @@ pub fn read_notices(
         interrupted_turn: crate::interrupted_turn::interrupted_turns(connection, session)?,
         tool_excluded: tool_excluded::at(connection, session, None)?,
     })
-}
-
-fn conversation_rows(
-    connection: &rusqlite::Connection,
-    session: &SessionId,
-) -> Result<String, String> {
-    grapt_store::history_visibility::HistoryVisibility::read(connection, session)
-        .map(|visible| visible.sql("seq"))
-        .map_err(|error| error.to_string())
 }
 
 fn skipped(
@@ -930,5 +719,96 @@ fn read_at(
         });
     }
     notices.reverse();
+    Ok(notices)
+}
+
+/// `data` is a fixed caller-owned SQL column, never user input. Unknown textual
+/// kinds are advisory; malformed/oversized kinds still enter the strict decoder.
+/// A [`TOKEN_CALIBRATION`] row is accounting, never history, whatever its size:
+/// it is known by its parsed top-level `kind` alone. A row that does not parse
+/// has no knowable kind, so it takes the strict path every malformed notice
+/// takes rather than hiding a public notice that merely mentions the name.
+pub fn public_notice_predicate(data: &str) -> String {
+    let kinds = [
+        MCP_UNAVAILABLE,
+        NOT_RUN_YET,
+        CONTEXT_REPEATED,
+        CONFIG_IGNORED,
+        COMPACTION_FAILED,
+        PROVIDER_ERROR_DETAIL,
+        STEP_FAILURE,
+        LIFECYCLE_HOOK,
+        SANDBOX_WORKTREE_CONFIG,
+        CONTEXT_TRIMMED,
+        INTERRUPTED_TURN,
+        tool_excluded::TOOL_EXCLUDED,
+    ]
+    .map(|kind| format!("'{kind}'"))
+    .join(",");
+    let internal =
+        format!("json_valid({data}) AND json_extract({data}, '$.kind') IS '{TOKEN_CALIBRATION}'");
+    format!("CASE WHEN {internal} THEN 0 WHEN length(CAST({data} AS BLOB)) > {MAX_NOTICE_DATA_BYTES} THEN 1 WHEN NOT json_valid({data}) THEN 1 WHEN json_type({data}, '$.kind') IS NOT 'text' THEN 1 ELSE json_extract({data}, '$.kind') IN ({kinds}) END")
+}
+
+pub fn skipped_kinds(
+    connection: &rusqlite::Connection,
+    session: &SessionId,
+) -> Result<Vec<SkippedKind>, String> {
+    skipped(connection, session)
+}
+
+/// Every payload continues through its notice owner's existing decoder.
+pub fn read_notice_at(
+    connection: &rusqlite::Connection,
+    session: &SessionId,
+    sequence: grapt_types::EventSeq,
+) -> Result<NoticeRead, String> {
+    let sequence = sequence.value();
+    let seq = i64::try_from(sequence).map_err(|error| error.to_string())?;
+    let kind: Option<String> = connection.query_row(
+        &format!("SELECT CASE WHEN length(CAST(data AS BLOB)) <= {MAX_NOTICE_DATA_BYTES} THEN CASE WHEN length(CAST(json_extract(data, '$.kind') AS BLOB)) <= 256 THEN json_extract(data, '$.kind') END END FROM event WHERE aggregate_family='session' AND aggregate_id=?1 AND seq=?2 AND type='session.notice.recorded.1' LIMIT 1"),
+        (session.as_str(), seq), |row| row.get(0)).map_err(|error| error.to_string())?;
+    let mut notices = NoticeRead::default();
+    match kind.as_deref() {
+        Some(NOT_RUN_YET) => {
+            notices.not_run_yet = not_run_yet_notices_at(connection, session, Some(sequence))?
+        }
+        Some(CONTEXT_REPEATED) => {
+            notices.context_repeated =
+                context_repeated_notices_at(connection, session, Some(sequence))?
+        }
+        Some(COMPACTION_FAILED) => {
+            notices.compaction_failed =
+                compaction_failed_notices_at(connection, session, Some(sequence))?
+        }
+        Some(CONTEXT_TRIMMED) => {
+            notices.context_trimmed = context_trim::at(connection, session, Some(sequence))?;
+        }
+        Some(CONFIG_IGNORED) => {
+            notices.config_ignored = config_ignored_notices_at(connection, session, Some(sequence))?
+        }
+        Some(PROVIDER_ERROR_DETAIL) => {
+            notices.provider_error_detail =
+                provider_error_detail::at(connection, session, sequence)?
+        }
+        Some(STEP_FAILURE) => {
+            notices.step_failure = step_failure::at(connection, session, sequence)?
+        }
+        Some(LIFECYCLE_HOOK) => {
+            notices.lifecycle_hook = lifecycle_hook::at(connection, session, Some(sequence))?
+        }
+        Some(SANDBOX_WORKTREE_CONFIG) => {
+            notices.sandbox_worktree_config =
+                sandbox_worktree_config::at(connection, session, Some(sequence))?
+        }
+        Some(INTERRUPTED_TURN) => {
+            notices.interrupted_turn =
+                crate::interrupted_turn::interrupted_turns_at(connection, session, Some(sequence))?
+        }
+        Some(tool_excluded::TOOL_EXCLUDED) => {
+            notices.tool_excluded = tool_excluded::at(connection, session, Some(sequence))?
+        }
+        _ => notices.mcp = read_at(connection, session, 1, Some(sequence))?,
+    }
     Ok(notices)
 }

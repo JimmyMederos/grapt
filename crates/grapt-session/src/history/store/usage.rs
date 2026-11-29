@@ -4,7 +4,13 @@
 //! are found by the attempt identity in the payload, so the probe never depends
 //! on Session lifetime and one long conversation cannot force a lifetime fold
 //! to answer a per-attempt question.
-use super::*;
+use super::SessionHistoryStore;
+use crate::history::fold::MessageHistory;
+use crate::history::model::{CommittedPosition, HistoryError, HistoryRow};
+use crate::history::omission::{HistoryOmission, HistoryOmissionClass};
+use crate::history::read_contract::HistoryReadError;
+use grapt_types::{EventId, PhysicalAttemptId, RecordedAttemptUsage, SessionId};
+use serde_json::Value;
 
 /// Durable usage rows one attempt may have before the read refuses.
 const MAX_ATTEMPT_USAGE_ROWS: usize = 64;

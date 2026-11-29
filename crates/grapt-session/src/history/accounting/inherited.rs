@@ -1,5 +1,13 @@
 //! Exclude copied context only when the frozen parent proves its usage.
-use super::*;
+use super::scan::{check_attempt_bound, row_error};
+use crate::history::accounting_model::{
+    AccountingSnapshot, MAX_ACCOUNTING_BYTES, MAX_ACCOUNTING_ROWS, ROW_BYTES,
+};
+use crate::history::fold::MessageHistory;
+use crate::history::kinds::classify_row;
+use crate::history::model::HistoryRow;
+use grapt_types::{PhysicalAttemptId, SessionId};
+use std::collections::HashSet;
 
 pub(super) fn read(
     source: &grapt_store::read_snapshot::ReadSnapshot<'_>,
@@ -55,7 +63,7 @@ pub(super) fn read(
         if snapshot.bytes_read > MAX_ACCOUNTING_BYTES {
             return Err("accounting input exceeds 64 MiB".into());
         }
-        let Some(row) = super::super::store::classify_row(&kind, seq, &data)
+        let Some(row) = classify_row(&kind, seq, &data)
             .map_err(|(kind, reason)| row_error(seq, &kind, reason))?
         else {
             continue;
@@ -69,7 +77,7 @@ pub(super) fn read(
             })
             .map_err(|e| e.to_string())?;
         check_attempt_bound(&parent, 0)?;
-        if parent.usage.values().any(|values| values.len() > 64) {
+        if parent.usage_attempts().any(|(_, values)| values.len() > 64) {
             return Err("inherited attempt exceeds 64 usage observations".into());
         }
     }
@@ -80,13 +88,8 @@ pub(super) fn identities(
     parent: &MessageHistory,
     child: &MessageHistory,
 ) -> Result<HashSet<PhysicalAttemptId>, String> {
-    let inherited: HashSet<_> = parent
-        .attempt_messages
-        .keys()
-        .chain(parent.usage.keys())
-        .cloned()
-        .collect();
-    for (attempt, observations) in &child.usage {
+    let inherited: HashSet<_> = parent.attempts().cloned().collect();
+    for (attempt, observations) in child.usage_attempts() {
         if !inherited.contains(attempt) {
             continue;
         }

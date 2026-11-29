@@ -1,0 +1,53 @@
+//! The bounded accounting projection and its inputs.
+use super::model::{CommittedPosition, StepTerminal};
+use grapt_event::{request_cache::RequestCacheFact, session_message};
+use grapt_types::{PhysicalAttemptId, SessionId, StepNumber};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountingOperation {
+    Assistant,
+    Compaction,
+    Unknown,
+}
+
+// A producer day can exceed 256 calls. Keep the complete read bounded, with at
+// most 65 keyset pages inside Store's unchanged 128-statement snapshot budget.
+pub const MAX_ACCOUNTING_ROWS: usize = 65_536;
+pub const MAX_ACCOUNTING_ATTEMPTS: usize = 8192;
+pub const MAX_ACCOUNTING_BYTES: usize = 64 * 1024 * 1024;
+pub(super) const ROW_BYTES: usize = 65536;
+
+#[derive(Debug)]
+pub struct AccountingAttempt {
+    pub attempt: PhysicalAttemptId,
+    pub request_cache: Option<AccountingRequest>,
+    pub operation: AccountingOperation,
+    pub send_permitted: bool,
+    pub terminal_observed: bool,
+    pub step: Option<StepNumber>,
+    pub selection: Option<session_message::AssistantSelection>,
+    pub usage: grapt_types::ReconciledUsage,
+    pub opening: Option<CommittedPosition>,
+    pub first_block: Option<CommittedPosition>,
+    pub step_terminal: Option<StepTerminal>,
+    pub completed_at: Option<grapt_event::session_step_observed::CompletionObservedAt>,
+}
+
+#[derive(Debug)]
+pub struct AccountingSnapshot {
+    pub session: SessionId,
+    pub last_seq: Option<u64>,
+    pub events_read: usize,
+    pub bytes_read: usize,
+    pub enumeration_complete: bool,
+    pub operational_coverage_complete: bool,
+    pub attempts: Vec<AccountingAttempt>,
+}
+
+#[derive(Debug)]
+pub struct AccountingRequest {
+    pub fact: RequestCacheFact,
+    pub admitted_ms: i64,
+    pub previous_attempt: Option<PhysicalAttemptId>,
+    pub comparison: Option<grapt_types::request_cache::RequestCacheComparison>,
+}

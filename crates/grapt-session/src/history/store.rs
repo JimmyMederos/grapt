@@ -1,13 +1,28 @@
 //! Bounded reads of the durable Session history.
-use super::*;
+use super::fold::{stored::assemble_history, MessageHistory};
+use super::kinds::{classify_row, OWNED_KINDS, REQUEST_CACHE_KIND};
+use super::model::{SessionToolCallPage, MAX_TOOL_CALL_PAGE_ROWS};
+use super::omission::{HistoryOmission, HistoryOmissionClass};
+use super::read_contract::{
+    HistoryReadError, CALL_BATCH_SIZE, MAX_HISTORY_DATA_BYTES, MAX_HISTORY_ROWS,
+};
 use grapt_store::history_visibility::{HistoryVisibility, VisibilityError};
+use grapt_types::{SessionId, ToolCallId};
 mod call_pages;
 mod message;
 mod usage;
 type ToolCallPages = Vec<Result<SessionToolCallPage, HistoryReadError>>;
-// The accounting reader owns these payloads. Assistant history still counts
-// their rows, but never materializes their fingerprint arrays as conversation.
-const REQUEST_CACHE_KIND: &str = "session.request.cache.1";
+/// The bounded durable read that feeds [`MessageHistory`].
+///
+/// It lives here, beside the fold, rather than in the runtime crate that calls
+/// it. The runtime owns the session supervisor, the inbox drain and step
+/// scheduling — the crate-graph amendment says so in those words — and a SQL
+/// statement against the Session aggregate in that crate would be a Session
+/// read written outside the crate that owns Session reads.
+#[derive(Debug)]
+pub struct SessionHistoryStore<'a> {
+    conn: &'a rusqlite::Connection,
+}
 
 impl<'a> SessionHistoryStore<'a> {
     pub fn over(store: &'a grapt_store::EventStore) -> Self {
@@ -143,7 +158,7 @@ impl<'a> SessionHistoryStore<'a> {
     }
 
     /// Maximum number of exact tools in one ephemeral history batch.
-    pub const CALL_BATCH_SIZE: usize = grapt_store::session_event_queries::batch::TARGETS;
+    pub const CALL_BATCH_SIZE: usize = CALL_BATCH_SIZE;
 
     /// Read selected tools together, preserving each exact reader's page and
     /// refusal. `None` requests individual reads when the shared union exceeds
@@ -528,7 +543,7 @@ impl<'a> SessionHistoryStore<'a> {
                 limit: max_rows,
             });
         }
-        self.assemble_history(session, &rows, Some(max_data_bytes))
+        assemble_history(session, &rows, Some(max_data_bytes))
     }
 
     /// Fold rows before `until` when no retained cut exists.
@@ -622,140 +637,7 @@ impl<'a> SessionHistoryStore<'a> {
                 session: session.as_str().to_owned(),
             });
         }
-        self.assemble_history(session, &rows, None)
-    }
-
-    /// Folds the rows one bounded read already selected into the message
-    /// history. A row this fold OWNS that cannot be classified or decoded is
-    /// recorded as an omission and skipped: one bad row costs that item, never
-    /// the whole transcript. The whole-window bounds still refuse — dropping
-    /// unbounded rows with no marker would be the truncation this read exists
-    /// to prevent — and a structural contradiction still refuses in the fold.
-    fn assemble_history(
-        &self,
-        session: &SessionId,
-        rows: &[(String, i64, i64, String, Option<String>)],
-        window_data_bound: Option<usize>,
-    ) -> Result<MessageHistory, HistoryReadError> {
-        let mut history = MessageHistory::default();
-        let mut window_bytes = 0usize;
-        for (event, seq, created_ms, versioned, data) in rows {
-            if versioned == REQUEST_CACHE_KIND {
-                continue;
-            }
-            let corrupt = |kind: &str, reason: String| HistoryReadError::Corrupt {
-                session: session.as_str().to_owned(),
-                seq: *seq,
-                kind: kind.to_owned(),
-                reason,
-            };
-            // Only an OWNED row may become a named gap or a refusal: evidence
-            // at a coordinate it cannot locate leaves the binding absent, as an
-            // undecodable terminal already does, and another cluster's row is
-            // not this fold's business.
-            let owned = owned_kind(versioned);
-            let omitted_at = match u64::try_from(*seq) {
-                Ok(seq) => seq,
-                Err(_) if !owned => continue,
-                Err(_) => return Err(corrupt(versioned, format!("the stored sequence is {seq}"))),
-            };
-            let data = match data {
-                Some(data) => data,
-                // Withheld evidence leaves the binding absent rather than
-                // naming a gap whose kind this fold does not own.
-                None if !owned => continue,
-                None => {
-                    // The cell was withheld by the byte bound. One row over the
-                    // bound is a readable history with one named gap; the
-                    // readers already distinguish capacity from failure, and a
-                    // single row is exactly the case that used to brick the
-                    // whole read.
-                    let detail = match window_data_bound {
-                        Some(limit) => {
-                            format!("the stored data exceeds the {limit}-byte window bound")
-                        }
-                        // A whole-session fold withholds the same cells at its
-                        // own fixed bound; naming `usize::MAX` here would
-                        // invent a bound no reader applies.
-                        None => format!(
-                            "the stored data exceeds the {MAX_HISTORY_DATA_BYTES}-byte read bound"
-                        ),
-                    };
-                    history.omit(HistoryOmission {
-                        seq: omitted_at,
-                        kind: versioned.clone(),
-                        class: HistoryOmissionClass::Oversized,
-                        detail,
-                        message: None,
-                    });
-                    continue;
-                }
-            };
-            if let Some(limit) = window_data_bound {
-                window_bytes = window_bytes.saturating_add(data.len());
-                if window_bytes > limit {
-                    return Err(HistoryReadError::WindowDataTooLong {
-                        session: session.as_str().to_owned(),
-                        limit,
-                    });
-                }
-            }
-            let row = match classify_row(versioned, *seq, data) {
-                Ok(Some(row)) => row,
-                Ok(None) => continue,
-                // Every other unreadable owned row is a named gap; only the
-                // coordinate, validated above, still refuses.
-                Err((kind, reason)) => {
-                    history.omit(HistoryOmission {
-                        seq: omitted_at,
-                        kind,
-                        class: HistoryOmissionClass::Unclassified,
-                        detail: reason,
-                        message: None,
-                    });
-                    continue;
-                }
-            };
-            let (name, version, seq, value) = (row.name, row.version, row.seq, row.value);
-            let event = match event.parse::<EventId>() {
-                Ok(event) => event,
-                // A committed position belongs to the rows this fold renders:
-                // an unowned row is not this transcript's gap.
-                Err(_) if !owned => continue,
-                Err(_) => {
-                    history.omit(HistoryOmission {
-                        seq: omitted_at,
-                        kind: name.to_owned(),
-                        class: HistoryOmissionClass::Unclassified,
-                        detail: format!("the stored event identity {event:?} is invalid"),
-                        message: None,
-                    });
-                    continue;
-                }
-            };
-            let applied = history.apply_committed(
-                HistoryRow {
-                    seq,
-                    kind_name: name,
-                    kind_version: version,
-                    data: &value,
-                },
-                Some(CommittedPosition {
-                    event,
-                    seq,
-                    created_ms: *created_ms,
-                }),
-            );
-            if let Err(error) = applied {
-                // An undecodable payload is recorded by the fold itself and
-                // already skipped. Anything else is a structural contradiction
-                // the transcript cannot be read through, so it keeps refusing.
-                if !matches!(error, HistoryError::Payload { .. }) {
-                    return Err(corrupt(name, error.to_string()));
-                }
-            }
-        }
-        Ok(history)
+        assemble_history(session, &rows, None)
     }
 }
 
@@ -829,169 +711,4 @@ fn visibility(
         },
         other => HistoryReadError::Visibility(other),
     })
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum HistoryReadError {
-    #[error(transparent)]
-    Visibility(VisibilityError),
-    #[error("history read failed for {session}: {source}")]
-    Store {
-        session: String,
-        #[source]
-        source: rusqlite::Error,
-    },
-    #[error(
-        "session {session} has more than {} durable rows; a bounded history read \
-         cannot answer truthfully",
-        MAX_HISTORY_ROWS
-    )]
-    TooLong { session: String },
-    #[error(
-        "session {session} has more than {limit} durable tool-call rows; the continuation page cannot answer truthfully"
-    )]
-    ToolCallPageTooLong { session: String, limit: usize },
-    #[error(
-        "session {session} window has more than {limit} durable rows; the bounded windowed history read cannot answer truthfully"
-    )]
-    WindowTooLong { session: String, limit: usize },
-    #[error(
-        "session {session} window data exceeds the {limit}-byte bound; the bounded windowed history read cannot answer truthfully"
-    )]
-    WindowDataTooLong { session: String, limit: usize },
-    #[error("session {session} attempt {attempt} has too many durable usage observations")]
-    AttemptUsageTooLong { session: String, attempt: String },
-    /// A stored row belonging to a kind this fold OWNS could not be read at
-    /// all — its type, its sequence or its data is not what the store may hold.
-    ///
-    /// Evidence-bearing on purpose: the sequence locates the row, and the kind
-    /// says which contract was violated. Before this variant existed the same
-    /// row was silently skipped, so durable corruption in the middle of a
-    /// transcript surfaced as a shorter transcript and a success.
-    #[error("session {session} has a corrupt durable row at seq {seq} ({kind}): {reason}")]
-    Corrupt {
-        session: String,
-        seq: i64,
-        kind: String,
-        reason: String,
-    },
-    #[error(transparent)]
-    Fold(#[from] HistoryError),
-}
-
-/// The durable kind NAMES this fold owns.
-///
-/// One list, consulted by [`MessageHistory::apply`] for the version match and
-/// by [`SessionHistoryStore::fold`] for the ownership question, because two
-/// lists would drift and the drift would be invisible: a name dropped from the
-/// fold's list becomes a row that skips rather than a row that fails.
-pub const OWNED_KINDS: &[&str] = &[
-    "session.assistant-message.opened",
-    "session.content-block.opened",
-    "session.content.appended",
-    "session.usage.observed",
-    "session.step.ended",
-    "session.step.failed",
-];
-
-/// Kinds the fold reads only as evidence for a binding it owns, without owning
-/// them: they are not version-strict here. A fork copies them with its tool
-/// history (`lifecycle::FORK_TOOL_KINDS`), not as owned history. A tool
-/// terminal binds a tool-only retry attempt to its Step message.
-pub(crate) const BINDING_EVIDENCE_KINDS: &[&str] = &["session.tool.terminal"];
-
-/// Whether this fold owns the named kind, at ANY version.
-pub(super) fn owns_kind(name: &str) -> bool {
-    OWNED_KINDS.contains(&name)
-}
-
-/// One stored row the fold may read: its split kind, sequence and JSON data.
-pub(super) struct ClassifiedRow<'a> {
-    pub(super) name: &'a str,
-    pub(super) version: u32,
-    pub(super) seq: u64,
-    pub(super) value: Value,
-}
-
-/// Whether a stored `type` belongs to a kind this fold owns, at any version or
-/// even with an unparsable one.
-///
-/// This is the ownership question alone, splitting the same way
-/// [`classify_row`] does, so a caller that must decide "can this row become a
-/// named gap" cannot drift from the fold's own answer. It is not the question
-/// "does this fold read the row": binding evidence is read without being owned.
-pub(super) fn owned_kind(versioned: &str) -> bool {
-    match versioned.rsplit_once('.') {
-        Some((name, version)) => {
-            owns_kind(name) || (version.parse::<u32>().is_err() && owns_kind(versioned))
-        }
-        None => owns_kind(versioned),
-    }
-}
-
-/// The owner's single decision about one stored row: read it, skip it, or
-/// refuse it as `(kind, reason)`.
-///
-/// Every history reader asks this one function, because a second copy is how
-/// the accounting reader once came to refuse rows the fold deliberately skips
-/// (an owned name at another era's version) and to demand versions on kinds
-/// the fold does not own at all.
-pub(super) fn classify_row<'a>(
-    versioned: &'a str,
-    seq: i64,
-    data: &str,
-) -> Result<Option<ClassifiedRow<'a>>, (String, String)> {
-    // Parse the KIND first, and decide ownership before deciding
-    // readability. An earlier revision did the opposite: every failure
-    // to split, parse or decode simply `continue`d, so a corrupted
-    // `session.content.appended.1` row vanished and the caller received
-    // a SHORTER transcript reported as a successful read. A row this
-    // fold owns is never allowed to disappear; only a genuinely unowned
-    // kind may be skipped.
-    let Some((name, version)) = versioned.rsplit_once('.') else {
-        if owns_kind(versioned) {
-            return Err((
-                versioned.to_owned(),
-                "the stored type carries no version suffix".to_owned(),
-            ));
-        }
-        return Ok(None);
-    };
-    let version = match version.parse::<u32>() {
-        Ok(version) => version,
-        // `owns_kind` is asked about BOTH readings because an owned
-        // name stored with no version at all — `session.step.ended` —
-        // splits into a name this fold does not own and a "version"
-        // that is not a number. Testing only the split reading would
-        // let that row skip.
-        Err(_) if owns_kind(name) || owns_kind(versioned) => {
-            return Err((
-                versioned.to_owned(),
-                "the stored type has no numeric version".to_owned(),
-            ))
-        }
-        Err(_) => return Ok(None),
-    };
-    // Mapping a negative sequence to zero — as an earlier revision did — put
-    // the row at the head of the fold and made a corrupt sequence look like
-    // the first fact the Session ever wrote.
-    let Ok(seq_value) = u64::try_from(seq) else {
-        if owns_kind(name) {
-            return Err((name.to_owned(), format!("the stored sequence is {seq}")));
-        }
-        return Ok(None);
-    };
-    let value = match serde_json::from_str::<Value>(data) {
-        Ok(value) => value,
-        Err(_) if owns_kind(name) => {
-            return Err((name.to_owned(), "the stored data is not JSON".to_owned()))
-        }
-        Err(_) => return Ok(None),
-    };
-    Ok(Some(ClassifiedRow {
-        name,
-        version,
-        seq: seq_value,
-        value,
-    }))
 }

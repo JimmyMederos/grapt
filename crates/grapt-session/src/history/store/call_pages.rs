@@ -1,5 +1,12 @@
 //! Shared exact-call history selection and its single strict row decoder.
-use super::*;
+use super::{visibility, ToolCallPages};
+use crate::history::model::{
+    CommittedPosition, DurableToolCall, SessionToolCallPage, MAX_TOOL_CALL_PAGE_ROWS,
+};
+use crate::history::read_contract::{HistoryReadError, CALL_BATCH_SIZE};
+use grapt_event::session_message;
+use grapt_types::{ContentKind, EventId, SessionId, ToolCallId};
+use serde_json::Value;
 
 type Row = (String, i64, i64, Option<String>);
 const SHARED_DATA_BYTES: usize = 512 * 1024;
@@ -133,7 +140,7 @@ pub(super) fn read(
         kind: "selected tool calls".to_owned(),
         reason: reason.to_owned(),
     };
-    if calls.is_empty() || calls.len() > SessionHistoryStore::CALL_BATCH_SIZE {
+    if calls.is_empty() || calls.len() > CALL_BATCH_SIZE {
         return Err(corrupt("invalid selected-call batch bound"));
     }
     let store = |source| HistoryReadError::Store {

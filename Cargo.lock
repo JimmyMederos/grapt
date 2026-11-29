@@ -2560,7 +2560,6 @@ name = "grapt-session"
 version = "0.1.0"
 dependencies = [
  "grapt-event",
- "grapt-session-history",
  "grapt-store",
  "grapt-types",
  "regex-lite",
@@ -2582,19 +2581,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
-]
-
-[[package]]
-name = "grapt-session-history"
-version = "0.1.0"
-dependencies = [
- "grapt-event",
- "grapt-store",
- "grapt-types",
- "rusqlite",
- "serde",
- "serde_json",
- "thiserror 2.0.20",
 ]
 
 [[package]]

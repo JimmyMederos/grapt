@@ -1,5 +1,10 @@
 //! Fold only the durable events owned by one selected assistant message.
-use super::*;
+use super::{visibility, SessionHistoryStore};
+use crate::history::fold::stored::assemble_history;
+use crate::history::kinds::{BINDING_EVIDENCE_KINDS, OWNED_KINDS};
+use crate::history::model::AssistantMessage;
+use crate::history::read_contract::{HistoryReadError, MAX_HISTORY_ROWS};
+use grapt_types::SessionId;
 use rusqlite::OptionalExtension;
 
 impl SessionHistoryStore<'_> {
@@ -78,7 +83,7 @@ impl SessionHistoryStore<'_> {
                 });
             }
         }
-        let history = self.assemble_history(session, &rows, Some(16 * 1024 * 1024))?;
+        let history = assemble_history(session, &rows, Some(16 * 1024 * 1024))?;
         Ok(history.messages()?.into_iter().find(|message| {
             message
                 .opened

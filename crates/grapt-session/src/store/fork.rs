@@ -1,6 +1,6 @@
 //! History ancestry is distinct from a fresh subagent's parent identity.
 use super::*;
-use grapt_session_history::fork_boundary::{self, ReadError};
+use crate::fork_boundary::{self, ReadError};
 use std::collections::HashSet;
 
 impl SessionStore<'_> {

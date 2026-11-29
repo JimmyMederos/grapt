@@ -7,14 +7,20 @@
 //! fold that is not a function cannot be repaired by the caller.
 
 use super::*;
+use grapt_event::session_message as sm;
 use grapt_event::session_message::{
     AssistantMessageOpenedFact, ContentAppendedFact, UsageObservedFact,
 };
-use grapt_event::{session_message as sm, session_step_ended, session_step_failed};
+use grapt_event::{session_message, session_step_ended, session_step_failed};
 use grapt_types::{
     ArtifactDigest, ArtifactId, ArtifactRef, AttemptUsage, CaptureDisposition, ContentKind,
     TokenCount, UsageField, UsageObservationPhase, UsageProvenance,
 };
+use grapt_types::{
+    ContentOrdinal, MessageId, NormalizedContentItem, PhysicalAttemptId,
+    ProviderCompletionDisposition, SessionId, StepNumber, StepTerminalReason, ToolCallId,
+};
+use serde_json::Value;
 
 mod fold_witnesses;
 use fold_witnesses::*;

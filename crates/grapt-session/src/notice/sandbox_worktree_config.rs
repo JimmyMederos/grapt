@@ -1,5 +1,9 @@
 //! Session-scoped sandbox compatibility warnings, never provider context or grants.
-use super::*;
+use super::query::{append_in, kind_rows_at};
+use crate::{CommittedPosition, SessionStore};
+use grapt_store::{AggregateId, EventStore};
+use grapt_types::{DeterministicAuthorities, SessionId};
+use serde::{Deserialize, Serialize};
 
 pub(super) const SANDBOX_WORKTREE_CONFIG: &str = "sandbox-worktree-config";
 const MAX_TEXT: usize = 4096;

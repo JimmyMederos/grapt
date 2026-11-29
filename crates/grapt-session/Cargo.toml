@@ -18,9 +18,6 @@ grapt-types = { path = "../grapt-types" }
 # depends on event), so it adds no cycle and no upward reach.
 grapt-event = { path = "../grapt-event" }
 grapt-store = { path = "../grapt-store" }
-# The durable history read model, moved out along its own responsibility. The
-# arrow points DOWN: history depends on event and store, never back on Session.
-grapt-session-history = { path = "../grapt-session-history" }
 rusqlite = { workspace = true, features = ["blob", "bundled", "functions"] }
 serde_json = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

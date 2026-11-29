@@ -4,9 +4,14 @@
 // existing Session owner; see THIRD_PARTY_NOTICES.md.
 //! Resolve a closed conversation prefix from the canonical tool manifest.
 
-use super::*;
+use super::{
+    CopiedRow, SessionLifecycleError, MAX_FORK_DATA_BYTES, MAX_FORK_ROWS, MAX_FORK_ROW_BYTES,
+};
+use crate::history::{HistoryRow, MessageHistory};
 use grapt_event::{session_message, session_tool_identity};
-use grapt_session_history::{HistoryRow, MessageHistory};
+use grapt_store::EventStore;
+use grapt_types::{EventSeq, SessionId, ToolCallId};
+use serde_json::Value;
 
 /// `SessionStore::record` folds these lifecycle kinds before the fork copies
 /// conversation. Bound that prerequisite read as well as the copy itself.

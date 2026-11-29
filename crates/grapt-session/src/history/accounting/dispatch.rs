@@ -1,4 +1,8 @@
-use super::*;
+use crate::history::accounting_model::{
+    AccountingAttempt, AccountingOperation, AccountingSnapshot, MAX_ACCOUNTING_ATTEMPTS,
+};
+use crate::history::fold::MessageHistory;
+use std::collections::HashMap;
 
 pub(super) fn merge(
     snapshot: &mut AccountingSnapshot,
@@ -43,7 +47,7 @@ pub(super) fn merge(
         if attempt.step.is_some_and(|step| step != receipt.step()) {
             return Err("accounting dispatch disagrees with event Step".into());
         }
-        if let Some(terminal) = history.terminal_positions.get(&receipt.step().value()) {
+        if let Some(terminal) = history.terminal_position(receipt.step()) {
             if terminal.event != *record.terminal().event()
                 || terminal.created_ms != record.terminal().created_ms()
             {
@@ -52,11 +56,8 @@ pub(super) fn merge(
         }
         attempt.step = Some(receipt.step());
         attempt.send_permitted = true;
-        attempt.step_terminal = history.terminals.get(&receipt.step().value()).cloned();
-        attempt.completed_at = history
-            .completion_observations
-            .get(&receipt.step().value())
-            .copied();
+        attempt.step_terminal = history.step_terminal(receipt.step()).cloned();
+        attempt.completed_at = history.completion_at(receipt.step());
     }
     snapshot.operational_coverage_complete = ledger.coverage_complete
         && snapshot

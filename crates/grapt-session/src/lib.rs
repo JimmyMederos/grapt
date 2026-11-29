@@ -12,6 +12,8 @@ pub mod create;
 mod deletion;
 pub mod event;
 pub mod execution;
+mod fork_boundary;
+pub mod history;
 pub mod interrupted_turn;
 pub mod lifecycle;
 pub mod list;
@@ -30,13 +32,11 @@ pub use create::{
     MAX_TITLE_BYTES,
 };
 pub use event::{SessionEvent, SessionEventError};
-// The history read model now lives in `grapt-session-history`; these stay
-// re-exported so a Session consumer reads the same paths it always did.
-pub use grapt_session_history::{
-    history, AssistantMessage, CapturedContentItem, CommittedPosition, DurableToolCall,
-    HistoryError, HistoryOmission, HistoryOmissionClass, HistoryReadError, HistoryRow,
-    MessageContent, MessageHistory, SessionHistoryStore, SessionToolCallPage, StepTerminal,
-    MAX_HISTORY_DATA_BYTES, MAX_HISTORY_ROWS, MAX_TOOL_CALL_PAGE_ROWS,
+pub use history::{
+    AssistantMessage, CapturedContentItem, CommittedPosition, DurableToolCall, HistoryError,
+    HistoryOmission, HistoryOmissionClass, HistoryReadError, HistoryRow, MessageContent,
+    MessageHistory, SessionHistoryStore, SessionToolCallPage, StepTerminal, MAX_HISTORY_DATA_BYTES,
+    MAX_HISTORY_ROWS, MAX_TOOL_CALL_PAGE_ROWS,
 };
 pub use lifecycle::{
     delete_session, fork_session, fork_session_at_seq, fork_session_before_call,

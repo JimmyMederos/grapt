@@ -13,7 +13,11 @@
 //! Identity is a digest of the COMPLETE original set, never of the displayed
 //! rows: two sets can share a prefix, a length, or a row and differ past it.
 
-use super::*;
+use super::query::{append_in, bounded, kind_rows_at, MAX_UNAVAILABLE};
+use crate::{CommittedPosition, SessionStore};
+use grapt_store::{AggregateId, EventStore};
+use grapt_types::{DeterministicAuthorities, SessionId};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub(super) const TOOL_EXCLUDED: &str = "tool-excluded";

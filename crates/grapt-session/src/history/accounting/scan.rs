@@ -1,0 +1,209 @@
+//! Fold a bounded accounting scan over stored history rows.
+use super::{compaction, request_cache};
+use crate::history::accounting_model::{
+    AccountingSnapshot, MAX_ACCOUNTING_ATTEMPTS, MAX_ACCOUNTING_BYTES,
+};
+use crate::history::fold::MessageHistory;
+use crate::history::kinds::classify_row;
+use crate::history::model::{CommittedPosition, HistoryRow};
+use grapt_event::session_message;
+use grapt_types::{EventId, PhysicalAttemptId, SessionId};
+use serde_json::Value;
+use std::collections::HashMap;
+
+pub(super) struct Scan {
+    pub(super) history: MessageHistory,
+    pub(super) blocks: HashMap<PhysicalAttemptId, CommittedPosition>,
+    pub(super) compactions: compaction::Calls,
+    pub(super) requests: request_cache::Requests,
+    pub(super) snapshot: AccountingSnapshot,
+    pub(super) after: Option<i64>,
+}
+
+impl Scan {
+    pub(super) fn new(session: SessionId, bytes_read: usize) -> Self {
+        Self {
+            history: MessageHistory::default(),
+            blocks: HashMap::new(),
+            compactions: compaction::Calls::default(),
+            requests: request_cache::Requests::default(),
+            snapshot: AccountingSnapshot {
+                session,
+                last_seq: None,
+                events_read: 0,
+                bytes_read,
+                enumeration_complete: false,
+                operational_coverage_complete: false,
+                attempts: Vec::new(),
+            },
+            after: None,
+        }
+    }
+
+    pub(super) fn apply(&mut self, row: &rusqlite::Row<'_>) -> Result<(), String> {
+        let (seq, created, event, kind, data) = read_row(row)?;
+        self.snapshot.bytes_read = self
+            .snapshot
+            .bytes_read
+            .checked_add(event.len() + kind.len() + data.len())
+            .ok_or("accounting input byte overflow")?;
+        if self.snapshot.bytes_read > MAX_ACCOUNTING_BYTES {
+            return Err("accounting input exceeds 64 MiB".into());
+        }
+        if self.after.is_some_and(|held| seq <= held) {
+            return Err(row_error(seq, &kind, "the sequence did not advance"));
+        }
+        self.snapshot.events_read += 1;
+        if let Ok(seq) = u64::try_from(seq) {
+            self.snapshot.last_seq = Some(seq);
+        }
+        self.after = Some(seq);
+        self.apply_fact(seq, created, &event, &kind, &data)
+    }
+
+    fn apply_fact(
+        &mut self,
+        seq: i64,
+        created: i64,
+        event: &str,
+        kind: &str,
+        data: &str,
+    ) -> Result<(), String> {
+        if request_cache::owns(kind) {
+            if seq < 0 {
+                return Err(row_error(seq, kind, "negative sequence"));
+            }
+            self.requests
+                .apply(kind, data, created)
+                .map_err(|e| row_error(seq, kind, e))?;
+            return Ok(());
+        }
+        if compaction::owns(kind) {
+            let position = CommittedPosition {
+                event: event
+                    .parse::<EventId>()
+                    .map_err(|_| row_error(seq, kind, "invalid event identity"))?,
+                seq: u64::try_from(seq).map_err(|_| row_error(seq, kind, "negative sequence"))?,
+                created_ms: created,
+            };
+            let attempt = self
+                .compactions
+                .apply(kind, data, position)
+                .map_err(|e| row_error(seq, kind, e))?;
+            self.requests.note_attempt(&attempt);
+            check_attempt_bound(&self.history, self.compactions.len())?;
+            return Ok(());
+        }
+        // The owner decides what is read, skipped or corrupt; rows it
+        // skips (other eras, unowned kinds) are skipped here too.
+        let Some(row) = classify_row(kind, seq, data)
+            .map_err(|(kind, reason)| row_error(seq, &kind, reason))?
+        else {
+            return Ok(());
+        };
+        let event = event
+            .parse::<EventId>()
+            .map_err(|_| row_error(seq, row.name, "the stored event identity is invalid"))?;
+        let position = CommittedPosition {
+            event,
+            seq: row.seq,
+            created_ms: created,
+        };
+        if row.name == "session.assistant-message.opened" && matches!(row.version, 1 | 2) {
+            let fact = if row.version == 2 {
+                session_message::decode_opened_v2(&row.value)
+            } else {
+                session_message::decode_opened(&row.value)
+            }
+            .map_err(|e| row_error(seq, row.name, e))?;
+            self.requests.note_attempt(fact.attempt());
+        }
+        // Existing owner fold validates identities, versions and duplicate terminals.
+        self.history
+            .apply_committed(
+                HistoryRow {
+                    seq: row.seq,
+                    kind_name: row.name,
+                    kind_version: row.version,
+                    data: &row.value,
+                },
+                Some(position.clone()),
+            )
+            .map_err(|e| row_error(seq, row.name, e))?;
+        if row.name == "session.content-block.opened" && row.version == 1 {
+            let fact = session_message::decode_block_opened(&row.value)
+                .map_err(|e| row_error(seq, row.name, e))?;
+            self.requests.note_attempt(fact.attempt());
+            self.blocks
+                .entry(fact.attempt().clone())
+                .or_insert(position);
+        }
+        if row.name == "session.usage.observed" && matches!(row.version, 1 | 2) {
+            // The history owner has validated both usage eras above.
+            let attempt = row
+                .value
+                .get("attempt")
+                .and_then(Value::as_str)
+                .and_then(PhysicalAttemptId::new)
+                .ok_or_else(|| row_error(seq, row.name, "invalid usage attempt"))?;
+            self.requests.note_attempt(&attempt);
+        }
+        if self
+            .history
+            .usage_attempts()
+            .any(|(_, values)| values.len() > 64)
+        {
+            return Err(row_error(
+                seq,
+                row.name,
+                "an attempt exceeds 64 usage observations",
+            ));
+        }
+        check_attempt_bound(&self.history, self.compactions.len())?;
+        Ok(())
+    }
+}
+
+type StoredRow = (i64, i64, String, String, String);
+
+fn read_row(row: &rusqlite::Row<'_>) -> Result<StoredRow, String> {
+    let seq: i64 = row
+        .get(0)
+        .map_err(|_| "accounting sequence is not an integer")?;
+    let created: i64 = row
+        .get(1)
+        .map_err(|_| "accounting timestamp is not an integer")?;
+    let event: Option<String> = row
+        .get(2)
+        .map_err(|_| "accounting event identity is unreadable")?;
+    let kind: Option<String> = row
+        .get(3)
+        .map_err(|_| "accounting event kind is unreadable")?;
+    let data: Option<String> = row
+        .get(4)
+        .map_err(|_| "accounting event data is unreadable")?;
+    let (Some(event), Some(kind), Some(data)) = (event, kind, data) else {
+        return Err(row_error(
+            seq,
+            "unbounded row",
+            "identity, kind or data exceeds its byte bound or is null",
+        ));
+    };
+    Ok((seq, created, event, kind, data))
+}
+
+pub(super) fn check_attempt_bound(
+    history: &MessageHistory,
+    compactions: usize,
+) -> Result<(), String> {
+    if compactions + history.attempt_count() > MAX_ACCOUNTING_ATTEMPTS {
+        return Err(format!(
+            "accounting exceeds {MAX_ACCOUNTING_ATTEMPTS} attempts"
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn row_error(seq: i64, kind: &str, reason: impl std::fmt::Display) -> String {
+    format!("accounting row at seq {seq} ({kind}): {reason}")
+}

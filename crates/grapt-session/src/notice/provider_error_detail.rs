@@ -1,6 +1,10 @@
 //! Fixed product text beside a failed physical attempt; never vendor text.
-use super::*;
+use super::query::{append_in, kind_rows, kind_rows_at, MAX_NOTICE_DATA_BYTES};
+use crate::{CommittedPosition, SessionStore};
+use grapt_store::{AggregateId, EventStore};
 use grapt_types::PhysicalAttemptId;
+use grapt_types::{DeterministicAuthorities, ExecutionId, SessionId};
+use serde::{Deserialize, Serialize};
 
 pub(super) const PROVIDER_ERROR_DETAIL: &str = "provider-error-detail";
 

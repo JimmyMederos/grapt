@@ -543,18 +543,18 @@
       ],
       "test_target": "lib",
       "test": "dogfood::committed_projection_tests::terminal_projection_stays_bound_to_n_when_input_n_plus_one_admits_before_serialization",
-      "file": "crates/grapt-session-history/src/history/store.rs",
-      "old": "        Ok(history)\n",
-      "new": "        // MUTATED: substitute the newest aggregate row for the typed terminal.\n        if let Some(position) = history.terminal_positions.values_mut().max_by_key(|held| held.seq) {\n            position.seq = rows.iter().filter_map(|(_, seq, _, _, _)| u64::try_from(*seq).ok()).max().unwrap_or(position.seq);\n        }\n        Ok(history)\n",
+      "file": "crates/grapt-session/src/history/fold/stored.rs",
+      "old": "    Ok(history)\n",
+      "new": "    // MUTATED: substitute the newest aggregate row for the typed terminal.\n    if let Some(position) = history.terminal_positions.values_mut().max_by_key(|held| held.seq) {\n        position.seq = rows.iter().filter_map(|(_, seq, _, _, _)| u64::try_from(*seq).ok()).max().unwrap_or(position.seq);\n    }\n    Ok(history)\n",
       "red": "the Step projection must retain terminal N, never input N+1"
     },
     {
       "id": "LH11",
-      "package": "grapt-session-history",
+      "package": "grapt-session",
       "features": [],
       "test_target": "lib",
-      "test": "history::tests::terminal_commit_is_projected_without_an_assistant_message",
-      "file": "crates/grapt-session-history/src/history.rs",
+      "test": "history::tests::fold_witnesses::terminal_commit_is_projected_without_an_assistant_message",
+      "file": "crates/grapt-session/src/history/fold.rs",
       "old": "        self.terminal_positions\n            .values()\n            .max_by_key(|committed| committed.seq)",
       "new": "        self.terminal_positions\n            .iter()\n            .filter(|(step, _)| self.messages.values().any(|opened| opened.step.value() == **step))\n            .map(|(_, position)| position)\n            .max_by_key(|committed| committed.seq)",
       "red": "the typed terminal position must not depend on AssistantMessage existence"
@@ -735,11 +735,11 @@
     },
     {
       "id": "DTV05",
-      "package": "grapt-session-history",
+      "package": "grapt-session",
       "features": [],
       "test_target": "lib",
-      "test": "history::tests::tool_call_page_accepts_exactly_its_bound_and_observes_the_first_over_bound_row",
-      "file": "crates/grapt-session-history/src/history/store/call_pages.rs",
+      "test": "history::tests::fold_witnesses::tool_call_page_accepts_exactly_its_bound_and_observes_the_first_over_bound_row",
+      "file": "crates/grapt-session/src/history/store/call_pages.rs",
       "old": "    if rows.len() > max_rows {",
       "new": "    if rows.len() > max_rows + 1 {",
       "red": "the first over-bound durable tool call was not observed"
@@ -1386,11 +1386,11 @@
     },
     {
       "id": "SCO04",
-      "package": "grapt-session-history",
+      "package": "grapt-session",
       "features": [],
       "test_target": "lib",
       "test": "completion_observation_is_step_bound_and_preserves_legacy_coordinates",
-      "file": "crates/grapt-session-history/src/history.rs",
+      "file": "crates/grapt-session/src/history/fold.rs",
       "old": "at.as_millis() < position.created_ms",
       "new": "at.as_millis() < 0",
       "red": "completion observation before message opening was accepted"

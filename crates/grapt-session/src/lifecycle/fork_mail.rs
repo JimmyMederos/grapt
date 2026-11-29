@@ -1,6 +1,12 @@
 //! Preserve captured mail as quoted history, never as delivery ownership.
-use super::*;
+use super::{
+    minted_event, version, CopiedRow, SessionLifecycleError, MAX_FORK_DATA_BYTES, MAX_FORK_ROWS,
+    MAX_FORK_ROW_BYTES,
+};
 use grapt_store::operation_mail::OperationMailPresented;
+use grapt_store::EventStore;
+use grapt_types::{DeterministicAuthorities, SessionId};
+use serde_json::{json, Value};
 
 /// A fork cannot acknowledge the parent's receipt or replay a pending message.
 /// Only a visible presentation becomes a synthetic conversation entry, already

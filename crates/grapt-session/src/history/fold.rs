@@ -1,297 +1,19 @@
-//! The Session's message history: a pure deterministic fold over durable
-//! facts.
-//!
-//! Law: `SECODE_RUST_RECONSTRUCTION_DISPOSITION_2026-08-07.md` row
-//! *Session projection/history* — "Pure deterministic fold and canonical
-//! exporter; no live transport state in projection"; the ordered-content row
-//! — "One `NormalizedContentSequence` with exact `ContentOrdinal` preserves
-//! text, reasoning/signature, tool and opaque-item position through
-//! replay/truncation"; and the provider-stream contract rule 4 — "A Step has
-//! one and only one durable terminal fact".
-//!
-//! # Why a fold and not a projection table
-//!
-//! The session LIST is a durable projection because it is queried across
-//! sessions with a keyset cursor and cannot be rebuilt per request. One
-//! Session's history is the opposite shape: it is read for one aggregate,
-//! bounded by that aggregate's own log, and its correctness claim is precisely
-//! that a restart reproduces it. A durable table would make that claim
-//! untestable — it would prove the table survived a restart, which is not the
-//! same statement. Folding from the log means restart equality is the fold
-//! being a function, and a witness can assert it by folding twice.
-//!
-//! # Three refusals that are NOT "empty history"
-//!
-//! A read that cannot be answered truthfully says so:
-//!
-//! * two content items claiming one ordinal is corruption, not a last-write
-//!   wins;
-//! * a Step with two durable terminals is the resurrection this vertical
-//!   exists to make impossible — reporting the second as an update would hide
-//!   exactly the defect;
-//! * a content item whose ordinals do not form a dense sequence from
-//!   [`ContentOrdinal::FIRST`] cannot build a
-//!   [`NormalizedContentSequence`], and inventing a sparse one here would put
-//!   a shape in the read model that the type refuses.
-//!
-//! An item for a message that was never opened is DIFFERENT and is counted,
-//! not refused: head compaction legitimately removes an opening fact while its
-//! items remain, exactly as [`crate::projection`] measures `seedless` rows.
-
-use grapt_event::session_message;
-use grapt_event::{session_step_ended, session_step_failed};
+//! Deterministic fold of recorded history facts.
+use super::kinds::BINDING_EVIDENCE_KINDS;
+use super::model::{
+    AssistantMessage, CapturedContentItem, CommittedPosition, HistoryError, HistoryRow,
+    MessageContent, StepTerminal,
+};
+use super::omission::{HistoryOmission, HistoryOmissionClass};
+use grapt_event::{session_message, session_step_ended, session_step_failed};
 use grapt_types::{
-    ArtifactRef, CaptureDisposition, ContentKind, ContentOrdinal, EventId, MessageId,
-    NormalizedContentItem, NormalizedContentSequence, PhysicalAttemptId,
-    ProviderCompletionDisposition, RecordedAttemptUsage, SessionId, StepNumber, StepTerminalReason,
+    ContentKind, ContentOrdinal, MessageId, PhysicalAttemptId, RecordedAttemptUsage, StepNumber,
     ToolCallId,
 };
 use serde_json::Value;
 use std::collections::HashMap;
 
-/// One Step's durable terminal, as the fold read it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StepTerminal {
-    Ended {
-        completion: ProviderCompletionDisposition,
-    },
-    Failed {
-        reason: StepTerminalReason,
-    },
-}
-
-/// Exact durable coordinates carried by the typed Session projection.
-///
-/// Product/API code consumes this value instead of querying the event table
-/// for `MAX(seq)` or the newest mutable row. It is optional only on the pure
-/// in-memory [`MessageHistory::apply`] seam used by language-neutral fold
-/// fixtures; reads from [`SessionHistoryStore`] always populate it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommittedPosition {
-    pub event: EventId,
-    pub seq: u64,
-    pub created_ms: i64,
-}
-
-/// One durable content item, with the disposition of its capture.
-///
-/// The two travel together in ONE ordered vector. Holding the dispositions in a
-/// second array indexed by position would be the parallel-per-kind-array shape
-/// the supersession matrix corrects, one level down: the arrays could drift and
-/// nothing in the type would notice.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CapturedContentItem {
-    pub item: NormalizedContentItem,
-    /// Whether the referenced bytes are the whole value or a bounded prefix.
-    /// A projection that presented a truncated capture as the whole value is
-    /// the defect this exists to prevent.
-    pub disposition: CaptureDisposition,
-    /// The commit that appended this exact item. Never inferred from the
-    /// message opening or from whatever row happens to be newest later.
-    pub committed: Option<CommittedPosition>,
-}
-
-/// Maximum durable tool-call rows one continuation read owns (SC-REL-03).
-///
-/// The query observes one extra row so the first over-bound call is evidence,
-/// never an inference from a full page.
-///
-/// Raised from 128 so that a coding Session compacts on tokens, not on its
-/// call count (SC-COMPACT-01); the product's structural probe mirrors it.
-pub const MAX_TOOL_CALL_PAGE_ROWS: usize = grapt_store::session_event_queries::batch::MAX_ROWS;
-
-/// One tool call decoded by the Session-owned bounded read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DurableToolCall {
-    message: MessageId,
-    call: ToolCallId,
-    payload: ArtifactRef,
-    disposition: CaptureDisposition,
-    committed: CommittedPosition,
-}
-
-impl DurableToolCall {
-    pub fn message(&self) -> &MessageId {
-        &self.message
-    }
-
-    pub fn call(&self) -> &ToolCallId {
-        &self.call
-    }
-
-    pub fn payload(&self) -> &ArtifactRef {
-        &self.payload
-    }
-
-    pub fn disposition(&self) -> CaptureDisposition {
-        self.disposition
-    }
-
-    pub fn committed(&self) -> &CommittedPosition {
-        &self.committed
-    }
-}
-
-/// Complete bounded page of durable tool calls for one Session.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionToolCallPage {
-    rows: Vec<DurableToolCall>,
-}
-
-impl SessionToolCallPage {
-    pub fn rows(&self) -> &[DurableToolCall] {
-        &self.rows
-    }
-}
-
-/// One message's ordered content.
-///
-/// Built by one constructor from one sorted vector, so the items and the
-/// validated sequence cannot disagree about order or length.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MessageContent {
-    items: Vec<CapturedContentItem>,
-    sequence: NormalizedContentSequence,
-}
-
-impl MessageContent {
-    /// Refuses unless the ordinals form a dense sequence from
-    /// [`ContentOrdinal::FIRST`] — the check belongs to
-    /// [`NormalizedContentSequence`], and this type does not get a second
-    /// opinion about it.
-    fn new(items: Vec<CapturedContentItem>) -> Option<Self> {
-        let sequence =
-            NormalizedContentSequence::new(items.iter().map(|held| held.item.clone()).collect())?;
-        Some(Self { items, sequence })
-    }
-
-    /// Every item in ordinal order, each with its capture disposition.
-    pub fn items(&self) -> &[CapturedContentItem] {
-        &self.items
-    }
-
-    /// The ratified ordered sequence, for a consumer that needs exactly that.
-    pub fn sequence(&self) -> &NormalizedContentSequence {
-        &self.sequence
-    }
-
-    pub fn len(&self) -> usize {
-        self.items.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
-
-    /// True when every item's bytes are complete within their capture bound.
-    ///
-    /// Carried as a question a caller can ask rather than left to be derived,
-    /// because "was any of this truncated" is the question a transcript reader
-    /// actually has, and deriving it at each call site is where one site
-    /// forgets.
-    pub fn is_complete(&self) -> bool {
-        self.items.iter().all(|held| held.disposition.is_complete())
-    }
-}
-
-/// One assistant message, with its ordered content.
-///
-/// `content` is `None` while the message has no items at all — an opened
-/// message that produced nothing is a real state and is not the same as a
-/// message with an empty sequence, which [`NormalizedContentSequence`] does
-/// not represent.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AssistantMessage {
-    pub selection: Option<session_message::AssistantSelection>,
-    pub message: MessageId,
-    pub attempt: PhysicalAttemptId,
-    pub step: StepNumber,
-    /// Position in the durable log, so a caller can page without inventing an
-    /// order the fold did not observe.
-    pub opened_at_seq: u64,
-    /// Exact opening commit when read from the durable store.
-    pub opened: Option<CommittedPosition>,
-    pub content: Option<MessageContent>,
-    /// The Step's one terminal, once it has settled. `None` is an unsettled
-    /// Step, never a success.
-    pub terminal: Option<StepTerminal>,
-    /// Exact Step-terminal commit, separate from any later admitted input.
-    pub terminal_committed: Option<CommittedPosition>,
-    /// Actual v3 settlement observation, separate from reserved event identity.
-    pub completed_at: Option<grapt_event::session_step_observed::CompletionObservedAt>,
-    /// The attempt whose blocks last contributed to this message (the opening
-    /// attempt if no block exists). Distinct from the original opening attempt
-    /// when a pre-visibility retry reused the Step's message identity.
-    pub usage_attempt: PhysicalAttemptId,
-    /// Every typed observation for `usage_attempt`, in
-    /// durable order. Absent fields remain absent; callers decide how later
-    /// phases reconcile rather than asking product SQL to coerce them to zero.
-    pub usage: Vec<RecordedAttemptUsage>,
-    /// Latest timestamp among this message's typed opening/content/usage/
-    /// terminal facts. `None` on pure fold fixtures with no commit metadata.
-    pub updated_ms: Option<i64>,
-    /// Latest exact commit among this message's typed facts. This deliberately
-    /// excludes later input admission: product interruption projection can
-    /// bind to the interrupted attempt without asking for the Session's
-    /// mutable newest row.
-    pub updated: Option<CommittedPosition>,
-}
-
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
-pub enum HistoryError {
-    /// A row this fold owns did not decode.
-    ///
-    /// The reason is an owned string rather than a nested payload error
-    /// because this fold reads THREE payload contracts, each with its own
-    /// error type. Carrying all three as separate variants would make a
-    /// consumer match on which crate spelled the failure; carrying one as a
-    /// `&'static str` would require leaking the other two's messages. The row
-    /// coordinates — which kind, which sequence — are the part a reader acts
-    /// on, and they stay typed.
-    #[error("{kind} at seq {seq} has an undecodable payload: {reason}")]
-    Payload {
-        kind: &'static str,
-        seq: u64,
-        reason: String,
-    },
-    /// Two facts that cannot both be true of one transcript: an attempt bound
-    /// to two messages, a completion observed before its message opened. This
-    /// is not a decoder failure, so it keeps refusing the read instead of
-    /// degrading to an omission.
-    #[error("{kind} at seq {seq} contradicts the folded transcript: {reason}")]
-    Contradiction {
-        kind: &'static str,
-        seq: u64,
-        reason: String,
-    },
-    #[error("message {message} has two content items at ordinal {ordinal}")]
-    DuplicateOrdinal { message: String, ordinal: u64 },
-    #[error(
-        "message {message} content ordinals are not a dense sequence from zero; \
-         the log cannot be read as one ordered content sequence"
-    )]
-    SparseContent { message: String },
-    #[error(
-        "step {step} has a second durable terminal at seq {seq}: a Step has one \
-         and only one"
-    )]
-    ResurrectedTerminal { step: u32, seq: u64 },
-    #[error("message {message} was opened twice; the second opening is at seq {seq}")]
-    ReopenedMessage { message: String, seq: u64 },
-}
-
-/// One durable row, reduced to what the fold consumes.
-///
-/// Borrowed rather than owned: the fold does not need the event's canonical
-/// bytes, its aggregate or its writer epoch, and taking them would let a caller
-/// believe this type is the durable event.
-#[derive(Debug, Clone, Copy)]
-pub struct HistoryRow<'a> {
-    pub seq: u64,
-    pub kind_name: &'a str,
-    pub kind_version: u32,
-    pub data: &'a Value,
-}
+pub(super) mod stored;
 
 /// The accumulating fold.
 ///
@@ -335,12 +57,12 @@ pub struct MessageHistory {
 }
 
 #[derive(Debug, Clone)]
-struct Opened {
-    selection: Option<session_message::AssistantSelection>,
-    attempt: PhysicalAttemptId,
-    step: StepNumber,
+pub(super) struct Opened {
+    pub(super) selection: Option<session_message::AssistantSelection>,
+    pub(super) attempt: PhysicalAttemptId,
+    pub(super) step: StepNumber,
     seq: u64,
-    committed: Option<CommittedPosition>,
+    pub(super) committed: Option<CommittedPosition>,
 }
 
 impl MessageHistory {
@@ -353,7 +75,7 @@ impl MessageHistory {
         self.apply_committed(row, None)
     }
 
-    fn apply_committed(
+    pub(super) fn apply_committed(
         &mut self,
         row: HistoryRow<'_>,
         committed: Option<CommittedPosition>,
@@ -368,9 +90,7 @@ impl MessageHistory {
             ("session.step.ended", 2 | 3) => self.end(row, committed),
             ("session.step.failed", 2 | 3) => self.fail(row, committed),
             // Binding evidence, not an owned kind.
-            (name, 1) if store::BINDING_EVIDENCE_KINDS.contains(&name) => {
-                self.bind_tool_attempt(row)
-            }
+            (name, 1) if BINDING_EVIDENCE_KINDS.contains(&name) => self.bind_tool_attempt(row),
             // Every other (name, version) pair — including an owned name at a
             // version this fold does not read, which is how the ORACLE's v1
             // spellings arrive — is not this fold's business. Refusing those
@@ -704,6 +424,43 @@ impl MessageHistory {
             .map(|(attempt, observations)| (attempt, observations.as_slice()))
     }
 
+    pub(super) fn attempts(&self) -> impl Iterator<Item = &PhysicalAttemptId> {
+        self.attempt_messages
+            .keys()
+            .chain(self.usage_without_message())
+    }
+
+    pub(super) fn attempt_count(&self) -> usize {
+        self.attempt_messages.len() + self.usage_without_message().count()
+    }
+
+    fn usage_without_message(&self) -> impl Iterator<Item = &PhysicalAttemptId> {
+        self.usage
+            .keys()
+            .filter(|attempt| !self.attempt_messages.contains_key(*attempt))
+    }
+
+    pub(super) fn opening_for(&self, attempt: &PhysicalAttemptId) -> Option<&Opened> {
+        self.attempt_messages
+            .get(attempt)
+            .and_then(|message| self.messages.get(message))
+    }
+
+    pub(super) fn step_terminal(&self, step: StepNumber) -> Option<&StepTerminal> {
+        self.terminals.get(&step.value())
+    }
+
+    pub(super) fn terminal_position(&self, step: StepNumber) -> Option<&CommittedPosition> {
+        self.terminal_positions.get(&step.value())
+    }
+
+    pub(super) fn completion_at(
+        &self,
+        step: StepNumber,
+    ) -> Option<grapt_event::session_step_observed::CompletionObservedAt> {
+        self.completion_observations.get(&step.value()).copied()
+    }
+
     fn message_usage_attempt(&self, message: &MessageId) -> Option<&PhysicalAttemptId> {
         self.message_attempts
             .get(message)
@@ -856,38 +613,88 @@ impl MessageHistory {
     }
 }
 
-/// The safety bound on durable rows one history read folds (SC-REL-03).
-///
-/// A Session's log grows without limit, and a read that folded all of it would
-/// make `history` cost whatever the conversation has cost so far. The page is
-/// bounded in ROWS; the bytes inside each row are already bounded by the
-/// artifact contract, because content items carry references rather than
-/// payloads.
-pub const MAX_HISTORY_ROWS: usize = 50_000;
-
-/// The bound on the row data one history read holds, summed over its rows and
-/// checked as each row is read, so a window of valid but large rows is a
-/// typed refusal before it is held rather than after (SC-COMPACT-01).
-pub const MAX_HISTORY_DATA_BYTES: usize = 64 * 1024 * 1024;
-
-/// The bounded durable read that feeds [`MessageHistory`].
-///
-/// It lives here, beside the fold, rather than in the runtime crate that calls
-/// it. The runtime owns the session supervisor, the inbox drain and step
-/// scheduling — the crate-graph amendment says so in those words — and a SQL
-/// statement against the Session aggregate in that crate would be a Session
-/// read written outside the crate that owns Session reads.
-#[derive(Debug)]
-pub struct SessionHistoryStore<'a> {
-    conn: &'a rusqlite::Connection,
+impl MessageHistory {
+    /// Whether one stored row's payload decodes as the contract its kind
+    /// names, decided by the fold's own dispatch.
+    ///
+    /// The gap scan asks this instead of folding the whole range: a fresh fold
+    /// carries no state, so the probe is O(1) in memory and cannot disagree
+    /// with [`MessageHistory::apply`] about what a decodable payload is.
+    ///
+    /// The answer is the probe's own OMISSION, never an escaping error:
+    /// [`MessageHistory::apply`] already degrades an undecodable owned payload
+    /// to a recorded gap and answers `Ok(())`, so inspecting the returned
+    /// error would classify every such payload as readable. A structural
+    /// contradiction is not a decode failure and still answers `true`; the
+    /// real read refuses it rather than reporting it as a gap.
+    pub fn payload_is_readable(kind_name: &str, kind_version: u32, data: &Value) -> bool {
+        let mut probe = Self::default();
+        let applied = probe.apply(HistoryRow {
+            seq: 0,
+            kind_name,
+            kind_version,
+            data,
+        });
+        match applied {
+            Ok(()) => probe.omissions.is_empty(),
+            Err(error) => !matches!(error, HistoryError::Payload { .. }),
+        }
+    }
 }
 
-mod omission;
-mod store;
-pub use omission::{HistoryOmission, HistoryOmissionClass};
-pub use store::HistoryReadError;
-pub use store::OWNED_KINDS;
-pub mod accounting;
+impl MessageHistory {
+    /// Every fact this fold left out because it could not be read, in sequence
+    /// order. Empty means the transcript is complete; it never means "nothing
+    /// was checked".
+    pub fn omissions(&self) -> &[HistoryOmission] {
+        &self.omissions
+    }
 
-#[cfg(test)]
-mod tests;
+    /// Record one fact the fold left out. The reader calls this instead of
+    /// refusing the whole read, so one bad row costs that item and is named.
+    pub fn omit(&mut self, omission: HistoryOmission) {
+        self.omissions.push(omission);
+    }
+
+    /// Record the outcome of one row whose payload did not decode.
+    ///
+    /// The caller reaches this only for [`HistoryError::Payload`]: a structural
+    /// contradiction (two items at one ordinal, an attempt in two messages, a
+    /// terminal that precedes its opening) still refuses, because degrading it
+    /// would present an unreadable transcript as a merely shorter one.
+    fn record_unreadable(&mut self, seq: u64, kind_name: &str, data: &Value, error: &HistoryError) {
+        // Attribute the gap to a message where the payload proves one, so a
+        // replay can drop that message's tool pairs rather than send a provider
+        // an orphaned call or result.
+        let message = self.omitted_message(kind_name, data);
+        self.omit(HistoryOmission {
+            seq,
+            kind: kind_name.to_owned(),
+            class: HistoryOmissionClass::Undecodable,
+            detail: error.to_string(),
+            message,
+        });
+    }
+
+    /// The message an unreadable row belongs to, when its payload still yields
+    /// the identity. A payload that cannot even name its message is unattached,
+    /// and a usage row is attached through the attempt it names.
+    fn omitted_message(&self, kind_name: &str, data: &Value) -> Option<MessageId> {
+        match kind_name {
+            "session.content-block.opened" => session_message::decode_block_opened(data)
+                .ok()
+                .map(|fact| fact.message().clone()),
+            "session.content.appended" => session_message::decode_appended(data)
+                .ok()
+                .map(|fact| fact.message().clone()),
+            "session.assistant-message.opened" => session_message::decode_opened_v2(data)
+                .or_else(|_| session_message::decode_opened(data))
+                .ok()
+                .map(|fact| fact.message().clone()),
+            "session.usage.observed" => session_message::decode_observed(data)
+                .ok()
+                .and_then(|fact| self.attempt_messages.get(fact.attempt()).cloned()),
+            _ => None,
+        }
+    }
+}

@@ -1,14 +1,12 @@
 //! Durable request diagnostics fold in admission order inside the same read snapshot.
-use super::*;
-use grapt_event::request_cache::{self, RequestCacheFact};
+use crate::history::accounting_model::{
+    AccountingRequest, AccountingSnapshot, MAX_ACCOUNTING_ATTEMPTS,
+};
+use grapt_event::request_cache;
+use grapt_types::{PhysicalAttemptId, StepNumber};
+use serde_json::Value;
+use std::collections::HashMap;
 
-#[derive(Debug)]
-pub struct AccountingRequest {
-    pub fact: RequestCacheFact,
-    pub admitted_ms: i64,
-    pub previous_attempt: Option<PhysicalAttemptId>,
-    pub comparison: Option<grapt_types::request_cache::RequestCacheComparison>,
-}
 #[derive(Default)]
 pub(super) struct Requests {
     records: HashMap<PhysicalAttemptId, AccountingRequest>,

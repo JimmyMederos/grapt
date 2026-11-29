@@ -1315,9 +1315,6 @@
       "fn validate :: clippy::cognitive_complexity": 1,
       "fn validate :: clippy::too_many_lines": 1
     },
-    "crates/grapt-session-history/src/history/accounting.rs": {
-      "impl SessionHistoryStore < ' _ >::fn accounting_snapshot :: clippy::too_many_lines": 1
-    },
     "crates/grapt-session/src/deletion.rs": {
       "fn decode_v1 :: clippy::too_many_lines": 1
     },
