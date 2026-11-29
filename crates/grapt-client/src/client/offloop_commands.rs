@@ -146,15 +146,10 @@ impl<C: Connection> Client<C> {
         subagents: Option<ModelRow>,
     ) -> Result<(), ClientError> {
         let choice = self.adopt_saved(session, opened.saved, &opened.row, opened.directory)?;
-        if let Err(error) = self.enter_session(session) {
+        if let Err(error) = self.enter_opened(session, subagents) {
             self.model = None;
             return Err(error);
         }
-        self.request_history();
-        if self.rewind_uncertain.as_ref() == Some(session) {
-            self.rewind_uncertain = None;
-        }
-        self.subagent_model = Some(subagents);
         self.restore_saved_model(choice);
         Ok(())
     }

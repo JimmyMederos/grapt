@@ -362,7 +362,8 @@ fn a_gap_while_a_sent_prompt_is_confirmed_still_confirms_it() -> Result {
     let prompt = fixture.command(Command::Submit("confirmed across a gap".into()))?;
     until(|| fixture.gate.waiting(Operation::MessageList))?;
     fixture.frame(FramePoll::Gap)?;
-    std::thread::sleep(Duration::from_millis(100));
+    // The gap is taken before the held history read answers.
+    fixture.take_until(|update| update.connection.stream_gap)?;
     fixture.gate.release();
     let update =
         fixture.take_until(|update| update.outcomes.iter().any(|settled| settled.id == prompt))?;
@@ -372,6 +373,30 @@ fn a_gap_while_a_sent_prompt_is_confirmed_still_confirms_it() -> Result {
         "the sent prompt was not confirmed"
     );
     assert_eq!(inputs()?, before + 1);
+    Ok(())
+}
+
+#[test]
+fn a_followup_sent_on_the_lane_leaves_the_loop_live_until_it_is_accepted() -> Result {
+    let fixture = Fixture::ready()?;
+    fixture.gate.hold(Operation::SessionPrompt)?;
+    let followup = fixture.command(Command::Followup(crate::followups::Request {
+        session: fixture.session.clone(),
+        text: "queued while the loop stays live".into(),
+        files: vec![],
+    }))?;
+    until(|| fixture.gate.waiting(Operation::SessionPrompt))?;
+    // The loop takes and publishes a frame while the service holds the send.
+    fixture.frame(FramePoll::Gap)?;
+    fixture.take_until(|update| update.connection.stream_gap)?;
+    fixture.gate.release();
+    let update = fixture
+        .take_until(|update| update.outcomes.iter().any(|settled| settled.id == followup))?;
+    assert!(update.outcomes.iter().any(|settled| settled.id == followup
+        && matches!(
+            settled.outcome,
+            Outcome::Followup(crate::followups::Custody::Accepted)
+        )));
     Ok(())
 }
 

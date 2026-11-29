@@ -135,10 +135,7 @@ pub(in crate::backend) fn complete<C: Connection>(
             done.view = Some(View::Text(lines));
         }
         McpContent::User(content) => {
-            if let Err(error) = client.create_draft_session() {
-                done.notice = error;
-                return;
-            }
+            // The submission creates the draft's Session on the lane.
             done.session = client.selected().cloned();
             done.prepared_prompt = Some(content.text.as_str().into());
             done.prepared_files = content.files.as_slice().to_vec();

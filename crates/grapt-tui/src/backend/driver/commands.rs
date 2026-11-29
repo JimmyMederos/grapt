@@ -47,9 +47,8 @@ impl Driver<'_> {
                 Err(interrupt::submission_refused())
             }
             Command::Followup(request) => {
-                let ready = first_prompt::ready(&self.client, self.startup)
-                    && !self.submissions.preparing();
-                self.followups.submit(&mut self.client, request, ready, id)
+                self.send_followup(id, request);
+                return;
             }
             Command::StartupRead => setup::retry(
                 &mut self.client,
@@ -225,6 +224,20 @@ impl Driver<'_> {
         }
     }
 
+    /// Send a queued follow-up on the lane, unless it cannot be sent now.
+    fn send_followup(&mut self, id: CommandId, request: crate::followups::Request) {
+        let ready =
+            first_prompt::ready(&self.client, self.startup) && !self.submissions.preparing();
+        if let Some(refusal) = self.followups.refuse(&self.client, &request, (ready, id)) {
+            self.record_command_result(Err(refusal));
+            return;
+        }
+        let command = Command::Followup(request);
+        self.lane
+            .start((&mut self.client, &mut self.reads), id, command);
+        self.settle_submissions();
+    }
+
     fn retry_prompt(&mut self, id: CommandId, text: String) {
         if !self.startup.can_submit() {
             self.record_command_result(Err(ClientError::SelectionIncomplete));
@@ -243,8 +256,8 @@ impl Driver<'_> {
         self.settle_submissions();
     }
 
-    /// Send a ready prompt once the lane is free. None is sent while a quit
-    /// waits: it is settled unsent.
+    /// Create a waiting draft's Session, then send a ready prompt, once the
+    /// lane is free. None is sent while a quit waits: it is settled unsent.
     pub(super) fn deliver(&mut self) {
         if self.lane.busy() {
             return;
@@ -252,6 +265,13 @@ impl Driver<'_> {
         if !self.closing.is_empty() {
             self.submissions.cancel_held();
             return;
+        }
+        if let Some(draft) = self.submissions.take_drafting() {
+            self.lane.draft((&mut self.client, &mut self.reads), draft);
+            self.settle_submissions();
+            if self.lane.busy() {
+                return;
+            }
         }
         match self.submissions.take_ready(&self.client) {
             Some(Ok(ready)) => {
@@ -267,19 +287,31 @@ impl Driver<'_> {
         }
     }
 
-    /// Hand settled prompts and retries to their holder, each collected
-    /// before the next so none replaces another.
+    /// Hand settled submissions to their holders, each collected before the
+    /// next so none replaces another.
     pub(super) fn settle_submissions(&mut self) {
-        let (deliveries, retries) = self.lane.take_submissions();
-        for delivered in deliveries {
+        let submitted = self.lane.take_submissions();
+        for drafted in submitted.drafts {
+            self.status = self.submissions.drafted(&self.client, drafted);
+            self.publish = true;
+            self.collect_results();
+        }
+        for delivered in submitted.deliveries {
             let (notice, started) = self.submissions.delivered(&self.client, delivered);
             self.status = notice;
             self.closing_started(started);
             self.publish = true;
             self.collect_results();
         }
-        for retry in retries {
+        for retry in submitted.retries {
             let (result, started) = self.submissions.retried(&self.client, retry);
+            self.closing_started(started);
+            self.record_command_result(result);
+            self.publish = true;
+            self.collect_results();
+        }
+        for followup in submitted.followups {
+            let (result, started) = self.followups.settled(&self.client, followup);
             self.closing_started(started);
             self.record_command_result(result);
             self.publish = true;

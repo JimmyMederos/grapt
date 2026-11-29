@@ -708,17 +708,7 @@ impl<C: Connection> Client<C> {
     /// which is how a client ends up showing "agent: build, model: Fast" over a
     /// session that is neither.
     pub fn create_session(&mut self) -> Result<SessionWireId, ClientError> {
-        if !self.ready_to_chat() {
-            return Err(ClientError::SelectionIncomplete);
-        }
-        let project = self.project.as_ref().ok_or(ClientError::NoProject)?;
-        let directory = self
-            .launch_directory
-            .as_ref()
-            .filter(|_| self.launch_project.as_ref() == Some(project))
-            .unwrap_or(&project.worktree)
-            .clone();
-        let body = self.session_create_body_in(&directory)?;
+        let body = self.launch_create_body()?;
         let bytes = self.create_request(body)?;
         self.select_created_session(&bytes)
     }
@@ -759,6 +749,22 @@ impl<C: Connection> Client<C> {
             self.mcp_approval = None;
         }
         self.prepare_session_selection(session)
+    }
+
+    /// Enter `session` off the loop, keeping the current choices: the
+    /// snapshot goes to the recovery read, the forms to the host's form read.
+    pub(super) fn enter_opened(
+        &mut self,
+        session: &SessionWireId,
+        subagents: Option<crate::wire::ModelRow>,
+    ) -> Result<(), ClientError> {
+        self.enter_session(session)?;
+        self.request_history();
+        if self.rewind_uncertain.as_ref() == Some(session) {
+            self.rewind_uncertain = None;
+        }
+        self.subagent_model = Some(subagents);
+        Ok(())
     }
 
     /// Rebuild one session's projection from durable truth, newest first.
@@ -922,6 +928,7 @@ mod catalog_refresh;
 mod catalogs;
 mod command_catalog;
 mod creation;
+pub use creation::draft_unfinished;
 mod fork;
 mod side;
 mod worktree;

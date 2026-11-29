@@ -339,34 +339,6 @@ fn missing_choices_and_forms_never_authorize_automatic_submission() -> Result {
 }
 
 #[test]
-fn submission_rechecks_new_and_externally_settled_requests_without_replaying() -> Result {
-    let (mut client, session) = client()?;
-    assert_eq!(attached(&mut client, &session)?, Readiness::Ready);
-    client
-        .peer_mut()
-        .inner
-        .ask_permission(&session, "shell: newly pending")
-        .ok_or("permission bound")?;
-    assert!(submit(&mut client, "manual draft").is_err());
-    assert!(!client.peer_mut().calls.contains(&Operation::SessionPrompt));
-    // The server has settled its request while this client still holds the old ask.
-    client.peer_mut().inner.withdraw_permissions(&session);
-    assert!(protected(&client));
-    submit(&mut client, "manual draft")?;
-    assert_eq!(
-        client
-            .peer_mut()
-            .calls
-            .iter()
-            .filter(|op| **op == Operation::SessionPrompt)
-            .count(),
-        1
-    );
-    assert_eq!(client.peer_mut().inner.user_inputs(&session).len(), 1);
-    Ok(())
-}
-
-#[test]
 fn read_only_command_result_cancels_delayed_startup_without_touching_its_draft() -> Result {
     let (mut ui, backend, commands) = fixture();
     let before = draft(&ui);

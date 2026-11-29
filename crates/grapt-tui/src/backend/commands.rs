@@ -289,7 +289,7 @@ fn dispatch_normalized<C: Connection>(
         let mut literal = text.to_owned();
         literal.remove(start);
         let mut done = Completion::new(text);
-        submit(client, &literal, &mut done, defer_prompt);
+        submit(client, &literal, &mut done);
         // Keep the escape on refusal so Enter retries the same literal text.
         return Some(done);
     }
@@ -348,7 +348,7 @@ fn dispatch_normalized<C: Connection>(
         }
         Parsed::Diff => inspect_diff(client, command, &mut done),
         Parsed::Context => inspect_context(client, command, &mut done),
-        Parsed::Init => prepare_init(client, command, defer_prompt, &mut done),
+        Parsed::Init => prepare_init(client, command, &mut done),
         Parsed::Plugin => {
             plugin::run(client, text, &mut done);
         }
@@ -407,19 +407,14 @@ fn inspect_context<C: Connection>(client: &mut Client<C>, command: &str, done: &
     }
 }
 
-fn prepare_init<C: Connection>(
-    client: &mut Client<C>,
-    command: &str,
-    defer_prompt: bool,
-    done: &mut Completion,
-) {
+fn prepare_init<C: Connection>(client: &Client<C>, command: &str, done: &mut Completion) {
     if command != "/init" {
         done.notice =
             "Use /init to create repository guidance without replacing an existing AGENTS.md."
                 .into();
     } else {
         let prompt = INIT_PROMPT.trim_end();
-        submit(client, prompt, done, defer_prompt);
+        submit(client, prompt, done);
         if !done.consume {
             done.replacement = Some(prompt.into());
         }
@@ -458,24 +453,10 @@ fn side_question<C: Connection>(client: &mut Client<C>, text: &str, done: &mut C
     }
 }
 
-/// Use the ordinary first-prompt creation owner, only after a command has a task.
-fn submit<C: Connection>(
-    client: &mut Client<C>,
-    prompt: &str,
-    done: &mut Completion,
-    defer_prompt: bool,
-) {
-    if defer_prompt {
-        done.prepared_prompt = Some(prompt.to_owned());
-        return;
-    }
-    match client.create_draft_session() {
-        Ok(()) if matches!(client.launch_preset_ready(), Ok(false)) => {
-            done.prepared_prompt = Some(prompt.to_owned());
-        }
-        Ok(()) => done.finish(crate::launch::submit(client, prompt)),
-        Err(error) => done.notice = error,
-    }
+/// Hand a command's task to the submission owner, which creates the draft's
+/// Session and sends the prompt on the command lane.
+fn submit<C: Connection>(client: &Client<C>, prompt: &str, done: &mut Completion) {
+    done.prepared_prompt = Some(prompt.to_owned());
     done.session = client.selected().cloned();
 }
 
@@ -531,7 +512,7 @@ fn custom<C: Connection>(
     match crate::slash::expand::expand_with_paths(&row.template, args.trim(), row.claude.as_ref()) {
         Ok(prompt) => {
             if row.origin == grapt_client::wire::CommandOrigin::Builtin {
-                submit(client, &prompt, &mut done, defer_prompt);
+                submit(client, &prompt, &mut done);
             } else {
                 // Stage these exact bytes in the existing editor. No Session or
                 // provider input exists until the user closes the preview and

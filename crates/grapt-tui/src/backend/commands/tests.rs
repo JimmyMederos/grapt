@@ -247,7 +247,9 @@ fn prepared_with_bounds(session: bool, bounds: Bounds) -> TestResult<Client<Peer
     Ok(client)
 }
 fn run(client: &mut Client<Peer>, text: &str) -> TestResult<Completion> {
-    execute(client, text).ok_or_else(|| "command not recognized".into())
+    let done = execute(client, text).ok_or("command not recognized")?;
+    crate::backend::first_prompt::Submissions::send_staged(client, done)
+        .ok_or_else(|| "the staged prompt is still waiting".into())
 }
 
 mod export;
@@ -824,7 +826,9 @@ fn custom_preview_is_explicit_and_preserves_the_exact_task_without_a_session() -
     let task = done.replacement.take().ok_or("no staged task")?;
     client.refresh_commands();
     client.pump()?;
-    submit(&mut client, &task, &mut done, false);
+    submit(&client, &task, &mut done);
+    let done = crate::backend::first_prompt::Submissions::send_staged(&mut client, done)
+        .ok_or("the staged prompt is still waiting")?;
     assert!(done.consume);
     assert_eq!(client.peer_mut().prompts, ["Read first then second"]);
     Ok(())

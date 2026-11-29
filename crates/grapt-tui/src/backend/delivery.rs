@@ -1,7 +1,9 @@
-//! A prompt's delivery and an exact retry, run on the command lane. The open
-//! requests are re-read at the submission boundary before the prompt is
-//! sent, so a form settled elsewhere never leaves a stale block; a lost
-//! answer leaves the prompt held under its identity until a read confirms it.
+//! A prompt's delivery and an exact retry, run on the command lane, with the
+//! draft Session a first prompt creates and the queued follow-ups it sends.
+//! The open requests are re-read at the submission boundary before the
+//! prompt is sent, so a form settled elsewhere never leaves a stale block; a
+//! lost answer leaves the prompt held under its identity until a read
+//! confirms it.
 use super::{commands::Completion, step::Turn, CommandId};
 use grapt_api::u3a::PromptInputFileAttachmentDto;
 use grapt_client::{
@@ -215,4 +217,118 @@ impl Retry {
         };
         Self { result, ..self }
     }
+}
+
+/// A prompt waiting for the draft's Session to be created on the lane, and
+/// the command that started it.
+#[derive(Debug)]
+pub(super) struct Draft {
+    /// The Session selected when the prompt was staged; none while its
+    /// draft still needs one.
+    pub(super) session: Option<SessionWireId>,
+    pub(super) prompt: String,
+    pub(super) command: Option<Completion>,
+    pub(super) startup: bool,
+    pub(super) files: Vec<PromptInputFileAttachmentDto>,
+    pub(super) image: bool,
+    pub(super) origin: CommandId,
+}
+
+impl Draft {
+    /// Start creating the draft's Session: settled at once when it already
+    /// has one, or when it cannot be created now. A prompt staged for one
+    /// Session is never sent to another: if the selection moved while it
+    /// waited, it is kept unsent.
+    pub(super) fn begin<C: Connection>(self, client: &mut Client<C>) -> Turn<Self, Drafted> {
+        if client.selected() != self.session.as_ref() {
+            let notice = session_changed().to_string();
+            return Turn::Settle(Drafted {
+                draft: self,
+                result: Err(notice),
+            });
+        }
+        match client.prepare_draft_session() {
+            Ok(next) => Turn::Step(self, Ok(next)),
+            Err(notice) => Turn::Settle(Drafted {
+                draft: self,
+                result: Err(notice),
+            }),
+        }
+    }
+
+    pub(super) fn settle(self, done: Result<Done, ClientError>) -> Drafted {
+        Drafted {
+            draft: self,
+            result: done
+                .map(drop)
+                .map_err(grapt_client::client::draft_unfinished),
+        }
+    }
+
+    /// The prompt, bound for the Session its draft now has.
+    pub(super) fn bound(self, session: SessionWireId) -> Delivery {
+        let Self {
+            session: _,
+            prompt,
+            command,
+            startup,
+            files,
+            image,
+            origin,
+        } = self;
+        Delivery::new(session, prompt, command, startup, files, (image, origin))
+    }
+}
+
+/// What the draft's Session creation settled: the notice of a refusal.
+#[derive(Debug)]
+pub(super) struct Drafted {
+    pub(super) draft: Draft,
+    pub(super) result: Result<(), String>,
+}
+
+/// A queued follow-up sent on the lane, and what it settled.
+#[derive(Debug)]
+pub(super) struct Followup {
+    pub(super) origin: CommandId,
+    pub(super) session: SessionWireId,
+    pub(super) result: Result<(), ClientError>,
+}
+
+impl Followup {
+    /// Start sending a queued follow-up to its Session.
+    pub(super) fn begin<C: Connection>(
+        client: &mut Client<C>,
+        origin: CommandId,
+        request: &crate::followups::Request,
+    ) -> (Self, Result<Accepted, ClientError>) {
+        let next = client.prepare_prompt(
+            &request.session,
+            &request.text,
+            &request.files,
+            SubmissionOrigin::Followup,
+        );
+        let followup = Self {
+            origin,
+            session: request.session.clone(),
+            result: Ok(()),
+        };
+        (followup, next)
+    }
+
+    pub(super) fn settle(self, done: Result<Done, ClientError>) -> Self {
+        Self {
+            result: done.map(drop),
+            ..self
+        }
+    }
+}
+
+/// Everything submitted on the lane that settled, for the submission holders.
+#[derive(Debug, Default)]
+pub(super) struct Submitted {
+    pub(super) drafts: Vec<Drafted>,
+    pub(super) deliveries: Vec<Delivered>,
+    pub(super) retries: Vec<Retry>,
+    pub(super) followups: Vec<Followup>,
 }

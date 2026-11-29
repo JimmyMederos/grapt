@@ -3,7 +3,7 @@
 // Copyright 2025 OpenAI. Modified for the existing Session and command owners.
 use super::{
     commands,
-    delivery::{Delivered, Delivery, Retry},
+    delivery::{Delivered, Delivery, Draft, Drafted, Retry},
     Command, CommandId,
 };
 use crate::images::Settlement;
@@ -25,6 +25,8 @@ struct OperatorCommand {
 
 #[derive(Default)]
 pub(super) struct Submissions {
+    /// A prompt waiting for the lane to create its draft's Session.
+    drafting: Option<Draft>,
     /// A prompt held until its launch permissions are confirmed.
     prepared: Option<Delivery>,
     /// A prompt ready to send, waiting for the command lane.
@@ -39,7 +41,12 @@ pub(super) struct Submissions {
 
 impl Submissions {
     pub fn preparing(&self) -> bool {
-        self.prepared.is_some() || self.ready.is_some()
+        self.drafting.is_some() || self.prepared.is_some() || self.ready.is_some()
+    }
+
+    /// The prompt whose draft Session the lane creates next, if any.
+    pub fn take_drafting(&mut self) -> Option<Draft> {
+        self.drafting.take()
     }
 
     /// The prompt to send now, if any. One for a Session no longer selected
@@ -102,6 +109,7 @@ impl Submissions {
             return dispatched;
         }
         if startup || commands::submits_prompt(&text) {
+            // The latest page is already held: this move reads nothing.
             let movement = grapt_client::client::HistoryMove::Latest;
             dispatched.navigation = Some((
                 movement,
@@ -122,15 +130,17 @@ impl Submissions {
                         dispatched.notice = done.notice.clone();
                         self.image_result = rejected(image, origin);
                         self.command = Some((origin, done));
-                    } else if let Err(error) = client.create_draft_session() {
-                        done.notice = error;
-                        self.image_result = rejected(image, origin);
-                        self.command = Some((origin, done));
-                    } else if matches!(client.launch_preset_ready(), Ok(false)) {
-                        self.hold(client, prompt, Some(done), false, files, (image, origin));
                     } else {
-                        dispatched.notice =
-                            self.finish(client, prompt, Some(done), false, files, (image, origin));
+                        dispatched.notice = SUBMITTING.into();
+                        self.drafting = Some(Draft {
+                            session: client.selected().cloned(),
+                            prompt,
+                            command: Some(done),
+                            startup: false,
+                            files,
+                            image,
+                            origin,
+                        });
                     }
                 } else {
                     self.image_result = rejected(image, origin);
@@ -162,15 +172,38 @@ impl Submissions {
             dispatched.notice = image_conflict();
             return dispatched;
         }
-        if let Err(error) = client.create_draft_session() {
-            self.refuse(origin, (text, !startup), image);
-            dispatched.notice = error;
-        } else if matches!(client.launch_preset_ready(), Ok(false)) {
-            self.hold(client, text, None, startup, files, (image, origin));
-        } else {
-            dispatched.notice = self.finish(client, text, None, startup, files, (image, origin));
-        }
+        dispatched.notice = SUBMITTING.into();
+        self.drafting = Some(Draft {
+            session: client.selected().cloned(),
+            prompt: text,
+            command: None,
+            startup,
+            files,
+            image,
+            origin,
+        });
         dispatched
+    }
+
+    /// Settle a draft's Session creation the lane finished: the prompt
+    /// waits for its launch permissions, or is ready to send; a refusal
+    /// keeps the draft. Returns the notice.
+    pub fn drafted<C: Connection>(
+        &mut self,
+        client: &Client<C>,
+        Drafted { draft, result }: Drafted,
+    ) -> String {
+        match result {
+            Err(notice) => {
+                self.refuse_with(draft, notice.clone());
+                notice
+            }
+            Ok(()) if matches!(client.launch_preset_ready(), Ok(false)) => {
+                self.hold(client, draft);
+                "Preparing launch permissions; draft kept".into()
+            }
+            Ok(()) => self.finish(client, draft),
+        }
     }
 
     /// A prompt that will not be sent, and its image, settled for the
@@ -186,31 +219,11 @@ impl Submissions {
         self.retry_image.is_some() || client.has_unconfirmed_prompt()
     }
 
-    fn hold<C: Connection>(
-        &mut self,
-        client: &Client<C>,
-        prompt: String,
-        command: Option<commands::Completion>,
-        startup: bool,
-        files: Vec<grapt_api::u3a::PromptInputFileAttachmentDto>,
-        (image, origin): (bool, CommandId),
-    ) {
+    fn hold<C: Connection>(&mut self, client: &Client<C>, draft: Draft) {
         if let Some(session) = client.selected() {
-            let held = Delivery::new(
-                session.clone(),
-                prompt,
-                command,
-                startup,
-                files,
-                (image, origin),
-            );
-            self.prepared = Some(held);
+            self.prepared = Some(draft.bound(session.clone()));
         } else {
-            self.outcome = Some((
-                origin,
-                (command.map_or(prompt, |done| done.text), false, !startup),
-            ));
-            self.image_result = rejected(image, origin);
+            self.refuse_with(draft, ClientError::NoSelection.to_string());
         }
     }
 
@@ -378,25 +391,16 @@ impl Submissions {
                 done.view = None;
                 commands::mcp::complete(client, content, &mut done);
                 if let Some(prompt) = done.prepared_prompt.take() {
-                    if matches!(client.launch_preset_ready(), Ok(false)) {
-                        self.hold(
-                            client,
-                            prompt,
-                            Some(done),
-                            false,
-                            Vec::new(),
-                            (false, origin),
-                        );
-                        return Some("Preparing MCP content for submission".into());
-                    }
-                    return Some(self.finish(
-                        client,
+                    self.drafting = Some(Draft {
+                        session: client.selected().cloned(),
                         prompt,
-                        Some(done),
-                        false,
-                        Vec::new(),
-                        (false, origin),
-                    ));
+                        command: Some(done),
+                        startup: false,
+                        files: Vec::new(),
+                        image: false,
+                        origin,
+                    });
+                    return Some("Preparing MCP content for submission".into());
                 }
             }
             Err(error) => {
@@ -437,9 +441,34 @@ impl Submissions {
 
     /// Settle any held or ready prompt unsent.
     pub fn cancel_held(&mut self) {
+        if let Some(draft) = self.drafting.take() {
+            self.refuse_draft(draft);
+        }
         if let Some(held) = self.prepared.take().or_else(|| self.ready.take()) {
             self.refuse_held(held);
         }
+    }
+
+    /// A prompt that cannot be sent, settled unsent with `notice`: a
+    /// composer command keeps its own result, so its task stays editable.
+    fn refuse_with(&mut self, draft: Draft, notice: String) {
+        let Some(mut done) = draft.command else {
+            return self.refuse_draft(draft);
+        };
+        self.image_result = rejected(draft.image, draft.origin);
+        if done.view.is_none() {
+            done.view = Some(commands::View::Notice(notice.clone()));
+        }
+        done.notice = notice;
+        self.command = Some((draft.origin, done));
+    }
+
+    /// A prompt whose draft Session will not be created, settled unsent for
+    /// the command that started it.
+    fn refuse_draft(&mut self, draft: Draft) {
+        self.image_result = rejected(draft.image, draft.origin);
+        let text = draft.command.map_or(draft.prompt, |done| done.text);
+        self.outcome = Some((draft.origin, (text, false, !draft.startup)));
     }
 
     /// A held or ready prompt that will not be sent, settled for the
@@ -450,25 +479,13 @@ impl Submissions {
     }
 
     /// Ready a prompt for the command lane, which sends it.
-    fn finish<C: Connection>(
-        &mut self,
-        client: &Client<C>,
-        prompt: String,
-        command: Option<commands::Completion>,
-        startup: bool,
-        files: Vec<grapt_api::u3a::PromptInputFileAttachmentDto>,
-        (image, origin): (bool, CommandId),
-    ) -> String {
+    fn finish<C: Connection>(&mut self, client: &Client<C>, draft: Draft) -> String {
         let Some(session) = client.selected().cloned() else {
-            self.outcome = Some((
-                origin,
-                (command.map_or(prompt, |done| done.text), false, !startup),
-            ));
-            self.image_result = rejected(image, origin);
-            return ClientError::NoSelection.to_string();
+            let notice = ClientError::NoSelection.to_string();
+            self.refuse_with(draft, notice.clone());
+            return notice;
         };
-        let ready = Delivery::new(session, prompt, command, startup, files, (image, origin));
-        self.ready = Some(ready);
+        self.ready = Some(draft.bound(session));
         SUBMITTING.into()
     }
 
@@ -524,19 +541,57 @@ impl Submissions {
         (notice, started)
     }
 
-    /// Send a ready prompt as the command lane would, on the client's own
-    /// connection, and settle it: how a test runs a delivery without the lane.
+    /// Create a waiting draft's Session and send a ready prompt as the
+    /// command lane would, on the client's own connection, and settle them:
+    /// how a test runs a delivery without the lane.
     #[cfg(test)]
     pub fn send_ready<C: Connection>(&mut self, client: &mut Client<C>) -> Option<String> {
-        let ready = match self.take_ready(client)? {
-            Ok(ready) => ready,
-            Err(notice) => return Some(notice),
+        let mut notice = None;
+        if let Some(draft) = self.drafting.take() {
+            let first = draft.begin(client);
+            let drafted = super::step::run(client, first, |draft, _, done| {
+                super::step::Turn::Settle(draft.settle(done))
+            });
+            notice = Some(self.drafted(client, drafted));
+        }
+        let ready = match self.take_ready(client) {
+            None => return notice,
+            Some(Ok(ready)) => ready,
+            Some(Err(notice)) => return Some(notice),
         };
         let first = super::delivery::begin(client, ready);
         let delivered = super::step::run(client, first, |flow, client, done| {
             flow.advance(client, done)
         });
         Some(self.delivered(client, delivered).0)
+    }
+
+    /// Settle a composer command's staged prompt as a submission would: how
+    /// a test runs a command to its end without the lane. A prompt held for
+    /// its launch permissions leaves the command unsent.
+    #[cfg(test)]
+    pub fn send_staged<C: Connection>(
+        client: &mut Client<C>,
+        mut done: commands::Completion,
+    ) -> Option<commands::Completion> {
+        let Some(prompt) = done.prepared_prompt.take() else {
+            return Some(done);
+        };
+        let mut submissions = Self {
+            drafting: Some(Draft {
+                session: client.selected().cloned(),
+                prompt,
+                command: Some(done),
+                startup: false,
+                files: Vec::new(),
+                image: false,
+                origin: CommandId::TEST,
+            }),
+            ..Self::default()
+        };
+        submissions.send_ready(client);
+        let held = submissions.prepared.take().and_then(|held| held.command);
+        submissions.command.take().map(|(_, done)| done).or(held)
     }
 
     /// Settle a retry the lane finished. A retry that may not clear the
@@ -577,7 +632,7 @@ impl Submissions {
 
 /// `session` if a prompt for it may have started work there: it was
 /// accepted, an earlier one was confirmed, or one is still unconfirmed.
-fn started_on<C: Connection, T>(
+pub(super) fn started_on<C: Connection, T>(
     client: &Client<C>,
     session: &SessionWireId,
     result: &Result<T, ClientError>,

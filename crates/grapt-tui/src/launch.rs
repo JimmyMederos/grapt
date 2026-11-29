@@ -102,22 +102,5 @@ pub fn protected<C: Connection>(client: &Client<C>) -> bool {
     client.permissions().iter().any(|ask| ask.live) || !client.forms().is_empty()
 }
 
-/// Recheck outstanding requests at the submission boundary. A form settled
-/// elsewhere must not leave R holding a stale permanent submission block.
-/// A prompt the command lane sends makes the same checks as prepared steps.
-pub fn submit<C: Connection>(client: &mut Client<C>, text: &str) -> Result<(), ClientError> {
-    if !client.launch_preset_ready()? {
-        return Err(ClientError::Preset(
-            "Preparing launch permissions; draft kept".into(),
-        ));
-    }
-    client.refresh_permissions()?;
-    client.refresh_forms()?;
-    if protected(client) {
-        return Err(ClientError::SelectionIncomplete);
-    }
-    client.submit_prompt(text)
-}
-
 #[cfg(test)]
 mod tests;

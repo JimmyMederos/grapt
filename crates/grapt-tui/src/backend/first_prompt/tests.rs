@@ -477,7 +477,6 @@ fn failed_or_malformed_policy_readback_keeps_the_first_draft_unsent() -> TestRes
         let notice = failure.ok_or("readback failure notice")?;
         assert_ne!(notice, "Connected");
         assert!(!ready(&client, crate::launch::Readiness::Ready));
-        assert!(crate::launch::submit(&mut client, "readback task").is_err());
         assert!(client.peer_mut().prompts.is_empty());
     }
     Ok(())
@@ -690,14 +689,16 @@ fn a_command_prompt_held_for_launch_permissions_keeps_its_prepared_files() -> Te
         {"uri":"data:image/png;base64,AA==", "name":"resource.png"}
     ]))?;
     let mut submissions = Submissions::default();
-    submissions.hold(
-        &client,
-        "MCP user context".into(),
-        Some(done),
-        false,
-        Vec::new(),
-        (false, CommandId::TEST),
-    );
+    let draft = crate::backend::delivery::Draft {
+        session: client.selected().cloned(),
+        prompt: "MCP user context".into(),
+        command: Some(done),
+        startup: false,
+        files: Vec::new(),
+        image: false,
+        origin: CommandId::TEST,
+    };
+    submissions.hold(&client, draft);
     assert!(submissions.preparing(), "the prompt waits for its policy");
     client.peer_mut().release = true;
     for _ in 0..4 {
@@ -873,5 +874,28 @@ fn an_accepted_command_prompt_stays_sent_after_the_selection_moves() -> TestResu
     assert!(!done.keep_for(Some(&other)));
     assert!(done.consume, "an accepted prompt became a kept draft");
     assert!(!done.notice.contains("draft kept"), "{}", done.notice);
+    Ok(())
+}
+
+#[test]
+fn a_prompt_staged_for_one_session_is_never_sent_to_another() -> TestResult {
+    let mut client = client()?;
+    let staged_for = client.create_session()?;
+    let mut submissions = Submissions::default();
+    submissions.submit(
+        &mut client,
+        "for the first session".into(),
+        false,
+        CommandId::TEST,
+    );
+    assert!(submissions.preparing());
+    // A Session open settles while the prompt waits for the lane.
+    assert_ne!(client.create_session()?, staged_for);
+    submissions.send_ready(&mut client);
+    assert!(client.peer_mut().prompts.is_empty());
+    assert_eq!(
+        submissions.outcome.map(|(_, outcome)| outcome),
+        Some(("for the first session".into(), false, true))
+    );
     Ok(())
 }

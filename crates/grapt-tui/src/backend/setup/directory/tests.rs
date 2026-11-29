@@ -167,3 +167,42 @@ fn selecting_a_session_cancels_both_delayed_directory_success_and_refusal(
     }
     Ok(())
 }
+
+#[test]
+fn a_draft_created_over_a_live_catalog_keeps_its_choices_without_a_cache(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // A file where the profile directory should be, inside a directory
+    // made for this test: no cache can be read or written under it.
+    let private = crate::test_support::Profile::new()?;
+    let path = private.0.join("profile");
+    std::fs::write(&path, b"not a directory")?;
+    let mut client = Client::new(
+        Peer {
+            inner: ContractDouble::new(),
+            pending: false,
+            fail: false,
+            writes: 0,
+        },
+        Bounds::PRODUCTION,
+    );
+    client.set_catalog_profile(&path);
+    let mut directory = Directory::new("/work/project-a".into());
+    while directory.advance(&mut client).is_none() {}
+    for _ in 0..3 {
+        client.pump()?;
+    }
+    let agent = client.agents().first().ok_or("live agent")?.id.clone();
+    let model = client.models().first().ok_or("live model")?.clone();
+    client.select_agent(&agent)?;
+    client.select_model(&model)?;
+    assert!(client.ready_to_chat());
+    let mut submissions = crate::backend::first_prompt::Submissions::default();
+    let id = crate::backend::CommandId::TEST;
+    submissions.submit(&mut client, "first task".into(), false, id);
+    submissions.send_ready(&mut client);
+    assert!(client.selected().is_some());
+    assert!(client.ready_to_chat(), "the draft's choices were dropped");
+    assert_eq!(client.peer_mut().writes, 2, "create, then the prompt");
+    assert!(matches!(submissions.outcome, Some((_, (_, true, true)))));
+    Ok(())
+}

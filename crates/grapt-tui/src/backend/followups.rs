@@ -1,5 +1,5 @@
 //! Queue admission shares Client's existing stable input identity and retry owner.
-use super::CommandId;
+use super::{delivery::Followup, CommandId};
 use crate::followups::{Custody, Request};
 use grapt_client::{wire::SessionWireId, Client, ClientError, Connection};
 
@@ -12,35 +12,52 @@ pub(super) struct Submissions {
 }
 
 impl Submissions {
-    pub fn submit<C: Connection>(
+    /// Why `request` cannot be sent now, settled refused for `origin`; none
+    /// when the lane may send it.
+    pub fn refuse<C: Connection>(
         &mut self,
-        client: &mut Client<C>,
-        request: Request,
-        ready: bool,
-        origin: CommandId,
-    ) -> Result<(), ClientError> {
-        let result = if !ready || client.selected() != Some(&request.session) {
-            Err(ClientError::NotOffered {
+        client: &Client<C>,
+        request: &Request,
+        (ready, origin): (bool, CommandId),
+    ) -> Option<ClientError> {
+        let refusal = if !ready || client.selected() != Some(&request.session) {
+            ClientError::NotOffered {
                 what: "Session changed or is not ready; queued follow-up kept",
-            })
+            }
         } else if client.has_unconfirmed_prompt() {
-            Err(ClientError::UnconfirmedEdit)
+            ClientError::UnconfirmedEdit
         } else {
-            client.submit_queued_prompt(&request.text, &request.files)
+            return None;
         };
+        self.result = Some((origin, Custody::Refused));
+        Some(refusal)
+    }
+
+    /// Settle a follow-up the lane sent: an unconfirmed one keeps its
+    /// command until a later read confirms it. Also returns its Session if
+    /// the follow-up may have started work there.
+    pub fn settled<C: Connection>(
+        &mut self,
+        client: &Client<C>,
+        Followup {
+            origin,
+            session,
+            result,
+        }: Followup,
+    ) -> (Result<(), ClientError>, Option<SessionWireId>) {
+        let started = super::first_prompt::started_on(client, &session, &result);
+        // Whatever cut the confirmation short, a follow-up the client still
+        // holds under its identity stays unconfirmed, never refused.
         let custody = if result.is_ok() {
             Custody::Accepted
-        } else if client.selected() == Some(&request.session)
-            && client.has_unconfirmed_prompt()
-            && matches!(&result, Err(ClientError::Unconfirmed))
-        {
-            self.retry = Some((request.session, origin));
+        } else if client.holds_unconfirmed(&session) {
+            self.retry = Some((session, origin));
             Custody::Unconfirmed
         } else {
             Custody::Refused
         };
         self.result = Some((origin, custody));
-        result
+        (result, started)
     }
 
     pub fn reconcile<C: Connection>(&mut self, client: &Client<C>) -> bool {

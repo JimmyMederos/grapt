@@ -167,8 +167,14 @@ fn review_ledger_an_unconfirmed_followup_keeps_its_origin_when_reconciliation_ac
     let mut results = Results::default();
     assert!(results
         .followups
-        .submit(&mut client, request, true, id)
-        .is_err());
+        .refuse(&client, &request, (true, id))
+        .is_none());
+    let (followup, first) = crate::backend::delivery::Followup::begin(&mut client, id, &request);
+    let turn = crate::backend::step::Turn::Step(followup, first);
+    let followup = crate::backend::step::run(&mut client, turn, |followup, _, done| {
+        crate::backend::step::Turn::Settle(followup.settle(done))
+    });
+    assert!(results.followups.settled(&client, followup).0.is_err());
     assert!(client.has_unconfirmed_prompt());
     results.collect();
     let first = results.ledger.take();
@@ -189,6 +195,46 @@ fn review_ledger_an_unconfirmed_followup_keeps_its_origin_when_reconciliation_ac
         final_result[0].id, id,
         "reconciliation must retain the original command identity"
     );
+    Ok(())
+}
+
+#[test]
+fn a_followup_whose_confirmation_was_cut_short_stays_unconfirmed() -> Result {
+    let mut client = client()?;
+    let session = client.selected().ok_or("session")?.clone();
+    client
+        .peer_mut()
+        .set_fault(Fault::PromptReplyLostUnconfirmed);
+    let request = crate::followups::Request {
+        session,
+        text: "followup task".into(),
+        files: vec![],
+    };
+    let (id, _) = Handoff::default().envelope(Command::Followup(request.clone()));
+    let mut results = Results::default();
+    let (followup, first) = crate::backend::delivery::Followup::begin(&mut client, id, &request);
+    // The prompt's answer is lost; the reconnect then cuts its confirmation
+    // read short, as a revoked attachment settles the lane's step.
+    let Ok(grapt_client::Accepted::Next(call)) = first else {
+        return Err("no prompt step".into());
+    };
+    let lost = grapt_client::TransportError::AfterSend {
+        reason: "lost".into(),
+    };
+    assert!(matches!(
+        client.accept(call, Err(lost)),
+        Ok(grapt_client::Accepted::Next(_))
+    ));
+    let reconnected = grapt_client::TransportError::Unavailable {
+        reason: "reconnected".into(),
+    };
+    let followup = followup.settle(Err(reconnected.into()));
+    assert!(results.followups.settled(&client, followup).0.is_err());
+    results.collect();
+    assert!(matches!(
+        results.ledger.take()[0].outcome,
+        Outcome::Followup(crate::followups::Custody::Unconfirmed)
+    ));
     Ok(())
 }
 
