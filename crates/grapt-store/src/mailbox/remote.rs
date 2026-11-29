@@ -5,7 +5,8 @@
 use super::record::{decode_record, encode_record, push_field, Reader};
 use super::{decode_row, decode_row_checked, next_seq, StoredRow};
 use crate::governed::{GovernedTable, GovernedTransaction};
-use crate::{EventStore, MailboxAdmitted, WriteError, MAX_MAILBOX_PAGE_MESSAGES};
+use crate::write_error::WriteError;
+use crate::{MailboxAdmitted, MAX_MAILBOX_PAGE_MESSAGES};
 use grapt_types::remote_mail::ack::{DeliveryAdmissionAck, DeliveryAdmissionAckParts};
 use grapt_types::remote_mail::*;
 use grapt_types::{
@@ -216,11 +217,11 @@ fn refusal(reason: impl Into<String>) -> WriteError {
     }
 }
 mod codec;
-mod presentation;
+pub(crate) mod presentation;
 pub mod progress;
 mod read_budget;
-mod recent;
-mod wake;
+pub(crate) mod recent;
+pub(crate) mod wake;
 pub(super) use codec::Check;
 use codec::{
     decode_checked, digest, encode, immutable_bytes, local_id, sender_address, validate_edges,
@@ -347,444 +348,410 @@ fn required_record(
     read_record(conn, &stored)
 }
 
-impl EventStore {
-    /// Commit message and exact delivery debt together, before any remote ACK.
-    pub fn admit_remote_mailbox(
-        &mut self,
-        expected: &RemoteMailboxScope,
-        input: &RemoteMailboxInput,
-    ) -> Result<RemoteMailboxAdmission, WriteError> {
-        let tx = self.governed_transaction()?;
-        let result = Self::admit_remote_mailbox_within(&tx, expected, input)?;
-        tx.commit()?.discard();
-        Ok(result)
-    }
-    #[expect(clippy::too_many_lines, reason = "legacy")]
-    pub fn admit_remote_mailbox_within(
-        tx: &GovernedTransaction<'_>,
-        expected: &RemoteMailboxScope,
-        input: &RemoteMailboxInput,
-    ) -> Result<RemoteMailboxAdmission, WriteError> {
-        if &input.scope != expected {
-            return Err(refusal(
-                "incoming remote scope does not match the separately authenticated binding",
-            ));
-        }
-        if input.protocol.as_str() != "remote-seat-mail-transport/v1" {
-            return Err(refusal("unsupported remote mailbox protocol"));
-        }
-        let mut input_bytes = input.body.len_bytes().saturating_add(8192);
-        for reference in &input.refs {
-            input_bytes = input_bytes.saturating_add(reference.len().saturating_add(4));
-            if reference.is_empty() || input_bytes > MAX_REMOTE_MAIL_RECORD_BYTES {
-                return Err(refusal("invalid or oversized remote references"));
-            }
-        }
-        let id = local_id(expected, &input.source_message)?;
-        let existing = bounded_read_row(tx, id.as_str())?;
-        let original = match &existing {
-            Some(stored) => Some(read_record(tx, stored)?),
-            None => None,
-        };
-        let seq = match &original {
-            Some(row) => row.ack().local_admission(),
-            None => next_seq(tx, &expected.recipient)?,
-        };
-        let cursor = original
+fn build_remote_admission_record(
+    expected: &RemoteMailboxScope,
+    input: &RemoteMailboxInput,
+    id: &MailboxMessageId,
+    seq: MailboxAdmissionSeq,
+    cursor: &ExclusiveSourceCursor,
+) -> Result<(SeatMailboxMessage, Metadata), WriteError> {
+    let message = SeatMailboxMessage::new(
+        input.protocol.clone(),
+        id.clone(),
+        sender_address(expected, &input.sender)?,
+        expected.recipient.clone(),
+        input.kind.clone(),
+        input.body.clone(),
+        input
+            .supersedes
             .as_ref()
-            .map(|row| row.ack().source_cursor())
-            .unwrap_or(&input.source_cursor);
-        let message = SeatMailboxMessage::new(
-            input.protocol.clone(),
-            id.clone(),
-            sender_address(expected, &input.sender)?,
-            expected.recipient.clone(),
-            input.kind.clone(),
-            input.body.clone(),
-            input
-                .supersedes
-                .as_ref()
-                .map(|source| local_id(expected, source))
-                .transpose()?,
-            MailboxSourceCursor::new(cursor.as_str())
-                .ok_or_else(|| refusal("empty source cursor"))?,
-        )
-        .map_err(|e| refusal(e.to_string()))?;
-        let provisional = DeliveryAdmissionAck::new(DeliveryAdmissionAckParts {
-            ack_id: DeliveryAdmissionAckId::try_new("pending")
-                .map_err(|e| refusal(e.to_string()))?,
-            source_binding: input.source_binding.clone(),
-            projects: expected.projects.clone(),
-            source_message: input.source_message.clone(),
-            source_cursor: cursor.clone(),
-            recipient: expected.recipient.clone(),
-            local_message: id.clone(),
-            local_admission: seq,
-            canonical_message_digest: MailboxMessageDigest::try_new("pending")
-                .map_err(|e| refusal(e.to_string()))?,
-            protocol: input.protocol.clone(),
-        });
-        let mut metadata = Metadata {
-            scope: expected.clone(),
-            ack: provisional,
-            source_created: input.source_created.clone(),
-            sender: input.sender.clone(),
-            refs: input.refs.clone(),
-            supersedes: input.supersedes.clone(),
-            superseded_by: input.superseded_by.clone(),
-            archive: input.archive,
-            attention: input.attention,
-            primary_witnessed: false,
-            projection: None,
-        };
-        if metadata.refs.iter().any(String::is_empty) {
-            return Err(refusal("empty remote reference"));
-        }
-        validate_edges(&metadata).map_err(refusal)?;
-        let canonical_message_digest = digest(&message, &metadata)?;
-        metadata.ack = DeliveryAdmissionAck::new(DeliveryAdmissionAckParts {
-            ack_id: DeliveryAdmissionAckId::try_new(format!("delivery:{}", id.as_str()))
-                .map_err(|e| refusal(e.to_string()))?,
-            source_binding: input.source_binding.clone(),
-            projects: expected.projects.clone(),
-            source_message: input.source_message.clone(),
-            source_cursor: cursor.clone(),
-            recipient: expected.recipient.clone(),
-            local_message: id.clone(),
-            local_admission: seq,
-            canonical_message_digest,
-            protocol: input.protocol.clone(),
-        });
-        let admitted = if let Some(original) = original {
-            if original.scope() != expected
-                || immutable_bytes(&original.message, &original.metadata)
-                    != immutable_bytes(&message, &metadata)
-            {
-                return Err(WriteError::MailboxConflict {
-                    message: id.as_str().into(),
-                });
-            }
-            if matches!(
-                original.metadata.archive,
-                SourceArchiveDisposition::Archived(_)
-            ) && metadata.archive == SourceArchiveDisposition::Active
-            {
-                metadata.archive = original.metadata.archive;
-            }
-            if metadata.superseded_by.is_none() {
-                metadata.superseded_by = original.metadata.superseded_by.clone();
-            }
-            metadata.ack = original.metadata.ack;
-            metadata.primary_witnessed = original.metadata.primary_witnessed;
-            metadata.projection = original.metadata.projection;
-            MailboxAdmitted::Idempotent { seq }
-        } else {
-            MailboxAdmitted::Admitted { seq }
-        };
-        let bytes = encode(&message, &metadata);
-        if bytes.len() > MAX_REMOTE_MAIL_RECORD_BYTES {
-            return Err(refusal("remote record exceeds its durable byte ceiling"));
-        }
-        if existing.is_some() {
-            tx.gate().execute(
-                tx,
-                GovernedTable::MailboxMessage,
-                "UPDATE mailbox_message SET record_bytes = ?1 WHERE message_id = ?2",
-                rusqlite::params![bytes, id.as_str()],
-            )?;
-        } else {
-            let seq_db = i64::try_from(seq.value())
-                .map_err(|_| refusal("remote admission sequence exhausted"))?;
-            tx.gate().execute(tx, GovernedTable::MailboxMessage, "INSERT INTO mailbox_message (message_id,recipient,admission_seq,kind,supersedes,source_acknowledged,consumed,record_bytes) VALUES (?1,?2,?3,?4,?5,0,0,?6)", rusqlite::params![id.as_str(), expected.recipient.as_str(), seq_db, message.kind().as_str(), message.supersedes().map(|target| target.as_str()), bytes])?;
-        }
-        Ok(RemoteMailboxAdmission {
-            admitted,
-            ack: metadata.ack,
-        })
+            .map(|source| local_id(expected, source))
+            .transpose()?,
+        MailboxSourceCursor::new(cursor.as_str()).ok_or_else(|| refusal("empty source cursor"))?,
+    )
+    .map_err(|e| refusal(e.to_string()))?;
+    let provisional = DeliveryAdmissionAck::new(DeliveryAdmissionAckParts {
+        ack_id: DeliveryAdmissionAckId::try_new("pending").map_err(|e| refusal(e.to_string()))?,
+        source_binding: input.source_binding.clone(),
+        projects: expected.projects.clone(),
+        source_message: input.source_message.clone(),
+        source_cursor: cursor.clone(),
+        recipient: expected.recipient.clone(),
+        local_message: id.clone(),
+        local_admission: seq,
+        canonical_message_digest: MailboxMessageDigest::try_new("pending")
+            .map_err(|e| refusal(e.to_string()))?,
+        protocol: input.protocol.clone(),
+    });
+    let mut metadata = Metadata {
+        scope: expected.clone(),
+        ack: provisional,
+        source_created: input.source_created.clone(),
+        sender: input.sender.clone(),
+        refs: input.refs.clone(),
+        supersedes: input.supersedes.clone(),
+        superseded_by: input.superseded_by.clone(),
+        archive: input.archive,
+        attention: input.attention,
+        primary_witnessed: false,
+        projection: None,
+    };
+    if metadata.refs.iter().any(String::is_empty) {
+        return Err(refusal("empty remote reference"));
     }
-    /// Caller supplies the strict port's witnessed success with original coordinates.
-    pub fn settle_remote_mailbox_delivery(
-        &mut self,
-        expected: &RemoteMailboxScope,
-        ack: &DeliveryAdmissionAck,
-        projection: Option<SecondaryProjectionState>,
-    ) -> Result<(), WriteError> {
-        let tx = self.governed_transaction()?;
-        Self::settle_remote_mailbox_delivery_within(&tx, expected, ack, projection)?;
-        tx.commit()?.discard();
-        Ok(())
+    validate_edges(&metadata).map_err(refusal)?;
+    let canonical_message_digest = digest(&message, &metadata)?;
+    metadata.ack = DeliveryAdmissionAck::new(DeliveryAdmissionAckParts {
+        ack_id: DeliveryAdmissionAckId::try_new(format!("delivery:{}", id.as_str()))
+            .map_err(|e| refusal(e.to_string()))?,
+        source_binding: input.source_binding.clone(),
+        projects: expected.projects.clone(),
+        source_message: input.source_message.clone(),
+        source_cursor: cursor.clone(),
+        recipient: expected.recipient.clone(),
+        local_message: id.clone(),
+        local_admission: seq,
+        canonical_message_digest,
+        protocol: input.protocol.clone(),
+    });
+    Ok((message, metadata))
+}
+
+pub(crate) fn admit_remote_mailbox_within(
+    tx: &GovernedTransaction<'_>,
+    expected: &RemoteMailboxScope,
+    input: &RemoteMailboxInput,
+) -> Result<RemoteMailboxAdmission, WriteError> {
+    if &input.scope != expected {
+        return Err(refusal(
+            "incoming remote scope does not match the separately authenticated binding",
+        ));
     }
-    pub fn settle_remote_mailbox_delivery_within(
-        tx: &GovernedTransaction<'_>,
-        expected: &RemoteMailboxScope,
-        ack: &DeliveryAdmissionAck,
-        projection: Option<SecondaryProjectionState>,
-    ) -> Result<(), WriteError> {
-        let mut record = require(tx, expected, ack.local_message())?;
-        if !record.ack().is_exact_repeat_of(ack) {
-            return Err(refusal(
-                "remote ACK settlement does not match every original coordinate",
-            ));
+    if input.protocol.as_str() != "remote-seat-mail-transport/v1" {
+        return Err(refusal("unsupported remote mailbox protocol"));
+    }
+    let mut input_bytes = input.body.len_bytes().saturating_add(8192);
+    for reference in &input.refs {
+        input_bytes = input_bytes.saturating_add(reference.len().saturating_add(4));
+        if reference.is_empty() || input_bytes > MAX_REMOTE_MAIL_RECORD_BYTES {
+            return Err(refusal("invalid or oversized remote references"));
         }
-        record.metadata.primary_witnessed = true;
-        // An unmeasured receipt cannot erase a previously measured repair debt.
-        // The real adapter requires a measurement; the fake may leave it absent.
-        if projection.is_some() {
-            record.metadata.projection = projection;
+    }
+    let id = local_id(expected, &input.source_message)?;
+    let existing = bounded_read_row(tx, id.as_str())?;
+    let original = match &existing {
+        Some(stored) => Some(read_record(tx, stored)?),
+        None => None,
+    };
+    let seq = match &original {
+        Some(row) => row.ack().local_admission(),
+        None => next_seq(tx, &expected.recipient)?,
+    };
+    let cursor = original
+        .as_ref()
+        .map(|row| row.ack().source_cursor())
+        .unwrap_or(&input.source_cursor);
+    let (message, mut metadata) = build_remote_admission_record(expected, input, &id, seq, cursor)?;
+    let admitted = if let Some(original) = original {
+        if original.scope() != expected
+            || immutable_bytes(&original.message, &original.metadata)
+                != immutable_bytes(&message, &metadata)
+        {
+            return Err(WriteError::MailboxConflict {
+                message: id.as_str().into(),
+            });
         }
-        let bytes = encode(&record.message, &record.metadata);
+        if matches!(
+            original.metadata.archive,
+            SourceArchiveDisposition::Archived(_)
+        ) && metadata.archive == SourceArchiveDisposition::Active
+        {
+            metadata.archive = original.metadata.archive;
+        }
+        if metadata.superseded_by.is_none() {
+            metadata.superseded_by = original.metadata.superseded_by.clone();
+        }
+        metadata.ack = original.metadata.ack;
+        metadata.primary_witnessed = original.metadata.primary_witnessed;
+        metadata.projection = original.metadata.projection;
+        MailboxAdmitted::Idempotent { seq }
+    } else {
+        MailboxAdmitted::Admitted { seq }
+    };
+    let bytes = encode(&message, &metadata);
+    if bytes.len() > MAX_REMOTE_MAIL_RECORD_BYTES {
+        return Err(refusal("remote record exceeds its durable byte ceiling"));
+    }
+    if existing.is_some() {
         tx.gate().execute(
             tx,
             GovernedTable::MailboxMessage,
-            "UPDATE mailbox_message SET source_acknowledged=1, record_bytes=?1 WHERE message_id=?2",
-            rusqlite::params![bytes, ack.local_message().as_str()],
+            "UPDATE mailbox_message SET record_bytes = ?1 WHERE message_id = ?2",
+            rusqlite::params![bytes, id.as_str()],
         )?;
-        Ok(())
+    } else {
+        let seq_db = i64::try_from(seq.value())
+            .map_err(|_| refusal("remote admission sequence exhausted"))?;
+        tx.gate().execute(tx, GovernedTable::MailboxMessage, "INSERT INTO mailbox_message (message_id,recipient,admission_seq,kind,supersedes,source_acknowledged,consumed,record_bytes) VALUES (?1,?2,?3,?4,?5,0,0,?6)", rusqlite::params![id.as_str(), expected.recipient.as_str(), seq_db, message.kind().as_str(), message.supersedes().map(|target| target.as_str()), bytes])?;
     }
-    pub fn consume_remote_mailbox(
-        &mut self,
-        expected: &RemoteMailboxScope,
-        id: &MailboxMessageId,
-    ) -> Result<(), WriteError> {
-        let tx = self.governed_transaction()?;
-        Self::consume_remote_mailbox_within(&tx, expected, id)?;
-        tx.commit()?.discard();
-        Ok(())
+    Ok(RemoteMailboxAdmission {
+        admitted,
+        ack: metadata.ack,
+    })
+}
+
+pub(crate) fn settle_remote_mailbox_delivery_within(
+    tx: &GovernedTransaction<'_>,
+    expected: &RemoteMailboxScope,
+    ack: &DeliveryAdmissionAck,
+    projection: Option<SecondaryProjectionState>,
+) -> Result<(), WriteError> {
+    let mut record = require(tx, expected, ack.local_message())?;
+    if !record.ack().is_exact_repeat_of(ack) {
+        return Err(refusal(
+            "remote ACK settlement does not match every original coordinate",
+        ));
     }
-    /// Compose consumption with the existing conversation/window commit.
-    /// Handler acceptance alone is not a durable notification receipt.
-    pub fn consume_remote_mailbox_within(
-        tx: &GovernedTransaction<'_>,
-        expected: &RemoteMailboxScope,
-        id: &MailboxMessageId,
-    ) -> Result<crate::MailboxConsumed, WriteError> {
-        let record = require(tx, expected, id)?;
-        if record.consumed {
-            return Ok(crate::MailboxConsumed::AlreadyConsumed);
+    record.metadata.primary_witnessed = true;
+    // An unmeasured receipt cannot erase a previously measured repair debt.
+    // The real adapter requires a measurement; the fake may leave it absent.
+    if projection.is_some() {
+        record.metadata.projection = projection;
+    }
+    let bytes = encode(&record.message, &record.metadata);
+    tx.gate().execute(
+        tx,
+        GovernedTable::MailboxMessage,
+        "UPDATE mailbox_message SET source_acknowledged=1, record_bytes=?1 WHERE message_id=?2",
+        rusqlite::params![bytes, ack.local_message().as_str()],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn consume_remote_mailbox_within(
+    tx: &GovernedTransaction<'_>,
+    expected: &RemoteMailboxScope,
+    id: &MailboxMessageId,
+) -> Result<crate::MailboxConsumed, WriteError> {
+    let record = require(tx, expected, id)?;
+    if record.consumed {
+        return Ok(crate::MailboxConsumed::AlreadyConsumed);
+    }
+    if !record.actionable() {
+        return Err(refusal(
+            "quiet, archived or superseded remote mail cannot be promoted",
+        ));
+    }
+    tx.gate().execute(
+        tx,
+        GovernedTable::MailboxMessage,
+        "UPDATE mailbox_message SET consumed=1 WHERE message_id=?1",
+        [id.as_str()],
+    )?;
+    Ok(crate::MailboxConsumed::Consumed)
+}
+
+pub(crate) fn read_remote_mailbox(
+    conn: &rusqlite::Connection,
+    expected: &RemoteMailboxScope,
+    after: MailboxCursor,
+    limit: usize,
+    max_bytes: usize,
+) -> Result<RemoteMailboxPage, WriteError> {
+    read_remote_mailbox_selected(
+        conn,
+        expected,
+        after,
+        (limit, max_bytes),
+        ScopeSelection::Origin,
+        HistoryRows::All,
+    )
+}
+
+pub(crate) fn read_remote_mailbox_for_binding(
+    conn: &rusqlite::Connection,
+    binding: &RemoteMailboxScope,
+    after: MailboxCursor,
+    limit: usize,
+    max_bytes: usize,
+) -> Result<RemoteMailboxPage, WriteError> {
+    read_remote_mailbox_for_binding_rows(conn, binding, after, limit, max_bytes, HistoryRows::All)
+}
+
+pub(crate) fn read_remote_mailbox_for_binding_rows(
+    conn: &rusqlite::Connection,
+    binding: &RemoteMailboxScope,
+    after: MailboxCursor,
+    limit: usize,
+    max_bytes: usize,
+    rows: HistoryRows,
+) -> Result<RemoteMailboxPage, WriteError> {
+    read_remote_mailbox_selected(
+        conn,
+        binding,
+        after,
+        (limit, max_bytes),
+        ScopeSelection::Binding,
+        rows,
+    )
+}
+
+fn read_remote_mailbox_selected(
+    conn: &rusqlite::Connection,
+    expected: &RemoteMailboxScope,
+    after: MailboxCursor,
+    (limit, max_bytes): (usize, usize),
+    selection: ScopeSelection,
+    which: HistoryRows,
+) -> Result<RemoteMailboxPage, WriteError> {
+    if limit == 0 || max_bytes == 0 {
+        return Err(refusal("remote page bounds must be positive"));
+    }
+    let limit = limit.min(MAX_MAILBOX_PAGE_MESSAGES);
+    let (sql, check) = which.select(false);
+    let mut statement = conn.prepare_cached(&sql)?;
+    let mut rows = statement.query(rusqlite::params![
+        expected.recipient.as_str(),
+        i64::try_from(after.value()).unwrap_or(i64::MAX),
+        i64::try_from(limit + 1).unwrap_or(i64::MAX)
+    ])?;
+    let mut records = Vec::new();
+    let mut scanned = 0;
+    let mut decoded_bytes = 0usize;
+    let mut last = None;
+    let mut more = false;
+    while let Some(row) = rows.next()? {
+        let stored = bounded_row(row)?;
+        let (_, seq) = decode_row_checked(&stored, check)?;
+        if scanned == limit || decoded_bytes.saturating_add(stored.record_bytes.len()) > max_bytes {
+            if scanned == 0 {
+                return Err(refusal(
+                    "one remote recovery row exceeds the current page byte bound",
+                ));
+            }
+            more = true;
+            break;
         }
-        if !record.actionable() {
-            return Err(refusal(
-                "quiet, archived or superseded remote mail cannot be promoted",
-            ));
+        scanned += 1;
+        decoded_bytes += stored.record_bytes.len();
+        last = Some(seq);
+        if stored.record_bytes.starts_with(TAG) {
+            let record = read_record_budgeted(conn, &stored, None, check)?;
+            if selection.matches(expected, record.scope()) {
+                records.push(record);
+            }
         }
-        tx.gate().execute(
-            tx,
-            GovernedTable::MailboxMessage,
-            "UPDATE mailbox_message SET consumed=1 WHERE message_id=?1",
-            [id.as_str()],
-        )?;
-        Ok(crate::MailboxConsumed::Consumed)
     }
-    pub fn read_remote_mailbox(
-        &self,
-        expected: &RemoteMailboxScope,
-        after: MailboxCursor,
-        limit: usize,
-        max_bytes: usize,
-    ) -> Result<RemoteMailboxPage, WriteError> {
-        self.read_remote_mailbox_selected(
-            expected,
-            after,
-            (limit, max_bytes),
-            ScopeSelection::Origin,
-            HistoryRows::All,
-        )
+    Ok(RemoteMailboxPage {
+        records,
+        next_after: if more {
+            last.map(MailboxCursor::after)
+        } else {
+            None
+        },
+        decoded_bytes,
+    })
+}
+
+pub(crate) fn remote_mailbox_checkpoint_page(
+    conn: &rusqlite::Connection,
+    expected: &RemoteMailboxScope,
+    before: Option<MailboxAdmissionSeq>,
+    limit: usize,
+    max_bytes: usize,
+) -> Result<RemoteMailboxCheckpointPage, WriteError> {
+    remote_mailbox_checkpoint_selected(
+        conn,
+        expected,
+        before,
+        limit,
+        max_bytes,
+        ScopeSelection::Origin,
+    )
+}
+
+pub(crate) fn remote_mailbox_checkpoint_page_for_binding(
+    conn: &rusqlite::Connection,
+    binding: &RemoteMailboxScope,
+    before: Option<MailboxAdmissionSeq>,
+    limit: usize,
+    max_bytes: usize,
+) -> Result<RemoteMailboxCheckpointPage, WriteError> {
+    remote_mailbox_checkpoint_selected(
+        conn,
+        binding,
+        before,
+        limit,
+        max_bytes,
+        ScopeSelection::Binding,
+    )
+}
+
+fn remote_mailbox_checkpoint_selected(
+    conn: &rusqlite::Connection,
+    expected: &RemoteMailboxScope,
+    before: Option<MailboxAdmissionSeq>,
+    limit: usize,
+    max_bytes: usize,
+    selection: ScopeSelection,
+) -> Result<RemoteMailboxCheckpointPage, WriteError> {
+    if limit == 0 || max_bytes == 0 {
+        return Err(refusal("checkpoint page bound must be positive"));
     }
-    /// Read all verified origins on this exact authenticated recipient's floor.
-    /// Row origin remains part of durable identity and original ACK coordinates.
-    pub fn read_remote_mailbox_for_binding(
-        &self,
-        binding: &RemoteMailboxScope,
-        after: MailboxCursor,
-        limit: usize,
-        max_bytes: usize,
-    ) -> Result<RemoteMailboxPage, WriteError> {
-        self.read_remote_mailbox_for_binding_rows(
-            binding,
-            after,
-            limit,
-            max_bytes,
-            HistoryRows::All,
-        )
-    }
-    /// The same oldest-first page over the rows `rows` names. Only `All` and
-    /// `Debt` are hash-verified; a candidate from `Open` or `Scan` is re-read
-    /// in full by whatever acknowledges, settles or captures it.
-    pub fn read_remote_mailbox_for_binding_rows(
-        &self,
-        binding: &RemoteMailboxScope,
-        after: MailboxCursor,
-        limit: usize,
-        max_bytes: usize,
-        rows: HistoryRows,
-    ) -> Result<RemoteMailboxPage, WriteError> {
-        self.read_remote_mailbox_selected(
-            binding,
-            after,
-            (limit, max_bytes),
-            ScopeSelection::Binding,
-            rows,
-        )
-    }
-    fn read_remote_mailbox_selected(
-        &self,
-        expected: &RemoteMailboxScope,
-        after: MailboxCursor,
-        (limit, max_bytes): (usize, usize),
-        selection: ScopeSelection,
-        which: HistoryRows,
-    ) -> Result<RemoteMailboxPage, WriteError> {
-        if limit == 0 || max_bytes == 0 {
-            return Err(refusal("remote page bounds must be positive"));
+    let first_pending: Option<i64> = conn.query_row("SELECT MIN(admission_seq) FROM mailbox_message WHERE recipient=?1 AND source_acknowledged<>1", [expected.recipient.as_str()], |row| row.get(0))?;
+    let bound = first_pending.unwrap_or(i64::MAX).min(
+        before
+            .and_then(|seq| i64::try_from(seq.value()).ok())
+            .unwrap_or(i64::MAX),
+    );
+    let limit = limit.min(MAX_MAILBOX_PAGE_MESSAGES);
+    let mut statement = conn.prepare("SELECT message_id,recipient,admission_seq,kind,supersedes,record_bytes FROM mailbox_message WHERE recipient=?1 AND admission_seq<?2 ORDER BY admission_seq DESC LIMIT ?3")?;
+    let mut rows = statement.query(rusqlite::params![
+        expected.recipient.as_str(),
+        bound,
+        i64::try_from(limit + 1).unwrap_or(i64::MAX)
+    ])?;
+    let mut scanned = 0;
+    let mut decoded_bytes = 0usize;
+    let mut last = None;
+    let mut candidate = None;
+    while let Some(row) = rows.next()? {
+        let stored = bounded_row(row)?;
+        let (_, seq) = decode_row(&stored)?;
+        if scanned == limit || decoded_bytes.saturating_add(stored.record_bytes.len()) > max_bytes {
+            if scanned == 0 {
+                return Err(refusal(
+                    "one checkpoint row exceeds the current page byte bound",
+                ));
+            }
+            return Ok(RemoteMailboxCheckpointPage {
+                candidate,
+                next_before: last,
+                decoded_bytes,
+            });
         }
-        let limit = limit.min(MAX_MAILBOX_PAGE_MESSAGES);
-        let (sql, check) = which.select(false);
-        let mut statement = self.connection().prepare_cached(&sql)?;
-        let mut rows = statement.query(rusqlite::params![
-            expected.recipient.as_str(),
-            i64::try_from(after.value()).unwrap_or(i64::MAX),
-            i64::try_from(limit + 1).unwrap_or(i64::MAX)
-        ])?;
-        let mut records = Vec::new();
-        let mut scanned = 0;
-        let mut decoded_bytes = 0usize;
-        let mut last = None;
-        let mut more = false;
-        while let Some(row) = rows.next()? {
-            let stored = bounded_row(row)?;
-            let (_, seq) = decode_row_checked(&stored, check)?;
-            if scanned == limit
-                || decoded_bytes.saturating_add(stored.record_bytes.len()) > max_bytes
-            {
-                if scanned == 0 {
+        scanned += 1;
+        decoded_bytes += stored.record_bytes.len();
+        last = Some(seq);
+        if stored.record_bytes.starts_with(TAG) {
+            let record = read_record(conn, &stored)?;
+            if selection.matches(expected, record.scope()) {
+                if record.delivery_pending() {
                     return Err(refusal(
-                        "one remote recovery row exceeds the current page byte bound",
+                        "checkpoint candidate still has primary delivery debt",
                     ));
                 }
-                more = true;
-                break;
-            }
-            scanned += 1;
-            decoded_bytes += stored.record_bytes.len();
-            last = Some(seq);
-            if stored.record_bytes.starts_with(TAG) {
-                let record = read_record_budgeted(self.connection(), &stored, None, check)?;
-                if selection.matches(expected, record.scope()) {
-                    records.push(record);
+                if candidate.is_none() {
+                    candidate = Some(record.ack().source_cursor().clone());
                 }
             }
         }
-        Ok(RemoteMailboxPage {
-            records,
-            next_after: if more {
-                last.map(MailboxCursor::after)
-            } else {
-                None
-            },
-            decoded_bytes,
-        })
     }
-    /// Only a settled prefix is resumable; an earlier outstanding row blocks it.
-    pub fn remote_mailbox_checkpoint_page(
-        &self,
-        expected: &RemoteMailboxScope,
-        before: Option<MailboxAdmissionSeq>,
-        limit: usize,
-        max_bytes: usize,
-    ) -> Result<RemoteMailboxCheckpointPage, WriteError> {
-        self.remote_mailbox_checkpoint_selected(
-            expected,
-            before,
-            limit,
-            max_bytes,
-            ScopeSelection::Origin,
-        )
-    }
-    /// A resumable cursor covers the settled prefix of every origin on the
-    /// receiving binding, while retaining each row's original source cursor.
-    pub fn remote_mailbox_checkpoint_page_for_binding(
-        &self,
-        binding: &RemoteMailboxScope,
-        before: Option<MailboxAdmissionSeq>,
-        limit: usize,
-        max_bytes: usize,
-    ) -> Result<RemoteMailboxCheckpointPage, WriteError> {
-        self.remote_mailbox_checkpoint_selected(
-            binding,
-            before,
-            limit,
-            max_bytes,
-            ScopeSelection::Binding,
-        )
-    }
-    fn remote_mailbox_checkpoint_selected(
-        &self,
-        expected: &RemoteMailboxScope,
-        before: Option<MailboxAdmissionSeq>,
-        limit: usize,
-        max_bytes: usize,
-        selection: ScopeSelection,
-    ) -> Result<RemoteMailboxCheckpointPage, WriteError> {
-        if limit == 0 || max_bytes == 0 {
-            return Err(refusal("checkpoint page bound must be positive"));
-        }
-        let first_pending: Option<i64> = self.connection().query_row("SELECT MIN(admission_seq) FROM mailbox_message WHERE recipient=?1 AND source_acknowledged<>1", [expected.recipient.as_str()], |row| row.get(0))?;
-        let bound = first_pending.unwrap_or(i64::MAX).min(
-            before
-                .and_then(|seq| i64::try_from(seq.value()).ok())
-                .unwrap_or(i64::MAX),
-        );
-        let limit = limit.min(MAX_MAILBOX_PAGE_MESSAGES);
-        let mut statement = self.connection().prepare("SELECT message_id,recipient,admission_seq,kind,supersedes,record_bytes FROM mailbox_message WHERE recipient=?1 AND admission_seq<?2 ORDER BY admission_seq DESC LIMIT ?3")?;
-        let mut rows = statement.query(rusqlite::params![
-            expected.recipient.as_str(),
-            bound,
-            i64::try_from(limit + 1).unwrap_or(i64::MAX)
-        ])?;
-        let mut scanned = 0;
-        let mut decoded_bytes = 0usize;
-        let mut last = None;
-        let mut candidate = None;
-        while let Some(row) = rows.next()? {
-            let stored = bounded_row(row)?;
-            let (_, seq) = decode_row(&stored)?;
-            if scanned == limit
-                || decoded_bytes.saturating_add(stored.record_bytes.len()) > max_bytes
-            {
-                if scanned == 0 {
-                    return Err(refusal(
-                        "one checkpoint row exceeds the current page byte bound",
-                    ));
-                }
-                return Ok(RemoteMailboxCheckpointPage {
-                    candidate,
-                    next_before: last,
-                    decoded_bytes,
-                });
-            }
-            scanned += 1;
-            decoded_bytes += stored.record_bytes.len();
-            last = Some(seq);
-            if stored.record_bytes.starts_with(TAG) {
-                let record = read_record(self.connection(), &stored)?;
-                if selection.matches(expected, record.scope()) {
-                    if record.delivery_pending() {
-                        return Err(refusal(
-                            "checkpoint candidate still has primary delivery debt",
-                        ));
-                    }
-                    if candidate.is_none() {
-                        candidate = Some(record.ack().source_cursor().clone());
-                    }
-                }
-            }
-        }
-        Ok(RemoteMailboxCheckpointPage {
-            candidate,
-            next_before: None,
-            decoded_bytes,
-        })
-    }
+    Ok(RemoteMailboxCheckpointPage {
+        candidate,
+        next_before: None,
+        decoded_bytes,
+    })
 }
 fn bounded_row(row: &rusqlite::Row<'_>) -> Result<StoredRow, WriteError> {
     let bytes = row

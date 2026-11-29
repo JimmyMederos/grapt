@@ -8,8 +8,8 @@
 //! stays outside this synchronous transaction; a revision comparison prevents
 //! late refresh, login, or rejection from overwriting a newer login/sign-out.
 
-use crate::governed::GovernedTable;
-use crate::{EventStore, WriteError};
+use crate::governed::{GovernedTable, GovernedTransaction};
+use crate::write_error::WriteError;
 use grapt_types::Secret;
 use rusqlite::{params, OptionalExtension};
 use sha2::{Digest, Sha256};
@@ -68,108 +68,108 @@ pub(crate) fn ensure_schema(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<
     )
 }
 
-impl EventStore {
-    /// A database error or corrupt row is an error, never an empty credential.
-    pub fn mcp_credential(
-        &self,
-        key: &McpCredentialKey,
-    ) -> Result<McpCredentialSnapshot, WriteError> {
-        let row = self.connection().query_row(
+pub(crate) fn read(
+    conn: &rusqlite::Connection,
+    key: &McpCredentialKey,
+) -> Result<McpCredentialSnapshot, WriteError> {
+    let row = conn
+        .query_row(
             "SELECT revision, value IS NULL, substr(CAST(value AS BLOB), 1, 65537) FROM mcp_oauth_credential WHERE key = ?1",
             [key.sql_key()],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?, row.get::<_, Option<Vec<u8>>>(2)?)),
-        ).optional()?;
-        match row {
-            None => Ok(McpCredentialSnapshot {
-                revision: McpCredentialRevision::Missing,
-                value: None,
-            }),
-            Some((revision, is_null, value)) => {
-                // SQLite substr maps an empty blob to NULL. Only an original
-                // SQL NULL is a tombstone; damaged empty values stay errors.
-                if is_null != value.is_none() {
-                    return Err(WriteError::McpCredentialCorrupt);
-                }
-                let revision = u64::try_from(revision)
-                    .ok()
-                    .filter(|revision| *revision > 0)
-                    .ok_or(WriteError::McpCredentialCorrupt)?;
-                if value
-                    .as_ref()
-                    .is_some_and(|value| value.is_empty() || value.len() > MAX_MCP_CREDENTIAL_BYTES)
-                {
-                    return Err(WriteError::McpCredentialCorrupt);
-                }
-                let value = value
-                    .map(String::from_utf8)
-                    .transpose()
-                    .map_err(|_| WriteError::McpCredentialCorrupt)?;
-                Ok(McpCredentialSnapshot {
-                    revision: McpCredentialRevision::Stored(revision),
-                    value: value.map(Secret::new),
-                })
+        )
+        .optional()?;
+    match row {
+        None => Ok(McpCredentialSnapshot {
+            revision: McpCredentialRevision::Missing,
+            value: None,
+        }),
+        Some((revision, is_null, value)) => {
+            // SQLite substr maps an empty blob to NULL. Only an original
+            // SQL NULL is a tombstone; damaged empty values stay errors.
+            if is_null != value.is_none() {
+                return Err(WriteError::McpCredentialCorrupt);
             }
+            let revision = u64::try_from(revision)
+                .ok()
+                .filter(|revision| *revision > 0)
+                .ok_or(WriteError::McpCredentialCorrupt)?;
+            if value
+                .as_ref()
+                .is_some_and(|value| value.is_empty() || value.len() > MAX_MCP_CREDENTIAL_BYTES)
+            {
+                return Err(WriteError::McpCredentialCorrupt);
+            }
+            let value = value
+                .map(String::from_utf8)
+                .transpose()
+                .map_err(|_| WriteError::McpCredentialCorrupt)?;
+            Ok(McpCredentialSnapshot {
+                revision: McpCredentialRevision::Stored(revision),
+                value: value.map(Secret::new),
+            })
         }
     }
+}
 
-    /// Commit credentials, or sign out with `None`, only if the exact observed
-    /// revision still holds. Sign-out retains a tombstone: deleting the row
-    /// would let a pre-login `Missing` snapshot resurrect a credential.
-    /// Callers expose new tokens only after this operation succeeds.
-    pub fn replace_mcp_credential(
-        &mut self,
-        key: &McpCredentialKey,
-        expected: McpCredentialRevision,
-        value: Option<Secret<String>>,
-    ) -> Result<McpCredentialSnapshot, WriteError> {
-        if value.as_ref().is_some_and(|value| {
-            value.expose().is_empty() || value.expose().len() > MAX_MCP_CREDENTIAL_BYTES
-        }) {
-            return Err(WriteError::McpCredentialInput);
-        }
-        let (next, prior) = match expected {
-            McpCredentialRevision::Missing => (1, None),
-            McpCredentialRevision::Stored(revision) => {
-                let revision = i64::try_from(revision)
-                    .ok()
-                    .filter(|revision| *revision > 0)
-                    .ok_or(WriteError::McpCredentialExhausted)?;
-                (
-                    revision
-                        .checked_add(1)
-                        .ok_or(WriteError::McpCredentialExhausted)?,
-                    Some(revision),
-                )
-            }
-        };
-        let tx = self.governed_transaction()?;
-        let key = key.sql_key();
-        let value_ref = value.as_ref().map(|value| value.expose().as_str());
-        let changed = match prior {
-            None => tx.gate().execute(
-                &tx,
-                GovernedTable::McpOAuthCredential,
-                "INSERT INTO mcp_oauth_credential (key, revision, value) VALUES (?1, 1, ?2)
-                 ON CONFLICT(key) DO NOTHING",
-                params![key, value_ref],
-            )?,
-            Some(revision) => tx.gate().execute(
-                &tx,
-                GovernedTable::McpOAuthCredential,
-                "UPDATE mcp_oauth_credential SET revision = ?2, value = ?3
-                 WHERE key = ?1 AND revision = ?4",
-                params![key, next, value_ref, revision],
-            )?,
-        };
-        if changed != 1 {
-            return Err(WriteError::McpCredentialConflict);
-        }
-        tx.commit()?.discard();
-        Ok(McpCredentialSnapshot {
-            revision: McpCredentialRevision::Stored(next as u64),
-            value,
-        })
+pub(crate) fn validate_replace_input(
+    expected: McpCredentialRevision,
+    value: Option<&Secret<String>>,
+) -> Result<(i64, Option<i64>), WriteError> {
+    if value.is_some_and(|value| {
+        value.expose().is_empty() || value.expose().len() > MAX_MCP_CREDENTIAL_BYTES
+    }) {
+        return Err(WriteError::McpCredentialInput);
     }
+    match expected {
+        McpCredentialRevision::Missing => Ok((1, None)),
+        McpCredentialRevision::Stored(revision) => {
+            let revision = i64::try_from(revision)
+                .ok()
+                .filter(|revision| *revision > 0)
+                .ok_or(WriteError::McpCredentialExhausted)?;
+            Ok((
+                revision
+                    .checked_add(1)
+                    .ok_or(WriteError::McpCredentialExhausted)?,
+                Some(revision),
+            ))
+        }
+    }
+}
+
+pub(crate) fn replace_within(
+    tx: &GovernedTransaction<'_>,
+    key: &McpCredentialKey,
+    next: i64,
+    prior: Option<i64>,
+    value: Option<Secret<String>>,
+) -> Result<McpCredentialSnapshot, WriteError> {
+    let key = key.sql_key();
+    let value_ref = value.as_ref().map(|value| value.expose().as_str());
+    let changed = match prior {
+        None => tx.gate().execute(
+            tx,
+            GovernedTable::McpOAuthCredential,
+            "INSERT INTO mcp_oauth_credential (key, revision, value) VALUES (?1, 1, ?2)
+             ON CONFLICT(key) DO NOTHING",
+            params![key, value_ref],
+        )?,
+        Some(revision) => tx.gate().execute(
+            tx,
+            GovernedTable::McpOAuthCredential,
+            "UPDATE mcp_oauth_credential SET revision = ?2, value = ?3
+             WHERE key = ?1 AND revision = ?4",
+            params![key, next, value_ref, revision],
+        )?,
+    };
+    if changed != 1 {
+        return Err(WriteError::McpCredentialConflict);
+    }
+    Ok(McpCredentialSnapshot {
+        revision: McpCredentialRevision::Stored(next as u64),
+        value,
+    })
 }
 
 #[cfg(test)]

@@ -1,17 +1,92 @@
-use super::model::StoredRow;
 use super::{
     allocate_sequence, read_sequence_cursor, AppendInput, Appended, CaughtUp, EventStore,
     FencedWriter, HeldWriters, Projector, ProjectorError, WriteError,
 };
+use crate::decode::{DecodeError, DecodedEvent};
 use crate::election::{Election, LostWriterState};
-use crate::form_fact::decode_fact;
+use crate::form_fact::{decode_form_fact, DecodedFormFact};
 use crate::governed::{GovernedTable, GovernedTransaction};
 use crate::notify::{CommittedNotices, DurableNotice};
 use crate::projection::{ProjectionId, ProjectionStatus};
-use grapt_event::AggregateId;
+use crate::write_model::StoredRow;
+use grapt_event::{AggregateId, EventKind};
+use grapt_types::EventSeq;
+use serde_json::Value;
 
 #[cfg(test)]
 use crate::governed::WriteGate;
+
+enum ProjectionFact {
+    Session(DecodedEvent),
+    Form(DecodedFormFact),
+    Mail(crate::mailbox::remote::progress::DecodedMailProgress),
+}
+
+impl ProjectionFact {
+    fn seq(&self) -> EventSeq {
+        match self {
+            Self::Session(event) => event.seq,
+            Self::Form(event) => event.seq,
+            Self::Mail(event) => event.seq,
+        }
+    }
+
+    fn kind(&self) -> EventKind {
+        match self {
+            Self::Session(event) => event.kind,
+            Self::Form(event) => event.kind,
+            Self::Mail(_) => EventKind::MailPageRecordedV1,
+        }
+    }
+
+    fn data(&self) -> &Value {
+        match self {
+            Self::Session(event) => &event.data,
+            Self::Form(event) => &event.data,
+            Self::Mail(event) => &event.data,
+        }
+    }
+
+    fn project(
+        &self,
+        projector: &mut dyn Projector,
+        tx: &rusqlite::Transaction<'_>,
+    ) -> Result<(), ProjectorError> {
+        match self {
+            Self::Session(event) => projector.project(tx, event),
+            Self::Form(event) => projector.project_form(tx, event),
+            Self::Mail(_) => Err("mail progress has no external projector".into()),
+        }
+    }
+}
+
+fn decode_fact(
+    id: &str,
+    family: &str,
+    aggregate: &str,
+    seq: i64,
+    created_ms: i64,
+    kind: &str,
+    data: &str,
+) -> Result<ProjectionFact, DecodeError> {
+    match family {
+        "session" => {
+            let event = crate::decode::decode_row(id, aggregate, seq, created_ms, kind, data)?;
+            if event.kind.is_global_form() || event.kind.is_native_mail() {
+                return Err(DecodeError::Form("global form kind on session aggregate"));
+            }
+            Ok(ProjectionFact::Session(event))
+        }
+        "form" => {
+            decode_form_fact(id, aggregate, seq, created_ms, kind, data).map(ProjectionFact::Form)
+        }
+        "mail" => crate::mailbox::remote::progress::decode_fact(
+            id, aggregate, seq, created_ms, kind, data,
+        )
+        .map(ProjectionFact::Mail),
+        _ => Err(DecodeError::Form("unsupported aggregate family")),
+    }
+}
 
 impl EventStore {
     /// Elects this store instance as the writer for `aggregate` and holds the

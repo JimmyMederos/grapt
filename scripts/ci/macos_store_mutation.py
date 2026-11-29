@@ -67,7 +67,7 @@ def run_phase(root, command, log, failing, timeout=120):
 
 
 def exercise(root, logs, cargo):
-    path = root / "crates/grapt-store/src/migration/authority.rs"
+    path = root / "crates/grapt-store/src/migration_engine/authority.rs"
     original = path.read_bytes()
     source = original.decode("utf-8")
     if source.count(ANCHOR) != 1:

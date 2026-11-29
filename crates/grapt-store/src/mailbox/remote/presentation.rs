@@ -1,7 +1,9 @@
 //! Atomic handoff from the existing mailbox to canonical Session history.
 use super::{refusal, require, require_bound, RemoteMailboxRecord, RemoteMailboxScope};
+use crate::attempt_receipt::AttemptRecordCeiling;
 use crate::governed::GovernedTransaction;
-use crate::{AppendInput, Appended, AttemptRecordCeiling, EventStore, WriteError};
+use crate::write_error::WriteError;
+use crate::write_model::AppendInput;
 use grapt_event::{mail_presented::MailPresented, AggregateId};
 use grapt_types::{InstructionKey, MailboxMessageId, SessionId};
 
@@ -66,99 +68,81 @@ pub(super) fn verify_reference(
     }
     Ok(())
 }
-impl EventStore {
-    /// Exact bounded read, including consumed history. Missing is a refusal.
-    pub fn remote_mailbox_message(
-        &self,
-        expected: &RemoteMailboxScope,
-        id: &MailboxMessageId,
-    ) -> Result<RemoteMailboxRecord, WriteError> {
-        require(self.connection(), expected, id)
+pub(crate) fn remote_mailbox_message(
+    conn: &rusqlite::Connection,
+    expected: &RemoteMailboxScope,
+    id: &MailboxMessageId,
+) -> Result<RemoteMailboxRecord, WriteError> {
+    require(conn, expected, id)
+}
+
+pub(crate) fn remote_mail_presentation(
+    conn: &rusqlite::Connection,
+    expected: &RemoteMailboxScope,
+    presentation: &MailPresented,
+) -> Result<Vec<RemoteMailboxRecord>, WriteError> {
+    replay(conn, expected, presentation)
+}
+
+pub(crate) fn remote_mail_presentations_for_step(
+    conn: &rusqlite::Connection,
+    session: &SessionId,
+    step: grapt_types::StepNumber,
+) -> Result<Vec<MailPresented>, WriteError> {
+    presented_facts(conn, session, step)
+}
+
+pub(crate) fn prepare_and_consume_presentation_within(
+    tx: &GovernedTransaction<'_>,
+    expected: &RemoteMailboxScope,
+    binding: &MailBindingExpectation,
+    input: &AppendInput<'_>,
+    ceiling: AttemptRecordCeiling,
+) -> Result<(), WriteError> {
+    if input.kind_name != "session.mail.presented" || input.version.value() != 1 {
+        return Err(refusal("mail capture requires session.mail.presented v1"));
     }
-    /// Rebuild the original presentation from one canonical body per message.
-    /// Current source attention/archive do not rewrite a captured conversation.
-    pub fn remote_mail_presentation(
-        &self,
-        expected: &RemoteMailboxScope,
-        presentation: &MailPresented,
-    ) -> Result<Vec<RemoteMailboxRecord>, WriteError> {
-        replay(self.connection(), expected, presentation)
+    let AggregateId::Session(session) = &input.aggregate else {
+        return Err(refusal("mail capture requires a Session aggregate"));
+    };
+    let presentation = MailPresented::decode(input.data).map_err(refusal)?;
+    validate_scope(expected, &presentation)?;
+    binding.validate(tx, session)?;
+    let receipt = crate::attempt_receipt::read_one(tx, &presentation.attempt, ceiling)?
+        .ok_or_else(|| refusal("mail capture has no reserved PhysicalAttempt"))?;
+    if receipt.receipt().session() != session
+        || receipt.receipt().step() != presentation.step
+        || receipt.writer_epoch() != input.writer.epoch()
+        || receipt.receipt().request_sent_at().is_none()
+    {
+        return Err(refusal(
+            "mail capture does not match its permitted Session attempt",
+        ));
     }
-    pub fn remote_mail_presentation_within(
-        tx: &GovernedTransaction<'_>,
-        expected: &RemoteMailboxScope,
-        presentation: &MailPresented,
-    ) -> Result<Vec<RemoteMailboxRecord>, WriteError> {
-        replay(tx, expected, presentation)
+    let count = presented_count(tx, session, presentation.step)?;
+    if count.saturating_add(presentation.messages().len())
+        > grapt_event::mail_presented::MAX_PRESENTED_MAIL
+    {
+        return Err(refusal(
+            "mail capture exceeds the per-Step notification bound",
+        ));
     }
-    pub fn remote_mail_presentations_for_step(
-        &self,
-        session: &SessionId,
-        step: grapt_types::StepNumber,
-    ) -> Result<Vec<MailPresented>, WriteError> {
-        presented_facts(self.connection(), session, step)
-    }
-    pub fn remote_mail_presentations_for_step_within(
-        tx: &GovernedTransaction<'_>,
-        session: &SessionId,
-        step: grapt_types::StepNumber,
-    ) -> Result<Vec<MailPresented>, WriteError> {
-        presented_facts(tx, session, step)
-    }
-    /// The caller's existing reservation/permit transaction owns the commit.
-    /// No async work, schema change, new mailbox or provider effect occurs here.
-    pub fn append_remote_mail_presentation_within(
-        tx: &GovernedTransaction<'_>,
-        expected: &RemoteMailboxScope,
-        binding: &MailBindingExpectation,
-        input: AppendInput<'_>,
-        ceiling: AttemptRecordCeiling,
-    ) -> Result<Appended, WriteError> {
-        if input.kind_name != "session.mail.presented" || input.version.value() != 1 {
-            return Err(refusal("mail capture requires session.mail.presented v1"));
-        }
-        let AggregateId::Session(session) = &input.aggregate else {
-            return Err(refusal("mail capture requires a Session aggregate"));
-        };
-        let presentation = MailPresented::decode(input.data).map_err(refusal)?;
-        validate_scope(expected, &presentation)?;
-        binding.validate(tx, session)?;
-        let receipt = crate::attempt_receipt::read_one(tx, &presentation.attempt, ceiling)?
-            .ok_or_else(|| refusal("mail capture has no reserved PhysicalAttempt"))?;
-        if receipt.receipt().session() != session
-            || receipt.receipt().step() != presentation.step
-            || receipt.writer_epoch() != input.writer.epoch()
-            || receipt.receipt().request_sent_at().is_none()
-        {
+    // Check all rows before making the first change. A consumed row may
+    // replay its existing fact, but cannot enter a second capture event.
+    for reference in presentation.messages() {
+        let record = require_bound(tx, expected, &reference.local_message)?;
+        verify_reference(&record, reference)?;
+        if !record.actionable() || record.delivery_pending() {
             return Err(refusal(
-                "mail capture does not match its permitted Session attempt",
+                "mail capture requires settled, unconsumed actionable mail",
             ));
         }
-        let count = presented_count(tx, session, presentation.step)?;
-        if count.saturating_add(presentation.messages().len())
-            > grapt_event::mail_presented::MAX_PRESENTED_MAIL
-        {
-            return Err(refusal(
-                "mail capture exceeds the per-Step notification bound",
-            ));
-        }
-        // Check all rows before making the first change. A consumed row may
-        // replay its existing fact, but cannot enter a second capture event.
-        for reference in presentation.messages() {
-            let record = require_bound(tx, expected, &reference.local_message)?;
-            verify_reference(&record, reference)?;
-            if !record.actionable() || record.delivery_pending() {
-                return Err(refusal(
-                    "mail capture requires settled, unconsumed actionable mail",
-                ));
-            }
-        }
-        for reference in presentation.messages() {
-            let record = require_bound(tx, expected, &reference.local_message)?;
-            Self::consume_remote_mailbox_within(tx, record.scope(), &reference.local_message)?;
-        }
-        Self::append_captured_mail_within(tx, input)
     }
+    for reference in presentation.messages() {
+        let record = require_bound(tx, expected, &reference.local_message)?;
+        super::consume_remote_mailbox_within(tx, record.scope(), &reference.local_message)?;
+    }
+    Ok(())
 }
 fn validate_scope(
     expected: &RemoteMailboxScope,

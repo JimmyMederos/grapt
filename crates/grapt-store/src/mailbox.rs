@@ -74,7 +74,7 @@ mod record;
 pub mod remote;
 
 use crate::governed::{GovernedTable, GovernedTransaction};
-use crate::write::WriteError;
+use crate::write_error::WriteError;
 use grapt_types::{
     MailboxAdmissionSeq, MailboxCursor, MailboxMessageId, SeatMailboxMessage, SeatRecipientId,
 };
@@ -217,25 +217,17 @@ pub(crate) fn ensure_indexes(conn: &rusqlite::Transaction<'_>) -> Result<(), rus
     )
 }
 
-impl crate::EventStore {
-    /// Builds the open-row and delivery-debt indexes. The service runs this
-    /// after readiness, never at open: on a large store the first index build
-    /// reads the whole table, which outlasted the launch window. Every read
-    /// works without them; SQLite picks them up once they exist.
-    pub fn build_mailbox_scan_indexes(&mut self) -> Result<(), WriteError> {
-        let tx = self.governed_transaction()?;
-        for sql in [
-            "CREATE INDEX IF NOT EXISTS mailbox_message_open_idx
-                ON mailbox_message (recipient, consumed, admission_seq)",
-            "CREATE INDEX IF NOT EXISTS mailbox_message_debt_idx
-                ON mailbox_message (recipient, source_acknowledged, admission_seq)",
-        ] {
-            tx.gate()
-                .execute(&tx, GovernedTable::MailboxMessage, sql, [])?;
-        }
-        tx.commit()?.discard();
-        Ok(())
+pub(crate) fn build_scan_indexes_within(tx: &GovernedTransaction<'_>) -> Result<(), WriteError> {
+    for sql in [
+        "CREATE INDEX IF NOT EXISTS mailbox_message_open_idx
+            ON mailbox_message (recipient, consumed, admission_seq)",
+        "CREATE INDEX IF NOT EXISTS mailbox_message_debt_idx
+            ON mailbox_message (recipient, source_acknowledged, admission_seq)",
+    ] {
+        tx.gate()
+            .execute(tx, GovernedTable::MailboxMessage, sql, [])?;
     }
+    Ok(())
 }
 
 /// One stored row, raw.

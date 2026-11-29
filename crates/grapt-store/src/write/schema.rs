@@ -228,7 +228,8 @@ impl EventStore {
         path: &Path,
         backup_dir: &Path,
         engine_version: &str,
-    ) -> Result<crate::migration::MigrationOutcome, crate::migration::MigrationError> {
+    ) -> Result<crate::migration_engine::MigrationOutcome, crate::migration_engine::MigrationError>
+    {
         Self::migrate_with_clock(path, backup_dir, engine_version, &crate::clock::SystemClock)
     }
 
@@ -238,9 +239,16 @@ impl EventStore {
         backup_dir: &Path,
         engine_version: &str,
         clock: &dyn grapt_types::ClockAuthority,
-    ) -> Result<crate::migration::MigrationOutcome, crate::migration::MigrationError> {
+    ) -> Result<crate::migration_engine::MigrationOutcome, crate::migration_engine::MigrationError>
+    {
         let set = crate::migrations::ProductionMigrations::load()?;
-        crate::migration::apply_with_clock(path, backup_dir, engine_version, &set.as_slice(), clock)
+        crate::migration_engine::apply_with_clock(
+            path,
+            backup_dir,
+            engine_version,
+            &set.as_slice(),
+            clock,
+        )
     }
 
     /// Enables foreign-key enforcement and PROVES it took effect.

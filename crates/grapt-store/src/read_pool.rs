@@ -1,5 +1,5 @@
 //! Bounded independent WAL snapshots for finite synchronous projections.
-use crate::migration::authority::{database_file_identity, DatabaseFileHandle};
+use crate::migration_engine::authority::{database_file_identity, DatabaseFileHandle};
 use crate::{EventStore, WriteError};
 use rusqlite::{ErrorCode, OpenFlags};
 use std::path::PathBuf;

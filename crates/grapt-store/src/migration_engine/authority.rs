@@ -137,92 +137,7 @@ pub(crate) fn database_file_identity(path: &Path) -> Result<DatabaseFileIdentity
 /// Linux opens through the retained descriptor's procfs symlink. macOS derives
 /// the retained vnode's path and rejects any vnode/ancestor replacement across
 /// SQLite open, including a substitution restored before the identity check;
-/// Windows also uses the path while the retained handle denies delete/rename
-/// sharing. Every path must still name the retained physical file at the owned
-/// open boundaries.
-#[derive(Debug)]
-pub struct BoundDatabaseFile {
-    path: PathBuf,
-    handle: DatabaseFileHandle,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum BoundDatabaseError {
-    #[error("database file identity could not be established: {0}")]
-    Identity(#[source] std::io::Error),
-    #[error("database path no longer names the bound physical file")]
-    PathIdentityChanged,
-    #[error(transparent)]
-    Migration(#[from] MigrationError),
-    #[error(transparent)]
-    Open(#[from] crate::WriteError),
-}
-
-impl BoundDatabaseFile {
-    pub fn from_file(path: &Path, file: File) -> Result<Self, BoundDatabaseError> {
-        let handle = DatabaseFileHandle::from_file(file).map_err(BoundDatabaseError::Identity)?;
-        validate_bound_path(path, &handle).map_err(|error| match error {
-            MigrationError::PathIdentityChanged => BoundDatabaseError::PathIdentityChanged,
-            MigrationError::FileIdentity(source) => BoundDatabaseError::Identity(source),
-            other => BoundDatabaseError::Migration(other),
-        })?;
-        Ok(Self {
-            path: path.to_path_buf(),
-            handle,
-        })
-    }
-
-    pub fn migrate_with_clock(
-        &self,
-        backup_dir: &Path,
-        engine_version: &str,
-        clock: &dyn ClockAuthority,
-    ) -> Result<MigrationOutcome, BoundDatabaseError> {
-        let migrations = crate::ProductionMigrations::load()?;
-        super::apply_bound_with_clock(
-            &self.path,
-            backup_dir,
-            engine_version,
-            migrations.as_slice().as_slice(),
-            clock,
-            &self.handle,
-        )
-        .map_err(|error| match error {
-            MigrationError::PathIdentityChanged => BoundDatabaseError::PathIdentityChanged,
-            MigrationError::FileIdentity(source) => BoundDatabaseError::Identity(source),
-            other => BoundDatabaseError::Migration(other),
-        })
-    }
-
-    pub fn open_store(
-        &self,
-        engine_version: &str,
-    ) -> Result<crate::EventStore, BoundDatabaseError> {
-        let ids = crate::OsRandomIds::seed().map_err(crate::WriteError::from)?;
-        match crate::EventStore::open_existing_with_ids(
-            &self.path,
-            &self.handle,
-            engine_version,
-            &ids,
-        ) {
-            Ok(store) => Ok(store),
-            Err(crate::write::ExistingOpenError::Identity(source)) => {
-                Err(BoundDatabaseError::Identity(source))
-            }
-            Err(crate::write::ExistingOpenError::Replaced) => {
-                Err(BoundDatabaseError::PathIdentityChanged)
-            }
-            Err(crate::write::ExistingOpenError::Sqlite(error)) => {
-                Err(BoundDatabaseError::Open(crate::WriteError::Sqlite(error)))
-            }
-            Err(crate::write::ExistingOpenError::Open(error)) => {
-                Err(BoundDatabaseError::Open(error))
-            }
-        }
-    }
-}
-
-pub(super) fn validate_bound_path(
+pub(crate) fn validate_bound_path(
     path: &Path,
     handle: &DatabaseFileHandle,
 ) -> Result<(), MigrationError> {
@@ -450,7 +365,7 @@ fn preflight_with_validation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::migration::preflight::{
+    use crate::migration_engine::preflight::{
         BackupCapacity, BackupDirectory, BackupPermissions, CreateBackupFile, WriteBackupFile,
     };
 

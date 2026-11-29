@@ -129,8 +129,8 @@
       "law": "Insufficient observed backup capacity cannot authorize migration.",
       "package": "grapt-store",
       "test_target": "__lib__",
-      "test": "migration::authority::tests::backup_authority_keeps_every_refusal_distinct",
-      "file": "crates/grapt-store/src/migration/authority.rs",
+      "test": "migration_engine::authority::tests::backup_authority_keeps_every_refusal_distinct",
+      "file": "crates/grapt-store/src/migration_engine/authority.rs",
       "old": "        && matches!(backup.capacity, BackupCapacity::Sufficient)",
       "new": "        && matches!(backup.capacity, BackupCapacity::Insufficient) // MUTATED: IGPX12",
       "red": "backup_authority_keeps_every_refusal_distinct"

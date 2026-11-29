@@ -74,7 +74,7 @@ impl EventStore {
 /// bound to it rather than to whatever its path names later.
 #[derive(Debug)]
 pub(crate) enum FileBinding {
-    Bound(crate::migration::authority::DatabaseFileHandle),
+    Bound(crate::migration_engine::authority::DatabaseFileHandle),
     /// Why there is no bound file. A store that needs one refuses with this.
     Unbound(&'static str),
 }
@@ -85,5 +85,16 @@ impl EventStore {
         &mut self,
     ) -> Result<crate::read_snapshot::ReadSnapshot<'_>, String> {
         crate::read_snapshot::ReadSnapshot::pooled(&mut self.conn)
+    }
+}
+
+impl Drop for EventStore {
+    fn drop(&mut self) {
+        // In rusqlite 0.41, dropping a Connection with both an active
+        // rollback_hook and an open transaction frees the hook closure before
+        // sqlite3_close rolls back the transaction, causing a SIGSEGV. Clear
+        // registered hooks before `self.conn` drops.
+        let _ = self.conn.rollback_hook::<fn()>(None);
+        let _ = self.conn.commit_hook::<fn() -> bool>(None);
     }
 }

@@ -28,7 +28,8 @@ impl EventLog {
     /// reads the same `-wal` the writer commits to. A link that cannot be
     /// resolved refuses; it is never opened as given.
     pub fn open_read_only(path: &Path) -> Result<Self, LogError> {
-        let real = crate::migration::authority::real_database_path(path).map_err(LogError::Path)?;
+        let real =
+            crate::migration_engine::authority::real_database_path(path).map_err(LogError::Path)?;
         let conn = Connection::open_with_flags(real, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         Ok(Self {
             conn: RefCell::new(conn),

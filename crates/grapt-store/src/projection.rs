@@ -53,7 +53,7 @@
 
 use crate::election::{family_of, identity_of};
 use crate::governed::{GovernedTable, GovernedTransaction};
-use crate::write::WriteError;
+use crate::write_error::WriteError;
 use grapt_event::AggregateId;
 
 /// The durable identity of one authoritative projection.

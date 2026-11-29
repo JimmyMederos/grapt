@@ -4,7 +4,8 @@ use super::{
     StoredRow,
 };
 use crate::governed::{GovernedTable, GovernedTransaction};
-use crate::write::{FencedWriter, Projector, WriteError};
+use crate::write_error::WriteError;
+use crate::write_model::{FencedWriter, Projector};
 use grapt_types::{
     ExternalEffectState, LostEffect, PhysicalAttemptId, ReceiptDisposition, SessionId,
     SettledMarker,

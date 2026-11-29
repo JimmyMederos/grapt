@@ -135,21 +135,6 @@
     "grapt_stateengine_api::native",
     "grapt_stateengine_api::session"
    ]
-  ],
-  "grapt-store": [
-   [
-    "grapt_store::attempt_receipt",
-    "grapt_store::form_fact",
-    "grapt_store::mailbox",
-    "grapt_store::mcp_credential",
-    "grapt_store::migration",
-    "grapt_store::migrations",
-    "grapt_store::owned_open",
-    "grapt_store::permission_revocation",
-    "grapt_store::plugin_compatibility",
-    "grapt_store::projection",
-    "grapt_store::write"
-   ]
   ]
  },
  "edges": {
@@ -1127,108 +1112,6 @@
    [
     "grapt_stateengine_api::session",
     "grapt_stateengine_api::native"
-   ]
-  ],
-  "grapt-store": [
-   [
-    "grapt_store::attempt_receipt",
-    "grapt_store::write"
-   ],
-   [
-    "grapt_store::form_fact",
-    "grapt_store::mailbox"
-   ],
-   [
-    "grapt_store::form_fact",
-    "grapt_store::write"
-   ],
-   [
-    "grapt_store::mailbox",
-    "grapt_store::attempt_receipt"
-   ],
-   [
-    "grapt_store::mailbox",
-    "grapt_store::write"
-   ],
-   [
-    "grapt_store::mcp_credential",
-    "grapt_store::write"
-   ],
-   [
-    "grapt_store::migration",
-    "grapt_store::migrations"
-   ],
-   [
-    "grapt_store::migration",
-    "grapt_store::write"
-   ],
-   [
-    "grapt_store::migrations",
-    "grapt_store::migration"
-   ],
-   [
-    "grapt_store::migrations",
-    "grapt_store::permission_revocation"
-   ],
-   [
-    "grapt_store::owned_open",
-    "grapt_store::migration"
-   ],
-   [
-    "grapt_store::owned_open",
-    "grapt_store::migrations"
-   ],
-   [
-    "grapt_store::owned_open",
-    "grapt_store::write"
-   ],
-   [
-    "grapt_store::permission_revocation",
-    "grapt_store::migration"
-   ],
-   [
-    "grapt_store::plugin_compatibility",
-    "grapt_store::write"
-   ],
-   [
-    "grapt_store::projection",
-    "grapt_store::write"
-   ],
-   [
-    "grapt_store::write",
-    "grapt_store::attempt_receipt"
-   ],
-   [
-    "grapt_store::write",
-    "grapt_store::form_fact"
-   ],
-   [
-    "grapt_store::write",
-    "grapt_store::mailbox"
-   ],
-   [
-    "grapt_store::write",
-    "grapt_store::mcp_credential"
-   ],
-   [
-    "grapt_store::write",
-    "grapt_store::migration"
-   ],
-   [
-    "grapt_store::write",
-    "grapt_store::migrations"
-   ],
-   [
-    "grapt_store::write",
-    "grapt_store::owned_open"
-   ],
-   [
-    "grapt_store::write",
-    "grapt_store::plugin_compatibility"
-   ],
-   [
-    "grapt_store::write",
-    "grapt_store::projection"
    ]
   ]
  },

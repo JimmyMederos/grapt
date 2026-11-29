@@ -153,7 +153,7 @@
     {
       "id": "B14",
       "law": "A store that was never elected holds no token; the absent epoch is a typed refusal, never a default",
-      "file": "crates/grapt-store/src/write/model.rs",
+      "file": "crates/grapt-store/src/write_model.rs",
       "test": "write::tests::an_unelected_store_cannot_obtain_a_fencing_token",
       "old": "        match self.0.get(aggregate) {\n            Some(&epoch) => Ok(FencedWriter { epoch }),",
       "new": "        match self.0.get(aggregate).copied().or(Some(WriterEpoch::FIRST)) {\n            Some(epoch) => Ok(FencedWriter { epoch }),"
@@ -858,8 +858,8 @@
     {
       "id": "M09",
       "law": "A migration that commits while work remains leaves the quarantine marker behind, in its own transaction",
-      "file": "crates/grapt-store/src/migration.rs",
-      "test": "migration::tests::a_cut_between_migrations_quarantines_the_database_and_the_next_open_refuses",
+      "file": "crates/grapt-store/src/migration_engine.rs",
+      "test": "migration_engine::tests::a_cut_between_migrations_quarantines_the_database_and_the_next_open_refuses",
       "old": "            crate::quarantine::enter(&tx, &remaining, &backup.id, clock.now().as_millis())?;",
       "new": "            let _ = &remaining;",
       "attribution_note": "Without the marker a half-migrated database is indistinguishable from a current one: its shape is whatever the completed migrations left, which verify_columns and the target-shape probe can be satisfied by."
@@ -867,8 +867,8 @@
     {
       "id": "M10",
       "law": "A run that completes clears the marker, in the same transaction as its last migration",
-      "file": "crates/grapt-store/src/migration.rs",
-      "test": "migration::tests::a_completed_run_leaves_no_marker_and_the_database_opens",
+      "file": "crates/grapt-store/src/migration_engine.rs",
+      "test": "migration_engine::tests::a_completed_run_leaves_no_marker_and_the_database_opens",
       "old": "            crate::quarantine::leave(&tx)?;",
       "new": "            // M10: the completed run never clears its own marker.",
       "attribution_note": "The inverse of M09 and a real failure direction rather than symmetry: a marker that is never cleared quarantines a database that is actually current, which refuses every subsequent open. M09 and M10 red different tests with different assertions, which is the test this project applies before claiming two attributions."
@@ -877,7 +877,7 @@
       "id": "M11",
       "law": "EventStore::open REFUSES a quarantined database, before the stamp/schema transaction",
       "file": "crates/grapt-store/src/write/open.rs",
-      "test": "migration::tests::a_cut_between_migrations_quarantines_the_database_and_the_next_open_refuses",
+      "test": "migration_engine::tests::a_cut_between_migrations_quarantines_the_database_and_the_next_open_refuses",
       "old": "        Self::refuse_a_quarantined_database(&conn)?;",
       "new": "        // M11: an interrupted migration no longer refuses the open.",
       "attribution_note": "M09 removes the evidence; this removes the check that reads it. Under M09 the same test reds on the marker assertion; under M11 the marker assertion passes and it reds on the open, so the two records name different assertions."
@@ -885,7 +885,7 @@
     {
       "id": "M12",
       "law": "The durable migration journal timestamp comes from the injected ClockAuthority, not from SQL's ambient strftime('%s','now')",
-      "file": "crates/grapt-store/src/migration.rs",
+      "file": "crates/grapt-store/src/migration_engine.rs",
       "test": "the_run_is_idempotent_and_journals_all_migrations_from_the_injected_clock",
       "test_target": "production_migration",
       "old": "            \"INSERT INTO rust_migration (id, time_completed) VALUES (?1, ?2)\",\n            rusqlite::params![migration.id().as_str(), clock.now().as_millis()],",
@@ -1309,7 +1309,7 @@
     {
       "id": "SC18",
       "law": "migration journal and schema settle in the same transaction",
-      "file": "crates/grapt-store/src/migration.rs",
+      "file": "crates/grapt-store/src/migration_engine.rs",
       "test": "sc18_migration_journal_settles_with_schema",
       "test_target": "session_list_migration",
       "old": "        tx.execute(\n            \"INSERT INTO rust_migration (id, time_completed) VALUES (?1, ?2)\",\n            rusqlite::params![migration.id().as_str(), clock.now().as_millis()],\n        )?;",
@@ -1318,8 +1318,8 @@
     {
       "id": "SC19",
       "law": "an altered backup is integrity-verified before its receipt can authorize migration",
-      "file": "crates/grapt-store/src/migration.rs",
-      "test": "migration::tests::sc19_altered_backup_is_refused_by_verification",
+      "file": "crates/grapt-store/src/migration_engine.rs",
+      "test": "migration_engine::tests::sc19_altered_backup_is_refused_by_verification",
       "old": "    let ok: String = backup.query_row(\"PRAGMA integrity_check\", [], |row| row.get(0))?;\n    if ok != \"ok\" {\n        return Err(MigrationError::BackupIntegrity(ok));\n    }\n    drop(backup);",
       "new": "    drop(backup);"
     },
@@ -1904,7 +1904,7 @@
     {
       "id": "IAB01",
       "law": "READY is earned only by a bounded SQLite integrity verdict of ok",
-      "file": "crates/grapt-store/src/migration.rs",
+      "file": "crates/grapt-store/src/migration_engine.rs",
       "test": "migration::readiness_tests::a_bounded_integrity_failure_is_never_ready",
       "old": "        Ok(Some(result)) if result == \"ok\" => Ok(()),",
       "new": "        Ok(Some(_)) => Ok(()),"
@@ -1912,7 +1912,7 @@
     {
       "id": "IAB02",
       "law": "A missing database remains ABSENT and is never manufactured or collapsed into another state",
-      "file": "crates/grapt-store/src/migration.rs",
+      "file": "crates/grapt-store/src/migration_engine.rs",
       "test": "migration::readiness_tests::absent_and_unreadable_paths_never_create_or_repair",
       "old": "            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {\n                return StoreReadiness::Absent;\n            }",
       "new": "            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {\n                return StoreReadiness::Unreadable(Unreadable::Metadata(error));\n            }"
@@ -1920,7 +1920,7 @@
     {
       "id": "IAB03",
       "law": "A non-file path is UNREADABLE rather than silently treated as missing database state",
-      "file": "crates/grapt-store/src/migration.rs",
+      "file": "crates/grapt-store/src/migration_engine.rs",
       "test": "migration::readiness_tests::absent_and_unreadable_paths_never_create_or_repair",
       "old": "        Ok(_) => return StoreReadiness::Unreadable(Unreadable::NotAFile),",
       "new": "        Ok(_) => return StoreReadiness::Absent,"
@@ -1928,7 +1928,7 @@
     {
       "id": "IAB04",
       "law": "MIGRATION_NEEDED comes from the production set's own read-only pending plan",
-      "file": "crates/grapt-store/src/migration.rs",
+      "file": "crates/grapt-store/src/migration_engine.rs",
       "test": "migration::readiness_tests::migration_needed_names_the_plan_and_does_not_write",
       "old": "        let pending = match super::plan_read_only(connection, migrations.as_slice().as_slice()) {\n            Ok(pending) => pending,\n            Err(error) => {\n                return StoreReadiness::QuarantinedOrCorrupt(Obstruction::Migration(error))\n            }\n        };",
       "new": "        let _ = migrations;\n        let pending = Vec::new();"
@@ -1936,7 +1936,7 @@
     {
       "id": "IAB05",
       "law": "An unfinished migration run is quarantined before the readiness caller sees READY",
-      "file": "crates/grapt-store/src/migration.rs",
+      "file": "crates/grapt-store/src/migration_engine.rs",
       "test": "migration::readiness_tests::a_quarantine_marker_refuses_before_migration_planning",
       "old": "            Ok(Some(quarantine)) => {\n                return StoreReadiness::QuarantinedOrCorrupt(Obstruction::Quarantine(quarantine));\n            }",
       "new": "            Ok(Some(_)) => {}"

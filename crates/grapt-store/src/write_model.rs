@@ -1,7 +1,7 @@
-use super::{ProjectorError, WriteError};
 use crate::decode::DecodedEvent;
 use crate::notify::CommittedNotices;
 use crate::projection::ProjectionId;
+use crate::write_error::{ProjectorError, WriteError};
 use grapt_event::AggregateId;
 use grapt_types::{EventId, EventVersion, WriterEpoch};
 use serde_json::Value;
@@ -19,7 +19,7 @@ pub trait Projector {
     fn project_form(
         &mut self,
         _tx: &rusqlite::Transaction<'_>,
-        _event: &crate::DecodedFormFact,
+        _event: &crate::form_fact::DecodedFormFact,
     ) -> Result<(), ProjectorError> {
         Err("this projector does not own global form facts".into())
     }
@@ -27,14 +27,14 @@ pub trait Projector {
 
 /// The fencing token an elected store instance holds for one aggregate.
 ///
-/// The field is private and [`super::EventStore::fencing_token`] is the only
+/// The field is private and [`crate::EventStore::fencing_token`] is the only
 /// constructor, so no consumer crate can author one. That is defence in depth
-/// rather than the protection itself: [`super::EventStore::append_within`] compares
+/// rather than the protection itself: [`crate::EventStore::append_within`] compares
 /// the token against the elected row IN THE DATABASE, so even a token forged
 /// inside this crate is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FencedWriter {
-    pub(super) epoch: WriterEpoch,
+    pub(crate) epoch: WriterEpoch,
 }
 
 impl FencedWriter {
@@ -48,15 +48,15 @@ impl FencedWriter {
 /// It exists for the caller shape the six consumer services already use: open
 /// one immediate transaction, READ the domain state that names the aggregate,
 /// then append. By then the store is mutably borrowed by its own transaction,
-/// so [`super::EventStore::fencing_token`] is unreachable and the token has to have
+/// so [`crate::EventStore::fencing_token`] is unreachable and the token has to have
 /// been taken out first — before the aggregate is known.
 ///
 /// Snapshotting loses nothing: the held set changes only through
-/// [`super::EventStore::elect_writer`], which takes `&mut self` and therefore cannot
+/// [`crate::EventStore::elect_writer`], which takes `&mut self` and therefore cannot
 /// run while a transaction from the same store is alive. A snapshot taken just
 /// before the transaction is the live set for that transaction's whole life.
 #[derive(Debug, Clone, Default)]
-pub struct HeldWriters(pub(super) HashMap<AggregateId, WriterEpoch>);
+pub struct HeldWriters(pub(crate) HashMap<AggregateId, WriterEpoch>);
 
 impl HeldWriters {
     /// The token for an aggregate this store was elected for, or the typed
@@ -81,7 +81,7 @@ pub struct AppendInput<'a> {
     /// identity string.
     pub aggregate: AggregateId,
     /// The epoch this store instance holds for `aggregate`, from
-    /// [`super::EventStore::fencing_token`]. Consumer public signatures do not carry
+    /// [`crate::EventStore::fencing_token`]. Consumer public signatures do not carry
     /// this: a service obtains it from the store it already owns.
     pub writer: FencedWriter,
     pub kind_name: &'a str,
@@ -93,7 +93,7 @@ pub struct AppendInput<'a> {
 /// The stored columns the idempotency pre-check compares an incoming append
 /// against. `writer_epoch` is optional because a NULL there is exactly
 /// `EventFencing::LegacyUnfenced` — an imported v1 row, never a new write.
-pub(super) type StoredRow = (String, String, i64, i64, String, String, Option<i64>);
+pub(crate) type StoredRow = (String, String, i64, i64, String, String, Option<i64>);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Appended {
@@ -103,7 +103,7 @@ pub enum Appended {
     Idempotent { seq: u64 },
 }
 
-/// What one [`super::EventStore::catch_up`] pass moved.
+/// What one [`crate::EventStore::catch_up`] pass moved.
 #[derive(Debug)]
 pub struct CaughtUp {
     /// Events folded through the projector on this pass.

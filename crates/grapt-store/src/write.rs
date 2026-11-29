@@ -37,16 +37,19 @@ use grapt_types::{EventId, EventVersion, IdAuthority, WriterEpoch};
 #[cfg(test)]
 use serde_json::Value;
 
-mod error;
+mod credentials;
 mod event_log;
 mod hooks;
-mod model;
+mod mailbox;
 mod open;
+pub(crate) mod owned_open;
 mod schema;
 mod store;
 
-pub use error::{sqlite_storage_failure, ProjectorError, WriteError};
-pub use model::{AppendInput, Appended, CaughtUp, FencedWriter, HeldWriters, Projector};
+pub use crate::write_error::{sqlite_storage_failure, ProjectorError, WriteError};
+pub use crate::write_model::{
+    AppendInput, Appended, CaughtUp, FencedWriter, HeldWriters, Projector,
+};
 pub(crate) use open::{ExistingOpenError, FreshBoundary, FreshOpenError};
 pub use store::EventStore;
 pub(crate) use store::FileBinding;

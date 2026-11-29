@@ -58,7 +58,7 @@
 //! Sequences are monotonic-with-GAPS in the real corpus — a measured `1053 ->
 //! 1075` jump — and gaps are carried, never compacted.
 
-use crate::migration::{Migration, MigrationError};
+use crate::migration_contract::{Migration, MigrationError};
 use grapt_types::MigrationId;
 
 /// The aggregate family every oracle-era aggregate belongs to.

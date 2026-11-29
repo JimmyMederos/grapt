@@ -1,6 +1,6 @@
 //! Atomic current schema, only for the retained exclusive create-new handle.
 use super::*;
-use crate::migration::authority::DatabaseFileHandle;
+use crate::migration_engine::authority::DatabaseFileHandle;
 use crate::{MigrationError, ProductionMigrations};
 use grapt_types::ClockAuthority;
 

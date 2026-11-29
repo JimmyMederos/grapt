@@ -1188,17 +1188,11 @@
     "crates/grapt-store/src/event_feed.rs": {
       "fn read_capture_page :: clippy::too_many_lines": 1
     },
-    "crates/grapt-store/src/mailbox/remote.rs": {
-      "impl EventStore::fn admit_remote_mailbox_within :: clippy::too_many_lines": 1
-    },
     "crates/grapt-store/src/mailbox/remote/codec.rs": {
       "fn decode_checked :: clippy::too_many_lines": 1
     },
     "crates/grapt-store/src/migrations.rs": {
       "struct SourceColumns :: clippy::struct_excessive_bools": 1
-    },
-    "crates/grapt-store/src/plugin_compatibility.rs": {
-      "impl EventStore::fn put_integration_credential :: clippy::too_many_lines": 1
     },
     "crates/grapt-store/src/session_event_queries/batch_tests.rs": {
       "fn br_h_bounded_batch_preserves_exact_target_rows_and_query_refusals :: clippy::too_many_lines": 1

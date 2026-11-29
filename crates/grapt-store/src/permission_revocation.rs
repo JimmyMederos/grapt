@@ -1,5 +1,5 @@
 //! Replayable permission withdrawals, keyed by the approvals they retire.
-use crate::migration::Migration;
+use crate::migration_contract::Migration;
 use grapt_types::MigrationId;
 use rusqlite::{Connection, Transaction};
 

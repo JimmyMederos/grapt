@@ -1,5 +1,6 @@
 //! FI: atomic fresh creation, fault rollback, and process-crash witnesses.
 use super::*;
+use crate::Obstruction;
 use grapt_types::{IdToken, Timestamp};
 use rusqlite::Connection;
 use std::path::PathBuf;
@@ -154,7 +155,7 @@ fn initialize(
     path: &Path,
     driver: &dyn MigrationDriver,
 ) -> Result<OwnedEventStore, OwnedOpenError> {
-    EventStore::open_owned_with_driver(
+    open_owned_with_driver(
         path,
         "fi-witness",
         OwnedOpenAuthority::Initialize,
@@ -312,7 +313,7 @@ fn fi_crash_before_and_after_commit_has_only_empty_or_complete_state() -> TestRe
             Command::new(std::env::current_exe()?)
                 .args([
                     "--exact",
-                    "owned_open::fresh::tests::fi_crash_child",
+                    "write::owned_open::fresh::tests::fi_crash_child",
                     "--ignored",
                     "--nocapture",
                 ])

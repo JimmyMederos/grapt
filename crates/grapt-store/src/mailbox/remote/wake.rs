@@ -101,11 +101,8 @@ impl RemoteMailWakeClaim {
         }
         for reference in &self.references {
             let record = super::require_bound(tx, &self.scope, &reference.local_message)?;
-            if EventStore::consume_remote_mailbox_within(
-                tx,
-                record.scope(),
-                &reference.local_message,
-            )? != crate::MailboxConsumed::Consumed
+            if super::consume_remote_mailbox_within(tx, record.scope(), &reference.local_message)?
+                != crate::MailboxConsumed::Consumed
             {
                 return Err(refusal("native wake claim was already consumed"));
             }
@@ -114,91 +111,87 @@ impl RemoteMailWakeClaim {
     }
 }
 
-impl EventStore {
-    /// Select at most one existing mailbox page. The service retains `after`
-    /// while skipping quiet/consumed prefixes; a source change starts a rescan.
-    pub fn prepare_remote_mail_wake(
-        &self,
-        session: &SessionId,
-        scope: &RemoteMailboxScope,
-        binding: MailBindingExpectation,
-        after: MailboxCursor,
-    ) -> Result<RemoteMailWakeScan, WriteError> {
-        let page = self.read_remote_mailbox_for_binding(scope, after, 64, 4_194_304)?;
-        let mut claim = RemoteMailWakeClaim {
-            session: session.clone(),
-            scope: scope.clone(),
-            binding,
-            references: Vec::new(),
-        };
-        let mut scanned_after = after;
-        let mut overflow = false;
-        for record in &page.records {
-            if !record.actionable() {
-                scanned_after = MailboxCursor::after(record.ack().local_admission());
-                continue;
-            }
-            if record.delivery_pending() {
-                return Err(refusal("native wake delivery acknowledgement is pending"));
-            }
-            if !claim.try_push(record)? {
-                overflow = true;
-                break;
-            }
+pub(crate) fn prepare_remote_mail_wake(
+    conn: &rusqlite::Connection,
+    session: &SessionId,
+    scope: &RemoteMailboxScope,
+    binding: MailBindingExpectation,
+    after: MailboxCursor,
+) -> Result<RemoteMailWakeScan, WriteError> {
+    let page = super::read_remote_mailbox_for_binding(conn, scope, after, 64, 4_194_304)?;
+    let mut claim = RemoteMailWakeClaim {
+        session: session.clone(),
+        scope: scope.clone(),
+        binding,
+        references: Vec::new(),
+    };
+    let mut scanned_after = after;
+    let mut overflow = false;
+    for record in &page.records {
+        if !record.actionable() {
             scanned_after = MailboxCursor::after(record.ack().local_admission());
+            continue;
         }
-        Ok(RemoteMailWakeScan {
-            claim: (!claim.references.is_empty()).then_some(claim),
-            after: if overflow {
-                scanned_after
-            } else {
-                page.next_after.unwrap_or(scanned_after)
-            },
-            pending: overflow || page.next_after.is_some(),
-        })
-    }
-    /// Current settled work can be admitted while unrelated original ACK debt remains.
-    /// Atomic claim consumption still verifies every selected message's receipt.
-    pub fn prepare_recent_remote_mail_wake(
-        &self,
-        session: &SessionId,
-        scope: &RemoteMailboxScope,
-        binding: MailBindingExpectation,
-        before: Option<MailboxAdmissionSeq>,
-        floor: MailboxCursor,
-    ) -> Result<RemoteMailRecentWakeScan, WriteError> {
-        let page = self.read_recent_remote_mailbox_above(
-            scope,
-            before,
-            floor,
-            64,
-            4_194_304,
-            HistoryRows::OpenScan,
-        )?;
-        let mut claim = RemoteMailWakeClaim {
-            session: session.clone(),
-            scope: scope.clone(),
-            binding,
-            references: Vec::new(),
-        };
-        let mut scanned_before = before;
-        let mut overflow = false;
-        for record in &page.records {
-            if record.actionable() && !record.delivery_pending() && !claim.try_push(record)? {
-                overflow = true;
-                break;
-            }
-            scanned_before = Some(record.ack().local_admission());
+        if record.delivery_pending() {
+            return Err(refusal("native wake delivery acknowledgement is pending"));
         }
-        Ok(RemoteMailRecentWakeScan {
-            claim: (!claim.references.is_empty()).then_some(claim),
-            before: if overflow {
-                scanned_before
-            } else {
-                page.next_before.or(scanned_before)
-            },
-            pending: overflow || page.next_before.is_some(),
-            top: page.top,
-        })
+        if !claim.try_push(record)? {
+            overflow = true;
+            break;
+        }
+        scanned_after = MailboxCursor::after(record.ack().local_admission());
     }
+    Ok(RemoteMailWakeScan {
+        claim: (!claim.references.is_empty()).then_some(claim),
+        after: if overflow {
+            scanned_after
+        } else {
+            page.next_after.unwrap_or(scanned_after)
+        },
+        pending: overflow || page.next_after.is_some(),
+    })
+}
+
+pub(crate) fn prepare_recent_remote_mail_wake(
+    conn: &rusqlite::Connection,
+    session: &SessionId,
+    scope: &RemoteMailboxScope,
+    binding: MailBindingExpectation,
+    before: Option<MailboxAdmissionSeq>,
+    floor: MailboxCursor,
+) -> Result<RemoteMailRecentWakeScan, WriteError> {
+    let page = super::recent::read_recent_remote_mailbox_above(
+        conn,
+        scope,
+        before,
+        floor,
+        64,
+        4_194_304,
+        HistoryRows::OpenScan,
+    )?;
+    let mut claim = RemoteMailWakeClaim {
+        session: session.clone(),
+        scope: scope.clone(),
+        binding,
+        references: Vec::new(),
+    };
+    let mut scanned_before = before;
+    let mut overflow = false;
+    for record in &page.records {
+        if record.actionable() && !record.delivery_pending() && !claim.try_push(record)? {
+            overflow = true;
+            break;
+        }
+        scanned_before = Some(record.ack().local_admission());
+    }
+    Ok(RemoteMailRecentWakeScan {
+        claim: (!claim.references.is_empty()).then_some(claim),
+        before: if overflow {
+            scanned_before
+        } else {
+            page.next_before.or(scanned_before)
+        },
+        pending: overflow || page.next_before.is_some(),
+        top: page.top,
+    })
 }

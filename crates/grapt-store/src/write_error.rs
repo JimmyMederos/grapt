@@ -296,7 +296,7 @@ impl WriteError {
     }
 }
 
-/// Why a [`super::Projector`] did not project a fact: it refused the fact, or
+/// Why a [`crate::Projector`] did not project a fact: it refused the fact, or
 /// the database failed under it. Kept apart so a caller that may skip one bad
 /// item still fails on the database.
 #[derive(Debug, thiserror::Error)]

@@ -1,4 +1,5 @@
-use crate::write::{FencedWriter, WriteError};
+use crate::write_error::WriteError;
+use crate::write_model::FencedWriter;
 use grapt_types::{
     AttemptOrdinal, BoundedAttemptId, BoundedSessionId, DurableAttemptReceipt, EventId,
     PhysicalAttemptId, RequestSentMarker, ReservedMarker, SessionId, SettledMarker, StepNumber,

@@ -92,7 +92,8 @@
 //! this module never re-derives it.
 
 use crate::governed::{GovernedTable, GovernedTransaction};
-use crate::write::{FencedWriter, WriteError};
+use crate::write_error::WriteError;
+use crate::write_model::FencedWriter;
 use grapt_event::AggregateId;
 use grapt_types::{
     MarkerOutcome, PhysicalAttemptId, RequestSentMarker, SessionId, Timestamp, WriterEpoch,
@@ -126,7 +127,7 @@ pub use record::{
 pub(crate) fn next_recovery_session(
     conn: &rusqlite::Connection,
     after: Option<&SessionId>,
-) -> Result<Option<SessionId>, crate::write::WriteError> {
+) -> Result<Option<SessionId>, WriteError> {
     let after = after.map(SessionId::as_str).unwrap_or("");
     let found: Option<(String, String)> = conn
         .query_row(
@@ -141,18 +142,18 @@ pub(crate) fn next_recovery_session(
             if error == rusqlite::Error::QueryReturnedNoRows {
                 Ok(None)
             } else {
-                Err(crate::write::WriteError::from(error))
+                Err(WriteError::from(error))
             }
         })?;
     let Some((raw, attempt)) = found else {
         return Ok(None);
     };
-    raw.parse::<SessionId>().map(Some).map_err(|_| {
-        crate::write::WriteError::ReceiptRecordMismatch {
+    raw.parse::<SessionId>()
+        .map(Some)
+        .map_err(|_| WriteError::ReceiptRecordMismatch {
             attempt,
             detail: format!("the recovery row carries invalid session identity {raw:?}"),
-        }
-    })
+        })
 }
 
 pub(crate) fn ensure_schema(conn: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {

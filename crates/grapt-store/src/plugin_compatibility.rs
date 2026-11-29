@@ -11,7 +11,8 @@
 use grapt_types::Secret;
 use rusqlite::{params, OptionalExtension};
 
-use crate::{write::WriteError, EventStore};
+use crate::governed::GovernedTransaction;
+use crate::write_error::WriteError;
 
 pub const MAX_PLUGIN_COMPATIBILITY_ID_BYTES: usize = 256;
 pub const MAX_INTEGRATION_CREDENTIAL_BYTES: usize = 16 * 1024;
@@ -103,300 +104,282 @@ const OWNED_CREDENTIAL: &str = "SELECT c.id, c.integration_id, c.label, c.value,
    FROM credential c
    JOIN plugin_credential_owner o ON o.credential_id = c.id";
 
-impl EventStore {
-    /// Persist one already-authorized plugin credential with its owner.
-    /// Exact retry is idempotent by content; reuse of an id with different
-    /// content or owner refuses and preserves the stored truth.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
-    pub fn put_integration_credential(
-        &mut self,
-        input: IntegrationCredentialWrite,
-    ) -> Result<IntegrationCredentialRecord, WriteError> {
+pub(crate) fn validate_integration_credential_write(
+    input: &IntegrationCredentialWrite,
+) -> Result<(), WriteError> {
+    bounded(
+        "credential id",
+        &input.id,
+        MAX_PLUGIN_COMPATIBILITY_ID_BYTES,
+    )?;
+    bounded(
+        "integration id",
+        &input.integration_id,
+        MAX_PLUGIN_COMPATIBILITY_ID_BYTES,
+    )?;
+    bounded("credential label", &input.label, MAX_LABEL_BYTES)?;
+    bounded(
+        "credential value",
+        input.value.expose(),
+        MAX_INTEGRATION_CREDENTIAL_BYTES,
+    )?;
+    bounded(
+        "credential owner plugin",
+        &input.owner_plugin,
+        MAX_PLUGIN_COMPATIBILITY_ID_BYTES,
+    )?;
+    if let Some(method) = &input.method_id {
         bounded(
-            "credential id",
-            &input.id,
+            "integration method id",
+            method,
             MAX_PLUGIN_COMPATIBILITY_ID_BYTES,
         )?;
-        bounded(
-            "integration id",
-            &input.integration_id,
-            MAX_PLUGIN_COMPATIBILITY_ID_BYTES,
-        )?;
-        bounded("credential label", &input.label, MAX_LABEL_BYTES)?;
-        bounded(
-            "credential value",
-            input.value.expose(),
-            MAX_INTEGRATION_CREDENTIAL_BYTES,
-        )?;
-        bounded(
-            "credential owner plugin",
-            &input.owner_plugin,
-            MAX_PLUGIN_COMPATIBILITY_ID_BYTES,
-        )?;
-        if let Some(method) = &input.method_id {
-            bounded(
-                "integration method id",
-                method,
-                MAX_PLUGIN_COMPATIBILITY_ID_BYTES,
-            )?;
+    }
+    if input.now_ms < 0 {
+        return Err(WriteError::PluginCompatibilityInput {
+            detail: "credential timestamp must not precede the epoch".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn put_integration_credential_within(
+    tx: &GovernedTransaction<'_>,
+    input: IntegrationCredentialWrite,
+) -> Result<IntegrationCredentialRecord, WriteError> {
+    let existing = tx
+        .query_row(
+            "SELECT c.integration_id, c.label, c.value, c.method_id, o.plugin_id, c.time_updated
+               FROM credential c
+               LEFT JOIN plugin_credential_owner o ON o.credential_id = c.id
+              WHERE c.id = ?1",
+            [&input.id],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    if let Some((integration, label, value, method, owner, time_updated)) = existing {
+        if integration.as_deref() != Some(input.integration_id.as_str())
+            || label != input.label
+            || value != *input.value.expose()
+            || method != input.method_id
+            || owner.as_deref() != Some(input.owner_plugin.as_str())
+        {
+            return Err(WriteError::PluginCompatibilityConflict { identity: input.id });
         }
-        if input.now_ms < 0 {
-            return Err(WriteError::PluginCompatibilityInput {
-                detail: "credential timestamp must not precede the epoch".to_owned(),
-            });
-        }
-        let tx = self.governed_transaction()?;
-        let existing = tx
-            .query_row(
-                "SELECT c.integration_id, c.label, c.value, c.method_id, o.plugin_id, c.time_updated
-                   FROM credential c
-                   LEFT JOIN plugin_credential_owner o ON o.credential_id = c.id
-                  WHERE c.id = ?1",
-                [&input.id],
-                |row| {
-                    Ok((
-                        row.get::<_, Option<String>>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                        row.get::<_, Option<String>>(4)?,
-                        row.get::<_, i64>(5)?,
-                    ))
-                },
-            )
-            .optional()?;
-        if let Some((integration, label, value, method, owner, time_updated)) = existing {
-            if integration.as_deref() != Some(input.integration_id.as_str())
-                || label != input.label
-                || value != *input.value.expose()
-                || method != input.method_id
-                || owner.as_deref() != Some(input.owner_plugin.as_str())
-            {
-                return Err(WriteError::PluginCompatibilityConflict { identity: input.id });
-            }
-            tx.commit()?.discard();
-            return Ok(IntegrationCredentialRecord {
-                id: input.id,
-                integration_id: input.integration_id,
-                label,
-                value: Secret::new(value),
-                method_id: method,
-                owner_plugin: input.owner_plugin,
-                time_updated,
-            });
-        }
-        // Only this plugin's own active credential for the integration yields;
-        // user and other-owner credentials are never changed by a plugin write.
-        tx.execute(
-            "UPDATE credential SET active = 0, time_updated = ?3
-              WHERE integration_id = ?1 AND active = 1
-                AND id IN (SELECT credential_id FROM plugin_credential_owner WHERE plugin_id = ?2)",
-            params![&input.integration_id, &input.owner_plugin, input.now_ms],
-        )?;
-        tx.execute(
-            "INSERT INTO credential
-               (id, integration_id, label, value, connector_id, method_id,
-                active, time_created, time_updated)
-             VALUES (?1, ?2, ?3, ?4, NULL, ?5, 1, ?6, ?6)",
-            params![
-                &input.id,
-                &input.integration_id,
-                &input.label,
-                input.value.expose(),
-                &input.method_id,
-                input.now_ms,
-            ],
-        )?;
-        tx.execute(
-            "INSERT INTO plugin_credential_owner (credential_id, plugin_id, time_created)
-             VALUES (?1, ?2, ?3)",
-            params![&input.id, &input.owner_plugin, input.now_ms],
-        )?;
-        tx.commit()?.discard();
-        Ok(IntegrationCredentialRecord {
+        return Ok(IntegrationCredentialRecord {
             id: input.id,
             integration_id: input.integration_id,
-            label: input.label,
-            value: input.value,
-            method_id: input.method_id,
+            label,
+            value: Secret::new(value),
+            method_id: method,
             owner_plugin: input.owner_plugin,
-            time_updated: input.now_ms,
-        })
+            time_updated,
+        });
     }
+    // Only this plugin's own active credential for the integration yields;
+    // user and other-owner credentials are never changed by a plugin write.
+    tx.execute(
+        "UPDATE credential SET active = 0, time_updated = ?3
+          WHERE integration_id = ?1 AND active = 1
+            AND id IN (SELECT credential_id FROM plugin_credential_owner WHERE plugin_id = ?2)",
+        params![&input.integration_id, &input.owner_plugin, input.now_ms],
+    )?;
+    tx.execute(
+        "INSERT INTO credential
+           (id, integration_id, label, value, connector_id, method_id,
+            active, time_created, time_updated)
+         VALUES (?1, ?2, ?3, ?4, NULL, ?5, 1, ?6, ?6)",
+        params![
+            &input.id,
+            &input.integration_id,
+            &input.label,
+            input.value.expose(),
+            &input.method_id,
+            input.now_ms,
+        ],
+    )?;
+    tx.execute(
+        "INSERT INTO plugin_credential_owner (credential_id, plugin_id, time_created)
+         VALUES (?1, ?2, ?3)",
+        params![&input.id, &input.owner_plugin, input.now_ms],
+    )?;
+    Ok(IntegrationCredentialRecord {
+        id: input.id,
+        integration_id: input.integration_id,
+        label: input.label,
+        value: input.value,
+        method_id: input.method_id,
+        owner_plugin: input.owner_plugin,
+        time_updated: input.now_ms,
+    })
+}
 
-    pub fn active_integration_credential_for_plugin(
-        &self,
-        integration_id: &str,
-        plugin_id: &str,
-    ) -> Result<Option<IntegrationCredentialRecord>, WriteError> {
-        bounded(
-            "integration id",
-            integration_id,
-            MAX_PLUGIN_COMPATIBILITY_ID_BYTES,
-        )?;
-        bounded("plugin id", plugin_id, MAX_PLUGIN_COMPATIBILITY_ID_BYTES)?;
-        Ok(self
-            .connection()
-            .query_row(
-                &format!(
-                    "{OWNED_CREDENTIAL}
-                      WHERE c.integration_id = ?1 AND c.active = 1 AND o.plugin_id = ?2
-                      ORDER BY c.time_updated DESC, c.id DESC LIMIT 1"
-                ),
-                params![integration_id, plugin_id],
-                record,
-            )
-            .optional()?)
+pub(crate) fn active_integration_credential_for_plugin(
+    conn: &rusqlite::Connection,
+    integration_id: &str,
+    plugin_id: &str,
+) -> Result<Option<IntegrationCredentialRecord>, WriteError> {
+    bounded(
+        "integration id",
+        integration_id,
+        MAX_PLUGIN_COMPATIBILITY_ID_BYTES,
+    )?;
+    bounded("plugin id", plugin_id, MAX_PLUGIN_COMPATIBILITY_ID_BYTES)?;
+    Ok(conn
+        .query_row(
+            &format!(
+                "{OWNED_CREDENTIAL}
+                  WHERE c.integration_id = ?1 AND c.active = 1 AND o.plugin_id = ?2
+                  ORDER BY c.time_updated DESC, c.id DESC LIMIT 1"
+            ),
+            params![integration_id, plugin_id],
+            record,
+        )
+        .optional()?)
+}
+
+pub(crate) fn integration_credential_for_plugin(
+    conn: &rusqlite::Connection,
+    id: &str,
+    plugin_id: &str,
+) -> Result<Option<IntegrationCredentialRecord>, WriteError> {
+    bounded("credential id", id, MAX_PLUGIN_COMPATIBILITY_ID_BYTES)?;
+    bounded("plugin id", plugin_id, MAX_PLUGIN_COMPATIBILITY_ID_BYTES)?;
+    Ok(conn
+        .query_row(
+            &format!("{OWNED_CREDENTIAL} WHERE c.id = ?1 AND c.active = 1 AND o.plugin_id = ?2"),
+            params![id, plugin_id],
+            record,
+        )
+        .optional()?)
+}
+
+pub(crate) fn validate_delete_integration_credential(
+    id: &str,
+    plugin_id: &str,
+) -> Result<(), WriteError> {
+    bounded("credential id", id, MAX_PLUGIN_COMPATIBILITY_ID_BYTES)?;
+    bounded("plugin id", plugin_id, MAX_PLUGIN_COMPATIBILITY_ID_BYTES)
+}
+
+pub(crate) fn delete_integration_credential_within(
+    tx: &GovernedTransaction<'_>,
+    id: &str,
+    plugin_id: &str,
+) -> Result<bool, WriteError> {
+    let owned = tx
+        .query_row(
+            "SELECT 1 FROM plugin_credential_owner WHERE credential_id = ?1 AND plugin_id = ?2",
+            params![id, plugin_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if !owned {
+        return Ok(false);
     }
+    tx.execute("DELETE FROM credential WHERE id = ?1", [id])?;
+    tx.execute(
+        "DELETE FROM plugin_credential_owner WHERE credential_id = ?1",
+        [id],
+    )?;
+    Ok(true)
+}
 
-    pub fn integration_credential_for_plugin(
-        &self,
-        id: &str,
-        plugin_id: &str,
-    ) -> Result<Option<IntegrationCredentialRecord>, WriteError> {
-        bounded("credential id", id, MAX_PLUGIN_COMPATIBILITY_ID_BYTES)?;
-        bounded("plugin id", plugin_id, MAX_PLUGIN_COMPATIBILITY_ID_BYTES)?;
-        Ok(self
-            .connection()
-            .query_row(
-                &format!(
-                    "{OWNED_CREDENTIAL} WHERE c.id = ?1 AND c.active = 1 AND o.plugin_id = ?2"
-                ),
-                params![id, plugin_id],
-                record,
-            )
-            .optional()?)
-    }
-
-    /// Delete one plugin-owned credential and its owner row atomically.
-    pub fn delete_integration_credential_for_plugin(
-        &mut self,
-        id: &str,
-        plugin_id: &str,
-    ) -> Result<bool, WriteError> {
-        bounded("credential id", id, MAX_PLUGIN_COMPATIBILITY_ID_BYTES)?;
-        bounded("plugin id", plugin_id, MAX_PLUGIN_COMPATIBILITY_ID_BYTES)?;
-        let tx = self.governed_transaction()?;
-        let owned = tx
-            .query_row(
-                "SELECT 1 FROM plugin_credential_owner WHERE credential_id = ?1 AND plugin_id = ?2",
-                params![id, plugin_id],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some();
-        if !owned {
-            tx.commit()?.discard();
-            return Ok(false);
+pub(crate) fn websearch_provider_selection(
+    conn: &rusqlite::Connection,
+) -> Result<Option<WebsearchProviderSelection>, WriteError> {
+    let read_limit = i64::try_from(MAX_WEBSEARCH_SELECTION_BYTES + 1)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+    let held = conn
+        .query_row(
+            "SELECT substr(CAST(value AS BLOB), 1, ?2) FROM kv WHERE key = ?1",
+            params![WEBSEARCH_PROVIDER_KEY, read_limit],
+            |row| row.get::<_, Vec<u8>>(0),
+        )
+        .optional()?;
+    held.map(|raw| {
+        let corrupt = |detail: &str| WriteError::PluginCompatibilityCorrupt {
+            owner: "websearch selection",
+            detail: detail.to_owned(),
+        };
+        if raw.len() > MAX_WEBSEARCH_SELECTION_BYTES {
+            return Err(corrupt("stored selection exceeds its byte limit"));
         }
-        tx.execute("DELETE FROM credential WHERE id = ?1", [id])?;
+        match serde_json::from_slice::<Option<String>>(&raw)
+            .map_err(|_| corrupt("kv value is not a JSON string or null"))?
+        {
+            None => Ok(WebsearchProviderSelection::Disabled),
+            Some(provider) => {
+                bounded(
+                    "websearch provider id",
+                    &provider,
+                    MAX_PLUGIN_COMPATIBILITY_ID_BYTES,
+                )
+                .map_err(|_| corrupt("stored provider id is out of bounds"))?;
+                Ok(WebsearchProviderSelection::Provider(provider))
+            }
+        }
+    })
+    .transpose()
+}
+
+pub(crate) fn encode_websearch_provider_selection(provider_id: &str) -> Result<String, WriteError> {
+    bounded(
+        "websearch provider id",
+        provider_id,
+        MAX_PLUGIN_COMPATIBILITY_ID_BYTES,
+    )?;
+    serde_json::to_string(provider_id).map_err(|_| WriteError::PluginCompatibilityInput {
+        detail: "websearch provider id could not be encoded".to_owned(),
+    })
+}
+
+pub(crate) fn validate_websearch_timestamp(now_ms: i64) -> Result<(), WriteError> {
+    if now_ms < 0 {
+        return Err(WriteError::PluginCompatibilityInput {
+            detail: "websearch selection timestamp must not precede the epoch".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn write_websearch_provider_selection_within(
+    tx: &GovernedTransaction<'_>,
+    value: &str,
+    now_ms: i64,
+) -> Result<(), WriteError> {
+    let timestamped = kv_has_timestamps(tx)?;
+    if timestamped {
         tx.execute(
-            "DELETE FROM plugin_credential_owner WHERE credential_id = ?1",
-            [id],
+            "INSERT INTO kv (key, value, time_created, time_updated) VALUES (?1, ?2, ?3, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, time_updated = excluded.time_updated",
+            params![WEBSEARCH_PROVIDER_KEY, value, now_ms],
         )?;
-        tx.commit()?.discard();
-        Ok(true)
-    }
-
-    /// Legacy JSON strings select a provider; JSON null persists explicit disable.
-    pub fn websearch_provider_selection(
-        &self,
-    ) -> Result<Option<WebsearchProviderSelection>, WriteError> {
-        let read_limit = i64::try_from(MAX_WEBSEARCH_SELECTION_BYTES + 1)
-            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-        let held = self
-            .connection()
-            .query_row(
-                "SELECT substr(CAST(value AS BLOB), 1, ?2) FROM kv WHERE key = ?1",
-                params![WEBSEARCH_PROVIDER_KEY, read_limit],
-                |row| row.get::<_, Vec<u8>>(0),
-            )
-            .optional()?;
-        held.map(|raw| {
-            let corrupt = |detail: &str| WriteError::PluginCompatibilityCorrupt {
-                owner: "websearch selection",
-                detail: detail.to_owned(),
-            };
-            if raw.len() > MAX_WEBSEARCH_SELECTION_BYTES {
-                return Err(corrupt("stored selection exceeds its byte limit"));
-            }
-            match serde_json::from_slice::<Option<String>>(&raw)
-                .map_err(|_| corrupt("kv value is not a JSON string or null"))?
-            {
-                None => Ok(WebsearchProviderSelection::Disabled),
-                Some(provider) => {
-                    bounded(
-                        "websearch provider id",
-                        &provider,
-                        MAX_PLUGIN_COMPATIBILITY_ID_BYTES,
-                    )
-                    .map_err(|_| corrupt("stored provider id is out of bounds"))?;
-                    Ok(WebsearchProviderSelection::Provider(provider))
-                }
-            }
-        })
-        .transpose()
-    }
-
-    /// Persist a disable separately from resetting to the registry default.
-    pub fn disable_websearch_provider_selection(&mut self, now_ms: i64) -> Result<(), WriteError> {
-        self.write_websearch_provider_selection("null", now_ms)
-    }
-
-    pub fn put_websearch_provider_selection(
-        &mut self,
-        provider_id: &str,
-        now_ms: i64,
-    ) -> Result<(), WriteError> {
-        bounded(
-            "websearch provider id",
-            provider_id,
-            MAX_PLUGIN_COMPATIBILITY_ID_BYTES,
+    } else {
+        tx.execute(
+            "INSERT INTO kv (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![WEBSEARCH_PROVIDER_KEY, value],
         )?;
-        let value = serde_json::to_string(provider_id).map_err(|_| {
-            WriteError::PluginCompatibilityInput {
-                detail: "websearch provider id could not be encoded".to_owned(),
-            }
-        })?;
-        self.write_websearch_provider_selection(&value, now_ms)
     }
+    Ok(())
+}
 
-    fn write_websearch_provider_selection(
-        &mut self,
-        value: &str,
-        now_ms: i64,
-    ) -> Result<(), WriteError> {
-        if now_ms < 0 {
-            return Err(WriteError::PluginCompatibilityInput {
-                detail: "websearch selection timestamp must not precede the epoch".to_owned(),
-            });
-        }
-        let tx = self.governed_transaction()?;
-        let timestamped = kv_has_timestamps(&tx)?;
-        if timestamped {
-            tx.execute(
-                "INSERT INTO kv (key, value, time_created, time_updated) VALUES (?1, ?2, ?3, ?3)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, time_updated = excluded.time_updated",
-                params![WEBSEARCH_PROVIDER_KEY, value, now_ms],
-            )?;
-        } else {
-            tx.execute(
-                "INSERT INTO kv (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![WEBSEARCH_PROVIDER_KEY, value],
-            )?;
-        }
-        tx.commit()?.discard();
-        Ok(())
-    }
-
-    /// Reset the selection so the registry default applies again.
-    pub fn clear_websearch_provider_selection(&mut self) -> Result<(), WriteError> {
-        let tx = self.governed_transaction()?;
-        tx.execute("DELETE FROM kv WHERE key = ?1", [WEBSEARCH_PROVIDER_KEY])?;
-        tx.commit()?.discard();
-        Ok(())
-    }
+pub(crate) fn clear_websearch_provider_selection_within(
+    tx: &GovernedTransaction<'_>,
+) -> Result<(), WriteError> {
+    tx.execute("DELETE FROM kv WHERE key = ?1", [WEBSEARCH_PROVIDER_KEY])?;
+    Ok(())
 }
 
 fn kv_has_timestamps(tx: &rusqlite::Transaction<'_>) -> Result<bool, WriteError> {
@@ -411,6 +394,7 @@ fn kv_has_timestamps(tx: &rusqlite::Transaction<'_>) -> Result<bool, WriteError>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::EventStore;
 
     fn store() -> Result<EventStore, Box<dyn std::error::Error>> {
         Ok(EventStore::open_in_memory()?)

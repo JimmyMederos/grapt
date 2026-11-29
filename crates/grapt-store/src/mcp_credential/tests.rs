@@ -1,6 +1,7 @@
 #[path = "../../../../test-support/commit_fault.rs"]
 mod commit_fault;
 use super::*;
+use crate::EventStore;
 use std::path::PathBuf;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;

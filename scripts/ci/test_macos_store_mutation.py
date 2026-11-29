@@ -38,7 +38,7 @@ class StoreMutationTests(unittest.TestCase):
     def test_restores_source_when_mutant_phase_fails(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            source = root / "crates/grapt-store/src/migration/authority.rs"
+            source = root / "crates/grapt-store/src/migration_engine/authority.rs"
             source.parent.mkdir(parents=True)
             original = ("before\r\n" + harness.ANCHOR + "\nafter\n").encode()
             source.write_bytes(original)
@@ -58,7 +58,7 @@ class StoreMutationTests(unittest.TestCase):
     def test_refuses_missing_or_duplicate_anchor_before_running(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            source = root / "crates/grapt-store/src/migration/authority.rs"
+            source = root / "crates/grapt-store/src/migration_engine/authority.rs"
             source.parent.mkdir(parents=True)
             for contents in ("missing", harness.ANCHOR * 2):
                 source.write_text(contents)

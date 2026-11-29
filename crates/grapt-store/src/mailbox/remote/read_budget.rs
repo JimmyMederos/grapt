@@ -1,6 +1,6 @@
 //! Charge every record needed for progress validation before copying its body.
 use super::{bounded_read_row, bounded_row, refusal, StoredRow, MAX_REMOTE_MAIL_RECORD_BYTES};
-use crate::WriteError;
+use crate::write_error::WriteError;
 use rusqlite::{Connection, OptionalExtension};
 
 #[derive(Debug)]

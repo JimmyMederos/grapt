@@ -61,7 +61,7 @@ impl EventStore {
             let resolved = store.connection().path().unwrap_or_default().to_owned();
             if !resolved.is_empty() {
                 let resolved = Path::new(&resolved);
-                let file = crate::migration::authority::database_file_handle(resolved)
+                let file = crate::migration_engine::authority::database_file_handle(resolved)
                     .map_err(|error| cannot_open(resolved, &error))?;
                 store.file = super::FileBinding::Bound(file);
             }
@@ -87,7 +87,7 @@ impl EventStore {
 
     pub(crate) fn open_existing_with_ids(
         path: &Path,
-        expected: &crate::migration::authority::DatabaseFileHandle,
+        expected: &crate::migration_engine::authority::DatabaseFileHandle,
         engine_version: &str,
         ids: &dyn IdAuthority,
     ) -> Result<Self, ExistingOpenError> {
@@ -107,9 +107,9 @@ impl EventStore {
 
     fn require_file_identity(
         path: &Path,
-        expected: &crate::migration::authority::DatabaseFileIdentity,
+        expected: &crate::migration_engine::authority::DatabaseFileIdentity,
     ) -> Result<(), ExistingOpenError> {
-        let observed = crate::migration::authority::database_file_identity(path)
+        let observed = crate::migration_engine::authority::database_file_identity(path)
             .map_err(ExistingOpenError::Identity)?;
         if &observed != expected {
             return Err(ExistingOpenError::Replaced);
@@ -235,8 +235,8 @@ fn names_a_file(path: &Path) -> bool {
 /// treats an empty file as a new database.
 fn retained_file(
     path: &Path,
-) -> Result<crate::migration::authority::DatabaseFileHandle, WriteError> {
-    use crate::migration::authority::database_file_handle;
+) -> Result<crate::migration_engine::authority::DatabaseFileHandle, WriteError> {
+    use crate::migration_engine::authority::database_file_handle;
     match database_file_handle(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             match std::fs::OpenOptions::new()
@@ -258,9 +258,9 @@ fn retained_file(
 /// The path still names the held file.
 fn require_same_file(
     path: &Path,
-    file: &crate::migration::authority::DatabaseFileHandle,
+    file: &crate::migration_engine::authority::DatabaseFileHandle,
 ) -> Result<(), WriteError> {
-    let named = crate::migration::authority::database_file_identity(path)
+    let named = crate::migration_engine::authority::database_file_identity(path)
         .map_err(|error| cannot_open(path, &error))?;
     if &named != file.identity() {
         return Err(cannot_open(
