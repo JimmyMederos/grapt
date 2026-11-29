@@ -1,6 +1,8 @@
 //! Project active answers in field order; hidden drafts never become conditions.
-use super::*;
+use crate::MAX_FIELDS;
+use grapt_client::wire::{FormRow, FormValue};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 pub(super) fn project(
     row: &FormRow,
@@ -60,12 +62,4 @@ pub(super) fn project(
         }
     }
     Ok((visible, active))
-}
-
-impl Draft {
-    pub(super) fn visible_fields(&self) -> Vec<usize> {
-        project(&self.row, &self.values)
-            .map(|(visible, _)| visible)
-            .unwrap_or_else(|_| (0..self.row.fields.len().min(MAX_FIELDS)).collect())
-    }
 }

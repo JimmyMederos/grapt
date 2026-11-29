@@ -5,19 +5,9 @@
 mod decoder;
 mod input;
 pub(crate) mod replay;
-use crate::{CodexInputItem, MaxOutputTokens, ToolChoice, ToolDefinition};
+use crate::request::{GoogleGeminiRequest, ToolChoice};
 pub(crate) use decoder::Decoder;
-use grapt_types::ModelRef;
 use serde_json::{json, Value};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GoogleGeminiRequest {
-    pub model: ModelRef,
-    pub messages: Vec<CodexInputItem>,
-    pub max_tokens: Option<MaxOutputTokens>,
-    pub tools: Vec<ToolDefinition>,
-    pub tool_choice: Option<ToolChoice>,
-}
 
 pub(crate) fn stream_url(base: &str, model: &str) -> Result<String, &'static str> {
     if model.is_empty()

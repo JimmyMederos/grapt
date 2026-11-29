@@ -1,5 +1,7 @@
 //! Normalization witnesses for the route equations, the provenance ledger,
 //! the stamped protocol family, and the language-neutral corpus.
+use super::cohere::normalize_cohere_usage;
+use super::gemini::normalize as normalize_gemini_usage;
 use super::*;
 use grapt_types::usage::UsageProvenance;
 

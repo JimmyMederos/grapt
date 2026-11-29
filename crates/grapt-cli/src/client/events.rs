@@ -1,5 +1,7 @@
 //! Advisory subscription and explicit Session-scoped approval attachment.
-use super::*;
+use super::{AdvisoryStream, ApiClient, ApiClientError};
+use grapt_types::SessionId;
+use std::collections::VecDeque;
 
 impl ApiClient {
     pub async fn events(&self) -> Result<AdvisoryStream, ApiClientError> {

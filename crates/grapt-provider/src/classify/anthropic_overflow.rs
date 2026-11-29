@@ -1,6 +1,6 @@
-use super::super::fixtures::*;
 use crate::fragment::AttemptFragment;
 use crate::request::ProtocolFamily;
+use crate::transport::fixtures::*;
 
 #[tokio::test]
 async fn anthropic_overflow_is_typed_and_bounded_on_the_wire() {

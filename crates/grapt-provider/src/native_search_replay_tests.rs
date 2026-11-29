@@ -8,7 +8,7 @@ fn native_input() -> Result<AttemptInput, Box<dyn std::error::Error>> {
     }))?;
     let state = search_state(
         &item,
-        &ReplayBinding::for_search(&input).ok_or("search binding")?,
+        &ReplayBinding::for_search(&input.replay_coordinates()).ok_or("search binding")?,
     )?;
     let model = input.request.model();
     let replay = ProviderReplay::restore(
@@ -28,7 +28,7 @@ fn native_input() -> Result<AttemptInput, Box<dyn std::error::Error>> {
 fn native_search_replay_keeps_its_binding_and_retains_data_after_every_switch(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut kept = native_input()?;
-    drop_unreplayable_reasoning(&mut kept);
+    kept.drop_unreplayable_reasoning();
     assert_eq!(replays(&kept), 1);
     assert!(adapter(1).stage(native_input()?).is_ok());
     for changed in [
@@ -40,7 +40,7 @@ fn native_search_replay_keeps_its_binding_and_retains_data_after_every_switch(
         "compatible",
     ] {
         let mut switched = switched_from(native_input()?, changed)?;
-        drop_unreplayable_reasoning(&mut switched);
+        switched.drop_unreplayable_reasoning();
         assert_eq!(replays(&switched), 0, "{changed}");
         let items = match &switched.request {
             ProviderRequest::OpenAiResponses(request) => &request.input,

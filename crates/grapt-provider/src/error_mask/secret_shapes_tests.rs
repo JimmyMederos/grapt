@@ -1,5 +1,5 @@
 //! One case per secret shape, through the masking a failure message uses.
-use crate::transport::error_text::mask;
+use crate::error_mask::mask;
 
 fn masked(text: &str) -> String {
     mask(text.as_bytes(), "").as_str().to_owned()

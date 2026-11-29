@@ -1,0 +1,77 @@
+//! Errors in the command argument grammar.
+use crate::compatibility::Refusal;
+use thiserror::Error;
+
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum CommandError {
+    #[error(
+        "a command is required: status, launch, attach, run, service, session, mcp, import, or acp (start the native terminal with grapt or grapt code; see grapt --help)"
+    )]
+    MissingCommand,
+    #[error("{0}")]
+    Mcp(&'static str),
+    #[error("{0}")]
+    Plugin(&'static str),
+    #[error("{0}")]
+    Import(&'static str),
+    #[error("{0}")]
+    Login(&'static str),
+    #[error("`{}` is not part of the Grapt CLI contract: {}", .0.surface, .0.reason)]
+    Unsupported(Refusal),
+    #[error("--format accepts default or json, not {0:?}")]
+    Format(String),
+    #[error("unknown command {0:?}")]
+    UnknownCommand(String),
+    #[error("unknown option {0:?}")]
+    UnknownOption(String),
+    #[error("option {0} requires a value")]
+    MissingValue(&'static str),
+    #[error("option {0} appeared more than once")]
+    Duplicate(&'static str),
+    #[error("exactly one connection mode must be selected")]
+    ConnectionMode,
+    #[error("{0}")]
+    Selection(&'static str),
+    #[error("--model and --agent require a new session; omit --session, --continue and --fork")]
+    SelectionTarget,
+    #[error("exactly one session selector must be selected")]
+    SessionSelector,
+    #[error("run requires exactly one prompt argument or --stdin")]
+    PromptSource,
+    #[error("title must be a nonempty printable line of at most 100 characters")]
+    Title,
+    #[error("usage: grapt session rename <id> <title> [--service <root> | --remote <https-url> --credential <file>]")]
+    RenameArguments,
+    #[error("--fork requires --continue or --session")]
+    ForkTarget,
+    #[error("--input-id requires an exact --session and cannot be combined with --fork")]
+    InputIdTarget,
+    #[error("--input-id must be a valid msg_ identity")]
+    InvalidInputId,
+    #[error(
+        "--ephemeral requires a new foreground headless run with --embedded --service <existing-provider-profile> --product <binary>; no existing session, project, fork, background, resident or worktree"
+    )]
+    EphemeralTarget,
+    #[error(
+        "--worktree requires a new session on a local service (no --session, --continue, --fork or --remote)"
+    )]
+    WorktreeTarget,
+    #[error(
+        "--background requires a persistent service and cannot answer permissions with --auto or --dangerously-skip-permissions"
+    )]
+    BackgroundTarget,
+    #[error("--max-steps requires an integer from 1 to 4294967295 and cannot be combined with --resident")]
+    MaxSteps,
+    #[error("--resident requires --jsonl and cannot be combined with --background")]
+    ResidentOutput,
+    #[error("session identity is invalid")]
+    InvalidSession,
+    #[error("project identity is invalid")]
+    InvalidProject,
+    #[error("argument {argument} is {found} bytes; maximum is {maximum}")]
+    ArgumentTooLong {
+        argument: &'static str,
+        maximum: usize,
+        found: usize,
+    },
+}

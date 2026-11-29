@@ -1,6 +1,10 @@
 //! One non-idempotent prompt admission, including explicit prepared images.
-use super::*;
+use super::{bounded_body, json_response, ApiClient, ApiClientError, MAX_RESPONSE_BODY_BYTES};
 use grapt_api::u3a::PromptInputFileAttachmentDto;
+use grapt_api::{PromptRequestDto, PromptResponseDto, PromptText};
+use grapt_schema::{Optional, OptionalNullable, Required};
+use grapt_types::SessionId;
+use reqwest::Method;
 impl ApiClient {
     pub async fn prompt(
         &self,

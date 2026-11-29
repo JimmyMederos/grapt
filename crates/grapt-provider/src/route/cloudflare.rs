@@ -1,5 +1,6 @@
 //! Closed gateway authentication and exact endpoint scope.
-use super::*;
+use super::config_error::RouteConfigError;
+use crate::protocol::ProtocolFamily;
 use crate::CredentialPlacement;
 use grapt_types::cloudflare::{CloudflareGatewayScope, CloudflareWire};
 

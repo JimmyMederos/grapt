@@ -169,7 +169,7 @@ fn default_bounds_and_unknown_semantics_never_turn_into_silent_answers() -> Resu
         json!([{"key":"number","type":"number","default":"NaN"}]),
         false,
     )?;
-    assert!(defaults::value(&board.drafts[0].row.fields[0]).is_err());
+    assert!(fields::default_value(&board.drafts[0].row.fields[0]).is_err());
     assert!(board.key(control('s')).is_none());
     assert_eq!(
         board.key(control('r')).ok_or("decline")?.decision,

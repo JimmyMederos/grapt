@@ -1,4 +1,4 @@
-use super::*;
+use super::data::{CodexInputItem, MessageRole, ProviderRequest};
 
 /// A SHA-256 over `request`'s protocol, model, tools and tool choice and every
 /// byte of its first `items` input items, opaque replay included, so a later

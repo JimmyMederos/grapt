@@ -1,5 +1,5 @@
 //! Local plugin and marketplace management grammar.
-use super::{CliCommand, CommandError};
+use crate::command_error::CommandError;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,9 +13,9 @@ pub struct PluginCommand {
     pub service: Option<PathBuf>,
     pub directory: Option<String>,
 }
-pub(super) fn parse(args: &[String]) -> Result<CliCommand, CommandError> {
+pub(super) fn parse(args: &[String]) -> Result<Option<PluginCommand>, CommandError> {
     if args.len() == 1 && matches!(args[0].as_str(), "--help" | "-h" | "help") {
-        return Ok(CliCommand::Help);
+        return Ok(None);
     }
     let fail = || {
         CommandError::Plugin("plugin marketplace add <source> | plugin install <name@marketplace> [--scope user] [--service <root>] [--directory <path>]")
@@ -54,7 +54,7 @@ pub(super) fn parse(args: &[String]) -> Result<CliCommand, CommandError> {
             _ => return Err(fail()),
         }
     }
-    Ok(CliCommand::Plugin(PluginCommand {
+    Ok(Some(PluginCommand {
         action,
         service,
         directory,

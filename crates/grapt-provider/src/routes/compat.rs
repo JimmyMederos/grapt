@@ -56,8 +56,8 @@ use std::collections::BTreeSet;
 
 use grapt_types::ToolCallId;
 
+use crate::decode_sink::DecodeSink;
 use crate::fragment::{FinishReason, ProviderFailureClass, TokenUsage, ToolExecution};
-use crate::transport::sink::DecodeSink;
 use crate::usage::{normalize_compatible_usage, UsageNormalizationError};
 
 /// Decodes the chat-completions streaming vocabulary.
@@ -119,7 +119,7 @@ impl CompatibleDecoder {
         // A vendor error object delivered in-band instead of by status code.
         // Preserve its typed failure instead of losing the error at stream EOF.
         if let Some(error) = value.get("error") {
-            let classification = crate::transport::classify::compat_context_classification(error);
+            let classification = crate::classify::compat_context_classification(error);
             let class = if classification.is_some() {
                 ProviderFailureClass::InvalidRequest
             } else {

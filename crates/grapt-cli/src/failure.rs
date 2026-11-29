@@ -1,7 +1,155 @@
-//! A command diagnostic keeps its process class through orchestration.
-use crate::{ApiClientError, ExitClass};
+//! Typed command and API failures with stable process status codes.
+use reqwest::StatusCode;
+use serde::Serialize;
+use thiserror::Error;
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+use crate::events::AdvisoryError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitClass {
+    Success,
+    Usage,
+    NotFound,
+    Refused,
+    Discovery,
+    Protocol,
+    Remote,
+    Authentication,
+    Cancelled,
+    Output,
+    Child,
+}
+
+impl ExitClass {
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Success => 0,
+            Self::Usage => 2,
+            Self::NotFound => 3,
+            Self::Refused => 4,
+            Self::Discovery => 10,
+            Self::Protocol => 11,
+            Self::Remote => 12,
+            Self::Authentication => 13,
+            Self::Cancelled => 130,
+            Self::Output => 74,
+            Self::Child => 71,
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum ApiClientError {
+    #[error("endpoint is not an admitted absolute root URL")]
+    InvalidEndpoint,
+    #[error("TLS client construction failed: {0}")]
+    Tls(String),
+    #[error("HTTP client construction failed: {0}")]
+    Build(String),
+    #[error("request body encoding failed")]
+    Encode,
+    #[error("request transport failed before a complete response: {0:?}")]
+    Transport(reqwest::Error),
+    #[error(
+        "transport to {service} stalled after {failures} consecutive transport failures; last: {last}"
+    )]
+    TransportStalled {
+        failures: u32,
+        service: String,
+        last: String,
+    },
+    #[error("the embedded service exited with {status} before answering")]
+    EmbeddedServiceExited { status: std::process::ExitStatus },
+    #[error("server returned HTTP status {0}")]
+    Status(StatusCode),
+    #[error("the provider rejected this key")]
+    ProviderKeyRejected,
+    #[error("provider verification did not complete")]
+    ProviderVerificationFailed,
+    /// The service's own statement about an endpoint it could not connect.
+    #[error("{0}")]
+    EndpointRefused(String),
+    #[error("no provider is connected to this profile yet; connect one with grapt login <provider>, then retry")]
+    ProviderSetup,
+    #[error("{}", grapt_api::u3a::INTEGRATION_GOOGLE_ADC_MESSAGE)]
+    GoogleAdcCredentials,
+    #[error("{}", grapt_api::u3a::INTEGRATION_AWS_CREDENTIALS_MESSAGE)]
+    AwsCredentials,
+    #[error("{}", grapt_api::u3a::INTEGRATION_AZURE_CREDENTIALS_MESSAGE)]
+    AzureCredentials,
+    #[error("{}", grapt_api::u3a::INTEGRATION_AWS_PROFILE_MESSAGE)]
+    AwsProfileConfiguration,
+    #[error("server returned HTTP status {status}: {detail}")]
+    StatusDetail { status: StatusCode, detail: String },
+    #[error("response body exceeded its finite {maximum}-byte bound")]
+    ResponseTooLarge { maximum: usize },
+    #[error("response was not the expected versioned DTO")]
+    Decode,
+    #[error("prompt text violates the API bound")]
+    PromptBound,
+    #[error("typed session identity could not be represented on the wire")]
+    SessionWire,
+    #[error("event stream did not return text/event-stream")]
+    EventContentType,
+    #[error("event stream ended before terminal durable truth")]
+    EventClosed,
+    #[error("event stream frame exceeded its finite {maximum}-byte bound")]
+    EventFrameTooLarge { maximum: usize },
+    #[error("event stream frame was refused: {0}")]
+    EventFrame(#[from] AdvisoryError),
+    #[error("event stream exceeded its finite {maximum}-event decoded queue bound")]
+    EventPendingBound { maximum: usize },
+    #[error("spawned child has no process identity")]
+    MissingChildPid,
+    #[error("spawned child pid {expected} does not own discovered service pid {found}")]
+    EmbeddedOwnerMismatch { expected: u32, found: u32 },
+}
+
+impl ApiClientError {
+    /// Stable process classification, independent of server diagnostic wording.
+    pub const fn exit_class(&self) -> ExitClass {
+        match self {
+            ApiClientError::Status(status) | ApiClientError::StatusDetail { status, .. } => {
+                match status.as_u16() {
+                    404 => ExitClass::NotFound,
+                    401 => ExitClass::Authentication,
+                    400..=499 => ExitClass::Refused,
+                    500..=599 => ExitClass::Remote,
+                    _ => ExitClass::Protocol,
+                }
+            }
+            ApiClientError::ProviderKeyRejected
+            | ApiClientError::GoogleAdcCredentials
+            | ApiClientError::AzureCredentials
+            | ApiClientError::AwsCredentials
+            | ApiClientError::AwsProfileConfiguration => ExitClass::Authentication,
+            ApiClientError::ProviderVerificationFailed
+            | ApiClientError::EndpointRefused(_)
+            | ApiClientError::Transport(_)
+            | ApiClientError::TransportStalled { .. }
+            | ApiClientError::EmbeddedServiceExited { .. }
+            | ApiClientError::EventClosed => ExitClass::Remote,
+            ApiClientError::InvalidEndpoint
+            | ApiClientError::PromptBound
+            | ApiClientError::ProviderSetup => ExitClass::Usage,
+            ApiClientError::Tls(_)
+            | ApiClientError::Build(_)
+            | ApiClientError::Encode
+            | ApiClientError::ResponseTooLarge { .. }
+            | ApiClientError::Decode
+            | ApiClientError::SessionWire
+            | ApiClientError::EventContentType
+            | ApiClientError::EventFrameTooLarge { .. }
+            | ApiClientError::EventFrame(_)
+            | ApiClientError::EventPendingBound { .. }
+            | ApiClientError::MissingChildPid
+            | ApiClientError::EmbeddedOwnerMismatch { .. } => ExitClass::Protocol,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{message}")]
 pub struct CommandFailure {
     class: ExitClass,

@@ -13,12 +13,12 @@
 
 use grapt_types::ToolCallId;
 
+use crate::decode_sink::BlockState;
+use crate::decode_sink::{DecodeSink, ToolAccumulations};
 use crate::fragment::{AttemptFragment, ProviderFailureClass, ToolExecution};
 use crate::routes::anthropic::AnthropicDecoder;
 use crate::routes::compat::CompatibleDecoder;
 use crate::routes::responses::ResponsesDecoder;
-use crate::transport::blocks::BlockState;
-use crate::transport::sink::{DecodeSink, ToolAccumulations};
 use crate::usage::UsageRoute;
 
 /// Drive a decoder over a sequence of `data:` payloads and collect what the
@@ -743,7 +743,7 @@ fn a_tool_input_exceeding_the_bound_is_refused_before_it_grows() {
     // The bound is on ALLOCATION, not a report made afterwards. The witness is
     // that the emitted invalid fragment carries no accumulated payload and the
     // call is never made with input the adapter admits it lost.
-    let big = "x".repeat(crate::transport::sink::MAX_TOOL_INPUT_BYTES + 1);
+    let big = "x".repeat(crate::decode_sink::MAX_TOOL_INPUT_BYTES + 1);
     let payload = format!(
         r#"{{"type":"response.function_call_arguments.delta","item_id":"item_1","delta":"{big}"}}"#
     );
@@ -768,7 +768,7 @@ fn a_tool_input_exceeding_the_bound_is_refused_before_it_grows() {
 #[test]
 fn more_concurrent_tool_inputs_than_the_budget_is_refused() {
     let mut payloads = Vec::new();
-    for index in 0..=crate::transport::sink::MAX_OPEN_TOOL_INPUTS {
+    for index in 0..=crate::decode_sink::MAX_OPEN_TOOL_INPUTS {
         payloads.push(format!(
             r#"{{"type":"response.output_item.added","item":{{"type":"function_call","id":"item_{index}","call_id":"call_{index}","name":"t"}}}}"#
         ));

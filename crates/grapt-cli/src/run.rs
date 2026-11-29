@@ -4,13 +4,15 @@ use std::io::Write;
 
 mod admission;
 mod background;
-mod exit;
 mod gates;
 mod jsonl;
 mod location;
-pub use background::BackgroundReceipt;
-pub use exit::ExitClass;
+mod outcome;
+pub use crate::failure::ExitClass;
 pub use gates::{RetryGate, TerminalSettlement};
+pub use outcome::{
+    BackgroundReceipt, CancellationCause, CancellationOutcome, RunError, RunReceipt,
+};
 mod permission_stall;
 mod resident;
 mod session_selection;
@@ -18,7 +20,6 @@ use session_selection::newest_for_project;
 
 use grapt_types::{MessageId, ProjectId, SessionId};
 use serde::Serialize;
-use thiserror::Error;
 
 const MAX_TERMINAL_POLLS: u16 = 300;
 const TERMINAL_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
@@ -45,8 +46,8 @@ const CANCELLATION_POLL_INTERVAL: std::time::Duration = std::time::Duration::fro
 
 use crate::render::{admission, execution_failure, not_run_yet_for, TextRendering};
 use crate::{
-    AdvisoryError, ApiClient, ApiClientError, BoundedOutput, ConvergenceError, CursorConvergence,
-    CursorPage, OutputError, OutputMode, OutputReceipt, SessionSelector,
+    ApiClient, ApiClientError, BoundedOutput, CursorConvergence, CursorPage, OutputError,
+    OutputMode, OutputReceipt, SessionSelector,
 };
 use grapt_api::u3a::SessionMessageInfoDto;
 use grapt_api::SessionMessagesResponseDto;
@@ -69,93 +70,6 @@ struct RunRendering {
 /// History pages read back to a run's admitted prompt: 200 default pages of 50
 /// rows. A turn longer than that is refused by name, never shown in part.
 const MAX_ADMISSION_PAGES: u16 = 200;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CancellationCause {
-    Sigint,
-    Sigterm,
-    /// A hangup: the terminal or console that owned this run went away. It
-    /// takes the same explicit-stop path as SIGINT/SIGTERM, because a hangup is
-    /// a deliberate close, not the silent loss the close grace covers.
-    Sighup,
-    Acp,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CancellationOutcome {
-    AlreadyTerminal,
-    InterruptSettled,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct RunReceipt {
-    pub schema: &'static str,
-    #[serde(serialize_with = "serialize_session")]
-    pub session: SessionId,
-    pub prompted: bool,
-    pub cancelled: Option<CancellationCause>,
-    pub cancellation_outcome: Option<CancellationOutcome>,
-    pub exit: ExitClass,
-    pub pre_visible_attempts: u32,
-}
-
-#[derive(Debug, Error)]
-pub enum RunError {
-    #[error("API client refused the operation: {0}")]
-    Api(#[from] ApiClientError),
-    #[error("output refused the operation: {0}")]
-    Output(#[from] OutputError),
-    #[error("cannot start in the working directory: {0}")]
-    WorkingDirectory(String),
-    #[error("no session matched the requested project")]
-    NoSession,
-    #[error(
-        "matching sessions have unreadable metadata; select another session or start a new one"
-    )]
-    SessionMetadataUnavailable,
-    #[error("session selection reached its page bound or a page made no progress; select a session explicitly")]
-    SessionSelectionIncomplete,
-    #[error("could not fork session {session}: {source}")]
-    Fork {
-        session: SessionId,
-        source: ApiClientError,
-    },
-    #[error(
-        "session {session} belongs to project {found}, not {requested}; select a session of the requested project or omit --project"
-    )]
-    WrongProject {
-        session: SessionId,
-        requested: ProjectId,
-        found: ProjectId,
-    },
-    #[error("cancellation raced with terminal settlement")]
-    CancellationRace,
-    #[error("retry bound is zero or exceeds the production maximum")]
-    RetryBound,
-    #[error("signal stream failed: {0:?}")]
-    Signal(std::io::ErrorKind),
-    #[error("session published no terminal truth and no durable progress within {maximum} consecutive quiet polls{pending}")]
-    TerminalTimeout { maximum: u16, pending: String },
-    #[error("advisory event was refused: {0}")]
-    Advisory(#[from] AdvisoryError),
-    #[error("advisory cursor convergence was refused: {0}")]
-    Convergence(#[from] ConvergenceError),
-    #[error("the Session's execution failed: {0}")]
-    Execution(String),
-    /// The prompt was admitted and stays queued; its turn was blocked.
-    #[error("{0}")]
-    NotRunYet(String),
-    #[error("session {session} history never showed this run's admitted prompt {message}")]
-    AdmissionUnseen { session: SessionId, message: String },
-    #[error("this run's rows exceeded {maximum} history pages before its admitted prompt")]
-    AdmissionPageBound { maximum: u16 },
-    #[error("SSE reconnected more than {maximum} consecutive times without durable progress")]
-    SseReconnectBound { maximum: u8 },
-    #[error("observed SSE events exceeded their finite {maximum}-event bound")]
-    SseEventBound { maximum: u32 },
-}
 
 /// Waiting without durable progress, bounded.
 ///
@@ -222,19 +136,6 @@ impl std::fmt::Debug for Runner {
         f.debug_struct("Runner")
             .field("images", &self.images.len())
             .finish_non_exhaustive()
-    }
-}
-
-impl RunError {
-    pub const fn exit_class(&self) -> ExitClass {
-        match self {
-            Self::Output(_) => ExitClass::Output,
-            Self::Api(error) | Self::Fork { source: error, .. } => error.exit_class(),
-            Self::NoSession => ExitClass::NotFound,
-            Self::WrongProject { .. } => ExitClass::Refused,
-            Self::WorkingDirectory(_) | Self::RetryBound => ExitClass::Usage,
-            _ => ExitClass::Remote,
-        }
     }
 }
 
@@ -903,13 +804,6 @@ fn cancellation_receipt(
         exit,
         pre_visible_attempts: 1,
     }
-}
-
-fn serialize_session<S>(session: &SessionId, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: serde::Serializer,
-{
-    serializer.collect_str(session)
 }
 
 /// A run's progress: machine modes emit the record, text mode keeps stdout for

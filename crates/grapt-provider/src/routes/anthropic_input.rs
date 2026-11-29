@@ -16,7 +16,7 @@ pub(super) fn project(
     project_with_effort(
         input,
         system_updates,
-        &crate::effort::Projection {
+        &crate::request_effort::Projection {
             baseline: None,
             updates: false,
         },
@@ -27,7 +27,7 @@ pub(super) fn project(
 pub(super) fn project_with_effort<'a>(
     input: &'a [CodexInputItem],
     system_updates: bool,
-    effort: &crate::effort::Projection,
+    effort: &crate::request_effort::Projection,
 ) -> Result<(Vec<&'a str>, Vec<Value>), &'static str> {
     let mut established = effort.baseline;
     let mut system = Vec::new();

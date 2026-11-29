@@ -1,6 +1,6 @@
 //! Responses terminal status takes precedence over optional accounting.
+use crate::decode_sink::DecodeSink;
 use crate::fragment::ProviderFailureClass;
-use crate::transport::sink::DecodeSink;
 
 pub(super) fn fail(kind: &str, response: &serde_json::Value, sink: &mut DecodeSink<'_>) {
     let error = &response["error"];
@@ -9,8 +9,8 @@ pub(super) fn fail(kind: &str, response: &serde_json::Value, sink: &mut DecodeSi
         .as_str()
         .or_else(|| error["type"].as_str())
         .or(reason);
-    let classification = crate::transport::classify::quota_classification(error)
-        .or_else(|| crate::transport::classify::context_classification(error))
+    let classification = crate::classify::quota_classification(error)
+        .or_else(|| crate::classify::context_classification(error))
         .or_else(|| {
             (reason == Some("context_length_exceeded"))
                 .then_some(crate::FailureClassification::ContextOverflow)

@@ -1,8 +1,7 @@
 // Copyright 2025 OpenAI. Apache-2.0.
 // Modified by Grapt: reconstruct trusted selections without a second durable writer.
 //! Closed generation settings; never changes target or replay credential authority.
-use crate::{CodexInputItem, ProviderRequest};
-use grapt_types::{ModelRef, ModelVariantId};
+use grapt_types::ModelVariantId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReasoningEffort {
@@ -88,16 +87,6 @@ impl EffortPolicy {
     }
 }
 
-pub(crate) fn policy(request: &ProviderRequest) -> EffortPolicy {
-    match request {
-        ProviderRequest::ChatGptCodex(request) => request.reasoning.effort,
-        ProviderRequest::AnthropicMessages(request) | ProviderRequest::VertexAnthropic(request) => {
-            request.effort
-        }
-        _ => EffortPolicy::default(),
-    }
-}
-
 pub fn supports_anthropic_effort_updates(
     provider: &grapt_types::ProviderId,
     model: &grapt_types::ModelId,
@@ -112,31 +101,4 @@ pub fn supports_anthropic_effort_updates(
                 | "claude-sonnet-5-5"
                 | "claude-haiku-5-5"
         )
-}
-
-pub(crate) struct Projection {
-    pub baseline: Option<ReasoningEffort>,
-    pub updates: bool,
-}
-// Upstream copyright and MIT license: see THIRD_PARTY_NOTICES.md.
-// Baseline/last-override agreement.
-/// Reverts/forks must agree with the latest trusted override before freezing
-/// the baseline. Unsupported routes retain their ordinary top-level setting.
-pub(crate) fn projection(
-    items: &[CodexInputItem],
-    model: &ModelRef,
-    policy: EffortPolicy,
-) -> Projection {
-    let current = policy.resolve(model.variant());
-    let mut updates = items.iter().filter_map(|item| match item {
-        CodexInputItem::EffortUpdate(effort) => Some(*effort),
-        _ => None,
-    });
-    let first = updates.next();
-    let last = updates.next_back().or(first);
-    let enabled = policy.updates() && current.is_some() && last == current;
-    Projection {
-        baseline: if enabled { first } else { current },
-        updates: enabled,
-    }
 }

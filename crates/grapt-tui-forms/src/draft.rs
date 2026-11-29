@@ -1,6 +1,14 @@
-use super::*;
+//! Editable state and input handling for one form.
+//! Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/
+
+use crate::{
+    choices, conditions, fields, validate, Decision, Request, Target, MAX_ANSWER, MAX_FIELD,
+    MAX_FIELDS,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use grapt_client::wire::{FormField, FormRow, FormState, FormValue};
 use ratatui_textarea::{CursorMove, TextArea};
+use std::collections::BTreeMap;
 
 pub(super) struct Draft {
     pub target: Option<Target>,
@@ -51,6 +59,68 @@ impl Draft {
         draft.seed_defaults();
         draft
     }
+
+    fn seed_defaults(&mut self) {
+        for field in self.row.fields.iter().take(MAX_FIELDS) {
+            if fields::input(field).is_err() {
+                continue;
+            }
+            if let Ok(Some(value)) = fields::default_value(field) {
+                self.values.insert(field.key.clone(), value);
+            }
+        }
+        let bytes = self
+            .values
+            .iter()
+            .map(|(key, value)| key.len() + value.to_json().to_string().len() + 4)
+            .sum::<usize>()
+            + 13;
+        if bytes > MAX_ANSWER {
+            self.values.clear();
+            self.note = "Defaults exceed the 64 KiB answer bound; enter answers explicitly".into();
+            return;
+        }
+        if !self.values.is_empty() {
+            self.note =
+                "Defaults filled; review or edit, then Ctrl+S answers. Ctrl+R declines".into();
+        }
+        for field in &self.row.fields {
+            match self.values.get(&field.key) {
+                Some(FormValue::Text(text)) if field.attributes.contains_key("options") => {
+                    if let Some(index) = fields::options(field)
+                        .iter()
+                        .position(|option| option["value"].as_str() == Some(text))
+                    {
+                        self.choices.insert(field.key.clone(), index);
+                    }
+                }
+                Some(FormValue::Text(text)) => {
+                    self.inputs.insert(field.key.clone(), text.clone());
+                }
+                Some(FormValue::Number(number)) => {
+                    self.inputs.insert(field.key.clone(), number.to_string());
+                }
+                Some(FormValue::Texts(items)) => {
+                    if let Some(index) = items.first().and_then(|value| {
+                        fields::options(field)
+                            .iter()
+                            .position(|option| option["value"].as_str() == Some(value))
+                    }) {
+                        self.choices.insert(field.key.clone(), index);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.restore();
+    }
+
+    pub(super) fn visible_fields(&self) -> Vec<usize> {
+        conditions::project(&self.row, &self.values)
+            .map(|(visible, _)| visible)
+            .unwrap_or_else(|_| (0..self.row.fields.len().min(MAX_FIELDS)).collect())
+    }
+
     fn addressed(&self) -> bool {
         self.target
             .as_ref()
@@ -96,7 +166,7 @@ impl Draft {
             }
         }
     }
-    pub(super) fn restore(&mut self) {
+    fn restore(&mut self) {
         if self.custom_edit {
             if let Some(field) = self.row.fields.get(self.field) {
                 if let Some(FormValue::Text(value)) = self.values.get(&field.key) {
@@ -344,5 +414,104 @@ impl Draft {
         }
         self.editor.insert_str(text);
         self.save();
+    }
+
+    fn choice_key(&mut self, key: KeyEvent) {
+        let Some(field) = self.row.fields.get(self.field) else {
+            return;
+        };
+        let options = self.choice_values(field);
+        if options.is_empty() || !key.modifiers.is_empty() && key.modifiers != KeyModifiers::SHIFT {
+            return;
+        }
+        let cursor = self.choices.entry(field.key.clone()).or_default();
+        match key.code {
+            KeyCode::Up => *cursor = (*cursor + options.len() - 1) % options.len(),
+            KeyCode::Down => *cursor = (*cursor + 1) % options.len(),
+            KeyCode::Home => *cursor = 0,
+            KeyCode::End => *cursor = options.len() - 1,
+            KeyCode::Delete | KeyCode::Backspace => {
+                *cursor = 0;
+                self.values.remove(&field.key);
+            }
+            KeyCode::Char(' ') | KeyCode::Enter => {
+                let Some(value) = options.get(*cursor).map(String::as_str) else {
+                    return;
+                };
+                if field.kind == "multiselect" {
+                    let mut items = match self.values.get(&field.key) {
+                        Some(FormValue::Texts(items)) => items.clone(),
+                        _ => Vec::new(),
+                    };
+                    if items.iter().any(|item| item == value) {
+                        items.retain(|item| item != value);
+                    } else {
+                        items.push(value.to_owned());
+                    }
+                    if items.len() > fields::MAX_OPTIONS
+                        || items.iter().map(String::len).sum::<usize>() > MAX_ANSWER
+                    {
+                        self.note = "Selections exceed 64 KiB; draft kept".into();
+                        return;
+                    }
+                    self.values
+                        .insert(field.key.clone(), FormValue::Texts(items));
+                } else {
+                    self.values
+                        .insert(field.key.clone(), FormValue::Text(value.to_owned()));
+                }
+            }
+            _ => {
+                self.note = "Choose an offered option with ↑/↓ and Space; Ctrl+S answers".into();
+            }
+        }
+        let last = self.choice_values(field).len().saturating_sub(1);
+        if let Some(cursor) = self.choices.get_mut(&field.key) {
+            *cursor = (*cursor).min(last);
+        }
+        self.scroll = 0;
+    }
+
+    fn commit_custom(&mut self) {
+        let Some(field) = self.row.fields.get(self.field) else {
+            return;
+        };
+        let text = self.editor.lines().join("\n");
+        let value = if field.kind == "multiselect" {
+            let mut items = match self.values.get(&field.key) {
+                Some(FormValue::Texts(items)) => items.clone(),
+                _ => Vec::new(),
+            };
+            if !items.contains(&text) {
+                items.push(text.clone());
+            }
+            FormValue::Texts(items)
+        } else {
+            FormValue::Text(text.clone())
+        };
+        if matches!(&value, FormValue::Texts(items) if items.len() > fields::MAX_OPTIONS) {
+            self.note = "Too many custom selections; draft kept".into();
+            return;
+        }
+        if value.to_json().to_string().len() > MAX_ANSWER {
+            self.note = "Custom selections exceed 64 KiB; draft kept".into();
+            return;
+        }
+        self.inputs
+            .insert(field.key.clone(), self.editor.lines().join("\n"));
+        self.values.insert(field.key.clone(), value);
+        self.custom_edit = false;
+        let cursor = self
+            .choice_values(field)
+            .iter()
+            .position(|entry| entry == &text)
+            .unwrap_or(0);
+        self.choices.insert(field.key.clone(), cursor);
+        self.scroll = 0;
+        self.note = "Custom value chosen; Ctrl+S answers, Ctrl+E edits custom text".into();
+    }
+
+    pub(super) fn choice_values(&self, field: &FormField) -> Vec<String> {
+        choices::values(field, self.values.get(&field.key))
     }
 }

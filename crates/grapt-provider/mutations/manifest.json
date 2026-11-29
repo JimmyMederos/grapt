@@ -121,7 +121,7 @@
       "id": "Z10",
       "law": "A text block and a reasoning block open at the same time keep distinct ordinals for their whole lives",
       "package": "grapt-provider",
-      "file": "crates/grapt-provider/src/transport/blocks.rs",
+      "file": "crates/grapt-provider/src/decode_sink/blocks.rs",
       "test": "codex::tests::interleaved_text_and_reasoning_keep_distinct_ordinals",
       "old": "    pub(crate) fn open_reasoning(&mut self) -> (BlockOrdinal, bool) {\n        match self.reasoning {\n            Some(ordinal) => (ordinal, false),\n            None => {\n                let ordinal = self.allocate();\n                self.reasoning = Some(ordinal);\n                (ordinal, true)",
       "new": "    pub(crate) fn open_reasoning(&mut self) -> (BlockOrdinal, bool) {\n        match self.reasoning {\n            Some(ordinal) => (ordinal, false),\n            None => {\n                let ordinal = self.text.unwrap_or_else(|| self.allocate());\n                self.reasoning = Some(ordinal);\n                (ordinal, true)"

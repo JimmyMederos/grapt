@@ -19,20 +19,19 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use crate::failure::ApiClientError;
 use grapt_api::u3a::ProjectListResponseDto;
 use grapt_api::{
-    InterruptRequestDto, PromptRequestDto, PromptResponseDto, PromptText, SessionActiveResponseDto,
-    SessionCreateRequestDto, SessionMessagesResponseDto, SessionResponseDto, SessionsResponseDto,
-    WireId,
+    InterruptRequestDto, SessionActiveResponseDto, SessionMessagesResponseDto, SessionResponseDto,
+    SessionsResponseDto, WireId,
 };
-use grapt_schema::{Optional, OptionalNullable, Required};
+use grapt_schema::{Optional, OptionalNullable};
 use grapt_types::SessionId;
 use reqwest::{Method, StatusCode, Url};
 use rustls_platform_verifier::BuilderVerifierExt;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
-use thiserror::Error;
 
 use crate::{AdvisoryError, AdvisoryEvent, CliLimits, ClientCredential, DiscoveredService};
 
@@ -125,73 +124,6 @@ impl core::fmt::Debug for ApiClient {
 struct Credential {
     username: String,
     secret: String,
-}
-
-#[derive(Debug, Error)]
-pub enum ApiClientError {
-    #[error("endpoint is not an admitted absolute root URL")]
-    InvalidEndpoint,
-    #[error("TLS client construction failed: {0}")]
-    Tls(String),
-    #[error("HTTP client construction failed: {0}")]
-    Build(String),
-    #[error("request body encoding failed")]
-    Encode,
-    #[error("request transport failed before a complete response: {0:?}")]
-    Transport(reqwest::Error),
-    #[error(
-        "transport to {service} stalled after {failures} consecutive transport failures; last: {last}"
-    )]
-    TransportStalled {
-        failures: u32,
-        service: String,
-        last: String,
-    },
-    #[error("the embedded service exited with {status} before answering")]
-    EmbeddedServiceExited { status: std::process::ExitStatus },
-    #[error("server returned HTTP status {0}")]
-    Status(StatusCode),
-    #[error("the provider rejected this key")]
-    ProviderKeyRejected,
-    #[error("provider verification did not complete")]
-    ProviderVerificationFailed,
-    /// The service's own statement about an endpoint it could not connect.
-    #[error("{0}")]
-    EndpointRefused(String),
-    #[error("no provider is connected to this profile yet; connect one with grapt login <provider>, then retry")]
-    ProviderSetup,
-    #[error("{}", grapt_api::u3a::INTEGRATION_GOOGLE_ADC_MESSAGE)]
-    GoogleAdcCredentials,
-    #[error("{}", grapt_api::u3a::INTEGRATION_AWS_CREDENTIALS_MESSAGE)]
-    AwsCredentials,
-    #[error("{}", grapt_api::u3a::INTEGRATION_AZURE_CREDENTIALS_MESSAGE)]
-    AzureCredentials,
-    #[error("{}", grapt_api::u3a::INTEGRATION_AWS_PROFILE_MESSAGE)]
-    AwsProfileConfiguration,
-    #[error("server returned HTTP status {status}: {detail}")]
-    StatusDetail { status: StatusCode, detail: String },
-    #[error("response body exceeded its finite {maximum}-byte bound")]
-    ResponseTooLarge { maximum: usize },
-    #[error("response was not the expected versioned DTO")]
-    Decode,
-    #[error("prompt text violates the API bound")]
-    PromptBound,
-    #[error("typed session identity could not be represented on the wire")]
-    SessionWire,
-    #[error("event stream did not return text/event-stream")]
-    EventContentType,
-    #[error("event stream ended before terminal durable truth")]
-    EventClosed,
-    #[error("event stream frame exceeded its finite {maximum}-byte bound")]
-    EventFrameTooLarge { maximum: usize },
-    #[error("event stream frame was refused: {0}")]
-    EventFrame(#[from] AdvisoryError),
-    #[error("event stream exceeded its finite {maximum}-event decoded queue bound")]
-    EventPendingBound { maximum: usize },
-    #[error("spawned child has no process identity")]
-    MissingChildPid,
-    #[error("spawned child pid {expected} does not own discovered service pid {found}")]
-    EmbeddedOwnerMismatch { expected: u32, found: u32 },
 }
 
 #[derive(Debug)]

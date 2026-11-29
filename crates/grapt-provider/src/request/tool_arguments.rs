@@ -7,7 +7,7 @@
 //! such arguments as a marker object instead. The marker tells the model why
 //! its earlier call failed, and the session can continue.
 
-use super::CodexToolText;
+use super::data::CodexToolText;
 use serde_json::Value;
 
 /// Sent in place of history arguments that are not a JSON object.

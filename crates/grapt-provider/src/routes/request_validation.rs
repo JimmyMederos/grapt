@@ -2,6 +2,7 @@
 
 use crate::{CodexInputItem, ProtocolFamily, ProviderRequest, ToolChoice};
 
+use crate::request_effort::policy;
 use crate::tool_eligibility::MAX_REQUEST_TOOLS;
 
 #[expect(clippy::too_many_lines, reason = "legacy")]
@@ -115,9 +116,9 @@ pub(crate) fn validate(request: &ProviderRequest) -> Result<(), &'static str> {
                     request.family().is_anthropic()
                 };
                 let target_matches = if replay.is_responses_compaction() {
-                    replay.matches_compaction(request.model(), crate::effort::policy(request))
+                    replay.matches_compaction(request.model(), policy(request))
                 } else {
-                    replay.matches_effort(request.model(), crate::effort::policy(request))
+                    replay.matches_effort(request.model(), policy(request))
                 };
                 if !protocol || !target_matches {
                     return Err("provider replay does not match the selected protocol and target");

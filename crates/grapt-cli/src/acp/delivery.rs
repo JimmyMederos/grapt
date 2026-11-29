@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::RpcFault;
+use super::wire::RpcFault;
 
 pub(super) type TextKey = (String, &'static str, u64);
 const MAX_DELIVERIES: usize = 10_000;

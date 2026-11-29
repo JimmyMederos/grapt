@@ -2,7 +2,7 @@
 // Copyright 2023 Vercel, Inc. SPDX-License-Identifier: Apache-2.0
 // Adapted from vercel/ai packages/cohere/src/cohere-chat-language-model.ts at
 // 7772d0ca0f7abc2cb2a0ad61b0272a72655d780d. Modified for bounded shared sink.
-use crate::transport::sink::{DecodeSink, MAX_TOOL_INPUT_BYTES};
+use crate::decode_sink::{DecodeSink, MAX_TOOL_INPUT_BYTES};
 use crate::{FinishReason, ProviderFailureClass as Failure, ToolExecution};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -202,7 +202,7 @@ impl Decoder {
                     return Err("Cohere finished with an open block");
                 }
                 sink.close_reasoning();
-                let usage = match crate::usage::normalize_cohere_usage(&value["delta"]) {
+                let usage = match crate::usage::cohere::normalize_cohere_usage(&value["delta"]) {
                     Ok(value) => value,
                     Err(error) => {
                         sink.invalid_usage(error);

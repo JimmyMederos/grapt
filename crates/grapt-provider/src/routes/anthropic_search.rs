@@ -3,9 +3,9 @@
 //! commit 092d3acd6bec3e3a14bdc7e7a2810ab628ab759d, Apache-2.0.
 //! Copyright 2025 OpenAI. Modified by Grapt for Anthropic paired blocks.
 
+use crate::decode_sink::DecodeSink;
 use crate::fragment::{AdapterState, ToolExecution};
 use crate::replay::ReplayBinding;
-use crate::transport::sink::DecodeSink;
 use grapt_types::ToolCallId;
 use serde_json::{json, Value};
 

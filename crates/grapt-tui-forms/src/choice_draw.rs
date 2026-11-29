@@ -2,7 +2,8 @@
 //! Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/
 //! Modified by Grapt: bounded offered/custom selection and separate explicit text entry.
 //! Choice details and bounded option presentation.
-use super::*;
+use crate::{draft::Draft, fields};
+use grapt_client::wire::FormValue;
 use grapt_tui_transcript::{markdown::literal, palette::Palette};
 use ratatui::{
     layout::Rect,

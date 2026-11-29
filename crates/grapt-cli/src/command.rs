@@ -1,5 +1,6 @@
 //! A deliberately small, closed command grammar.
 
+mod arg_bound;
 pub mod ephemeral;
 pub mod help;
 pub mod import;
@@ -11,11 +12,13 @@ pub mod terminal;
 
 use std::path::PathBuf;
 
+use arg_bound::check_len;
+
 use grapt_types::{MessageId, ProjectId, SessionId};
-use thiserror::Error;
 
 use crate::bounds::{MAX_STDIN_BYTES, MAX_STDIN_RECORD_BYTES};
-use crate::compatibility::{self, Refusal};
+use crate::compatibility;
+pub use crate::{command_error::CommandError, connection_choice::ConnectionChoice};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputMode {
@@ -35,24 +38,6 @@ pub enum SessionSelector {
     ResumeLast {
         project: Option<ProjectId>,
     },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConnectionChoice {
-    Discover {
-        service_root: PathBuf,
-    },
-    Remote {
-        endpoint: String,
-        credential_file: PathBuf,
-    },
-    Embedded {
-        product_binary: PathBuf,
-        service_root: PathBuf,
-    },
-    /// No connection was named: the user's default profile, through its
-    /// running service or one this command owns until it exits.
-    DefaultProfile,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,80 +144,6 @@ pub enum CliCommand {
     },
 }
 
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum CommandError {
-    #[error(
-        "a command is required: status, launch, attach, run, service, session, mcp, import, or acp (start the native terminal with grapt or grapt code; see grapt --help)"
-    )]
-    MissingCommand,
-    #[error("{0}")]
-    Mcp(&'static str),
-    #[error("{0}")]
-    Plugin(&'static str),
-    #[error("{0}")]
-    Import(&'static str),
-    #[error("{0}")]
-    Login(&'static str),
-    #[error("`{}` is not part of the Grapt CLI contract: {}", .0.surface, .0.reason)]
-    Unsupported(Refusal),
-    #[error("--format accepts default or json, not {0:?}")]
-    Format(String),
-    #[error("unknown command {0:?}")]
-    UnknownCommand(String),
-    #[error("unknown option {0:?}")]
-    UnknownOption(String),
-    #[error("option {0} requires a value")]
-    MissingValue(&'static str),
-    #[error("option {0} appeared more than once")]
-    Duplicate(&'static str),
-    #[error("exactly one connection mode must be selected")]
-    ConnectionMode,
-    #[error("{0}")]
-    Selection(&'static str),
-    #[error("--model and --agent require a new session; omit --session, --continue and --fork")]
-    SelectionTarget,
-    #[error("exactly one session selector must be selected")]
-    SessionSelector,
-    #[error("run requires exactly one prompt argument or --stdin")]
-    PromptSource,
-    #[error("title must be a nonempty printable line of at most 100 characters")]
-    Title,
-    #[error("usage: grapt session rename <id> <title> [--service <root> | --remote <https-url> --credential <file>]")]
-    RenameArguments,
-    #[error("--fork requires --continue or --session")]
-    ForkTarget,
-    #[error("--input-id requires an exact --session and cannot be combined with --fork")]
-    InputIdTarget,
-    #[error("--input-id must be a valid msg_ identity")]
-    InvalidInputId,
-    #[error(
-        "--ephemeral requires a new foreground headless run with --embedded --service <existing-provider-profile> --product <binary>; no existing session, project, fork, background, resident or worktree"
-    )]
-    EphemeralTarget,
-    #[error(
-        "--worktree requires a new session on a local service (no --session, --continue, --fork or --remote)"
-    )]
-    WorktreeTarget,
-    #[error(
-        "--background requires a persistent service and cannot answer permissions with --auto or --dangerously-skip-permissions"
-    )]
-    BackgroundTarget,
-    #[error("--max-steps requires an integer from 1 to 4294967295 and cannot be combined with --resident")]
-    MaxSteps,
-    #[error("--resident requires --jsonl and cannot be combined with --background")]
-    ResidentOutput,
-    #[error("session identity is invalid")]
-    InvalidSession,
-    #[error("project identity is invalid")]
-    InvalidProject,
-    #[error("argument {argument} is {found} bytes; maximum is {maximum}")]
-    ArgumentTooLong {
-        argument: &'static str,
-        maximum: usize,
-        found: usize,
-    },
-}
-
 impl CliCommand {
     pub fn parse<I, S>(arguments: I) -> Result<Self, CommandError>
     where
@@ -266,7 +177,7 @@ impl CliCommand {
                     )
                 }) =>
             {
-                mcp::parse(&rest)
+                mcp::parse(&rest).map(Self::Mcp)
             }
             "mcp" if rest.len() == 1 && matches!(rest[0].as_str(), "--help" | "-h" | "help") => {
                 Ok(CliCommand::Help)
@@ -274,7 +185,7 @@ impl CliCommand {
             "import" if rest.len() == 1 && matches!(rest[0].as_str(), "--help" | "-h" | "help") => {
                 Ok(CliCommand::Help)
             }
-            "import" => import::parse(&rest),
+            "import" => import::parse(&rest).map(Self::Import),
             "plugin"
                 if rest.first().is_none_or(|value| {
                     matches!(
@@ -283,16 +194,16 @@ impl CliCommand {
                     )
                 }) =>
             {
-                plugin::parse(&rest)
+                plugin::parse(&rest).map(|command| command.map_or(Self::Help, Self::Plugin))
             }
-            "login" => login::parse(&rest),
-            "logout" => login::operator("logout", &rest),
+            "login" => login::parse(&rest).map(Self::Connections),
+            "logout" => login::operator("logout", &rest).map(Self::Connections),
             "auth"
                 if rest
                     .first()
                     .is_none_or(|value| value == "status" || value.starts_with('-')) =>
             {
-                login::operator("auth", &rest)
+                login::operator("auth", &rest).map(Self::Connections)
             }
             "service" => parse_service(&rest),
             "acp" => parse_acp(&rest),
@@ -851,17 +762,6 @@ fn set_flag(flag: &mut bool, name: &'static str) -> Result<(), CommandError> {
 fn assign<T>(slot: &mut Option<T>, value: T, name: &'static str) -> Result<(), CommandError> {
     if slot.replace(value).is_some() {
         return Err(CommandError::Duplicate(name));
-    }
-    Ok(())
-}
-
-fn check_len(argument: &'static str, value: &str, maximum: usize) -> Result<(), CommandError> {
-    if value.len() > maximum {
-        return Err(CommandError::ArgumentTooLong {
-            argument,
-            maximum,
-            found: value.len(),
-        });
     }
     Ok(())
 }

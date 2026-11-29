@@ -21,11 +21,9 @@
 //! for that law and one place to witness it.
 
 pub(crate) mod adapter;
-pub(crate) mod blocks;
 #[cfg(test)]
 mod boundaries;
 pub mod capture;
-pub(crate) mod classify;
 pub(crate) mod client;
 mod client_pool;
 pub(crate) mod dispatch;
@@ -33,10 +31,8 @@ pub(crate) mod error_text;
 #[cfg(test)]
 pub(crate) mod fixtures;
 mod renewal;
-mod secret_shapes;
 #[cfg(any(test, feature = "loopback-testkit"))]
 pub(crate) mod send_seam;
-pub(crate) mod sink;
 pub(crate) mod slot;
 pub(crate) mod sse;
 pub(crate) mod stream;

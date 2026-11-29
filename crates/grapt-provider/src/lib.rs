@@ -74,16 +74,19 @@
 
 mod anthropic_model;
 pub mod authority;
+mod classify;
 pub mod codex;
 pub mod credential;
+mod decode_sink;
 #[cfg(any(test, feature = "deterministic-testkit"))]
 pub mod deterministic;
 pub mod disposition;
+mod error_mask;
+pub use error_mask::{MaskedErrorText, ERROR_TEXT_BYTES};
 pub mod fragment;
 mod gemini;
 mod image_input;
 mod watsonx;
-pub use gemini::GoogleGeminiRequest;
 pub use image_input::{
     ImageDetail, ImageMedia, InputImage, InputImages, MAX_IMAGE_ENCODED_BYTES, MAX_REQUEST_IMAGES,
 };
@@ -91,15 +94,20 @@ pub mod normalize;
 pub mod opener;
 pub use anthropic_model::supports_anthropic_system_updates;
 
+mod protocol;
 mod replay;
+mod replay_filter;
+pub use replay_filter::drop_foreign_replays;
 pub mod request;
+pub use request::{CohereChatRequest, GoogleGeminiRequest};
+mod request_effort;
 mod request_encoding;
 pub mod tool_eligibility;
 #[cfg(any(test, feature = "loopback-testkit"))]
 pub use replay::compaction_fixture_state;
 pub use replay::{
-    drop_foreign_replays, CompactionTarget, ProviderReplay, ReplayError, COMPACTION_MALFORMED,
-    COMPACTION_OVERSIZE, MAX_COMPACTION_ITEM_BYTES,
+    CompactionTarget, ProviderReplay, ReplayError, COMPACTION_MALFORMED, COMPACTION_OVERSIZE,
+    MAX_COMPACTION_ITEM_BYTES,
 };
 pub use request_encoding::RequestEncoding;
 pub mod route;
@@ -168,11 +176,9 @@ pub use transport::dispatch::{
     DispatchObserver, DispatchRefusal, DispatchSample, DispatchSamples, VendorCode,
     DISPATCH_SAMPLE_CAPACITY, DISPATCH_USAGE_CAPACITY,
 };
-pub use transport::error_text::{
-    MaskedErrorText, ProviderErrorDetail, ProviderErrorText, ERROR_TEXT_BYTES,
-};
+pub use transport::error_text::{MaskedTerminalFrame, ProviderErrorDetail, ProviderErrorText};
 pub use transport::stream::ProviderStream;
-pub use transport::terminal_detail::{MaskedTerminalFrame, TERMINAL_DETAIL_BYTES};
+pub use transport::terminal_detail::TERMINAL_DETAIL_BYTES;
 pub use usage::{
     TokenUsage, UsageNormalizationError, UsageNormalizationReason, UsageRoute, UsageWireField,
 };
@@ -184,5 +190,4 @@ mod effort;
 pub use effort::{supports_anthropic_effort_updates, EffortMode, EffortPolicy, ReasoningEffort};
 
 mod cohere;
-pub use cohere::CohereChatRequest;
 mod vertex_anthropic;

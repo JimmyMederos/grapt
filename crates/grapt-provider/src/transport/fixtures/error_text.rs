@@ -106,11 +106,11 @@ async fn capture_preserves_status_overflow_and_request_bytes_with_and_without_op
                 // Every failed status shows a masked excerpt, opted in or not,
                 // and no row advertises the opt-in file. The vendor's machine
                 // code is named when the body published one.
-                let reason = crate::transport::error_text::mask(body.as_bytes(), "token-value-never-printed");
+                let reason = crate::error_mask::mask(body.as_bytes(), "token-value-never-printed");
                 // The vendor's code comes from the same parsed body the adapter
                 // reads: only a complete client-error body inside the byte cap
                 // is parsed, so an oversized or server-error body names none.
-                let code = (status < 500 && body.len() <= crate::transport::classify::MAX_ERROR_BYTES)
+                let code = (status < 500 && body.len() <= crate::error_mask::MAX_ERROR_BYTES)
                     .then(|| serde_json::from_str::<serde_json::Value>(&body).ok())
                     .flatten()
                     .and_then(|body| body.get("error").cloned())

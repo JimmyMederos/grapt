@@ -1,8 +1,7 @@
 //! Explicit request identities for elicitation forms.
 //! Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/
 //! Modified by Grapt: canonical Session or resolved location, never an inferred owner.
-use super::*;
-use grapt_client::wire::{FormLocation, FormOwner};
+use grapt_client::wire::{FormLocation, FormOwner, FormRow, SessionWireId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {

@@ -8,6 +8,8 @@ use crate::CliLimits;
 
 const READ_CHUNK_BYTES: usize = 8_192;
 
+pub const ACP_PROTOCOL_VERSION: u64 = 1;
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RpcId {
     Signed(i64),

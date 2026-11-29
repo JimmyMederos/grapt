@@ -27,7 +27,7 @@ pub struct DispatchSample {
     /// Closed accounting warning; successful output remains a normal completion.
     pub usage_warning: Option<grapt_types::failure_diagnostic::UsageDiagnostic>,
     /// First invalid usage object only, masked and byte-capped; no content frames.
-    pub usage_detail: Option<super::terminal_detail::MaskedTerminalFrame>,
+    pub usage_detail: Option<crate::MaskedTerminalFrame>,
     /// A provider terminal or failure was decoded. Drop alone proves neither.
     pub terminal_observed: bool,
     /// HTTP headers observed by the transport; absent before a response.
@@ -51,7 +51,7 @@ impl DispatchTiming {
     pub(crate) fn usage_warning(
         &mut self,
         warning: grapt_types::failure_diagnostic::UsageDiagnostic,
-        detail: super::terminal_detail::MaskedTerminalFrame,
+        detail: crate::MaskedTerminalFrame,
     ) {
         if let Some(sample) = &mut self.sample {
             sample.usage_warning = Some(warning);

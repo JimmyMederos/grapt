@@ -1,5 +1,7 @@
 //! Explicit stdio command or remote URL registration.
-use super::{check_len, CliCommand, CommandError, McpAction, McpCommand};
+use super::server_name::server;
+use crate::command::arg_bound::check_len;
+use crate::command_error::CommandError;
 use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -15,7 +17,14 @@ impl McpAddConfig {
     }
 }
 
-pub(super) fn parse(arguments: &[String]) -> Result<CliCommand, CommandError> {
+pub(super) struct Registration {
+    pub(super) name: String,
+    pub(super) service_root: std::path::PathBuf,
+    pub(super) directory: Option<String>,
+    pub(super) config: McpAddConfig,
+}
+
+pub(super) fn parse(arguments: &[String]) -> Result<Registration, CommandError> {
     let fail =
         || CommandError::Mcp("mcp add requires a name, --service, and either --url or -- COMMAND");
     if arguments.len() > 264
@@ -25,7 +34,7 @@ pub(super) fn parse(arguments: &[String]) -> Result<CliCommand, CommandError> {
     {
         return Err(fail());
     }
-    let name = super::server(arguments.get(1))?;
+    let name = server(arguments.get(1))?;
     let mut service_root = None;
     let mut directory = None;
     let mut url = None;
@@ -104,12 +113,12 @@ pub(super) fn parse(arguments: &[String]) -> Result<CliCommand, CommandError> {
     };
     let config = serde_json::to_string(&config).map_err(|_| fail())?;
     check_len("MCP configuration", &config, 64 * 1024)?;
-    Ok(CliCommand::Mcp(McpCommand {
-        server: Some(name),
+    Ok(Registration {
+        name,
         service_root: service_root
             .ok_or(CommandError::MissingValue("--service"))?
             .into(),
         directory,
-        action: McpAction::Add(McpAddConfig(config)),
-    }))
+        config: McpAddConfig(config),
+    })
 }

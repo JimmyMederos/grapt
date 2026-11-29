@@ -50,7 +50,7 @@ fn role_str(role: MessageRole) -> &'static str {
 
 fn codex_input_array(
     input: &[CodexInputItem],
-    effort: Option<&crate::effort::Projection>,
+    effort: Option<&crate::request_effort::Projection>,
 ) -> Result<Vec<serde_json::Value>, &'static str> {
     let mut established = effort.and_then(|effort| effort.baseline);
     let text_calls = input
@@ -273,7 +273,7 @@ pub(crate) fn codex_body(request: &ChatGptCodexRequest) -> Result<serde_json::Va
     let mut body = serde_json::Map::new();
     let mut reasoning = serde_json::Map::new();
     let effort =
-        crate::effort::projection(&request.input, &request.model, request.reasoning.effort);
+        crate::request_effort::projection(&request.input, &request.model, request.reasoning.effort);
     if let Some(value) = effort.baseline {
         reasoning.insert("effort".to_owned(), serde_json::json!(value.as_str()));
     } else if let Some(value) = request.model.variant() {
@@ -395,7 +395,8 @@ fn anthropic_parts(
     {
         return Err("Anthropic effort updates require a supported native model");
     }
-    let effort = crate::effort::projection(&request.messages, &request.model, request.effort);
+    let effort =
+        crate::request_effort::projection(&request.messages, &request.model, request.effort);
     if let Some(value) = effort.baseline {
         if !value.native() {
             return Err("Anthropic effort does not support this level");

@@ -11,7 +11,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{
-    inventory::{self, Inventory},
+    inventory::{self, Inventory, MANIFEST_BYTES},
     io, progress,
     snapshot::{self, Stamp},
 };
@@ -19,7 +19,6 @@ use super::{
 #[path = "stateengine_package.rs"]
 mod stateengine;
 
-pub(super) const MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
 const ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
 const ASSET_BYTES: u64 = 160 * 1024 * 1024;
 const GUIDE_BYTES: u64 = 64 * 1024;

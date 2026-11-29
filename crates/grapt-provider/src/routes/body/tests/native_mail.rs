@@ -475,8 +475,8 @@ fn usage(
     frame: &Value,
 ) -> Result<Option<TokenUsage>, UsageNormalizationError> {
     match family {
-        ProtocolFamily::GoogleGemini => crate::usage::normalize_gemini_usage(frame),
-        ProtocolFamily::VertexGemini => crate::usage::normalize_gemini_usage(frame),
+        ProtocolFamily::GoogleGemini => crate::usage::gemini::normalize(frame),
+        ProtocolFamily::VertexGemini => crate::usage::gemini::normalize(frame),
         ProtocolFamily::OpenAiResponses => {
             normalize_responses_usage(frame, UsageRoute::OpenAiResponses)
         }
@@ -484,7 +484,7 @@ fn usage(
         ProtocolFamily::AnthropicMessages => normalize_anthropic_usage(frame),
         ProtocolFamily::OpenAiCompatible => normalize_compatible_usage(frame),
         ProtocolFamily::BedrockConverse => crate::usage::normalize_bedrock_usage(frame),
-        ProtocolFamily::CohereChat => crate::usage::normalize_cohere_usage(frame),
+        ProtocolFamily::CohereChat => crate::usage::cohere::normalize_cohere_usage(frame),
         ProtocolFamily::VertexAnthropic => normalize_anthropic_usage(frame),
         ProtocolFamily::WatsonxChat => normalize_compatible_usage(frame),
     }

@@ -16,6 +16,8 @@
 
 use std::sync::Arc;
 
+use crate::decode_sink::BlockState;
+use crate::decode_sink::{DecodeSink, ToolAccumulations};
 use crate::disposition::AttemptDisposition;
 use crate::fragment::AttemptFragment;
 use crate::normalize::StreamValidator;
@@ -23,8 +25,6 @@ use crate::request::ProtocolFamily;
 use crate::routes::anthropic::AnthropicDecoder;
 use crate::routes::compat::CompatibleDecoder;
 use crate::routes::responses::ResponsesDecoder;
-use crate::transport::blocks::BlockState;
-use crate::transport::sink::{DecodeSink, ToolAccumulations};
 
 /// Decode payloads through one route and return the fragments.
 fn decode(family: ProtocolFamily, payloads: &[&str]) -> Vec<AttemptFragment> {

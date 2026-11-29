@@ -1,7 +1,7 @@
 //! Which stored replays one request may carry. A replay another protocol,
 //! model or set of credentials produced is dropped, or reduced to its rendered
 //! text, before the request is sized or sent; it never refuses the turn.
-use super::{ProviderReplay, ReplayBinding, ReplayPayload};
+use crate::replay::{ProviderReplay, ReplayBinding, ReplayCoordinates};
 
 /// Drop every reasoning or thinking replay this attempt cannot send: another
 /// protocol family (the two Responses families included), another model, or
@@ -9,8 +9,11 @@ use super::{ProviderReplay, ReplayBinding, ReplayPayload};
 /// produced it. Native Anthropic text it cannot send becomes its rendered
 /// text. Reasoning helps a model continue; its absence is never a reason to
 /// refuse the turn.
-pub(crate) fn drop_unreplayable_reasoning(input: &mut crate::transport::adapter::AttemptInput) {
-    let family = input.request.family();
+pub(crate) fn drop_unreplayable_reasoning(
+    request: &mut crate::ProviderRequest,
+    input: &ReplayCoordinates<'_>,
+) {
+    let family = input.family;
     let accepts = Accepts::Exact {
         responses: ReplayBinding::for_reasoning(input),
         search: ReplayBinding::for_search(input),
@@ -28,7 +31,7 @@ pub(crate) fn drop_unreplayable_reasoning(input: &mut crate::transport::adapter:
         .then(|| ReplayBinding::from_input(input).ok())
         .flatten(),
     };
-    drop_unaccepted(&mut input.request, &accepts);
+    drop_unaccepted(request, &accepts);
 }
 
 /// The same drop for sizing a request before any attempt exists: replays its
@@ -95,7 +98,7 @@ impl Accepts {
 
 fn drop_unaccepted(request: &mut crate::ProviderRequest, accepts: &Accepts) -> Vec<usize> {
     let model = request.model().clone();
-    let effort = crate::effort::policy(request);
+    let effort = crate::request_effort::policy(request);
     let bound = |replay: &ProviderReplay, kind: Kind| {
         replay.matches_effort(&model, effort) && accepts.binds(kind, replay)
     };
@@ -139,7 +142,7 @@ fn drop_unaccepted(request: &mut crate::ProviderRequest, accepts: &Accepts) -> V
             let crate::CodexInputItem::ProviderReplay(replay) = item else {
                 continue;
             };
-            if let ReplayPayload::NativeSearch(search) = &replay.payload {
+            if let Some(search) = replay.native_search_item() {
                 if !replay.matches(&model) || !accepts.binds(Kind::Search, replay) {
                     *item = crate::CodexInputItem::Message(crate::InputMessage {
                         role: crate::MessageRole::Assistant,
@@ -185,4 +188,65 @@ fn sendable(
         }
         _ => true,
     }
+}
+
+/// Refuse a request carrying a compaction item this attempt cannot send. The
+/// product checks [`ProviderReplay::redeemable_for`] first and recovers; this
+/// is the boundary's own check, so a mismatch never reaches the route.
+pub(crate) fn refuse_unbound_compaction(
+    request: &crate::ProviderRequest,
+    input: &ReplayCoordinates<'_>,
+) -> Result<(), &'static str> {
+    let binding = ReplayBinding::for_compaction(input);
+    let model = request.model();
+    let items = match request {
+        crate::ProviderRequest::OpenAiResponses(request) => &request.input,
+        crate::ProviderRequest::ChatGptCodex(request) => &request.input,
+        crate::ProviderRequest::AnthropicMessages(request)
+        | crate::ProviderRequest::VertexAnthropic(request) => &request.messages,
+        crate::ProviderRequest::OpenAiCompatible(request)
+        | crate::ProviderRequest::WatsonxChat(request) => &request.messages,
+        crate::ProviderRequest::BedrockConverse(request) => &request.messages,
+        crate::ProviderRequest::GoogleGemini(request)
+        | crate::ProviderRequest::VertexGemini(request) => &request.messages,
+        crate::ProviderRequest::CohereChat(request) => &request.messages,
+    };
+    let updates = match request {
+        crate::ProviderRequest::ChatGptCodex(request) => {
+            crate::request_effort::projection(
+                &request.input,
+                &request.model,
+                request.reasoning.effort,
+            )
+            .updates
+        }
+        _ => false,
+    };
+    let mut needs_update = false;
+    for item in items {
+        if let crate::CodexInputItem::ProviderReplay(replay) = item {
+            if replay.is_responses_compaction()
+                && !(replay.matches_compaction(model, crate::request_effort::policy(request))
+                    && binding
+                        .as_ref()
+                        .is_some_and(|binding| replay.bound_to(binding)))
+            {
+                return Err("provider compaction does not match this route, account or model");
+            }
+            if replay.is_responses_compaction() && !replay.matches(model) {
+                needs_update = true;
+            }
+        } else if matches!(item, crate::CodexInputItem::EffortUpdate(_)) && updates {
+            needs_update = false;
+        } else if needs_update
+            && (matches!(item, crate::CodexInputItem::ImageUser { .. })
+                || matches!(item, crate::CodexInputItem::Message(message) if message.role == crate::MessageRole::User))
+        {
+            return Err("changed compaction effort requires a fresh update before User input");
+        }
+    }
+    if needs_update {
+        return Err("changed compaction effort requires a fresh update before User input");
+    }
+    Ok(())
 }

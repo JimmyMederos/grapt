@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Duration;
 use tokio::io::AsyncReadExt;
 #[derive(Debug)]
 struct FixedClock;
@@ -35,12 +36,7 @@ async fn send(
     maximum: usize,
 ) -> Result<(Result<(), AcpConnectionError>, Vec<u8>), Box<dyn std::error::Error>> {
     let (outbound, inbound) = mpsc::channel(1);
-    let peer = Peer {
-        output: outbound,
-        pending: Arc::new(Mutex::new(BTreeMap::new())),
-        next_id: Arc::new(AtomicU64::new(0)),
-        frame_bytes: maximum,
-    };
+    let peer = Peer::new(outbound, maximum);
     let (output, mut reader) = tokio::io::duplex(maximum.saturating_add(1));
     let writer = tokio::spawn(write_output(
         inbound,

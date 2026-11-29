@@ -43,7 +43,7 @@ impl AcpService {
         state: &AttachedSession,
         input: &str,
         usage: Option<Value>,
-        delivery: &mut crate::acp::backfill::Delivery,
+        delivery: &mut crate::acp::delivery::Delivery,
     ) -> Result<Value, RpcFault> {
         let rows = match self.prompt_rows(state, input).await? {
             PromptRows::Rows(rows) => rows,

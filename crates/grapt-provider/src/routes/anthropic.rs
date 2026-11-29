@@ -43,8 +43,8 @@ use std::collections::BTreeMap;
 
 use grapt_types::ToolCallId;
 
+use crate::decode_sink::DecodeSink;
 use crate::fragment::{FinishReason, ProviderFailureClass, TokenUsage, ToolExecution};
-use crate::transport::sink::DecodeSink;
 use crate::usage::{normalize_anthropic_usage, UsageNormalizationError, UsageRoute};
 
 /// What this decoder opened at one provider content-block index.
@@ -193,7 +193,7 @@ impl AnthropicDecoder {
                 let (class, message) = error_class(kind);
                 let classification = value
                     .get("error")
-                    .and_then(crate::transport::classify::anthropic_context_classification);
+                    .and_then(crate::classify::anthropic_context_classification);
                 sink.fail_classified(class, classification, message);
             }
 

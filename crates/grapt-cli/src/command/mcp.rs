@@ -1,8 +1,11 @@
 //! Operator discovery and sign-in for configured MCP servers.
-use super::{check_len, CliCommand, CommandError};
+use super::arg_bound::check_len;
+use crate::command_error::CommandError;
 use std::path::PathBuf;
 mod add;
+mod server_name;
 pub use add::McpAddConfig;
+use server_name::server;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpAction {
@@ -26,9 +29,15 @@ pub struct McpCommand {
     pub action: McpAction,
 }
 
-pub(super) fn parse(arguments: &[String]) -> Result<CliCommand, CommandError> {
+pub(super) fn parse(arguments: &[String]) -> Result<McpCommand, CommandError> {
     if arguments.first().is_some_and(|value| value == "add") {
-        return add::parse(arguments);
+        let registration = add::parse(arguments)?;
+        return Ok(McpCommand {
+            server: Some(registration.name),
+            service_root: registration.service_root,
+            directory: registration.directory,
+            action: McpAction::Add(registration.config),
+        });
     }
     if arguments.len() > 16
         || arguments.iter().any(|value| {
@@ -90,7 +99,7 @@ pub(super) fn parse(arguments: &[String]) -> Result<CliCommand, CommandError> {
         *slot = Some(value.clone());
     }
     let service_root = service_root.ok_or(CommandError::MissingValue("--service"))?;
-    Ok(CliCommand::Mcp(McpCommand {
+    Ok(McpCommand {
         server,
         service_root: service_root.into(),
         directory,
@@ -107,23 +116,13 @@ pub(super) fn parse(arguments: &[String]) -> Result<CliCommand, CommandError> {
         } else {
             McpAction::Logout
         },
-    }))
-}
-
-fn server(value: Option<&String>) -> Result<String, CommandError> {
-    let name = value
-        .filter(|value| !value.starts_with('-'))
-        .ok_or(CommandError::Mcp("MCP command requires a server name"))?;
-    check_len("MCP server", name, 256)?;
-    if matches!(name.as_str(), "." | "..") {
-        return Err(CommandError::Mcp("MCP server name is not addressable"));
-    }
-    Ok(name.clone())
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CliCommand;
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|v| (*v).to_owned()).collect()
     }

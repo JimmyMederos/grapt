@@ -98,7 +98,7 @@ fn custom_text_missing_final_input_preserves_streamed_input(
 
 #[test]
 fn json_escape_growth_cannot_exceed_the_normalized_input_bound() {
-    let text = "\0".repeat(crate::transport::sink::MAX_TOOL_INPUT_BYTES / 2);
+    let text = "\0".repeat(crate::decode_sink::MAX_TOOL_INPUT_BYTES / 2);
     let done=serde_json::json!({"type":"response.custom_tool_call_input.done","item_id":"text_item","input":text}).to_string();
     let harness = responses(&[opened(), &done]);
     assert!(calls(&harness).is_empty());

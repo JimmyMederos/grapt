@@ -23,12 +23,12 @@
 //! rather than deferred to that drop: a finished stream frees its slot
 //! when it finishes, not when the caller happens to let go of it.
 
+use crate::classify::failure;
+use crate::decode_sink::BlockState;
+use crate::decode_sink::{DecodeSink, ToolAccumulations};
 use crate::fragment::{AttemptFragment, ProviderFailureClass};
-use crate::transport::blocks::BlockState;
 use crate::transport::capture::{CaptureOutcome, CaptureTap};
-use crate::transport::classify::failure;
 use crate::transport::framing::Framing;
-use crate::transport::sink::{DecodeSink, ToolAccumulations};
 use crate::transport::slot::AttemptSlot;
 
 /// Which route's meaning to apply to a decoded payload.

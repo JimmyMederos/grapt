@@ -1,5 +1,5 @@
 //! Assistant questions share canonical form editing and occupy the composer band.
-use super::*;
+use crate::{fields, Board};
 use grapt_tui_transcript::{markdown::literal, palette::Palette};
 use ratatui::{
     layout::Rect,
@@ -8,17 +8,7 @@ use ratatui::{
     Frame,
 };
 
-pub(super) fn is_ask(row: &FormRow) -> bool {
-    row.metadata.get("kind").and_then(serde_json::Value::as_str) == Some("request_user_input")
-}
 impl Board {
-    pub fn input_band(&self) -> bool {
-        self.focused
-            && self
-                .drafts
-                .get(self.selected)
-                .is_some_and(|d| is_ask(&d.row) && d.listed)
-    }
     #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn draw_ask(&self, frame: &mut Frame<'_>, area: Rect, p: Palette) {
         let Some(draft) = self.drafts.get(self.selected) else {
@@ -138,8 +128,9 @@ impl Board {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::{Board, Decision, Reply};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use grapt_client::wire::FormState;
     #[test]
     fn assistant_question_escape_declines_and_settlement_releases_the_input_band(
     ) -> Result<(), Box<dyn std::error::Error>> {

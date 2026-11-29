@@ -17,42 +17,6 @@ use grapt_types::PhysicalAttemptId;
 
 use crate::codex::CodexError;
 
-/// The adapter's bounded operating limits.
-///
-/// # An injected capacity, not an inherited one
-///
-/// Where the bound comes from was settled after archaeology not possible from
-/// inside this crate: **the existing bytes do not ratify a global
-/// concurrent-attempt count.** `ATTEMPT_TOOL_BUDGET = 16` bounds tools within
-/// one attempt, `PROVIDER_CHANNEL_CAPACITY = 64` bounds fragments within one
-/// attempt, and `MAX_TOTAL_ATTEMPTS = 5` bounds *sequential* retries per Step;
-/// the policy explicitly permits different Sessions to run concurrently with
-/// no global count. Reusing any of those numbers here would be a borrowed
-/// justification for a different law.
-///
-/// So the capacity is **injected and has no `Default`**, exactly as
-/// [`crate::CodexDeadlines`] carries no default deadline. The production
-/// number is a deployment decision that belongs to the future
-/// runtime/registry wiring and is recorded as a composition residual; this
-/// adapter is bounded by construction without inventing one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CodexLimits {
-    active_attempts: std::num::NonZeroUsize,
-}
-
-impl CodexLimits {
-    /// `NonZeroUsize` because a zero-capacity adapter can never open anything;
-    /// the type refuses the mistake rather than a runtime check reporting it
-    /// later as a saturated adapter.
-    pub fn new(active_attempts: std::num::NonZeroUsize) -> Self {
-        Self { active_attempts }
-    }
-
-    pub fn active_attempts(self) -> usize {
-        self.active_attempts.get()
-    }
-}
-
 /// Futures waiting for a slot at once. A waiter beyond it is refused as a
 /// saturated adapter rather than queued without bound.
 const MAX_WAITING: usize = 1_024;

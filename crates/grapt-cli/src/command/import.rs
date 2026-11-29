@@ -1,5 +1,6 @@
 //! Preview or import setup written for other agent tools.
-use super::{check_len, CliCommand, CommandError};
+use super::arg_bound::check_len;
+use crate::command_error::CommandError;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +48,7 @@ pub struct ImportCommand {
 
 const GRAMMAR: &str = "import <mcp|instructions|skills|hooks> requires --from claude|codex; mcp also requires --service <root>";
 
-pub(super) fn parse(arguments: &[String]) -> Result<CliCommand, CommandError> {
+pub(super) fn parse(arguments: &[String]) -> Result<ImportCommand, CommandError> {
     let fail = || CommandError::Import(GRAMMAR);
     if arguments.len() > 10
         || arguments.iter().any(|value| {
@@ -120,18 +121,19 @@ pub(super) fn parse(arguments: &[String]) -> Result<CliCommand, CommandError> {
     if kind == ImportKind::Mcp && service_root.is_none() {
         return Err(CommandError::MissingValue("--service"));
     }
-    Ok(CliCommand::Import(ImportCommand {
+    Ok(ImportCommand {
         kind,
         source,
         service_root: service_root.map(PathBuf::from),
         directory,
         apply,
-    }))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CliCommand;
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|v| (*v).to_owned()).collect()
     }

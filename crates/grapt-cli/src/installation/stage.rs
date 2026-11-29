@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     io,
-    package::{Input, Package},
+    package::{self, Input, Package},
     progress,
 };
 
@@ -276,4 +276,66 @@ fn sync_tree(path: &Path, depth: usize, remaining: &mut usize) -> Result<(), Str
         }
     }
     io::sync_directory(path)
+}
+
+/// Copy each declared compatibility alias from its verified target into the
+/// version's own `bin`, under the writer lock and before activation. Both
+/// platforms use a byte copy re-hashed against the target's signed digest;
+/// an existing alias is accepted only when it hashes the same.
+pub(super) fn materialize(verified: &Package) -> Result<(), String> {
+    for (alias, target) in verified.compat_aliases() {
+        let input = verified
+            .inputs
+            .iter()
+            .find(|input| input.relative == Path::new(target))
+            .ok_or("verified package has no compatibility alias target")?;
+        let path = verified.root.join(alias);
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let temporary = verified.root.join(format!("{alias}.new"));
+                match std::fs::symlink_metadata(&temporary) {
+                    Ok(_) => {
+                        drop(io::regular(&temporary)?);
+                        std::fs::remove_file(&temporary).map_err(|error| {
+                            format!(
+                                "compatibility alias partial cannot be removed: {:?}",
+                                error.kind()
+                            )
+                        })?;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(format!(
+                            "compatibility alias partial is unreadable: {:?}",
+                            error.kind()
+                        ))
+                    }
+                }
+                copy(&verified.root.join(target), &temporary, input)?;
+                std::fs::rename(&temporary, &path).map_err(|error| {
+                    format!(
+                        "compatibility alias cannot be published: {:?}",
+                        error.kind()
+                    )
+                })?;
+                io::sync_directory(&verified.root)?;
+            }
+            Err(error) => {
+                return Err(format!(
+                    "compatibility alias is unreadable: {:?}",
+                    error.kind()
+                ))
+            }
+        }
+        let (sha, bytes, executable, stamp) = package::fingerprint(&path, input.bytes)?;
+        drop(stamp);
+        if !sha.eq_ignore_ascii_case(&input.sha256) || bytes != input.bytes || !executable {
+            return Err(format!(
+                "compatibility alias {} differs from its signed target; remove it and retry",
+                super::display_path(&path)
+            ));
+        }
+    }
+    Ok(())
 }

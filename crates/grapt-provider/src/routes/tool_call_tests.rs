@@ -219,7 +219,7 @@ fn responses_refuses_final_arguments_that_disagree_with_the_stream() {
 /// call is reported invalid and never run.
 #[test]
 fn responses_bounds_final_only_arguments() {
-    let path = "a".repeat(crate::transport::sink::MAX_TOOL_INPUT_BYTES);
+    let path = "a".repeat(crate::decode_sink::MAX_TOOL_INPUT_BYTES);
     let done = serde_json::json!({
         "type": "response.function_call_arguments.done",
         "item_id": "item_1",

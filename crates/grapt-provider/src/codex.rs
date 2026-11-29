@@ -78,7 +78,6 @@ use grapt_types::{AccountId, CredentialVersion, ModelRouteId, Secret};
 
 #[cfg(test)]
 use crate::fragment::{AdapterState, FinishReason};
-pub use crate::transport::slot::CodexLimits;
 
 // The Codex ROUTE is now one arm of the general transport: its body builder is
 // `routes::body::codex_body`, its decoder is `routes::responses` (the Responses
@@ -139,6 +138,42 @@ pub enum CodexError {
     RegistryPoisoned,
 }
 
+/// The adapter's bounded operating limits.
+///
+/// # An injected capacity, not an inherited one
+///
+/// Where the bound comes from was settled after archaeology not possible from
+/// inside this crate: **the existing bytes do not ratify a global
+/// concurrent-attempt count.** `ATTEMPT_TOOL_BUDGET = 16` bounds tools within
+/// one attempt, `PROVIDER_CHANNEL_CAPACITY = 64` bounds fragments within one
+/// attempt, and `MAX_TOTAL_ATTEMPTS = 5` bounds *sequential* retries per Step;
+/// the policy explicitly permits different Sessions to run concurrently with
+/// no global count. Reusing any of those numbers here would be a borrowed
+/// justification for a different law.
+///
+/// So the capacity is **injected and has no `Default`**, exactly as
+/// [`crate::CodexDeadlines`] carries no default deadline. The production
+/// number is a deployment decision that belongs to the future
+/// runtime/registry wiring and is recorded as a composition residual; this
+/// adapter is bounded by construction without inventing one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodexLimits {
+    active_attempts: std::num::NonZeroUsize,
+}
+
+impl CodexLimits {
+    /// `NonZeroUsize` because a zero-capacity adapter can never open anything;
+    /// the type refuses the mistake rather than a runtime check reporting it
+    /// later as a saturated adapter.
+    pub fn new(active_attempts: std::num::NonZeroUsize) -> Self {
+        Self { active_attempts }
+    }
+
+    pub fn active_attempts(self) -> usize {
+        self.active_attempts.get()
+    }
+}
+
 /// The two injected deadlines. No `Default`: there is no ratified production
 /// number; callers must supply a measured limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,13 +218,13 @@ mod tests {
     // adapters into one changed none of this route's behaviour.
     use super::*;
     use crate::authority::{AttemptCustody, ProviderAttemptCarrier};
+    use crate::classify::{classify_status, parse_retry_after};
     use crate::credential::CredentialLease;
     use crate::fragment::{AttemptFragment, ProviderFailureClass};
     use crate::request::{ChatGptCodexRequest, ProviderRequest};
     use crate::route::ProviderEndpoint;
     use crate::routes::body::codex_body as codex_request_body;
     use crate::transport::adapter::{AttemptInput, ProviderAdapter, ProviderOpen};
-    use crate::transport::classify::{classify_status, parse_retry_after};
     use crate::transport::client::{build_client, build_loopback_client};
     use crate::transport::stream::ProviderStream;
     use grapt_types::PhysicalAttemptId;

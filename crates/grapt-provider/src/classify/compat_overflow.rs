@@ -6,8 +6,8 @@
 //! reach the same rebuild path as OpenAI's own code, or a local model fails the
 //! session hard instead of compacting.
 
-use super::super::fixtures::*;
 use crate::fragment::{AttemptFragment, ProviderFailureClass};
+use crate::transport::fixtures::*;
 use crate::ProtocolFamily;
 
 /// One server's refusal body.
@@ -282,7 +282,7 @@ fn scc_a_prompt_that_fits_is_not_compacted_for_an_output_budget() {
     for body in cases {
         let error = body.get("error").cloned().unwrap_or_else(|| body.clone());
         assert_eq!(
-            crate::transport::classify::compat_context_classification(&error),
+            crate::classify::compat_context_classification(&error),
             None,
             "{body}"
         );
@@ -301,7 +301,7 @@ fn scc_compat_status_and_stream_paths_share_one_vocabulary() {
             .cloned()
             .unwrap_or_else(|| case.body.clone());
         assert_eq!(
-            crate::transport::classify::compat_context_classification(&error),
+            crate::classify::compat_context_classification(&error),
             case.expected
                 .then_some(crate::FailureClassification::ContextOverflow),
             "{}",

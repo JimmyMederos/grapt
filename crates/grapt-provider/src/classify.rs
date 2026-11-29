@@ -14,6 +14,8 @@
 
 use std::time::Duration;
 
+use crate::error_mask::MAX_ERROR_BYTES;
+
 use crate::fragment::{AdapterState, AttemptFragment, FailureClassification, ProviderFailureClass};
 
 /// OpenAI-family overflow requires the exact machine code.
@@ -190,8 +192,6 @@ pub(crate) struct ErrorDetails {
     pub(crate) error_code: Option<crate::VendorCode>,
     pub(crate) text: Option<crate::MaskedErrorText>,
 }
-
-pub(crate) const MAX_ERROR_BYTES: usize = 16 * 1024;
 
 pub(crate) async fn error_details(
     response: &mut reqwest::Response,

@@ -1,5 +1,8 @@
-use super::*;
+use super::{ApiClient, ApiClientError};
 use grapt_api::u3a::{InstructionEntryPutDto, SessionCapabilityPutDto};
+use grapt_api::{SessionCreateRequestDto, SessionResponseDto};
+use grapt_types::SessionId;
+use reqwest::Method;
 
 impl ApiClient {
     pub(crate) async fn create_seat(

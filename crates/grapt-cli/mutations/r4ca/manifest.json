@@ -252,7 +252,7 @@
     {
       "id": "R4CA30",
       "law": "Attach and run preserve Output as a distinct exit class.",
-      "file": "crates/grapt-cli/src/run.rs",
+      "file": "crates/grapt-cli/src/run/outcome.rs",
       "test_target": "public_seams",
       "test": "acceptance_corpus_executes_public_operations",
       "old": "            Self::Output(_) => ExitClass::Output,",

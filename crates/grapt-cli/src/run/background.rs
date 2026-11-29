@@ -2,22 +2,11 @@
 
 use std::io::Write;
 
-use grapt_types::{MessageId, SessionId};
-use serde::Serialize;
+use grapt_types::MessageId;
 
-use super::{RunError, Runner};
+use super::outcome::{BackgroundReceipt, RunError};
+use super::Runner;
 use crate::{AutoReply, BoundedOutput, OutputMode, SessionSelector};
-
-/// Acceptance of a background prompt, separate from its eventual outcome.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct BackgroundReceipt {
-    pub schema: &'static str,
-    #[serde(serialize_with = "super::serialize_session")]
-    pub session: SessionId,
-    #[serde(serialize_with = "serialize_message")]
-    pub message: MessageId,
-    pub queued: Option<String>,
-}
 
 impl Runner {
     /// Returns after durable admission. The service owns execution and permissions;
@@ -65,11 +54,4 @@ impl Runner {
         }
         Ok(receipt)
     }
-}
-
-fn serialize_message<S: serde::Serializer>(
-    message: &MessageId,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(message.as_str())
 }

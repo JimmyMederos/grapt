@@ -140,7 +140,7 @@ fn image_content(images: &crate::InputImages) -> impl Iterator<Item = Value> + '
     }}))
 }
 
-use crate::transport::sink::DecodeSink;
+use crate::decode_sink::DecodeSink;
 use crate::{FinishReason, ProviderFailureClass, TokenUsage, ToolExecution};
 
 /// messageStop precedes metadata; settle only after usage has arrived.

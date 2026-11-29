@@ -244,7 +244,7 @@ pub(super) async fn run(arguments: &[String]) -> Result<String, String> {
     // Compatibility aliases join the target version before its permission
     // check and activation. Each is a copy re-hashed against its signed target.
     if let Some(target) = &target {
-        super::inventory::materialize(target)?;
+        stage::materialize(target)?;
     }
     // Before the launcher is published or anything is activated: another
     // account that can write the prefix could swap what the launcher runs.

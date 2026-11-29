@@ -1,6 +1,6 @@
 //! Bounded presentation capabilities; canonical Product validation remains authoritative.
-use super::*;
-use grapt_client::wire::FormField;
+use crate::{MAX_ANSWER, MAX_FIELD, MAX_FIELDS};
+use grapt_client::wire::{FormField, FormValue};
 use serde_json::Value;
 
 pub(super) const MAX_OPTIONS: usize = 128;
@@ -42,7 +42,7 @@ pub(super) fn input(field: &FormField) -> Result<Input, String> {
                 .as_array()
                 .is_some_and(|items| items.len() <= MAX_FIELDS),
             "pattern" if matches!(kind, Input::Text | Input::Choice) => value.is_string(),
-            "default" => defaults::value(field).is_ok(),
+            "default" => default_value(field).is_ok(),
             "format" if matches!(kind, Input::Text | Input::Choice) => value
                 .as_str()
                 .is_some_and(|format| matches!(format, "email" | "uri" | "date" | "date-time")),
@@ -84,6 +84,41 @@ fn valid_options(value: &Value) -> bool {
                 .all(|(_, value)| value.as_str().is_some_and(|text| text.len() <= MAX_FIELD))
             && row["value"].as_str().is_some_and(|text| seen.insert(text))
     })
+}
+
+pub(super) fn default_value(field: &FormField) -> Result<Option<FormValue>, String> {
+    let Some(value) = field.attributes.get("default") else {
+        return Ok(None);
+    };
+    let text = |value: &Value| {
+        value
+            .as_str()
+            .filter(|text| {
+                text.len() <= MAX_FIELD
+                    && !text
+                        .chars()
+                        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+            })
+            .map(str::to_owned)
+    };
+    let value = match field.kind.as_str() {
+        "string" => text(value).map(FormValue::Text),
+        "number" | "integer" => value
+            .as_number()
+            .filter(|number| parse_number(&number.to_string()).is_ok())
+            .cloned()
+            .map(FormValue::Number),
+        "boolean" => value.as_bool().map(FormValue::Flag),
+        "multiselect" => value
+            .as_array()
+            .filter(|items| items.len() <= MAX_OPTIONS && value.to_string().len() <= MAX_ANSWER)
+            .and_then(|items| items.iter().map(text).collect::<Option<Vec<_>>>())
+            .map(FormValue::Texts),
+        _ => None,
+    };
+    value
+        .map(Some)
+        .ok_or_else(|| "Unsupported or oversized default".into())
 }
 
 pub(super) fn parse_number(text: &str) -> Result<serde_json::Number, String> {

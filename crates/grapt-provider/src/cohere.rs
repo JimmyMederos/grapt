@@ -4,19 +4,9 @@
 // 7772d0ca0f7abc2cb2a0ad61b0272a72655d780d; see licenses/vercel-ai/.
 mod decoder;
 mod input;
-use crate::{CodexInputItem, MaxOutputTokens, ToolChoice, ToolDefinition};
+use crate::request::{CohereChatRequest, ToolChoice};
 pub(crate) use decoder::Decoder;
-use grapt_types::ModelRef;
 use serde_json::{json, Value};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CohereChatRequest {
-    pub model: ModelRef,
-    pub messages: Vec<CodexInputItem>,
-    pub max_tokens: Option<MaxOutputTokens>,
-    pub tools: Vec<ToolDefinition>,
-    pub tool_choice: Option<ToolChoice>,
-}
 
 pub(crate) fn body(request: &CohereChatRequest) -> Result<Value, &'static str> {
     if request.model.variant().is_some() {

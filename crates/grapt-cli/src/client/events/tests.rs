@@ -1,4 +1,9 @@
-use super::*;
+use super::ApiClient;
+use crate::client::{production_client, Allowance, ClientEndpoint, Credential};
+use crate::CliLimits;
+use grapt_types::SessionId;
+use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
@@ -13,7 +18,7 @@ async fn seat01_event_observation_is_not_approval_and_opt_in_is_session_scoped(
             endpoint,
             client: http.clone(),
             event_client: http,
-            basic: Some(Arc::new(super::super::Credential {
+            basic: Some(Arc::new(Credential {
                 username: "test".into(),
                 secret: "test".into(),
             })),

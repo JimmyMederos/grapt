@@ -6,16 +6,8 @@ use grapt_types::SessionId;
 use serde_json::{json, Map, Value};
 
 use super::catalog::{Catalog, ModelRef};
+use super::session_state::{AttachedSession, McpRegistration};
 use super::{AcpService, RpcFault};
-
-#[derive(Debug, Clone)]
-pub(crate) struct AttachedSession {
-    pub(crate) id: SessionId,
-    pub(crate) cwd: String,
-    pub(crate) catalog: Catalog,
-    pub(crate) model: ModelRef,
-    pub(crate) mode: String,
-}
 
 impl AcpService {
     pub(crate) async fn new_session(&self, params: Value) -> Result<Value, RpcFault> {
@@ -403,12 +395,6 @@ fn cwd(params: &Value) -> Result<String, RpcFault> {
         return Err(RpcFault::invalid_params("cwd must be absolute"));
     }
     Ok(value.to_owned())
-}
-
-#[derive(Debug, Clone)]
-struct McpRegistration {
-    name: String,
-    config: Value,
 }
 
 fn mcp_servers(params: &Value, required: bool) -> Result<Vec<McpRegistration>, RpcFault> {

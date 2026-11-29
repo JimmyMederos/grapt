@@ -1,5 +1,8 @@
 //! Effort is selected through the existing atomic session model route.
-use super::*;
+use super::{ApiClient, ApiClientError};
+use grapt_types::SessionId;
+use reqwest::Method;
+use serde_json::Value;
 
 impl ApiClient {
     pub async fn select_reasoning_effort(

@@ -42,8 +42,9 @@ use grapt_types::ToolCallId;
 use crate::fragment::{
     AdapterState, AttemptFragment, FinishReason, ProviderFailureClass, TokenUsage, ToolExecution,
 };
-use crate::transport::blocks::BlockState;
-use crate::transport::classify::failure;
+mod blocks;
+use crate::classify::failure;
+pub(crate) use blocks::BlockState;
 
 /// The most tool-input accumulations one attempt may hold open at once.
 ///

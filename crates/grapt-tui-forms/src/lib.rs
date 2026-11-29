@@ -66,6 +66,14 @@ impl std::fmt::Debug for Board {
 }
 
 impl Board {
+    pub fn input_band(&self) -> bool {
+        self.focused
+            && self
+                .drafts
+                .get(self.selected)
+                .is_some_and(|d| is_ask(&d.row) && d.listed)
+    }
+
     pub fn count(&self) -> usize {
         self.drafts.len() + self.omitted
     }
@@ -129,7 +137,7 @@ impl Board {
                     draft.note = "Question fields changed; review them before answering".into();
                 }
                 None => {
-                    if ask::is_ask(&draft.row) && !unresolved {
+                    if is_ask(&draft.row) && !unresolved {
                         continue;
                     }
                     let selected_here = selected
@@ -179,7 +187,7 @@ impl Board {
         if self
             .drafts
             .get(self.selected)
-            .is_some_and(|draft| ask::is_ask(&draft.row) && !draft.listed)
+            .is_some_and(|draft| is_ask(&draft.row) && !draft.listed)
         {
             self.focused = false;
         }
@@ -260,15 +268,17 @@ impl Board {
         }
         if reply.validation_refused || draft.state.as_ref().is_some_and(|state| !state.is_open()) {
             draft.decision = None;
-            if selected
-                && ask::is_ask(&draft.row)
-                && draft.state.as_ref().is_some_and(|s| !s.is_open())
+            if selected && is_ask(&draft.row) && draft.state.as_ref().is_some_and(|s| !s.is_open())
             {
                 self.focused = false;
             }
         }
         true
     }
+}
+
+fn is_ask(row: &FormRow) -> bool {
+    row.metadata.get("kind").and_then(serde_json::Value::as_str) == Some("request_user_input")
 }
 
 pub(crate) fn supported(field: &grapt_client::wire::FormField) -> bool {

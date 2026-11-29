@@ -1,16 +1,16 @@
 //! Duplex request dispatch, bounded concurrency, correlation, and shutdown.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Duration;
 
-use serde_json::{json, Value};
-use thiserror::Error;
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, oneshot, Mutex, Semaphore};
+use tokio::sync::{mpsc, Mutex, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
+use super::peer::{AcpConnectionError, Outbound, Peer, WRITE_ALLOWANCE};
 use super::wire::{FrameRead, FrameReader, Inbound, RpcFault, RpcId};
 use super::AcpService;
 use crate::CliLimits;
@@ -18,162 +18,10 @@ use crate::CliLimits;
 /// ACP output includes the complete JSON envelope and its trailing newline.
 pub(crate) const FRAME_BYTES: usize = crate::bounds::MAX_STDIN_RECORD_BYTES;
 
-const WRITE_ALLOWANCE: Duration = Duration::from_secs(30);
-const CLIENT_REPLY_ALLOWANCE: Duration = Duration::from_secs(1_800);
-
-#[derive(Debug, Error)]
-pub enum AcpConnectionError {
-    #[error("ACP stdin read failed: {0:?}")]
-    Read(std::io::ErrorKind),
-    #[error("ACP stdout write failed: {0:?}")]
-    Write(std::io::ErrorKind),
-    #[error("ACP output blocked beyond a finite allowance")]
-    WriteTimeout,
-    #[error("ACP response frame exceeded its finite {maximum}-byte bound")]
-    OutputFrameTooLarge { maximum: usize },
-    #[error("ACP bounded output queue closed")]
-    OutputClosed,
-    #[error("ACP client request id space is exhausted")]
-    RequestIdExhausted,
-    #[error("ACP client response exceeded its finite allowance")]
-    ClientResponseTimeout,
-    #[error("ACP request task failed")]
-    Task,
-}
-
-enum Outbound {
-    Message {
-        value: Value,
-        settled: oneshot::Sender<Result<(), AcpConnectionError>>,
-        timing: Option<grapt_types::timing::TimingContext>,
-    },
-    Diagnostic(String),
-}
-
-type PendingReplies = Arc<Mutex<BTreeMap<RpcId, oneshot::Sender<Result<Value, RpcFault>>>>>;
-
 enum RequestAdmission {
     Admitted(tokio::sync::OwnedSemaphorePermit),
     Duplicate,
     Busy,
-}
-
-#[derive(Clone)]
-pub(crate) struct Peer {
-    output: mpsc::Sender<Outbound>,
-    pending: PendingReplies,
-    next_id: Arc<AtomicU64>,
-    frame_bytes: usize,
-}
-
-impl core::fmt::Debug for Peer {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter
-            .debug_struct("Peer")
-            .field("next_id", &self.next_id.load(Ordering::Relaxed))
-            .finish_non_exhaustive()
-    }
-}
-
-impl Peer {
-    pub(crate) fn frame_limit(&self) -> usize {
-        self.frame_bytes
-    }
-
-    async fn message(&self, value: Value) -> Result<(), AcpConnectionError> {
-        self.message_with_timing(value, None).await
-    }
-
-    async fn message_with_timing(
-        &self,
-        value: Value,
-        timing: Option<grapt_types::timing::TimingContext>,
-    ) -> Result<(), AcpConnectionError> {
-        let enqueue = timing
-            .as_ref()
-            .map(|context| context.span(grapt_types::timing::TimingStage::AcpEnqueue));
-        let (settled, received) = oneshot::channel();
-        tokio::time::timeout(
-            WRITE_ALLOWANCE,
-            self.output.send(Outbound::Message {
-                value,
-                settled,
-                timing,
-            }),
-        )
-        .await
-        .map_err(|_| AcpConnectionError::WriteTimeout)?
-        .map_err(|_| AcpConnectionError::OutputClosed)?;
-        drop(enqueue);
-        received
-            .await
-            .map_err(|_| AcpConnectionError::OutputClosed)?
-    }
-
-    pub(crate) fn diagnostic(&self, message: impl Into<String>) {
-        let _queued = self.output.try_send(Outbound::Diagnostic(message.into()));
-    }
-
-    pub(crate) async fn notification(
-        &self,
-        method: &'static str,
-        params: Value,
-    ) -> Result<(), AcpConnectionError> {
-        self.message(json!({"jsonrpc": "2.0", "method": method, "params": params}))
-            .await
-    }
-
-    pub(crate) async fn request(
-        &self,
-        method: &'static str,
-        params: Value,
-    ) -> Result<Value, RpcFault> {
-        let ordinal = self
-            .next_id
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
-                value.checked_add(1)
-            })
-            .map_err(|_| RpcFault::internal("ACP client request id space exhausted"))?;
-        let id = RpcId::String(format!("grapt-{}", ordinal.saturating_add(1)));
-        let (reply, received) = oneshot::channel();
-        if self
-            .pending
-            .lock()
-            .await
-            .insert(id.clone(), reply)
-            .is_some()
-        {
-            return Err(RpcFault::internal("ACP client request id collision"));
-        }
-        let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        if self.message(message).await.is_err() {
-            self.pending.lock().await.remove(&id);
-            return Err(RpcFault::internal("ACP output closed"));
-        }
-        match tokio::time::timeout(CLIENT_REPLY_ALLOWANCE, received).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(RpcFault::internal("ACP client response channel closed")),
-            Err(_) => {
-                self.pending.lock().await.remove(&id);
-                Err(RpcFault::internal("ACP client response timed out"))
-            }
-        }
-    }
-
-    async fn response(&self, id: &RpcId, result: Result<Value, RpcFault>) -> bool {
-        self.pending
-            .lock()
-            .await
-            .remove(id)
-            .is_some_and(|waiter| waiter.send(result).is_ok())
-    }
-
-    async fn drain(&self) {
-        let waiters = core::mem::take(&mut *self.pending.lock().await);
-        for (_, waiter) in waiters {
-            let _sent = waiter.send(Err(RpcFault::internal("ACP connection closed")));
-        }
-    }
 }
 
 #[expect(clippy::cognitive_complexity, reason = "legacy")]
@@ -192,12 +40,7 @@ where
 {
     let (outbound, inbound) = mpsc::channel(limits.values().acp_inflight);
     let frame_bytes = limits.values().stdin_record_bytes.min(FRAME_BYTES);
-    let peer = Peer {
-        output: outbound,
-        pending: Arc::new(Mutex::new(BTreeMap::new())),
-        next_id: Arc::new(AtomicU64::new(0)),
-        frame_bytes,
-    };
+    let peer = Peer::new(outbound, frame_bytes);
     service.bind_peer(peer.clone())?;
     let mut writer = tokio::spawn(write_output(
         inbound,

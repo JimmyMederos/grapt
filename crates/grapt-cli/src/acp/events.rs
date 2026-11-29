@@ -4,9 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
-use super::backfill::PromptRows;
 use super::content;
-use super::session::{session_id, AttachedSession};
+use super::delivery::Delivery;
+use super::prompt_rows::PromptRows;
+use super::session::session_id;
+use super::session_state::AttachedSession;
 use super::{AcpService, RpcFault};
 use crate::client::AdvisoryStream;
 use crate::ApiClientError;
@@ -92,7 +94,7 @@ impl AcpService {
         let mut asked = BTreeSet::<String>::new();
         let mut usage = None;
         let mut quiet_rebinds = 0_u8;
-        let mut delivery = super::backfill::Delivery::default();
+        let mut delivery = Delivery::default();
         loop {
             let event = match events.next().await {
                 Ok(event) => event,
@@ -164,10 +166,7 @@ impl AcpService {
                 }
                 "session.text.delta" => {
                     if !delivery.had_gap() {
-                        let key = super::backfill::Delivery::live_key(
-                            event.data(),
-                            "agent_message_chunk",
-                        )?;
+                        let key = Delivery::live_key(event.data(), "agent_message_chunk")?;
                         delivery
                             .send_text(
                                 key,
@@ -179,10 +178,7 @@ impl AcpService {
                 }
                 "session.reasoning.delta" => {
                     if !delivery.had_gap() {
-                        let key = super::backfill::Delivery::live_key(
-                            event.data(),
-                            "agent_thought_chunk",
-                        )?;
+                        let key = Delivery::live_key(event.data(), "agent_thought_chunk")?;
                         delivery
                             .send_text(
                                 key,

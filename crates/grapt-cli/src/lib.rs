@@ -11,7 +11,9 @@ mod branding_compat;
 pub mod build_identity;
 pub mod client;
 pub mod command;
+mod command_error;
 pub mod compatibility;
+mod connection_choice;
 pub mod convergence;
 pub mod discovery;
 pub mod events;
@@ -27,6 +29,7 @@ pub mod seat;
 mod selection;
 mod server_log;
 mod startup_stderr;
+mod terminal_command;
 #[cfg(test)]
 mod testfs;
 

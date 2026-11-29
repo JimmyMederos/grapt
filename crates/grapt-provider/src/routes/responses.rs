@@ -38,9 +38,9 @@
 
 use grapt_types::ToolCallId;
 
+use crate::decode_sink::DecodeSink;
 use crate::fragment::{FinishReason, ProviderFailureClass, ToolExecution};
 use crate::replay::{compaction_state, reasoning_state, ReplayBinding};
-use crate::transport::sink::DecodeSink;
 use crate::usage::{normalize_responses_usage, UsageRoute};
 
 /// Decodes the Responses event vocabulary. Tool input accumulation lives in

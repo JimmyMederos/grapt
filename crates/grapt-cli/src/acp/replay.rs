@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use super::backfill::chunks;
 use super::events::{remote, tool_content, tool_kind};
-use super::session::AttachedSession;
+use super::session_state::AttachedSession;
 use super::{AcpService, RpcFault};
 
 /// The step-finish `_meta` key from before the product rename.

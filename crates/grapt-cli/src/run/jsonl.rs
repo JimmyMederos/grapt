@@ -26,7 +26,10 @@ pub(super) struct JsonlMessages {
 #[derive(Serialize)]
 struct Updates<'a> {
     r#type: &'static str,
-    #[serde(rename = "sessionID", serialize_with = "super::serialize_session")]
+    #[serde(
+        rename = "sessionID",
+        serialize_with = "super::outcome::serialize_session"
+    )]
     session: &'a SessionId,
     data: Vec<&'a Message>,
 }

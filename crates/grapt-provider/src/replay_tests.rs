@@ -1,4 +1,5 @@
 use super::*;
+use crate::authority::RouteBoundEndpoint;
 use crate::transport::adapter::AttemptInput;
 use crate::transport::fixtures::{adapter, anthropic_request, input};
 use crate::{CodexInputItem, ProtocolFamily, ProviderRequest};
@@ -14,7 +15,7 @@ fn binding_input(effort: bool) -> Result<AttemptInput, Box<dyn std::error::Error
         ProtocolFamily::AnthropicMessages,
         anthropic_request(),
     );
-    let binding = ReplayBinding::from_input(&input)?;
+    let binding = ReplayBinding::from_input(&input.replay_coordinates())?;
     let state = thinking_state(
         "inspect".into(),
         "PC_SIGNED_SENTINEL".into(),
@@ -86,7 +87,7 @@ fn pc_replay_binding_preserves_current_target_and_drops_after_endpoint_route_acc
                     )?;
                 }
             }
-            drop_unreplayable_reasoning(&mut input);
+            input.drop_unreplayable_reasoning();
             assert_eq!(replays(&input), 0, "{changed} must drop the thinking");
             assert!(
                 adapter(1).stage(input).is_ok(),
@@ -109,7 +110,7 @@ fn pc_replay_framing_version_corruption_bounds_and_debug_are_closed(
     let ProviderRequest::AnthropicMessages(request) = &input.request else {
         return Err("family".into());
     };
-    let binding = ReplayBinding::from_input(&input)?;
+    let binding = ReplayBinding::from_input(&input.replay_coordinates())?;
     let state = thinking_state(
         "inspect".into(),
         "PC_SIGNED_SENTINEL".into(),
@@ -146,7 +147,7 @@ fn pc_replay_framing_version_corruption_bounds_and_debug_are_closed(
 fn native_epoch_provenance_preserves_vendor_blocks_and_reads_legacy_state(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let input = bound_input()?;
-    let binding = ReplayBinding::from_input(&input)?;
+    let binding = ReplayBinding::from_input(&input.replay_coordinates())?;
     let model = input.request.model();
     for redacted in [false, true] {
         let mut vendor = Vec::new();
@@ -195,7 +196,7 @@ fn pc_replay_does_not_cross_model_or_protocol_even_with_the_same_binding(
         return Err("family".into());
     };
     request.model = other.model().clone();
-    drop_unreplayable_reasoning(&mut input);
+    input.drop_unreplayable_reasoning();
     assert_eq!(replays(&input), 0, "another model must drop the thinking");
     let input = bound_input()?;
     let ProviderRequest::AnthropicMessages(request) = input.request else {
@@ -233,7 +234,7 @@ fn reasoning_input() -> Result<AttemptInput, Box<dyn std::error::Error>> {
         ProtocolFamily::OpenAiResponses,
         crate::transport::fixtures::responses_request(),
     );
-    let binding = ReplayBinding::for_reasoning(&input).ok_or("binding")?;
+    let binding = ReplayBinding::for_reasoning(&input.replay_coordinates()).ok_or("binding")?;
     let state = reasoning_state(&reasoning_item("PC_ENCRYPTED_SENTINEL"), &binding)
         .ok_or("reasoning state")?;
     let model = input.request.model();
@@ -365,7 +366,7 @@ fn switched_from(
 fn pc_reasoning_replay_is_kept_on_its_binding_and_dropped_after_any_switch(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut kept = reasoning_input()?;
-    drop_unreplayable_reasoning(&mut kept);
+    kept.drop_unreplayable_reasoning();
     assert_eq!(
         replays(&kept),
         1,
@@ -381,7 +382,7 @@ fn pc_reasoning_replay_is_kept_on_its_binding_and_dropped_after_any_switch(
         "compatible",
     ] {
         let mut dropped = switched(changed)?;
-        drop_unreplayable_reasoning(&mut dropped);
+        dropped.drop_unreplayable_reasoning();
         assert_eq!(
             replays(&dropped),
             0,
@@ -448,7 +449,7 @@ fn compaction_input() -> Result<AttemptInput, Box<dyn std::error::Error>> {
         ProtocolFamily::OpenAiResponses,
         crate::transport::fixtures::responses_request(),
     );
-    let binding = ReplayBinding::for_compaction(&input).ok_or("binding")?;
+    let binding = ReplayBinding::for_compaction(&input.replay_coordinates()).ok_or("binding")?;
     let state = compaction_state(
         &serde_json::json!({"type":"compaction","id":"cmp_pc_1","encrypted_content":"PC_COMPACTED"}),
         &binding,
@@ -595,7 +596,7 @@ fn effort_compatibility_never_accepts_an_unknown_variant_identity(
         return Err("replay".into());
     };
     replay.variant = grapt_types::ModelVariantId::new("unrelated-generation-mode");
-    drop_unreplayable_reasoning(&mut input);
+    input.drop_unreplayable_reasoning();
     assert_eq!(replays(&input), 0);
     Ok(())
 }
@@ -615,7 +616,7 @@ fn advertised_request_effort_preserves_signatures_without_guessing_a_default(
             mode,
             default: None,
         };
-        drop_unreplayable_reasoning(&mut input);
+        input.drop_unreplayable_reasoning();
         assert_eq!(replays(&input) == 1, accepted, "{mode:?}");
     }
     Ok(())
@@ -671,7 +672,8 @@ fn changed_compaction_effort_requires_a_supported_fresh_control_before_user_inpu
             ProtocolFamily::ChatGptCodex,
             request,
         );
-        let binding = ReplayBinding::for_compaction(&input).ok_or("compaction binding")?;
+        let binding = ReplayBinding::for_compaction(&input.replay_coordinates())
+            .ok_or("compaction binding")?;
         let state = compaction_state(
             &serde_json::json!({"type":"compaction","id":"cmp_effort","encrypted_content":"COMPACTED"}),
             &binding,
@@ -753,7 +755,7 @@ fn switching_away_from_anthropic_drops_signed_thinking_and_keeps_the_turn(
         ProtocolFamily::OpenAiCompatible,
         other,
     );
-    drop_unreplayable_reasoning(&mut switched);
+    switched.drop_unreplayable_reasoning();
     assert_eq!(replays(&switched), 0);
     assert!(adapter(1).stage(switched).is_ok());
     Ok(())

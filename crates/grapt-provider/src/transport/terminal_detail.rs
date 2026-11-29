@@ -1,21 +1,10 @@
 //! Bounded diagnosis excluding prompt and response content. Usage keeps its wire shape.
-use super::error_text::{mask, ProviderErrorDetail};
+use super::error_text::{MaskedTerminalFrame, ProviderErrorDetail};
 use crate::credential::CredentialLease;
+use crate::error_mask::{mask, ERROR_TEXT_BYTES};
 use serde_json::{Map, Value};
 
 pub const TERMINAL_DETAIL_BYTES: usize = 4096;
-
-pub struct MaskedTerminalFrame(String);
-impl std::fmt::Debug for MaskedTerminalFrame {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("MaskedTerminalFrame([local diagnostic])")
-    }
-}
-impl MaskedTerminalFrame {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
 
 pub(crate) struct ErrorRedactor(Option<CredentialLease>);
 impl std::fmt::Debug for ErrorRedactor {
@@ -66,7 +55,7 @@ impl ErrorRedactor {
     }
     fn usage(&self, value: &Value) -> Value {
         let bytes = serde_json::to_vec(value).unwrap_or_default();
-        if bytes.len() > super::error_text::ERROR_TEXT_BYTES {
+        if bytes.len() > ERROR_TEXT_BYTES {
             return serde_json::json!({"diagnostic":"usage exceeded diagnostic bound", "truncated":true});
         }
         let masked = match &self.0 {

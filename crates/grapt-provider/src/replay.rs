@@ -1,169 +1,15 @@
 //! Bounded adapter replay, bound to the exact durable generating selection.
-use crate::authority::RouteBoundEndpoint;
 use crate::fragment::AdapterState;
+use crate::protocol::ProtocolFamily;
 use grapt_types::{EventSeq, ModelId, ModelRef, ModelVariantId, ProviderId};
-use sha2::Digest;
 
 mod restore_error;
 pub use restore_error::ReplayError;
 mod anthropic;
 pub(crate) mod bedrock;
 pub(crate) use anthropic::{anthropic_search_state, anthropic_text_state};
-mod sendable;
-pub use sendable::drop_foreign_replays;
-pub(crate) use sendable::drop_unreplayable_reasoning;
-
-/// An extra replay restriction, never a capability or an authorization receipt.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct ReplayBinding([u8; 32]);
-
-impl std::fmt::Debug for ReplayBinding {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ReplayBinding([REDACTED])")
-    }
-}
-
-impl ReplayBinding {
-    pub(crate) fn for_bedrock(
-        input: &crate::transport::adapter::AttemptInput,
-    ) -> Result<Self, &'static str> {
-        let coordinates = Self::from_input(input)?;
-        let mut hash = sha2::Sha256::new();
-        hash.update(b"secode/bedrock-reasoning-binding/v1\0");
-        hash.update(coordinates.0);
-        Ok(Self(hash.finalize().into()))
-    }
-
-    pub(crate) fn bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-    pub(crate) fn from_input(
-        input: &crate::transport::adapter::AttemptInput,
-    ) -> Result<Self, &'static str> {
-        if input.endpoint.base().len() > 16 * 1024 {
-            return Err("replay endpoint exceeds its byte bound");
-        }
-        let url = input.endpoint.url();
-        let parsed = reqwest::Url::parse(&url).map_err(|_| "replay endpoint is malformed")?;
-        if !parsed.username().is_empty()
-            || parsed.password().is_some()
-            || parsed.query().is_some()
-            || parsed.fragment().is_some()
-        {
-            return Err("replay endpoint has unsupported credential-bearing components");
-        }
-        let coordinates = Self::from_fields([
-            parsed.as_str(),
-            input.endpoint.route().as_str(),
-            input.lease.account().as_str(),
-            input.lease.credential_version().as_str(),
-        ])?;
-        if input.request.family() == crate::ProtocolFamily::VertexAnthropic {
-            let mut hash = sha2::Sha256::new();
-            hash.update(b"secode/vertex-anthropic-replay-binding/v1\0");
-            hash.update(coordinates.0);
-            return Ok(Self(hash.finalize().into()));
-        }
-        Ok(coordinates)
-    }
-
-    /// The binding of a Responses reasoning replay: [`Self::from_input`]'s
-    /// coordinates and the protocol family. The two Responses families share
-    /// a wire shape, not their encrypted content.
-    pub(crate) fn for_reasoning(input: &crate::transport::adapter::AttemptInput) -> Option<Self> {
-        let family: &[u8] = match input.request.family() {
-            crate::ProtocolFamily::OpenAiResponses => b"openai-responses",
-            crate::ProtocolFamily::ChatGptCodex => b"chatgpt-codex",
-            crate::ProtocolFamily::AnthropicMessages
-            | crate::ProtocolFamily::VertexAnthropic
-            | crate::ProtocolFamily::OpenAiCompatible
-            | crate::ProtocolFamily::BedrockConverse
-            | crate::ProtocolFamily::GoogleGemini
-            | crate::ProtocolFamily::CohereChat
-            | crate::ProtocolFamily::WatsonxChat
-            | crate::ProtocolFamily::VertexGemini => return None,
-        };
-        let coordinates = Self::from_input(input).ok()?;
-        let mut hash = sha2::Sha256::new();
-        hash.update(b"secode/responses-reasoning-binding/v1\0");
-        hash.update((family.len() as u64).to_be_bytes());
-        hash.update(family);
-        hash.update(coordinates.0);
-        Some(Self(hash.finalize().into()))
-    }
-
-    /// The binding of a provider compaction item: the protocol family, route,
-    /// account and credential version. Unlike [`Self::for_reasoning`] it
-    /// leaves out the endpoint URL, so the product can check a stored item
-    /// against its selected target BEFORE building a request and recover from
-    /// durable history instead of sending an item the route cannot decrypt.
-    pub(crate) fn for_compaction(input: &crate::transport::adapter::AttemptInput) -> Option<Self> {
-        Self::compaction_parts(
-            input.request.family(),
-            input.endpoint.route(),
-            input.lease.account(),
-            input.lease.credential_version(),
-        )
-    }
-
-    pub(crate) fn for_search(input: &crate::transport::adapter::AttemptInput) -> Option<Self> {
-        let coordinates = Self::for_reasoning(input)?;
-        let mut hash = sha2::Sha256::new();
-        hash.update(b"secode/responses-native-search-binding/v1\0");
-        hash.update(coordinates.0);
-        Some(Self(hash.finalize().into()))
-    }
-
-    fn compaction_parts(
-        family: crate::ProtocolFamily,
-        route: &grapt_types::ModelRouteId,
-        account: &grapt_types::AccountId,
-        credential: &grapt_types::CredentialVersion,
-    ) -> Option<Self> {
-        let family: &str = match family {
-            crate::ProtocolFamily::OpenAiResponses => "openai-responses",
-            crate::ProtocolFamily::ChatGptCodex => "chatgpt-codex",
-            crate::ProtocolFamily::AnthropicMessages
-            | crate::ProtocolFamily::VertexAnthropic
-            | crate::ProtocolFamily::OpenAiCompatible
-            | crate::ProtocolFamily::BedrockConverse
-            | crate::ProtocolFamily::GoogleGemini
-            | crate::ProtocolFamily::CohereChat
-            | crate::ProtocolFamily::WatsonxChat
-            | crate::ProtocolFamily::VertexGemini => return None,
-        };
-        let mut hash = sha2::Sha256::new();
-        hash.update(b"secode/responses-compaction-binding/v1\0");
-        for field in [
-            family,
-            route.as_str(),
-            account.as_str(),
-            credential.as_str(),
-        ] {
-            hash.update((field.len() as u64).to_be_bytes());
-            hash.update(field.as_bytes());
-        }
-        Some(Self(hash.finalize().into()))
-    }
-
-    fn from_fields(fields: [&str; 4]) -> Result<Self, &'static str> {
-        let mut hash = sha2::Sha256::new();
-        hash.update(b"secode/anthropic-replay-binding/v1\0");
-        for field in fields {
-            if field.len() > 16 * 1024 {
-                return Err("replay binding field exceeds its byte bound");
-            }
-            hash.update((field.len() as u64).to_be_bytes());
-            hash.update(field.as_bytes());
-        }
-        Ok(Self(hash.finalize().into()))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn fixture() -> Self {
-        Self([0; 32])
-    }
-}
+mod binding;
+pub(crate) use binding::{ReplayBinding, ReplayCoordinates};
 
 #[derive(Clone, PartialEq, Eq)]
 enum ReplayPayload {
@@ -212,7 +58,7 @@ pub struct CompactionTarget {
     route: grapt_types::ModelRouteId,
     account: grapt_types::AccountId,
     credential: grapt_types::CredentialVersion,
-    family: crate::ProtocolFamily,
+    family: ProtocolFamily,
     effort: crate::EffortPolicy,
 }
 
@@ -229,11 +75,11 @@ impl CompactionTarget {
     pub fn model(&self) -> &ModelRef {
         &self.model
     }
-    pub fn family(&self) -> crate::ProtocolFamily {
+    pub fn family(&self) -> ProtocolFamily {
         self.family
     }
 
-    pub fn of(target: &grapt_types::ResolvedModelTarget, family: crate::ProtocolFamily) -> Self {
+    pub fn of(target: &grapt_types::ResolvedModelTarget, family: ProtocolFamily) -> Self {
         Self {
             model: target.model_ref().clone(),
             route: target.route().clone(),
@@ -475,6 +321,13 @@ impl ProviderReplay {
         }
     }
 
+    pub(crate) fn native_search_item(&self) -> Option<&crate::native_search::SearchHistoryItem> {
+        match &self.payload {
+            ReplayPayload::NativeSearch(item) => Some(item),
+            _ => None,
+        }
+    }
+
     /// Whether this replays a Responses compaction item.
     pub fn is_responses_compaction(&self) -> bool {
         matches!(self.payload, ReplayPayload::ResponsesCompaction { .. })
@@ -664,62 +517,6 @@ fn reasoning_item(item: &serde_json::Value) -> Option<(serde_json::Value, usize)
     // Counted as serialized: empty summary parts still cost request bytes.
     let bytes = item.to_string().len();
     (bytes <= MAX_REASONING_ITEM_BYTES).then_some((item, bytes))
-}
-
-/// Refuse a request carrying a compaction item this attempt cannot send. The
-/// product checks [`ProviderReplay::redeemable_for`] first and recovers; this
-/// is the boundary's own check, so a mismatch never reaches the route.
-pub(crate) fn refuse_unbound_compaction(
-    input: &crate::transport::adapter::AttemptInput,
-) -> Result<(), &'static str> {
-    let binding = ReplayBinding::for_compaction(input);
-    let model = input.request.model();
-    let items = match &input.request {
-        crate::ProviderRequest::OpenAiResponses(request) => &request.input,
-        crate::ProviderRequest::ChatGptCodex(request) => &request.input,
-        crate::ProviderRequest::AnthropicMessages(request)
-        | crate::ProviderRequest::VertexAnthropic(request) => &request.messages,
-        crate::ProviderRequest::OpenAiCompatible(request)
-        | crate::ProviderRequest::WatsonxChat(request) => &request.messages,
-        crate::ProviderRequest::BedrockConverse(request) => &request.messages,
-        crate::ProviderRequest::GoogleGemini(request)
-        | crate::ProviderRequest::VertexGemini(request) => &request.messages,
-        crate::ProviderRequest::CohereChat(request) => &request.messages,
-    };
-    let updates = match &input.request {
-        crate::ProviderRequest::ChatGptCodex(request) => {
-            crate::effort::projection(&request.input, &request.model, request.reasoning.effort)
-                .updates
-        }
-        _ => false,
-    };
-    let mut needs_update = false;
-    for item in items {
-        if let crate::CodexInputItem::ProviderReplay(replay) = item {
-            if replay.is_responses_compaction()
-                && !(replay.matches_compaction(model, crate::effort::policy(&input.request))
-                    && binding
-                        .as_ref()
-                        .is_some_and(|binding| replay.bound_to(binding)))
-            {
-                return Err("provider compaction does not match this route, account or model");
-            }
-            if replay.is_responses_compaction() && !replay.matches(model) {
-                needs_update = true;
-            }
-        } else if matches!(item, crate::CodexInputItem::EffortUpdate(_)) && updates {
-            needs_update = false;
-        } else if needs_update
-            && (matches!(item, crate::CodexInputItem::ImageUser { .. })
-                || matches!(item, crate::CodexInputItem::Message(message) if message.role == crate::MessageRole::User))
-        {
-            return Err("changed compaction effort requires a fresh update before User input");
-        }
-    }
-    if needs_update {
-        return Err("changed compaction effort requires a fresh update before User input");
-    }
-    Ok(())
 }
 
 /// The replay state of a Responses `compaction` output item. Always produced,

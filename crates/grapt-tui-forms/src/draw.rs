@@ -2,8 +2,8 @@
 // Elicitation context.
 // Modified by Grapt: location-owned manual URL consent, inert literal text,
 // scrollable full destination and existing choice/cancel routes; no hyperlinks.
-use super::*;
-use grapt_client::wire::Spelled;
+use crate::{fields, Board, Target};
+use grapt_client::wire::{FormState, FormValue, Spelled};
 use grapt_tui_transcript::{markdown::literal, palette::Palette};
 use ratatui::{
     layout::Rect,

@@ -1,5 +1,5 @@
 //! Explicit profile connection operators. Secret values are never argv options.
-use super::{CliCommand, CommandError};
+use crate::command_error::CommandError;
 use std::path::PathBuf;
 
 const USAGE: &str = "usage: grapt login [provider] [--profile <profile>] [--key-stdin | --api-key-env <name> | --azure-cli | --google-adc | --aws | --aws-profile <name>] [--region <region>] [--deployment <name>] [--google-project <id>] [--google-location <location>] [--id <connection>] [--label <label>] [--base-url <url>] [--model <id> [--context-window <tokens>]] [--cf-account <account>] [--cf-gateway <gateway>] [--cf-provider <provider>] [--no-browser] [--json]";
@@ -72,13 +72,16 @@ pub struct ConnectionCommand {
     pub action: ConnectionAction,
 }
 
-pub(super) fn parse(arguments: &[String]) -> Result<CliCommand, CommandError> {
+pub(super) fn parse(arguments: &[String]) -> Result<ConnectionCommand, CommandError> {
     operator("login", arguments)
 }
 
 #[expect(clippy::cognitive_complexity, reason = "legacy")]
 #[expect(clippy::too_many_lines, reason = "legacy")]
-pub(super) fn operator(verb: &str, arguments: &[String]) -> Result<CliCommand, CommandError> {
+pub(super) fn operator(
+    verb: &str,
+    arguments: &[String],
+) -> Result<ConnectionCommand, CommandError> {
     if arguments.len() > 20 {
         return Err(CommandError::Login(
             "too many connection arguments (maximum 20)",
@@ -418,11 +421,11 @@ pub(super) fn operator(verb: &str, arguments: &[String]) -> Result<CliCommand, C
             }
         }
     };
-    Ok(CliCommand::Connections(ConnectionCommand {
+    Ok(ConnectionCommand {
         profile,
         json,
         action,
-    }))
+    })
 }
 
 fn environment_name(name: &str) -> bool {
@@ -466,7 +469,7 @@ mod tests {
         ]));
         assert_eq!(
             parsed.ok(),
-            Some(CliCommand::Connections(ConnectionCommand {
+            Some(ConnectionCommand {
                 profile: Some(PathBuf::from("/p")),
                 json: true,
                 action: ConnectionAction::Login {
@@ -481,14 +484,14 @@ mod tests {
                     azure: None,
                     cloudflare: None,
                 },
-            }))
+            })
         );
         assert!(matches!(
             parse(&[]),
-            Ok(CliCommand::Connections(ConnectionCommand {
+            Ok(ConnectionCommand {
                 action: ConnectionAction::List,
                 ..
-            }))
+            })
         ));
         assert!(operator("logout", &words(&["openai", "--key-stdin"])).is_err());
         assert!(operator("auth", &words(&["status", "--json"])).is_ok());
@@ -498,10 +501,10 @@ mod tests {
     #[test]
     fn a_local_preset_needs_no_coordinates_and_a_window_needs_its_model() {
         let setup = |args: &[&str]| match parse(&words(args)) {
-            Ok(CliCommand::Connections(ConnectionCommand {
+            Ok(ConnectionCommand {
                 action: ConnectionAction::Login { setup, .. },
                 ..
-            })) => setup.map(|setup| *setup),
+            }) => setup.map(|setup| *setup),
             _ => None,
         };
         assert_eq!(

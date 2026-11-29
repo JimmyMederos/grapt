@@ -2,8 +2,8 @@
 // Copyright 2023 Vercel, Inc. SPDX-License-Identifier: Apache-2.0
 // Adapted from vercel/ai packages/google/src/google-language-model.ts at
 // 7772d0ca0f7abc2cb2a0ad61b0272a72655d780d. Modified: shared sink and sealed replay.
+use crate::decode_sink::DecodeSink;
 use crate::replay::ReplayBinding;
-use crate::transport::sink::DecodeSink;
 use crate::{FinishReason, ProviderFailureClass as Failure, TokenUsage, ToolExecution};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -89,7 +89,7 @@ impl Decoder {
             sink.fail(class, &detail);
             return;
         }
-        match crate::usage::normalize_gemini_usage(&value) {
+        match crate::usage::gemini::normalize(&value) {
             Ok(Some(usage)) => {
                 sink.remember_usage(usage.clone());
                 self.usage = Some(usage);

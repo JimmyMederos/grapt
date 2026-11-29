@@ -8,10 +8,8 @@
 use grapt_types::usage::{UsageDerivation, UsageField, UsageProtocolFamily};
 use grapt_types::{TokenCount, TokenCountError};
 use serde_json::{Map, Value};
-mod cohere;
-mod gemini;
-pub(crate) use cohere::normalize_cohere_usage;
-pub(crate) use gemini::normalize as normalize_gemini_usage;
+pub(crate) mod cohere;
+pub(crate) mod gemini;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UsageRoute {
