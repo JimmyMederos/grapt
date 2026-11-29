@@ -45,7 +45,15 @@ pub struct InboxGateway {
 enum Backend {
     Writer(GatewayHandle),
     /// Strangler-transitional; see [`InboxGateway::shared`].
-    Shared(Arc<Mutex<Inbox>>),
+    Shared(Shared),
+}
+
+#[derive(Debug, Clone)]
+struct Shared {
+    inbox: Arc<Mutex<Inbox>>,
+    /// One read bound for every clone; each read asks the current store for
+    /// its pool, so a replaced store is read, never a stale one.
+    reads: gateway::PooledReads,
 }
 
 impl InboxGatewayOwner {
@@ -82,7 +90,10 @@ impl InboxGateway {
     /// Removed when the store moves to the writer thread.
     pub fn shared(inbox: Arc<Mutex<Inbox>>) -> Self {
         Self {
-            backend: Backend::Shared(inbox),
+            backend: Backend::Shared(Shared {
+                inbox,
+                reads: gateway::PooledReads::new(),
+            }),
         }
     }
 
@@ -102,9 +113,11 @@ impl InboxGateway {
                     .exclusive(|store| work(&mut Inbox::lent(store)))
                     .await
             }
-            Backend::Shared(inbox) => gateway::exclusive_on(lock(inbox).store_mut(), |store| {
-                work(&mut Inbox::lent(store))
-            }),
+            Backend::Shared(Shared { inbox, .. }) => {
+                gateway::exclusive_on(lock(inbox).store_mut(), |store| {
+                    work(&mut Inbox::lent(store))
+                })
+            }
         }
     }
 
@@ -121,9 +134,42 @@ impl InboxGateway {
             Backend::Writer(handle) => handle.read(|store| work(&Inbox::read_only(store))).await,
             // Reads share the writer's connection here, so they get the
             // exclusive cleanup too.
-            Backend::Shared(inbox) => gateway::exclusive_on(lock(inbox).store_mut(), |store| {
-                work(&Inbox::read_only(store))
-            }),
+            Backend::Shared(Shared { inbox, .. }) => {
+                gateway::exclusive_on(lock(inbox).store_mut(), |store| {
+                    work(&Inbox::read_only(store))
+                })
+            }
+        }
+    }
+
+    /// Run `work` against the store itself, for readers outside the inbox
+    /// such as Session lookups. A file store serves it on an independent
+    /// reader opened read-only, never the writer's connection; only an
+    /// anonymous memory store, which has no other connection, serves it on
+    /// the writer under the exclusive cleanup.
+    pub async fn read_store<F, R>(&self, work: F) -> Result<R, GatewayError>
+    where
+        F: FnOnce(&EventStore) -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        match &self.backend {
+            Backend::Writer(handle) => handle.read(|store| work(store)).await,
+            Backend::Shared(shared) => {
+                // One guard decides and, for a memory store, reads, so no
+                // store swap lands in between. A file read takes only the pool
+                // handle under it; waiting for a free reader never holds the
+                // inbox.
+                let pool = {
+                    let mut inbox = lock(&shared.inbox);
+                    match inbox.store().read_pool()? {
+                        Some(pool) => pool,
+                        None => {
+                            return gateway::exclusive_on(inbox.store_mut(), |store| work(store))
+                        }
+                    }
+                };
+                shared.reads.read(pool, |store| work(store)).await
+            }
         }
     }
 
@@ -161,7 +207,9 @@ impl InboxGateway {
     {
         match &self.backend {
             Backend::Writer(handle) => handle.write(durability, work).await,
-            Backend::Shared(inbox) => gateway::write_on(lock(inbox).store_mut(), durability, work),
+            Backend::Shared(Shared { inbox, .. }) => {
+                gateway::write_on(lock(inbox).store_mut(), durability, work)
+            }
         }
     }
 }

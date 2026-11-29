@@ -57,7 +57,7 @@ pub(super) trait ExecutionPort: Send + Sync {
         session: &SessionId,
         execution: Option<&ExecutionId>,
     ) -> Result<Option<ExecutionId>, String>;
-    fn close(&self, session: &SessionId) -> Result<(), String>;
+    fn close<'a>(&'a self, session: &'a SessionId) -> BoxFuture<'a, Result<(), String>>;
     fn shutdown(
         &self,
         session: &SessionId,

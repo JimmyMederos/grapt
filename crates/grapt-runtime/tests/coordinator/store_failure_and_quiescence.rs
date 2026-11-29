@@ -25,7 +25,7 @@ async fn a_store_failure_is_never_reported_as_an_unknown_session() {
         "never UnknownSession"
     );
     assert!(matches!(
-        coordinator.interrupt(&ses),
+        coordinator.interrupt(&ses).await,
         Err(CoordinatorError::Inbox { .. })
     ));
 }

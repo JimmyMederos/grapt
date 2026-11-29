@@ -1,5 +1,4 @@
 //! Service-owned, bounded execution custody, independent of HTTP lifetimes.
-use grapt_api::u3a::STALL_TICK;
 use grapt_types::ExecutionId;
 use std::future::Future;
 use std::pin::Pin;
@@ -7,6 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{Id, JoinSet};
+
+mod close_grace;
+use close_grace::{CloseGraceDrive, CloseStop};
 
 type Work = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 type Cancel = Arc<dyn Fn() + Send + Sync>;
@@ -60,72 +62,6 @@ struct TaskCustody {
     task: Id,
     cancel: Shutdown,
     failed: Cancel,
-}
-
-/// Stops a turn whose last window is gone.
-pub(crate) type CloseStop = Arc<dyn Fn(&grapt_types::SessionId) + Send + Sync>;
-
-/// The product's end of the window registry: where the deadline comes from, and
-/// what stopping an unwatched turn means here.
-pub(crate) struct CloseGraceDrive {
-    windows: Arc<grapt_api::WindowWatch>,
-    stop: CloseStop,
-}
-
-/// Sleep until the next grace expires, then stop each Session it names.
-///
-/// Runs forever and is cancelled by the driver's own shutdown. It sleeps to the
-/// earlier of the next deadline and [`STALL_TICK`], or until a window changes.
-///
-/// Every reading is monotonic. A wake is late only when it lands after the tick
-/// it was due, which means the loop itself was blocked across that tick: that
-/// time was the stall's, not the window's absence, so the running graces restart
-/// rather than expire. An ordinary wake, including the one at a grace deadline,
-/// is never late and decides nothing extra.
-async fn close_grace_sleep(
-    drive: &CloseGraceDrive,
-    changes: &mut tokio::sync::watch::Receiver<()>,
-) {
-    let mut tick_was_due = tokio::time::Instant::now();
-    loop {
-        let now = tokio::time::Instant::now();
-        if now.saturating_duration_since(tick_was_due) > STALL_TICK {
-            drive.windows.rebase(now);
-        }
-        for session in drive.windows.expired(now) {
-            (drive.stop)(&session);
-        }
-        tick_was_due = now + STALL_TICK;
-        let stall = tokio::time::sleep_until(tick_was_due);
-        tokio::pin!(stall);
-        match drive.windows.next_deadline(now) {
-            None => {
-                // Nothing is unwatched, so there is nothing to time out. Sleep
-                // until a window changes; a closed receiver means the hub is
-                // gone, and there is nothing left to stop. The stall tick still
-                // runs, so a loop that was blocked is noticed when it recovers.
-                tokio::select! {
-                    _ = &mut stall => {}
-                    changed = changes.changed() => {
-                        if changed.is_err() {
-                            std::future::pending::<()>().await;
-                        }
-                    }
-                }
-            }
-            Some(deadline) => {
-                tokio::select! {
-                    _ = tokio::time::sleep_until(deadline) => {}
-                    _ = &mut stall => {}
-                    changed = changes.changed() => {
-                        if changed.is_err() {
-                            std::future::pending::<()>().await;
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 fn build_scan_indexes(inbox: &Mutex<grapt_inbox::Inbox>) {
@@ -290,7 +226,7 @@ impl PromptDriver {
         windows: Arc<grapt_api::WindowWatch>,
         stop: CloseStop,
     ) {
-        self.close_grace = Some(CloseGraceDrive { windows, stop });
+        self.close_grace = Some(CloseGraceDrive::new(windows, stop));
     }
     pub(super) fn attach_skills(&mut self, drive: Arc<super::skills_watch::Drive>) {
         self.skills = Some(drive);
@@ -357,7 +293,7 @@ impl PromptDriver {
         };
         tokio::pin!(skills_work);
         let close = self.close_grace.take();
-        let mut close_changes = close.as_ref().map(|drive| drive.windows.changes());
+        let mut close_changes = close.as_ref().map(CloseGraceDrive::changes);
         let mut result = loop {
             if let Some(native) = &native {
                 // An actual close is a finite joined service action, not a
@@ -369,14 +305,16 @@ impl PromptDriver {
             tokio::select! {
                 biased;
                 reason = &mut stop => { stopping = reason; break Ok(()); },
-                _ = async {
+                expired = async {
                     match (&close, &mut close_changes) {
-                        (Some(drive), Some(changes)) => {
-                            close_grace_sleep(drive, changes).await;
-                        }
+                        (Some(drive), Some(changes)) => drive.expired(changes).await,
                         _ => std::future::pending().await,
                     }
-                } => {},
+                } => {
+                    if let Some(drive) = &close {
+                        drive.stop(expired).await;
+                    }
+                },
                 _ = &mut skills_work => break Err("skill watcher driver ended unexpectedly".into()),
                 result = self.tasks.join_next_with_id(), if !self.tasks.is_empty() => {
                     match result {

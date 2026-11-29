@@ -33,8 +33,11 @@ impl App {
 impl SessionApplication for App {
     type Drain = bool;
 
-    fn session_exists(&self, _: &SessionId) -> Result<bool, CoordinatorError> {
-        Ok(true)
+    fn session_exists<'a>(
+        &'a self,
+        _: &'a SessionId,
+    ) -> BoxFuture<'a, Result<bool, CoordinatorError>> {
+        Box::pin(async { Ok(true) })
     }
 
     fn begin_drain<'a>(

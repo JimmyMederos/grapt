@@ -64,7 +64,7 @@
 //! propagates rather than being retried here — the retry law lives inside
 //! [`StepDriver`] and stops at its policy bound.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use grapt_artifact::ArtifactStore;
 use grapt_inbox::{Inbox, InboxError, InboxGateway, LentInbox, PromoteScope};
@@ -477,6 +477,8 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
         let step =
             StepNumber::new(index).ok_or_else(|| failure("step numbers are 1-based".to_owned()))?;
         let aggregate = AggregateId::Session(session.clone());
+        // Exclusive, not a read: the elected writer is state of the writer's
+        // own store instance, which no snapshot carries.
         let writer = self
             .gateway
             .exclusive(move |inbox| inbox.store().fencing_token(&aggregate))
@@ -727,10 +729,8 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
 #[derive(Debug)]
 pub struct RuntimeApplication<M: LocationServiceMap> {
     gateway: InboxGateway,
-    /// Strangler-transitional: still read directly by the synchronous
-    /// `session_exists` and handed to Step settlement, until those move to
-    /// the gateway too. Every guard on it is dropped inside one synchronous
-    /// function.
+    /// Strangler-transitional: handed to Step settlement until it moves to
+    /// the gateway too.
     inbox: Arc<Mutex<Inbox>>,
     locations: Arc<M>,
     ids: Arc<dyn EventIds>,
@@ -782,13 +782,6 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
         &self.gateway
     }
 
-    /// A poisoned store mutex means a panic inside a store operation. Recover
-    /// the guard rather than propagating the panic: one Session's failure must
-    /// not wedge every other Session in the process.
-    fn lock_inbox(&self) -> MutexGuard<'_, Inbox> {
-        lock_shared_inbox(&self.inbox)
-    }
-
     /// The Session's placement, from its durable seed.
     ///
     /// Placement is a fact about the Session, so it is read fresh at every
@@ -800,7 +793,7 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
         let read = session.clone();
         let reference = self
             .gateway
-            .exclusive(move |inbox| SessionStore::over(inbox.store()).placement(&read))
+            .read_store(move |store| SessionStore::over(store).placement(&read))
             .await
             .map_err(|error| gateway_error(session, &error))?;
         match reference {
@@ -1027,11 +1020,18 @@ fn store_error(session: &SessionId, error: SessionStoreError) -> CoordinatorErro
 impl<M: LocationServiceMap> SessionApplication for RuntimeApplication<M> {
     type Drain = RuntimeDrain<M::Runtime>;
 
-    fn session_exists(&self, session: &SessionId) -> Result<bool, CoordinatorError> {
-        let inbox = self.lock_inbox();
-        SessionStore::over(inbox.store())
-            .exists(session)
-            .map_err(|error| store_error(session, error))
+    fn session_exists<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<bool, CoordinatorError>> {
+        Box::pin(async move {
+            let read = session.clone();
+            self.gateway
+                .read_store(move |store| SessionStore::over(store).exists(&read))
+                .await
+                .map_err(|error| gateway_error(session, &error))?
+                .map_err(|error| store_error(session, error))
+        })
     }
 
     fn begin_drain<'a>(
@@ -1060,13 +1060,6 @@ impl<M: LocationServiceMap> SessionApplication for RuntimeApplication<M> {
     ) -> BoxFuture<'a, Result<RunOutcome, CoordinatorError>> {
         let policy = self.policy.clone();
         Box::pin(async move { drain.step(policy, cancellation).await })
-    }
-}
-
-fn lock_shared_inbox(inbox: &Mutex<Inbox>) -> MutexGuard<'_, Inbox> {
-    match inbox.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
     }
 }
 

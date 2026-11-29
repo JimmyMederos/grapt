@@ -11,11 +11,11 @@ async fn interrupt_is_a_no_op_when_idle_and_a_rejection_when_unknown() {
     let coordinator = SessionCoordinator::new(app);
 
     assert_eq!(
-        coordinator.interrupt(&known),
+        coordinator.interrupt(&known).await,
         Ok(InterruptOutcome::NoOpIdle)
     );
     assert_eq!(
-        coordinator.interrupt(&unknown),
+        coordinator.interrupt(&unknown).await,
         Err(CoordinatorError::UnknownSession {
             session: unknown.as_str().to_owned()
         })
@@ -24,6 +24,42 @@ async fn interrupt_is_a_no_op_when_idle_and_a_rejection_when_unknown() {
         within("wake", coordinator.wake(unknown.clone())).await,
         Err(CoordinatorError::UnknownSession { .. })
     ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_active_drain_is_interrupted_even_when_the_store_cannot_be_read() {
+    // The drain proves the Session exists, so stopping it must not wait on,
+    // or fail with, a store read.
+    let ses = session("unreadable");
+    let gate = Gate::new();
+    let app = Arc::new(
+        TestApp::new(vec![ses.clone()])
+            .with_inbox(
+                &ses,
+                Inbox {
+                    steers: vec![steer("a")],
+                    queued: Vec::new(),
+                },
+            )
+            .with_gate(Hook::Run, gate.clone()),
+    );
+    let coordinator = Arc::new(SessionCoordinator::new(Arc::clone(&app)));
+    let drain = {
+        let coordinator = Arc::clone(&coordinator);
+        let ses = ses.clone();
+        tokio::spawn(async move { coordinator.wake(ses).await })
+    };
+    gate.wait().await;
+    app.fail_existence_reads();
+    assert_eq!(
+        coordinator.interrupt(&ses).await,
+        Ok(InterruptOutcome::Interrupted)
+    );
+    gate.open();
+    match within("drain", drain).await {
+        Ok(Ok(WakeOutcome::Drained { steps, .. })) => assert_eq!(steps, 1),
+        other => panic!("the interrupted drain did not end cleanly: {other:?}"),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -55,7 +91,7 @@ async fn an_interrupt_ends_the_drain_without_retrying_the_rest() {
     };
     gate.wait().await;
     assert_eq!(
-        coordinator.interrupt(&ses),
+        coordinator.interrupt(&ses).await,
         Ok(InterruptOutcome::Interrupted)
     );
     gate.open();

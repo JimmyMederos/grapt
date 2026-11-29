@@ -133,7 +133,7 @@ async fn an_interrupt_ends_the_drain_with_no_further_promotion_and_no_loss() {
     // would sometimes observe the interrupt one Step later than it happened.
     gate.wait().await;
     assert_eq!(
-        harness.coordinator.interrupt(&ses),
+        harness.coordinator.interrupt(&ses).await,
         Ok(InterruptOutcome::Interrupted)
     );
 

@@ -45,11 +45,11 @@ impl ServerApplication {
     /// starts the turn again with no window present. So the close also records
     /// the same durable hold an explicit stop does, and only a user's explicit
     /// resume clears it.
-    pub(crate) fn close_after_last_window(&self, session: &SessionId) {
+    pub(crate) async fn close_after_last_window(&self, session: &SessionId) {
         // A stop that cannot address an execution has still ended the window's
         // claim; the Session stays resumable either way, and the hold is what a
         // later wake must respect.
-        if let Err(error) = self.executor.close(session) {
+        if let Err(error) = self.executor.close(session).await {
             crate::server_log::warn(format_args!(
                 "close grace warning reason=interrupt-unaddressed detail={error}"
             ));

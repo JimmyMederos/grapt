@@ -204,7 +204,10 @@ async fn placement_is_not_resolved_outside_a_drain() {
     let app = Arc::new(TestApp::new(vec![ses.clone()]));
     let coordinator = SessionCoordinator::new(Arc::clone(&app));
 
-    assert_eq!(coordinator.interrupt(&ses), Ok(InterruptOutcome::NoOpIdle));
+    assert_eq!(
+        coordinator.interrupt(&ses).await,
+        Ok(InterruptOutcome::NoOpIdle)
+    );
     assert!(!coordinator.is_locally_draining(&ses));
     assert_eq!(app.placement_lookups(&ses), 0);
 

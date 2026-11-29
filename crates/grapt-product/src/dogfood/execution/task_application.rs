@@ -38,7 +38,10 @@ pub(super) struct TaskDrain {
 impl SessionApplication for LiveApplication {
     type Drain = TaskDrain;
 
-    fn session_exists(&self, session: &SessionId) -> Result<bool, CoordinatorError> {
+    fn session_exists<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<bool, CoordinatorError>> {
         self.runtime.session_exists(session)
     }
 
@@ -76,8 +79,8 @@ impl LiveApplication {
         let single_task = self
             .runtime
             .inbox_gateway()
-            .exclusive(move |inbox| {
-                grapt_subagent::SubagentService::child_context_on(inbox.store(), &child)
+            .read_store(move |store| {
+                grapt_subagent::SubagentService::child_context_on(store, &child)
                     .map(|context| context.is_some())
                     .map_err(|error| error.to_string())
             })
@@ -189,7 +192,8 @@ impl LiveExecutor {
         let result = tokio::select! {
             biased;
             _ = async { let _ = cancelled.wait_for(|interrupted| *interrupted).await; } => {
-                match self.coordinator.interrupt_by(session, self.active.interruption_source(session)) {
+                let source = self.active.interruption_source(session);
+                match self.coordinator.interrupt_by(session, source).await {
                     Ok(outcome) => {
                         stopped = outcome == grapt_runtime::InterruptOutcome::Interrupted;
                         wake.await
@@ -225,7 +229,7 @@ impl LiveExecutor {
         self.active.cancel_target(session, expected)
     }
 
-    pub fn interrupt(
+    pub async fn interrupt(
         &self,
         session: &SessionId,
         execution: Option<&ExecutionId>,
@@ -242,20 +246,31 @@ impl LiveExecutor {
         let outcome = self.interrupted.observe(session, || {
             // A preparing Session has no drain yet; its signal carries the
             // interrupt into the drain it starts. Once that drain exists the
-            // coordinator interrupts it directly.
+            // coordinator interrupts it directly. All of it is local and
+            // signalled at once, never behind a store read.
             self.active.cancel_for_user(session);
             let preparing = self.active.cancel_preparing(session);
             let draining = self
                 .coordinator
-                .interrupt_by(session, self.active.interruption_source(session))
-                .map_err(|error| ExecutionRefusal::Run(error.to_string()))?;
-            Ok(if preparing {
+                .interrupt_active(session, self.active.interruption_source(session));
+            // A wake reserved but not yet registered is stopped here too, so
+            // it cannot pass the cancellation cut while the store is read.
+            self.wake_slots.cancel_waiters(session);
+            Ok(if preparing || draining {
                 grapt_runtime::InterruptOutcome::Interrupted
             } else {
-                draining
+                grapt_runtime::InterruptOutcome::NoOpIdle
             })
         })?;
-        self.wake_slots.cancel_waiters(session);
+        if outcome == grapt_runtime::InterruptOutcome::NoOpIdle {
+            // Nothing local was running, so only the store can tell an idle
+            // Session from one that does not exist. Read after the critical
+            // section: no guard waits on it.
+            self.coordinator
+                .require_known(session)
+                .await
+                .map_err(|error| ExecutionRefusal::Run(error.to_string()))?;
+        }
         Ok(outcome)
     }
 }

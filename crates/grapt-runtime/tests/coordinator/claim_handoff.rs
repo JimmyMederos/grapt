@@ -104,7 +104,7 @@ async fn a_claimed_drain_waiting_for_capacity_is_interrupted_not_ignored() {
     assert!(!coordinator.is_locally_draining(&waiter), "still waiting");
 
     assert_eq!(
-        coordinator.interrupt(&waiter),
+        coordinator.interrupt(&waiter).await,
         Ok(InterruptOutcome::Interrupted),
         "an acknowledged turn waiting for capacity must be stoppable"
     );

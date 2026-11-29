@@ -103,12 +103,15 @@ impl ExecutionPort for LiveExecutor {
         self.interrupt_target(session, execution)
     }
 
-    fn close(&self, session: &SessionId) -> Result<(), String> {
+    fn close<'a>(&'a self, session: &'a SessionId) -> BoxFuture<'a, Result<(), String>> {
         // Closing the last window takes the same stop path as explicit stop.
         // The application separately sets the durable hold on subsequent wakes.
-        LiveExecutor::interrupt(self, session, None)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        Box::pin(async move {
+            LiveExecutor::interrupt(self, session, None)
+                .await
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        })
     }
 
     fn shutdown(

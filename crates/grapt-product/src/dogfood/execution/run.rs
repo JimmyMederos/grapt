@@ -235,7 +235,7 @@ impl LiveExecutor {
             biased;
             result = &mut running => result,
             _ = async { drop(wake_cancelled.wait_for(|stopped| *stopped).await); } => {
-                self.interrupt(&session, None)?;
+                self.interrupt(&session, None).await?;
                 running.await
             }
         }

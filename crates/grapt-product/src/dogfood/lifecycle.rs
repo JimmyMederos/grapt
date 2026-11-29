@@ -37,19 +37,22 @@ pub(super) fn attach_close_grace(
     let windows = std::sync::Arc::clone(application.hub.windows());
     driver.attach_close_grace(
         windows,
-        std::sync::Arc::new(move |session: &grapt_types::SessionId| {
-            let Some(application) = weak.upgrade() else {
-                return;
-            };
-            if application.launches.is_headless(session) {
-                // Keeping the turn is the deliberate outcome of the launch
-                // fact, not a failure to stop it.
-                return;
-            }
-            // Stopping is not enough on its own: the close must also hold later
-            // native wakes, or a mail delivery restarts the turn with no window
-            // left to watch it.
-            application.close_after_last_window(session);
+        std::sync::Arc::new(move |session: grapt_types::SessionId| {
+            let weak = weak.clone();
+            Box::pin(async move {
+                let Some(application) = weak.upgrade() else {
+                    return;
+                };
+                if application.launches.is_headless(&session) {
+                    // Keeping the turn is the deliberate outcome of the launch
+                    // fact, not a failure to stop it.
+                    return;
+                }
+                // Stopping is not enough on its own: the close must also hold
+                // later native wakes, or a mail delivery restarts the turn with
+                // no window left to watch it.
+                application.close_after_last_window(&session).await;
+            })
         }),
     );
 }

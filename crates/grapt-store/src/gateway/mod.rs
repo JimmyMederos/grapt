@@ -38,6 +38,7 @@ mod tests;
 pub use checkpoint::CheckpointStats;
 pub use job::{exclusive_on, write_on};
 use job::{Exclusive, Job, Write};
+pub use read::PooledReads;
 use read::Readers;
 
 /// How a write's transaction commits.
@@ -50,6 +51,9 @@ pub enum Durability {
     /// the store refuses an intent written here.
     Normal,
 }
+
+/// File reads admitted at once by default, running or waiting.
+const DEFAULT_READS: usize = 4 * READ_CAPACITY;
 
 /// Bounds the gateway admits work under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,7 +68,7 @@ impl Default for GatewayConfig {
     fn default() -> Self {
         Self {
             queue: 256,
-            reads: 4 * READ_CAPACITY,
+            reads: DEFAULT_READS,
         }
     }
 }

@@ -11,7 +11,7 @@
 //! it was supposed to pin were exactly where the bugs were.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -136,8 +136,9 @@ struct TestApp {
     fail_inbox_after: Option<usize>,
     /// Fail the run.
     fail_run: bool,
-    /// Fail the existence check, as a store read would.
-    fail_exists: bool,
+    /// Fail the existence check, as a store read would. Settable after a
+    /// drain has started.
+    fail_exists: AtomicBool,
     /// How many Steps a promotion's chain owes before it reaches its terminal.
     /// One means every promotion is answered by a single Step.
     steps_per_promotion: u32,
@@ -161,7 +162,7 @@ impl TestApp {
             fail_placement: Vec::new(),
             fail_inbox_after: None,
             fail_run: false,
-            fail_exists: false,
+            fail_exists: AtomicBool::new(false),
             steps_per_promotion: 1,
             stepped: Mutex::new(Vec::new()),
         }
@@ -181,9 +182,13 @@ impl TestApp {
         }
     }
 
-    fn failing_exists(mut self) -> Self {
-        self.fail_exists = true;
+    fn failing_exists(self) -> Self {
+        self.fail_existence_reads();
         self
+    }
+
+    fn fail_existence_reads(&self) {
+        self.fail_exists.store(true, Ordering::SeqCst);
     }
 
     fn with_inbox(self, session: &SessionId, inbox: Inbox) -> Self {
@@ -263,14 +268,19 @@ impl TestApp {
 impl SessionApplication for TestApp {
     type Drain = TestDrain;
 
-    fn session_exists(&self, session: &SessionId) -> Result<bool, CoordinatorError> {
-        if self.fail_exists {
-            return Err(CoordinatorError::Inbox {
-                session: session.as_str().to_owned(),
-                reason: "session store unreadable".to_owned(),
-            });
-        }
-        Ok(self.known.iter().any(|known| known == session))
+    fn session_exists<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<bool, CoordinatorError>> {
+        Box::pin(async move {
+            if self.fail_exists.load(Ordering::SeqCst) {
+                return Err(CoordinatorError::Inbox {
+                    session: session.as_str().to_owned(),
+                    reason: "session store unreadable".to_owned(),
+                });
+            }
+            Ok(self.known.iter().any(|known| known == session))
+        })
     }
 
     fn begin_drain<'a>(

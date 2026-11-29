@@ -38,7 +38,7 @@ async fn an_interrupt_between_claiming_and_running_is_not_lost() {
     gate.wait().await;
     assert!(coordinator.is_locally_draining(&ses));
     assert_eq!(
-        coordinator.interrupt(&ses),
+        coordinator.interrupt(&ses).await,
         Ok(InterruptOutcome::Interrupted)
     );
     gate.open();

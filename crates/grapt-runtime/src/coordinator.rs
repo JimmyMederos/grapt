@@ -212,7 +212,10 @@ pub trait SessionApplication: Send + Sync + 'static {
     /// failure must surface as a store error, never collapse into
     /// `UnknownSession`, which would tell a caller their Session does not exist
     /// because a disk hiccuped.
-    fn session_exists(&self, session: &SessionId) -> Result<bool, CoordinatorError>;
+    fn session_exists<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<bool, CoordinatorError>>;
 
     /// Start a drain: discover placement from the store, resolve the Location
     /// runtime that serves it, and return the context owning both.
@@ -419,7 +422,7 @@ impl<A: SessionApplication> SessionCoordinator<A> {
         claimed: impl FnOnce() -> Option<InterruptionSource>,
     ) -> Result<WakeOutcome, CoordinatorError> {
         let mut claimed = Some(claimed);
-        if !self.app.session_exists(&session)? {
+        if !self.app.session_exists(&session).await? {
             return Err(CoordinatorError::UnknownSession {
                 session: session.as_str().to_owned(),
             });
@@ -564,21 +567,46 @@ impl<A: SessionApplication> SessionCoordinator<A> {
     /// Interrupt a Session's active local ownership chain.
     ///
     /// Known but not locally draining is a no-op. Unknown is a typed rejection.
-    pub fn interrupt(&self, session: &SessionId) -> Result<InterruptOutcome, CoordinatorError> {
-        self.interrupt_by(session, InterruptionSource::User)
+    pub async fn interrupt(
+        &self,
+        session: &SessionId,
+    ) -> Result<InterruptOutcome, CoordinatorError> {
+        self.interrupt_by(session, InterruptionSource::User).await
     }
 
     /// The lifecycle owner supplies the source before waking an active drain.
-    pub fn interrupt_by(
+    ///
+    /// Local work is signalled first and never waits on the store: an active
+    /// drain was admitted by its wake's existence check. Only when nothing
+    /// is draining does the store decide between idle and unknown.
+    pub async fn interrupt_by(
         &self,
         session: &SessionId,
         source: InterruptionSource,
     ) -> Result<InterruptOutcome, CoordinatorError> {
-        if !self.app.session_exists(session)? {
-            return Err(CoordinatorError::UnknownSession {
-                session: session.as_str().to_owned(),
-            });
+        if self.interrupt_active(session, source) {
+            return Ok(InterruptOutcome::Interrupted);
         }
+        self.require_known(session).await?;
+        Ok(InterruptOutcome::NoOpIdle)
+    }
+
+    /// An unknown Session is a typed rejection, and a failed read is a store
+    /// error, never unknown.
+    pub async fn require_known(&self, session: &SessionId) -> Result<(), CoordinatorError> {
+        if self.app.session_exists(session).await? {
+            Ok(())
+        } else {
+            Err(CoordinatorError::UnknownSession {
+                session: session.as_str().to_owned(),
+            })
+        }
+    }
+
+    /// Signal the Session's active local drain, if it has one; true when it
+    /// did. Touches only the drain slots, never the store, so a caller can
+    /// call it inside its own critical section.
+    pub fn interrupt_active(&self, session: &SessionId, source: InterruptionSource) -> bool {
         let slots = self.lock_slots();
         match slots.get(session) {
             // A claimed drain still waiting for capacity is interrupted too:
@@ -597,9 +625,9 @@ impl<A: SessionApplication> SessionCoordinator<A> {
                     *cause = Some(source);
                     true
                 });
-                Ok(InterruptOutcome::Interrupted)
+                true
             }
-            _ => Ok(InterruptOutcome::NoOpIdle),
+            _ => false,
         }
     }
 
