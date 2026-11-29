@@ -1,8 +1,8 @@
-use crate::journal::{
+use crate::checkpoint::journal::{
     ApplyingRestore, BeginDisposition, FileRestoreJournal, RestoreJournal, RootKind, StoredRestore,
     TerminalRestore,
 };
-use crate::model::{
+use crate::checkpoint::model::{
     anchor_from_capture, canonical_lanes, capture_refusal_for_baseline, checkpoint_reference,
     root_matches, validate_checkpoint, validate_identity, validate_inspection, validate_lanes,
     validate_lineage, validate_path, AuthorityEvidence, CaptureReceipt, CheckpointError,
@@ -12,7 +12,7 @@ use crate::model::{
     ReconciledState, RescueSupport, RestoreApplicationRefusal, RestoreApplyOutcome,
     RestoreAuthorityDecision, RestorePlanRequest, RestoreRecoveryOutcome,
 };
-use crate::ports::{CheckpointProvider, RestoreAuthorityPort, VcsObserver};
+use crate::checkpoint::ports::{CheckpointProvider, RestoreAuthorityPort, VcsObserver};
 use grapt_types::{
     CaptureRefusalReason, CheckpointCaptureOutcome, CheckpointHeadId, CheckpointLaneId,
     CheckpointOperationId, CheckpointRestoreAuthorityLease, CheckpointRestorePlanId,
@@ -487,7 +487,7 @@ impl CheckpointEngine {
         let stored = self
             .journal
             .read(operation.as_str())?
-            .ok_or(crate::JournalError::Missing)?;
+            .ok_or(crate::checkpoint::JournalError::Missing)?;
         match stored {
             StoredRestore::Terminal { applying, terminal } => {
                 recovery_outcome(receipt_from_record(&applying, terminal.state.clone())?)

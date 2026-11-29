@@ -1,10 +1,10 @@
 //! Live checkpoint composition uses the existing product owner and journal.
-use grapt_api::SealedPrincipal;
-use grapt_artifact::FilesystemArtifactStore;
-use grapt_checkpoint::{
+use crate::checkpoint::{
     AuthorityEvidence, CheckpointEngine, FileRestoreJournal, RestoreApplyOutcome,
     RestoreAuthorityDecision, RestoreAuthorityPort, RestorePlanRequest, RestoreRecoveryOutcome,
 };
+use grapt_api::SealedPrincipal;
+use grapt_artifact::FilesystemArtifactStore;
 use grapt_types::*;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -100,8 +100,8 @@ pub(in crate::dogfood) enum RestoreFailure {
 
 fn restore_error_message(error: &CheckpointProductError) -> String {
     match error {
-        CheckpointProductError::Checkpoint(grapt_checkpoint::CheckpointError::Provider(
-            grapt_checkpoint::ProviderRefusal::PreconditionsChanged,
+        CheckpointProductError::Checkpoint(crate::checkpoint::CheckpointError::Provider(
+            crate::checkpoint::ProviderRefusal::PreconditionsChanged,
         )) => "File undo refused: files changed after the recorded tool call. Inspect your edits before retrying.".into(),
         _ => error.to_string(),
     }
@@ -262,17 +262,17 @@ impl Workspace {
                 return Ok(Some(RestoreApplyOutcome::Quarantined(receipt)))
             }
             Ok(RestoreRecoveryOutcome::Refused(receipt)) => {
-                let grapt_checkpoint::ReconciledState::Refused(reason) = receipt.state() else {
+                let crate::checkpoint::ReconciledState::Refused(reason) = receipt.state() else {
                     return Err("restore journal refusal has invalid state".into());
                 };
                 return Ok(Some(RestoreApplyOutcome::Refused(
-                    grapt_checkpoint::RestoreApplicationRefusal::Provider(reason.clone()),
+                    crate::checkpoint::RestoreApplicationRefusal::Provider(reason.clone()),
                 )));
             }
             Err(CheckpointProductError::Checkpoint(
-                grapt_checkpoint::CheckpointError::Journal(
-                    grapt_checkpoint::JournalError::Missing
-                    | grapt_checkpoint::JournalError::Incomplete,
+                crate::checkpoint::CheckpointError::Journal(
+                    crate::checkpoint::JournalError::Missing
+                    | crate::checkpoint::JournalError::Incomplete,
                 ),
             )) => {}
             Err(error) => return Err(error.to_string()),
@@ -330,9 +330,9 @@ impl Workspace {
                 },
             )
             .map_err(|error| match error {
-                CheckpointProductError::Checkpoint(grapt_checkpoint::CheckpointError::Journal(
-                    _,
-                )) => RestoreFailure::Unknown(error.to_string()),
+                CheckpointProductError::Checkpoint(
+                    crate::checkpoint::CheckpointError::Journal(_),
+                ) => RestoreFailure::Unknown(error.to_string()),
                 _ => RestoreFailure::Refused(restore_error_message(&error)),
             })
     }

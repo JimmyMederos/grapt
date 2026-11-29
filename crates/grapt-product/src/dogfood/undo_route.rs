@@ -2,13 +2,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::checkpoint::RestoreApplyOutcome;
 use grapt_api::u3a::{
     ApplicationFuture, SessionLookupApplicationError, SessionUndoApplicationError as Error,
     SessionUndoPreviewRequestDto, SessionUndoPreviewResponseDto, SessionUndoRequestDto,
     SessionUndoResponseDto, WireId,
 };
 use grapt_api::SealedPrincipal;
-use grapt_checkpoint::RestoreApplyOutcome;
 use grapt_types::{SessionId, WorkspaceCheckpointId};
 use serde_json::json;
 
@@ -165,7 +165,7 @@ impl ServerApplication {
             RestoreApplyOutcome::Applied(_) => ("applied", "Patch files restored. Conversation history is unchanged."),
             RestoreApplyOutcome::Quarantined(_) => ("quarantined", "File undo has uncertain partial effects. Inspect files before further edits. This operation will not apply again."),
             RestoreApplyOutcome::Ambiguous {..} => return Err(Error::Unknown(unknown("File undo could not confirm its journal. Retry the same undo to reconcile before further edits."))),
-            RestoreApplyOutcome::Refused(grapt_checkpoint::RestoreApplicationRefusal::ProviderReceiptMismatch) => ("quarantined", "File undo returned an inconsistent effect receipt. Inspect the files; its journal prevents replay."),
+            RestoreApplyOutcome::Refused(crate::checkpoint::RestoreApplicationRefusal::ProviderReceiptMismatch) => ("quarantined", "File undo returned an inconsistent effect receipt. Inspect the files; its journal prevents replay."),
             RestoreApplyOutcome::Refused(_) => ("refused", "File undo refused before applying. Preview again after resolving the file or authority conflict."),
         };
         decode(json!({"data":{"sessionID":session.as_str(),"inputID":selection.input.as_str(),"target":selection.target.as_str(),"status":status,"message":message}}))

@@ -1,4 +1,4 @@
-use crate::model::{
+use crate::checkpoint::model::{
     CheckpointSelector, ProviderApplyOutcome, ProviderCaptureOutcome, ProviderContract,
     ProviderForkOutcome, ProviderInspection, ProviderOperationState, ProviderPlan,
     ProviderPreconditionObservation, ProviderResolveOutcome, RestoreAuthorityDecision,
@@ -18,7 +18,7 @@ pub trait VcsObserver: core::fmt::Debug + Send {
 /// External provider contract. Checkpoint content stays behind this boundary;
 /// request and receipt types carry only identities and bounded counts.
 pub trait CheckpointProvider: core::fmt::Debug + Send {
-    fn contract(&self) -> Result<ProviderContract, crate::CheckpointError>;
+    fn contract(&self) -> Result<ProviderContract, crate::checkpoint::CheckpointError>;
 
     fn capture(
         &mut self,
@@ -32,7 +32,7 @@ pub trait CheckpointProvider: core::fmt::Debug + Send {
     fn inspect(
         &mut self,
         checkpoint: &WorkspaceCheckpointRef,
-    ) -> Result<ProviderInspection, crate::ProviderRefusal>;
+    ) -> Result<ProviderInspection, crate::checkpoint::ProviderRefusal>;
 
     fn fork(
         &mut self,
@@ -47,12 +47,12 @@ pub trait CheckpointProvider: core::fmt::Debug + Send {
         checkpoint: &WorkspaceCheckpointRef,
         root: &WorktreeIdentity,
         lanes: &[CheckpointLaneId],
-    ) -> Result<ProviderPlan, crate::ProviderRefusal>;
+    ) -> Result<ProviderPlan, crate::checkpoint::ProviderRefusal>;
 
     fn observe_preconditions(
         &mut self,
         plan: &SettledRestorePlan,
-    ) -> Result<ProviderPreconditionObservation, crate::ProviderRefusal>;
+    ) -> Result<ProviderPreconditionObservation, crate::checkpoint::ProviderRefusal>;
 
     fn apply_restore(&mut self, admission: RestoreApplicationAdmission) -> ProviderApplyOutcome;
 

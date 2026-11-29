@@ -1,5 +1,5 @@
 //! Independent read-only Git observation; capture and restore never run Git.
-use grapt_checkpoint::{VcsObserver, WorkspaceObservation};
+use crate::checkpoint::{VcsObserver, WorkspaceObservation};
 use grapt_types::{
     BranchName, BranchState, GitCommitId, PathIdentity, VcsBaseline, VcsUnavailableReason,
     WorktreeIdentity,

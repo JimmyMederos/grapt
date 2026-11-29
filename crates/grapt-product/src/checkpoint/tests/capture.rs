@@ -1,5 +1,5 @@
 use super::support::*;
-use crate::{CheckpointSelector, RescueSupport};
+use crate::checkpoint::{CheckpointSelector, RescueSupport};
 use grapt_types::{
     BranchName, CaptureRefusalReason, CheckpointCaptureOutcome, CheckpointHeadId,
     CheckpointLineage, PathIdentity, VcsBaseline, VcsUnavailableReason, WorktreeIdentity,
@@ -111,7 +111,7 @@ fn a_worktree_identity_change_after_capture_refuses_the_anchor(
     let root = TestRoot::new("capture-worktree-change")?;
     let workspace = "C:/disposable/worktree-change";
     let mut relinked = symbolic_observation(workspace, HEAD_A)?;
-    relinked = crate::WorkspaceObservation::new(
+    relinked = crate::checkpoint::WorkspaceObservation::new(
         WorktreeIdentity::Git {
             root: PathIdentity::canonical(workspace),
             common_dir: PathIdentity::canonical("C:/other/common"),
@@ -153,7 +153,7 @@ fn non_git_unborn_detached_and_unavailable_are_four_observable_states(
         ("plain", plain_observation(workspace), None),
         (
             "unborn",
-            crate::WorkspaceObservation::new(
+            crate::checkpoint::WorkspaceObservation::new(
                 WorktreeIdentity::Git {
                     root: PathIdentity::canonical(workspace),
                     common_dir: PathIdentity::canonical("C:/git/common"),
@@ -168,7 +168,7 @@ fn non_git_unborn_detached_and_unavailable_are_four_observable_states(
         ("detached", detached_observation(workspace)?, None),
         (
             "unavailable",
-            crate::WorkspaceObservation::new(
+            crate::checkpoint::WorkspaceObservation::new(
                 WorktreeIdentity::Plain {
                     root: PathIdentity::canonical(workspace),
                 },

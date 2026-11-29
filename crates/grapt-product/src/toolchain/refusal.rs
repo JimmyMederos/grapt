@@ -8,7 +8,7 @@
 //! value, so a foreign format string is a malformed pin refused `R06` at
 //! pin decode. No two refusals collapse into one error, and no diagnostic
 //! carries an operator filesystem path or a secret: the layout is fixed by
-//! [`crate::LAYOUT`], so an operator path in a diagnostic adds no
+//! [`crate::toolchain::LAYOUT`], so an operator path in a diagnostic adds no
 //! information and leaks the operator's tree.
 
 use core::fmt;
@@ -198,7 +198,7 @@ impl Refusal {
             "context": &self.context,
         });
         let text = value.to_string();
-        if text.len() <= crate::activate::ActivationReceipt::MAX_BYTES {
+        if text.len() <= crate::toolchain::activate::ActivationReceipt::MAX_BYTES {
             text
         } else {
             // The bound is declared in the contract; a context this large

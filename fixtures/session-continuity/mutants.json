@@ -386,7 +386,7 @@
       "law": "J03: a restore planned against an exact Git baseline refuses once HEAD moves, and never moves Git.",
       "edits": [
         {
-          "path": "crates/grapt-checkpoint/src/engine.rs",
+          "path": "crates/grapt-product/src/checkpoint/engine.rs",
           "before": "                    if current.baseline() == baseline {",
           "after": "                    if true {"
         }

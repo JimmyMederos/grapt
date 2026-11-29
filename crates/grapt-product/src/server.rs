@@ -305,8 +305,8 @@ pub fn run(stateengine: Option<StateEngine>) {
         },
         Ok(Command::ToolchainActivate { root, target, pin }) => {
             let clock = grapt_store::SystemClock;
-            let source = grapt_toolchain::FileSource::new(root.clone());
-            let request = grapt_toolchain::ActivationRequest {
+            let source = crate::toolchain::FileSource::new(root.clone());
+            let request = crate::toolchain::ActivationRequest {
                 root,
                 pin,
                 target,
@@ -315,7 +315,7 @@ pub fn run(stateengine: Option<StateEngine>) {
                 clock: &clock,
                 source: &source,
             };
-            match grapt_toolchain::activate(&request) {
+            match crate::toolchain::activate(&request) {
                 Ok(receipt) => {
                     println!("{}", receipt.json());
                     0

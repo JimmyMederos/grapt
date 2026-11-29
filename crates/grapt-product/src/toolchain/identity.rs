@@ -9,8 +9,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::pin::Pin;
-use crate::value::{Sha256, SourceUrl, TargetTriple, ToolName, ToolVersion};
+use crate::toolchain::pin::Pin;
+use crate::toolchain::value::{Sha256, SourceUrl, TargetTriple, ToolName, ToolVersion};
 
 /// The identity record bound: 4 KiB.
 pub const IDENTITY_MAX_BYTES: usize = 4096;
@@ -128,7 +128,7 @@ impl InstalledIdentity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::value::{ArchiveFormat, EntryName};
+    use crate::toolchain::value::{ArchiveFormat, EntryName};
 
     /// A fixture parse must succeed or the test fails loudly: the fixtures
     /// are literals, so a failure is a fixture defect, not a skip.

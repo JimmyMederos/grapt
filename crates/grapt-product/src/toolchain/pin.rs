@@ -20,8 +20,8 @@ use std::path::Path;
 
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 
-use crate::refusal::{Refusal, RefusalReason};
-use crate::value::{
+use crate::toolchain::refusal::{Refusal, RefusalReason};
+use crate::toolchain::value::{
     ArchiveFormat, EntryName, Sha256, SourceUrl, TargetTriple, ToolName, ToolVersion,
 };
 
@@ -421,7 +421,7 @@ impl<'de> Deserialize<'de> for RawDocument {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::value::{ArchiveFormat, TargetTriple};
+    use crate::toolchain::value::{ArchiveFormat, TargetTriple};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const DIGEST: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";

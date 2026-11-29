@@ -1,4 +1,4 @@
-use crate::{
+use crate::checkpoint::{
     AuthorityEvidence, CheckpointError, CheckpointProvider, CheckpointSelector, FileRestoreJournal,
     ProviderApplyOutcome, ProviderApplyReceipt, ProviderCaptureOutcome, ProviderContract,
     ProviderForkOutcome, ProviderInspection, ProviderLane, ProviderOperationState, ProviderPlan,
@@ -46,9 +46,9 @@ impl TestRoot {
         &self.0
     }
 
-    pub(super) fn journal(&self) -> Result<FileRestoreJournal, crate::JournalError> {
+    pub(super) fn journal(&self) -> Result<FileRestoreJournal, crate::checkpoint::JournalError> {
         let root = self.0.join("journal");
-        std::fs::create_dir_all(&root).map_err(|_| crate::JournalError::Unavailable)?;
+        std::fs::create_dir_all(&root).map_err(|_| crate::checkpoint::JournalError::Unavailable)?;
         FileRestoreJournal::open(root)
     }
 }
@@ -368,7 +368,7 @@ impl CheckpointProvider for FakeProvider {
     fn observe_preconditions(
         &mut self,
         plan: &SettledRestorePlan,
-    ) -> Result<crate::ProviderPreconditionObservation, ProviderRefusal> {
+    ) -> Result<crate::checkpoint::ProviderPreconditionObservation, ProviderRefusal> {
         let satisfied = match self.state.lock() {
             Ok(state) if !state.echo_vcs_precondition => plan
                 .preconditions()
@@ -378,7 +378,7 @@ impl CheckpointProvider for FakeProvider {
                 .collect(),
             Ok(_) | Err(_) => plan.preconditions().to_vec(),
         };
-        crate::ProviderPreconditionObservation::new(satisfied)
+        crate::checkpoint::ProviderPreconditionObservation::new(satisfied)
             .map_err(|_| ProviderRefusal::Conflict)
     }
 
@@ -563,8 +563,8 @@ pub(super) fn engine(
     authority: FakeAuthority,
     clock: TestClock,
     ids: Arc<TestIds>,
-) -> Result<crate::CheckpointEngine, CheckpointError> {
-    crate::CheckpointEngine::new(
+) -> Result<crate::checkpoint::CheckpointEngine, CheckpointError> {
+    crate::checkpoint::CheckpointEngine::new(
         Box::new(FakeProvider::new(state, rescue)),
         Box::new(observer),
         journal,

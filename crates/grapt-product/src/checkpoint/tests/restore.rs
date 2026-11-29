@@ -1,5 +1,5 @@
 use super::support::*;
-use crate::{
+use crate::checkpoint::{
     ReconciledState, RescueSupport, RestoreApplicationRefusal, RestoreApplyOutcome,
     RestorePlanRequest, RestoreRecoveryOutcome,
 };
@@ -12,16 +12,16 @@ use std::sync::{Arc, Mutex};
 fn provider_precondition_observation_is_bounded_before_admission(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let precondition = grapt_types::RestorePrecondition::WorktreeQuiescent;
-    let over_bound = vec![precondition; crate::MAX_RESTORE_PRECONDITIONS + 1];
+    let over_bound = vec![precondition; crate::checkpoint::MAX_RESTORE_PRECONDITIONS + 1];
     assert!(matches!(
-        crate::ProviderPreconditionObservation::new(over_bound),
-        Err(crate::CheckpointError::ProviderResultOverBound)
+        crate::checkpoint::ProviderPreconditionObservation::new(over_bound),
+        Err(crate::checkpoint::CheckpointError::ProviderResultOverBound)
     ));
     Ok(())
 }
 
 fn capture_source(
-    engine: &mut crate::CheckpointEngine,
+    engine: &mut crate::checkpoint::CheckpointEngine,
     workspace: &str,
 ) -> Result<WorkspaceCheckpointRef, Box<dyn std::error::Error>> {
     let receipt = engine.capture(
@@ -36,7 +36,7 @@ fn capture_source(
 }
 
 fn plan(
-    engine: &mut crate::CheckpointEngine,
+    engine: &mut crate::checkpoint::CheckpointEngine,
     workspace: &str,
     checkpoint: WorkspaceCheckpointRef,
     operation_id: &str,
@@ -399,7 +399,7 @@ fn unresolved_interruption_is_quarantined_after_one_inspect_and_reconcile(
     {
         let mut held = state.lock().map_err(|_| "state")?;
         held.apply_mode = ApplyMode::Ambiguous;
-        held.reconcile_to = crate::ProviderOperationState::Ambiguous;
+        held.reconcile_to = crate::checkpoint::ProviderOperationState::Ambiguous;
     }
     let ids = Arc::new(TestIds::default());
     let mut first = engine(
@@ -468,8 +468,8 @@ fn provider_without_rescue_support_cannot_plan_a_destructive_restore(
         .err()
         .ok_or("restore planning unexpectedly succeeded")?;
     assert!(matches!(
-        refusal.downcast_ref::<crate::CheckpointError>(),
-        Some(crate::CheckpointError::RescueUnsupported)
+        refusal.downcast_ref::<crate::checkpoint::CheckpointError>(),
+        Some(crate::checkpoint::CheckpointError::RescueUnsupported)
     ));
     assert_eq!(
         state.lock().map_err(|_| "state")?.capture_count,
@@ -505,7 +505,7 @@ fn provider_refusal_is_durable_and_recovers_as_refused() -> Result<(), Box<dyn s
     assert!(matches!(
         engine.apply_restore(planned)?,
         RestoreApplyOutcome::Refused(RestoreApplicationRefusal::Provider(
-            crate::ProviderRefusal::PreconditionsChanged
+            crate::checkpoint::ProviderRefusal::PreconditionsChanged
         ))
     ));
     assert!(matches!(

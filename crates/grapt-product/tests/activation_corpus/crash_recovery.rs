@@ -13,7 +13,7 @@
 use std::path::PathBuf;
 use std::sync::mpsc;
 
-use crate::infra::*;
+use super::infra::*;
 
 #[test]
 fn stale_staging_residue_is_cleared_and_the_attempt_succeeds() {

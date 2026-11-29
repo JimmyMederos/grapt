@@ -48,7 +48,7 @@ fn pu_native_restore_authority_matches_the_exact_operation_and_capability_once()
             root: project.clone(),
             input: input.clone(),
             origin: Some(super::super::origin::Origin::observation(
-                &grapt_checkpoint::VcsObserver::observe(
+                &crate::checkpoint::VcsObserver::observe(
                     &mut Observer {
                         root: project.clone(),
                     },

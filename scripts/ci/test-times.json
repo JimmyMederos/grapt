@@ -75,12 +75,6 @@
     "grapt-artifact::integration": {
       "total": 1.304
     },
-    "grapt-checkpoint": {
-      "total": 0.6760000000000002
-    },
-    "grapt-checkpoint::dependency_direction": {
-      "total": 0.685
-    },
     "grapt-cli": {
       "total": 28.566
     },
@@ -2441,12 +2435,6 @@
     },
     "grapt-subagent::subagent_operation": {
       "total": 2.739
-    },
-    "grapt-toolchain": {
-      "total": 0.6370000000000003
-    },
-    "grapt-toolchain::activation_corpus": {
-      "total": 2.086
     },
     "grapt-tools-local": {
       "total": 1.6180000000000003

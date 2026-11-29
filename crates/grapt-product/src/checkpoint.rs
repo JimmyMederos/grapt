@@ -4,15 +4,35 @@
 //! provider, VCS observer, explicit-authority port, and durable lifecycle
 //! journal; callers cannot reach the provider's destructive apply method.
 
-use grapt_checkpoint::{
-    CaptureReceipt, CheckpointEngine, CheckpointError, CheckpointInspection, CheckpointSelector,
-    ForkReceipt, NegotiatedProvider, RestoreApplyOutcome, RestorePlanRequest,
-    RestoreRecoveryOutcome,
+mod engine;
+mod journal;
+mod model;
+mod ports;
+
+#[cfg(test)]
+mod tests;
+
+pub use engine::CheckpointEngine;
+pub use journal::{FileRestoreJournal, JournalError};
+pub use model::{
+    AuthorityEvidence, CaptureReceipt, CheckpointError, CheckpointInspection, CheckpointSelector,
+    ForkReceipt, NegotiatedProvider, ProviderApplyOutcome, ProviderApplyReceipt,
+    ProviderCaptureOutcome, ProviderContract, ProviderForkOutcome, ProviderInspection,
+    ProviderLane, ProviderOperationState, ProviderPlan, ProviderPreconditionObservation,
+    ProviderRefusal, ProviderResolveOutcome, ReconcileReceipt, ReconciledState, RescueSupport,
+    RestoreApplicationRefusal, RestoreApplyOutcome, RestoreAuthorityDecision, RestorePlanRequest,
+    RestoreRecoveryOutcome, WorkspaceObservation, MAX_CHECKPOINT_ID_BYTES, MAX_CHECKPOINT_LANES,
+    MAX_JOURNAL_BYTES, MAX_RESTORE_PRECONDITIONS,
 };
-use grapt_types::{
-    CheckpointHeadId, CheckpointLaneId, CheckpointOperationId, CheckpointProviderVersion,
-    PathIdentity, SettledRestorePlan, WorkspaceCheckpointRef,
+pub use ports::{CheckpointProvider, RestoreAuthorityPort, VcsObserver};
+
+pub use grapt_types::{
+    CaptureRefusalReason, CaptureSkipReason, CheckpointFidelity, CheckpointLaneId,
+    CheckpointLineage, CheckpointOperationId, CheckpointProviderId, CheckpointProviderVersion,
+    CheckpointRestorePlanId, RecoveryAnchor, RestoreConsequences, RestorePrecondition,
+    SettledRestorePlan, UnusualRestoreCondition, WorkspaceCheckpointId, WorkspaceCheckpointRef,
 };
+use grapt_types::{CheckpointHeadId, PathIdentity};
 use std::sync::Mutex;
 
 #[derive(Debug)]

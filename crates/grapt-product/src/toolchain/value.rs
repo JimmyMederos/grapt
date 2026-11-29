@@ -97,7 +97,7 @@ impl TargetTriple {
 /// control bytes.
 ///
 /// The typed value names a source; it does not decide what a source MAY
-/// be. The shipped deterministic adapter ([`crate::source::FileSource`])
+/// be. The shipped deterministic adapter ([`crate::toolchain::source::FileSource`])
 /// admits scheme-less filesystem paths only; any scheme prefix is an
 /// explicit release-input boundary refused `source-unsupported`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]

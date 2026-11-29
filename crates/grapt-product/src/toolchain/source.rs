@@ -8,12 +8,12 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use crate::refusal::{Refusal, RefusalReason};
-use crate::value::SourceUrl;
+use crate::toolchain::refusal::{Refusal, RefusalReason};
+use crate::toolchain::value::SourceUrl;
 
 /// The archive byte bound: the single 8 MiB bound the boundary declares,
 /// named for the fetch path.
-pub const SOURCE_MAX_ARCHIVE_BYTES: usize = crate::archive::ARCHIVE_MAX_BYTES;
+pub const SOURCE_MAX_ARCHIVE_BYTES: usize = crate::toolchain::archive::ARCHIVE_MAX_BYTES;
 
 /// A deterministic source of pinned archive bytes.
 pub trait ArchiveSource: std::fmt::Debug {

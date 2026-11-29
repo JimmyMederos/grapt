@@ -1,5 +1,7 @@
-pub use crate::model::JournalError;
-use crate::model::{ProviderRefusal, ReconciledState, MAX_CHECKPOINT_LANES, MAX_JOURNAL_BYTES};
+pub use crate::checkpoint::model::JournalError;
+use crate::checkpoint::model::{
+    ProviderRefusal, ReconciledState, MAX_CHECKPOINT_LANES, MAX_JOURNAL_BYTES,
+};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;

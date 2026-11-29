@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crate::infra::*;
+use super::infra::*;
 
 #[test]
 fn a_missing_root_refuses_root_missing() {

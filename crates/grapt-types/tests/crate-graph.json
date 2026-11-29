@@ -22,12 +22,6 @@
    ],
    "dev": []
   },
-  "grapt-checkpoint": {
-   "deps": [
-    "grapt-types"
-   ],
-   "dev": []
-  },
   "grapt-cli": {
    "deps": [
     "grapt-api",
@@ -178,7 +172,6 @@
    "deps": [
     "grapt-api",
     "grapt-artifact",
-    "grapt-checkpoint",
     "grapt-codemode",
     "grapt-config",
     "grapt-connections",
@@ -208,7 +201,6 @@
     "grapt-stateengine-ipc",
     "grapt-store",
     "grapt-subagent",
-    "grapt-toolchain",
     "grapt-tools-local",
     "grapt-types",
     "grapt-web",
@@ -312,12 +304,6 @@
     "grapt-artifact",
     "grapt-inbox",
     "grapt-store",
-    "grapt-types"
-   ],
-   "dev": []
-  },
-  "grapt-toolchain": {
-   "deps": [
     "grapt-types"
    ],
    "dev": []

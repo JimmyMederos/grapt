@@ -104,7 +104,6 @@
  "configs": [
   "grapt-api",
   "grapt-artifact",
-  "grapt-checkpoint",
   "grapt-cli",
   "grapt-cli:grapt",
   "grapt-cli:grapt[all-features]",
@@ -174,7 +173,6 @@
   "grapt-stateengine-ipc",
   "grapt-store",
   "grapt-subagent",
-  "grapt-toolchain",
   "grapt-tools-local",
   "grapt-tui-driver",
   "grapt-tui-driver:grapt-tui-driver",

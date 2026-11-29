@@ -1967,18 +1967,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "grapt-checkpoint"
-version = "0.1.0"
-dependencies = [
- "grapt-types",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.20",
- "toml 0.8.23",
-]
-
-[[package]]
 name = "grapt-cli"
 version = "0.1.0"
 dependencies = [
@@ -2314,7 +2302,6 @@ dependencies = [
  "globset",
  "grapt-api",
  "grapt-artifact",
- "grapt-checkpoint",
  "grapt-client",
  "grapt-codemode",
  "grapt-config",
@@ -2345,7 +2332,6 @@ dependencies = [
  "grapt-stateengine-ipc",
  "grapt-store",
  "grapt-subagent",
- "grapt-toolchain",
  "grapt-tools-local",
  "grapt-tui-driver",
  "grapt-types",
@@ -2567,16 +2553,6 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "thiserror 2.0.20",
-]
-
-[[package]]
-name = "grapt-toolchain"
-version = "0.1.0"
-dependencies = [
- "grapt-types",
- "serde",
- "serde_json",
- "sha2 0.10.9",
 ]
 
 [[package]]

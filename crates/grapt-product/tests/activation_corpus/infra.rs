@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-pub use grapt_toolchain::{
+pub use grapt_product::toolchain::{
     activate, attribute, ActivationReceipt, ActivationRequest, ArchiveSource, FileSource,
     InstalledIdentity, Refusal, RefusalReason, Sha256, SourceUrl, TargetTriple, LAYOUT,
 };

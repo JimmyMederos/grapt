@@ -15,12 +15,12 @@ use std::path::{Component, Path, PathBuf};
 
 use grapt_types::ClockAuthority;
 
-use crate::archive::{decode_tar, BINARY_MAX_BYTES};
-use crate::identity::{InstalledIdentity, IDENTITY_MAX_BYTES};
-use crate::pin::{attribute, Pin, PinTable, PIN_MAX_BYTES};
-use crate::refusal::{Refusal, RefusalReason};
-use crate::source::ArchiveSource;
-use crate::value::{Sha256, TargetTriple};
+use crate::toolchain::archive::{decode_tar, BINARY_MAX_BYTES};
+use crate::toolchain::identity::{InstalledIdentity, IDENTITY_MAX_BYTES};
+use crate::toolchain::pin::{attribute, Pin, PinTable, PIN_MAX_BYTES};
+use crate::toolchain::refusal::{Refusal, RefusalReason};
+use crate::toolchain::source::ArchiveSource;
+use crate::toolchain::value::{Sha256, TargetTriple};
 
 /// The receipt byte bound: 16 KiB.
 pub const RECEIPT_MAX_BYTES: usize = 16384;
@@ -155,7 +155,7 @@ impl ActivationReceipt {
 
 /// Re-exported from `refusal` so the boundary's public surface is one
 /// `use`: the context every refusal carries.
-pub use crate::refusal::RefusalContext;
+pub use crate::toolchain::refusal::RefusalContext;
 
 /// The exclusive activation lock: atomic create-new, held for the whole
 /// attempt, released however the attempt ends. A held lock names its holder

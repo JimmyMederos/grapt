@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use crate::infra::*;
+use super::infra::*;
 
 #[test]
 fn a_fresh_install_activates_and_publishes_the_verified_binary() {

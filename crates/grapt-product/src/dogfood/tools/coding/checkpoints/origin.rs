@@ -1,6 +1,6 @@
 //! Retain the foundation's independent capture coordinates with patch receipts.
 #[cfg(test)]
-use grapt_checkpoint::WorkspaceObservation;
+use crate::checkpoint::WorkspaceObservation;
 use grapt_types::{
     BranchName, BranchState, GitCommitId, PathIdentity, RecoveryAnchor, VcsBaseline,
     WorktreeIdentity,

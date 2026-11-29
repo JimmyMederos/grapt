@@ -56,7 +56,7 @@ pub(crate) enum Command {
     /// system): the seam activates the host's own tool tree.
     ToolchainActivate {
         root: PathBuf,
-        target: grapt_toolchain::TargetTriple,
+        target: crate::toolchain::TargetTriple,
         pin: PathBuf,
     },
 }
@@ -185,7 +185,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Command, String> {
         && args[4] == "--target"
         && args[6] == "--pin"
     {
-        return match grapt_toolchain::TargetTriple::new(&args[5]) {
+        return match crate::toolchain::TargetTriple::new(&args[5]) {
             Some(target) => {
                 // The seam activates the host's own tool tree: the triple
                 // must name this host's architecture and operating system.

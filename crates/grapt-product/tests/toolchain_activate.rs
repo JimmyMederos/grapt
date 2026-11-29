@@ -101,7 +101,7 @@ fn fresh_root(label: &str) -> PathBuf {
 fn activation_scene(label: &str, version: &str, triple: &str, entry_bytes: &[u8]) -> PathBuf {
     let root = fresh_root(label);
     let archive = ustar("rg.exe", entry_bytes);
-    let digest = grapt_toolchain::Sha256::of(&archive).hex();
+    let digest = grapt_product::toolchain::Sha256::of(&archive).hex();
     fs::create_dir_all(root.join("archives")).unwrap_or_else(|error| panic!("archives: {error}"));
     fs::write(root.join("archives/rg.tar"), archive)
         .unwrap_or_else(|error| panic!("archive: {error}"));
@@ -142,7 +142,7 @@ fn the_seam_activates_the_pinned_tool_for_this_host() {
     assert_eq!(receipt["tool"], "ripgrep");
     assert_eq!(
         receipt["binary_sha256"],
-        grapt_toolchain::Sha256::of(entry).hex()
+        grapt_product::toolchain::Sha256::of(entry).hex()
     );
     let commit = receipt["commit"]
         .as_str()

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::infra::*;
+use super::infra::*;
 
 #[test]
 fn a_held_lock_refuses_activation_in_flight() {

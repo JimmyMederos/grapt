@@ -1,8 +1,8 @@
-use crate::journal::{
+use crate::checkpoint::journal::{
     read_hard_limited, validate_observed_length, ApplyingRestore, BeginDisposition,
     JournalDurability, RestoreJournal, RootKind, StoredRestore, TerminalRestore,
 };
-use crate::{JournalError, ReconciledState, MAX_JOURNAL_BYTES};
+use crate::checkpoint::{JournalError, ReconciledState, MAX_JOURNAL_BYTES};
 use std::fs::OpenOptions;
 use std::io::{Cursor, Write};
 use std::path::Path;
@@ -134,7 +134,7 @@ fn parent_directory_sync_is_part_of_begin_before_effect_admission(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let root = TestRoot::new("journal-parent-sync")?;
     std::fs::create_dir_all(root.path().join("journal"))?;
-    let mut journal = crate::FileRestoreJournal::open_with_durability(
+    let mut journal = crate::checkpoint::FileRestoreJournal::open_with_durability(
         root.path().join("journal"),
         Box::new(RefusingDurability),
     )?;
@@ -150,7 +150,7 @@ fn journal_root_must_be_preprovisioned_before_the_owner_opens(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let root = TestRoot::new("journal-root-provisioning")?;
     assert!(matches!(
-        crate::FileRestoreJournal::open(root.path().join("absent-journal")),
+        crate::checkpoint::FileRestoreJournal::open(root.path().join("absent-journal")),
         Err(JournalError::RootNotProvisioned)
     ));
     Ok(())
@@ -161,10 +161,10 @@ fn one_durable_owner_excludes_competing_settlement() -> Result<(), Box<dyn std::
     let root = TestRoot::new("journal-owner")?;
     let journal_root = root.path().join("journal");
     std::fs::create_dir_all(&journal_root)?;
-    let mut owner = crate::FileRestoreJournal::open(&journal_root)?;
+    let mut owner = crate::checkpoint::FileRestoreJournal::open(&journal_root)?;
     owner.begin(&applying())?;
     assert!(matches!(
-        crate::FileRestoreJournal::open(&journal_root),
+        crate::checkpoint::FileRestoreJournal::open(&journal_root),
         Err(JournalError::Busy)
     ));
     owner.settle(
@@ -174,7 +174,7 @@ fn one_durable_owner_excludes_competing_settlement() -> Result<(), Box<dyn std::
         },
     )?;
     drop(owner);
-    let successor = crate::FileRestoreJournal::open(&journal_root)?;
+    let successor = crate::checkpoint::FileRestoreJournal::open(&journal_root)?;
     assert!(matches!(
         successor.read(&applying().operation)?,
         Some(StoredRestore::Terminal { .. })
@@ -190,13 +190,13 @@ fn applying_record_survives_process_crash_and_releases_owner(
     std::fs::create_dir_all(&journal_root)?;
     let status = Command::new(std::env::current_exe()?)
         .arg("--exact")
-        .arg("tests::journal::crash_writer_process")
+        .arg("checkpoint::tests::journal::crash_writer_process")
         .arg("--ignored")
         .env("GRAPT_CHECKPOINT_CRASH_ROOT", &journal_root)
         .status()?;
     assert!(!status.success(), "crash witness child returned normally");
 
-    let successor = crate::FileRestoreJournal::open(journal_root)?;
+    let successor = crate::checkpoint::FileRestoreJournal::open(journal_root)?;
     assert!(matches!(
         successor.read(&applying().operation)?,
         Some(StoredRestore::Applying(_))
@@ -209,7 +209,7 @@ fn applying_record_survives_process_crash_and_releases_owner(
 fn crash_writer_process() -> Result<(), Box<dyn std::error::Error>> {
     let journal_root =
         std::env::var_os("GRAPT_CHECKPOINT_CRASH_ROOT").ok_or("crash witness root is absent")?;
-    let mut journal = crate::FileRestoreJournal::open(journal_root)?;
+    let mut journal = crate::checkpoint::FileRestoreJournal::open(journal_root)?;
     journal.begin(&applying())?;
     std::process::abort();
 }

@@ -1,4 +1,4 @@
-use crate::infra::*;
+use super::infra::*;
 
 #[test]
 fn a_schemed_source_refuses_source_unsupported() {

@@ -1,10 +1,14 @@
 //! Share one link for integration tests without process-wide fixture state.
 //! Keep source files in place so their relative fixtures and diagnostics survive.
 
+#[path = "../activation_corpus/main.rs"]
+mod activation_corpus;
 #[path = "../cache_usage_benchmark.rs"]
 mod cache_usage_benchmark;
 #[path = "../carry_admission.rs"]
 mod carry_admission;
+#[path = "../checkpoint_boundary.rs"]
+mod checkpoint_boundary;
 #[path = "../config_refusals.rs"]
 mod config_refusals;
 #[path = "../dependency_direction.rs"]

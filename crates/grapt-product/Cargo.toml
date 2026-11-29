@@ -89,7 +89,6 @@ grapt-api = { path = "../grapt-api" }
 grapt-artifact = { path = "../grapt-artifact" }
 grapt-config = { path = "../grapt-config" }
 grapt-codemode = { path = "../grapt-codemode" }
-grapt-checkpoint = { path = "../grapt-checkpoint" }
 grapt-event = { path = "../grapt-event" }
 grapt-form = { path = "../grapt-form" }
 grapt-inbox = { path = "../grapt-inbox" }
@@ -114,11 +113,11 @@ grapt-stateengine-api = { path = "../grapt-stateengine-api" }
 grapt-stateengine-ipc = { path = "../grapt-stateengine-ipc" }
 grapt-store = { path = "../grapt-store" }
 grapt-subagent = { path = "../grapt-subagent" }
-grapt-toolchain = { path = "../grapt-toolchain" }
 grapt-tools-local = { path = "../grapt-tools-local" }
 grapt-types = { path = "../grapt-types" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }

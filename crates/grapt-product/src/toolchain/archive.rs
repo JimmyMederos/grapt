@@ -7,8 +7,8 @@
 
 use std::collections::BTreeSet;
 
-use crate::refusal::{Refusal, RefusalReason};
-use crate::value::EntryName;
+use crate::toolchain::refusal::{Refusal, RefusalReason};
+use crate::toolchain::value::EntryName;
 
 /// The archive byte bound: 8 MiB. The single bound the boundary declares:
 /// an archive over the bound cannot be decoded, and a binary is never

@@ -1,7 +1,7 @@
 //! Scoped patch checkpoints implement the existing provider/restore protocol.
 use super::manifest::{self, FileState, Manifest};
+use crate::checkpoint::*;
 use grapt_artifact::FilesystemArtifactStore;
-use grapt_checkpoint::*;
 use grapt_types::*;
 use std::path::PathBuf;
 use std::sync::Arc;
