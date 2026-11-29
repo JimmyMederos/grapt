@@ -240,8 +240,6 @@ impl Analyzer {
         }
     }
 
-    #[expect(clippy::cognitive_complexity, reason = "legacy")]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn words(&mut self, words: &[Word], piped: bool, depth: usize) -> Option<Danger> {
         if depth > MAX_DEPTH {
             return self.opaque();
@@ -266,11 +264,7 @@ impl Analyzer {
         {
             self.incomplete();
         }
-        if first.dynamic
-            || (!matches!(first.text.as_str(), "[" | "!")
-                && first.text.contains(['$', '%', '!', '*', '?', '[']))
-            || windows::attached_command(&first.text)
-        {
+        if has_opaque_program(first) {
             if let Some(reading) = &mut self.reading {
                 reading.record(words);
             }
@@ -278,74 +272,45 @@ impl Analyzer {
         }
         // cmd's leading `@` suppresses echo; it does not change the command.
         let name = program_name(first.text.trim_start_matches('@'));
+        let wrapped = rules::wrapped(&name, args);
+        self.check_completeness(&name, args, wrapped);
+        let transparent = wrapped.is_some() || is_transparent_wrapper(&name);
+        self.record_command_reading(first, words, &name, transparent);
+        let before = self.reading.as_ref().map(CommandReading::len);
+        let result = self.dispatch_command(&name, args, wrapped, piped, depth);
+        if matches!(result, Some(Danger::Opaque | Danger::PipedScript))
+            || (transparent
+                && before.is_some()
+                && before == self.reading.as_ref().map(CommandReading::len))
+        {
+            self.incomplete();
+        }
+        result
+    }
+
+    fn check_completeness(&mut self, name: &str, args: &[Word], wrapped: Option<Option<&[Word]>>) {
         if name == "git" && git::arguments(args).is_err() {
             self.incomplete();
         }
         // These forms execute script text or control flow whose complete
         // runtime argv this classifier does not promise to enumerate.
-        if matches!(
-            name.as_str(),
-            "source"
-                | "."
-                | "python"
-                | "python2"
-                | "python3"
-                | "py"
-                | "perl"
-                | "ruby"
-                | "node"
-                | "php"
-                | "lua"
-                | "if"
-                | "then"
-                | "elif"
-                | "else"
-                | "fi"
-                | "for"
-                | "while"
-                | "until"
-                | "do"
-                | "done"
-                | "case"
-                | "esac"
-                | "function"
-                | "select"
-                | "foreach"
-                | "switch"
-                | "try"
-                | "catch"
-                | "finally"
-                | "trap"
-        ) {
+        if is_script_or_control_flow(name) {
             self.incomplete();
         }
-        let wrapped = rules::wrapped(&name, args);
         if wrapped.is_some_and(|rest| {
-            rest.is_none_or(|rest| !prefix::wrapper_options_known(&name, args, rest))
+            rest.is_none_or(|rest| !prefix::wrapper_options_known(name, args, rest))
         }) {
             self.incomplete();
         }
-        let transparent = wrapped.is_some()
-            || matches!(
-                name.as_str(),
-                "env"
-                    | "sh"
-                    | "bash"
-                    | "zsh"
-                    | "dash"
-                    | "ksh"
-                    | "mksh"
-                    | "ash"
-                    | "fish"
-                    | "csh"
-                    | "tcsh"
-                    | "pwsh"
-                    | "powershell"
-                    | "cmd"
-                    | "eval"
-                    | "watch"
-                    | "xargs"
-            );
+    }
+
+    fn record_command_reading(
+        &mut self,
+        first: &Word,
+        words: &[Word],
+        name: &str,
+        transparent: bool,
+    ) {
         if let Some(reading) = &mut self.reading {
             if first.dynamic {
                 reading.incomplete();
@@ -356,51 +321,27 @@ impl Analyzer {
                 reading.record(words);
             }
         }
-        let before = self.reading.as_ref().map(CommandReading::len);
-        let result = match name.as_str() {
+    }
+
+    fn dispatch_command(
+        &mut self,
+        name: &str,
+        args: &[Word],
+        wrapped: Option<Option<&[Word]>>,
+        piped: bool,
+        depth: usize,
+    ) -> Option<Danger> {
+        match name {
             "sudo" | "doas" | "su" | "pkexec" | "runas" | "gsudo" => Some(Danger::Privilege),
             "env" => self.env(args, piped, depth),
             "xargs" => self.fed(rules::xargs(args), depth),
             "parallel" => self.fed(rules::parallel(args), depth),
-            "fd" | "fdfind" => match rules::fd_exec(args) {
-                Some(template) => self.fed(Some(template), depth),
-                None => None,
-            },
+            "fd" | "fdfind" => {
+                rules::fd_exec(args).and_then(|template| self.fed(Some(template), depth))
+            }
             "find" => self.find(args, depth),
             "eval" if args.iter().any(|word| word.dynamic) => Some(Danger::PipedScript),
-            "eval" | "watch" => {
-                const WATCH: rules::Spec = rules::Spec {
-                    flags: "bcdeghptwx",
-                    valued: "nq",
-                    long_flags: &[
-                        "beep",
-                        "color",
-                        "no-color",
-                        "differences",
-                        "errexit",
-                        "chgexit",
-                        "precise",
-                        "no-title",
-                        "no-wrap",
-                        "exec",
-                    ],
-                    long_valued: &["interval", "equexit"],
-                };
-                let spec = if name == "eval" {
-                    rules::Spec::NONE
-                } else {
-                    WATCH
-                };
-                match rules::after_options(args, &spec) {
-                    Some(script) => {
-                        if name == "watch" && !prefix::wrapper_options_known(&name, args, script) {
-                            self.incomplete();
-                        }
-                        self.text(&join(script), depth + 1)
-                    }
-                    None => Some(Danger::Opaque),
-                }
-            }
+            "eval" | "watch" => self.eval_or_watch(name, args, depth),
             "iex" | "invoke-expression" => Some(Danger::PipedScript),
             "source" | "." => args
                 .first()
@@ -414,7 +355,7 @@ impl Analyzer {
                 None
             }
             "sh" | "bash" | "zsh" | "dash" | "ksh" | "mksh" | "ash" | "fish" | "csh" | "tcsh" => {
-                self.shell(&name, args, piped, depth)
+                self.shell(name, args, piped, depth)
             }
             "pwsh" | "powershell" => self.powershell(args, piped, depth),
             "cmd" => self.cmd(args, piped, depth),
@@ -425,37 +366,55 @@ impl Analyzer {
                 self.incomplete();
                 self.script(args, depth).or(Some(Danger::Opaque))
             }
-            "if" | "for" if windows::control_flow(&name, args) => self.opaque(),
+            "if" | "for" if windows::control_flow(name, args) => self.opaque(),
             "python" | "python2" | "python3" | "py" | "perl" | "ruby" | "node" | "php" | "lua" => {
                 let script = args.iter().find(|word| !word.text.starts_with('-'));
                 let stdin = script.is_none_or(|word| word.text == "-");
                 (args.iter().any(|word| word.dynamic) || (piped && stdin))
                     .then_some(Danger::PipedScript)
             }
-            _ => {
-                if let Some(rest) = wrapped {
-                    match rest {
-                        Some(rest) => self.words(rest, piped, depth + 1),
-                        None => Some(Danger::Opaque),
-                    }
-                } else if let Some(danger) = rules::danger(&name, args, piped) {
-                    Some(danger)
-                } else {
-                    targets::write_targets(&name, args)
-                        .iter()
-                        .any(|target| self.outside_word(target))
-                        .then_some(Danger::OutsideWorkspace)
-                }
-            }
-        };
-        if matches!(result, Some(Danger::Opaque | Danger::PipedScript))
-            || (transparent
-                && before.is_some()
-                && before == self.reading.as_ref().map(CommandReading::len))
-        {
-            self.incomplete();
+            _ => self.fallback_command(name, args, wrapped, piped, depth),
         }
-        result
+    }
+
+    fn eval_or_watch(&mut self, name: &str, args: &[Word], depth: usize) -> Option<Danger> {
+        let spec = if name == "eval" {
+            rules::Spec::NONE
+        } else {
+            WATCH_SPEC
+        };
+        match rules::after_options(args, &spec) {
+            Some(script) => {
+                if name == "watch" && !prefix::wrapper_options_known(name, args, script) {
+                    self.incomplete();
+                }
+                self.text(&join(script), depth + 1)
+            }
+            None => Some(Danger::Opaque),
+        }
+    }
+
+    fn fallback_command(
+        &mut self,
+        name: &str,
+        args: &[Word],
+        wrapped: Option<Option<&[Word]>>,
+        piped: bool,
+        depth: usize,
+    ) -> Option<Danger> {
+        if let Some(rest) = wrapped {
+            match rest {
+                Some(rest) => self.words(rest, piped, depth + 1),
+                None => Some(Danger::Opaque),
+            }
+        } else if let Some(danger) = rules::danger(name, args, piped) {
+            Some(danger)
+        } else {
+            targets::write_targets(name, args)
+                .iter()
+                .any(|target| self.outside_word(target))
+                .then_some(Danger::OutsideWorkspace)
+        }
     }
 
     /// GNU `env`: assignments and known options, then the command. `-S`
@@ -712,7 +671,6 @@ impl Analyzer {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn powershell(&mut self, args: &[Word], piped: bool, depth: usize) -> Option<Danger> {
         let mut index = 0;
         while let Some(word) = args.get(index) {
@@ -730,22 +688,7 @@ impl Analyzer {
                 return Some(Danger::Opaque);
             }
             if !key.is_empty() && "command".starts_with(key) {
-                // `-Command:x y` runs `x y`: the inline value and every later word.
-                let original = inline
-                    .and(word.text.split_once(':'))
-                    .map(|(_, value)| value);
-                let mut script: Vec<Word> = original
-                    .map(|value| Word {
-                        text: value.to_owned(),
-                        dynamic: word.dynamic,
-                    })
-                    .into_iter()
-                    .collect();
-                script.extend_from_slice(&args[index + 1..]);
-                if script.len() == 1 && script[0].text == "-" {
-                    return piped.then_some(Danger::PipedScript);
-                }
-                return self.script(&script, depth);
+                return self.powershell_command(word, inline, &args[index + 1..], piped, depth);
             }
             if !key.is_empty() && "file".starts_with(key) {
                 let file = args.get(index + 1);
@@ -753,70 +696,14 @@ impl Analyzer {
                     || (piped && file.is_none_or(|word| word.text == "-")))
                 .then_some(Danger::PipedScript);
             }
-            // A parameter may be abbreviated. Any prefix of a value-taking
-            // name takes a value, so a value is never read as the command;
-            // a parameter that names nothing known asks.
-            const VALUED: &[&str] = &[
-                "executionpolicy",
-                "ep",
-                "ex",
-                "workingdirectory",
-                "wd",
-                "windowstyle",
-                "w",
-                "version",
-                "v",
-                "outputformat",
-                "of",
-                "inputformat",
-                "if",
-                "configurationname",
-                "configurationfile",
-                "settingsfile",
-                "psconsolefile",
-                "custompipename",
-            ];
-            const FLAGS: &[&str] = &[
-                "noprofile",
-                "nop",
-                "noninteractive",
-                "nologo",
-                "noexit",
-                "sta",
-                "mta",
-                "login",
-                "l",
-                "interactive",
-                "noprofileloadtime",
-                "help",
-                "?",
-            ];
             // `-` alone reads the script from stdin.
             if key.is_empty() {
                 index += 1;
                 continue;
             }
-            let takes_value = VALUED
-                .iter()
-                .any(|name| *name == key || (key.len() >= 2 && name.starts_with(key)));
-            if !prefix::powershell_option_known(key, VALUED) {
-                self.incomplete();
-            }
-            if !takes_value
-                && !FLAGS
-                    .iter()
-                    .any(|name| *name == key || (key.len() >= 3 && name.starts_with(key)))
-            {
+            let Some(takes_value) = self.powershell_option(key, word, args.get(index + 1)) else {
                 return Some(Danger::Opaque);
-            }
-            if key == "wd" || (key.len() >= 2 && "workingdirectory".starts_with(key)) {
-                let original = word.text.split_once(':').map(|(_, value)| value);
-                let directory =
-                    original.or_else(|| args.get(index + 1).map(|next| next.text.as_str()));
-                if directory.is_none_or(|directory| self.outside(directory)) {
-                    self.outside_cwd = true;
-                }
-            }
+            };
             index += if takes_value && inline.is_none() {
                 2
             } else {
@@ -824,6 +711,56 @@ impl Analyzer {
             };
         }
         piped.then_some(Danger::PipedScript)
+    }
+
+    fn powershell_command(
+        &mut self,
+        word: &Word,
+        inline: Option<&str>,
+        rest: &[Word],
+        piped: bool,
+        depth: usize,
+    ) -> Option<Danger> {
+        // `-Command:x y` runs `x y`: the inline value and every later word.
+        let original = inline
+            .and(word.text.split_once(':'))
+            .map(|(_, value)| value);
+        let mut script: Vec<Word> = original
+            .map(|value| Word {
+                text: value.to_owned(),
+                dynamic: word.dynamic,
+            })
+            .into_iter()
+            .collect();
+        script.extend_from_slice(rest);
+        if script.len() == 1 && script[0].text == "-" {
+            return piped.then_some(Danger::PipedScript);
+        }
+        self.script(&script, depth)
+    }
+
+    fn powershell_option(&mut self, key: &str, word: &Word, next: Option<&Word>) -> Option<bool> {
+        let takes_value = POWERSHELL_VALUED
+            .iter()
+            .any(|name| *name == key || (key.len() >= 2 && name.starts_with(key)));
+        if !prefix::powershell_option_known(key, POWERSHELL_VALUED) {
+            self.incomplete();
+        }
+        if !takes_value
+            && !POWERSHELL_FLAGS
+                .iter()
+                .any(|name| *name == key || (key.len() >= 3 && name.starts_with(key)))
+        {
+            return None;
+        }
+        if key == "wd" || (key.len() >= 2 && "workingdirectory".starts_with(key)) {
+            let original = word.text.split_once(':').map(|(_, value)| value);
+            let directory = original.or_else(|| next.map(|next| next.text.as_str()));
+            if directory.is_none_or(|directory| self.outside(directory)) {
+                self.outside_cwd = true;
+            }
+        }
+        Some(takes_value)
     }
 
     fn outside_word(&self, word: &Word) -> bool {
@@ -897,6 +834,131 @@ fn is_assignment(word: &str) -> bool {
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             && !name.starts_with(|c: char| c.is_ascii_digit())
     })
+}
+
+const WATCH_SPEC: rules::Spec = rules::Spec {
+    flags: "bcdeghptwx",
+    valued: "nq",
+    long_flags: &[
+        "beep",
+        "color",
+        "no-color",
+        "differences",
+        "errexit",
+        "chgexit",
+        "precise",
+        "no-title",
+        "no-wrap",
+        "exec",
+    ],
+    long_valued: &["interval", "equexit"],
+};
+
+// A parameter may be abbreviated. Any prefix of a value-taking
+// name takes a value, so a value is never read as the command;
+// a parameter that names nothing known asks.
+const POWERSHELL_VALUED: &[&str] = &[
+    "executionpolicy",
+    "ep",
+    "ex",
+    "workingdirectory",
+    "wd",
+    "windowstyle",
+    "w",
+    "version",
+    "v",
+    "outputformat",
+    "of",
+    "inputformat",
+    "if",
+    "configurationname",
+    "configurationfile",
+    "settingsfile",
+    "psconsolefile",
+    "custompipename",
+];
+
+const POWERSHELL_FLAGS: &[&str] = &[
+    "noprofile",
+    "nop",
+    "noninteractive",
+    "nologo",
+    "noexit",
+    "sta",
+    "mta",
+    "login",
+    "l",
+    "interactive",
+    "noprofileloadtime",
+    "help",
+    "?",
+];
+
+fn has_opaque_program(first: &Word) -> bool {
+    first.dynamic
+        || (!matches!(first.text.as_str(), "[" | "!")
+            && first.text.contains(['$', '%', '!', '*', '?', '[']))
+        || windows::attached_command(&first.text)
+}
+
+fn is_script_or_control_flow(name: &str) -> bool {
+    matches!(
+        name,
+        "source"
+            | "."
+            | "python"
+            | "python2"
+            | "python3"
+            | "py"
+            | "perl"
+            | "ruby"
+            | "node"
+            | "php"
+            | "lua"
+            | "if"
+            | "then"
+            | "elif"
+            | "else"
+            | "fi"
+            | "for"
+            | "while"
+            | "until"
+            | "do"
+            | "done"
+            | "case"
+            | "esac"
+            | "function"
+            | "select"
+            | "foreach"
+            | "switch"
+            | "try"
+            | "catch"
+            | "finally"
+            | "trap"
+    )
+}
+
+fn is_transparent_wrapper(name: &str) -> bool {
+    matches!(
+        name,
+        "env"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "dash"
+            | "ksh"
+            | "mksh"
+            | "ash"
+            | "fish"
+            | "csh"
+            | "tcsh"
+            | "pwsh"
+            | "powershell"
+            | "cmd"
+            | "eval"
+            | "watch"
+            | "xargs"
+    )
 }
 
 fn join(words: &[Word]) -> String {

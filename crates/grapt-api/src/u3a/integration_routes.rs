@@ -241,8 +241,13 @@ enum Operation {
     OAuthCancel,
 }
 
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
+struct IntegrationContext {
+    owner: Arc<dyn IntegrationApplicationPort>,
+    principal: SealedPrincipal,
+    id: IntegrationIdDto,
+    query: ProjectCurrentLocationQueryDto,
+}
+
 async fn handle(
     owner: Arc<dyn IntegrationApplicationPort>,
     operation: Operation,
@@ -259,154 +264,221 @@ async fn handle(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let query = match super::query::project_current(request.uri().query()) {
-        Ok(query) => query,
-        Err(_) => return super::routes::invalid_request_response("invalid integration location"),
+    let Ok(query) = super::query::project_current(request.uri().query()) else {
+        return super::routes::invalid_request_response("invalid integration location");
     };
-    if matches!(operation, Operation::AuthenticationStatus) {
-        return response(owner.authentication_status(principal, query).await);
-    }
-    if matches!(operation, Operation::List) {
-        return response(owner.list(principal, query).await);
-    }
-    let id = request
-        .uri()
-        .path()
-        .strip_prefix("/api/integration/")
-        .and_then(|path| path.split('/').next())
-        .and_then(|id| super::query::percent_decode(id).ok())
-        .and_then(|id| IntegrationIdDto::try_new(id).ok());
-    let Some(id) = id else {
-        return super::routes::invalid_request_response("invalid integration identity");
-    };
-    if matches!(operation, Operation::Get) {
-        return response(owner.get(principal, id, query).await);
-    }
-    if matches!(operation, Operation::Command) {
-        let body = match super::routes::request_body::body::<
-            super::IntegrationCommandConnectRequestDto,
-        >(request)
-        .await
-        {
-            Ok(body) => body,
-            Err(response) => return response,
-        };
-        return response(owner.connect_command(principal, id, query, body).await);
-    }
-    if matches!(
-        operation,
-        Operation::CommandStatus | Operation::CommandCancel
-    ) {
-        let attempt = request
-            .uri()
-            .path()
-            .split('/')
-            .nth(6)
-            .and_then(|raw| super::query::percent_decode(raw).ok())
-            .and_then(|raw| super::DtoString::try_new(raw).ok())
-            .map(IntegrationAttemptIdDto::new);
-        let Some(attempt) = attempt else {
-            return super::routes::invalid_request_response("invalid command attempt identity");
-        };
-        return if matches!(operation, Operation::CommandStatus) {
-            response(owner.command_status(principal, id, query, attempt).await)
-        } else {
-            no_content(owner.cancel_command(principal, id, query, attempt).await)
-        };
-    }
-    let connection = if matches!(
-        operation,
-        Operation::Environment | Operation::Key | Operation::OAuth
-    ) {
-        // A pre-rename CLI still names its target with the legacy header.
-        let mut named = None;
-        for name in [CONNECTION_HEADER, LEGACY_CONNECTION_HEADER] {
-            let values = request.headers().get_all(name);
-            let mut values = values.iter();
-            let first = values.next();
-            if values.next().is_some() {
-                return super::routes::invalid_request_response("duplicate connection identity");
-            }
-            let Some(value) = first else {
-                continue;
-            };
-            let Some(value) = value
-                .to_str()
-                .ok()
-                .and_then(|value| super::connection_target(value).ok())
-            else {
-                return super::routes::invalid_request_response("invalid connection identity");
-            };
-            match &named {
-                Some(earlier) if *earlier != value => {
-                    return super::routes::invalid_request_response(
-                        "conflicting connection identity",
-                    )
-                }
-                Some(_) => {}
-                None => named = Some(value),
-            }
+    match operation {
+        Operation::AuthenticationStatus => {
+            return response(owner.authentication_status(principal, query).await);
         }
-        named
-    } else {
-        None
+        Operation::List => return response(owner.list(principal, query).await),
+        _ => {}
+    }
+    let id = match parse_integration_id(request.uri().path()) {
+        Ok(id) => id,
+        Err(message) => return super::routes::invalid_request_response(message),
     };
-    if matches!(operation, Operation::Environment) {
-        let body = match super::routes::request_body::body::<
-            super::IntegrationEnvironmentConnectRequestDto,
-        >(request)
+    let ctx = IntegrationContext {
+        owner,
+        principal,
+        id,
+        query,
+    };
+    match operation {
+        Operation::Get => response(ctx.owner.get(ctx.principal, ctx.id, ctx.query).await),
+        Operation::Command => handle_command_connect(ctx, request).await,
+        Operation::CommandStatus | Operation::CommandCancel => {
+            handle_command_attempt(ctx, operation, request.uri().path()).await
+        }
+        Operation::Environment | Operation::Key | Operation::OAuth => {
+            handle_connect(ctx, operation, request).await
+        }
+        Operation::OAuthStatus
+        | Operation::OAuthComplete
+        | Operation::OAuthCancel
+        | Operation::OAuthChallenge => handle_oauth_attempt(ctx, operation, request).await,
+        Operation::AuthenticationStatus | Operation::List => {
+            super::routes::invalid_request_response("invalid integration operation")
+        }
+    }
+}
+
+fn parse_integration_id(path: &str) -> Result<IntegrationIdDto, &'static str> {
+    path.strip_prefix("/api/integration/")
+        .and_then(|rest| rest.split('/').next())
+        .and_then(|raw| super::query::percent_decode(raw).ok())
+        .and_then(|raw| IntegrationIdDto::try_new(raw).ok())
+        .ok_or("invalid integration identity")
+}
+
+fn parse_attempt_id(
+    path: &str,
+    error_message: &'static str,
+) -> Result<IntegrationAttemptIdDto, &'static str> {
+    path.split('/')
+        .nth(6)
+        .and_then(|raw| super::query::percent_decode(raw).ok())
+        .and_then(|raw| super::DtoString::try_new(raw).ok())
+        .map(IntegrationAttemptIdDto::new)
+        .ok_or(error_message)
+}
+
+fn parse_connection_header(
+    headers: &axum::http::HeaderMap,
+) -> Result<Option<super::DtoString>, &'static str> {
+    // A pre-rename CLI still names its target with the legacy header.
+    let mut named = None;
+    for name in [CONNECTION_HEADER, LEGACY_CONNECTION_HEADER] {
+        let mut values = headers.get_all(name).iter();
+        let first = values.next();
+        if values.next().is_some() {
+            return Err("duplicate connection identity");
+        }
+        let Some(value) = first else {
+            continue;
+        };
+        let Some(value) = value
+            .to_str()
+            .ok()
+            .and_then(|raw| super::connection_target(raw).ok())
+        else {
+            return Err("invalid connection identity");
+        };
+        match &named {
+            Some(earlier) if *earlier != value => {
+                return Err("conflicting connection identity");
+            }
+            Some(_) => {}
+            None => named = Some(value),
+        }
+    }
+    Ok(named)
+}
+
+async fn handle_command_connect(ctx: IntegrationContext, request: Request<Body>) -> Response {
+    let body =
+        match super::routes::request_body::body::<super::IntegrationCommandConnectRequestDto>(
+            request,
+        )
         .await
         {
             Ok(body) => body,
-            Err(response) => return response,
+            Err(err_response) => return err_response,
         };
-        return no_content(
-            owner
-                .connect_environment(principal, id, query, body, connection)
+    response(
+        ctx.owner
+            .connect_command(ctx.principal, ctx.id, ctx.query, body)
+            .await,
+    )
+}
+
+async fn handle_command_attempt(
+    ctx: IntegrationContext,
+    operation: Operation,
+    path: &str,
+) -> Response {
+    let attempt = match parse_attempt_id(path, "invalid command attempt identity") {
+        Ok(attempt) => attempt,
+        Err(message) => return super::routes::invalid_request_response(message),
+    };
+    if matches!(operation, Operation::CommandStatus) {
+        response(
+            ctx.owner
+                .command_status(ctx.principal, ctx.id, ctx.query, attempt)
                 .await,
-        );
+        )
+    } else {
+        no_content(
+            ctx.owner
+                .cancel_command(ctx.principal, ctx.id, ctx.query, attempt)
+                .await,
+        )
     }
-    if matches!(operation, Operation::OAuth) {
-        let body =
-            match super::routes::request_body::body::<IntegrationOAuthConnectRequestDto>(request)
-                .await
+}
+
+async fn handle_connect(
+    ctx: IntegrationContext,
+    operation: Operation,
+    request: Request<Body>,
+) -> Response {
+    let connection = match parse_connection_header(request.headers()) {
+        Ok(connection) => connection,
+        Err(message) => return super::routes::invalid_request_response(message),
+    };
+    match operation {
+        Operation::Environment => {
+            let body = match super::routes::request_body::body::<
+                super::IntegrationEnvironmentConnectRequestDto,
+            >(request)
+            .await
             {
                 Ok(body) => body,
-                Err(response) => return response,
+                Err(err_response) => return err_response,
             };
-        return response(
-            owner
-                .connect_oauth(principal, id, query, body, connection)
-                .await,
-        );
+            no_content(
+                ctx.owner
+                    .connect_environment(ctx.principal, ctx.id, ctx.query, body, connection)
+                    .await,
+            )
+        }
+        Operation::OAuth => {
+            let body = match super::routes::request_body::body::<IntegrationOAuthConnectRequestDto>(
+                request,
+            )
+            .await
+            {
+                Ok(body) => body,
+                Err(err_response) => return err_response,
+            };
+            response(
+                ctx.owner
+                    .connect_oauth(ctx.principal, ctx.id, ctx.query, body, connection)
+                    .await,
+            )
+        }
+        _ => {
+            let body =
+                match super::routes::request_body::body::<IntegrationKeyConnectRequestDto>(request)
+                    .await
+                {
+                    Ok(body) => body,
+                    Err(err_response) => return err_response,
+                };
+            no_content(
+                ctx.owner
+                    .connect_key(ctx.principal, ctx.id, ctx.query, body, connection)
+                    .await,
+            )
+        }
     }
-    if matches!(
-        operation,
-        Operation::OAuthStatus
-            | Operation::OAuthComplete
-            | Operation::OAuthCancel
-            | Operation::OAuthChallenge
-    ) {
-        let attempt = request
-            .uri()
-            .path()
-            .split('/')
-            .nth(6)
-            .and_then(|raw| super::query::percent_decode(raw).ok())
-            .and_then(|raw| super::DtoString::try_new(raw).ok())
-            .map(IntegrationAttemptIdDto::new);
-        let Some(attempt) = attempt else {
-            return super::routes::invalid_request_response("invalid OAuth attempt identity");
-        };
-        if matches!(operation, Operation::OAuthChallenge) {
-            return response(owner.oauth_challenge(principal, id, query, attempt).await);
-        }
-        if matches!(operation, Operation::OAuthStatus) {
-            return response(owner.oauth_status(principal, id, query, attempt).await);
-        }
-        let outcome = if matches!(operation, Operation::OAuthCancel) {
-            owner.cancel_oauth(principal, id, query, attempt).await
-        } else {
+}
+
+async fn handle_oauth_attempt(
+    ctx: IntegrationContext,
+    operation: Operation,
+    request: Request<Body>,
+) -> Response {
+    let attempt = match parse_attempt_id(request.uri().path(), "invalid OAuth attempt identity") {
+        Ok(attempt) => attempt,
+        Err(message) => return super::routes::invalid_request_response(message),
+    };
+    match operation {
+        Operation::OAuthChallenge => response(
+            ctx.owner
+                .oauth_challenge(ctx.principal, ctx.id, ctx.query, attempt)
+                .await,
+        ),
+        Operation::OAuthStatus => response(
+            ctx.owner
+                .oauth_status(ctx.principal, ctx.id, ctx.query, attempt)
+                .await,
+        ),
+        Operation::OAuthCancel => no_content(
+            ctx.owner
+                .cancel_oauth(ctx.principal, ctx.id, ctx.query, attempt)
+                .await,
+        ),
+        _ => {
             let body =
                 match super::routes::request_body::body::<IntegrationOAuthCompleteRequestDto>(
                     request,
@@ -414,24 +486,15 @@ async fn handle(
                 .await
                 {
                     Ok(body) => body,
-                    Err(response) => return response,
+                    Err(err_response) => return err_response,
                 };
-            owner
-                .complete_oauth(principal, id, query, attempt, body)
-                .await
-        };
-        return no_content(outcome);
+            no_content(
+                ctx.owner
+                    .complete_oauth(ctx.principal, ctx.id, ctx.query, attempt, body)
+                    .await,
+            )
+        }
     }
-    let body =
-        match super::routes::request_body::body::<IntegrationKeyConnectRequestDto>(request).await {
-            Ok(body) => body,
-            Err(response) => return response,
-        };
-    no_content(
-        owner
-            .connect_key(principal, id, query, body, connection)
-            .await,
-    )
 }
 
 fn no_content(result: Result<NoContent, InvalidRequestErrorDto>) -> Response {

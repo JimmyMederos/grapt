@@ -86,12 +86,189 @@ fn type_matches(instance: &Value, expected: &str) -> bool {
     }
 }
 
+fn validate_type(instance: &Value, argument: &Value, path: &str, errors: &mut Vec<String>) {
+    let ok = match argument {
+        Value::String(name) => type_matches(instance, name),
+        Value::Array(names) => names.iter().any(|name| match name.as_str() {
+            Some(name) => type_matches(instance, name),
+            None => panic!("schema `type` array at {path} holds a non-string"),
+        }),
+        other => panic!("schema `type` at {path} is neither string nor array: {other}"),
+    };
+    if !ok {
+        errors.push(format!("{path}: type must be {argument}"));
+    }
+}
+
+fn validate_required(instance: &Value, argument: &Value, path: &str, errors: &mut Vec<String>) {
+    let Some(names) = argument.as_array() else {
+        panic!("schema `required` at {path} is not an array");
+    };
+    if let Some(object) = instance.as_object() {
+        for name in names {
+            let Some(name) = name.as_str() else {
+                panic!("schema `required` at {path} holds a non-string");
+            };
+            if !object.contains_key(name) {
+                errors.push(format!("{path}: missing required property `{name}`"));
+            }
+        }
+    }
+}
+
+fn validate_properties(instance: &Value, argument: &Value, path: &str, errors: &mut Vec<String>) {
+    let Some(properties) = argument.as_object() else {
+        panic!("schema `properties` at {path} is not an object");
+    };
+    if let Some(object) = instance.as_object() {
+        for (name, subschema) in properties {
+            if let Some(child) = object.get(name) {
+                validate(child, subschema, &format!("{path}/{name}"), errors);
+            }
+        }
+    }
+}
+
+fn validate_additional_properties(
+    instance: &Value,
+    argument: &Value,
+    schema: &serde_json::Map<String, Value>,
+    path: &str,
+    errors: &mut Vec<String>,
+) {
+    if argument != &Value::Bool(false) {
+        panic!("schema `additionalProperties` at {path} is not the literal false");
+    }
+    if let Some(object) = instance.as_object() {
+        let declared = schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .map(|properties| properties.keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for name in object.keys() {
+            if !declared.contains(name) {
+                errors.push(format!("{path}: property `{name}` is not permitted"));
+            }
+        }
+    }
+}
+
+fn validate_array_keyword(
+    instance: &Value,
+    keyword: &str,
+    argument: &Value,
+    schema: &serde_json::Map<String, Value>,
+    path: &str,
+    errors: &mut Vec<String>,
+) {
+    match keyword {
+        "items" => {
+            if let Some(array) = instance.as_array() {
+                // With `prefixItems` present, `items` governs the tail.
+                let offset = schema
+                    .get("prefixItems")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                for (index, element) in array.iter().enumerate().skip(offset) {
+                    validate(element, argument, &format!("{path}[{index}]"), errors);
+                }
+            }
+        }
+        "prefixItems" => {
+            let Some(prefix) = argument.as_array() else {
+                panic!("schema `prefixItems` at {path} is not an array");
+            };
+            if let Some(array) = instance.as_array() {
+                for (index, subschema) in prefix.iter().enumerate() {
+                    if let Some(element) = array.get(index) {
+                        validate(element, subschema, &format!("{path}[{index}]"), errors);
+                    }
+                }
+            }
+        }
+        "minItems" | "maxItems" => {
+            let Some(bound) = argument.as_u64() else {
+                panic!("schema `{keyword}` at {path} is not an integer");
+            };
+            if let Some(array) = instance.as_array() {
+                let length = array.len() as u64;
+                let bad = if keyword == "minItems" {
+                    length < bound
+                } else {
+                    length > bound
+                };
+                if bad {
+                    errors.push(format!("{path}: {keyword} is {bound}, found {length}"));
+                }
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn validate_string_keyword(
+    instance: &Value,
+    keyword: &str,
+    argument: &Value,
+    path: &str,
+    errors: &mut Vec<String>,
+) {
+    match keyword {
+        "minLength" => {
+            let Some(bound) = argument.as_u64() else {
+                panic!("schema `minLength` at {path} is not an integer");
+            };
+            if let Some(text) = instance.as_str() {
+                if (text.chars().count() as u64) < bound {
+                    errors.push(format!(
+                        "{path}: minLength is {bound}, found {}",
+                        text.len()
+                    ));
+                }
+            }
+        }
+        "pattern" => {
+            let Some(source) = argument.as_str() else {
+                panic!("schema `pattern` at {path} is not a string");
+            };
+            let expression = match Regex::new(source) {
+                Ok(expression) => expression,
+                Err(error) => panic!("schema `pattern` at {path} does not compile: {error}"),
+            };
+            if let Some(text) = instance.as_str() {
+                if !expression.is_match(text) {
+                    errors.push(format!("{path}: {text:?} does not match /{source}/"));
+                }
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn validate_one_of(instance: &Value, argument: &Value, path: &str, errors: &mut Vec<String>) {
+    let Some(branches) = argument.as_array() else {
+        panic!("schema `oneOf` at {path} is not an array");
+    };
+    let matched = branches
+        .iter()
+        .filter(|branch| {
+            let mut branch_errors = Vec::new();
+            validate(instance, branch, path, &mut branch_errors);
+            branch_errors.is_empty()
+        })
+        .count();
+    if matched != 1 {
+        errors.push(format!(
+            "{path}: exactly one `oneOf` branch must match, {matched} did"
+        ));
+    }
+}
+
 /// Validate `instance` against `schema`, appending human-readable failures.
 ///
 /// Returns nothing; `errors` empty means valid. Every keyword encountered is
 /// either implemented here or panics — see the module note.
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn validate(instance: &Value, schema: &Value, path: &str, errors: &mut Vec<String>) {
     let Some(map) = schema.as_object() else {
         panic!("schema at {path} is not an object");
@@ -102,19 +279,7 @@ fn validate(instance: &Value, schema: &Value, path: &str, errors: &mut Vec<Strin
             continue;
         }
         match keyword.as_str() {
-            "type" => {
-                let ok = match argument {
-                    Value::String(name) => type_matches(instance, name),
-                    Value::Array(names) => names.iter().any(|name| match name.as_str() {
-                        Some(name) => type_matches(instance, name),
-                        None => panic!("schema `type` array at {path} holds a non-string"),
-                    }),
-                    other => panic!("schema `type` at {path} is neither string nor array: {other}"),
-                };
-                if !ok {
-                    errors.push(format!("{path}: type must be {argument}"));
-                }
-            }
+            "type" => validate_type(instance, argument, path, errors),
             "const" => {
                 if instance != argument {
                     errors.push(format!(
@@ -122,137 +287,18 @@ fn validate(instance: &Value, schema: &Value, path: &str, errors: &mut Vec<Strin
                     ));
                 }
             }
-            "required" => {
-                let Some(names) = argument.as_array() else {
-                    panic!("schema `required` at {path} is not an array");
-                };
-                if let Some(object) = instance.as_object() {
-                    for name in names {
-                        let Some(name) = name.as_str() else {
-                            panic!("schema `required` at {path} holds a non-string");
-                        };
-                        if !object.contains_key(name) {
-                            errors.push(format!("{path}: missing required property `{name}`"));
-                        }
-                    }
-                }
-            }
-            "properties" => {
-                let Some(properties) = argument.as_object() else {
-                    panic!("schema `properties` at {path} is not an object");
-                };
-                if let Some(object) = instance.as_object() {
-                    for (name, subschema) in properties {
-                        if let Some(child) = object.get(name) {
-                            validate(child, subschema, &format!("{path}/{name}"), errors);
-                        }
-                    }
-                }
-            }
+            "required" => validate_required(instance, argument, path, errors),
+            "properties" => validate_properties(instance, argument, path, errors),
             "additionalProperties" => {
-                if argument == &Value::Bool(false) {
-                    if let Some(object) = instance.as_object() {
-                        let declared = map
-                            .get("properties")
-                            .and_then(Value::as_object)
-                            .map(|properties| properties.keys().cloned().collect::<Vec<_>>())
-                            .unwrap_or_default();
-                        for name in object.keys() {
-                            if !declared.contains(name) {
-                                errors.push(format!("{path}: property `{name}` is not permitted"));
-                            }
-                        }
-                    }
-                } else {
-                    panic!("schema `additionalProperties` at {path} is not the literal false");
-                }
+                validate_additional_properties(instance, argument, map, path, errors);
             }
-            "items" => {
-                if let Some(array) = instance.as_array() {
-                    // With `prefixItems` present, `items` governs the tail.
-                    let offset = map
-                        .get("prefixItems")
-                        .and_then(Value::as_array)
-                        .map(Vec::len)
-                        .unwrap_or(0);
-                    for (index, element) in array.iter().enumerate().skip(offset) {
-                        validate(element, argument, &format!("{path}[{index}]"), errors);
-                    }
-                }
+            "items" | "prefixItems" | "minItems" | "maxItems" => {
+                validate_array_keyword(instance, keyword, argument, map, path, errors);
             }
-            "prefixItems" => {
-                let Some(prefix) = argument.as_array() else {
-                    panic!("schema `prefixItems` at {path} is not an array");
-                };
-                if let Some(array) = instance.as_array() {
-                    for (index, subschema) in prefix.iter().enumerate() {
-                        if let Some(element) = array.get(index) {
-                            validate(element, subschema, &format!("{path}[{index}]"), errors);
-                        }
-                    }
-                }
+            "minLength" | "pattern" => {
+                validate_string_keyword(instance, keyword, argument, path, errors);
             }
-            "minItems" | "maxItems" => {
-                let Some(bound) = argument.as_u64() else {
-                    panic!("schema `{keyword}` at {path} is not an integer");
-                };
-                if let Some(array) = instance.as_array() {
-                    let length = array.len() as u64;
-                    let bad = if keyword == "minItems" {
-                        length < bound
-                    } else {
-                        length > bound
-                    };
-                    if bad {
-                        errors.push(format!("{path}: {keyword} is {bound}, found {length}"));
-                    }
-                }
-            }
-            "minLength" => {
-                let Some(bound) = argument.as_u64() else {
-                    panic!("schema `minLength` at {path} is not an integer");
-                };
-                if let Some(text) = instance.as_str() {
-                    if (text.chars().count() as u64) < bound {
-                        errors.push(format!(
-                            "{path}: minLength is {bound}, found {}",
-                            text.len()
-                        ));
-                    }
-                }
-            }
-            "pattern" => {
-                let Some(source) = argument.as_str() else {
-                    panic!("schema `pattern` at {path} is not a string");
-                };
-                let expression = match Regex::new(source) {
-                    Ok(expression) => expression,
-                    Err(error) => panic!("schema `pattern` at {path} does not compile: {error}"),
-                };
-                if let Some(text) = instance.as_str() {
-                    if !expression.is_match(text) {
-                        errors.push(format!("{path}: {text:?} does not match /{source}/"));
-                    }
-                }
-            }
-            "oneOf" => {
-                let Some(branches) = argument.as_array() else {
-                    panic!("schema `oneOf` at {path} is not an array");
-                };
-                let matched = branches
-                    .iter()
-                    .filter(|branch| {
-                        let mut branch_errors = Vec::new();
-                        validate(instance, branch, path, &mut branch_errors);
-                        branch_errors.is_empty()
-                    })
-                    .count();
-                if matched != 1 {
-                    errors.push(format!(
-                        "{path}: exactly one `oneOf` branch must match, {matched} did"
-                    ));
-                }
-            }
+            "oneOf" => validate_one_of(instance, argument, path, errors),
             "not" => {
                 let mut inner = Vec::new();
                 validate(instance, argument, path, &mut inner);

@@ -226,7 +226,6 @@ pub fn fork_session_before_call_at_location(
     )
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn fork_at(
     store: &mut EventStore,
     authorities: &DeterministicAuthorities<'_>,
@@ -254,25 +253,7 @@ fn fork_at(
     let mut rows = fork_mail::materialize(store, authorities, parent, rows)?;
     let session = minted_session(authorities)?;
     let created_ms = authorities.now().as_millis();
-    let mut info = seed
-        .get("info")
-        .and_then(Value::as_object)
-        .cloned()
-        .ok_or_else(|| SessionLifecycleError::Corrupt("parent seed info is absent".to_owned()))?;
-    if let Some(placement) = placement {
-        info.insert("directory".to_owned(), json!(placement.directory()));
-        if let Some(workspace) = placement.workspace() {
-            info.insert("workspaceID".to_owned(), json!(workspace.as_str()));
-        } else {
-            info.remove("workspaceID");
-        }
-    }
-    info.insert("id".to_owned(), json!(session.as_str()));
-    info.insert("parentID".to_owned(), json!(parent.as_str()));
-    info.insert(
-        "time".to_owned(),
-        json!({"created": created_ms, "updated": created_ms}),
-    );
+    let seed_data = build_fork_seed_data(&seed, &session, parent, created_ms, placement)?;
     // Frozen `SessionEvent.Forked` v2: `parentSeq` caps the parent history the
     // fork's inherited instructions. Conversation is copied below.
     let fork_data = json!({
@@ -280,14 +261,6 @@ fn fork_at(
         "parentID": parent.as_str(),
         "parentSeq": parent_seq,
     });
-    let seed_data = json!({"sessionID": session.as_str(), "info": info});
-    if serde_json::to_vec(&seed_data)
-        .map_err(|error| SessionLifecycleError::Corrupt(error.to_string()))?
-        .len()
-        > 65536
-    {
-        return Err(SessionLifecycleError::ForkDataTooLong);
-    }
     let messages = minted_messages(&rows, authorities)?;
     for row in &mut rows {
         replace_session(&mut row.data, parent.as_str(), session.as_str());
@@ -347,6 +320,43 @@ fn fork_at(
         parent: parent.clone(),
         copied_rows: rows.len(),
     })
+}
+
+fn build_fork_seed_data(
+    seed: &Value,
+    session: &SessionId,
+    parent: &SessionId,
+    created_ms: i64,
+    placement: Option<&LocationRef>,
+) -> Result<Value, SessionLifecycleError> {
+    let mut info = seed
+        .get("info")
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or_else(|| SessionLifecycleError::Corrupt("parent seed info is absent".to_owned()))?;
+    if let Some(placement) = placement {
+        info.insert("directory".to_owned(), json!(placement.directory()));
+        if let Some(workspace) = placement.workspace() {
+            info.insert("workspaceID".to_owned(), json!(workspace.as_str()));
+        } else {
+            info.remove("workspaceID");
+        }
+    }
+    info.insert("id".to_owned(), json!(session.as_str()));
+    info.insert("parentID".to_owned(), json!(parent.as_str()));
+    info.insert(
+        "time".to_owned(),
+        json!({"created": created_ms, "updated": created_ms}),
+    );
+    let seed_data = json!({"sessionID": session.as_str(), "info": info});
+    if serde_json::to_vec(&seed_data)
+        .map_err(|error| SessionLifecycleError::Corrupt(error.to_string()))?
+        .len()
+        > 65536
+    {
+        return Err(SessionLifecycleError::ForkDataTooLong);
+    }
+    Ok(seed_data)
 }
 
 pub fn delete_session(

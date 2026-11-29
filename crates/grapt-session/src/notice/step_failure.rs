@@ -235,7 +235,6 @@ fn decode(
 }
 /// One advisory append per execution/Step, under the existing elected writer.
 /// The failed Step must already exist; this function cannot settle or resurrect it.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub fn record_step_failure(
     store: &mut EventStore,
     authorities: &DeterministicAuthorities<'_>,
@@ -253,7 +252,6 @@ pub fn record_step_failure(
             return Err("admission diagnostic coordinate is misplaced".into());
         }
     }
-    use rusqlite::OptionalExtension;
     let aggregate = AggregateId::Session(session.clone());
     let writer = store
         .fencing_token(&aggregate)
@@ -264,7 +262,38 @@ pub fn record_step_failure(
     SessionStore::new(&tx)
         .record(session)
         .map_err(|error| error.to_string())?;
-    let terminal: Option<(String, String)> = tx
+    verify_committed_step_failure(&tx, session, step, &diagnostic)?;
+    if let Some(prior) = find_prior_step_failure_notice(&tx, session, execution, step)? {
+        if prior.diagnostic != Some(diagnostic) {
+            return Err("Step failure notice diagnosis changed".into());
+        }
+        return Ok(None);
+    }
+    let data = serde_json::to_value(encode_step_failure_data(
+        session,
+        execution,
+        step,
+        &diagnostic,
+    ))
+    .map_err(|error| error.to_string())?;
+    let position = append_in(&tx, aggregate, writer, authorities, &data)?;
+    tx.commit().map_err(|error| error.to_string())?.discard();
+    Ok(Some(StepFailureNotice {
+        position,
+        execution: execution.clone(),
+        step,
+        diagnostic: Some(diagnostic),
+    }))
+}
+
+fn verify_committed_step_failure(
+    conn: &rusqlite::Connection,
+    session: &SessionId,
+    step: StepNumber,
+    diagnostic: &StepFailureDiagnostic,
+) -> Result<(), String> {
+    use rusqlite::OptionalExtension;
+    let terminal: Option<(String, String)> = conn
         .query_row(
             "SELECT type, CASE WHEN length(CAST(data AS BLOB)) <= 4096 THEN data END
          FROM event WHERE aggregate_family='session' AND aggregate_id=?1
@@ -315,7 +344,17 @@ pub fn record_step_failure(
     if !agrees {
         return Err("diagnosis does not match the committed failure".into());
     }
-    let prior: Option<(String, i64, i64, String)> = tx
+    Ok(())
+}
+
+fn find_prior_step_failure_notice(
+    conn: &rusqlite::Connection,
+    session: &SessionId,
+    execution: &ExecutionId,
+    step: StepNumber,
+) -> Result<Option<StepFailureNotice>, String> {
+    use rusqlite::OptionalExtension;
+    let prior: Option<(String, i64, i64, String)> = conn
         .query_row(
             "SELECT CASE WHEN length(CAST(id AS BLOB)) <= 256 THEN id END, seq, created,
          CASE WHEN length(CAST(data AS BLOB)) <= ?5 THEN data END FROM event
@@ -333,27 +372,33 @@ pub fn record_step_failure(
         )
         .optional()
         .map_err(|error| error.to_string())?;
-    if let Some((id, seq, created_ms, raw)) = prior {
-        if created_ms < 0 {
-            return Err("notice time is negative".into());
-        }
-        let position = CommittedPosition {
-            event: id
-                .parse()
-                .map_err(|error: grapt_types::IdError| error.to_string())?,
-            seq: u64::try_from(seq).map_err(|error| error.to_string())?,
-            created_ms,
-        };
-        let prior = decode(
-            session,
-            position,
-            serde_json::from_str(&raw).map_err(|error| error.to_string())?,
-        )?;
-        if prior.diagnostic != Some(diagnostic) {
-            return Err("Step failure notice diagnosis changed".into());
-        }
+    let Some((id, seq, created_ms, raw)) = prior else {
         return Ok(None);
+    };
+    if created_ms < 0 {
+        return Err("notice time is negative".into());
     }
+    let position = CommittedPosition {
+        event: id
+            .parse()
+            .map_err(|error: grapt_types::IdError| error.to_string())?,
+        seq: u64::try_from(seq).map_err(|error| error.to_string())?,
+        created_ms,
+    };
+    let notice = decode(
+        session,
+        position,
+        serde_json::from_str(&raw).map_err(|error| error.to_string())?,
+    )?;
+    Ok(Some(notice))
+}
+
+fn encode_step_failure_data(
+    session: &SessionId,
+    execution: &ExecutionId,
+    step: StepNumber,
+    diagnostic: &StepFailureDiagnostic,
+) -> Data {
     let (field, code, coordinate, attempts, classes, last_class, resets_at) = match diagnostic {
         StepFailureDiagnostic::Usage(usage) => (
             usage.field_word(),
@@ -401,7 +446,7 @@ pub fn record_step_failure(
             None,
         ),
     };
-    let data = serde_json::to_value(Data {
+    Data {
         session: session.as_str().into(),
         execution: execution.as_str().into(),
         kind: STEP_FAILURE.into(),
@@ -413,16 +458,7 @@ pub fn record_step_failure(
         classes,
         last_class,
         resets_at,
-    })
-    .map_err(|error| error.to_string())?;
-    let position = append_in(&tx, aggregate, writer, authorities, &data)?;
-    tx.commit().map_err(|error| error.to_string())?.discard();
-    Ok(Some(StepFailureNotice {
-        position,
-        execution: execution.clone(),
-        step,
-        diagnostic: Some(diagnostic),
-    }))
+    }
 }
 pub fn step_failure_notices(
     connection: &rusqlite::Connection,

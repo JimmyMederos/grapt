@@ -4,8 +4,30 @@ use super::{lexer::Word, Danger};
 /// Only modeled global options and builtins have a known command boundary.
 /// Config overrides can install aliases; unknown commands can be aliases or
 /// external executables, so neither can support an unasked execution or grant.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn arguments(args: &[Word]) -> Result<&[Word], Danger> {
+    let rest = skip_global_options(args)?;
+    if rest
+        .first()
+        .is_some_and(|word| !is_known_builtin(word.text.as_str()))
+    {
+        return Err(Danger::Opaque);
+    }
+    // These builtins themselves wrap shell commands rather than just Git
+    // arguments. Their executed text cannot form a literal argv grant.
+    if rest
+        .first()
+        .is_some_and(|command| match command.text.as_str() {
+            "submodule" => rest.iter().any(|word| word.text == "foreach"),
+            "bisect" | "rebase" => true,
+            _ => false,
+        })
+    {
+        return Err(Danger::Opaque);
+    }
+    Ok(rest)
+}
+
+fn skip_global_options(args: &[Word]) -> Result<&[Word], Danger> {
     let mut index = 0;
     while let Some(word) = args.get(index) {
         let text = word.text.as_str();
@@ -48,100 +70,86 @@ pub(super) fn arguments(args: &[Word]) -> Result<&[Word], Danger> {
                 .iter()
                 .any(|prefix| text.starts_with(prefix)) =>
             {
-                index += 1
+                index += 1;
             }
             _ => return Err(Danger::Opaque),
         }
     }
-    let rest = &args[index..];
-    if rest.first().is_some_and(|word| {
-        !matches!(
-            word.text.as_str(),
-            "add"
-                | "am"
-                | "apply"
-                | "archive"
-                | "bisect"
-                | "blame"
-                | "branch"
-                | "bundle"
-                | "cat-file"
-                | "check-ignore"
-                | "check-ref-format"
-                | "checkout"
-                | "cherry"
-                | "cherry-pick"
-                | "clean"
-                | "clone"
-                | "commit"
-                | "config"
-                | "describe"
-                | "diff"
-                | "diff-files"
-                | "diff-index"
-                | "diff-tree"
-                | "fetch"
-                | "for-each-ref"
-                | "format-patch"
-                | "fsck"
-                | "gc"
-                | "grep"
-                | "help"
-                | "init"
-                | "log"
-                | "ls-files"
-                | "ls-remote"
-                | "ls-tree"
-                | "merge"
-                | "merge-base"
-                | "mv"
-                | "notes"
-                | "pull"
-                | "push"
-                | "range-diff"
-                | "rebase"
-                | "reflog"
-                | "remote"
-                | "repack"
-                | "reset"
-                | "restore"
-                | "rev-list"
-                | "rev-parse"
-                | "revert"
-                | "rm"
-                | "shortlog"
-                | "show"
-                | "show-ref"
-                | "sparse-checkout"
-                | "stash"
-                | "status"
-                | "submodule"
-                | "switch"
-                | "symbolic-ref"
-                | "tag"
-                | "update-index"
-                | "update-ref"
-                | "verify-commit"
-                | "verify-tag"
-                | "version"
-                | "worktree"
-        )
-    }) {
-        return Err(Danger::Opaque);
-    }
-    // These builtins themselves wrap shell commands rather than just Git
-    // arguments. Their executed text cannot form a literal argv grant.
-    if rest
-        .first()
-        .is_some_and(|command| match command.text.as_str() {
-            "submodule" => rest.iter().any(|word| word.text == "foreach"),
-            "bisect" | "rebase" => true,
-            _ => false,
-        })
-    {
-        return Err(Danger::Opaque);
-    }
-    Ok(rest)
+    Ok(&args[index..])
+}
+
+fn is_known_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "add"
+            | "am"
+            | "apply"
+            | "archive"
+            | "bisect"
+            | "blame"
+            | "branch"
+            | "bundle"
+            | "cat-file"
+            | "check-ignore"
+            | "check-ref-format"
+            | "checkout"
+            | "cherry"
+            | "cherry-pick"
+            | "clean"
+            | "clone"
+            | "commit"
+            | "config"
+            | "describe"
+            | "diff"
+            | "diff-files"
+            | "diff-index"
+            | "diff-tree"
+            | "fetch"
+            | "for-each-ref"
+            | "format-patch"
+            | "fsck"
+            | "gc"
+            | "grep"
+            | "help"
+            | "init"
+            | "log"
+            | "ls-files"
+            | "ls-remote"
+            | "ls-tree"
+            | "merge"
+            | "merge-base"
+            | "mv"
+            | "notes"
+            | "pull"
+            | "push"
+            | "range-diff"
+            | "rebase"
+            | "reflog"
+            | "remote"
+            | "repack"
+            | "reset"
+            | "restore"
+            | "rev-list"
+            | "rev-parse"
+            | "revert"
+            | "rm"
+            | "shortlog"
+            | "show"
+            | "show-ref"
+            | "sparse-checkout"
+            | "stash"
+            | "status"
+            | "submodule"
+            | "switch"
+            | "symbolic-ref"
+            | "tag"
+            | "update-index"
+            | "update-ref"
+            | "verify-commit"
+            | "verify-tag"
+            | "version"
+            | "worktree"
+    )
 }
 
 pub(super) fn danger(args: &[Word]) -> Option<Danger> {

@@ -172,90 +172,130 @@ fn br_execution_work_separates_content_from_other_executions() -> TestResult {
     Ok(())
 }
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn br_execution_rows_and_refusals_match_before_selection() -> TestResult {
-    let session: SessionId = "ses_br_execution".parse()?;
-    let execution = ExecutionId::new("exe_target").ok_or("fixture execution id invalid")?;
-    for case in [
-        "absent",
-        "start",
-        "success",
-        "failure",
-        "future",
-        "interrupt",
-        "terminal-first",
-        "duplicate-start",
-        "third",
-        "foreign-session",
-        "malformed",
-        "oversized",
-        "empty-failure",
-        "missing-failure",
-        "error-on-success",
-        "bad-interrupt",
-        "extra-field",
-    ] {
-        let conn = fixture()?;
+const EXECUTION_READ_CASES: &[&str] = &[
+    "absent",
+    "start",
+    "success",
+    "failure",
+    "future",
+    "interrupt",
+    "terminal-first",
+    "duplicate-start",
+    "third",
+    "foreign-session",
+    "malformed",
+    "oversized",
+    "empty-failure",
+    "missing-failure",
+    "error-on-success",
+    "bad-interrupt",
+    "extra-field",
+];
+
+fn execution_case_payload(
+    case: &str,
+    session: &SessionId,
+    execution: &ExecutionId,
+) -> (&'static str, String) {
+    match case {
+        "absent" | "start" => ("session.message.created.1", "not-json".to_owned()),
+        "failure" | "future" => (
+            "session.execution.failed.1",
+            json!({"sessionID": session.as_str(), "executionID": execution.as_str(), "error": {"type": "FutureFailure", "message": "future vocabulary survives"}}).to_string(),
+        ),
+        "empty-failure" => (
+            "session.execution.failed.1",
+            json!({"sessionID": session.as_str(), "executionID": execution.as_str(), "error": {"type": "FutureFailure", "message": ""}}).to_string(),
+        ),
+        "interrupt" | "bad-interrupt" => (
+            "session.execution.interrupted.1",
+            json!({"sessionID": session.as_str(), "executionID": execution.as_str(), "reason": if case == "interrupt" { "shutdown" } else { "invented" }}).to_string(),
+        ),
+        "missing-failure" => ("session.execution.failed.1", data("exe_target")),
+        "error-on-success" => (
+            "session.execution.succeeded.1",
+            json!({"sessionID": session.as_str(), "executionID": execution.as_str(), "error": {"type": "wrong", "message": "present"}}).to_string(),
+        ),
+        "duplicate-start" => ("session.execution.started.1", data("exe_target")),
+        "foreign-session" => (
+            "session.execution.succeeded.1",
+            json!({"sessionID": "ses_wrong", "executionID": execution.as_str()}).to_string(),
+        ),
+        "malformed" => ("session.execution.started.1", "not-json".to_owned()),
+        "oversized" => (
+            "session.execution.failed.1",
+            json!({"sessionID": session.as_str(), "executionID": execution.as_str(), "error": {"type": "large", "message": "x".repeat(5000)}}).to_string(),
+        ),
+        "extra-field" => (
+            "session.execution.succeeded.1",
+            json!({"sessionID": session.as_str(), "executionID": execution.as_str(), "unexpected": 1}).to_string(),
+        ),
+        _ => ("session.execution.succeeded.1", data("exe_target")),
+    }
+}
+
+fn seed_execution_case(
+    conn: &Connection,
+    case: &str,
+    session: &SessionId,
+    execution: &ExecutionId,
+) -> TestResult {
+    row(
+        conn,
+        "session",
+        "ses_other",
+        0,
+        "session.execution.started.1",
+        &data("exe_target"),
+    )?;
+    row(
+        conn,
+        "campaign",
+        "ses_br_execution",
+        0,
+        "session.execution.started.1",
+        "ignored",
+    )?;
+    row(
+        conn,
+        "session",
+        "ses_br_execution",
+        0,
+        "session.message.created.1",
+        "not-json",
+    )?;
+    if case != "absent" && case != "terminal-first" && case != "malformed" {
         row(
-            &conn,
+            conn,
             "session",
-            "ses_other",
-            0,
+            "ses_br_execution",
+            1,
             "session.execution.started.1",
             &data("exe_target"),
         )?;
+    }
+    let (kind, payload) = execution_case_payload(case, session, execution);
+    row(conn, "session", "ses_br_execution", 2, kind, &payload)?;
+    if case == "third" {
         row(
-            &conn,
-            "campaign",
-            "ses_br_execution",
-            0,
-            "session.execution.started.1",
-            "ignored",
-        )?;
-        row(
-            &conn,
+            conn,
             "session",
             "ses_br_execution",
-            0,
-            "session.message.created.1",
-            "not-json",
+            3,
+            "session.execution.failed.1",
+            &data("exe_target"),
         )?;
-        if case != "absent" && case != "terminal-first" && case != "malformed" {
-            row(
-                &conn,
-                "session",
-                "ses_br_execution",
-                1,
-                "session.execution.started.1",
-                &data("exe_target"),
-            )?;
-        }
-        let (kind, payload) = match case {
-            "absent" | "start" => ("session.message.created.1", "not-json".to_owned()),
-            "failure" | "future" => ("session.execution.failed.1", json!({"sessionID":session.as_str(), "executionID":execution.as_str(), "error":{"type":"FutureFailure", "message":"future vocabulary survives"}}).to_string()),
-            "empty-failure" => ("session.execution.failed.1", json!({"sessionID":session.as_str(), "executionID":execution.as_str(), "error":{"type":"FutureFailure", "message":""}}).to_string()),
-            "interrupt" | "bad-interrupt" => ("session.execution.interrupted.1", json!({"sessionID":session.as_str(), "executionID":execution.as_str(), "reason": if case == "interrupt" {"shutdown"} else {"invented"}}).to_string()),
-            "missing-failure" => ("session.execution.failed.1", data("exe_target")),
-            "error-on-success" => ("session.execution.succeeded.1", json!({"sessionID":session.as_str(), "executionID":execution.as_str(), "error":{"type":"wrong", "message":"present"}}).to_string()),
-            "duplicate-start" => ("session.execution.started.1", data("exe_target")),
-            "foreign-session" => ("session.execution.succeeded.1", json!({"sessionID":"ses_wrong", "executionID":execution.as_str()}).to_string()),
-            "malformed" => ("session.execution.started.1", "not-json".to_owned()),
-            "oversized" => ("session.execution.failed.1", json!({"sessionID":session.as_str(), "executionID":execution.as_str(), "error":{"type":"large", "message":"x".repeat(5000)}}).to_string()),
-            "extra-field" => ("session.execution.succeeded.1", json!({"sessionID":session.as_str(), "executionID":execution.as_str(), "unexpected":1}).to_string()),
-            _ => ("session.execution.succeeded.1", data("exe_target")),
-        };
-        row(&conn, "session", "ses_br_execution", 2, kind, &payload)?;
-        if case == "third" {
-            row(
-                &conn,
-                "session",
-                "ses_br_execution",
-                3,
-                "session.execution.failed.1",
-                &data("exe_target"),
-            )?;
-        }
+    }
+    Ok(())
+}
+
+#[test]
+fn br_execution_rows_and_refusals_match_before_selection() -> TestResult {
+    let session: SessionId = "ses_br_execution".parse()?;
+    let execution = ExecutionId::new("exe_target").ok_or("fixture execution id invalid")?;
+    for &case in EXECUTION_READ_CASES {
+        let conn = fixture()?;
+        seed_execution_case(&conn, case, &session, &execution)?;
         compared(&conn, execution.as_str())?;
         let observed = read(&conn, &session, &execution);
         if [

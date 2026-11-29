@@ -127,124 +127,137 @@ mod reference_source_tests {
     }
 }
 
-impl<'de> serde::Deserialize<'de> for ReferenceSourceDto {
-    #[expect(clippy::too_many_lines, reason = "legacy")]
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct SourceVisitor;
-        impl<'de> serde::de::Visitor<'de> for SourceVisitor {
-            type Value = ReferenceSourceDto;
+struct ReferenceSourceFields {
+    tag: Option<DtoString>,
+    path: Option<DtoString>,
+    repository: Option<DtoString>,
+    branch: Option<DtoString>,
+    description: Option<DtoString>,
+    hidden: Option<bool>,
+}
 
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a bounded local or Git reference source")
+impl ReferenceSourceFields {
+    fn into_dto<E: serde::de::Error>(self) -> Result<ReferenceSourceDto, E> {
+        let tag = self.tag.ok_or_else(|| E::missing_field("type"))?;
+        let description = self
+            .description
+            .map_or_else(Optional::absent, Optional::present);
+        let hidden = self.hidden.map_or_else(Optional::absent, Optional::present);
+        match tag.as_str() {
+            "local" => {
+                for (present, field) in [
+                    (self.repository.is_some(), "repository"),
+                    (self.branch.is_some(), "branch"),
+                ] {
+                    if present {
+                        return Err(E::unknown_field(
+                            field,
+                            &["type", "path", "description", "hidden"],
+                        ));
+                    }
+                }
+                let path = self.path.ok_or_else(|| E::missing_field("path"))?;
+                Ok(ReferenceSourceDto::Local(Box::new(
+                    ReferenceLocalSourceDto::new(
+                        Required::new(ReferenceLocalType::Local),
+                        Required::new(path),
+                        description,
+                        hidden,
+                    ),
+                )))
             }
+            "git" => {
+                if self.path.is_some() {
+                    return Err(E::unknown_field(
+                        "path",
+                        &["type", "repository", "branch", "description", "hidden"],
+                    ));
+                }
+                let repository = self
+                    .repository
+                    .ok_or_else(|| E::missing_field("repository"))?;
+                Ok(ReferenceSourceDto::Git(Box::new(
+                    ReferenceGitSourceDto::new(
+                        Required::new(ReferenceGitType::Git),
+                        Required::new(repository),
+                        self.branch.map_or_else(Optional::absent, Optional::present),
+                        description,
+                        hidden,
+                    ),
+                )))
+            }
+            other => Err(E::unknown_variant(other, &["local", "git"])),
+        }
+    }
+}
 
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<Self::Value, A::Error> {
-                const FIELDS: &[&str] = &[
-                    "type",
-                    "path",
-                    "repository",
-                    "branch",
-                    "description",
-                    "hidden",
-                ];
-                fn field<'de, A, T>(
-                    map: &mut A,
-                    slot: &mut Option<T>,
-                    name: &'static str,
-                ) -> Result<(), A::Error>
-                where
-                    A: serde::de::MapAccess<'de>,
-                    T: serde::Deserialize<'de>,
-                {
-                    if slot.is_some() {
-                        return Err(<A::Error as serde::de::Error>::duplicate_field(name));
-                    }
-                    *slot = Some(map.next_value()?);
-                    Ok(())
+fn read_unique_field<'de, A, T>(
+    map: &mut A,
+    slot: &mut Option<T>,
+    name: &'static str,
+) -> Result<(), A::Error>
+where
+    A: serde::de::MapAccess<'de>,
+    T: serde::Deserialize<'de>,
+{
+    if slot.is_some() {
+        return Err(<A::Error as serde::de::Error>::duplicate_field(name));
+    }
+    *slot = Some(map.next_value()?);
+    Ok(())
+}
+
+struct ReferenceSourceVisitor;
+
+impl<'de> serde::de::Visitor<'de> for ReferenceSourceVisitor {
+    type Value = ReferenceSourceDto;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a bounded local or Git reference source")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        const FIELDS: &[&str] = &[
+            "type",
+            "path",
+            "repository",
+            "branch",
+            "description",
+            "hidden",
+        ];
+        let mut fields = ReferenceSourceFields {
+            tag: None,
+            path: None,
+            repository: None,
+            branch: None,
+            description: None,
+            hidden: None,
+        };
+        while let Some(key) = map.next_key::<BoundedString<256>>()? {
+            // Capture only the six declared scalar fields, within
+            // their type bounds, before dispatching on a tag that may
+            // occur anywhere in the JSON object.
+            match key.as_str() {
+                "type" => read_unique_field(&mut map, &mut fields.tag, "type")?,
+                "path" => read_unique_field(&mut map, &mut fields.path, "path")?,
+                "repository" => read_unique_field(&mut map, &mut fields.repository, "repository")?,
+                "branch" => read_unique_field(&mut map, &mut fields.branch, "branch")?,
+                "description" => {
+                    read_unique_field(&mut map, &mut fields.description, "description")?
                 }
-                let mut tag: Option<DtoString> = None;
-                let mut path: Option<DtoString> = None;
-                let mut repository: Option<DtoString> = None;
-                let mut branch: Option<DtoString> = None;
-                let mut description: Option<DtoString> = None;
-                let mut hidden: Option<bool> = None;
-                while let Some(key) = map.next_key::<BoundedString<256>>()? {
-                    // Capture only the six declared scalar fields, within
-                    // their type bounds, before dispatching on a tag that may
-                    // occur anywhere in the JSON object.
-                    match key.as_str() {
-                        "type" => field(&mut map, &mut tag, "type")?,
-                        "path" => field(&mut map, &mut path, "path")?,
-                        "repository" => field(&mut map, &mut repository, "repository")?,
-                        "branch" => field(&mut map, &mut branch, "branch")?,
-                        "description" => field(&mut map, &mut description, "description")?,
-                        "hidden" => field(&mut map, &mut hidden, "hidden")?,
-                        other => {
-                            return Err(<A::Error as serde::de::Error>::unknown_field(
-                                other, FIELDS,
-                            ))
-                        }
-                    }
-                }
-                let tag =
-                    tag.ok_or_else(|| <A::Error as serde::de::Error>::missing_field("type"))?;
-                let description = description.map_or_else(Optional::absent, Optional::present);
-                let hidden = hidden.map_or_else(Optional::absent, Optional::present);
-                match tag.as_str() {
-                    "local" => {
-                        for (present, field) in [
-                            (repository.is_some(), "repository"),
-                            (branch.is_some(), "branch"),
-                        ] {
-                            if present {
-                                return Err(<A::Error as serde::de::Error>::unknown_field(
-                                    field,
-                                    &["type", "path", "description", "hidden"],
-                                ));
-                            }
-                        }
-                        let path = path
-                            .ok_or_else(|| <A::Error as serde::de::Error>::missing_field("path"))?;
-                        Ok(ReferenceSourceDto::Local(Box::new(
-                            ReferenceLocalSourceDto::new(
-                                Required::new(ReferenceLocalType::Local),
-                                Required::new(path),
-                                description,
-                                hidden,
-                            ),
-                        )))
-                    }
-                    "git" => {
-                        if path.is_some() {
-                            return Err(<A::Error as serde::de::Error>::unknown_field(
-                                "path",
-                                &["type", "repository", "branch", "description", "hidden"],
-                            ));
-                        }
-                        let repository = repository.ok_or_else(|| {
-                            <A::Error as serde::de::Error>::missing_field("repository")
-                        })?;
-                        Ok(ReferenceSourceDto::Git(Box::new(
-                            ReferenceGitSourceDto::new(
-                                Required::new(ReferenceGitType::Git),
-                                Required::new(repository),
-                                branch.map_or_else(Optional::absent, Optional::present),
-                                description,
-                                hidden,
-                            ),
-                        )))
-                    }
-                    other => Err(<A::Error as serde::de::Error>::unknown_variant(
-                        other,
-                        &["local", "git"],
-                    )),
+                "hidden" => read_unique_field(&mut map, &mut fields.hidden, "hidden")?,
+                other => {
+                    return Err(<A::Error as serde::de::Error>::unknown_field(other, FIELDS));
                 }
             }
         }
-        deserializer.deserialize_map(SourceVisitor)
+        fields.into_dto()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ReferenceSourceDto {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(ReferenceSourceVisitor)
     }
 }
 closed_object! { pub struct ReferenceInfoDto => "Reference.Info" {

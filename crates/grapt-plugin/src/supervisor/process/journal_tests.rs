@@ -477,16 +477,19 @@ fn a_concurrent_reclaim_finds_the_journal_claimed_and_signals_nothing() {
     assert_eq!(report.reclaimed.len(), 1);
 }
 
+#[derive(Default)]
+enum SentinelOutcome {
+    #[default]
+    Succeeds,
+    FailsClean,
+    /// The sentinel step fails without confirming nothing was left.
+    FailsSurviving,
+}
+
 /// A launcher whose steps can fail, recording what it spawned.
 #[derive(Default)]
-#[cfg_attr(
-    not(windows),
-    expect(clippy::struct_excessive_bools, reason = "legacy")
-)]
 struct Steps {
-    sentinel_fails: bool,
-    /// The sentinel step fails without confirming nothing was left.
-    sentinel_survives: bool,
+    sentinel: SentinelOutcome,
     bridge_fails: bool,
     abandon_fails: bool,
     spawned: Vec<&'static str>,
@@ -499,11 +502,20 @@ impl Launcher for Steps {
 
     fn sentinel(&mut self, tag: &str) -> Result<(u32, Recorded), NotLaunched> {
         assert!(tag.starts_with(SENTINEL_TAG));
-        if self.sentinel_fails || self.sentinel_survives {
-            return Err(NotLaunched {
-                error: PluginError::Spawn("sentinel refused".to_owned()),
-                nothing_left: !self.sentinel_survives,
-            });
+        match self.sentinel {
+            SentinelOutcome::Succeeds => {}
+            SentinelOutcome::FailsClean => {
+                return Err(NotLaunched {
+                    error: PluginError::Spawn("sentinel refused".to_owned()),
+                    nothing_left: true,
+                });
+            }
+            SentinelOutcome::FailsSurviving => {
+                return Err(NotLaunched {
+                    error: PluginError::Spawn("sentinel refused".to_owned()),
+                    nothing_left: false,
+                });
+            }
         }
         self.spawned.push("sentinel");
         Ok((
@@ -551,7 +563,7 @@ fn launch_publishes_before_each_spawn_and_cleans_up_every_failed_step() {
     let (scratch, uid) = new_scratch();
     let journal = open_journal(&scratch, uid);
     let mut steps = Steps {
-        sentinel_fails: true,
+        sentinel: SentinelOutcome::FailsClean,
         ..Steps::default()
     };
     assert!(launch(&journal, &mut steps, &World::default(), record(uid, None)).is_err());
@@ -697,7 +709,7 @@ fn a_sentinel_step_that_may_have_left_a_survivor_keeps_its_intent() {
     let (scratch, uid) = new_scratch();
     let journal = open_journal(&scratch, uid);
     let mut steps = Steps {
-        sentinel_survives: true,
+        sentinel: SentinelOutcome::FailsSurviving,
         ..Steps::default()
     };
     assert!(launch(&journal, &mut steps, &World::default(), record(uid, None)).is_err());
@@ -883,7 +895,7 @@ fn every_failed_cleanup_path_keeps_the_record() {
     let cases: [(Steps, World); 3] = [
         (
             Steps {
-                sentinel_survives: true,
+                sentinel: SentinelOutcome::FailsSurviving,
                 ..Steps::default()
             },
             World::default(),

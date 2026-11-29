@@ -78,149 +78,155 @@ impl PermissionPreviewDto {
     }
 }
 
-impl<'de> serde::Deserialize<'de> for PermissionPreviewDto {
-    #[expect(clippy::too_many_lines, reason = "legacy")]
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct PreviewVisitor;
-        impl<'de> serde::de::Visitor<'de> for PreviewVisitor {
-            type Value = PermissionPreviewDto;
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a closed bounded approval preview")
-            }
-            #[expect(clippy::too_many_lines, reason = "legacy")]
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<Self::Value, A::Error> {
-                use serde::de::Error;
-                let mut kind: Option<BoundedString<16>> = None;
-                let mut command: Option<BoundedString<MAX_PERMISSION_PREVIEW_TEXT_BYTES>> = None;
-                let mut cwd: Option<BoundedString<MAX_PERMISSION_PREVIEW_TEXT_BYTES>> = None;
-                let mut shell: Option<BoundedString<MAX_PERMISSION_PREVIEW_TEXT_BYTES>> = None;
-                let mut patch: Option<BoundedString<MAX_PERMISSION_PREVIEW_TEXT_BYTES>> = None;
-                let mut format: Option<PermissionPatchFormatDto> = None;
-                let mut truncated: Option<bool> = None;
-                let mut classifier: Option<BoundedString<128>> = None;
-                let mut reason: Option<BoundedString<256>> = None;
-                const FIELDS: &[&str] = &[
-                    "type",
-                    "command",
-                    "cwd",
-                    "shell",
-                    "patch",
-                    "format",
-                    "truncated",
-                    "classifierVerdict",
-                    "reason",
-                ];
-                macro_rules! field {
-                    ($slot:ident, $name:literal) => {
-                        if $slot
-                            .replace(serde::de::MapAccess::next_value(&mut map)?)
-                            .is_some()
-                        {
-                            return Err(A::Error::duplicate_field($name));
-                        }
-                    };
+#[derive(Default)]
+struct PreviewFields {
+    kind: Option<BoundedString<16>>,
+    command: Option<BoundedString<MAX_PERMISSION_PREVIEW_TEXT_BYTES>>,
+    cwd: Option<BoundedString<MAX_PERMISSION_PREVIEW_TEXT_BYTES>>,
+    shell: Option<BoundedString<MAX_PERMISSION_PREVIEW_TEXT_BYTES>>,
+    patch: Option<BoundedString<MAX_PERMISSION_PREVIEW_TEXT_BYTES>>,
+    format: Option<PermissionPatchFormatDto>,
+    truncated: Option<bool>,
+    classifier: Option<BoundedString<128>>,
+    reason: Option<BoundedString<256>>,
+}
+
+impl PreviewFields {
+    fn into_dto<E: serde::de::Error>(mut self) -> Result<PermissionPreviewDto, E> {
+        let kind = self.kind.take().ok_or_else(|| E::missing_field("type"))?;
+        match kind.as_str() {
+            "shell" => self.into_shell(),
+            "patch" => self.into_patch(),
+            "unavailable" => self.into_unavailable(),
+            unknown => Err(E::unknown_variant(
+                unknown,
+                &["shell", "patch", "unavailable"],
+            )),
+        }
+    }
+
+    fn into_shell<E: serde::de::Error>(self) -> Result<PermissionPreviewDto, E> {
+        if self.patch.is_some() || self.format.is_some() || self.reason.is_some() {
+            return Err(E::custom("field does not belong to a shell preview"));
+        }
+        Ok(PermissionPreviewDto::Shell(Box::new(
+            PermissionShellPreviewDto::new(
+                Required::new(PermissionShellPreviewDtoType::Shell),
+                Required::new(self.command.ok_or_else(|| E::missing_field("command"))?),
+                Required::new(self.cwd.ok_or_else(|| E::missing_field("cwd"))?),
+                Required::new(self.shell.ok_or_else(|| E::missing_field("shell"))?),
+                Required::new(
+                    self.truncated
+                        .ok_or_else(|| E::missing_field("truncated"))?,
+                ),
+                self.classifier
+                    .map_or_else(Optional::absent, Optional::present),
+            ),
+        )))
+    }
+
+    fn into_patch<E: serde::de::Error>(self) -> Result<PermissionPreviewDto, E> {
+        if self.command.is_some()
+            || self.cwd.is_some()
+            || self.shell.is_some()
+            || self.classifier.is_some()
+            || self.reason.is_some()
+        {
+            return Err(E::custom("field does not belong to a patch preview"));
+        }
+        Ok(PermissionPreviewDto::Patch(Box::new(
+            PermissionPatchPreviewDto::new(
+                Required::new(PermissionPatchPreviewDtoType::Patch),
+                Required::new(self.format.ok_or_else(|| E::missing_field("format"))?),
+                Required::new(self.patch.ok_or_else(|| E::missing_field("patch"))?),
+                Required::new(
+                    self.truncated
+                        .ok_or_else(|| E::missing_field("truncated"))?,
+                ),
+            ),
+        )))
+    }
+
+    fn into_unavailable<E: serde::de::Error>(self) -> Result<PermissionPreviewDto, E> {
+        if self.command.is_some()
+            || self.cwd.is_some()
+            || self.shell.is_some()
+            || self.patch.is_some()
+            || self.format.is_some()
+            || self.classifier.is_some()
+            || self.truncated.is_some()
+        {
+            return Err(E::custom("field does not belong to an unavailable preview"));
+        }
+        Ok(PermissionPreviewDto::Unavailable(Box::new(
+            PermissionUnavailablePreviewDto::new(
+                Required::new(PermissionUnavailablePreviewDtoType::Unavailable),
+                Required::new(self.reason.ok_or_else(|| E::missing_field("reason"))?),
+            ),
+        )))
+    }
+}
+
+fn read_preview_field<'de, A, T>(
+    map: &mut A,
+    slot: &mut Option<T>,
+    name: &'static str,
+) -> Result<(), A::Error>
+where
+    A: serde::de::MapAccess<'de>,
+    T: serde::Deserialize<'de>,
+{
+    if slot.replace(map.next_value()?).is_some() {
+        return Err(<A::Error as serde::de::Error>::duplicate_field(name));
+    }
+    Ok(())
+}
+
+struct PreviewVisitor;
+
+impl<'de> serde::de::Visitor<'de> for PreviewVisitor {
+    type Value = PermissionPreviewDto;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a closed bounded approval preview")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        use serde::de::Error;
+        const FIELDS: &[&str] = &[
+            "type",
+            "command",
+            "cwd",
+            "shell",
+            "patch",
+            "format",
+            "truncated",
+            "classifierVerdict",
+            "reason",
+        ];
+        let mut fields = PreviewFields::default();
+        while let Some(key) = map.next_key::<BoundedString<256>>()? {
+            match key.as_str() {
+                "type" => read_preview_field(&mut map, &mut fields.kind, "type")?,
+                "command" => read_preview_field(&mut map, &mut fields.command, "command")?,
+                "cwd" => read_preview_field(&mut map, &mut fields.cwd, "cwd")?,
+                "shell" => read_preview_field(&mut map, &mut fields.shell, "shell")?,
+                "patch" => read_preview_field(&mut map, &mut fields.patch, "patch")?,
+                "format" => read_preview_field(&mut map, &mut fields.format, "format")?,
+                "truncated" => read_preview_field(&mut map, &mut fields.truncated, "truncated")?,
+                "classifierVerdict" => {
+                    read_preview_field(&mut map, &mut fields.classifier, "classifierVerdict")?
                 }
-                while let Some(key) =
-                    serde::de::MapAccess::next_key::<BoundedString<256>>(&mut map)?
-                {
-                    match key.as_str() {
-                        "type" => field!(kind, "type"),
-                        "command" => field!(command, "command"),
-                        "cwd" => field!(cwd, "cwd"),
-                        "shell" => field!(shell, "shell"),
-                        "patch" => field!(patch, "patch"),
-                        "format" => field!(format, "format"),
-                        "truncated" => field!(truncated, "truncated"),
-                        "classifierVerdict" => field!(classifier, "classifierVerdict"),
-                        "reason" => field!(reason, "reason"),
-                        unknown => return Err(A::Error::unknown_field(unknown, FIELDS)),
-                    }
-                }
-                let kind = kind.ok_or_else(|| A::Error::missing_field("type"))?;
-                match kind.as_str() {
-                    "shell" => {
-                        if patch.is_some() || format.is_some() || reason.is_some() {
-                            return Err(A::Error::custom(
-                                "field does not belong to a shell preview",
-                            ));
-                        }
-                        Ok(PermissionPreviewDto::Shell(Box::new(
-                            PermissionShellPreviewDto::new(
-                                Required::new(PermissionShellPreviewDtoType::Shell),
-                                Required::new(
-                                    command.ok_or_else(|| A::Error::missing_field("command"))?,
-                                ),
-                                Required::new(cwd.ok_or_else(|| A::Error::missing_field("cwd"))?),
-                                Required::new(
-                                    shell.ok_or_else(|| A::Error::missing_field("shell"))?,
-                                ),
-                                Required::new(
-                                    truncated
-                                        .ok_or_else(|| A::Error::missing_field("truncated"))?,
-                                ),
-                                classifier.map_or_else(Optional::absent, Optional::present),
-                            ),
-                        )))
-                    }
-                    "patch" => {
-                        if command.is_some()
-                            || cwd.is_some()
-                            || shell.is_some()
-                            || classifier.is_some()
-                            || reason.is_some()
-                        {
-                            return Err(A::Error::custom(
-                                "field does not belong to a patch preview",
-                            ));
-                        }
-                        Ok(PermissionPreviewDto::Patch(Box::new(
-                            PermissionPatchPreviewDto::new(
-                                Required::new(PermissionPatchPreviewDtoType::Patch),
-                                Required::new(
-                                    format.ok_or_else(|| A::Error::missing_field("format"))?,
-                                ),
-                                Required::new(
-                                    patch.ok_or_else(|| A::Error::missing_field("patch"))?,
-                                ),
-                                Required::new(
-                                    truncated
-                                        .ok_or_else(|| A::Error::missing_field("truncated"))?,
-                                ),
-                            ),
-                        )))
-                    }
-                    "unavailable" => {
-                        if command.is_some()
-                            || cwd.is_some()
-                            || shell.is_some()
-                            || patch.is_some()
-                            || format.is_some()
-                            || classifier.is_some()
-                            || truncated.is_some()
-                        {
-                            return Err(A::Error::custom(
-                                "field does not belong to an unavailable preview",
-                            ));
-                        }
-                        Ok(PermissionPreviewDto::Unavailable(Box::new(
-                            PermissionUnavailablePreviewDto::new(
-                                Required::new(PermissionUnavailablePreviewDtoType::Unavailable),
-                                Required::new(
-                                    reason.ok_or_else(|| A::Error::missing_field("reason"))?,
-                                ),
-                            ),
-                        )))
-                    }
-                    unknown => Err(A::Error::unknown_variant(
-                        unknown,
-                        &["shell", "patch", "unavailable"],
-                    )),
-                }
+                "reason" => read_preview_field(&mut map, &mut fields.reason, "reason")?,
+                unknown => return Err(A::Error::unknown_field(unknown, FIELDS)),
             }
         }
+        fields.into_dto()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PermissionPreviewDto {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let preview = deserializer.deserialize_map(PreviewVisitor)?;
         // Every field above is bounded, so canonical size validation cannot
         // allocate an unbounded intermediate value.

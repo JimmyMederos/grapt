@@ -334,25 +334,18 @@ fn rows_of(
 /// session, so the fork's first turn is not refused the parent's work. The
 /// parent's live authority is never carried: its permission rows stay with
 /// the parent.
-#[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn a_fork_carries_the_tool_history_its_conversation_claims(
+fn seed_parent_tool_turn(
+    store: &mut EventStore,
+    authorities: &DeterministicAuthorities<'_>,
+    parent: &SessionId,
+    message: &MessageId,
+    call: &str,
+    attempt: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut store = EventStore::open_in_memory()?;
-    let clock = FrozenClock(42);
-    let ids = CountingIds::default();
-    let authorities = DeterministicAuthorities::new(&clock, &ids);
-    let mut projector = SessionListProjector;
-    let parent = create_session(&mut store, &authorities, &seed()?, &mut [&mut projector])?.session;
-
-    let message: MessageId = "msg_848269f60ef0b8d224acfeeec0ad182cx23".parse()?;
-    let call = "call_3f5e697c0c4582bc9cb4919940be0929x0";
-    let attempt = "6202e858f9f0e530c620a1dbff7c04e2x9";
-
     append_row(
-        &mut store,
-        &authorities,
-        &parent,
+        store,
+        authorities,
+        parent,
         "session.input.admitted",
         1,
         json!({
@@ -362,17 +355,17 @@ fn a_fork_carries_the_tool_history_its_conversation_claims(
         }),
     )?;
     append_row(
-        &mut store,
-        &authorities,
-        &parent,
+        store,
+        authorities,
+        parent,
         "session.input.promoted",
         1,
         json!({"inputID": message.as_str(), "sessionID": parent.as_str()}),
     )?;
     append_row(
-        &mut store,
-        &authorities,
-        &parent,
+        store,
+        authorities,
+        parent,
         "session.assistant-message.opened",
         2,
         json!({
@@ -383,17 +376,17 @@ fn a_fork_carries_the_tool_history_its_conversation_claims(
         }),
     )?;
     append_row(
-        &mut store,
-        &authorities,
-        &parent,
+        store,
+        authorities,
+        parent,
         "session.content-block.opened",
         1,
         json!({"attempt": attempt, "block": 0, "kind": "tool", "message": message.as_str()}),
     )?;
     append_row(
-        &mut store,
-        &authorities,
-        &parent,
+        store,
+        authorities,
+        parent,
         "session.content.appended",
         1,
         json!({
@@ -411,26 +404,37 @@ fn a_fork_carries_the_tool_history_its_conversation_claims(
             "message": message.as_str()
         }),
     )?;
+    Ok(())
+}
+
+fn seed_parent_tool_outcome(
+    store: &mut EventStore,
+    authorities: &DeterministicAuthorities<'_>,
+    parent: &SessionId,
+    message: &MessageId,
+    call: &str,
+    attempt: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     append_row(
-        &mut store,
-        &authorities,
-        &parent,
+        store,
+        authorities,
+        parent,
         "session.tool.input.started",
         1,
         json!({"assistantMessageID": message.as_str(), "callID": call, "name": "read", "sessionID": parent.as_str()}),
     )?;
     append_row(
-        &mut store,
-        &authorities,
-        &parent,
+        store,
+        authorities,
+        parent,
         "session.step.ended",
         3,
         json!({"completedAt": 42, "completion": "asserted-continue", "step": 1}),
     )?;
     append_row(
-        &mut store,
-        &authorities,
-        &parent,
+        store,
+        authorities,
+        parent,
         "session.tool.terminal",
         1,
         json!({
@@ -448,13 +452,31 @@ fn a_fork_carries_the_tool_history_its_conversation_claims(
         }),
     )?;
     append_row(
-        &mut store,
-        &authorities,
-        &parent,
+        store,
+        authorities,
+        parent,
         "permission.asked",
         2,
         json!({"action": "read", "id": "per_6202e858f9f0e530c620a1dbff7c04e2x14", "source": {"callID": call}}),
     )?;
+    Ok(())
+}
+
+#[test]
+fn a_fork_carries_the_tool_history_its_conversation_claims(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut store = EventStore::open_in_memory()?;
+    let clock = FrozenClock(42);
+    let ids = CountingIds::default();
+    let authorities = DeterministicAuthorities::new(&clock, &ids);
+    let mut projector = SessionListProjector;
+    let parent = create_session(&mut store, &authorities, &seed()?, &mut [&mut projector])?.session;
+
+    let message: MessageId = "msg_848269f60ef0b8d224acfeeec0ad182cx23".parse()?;
+    let call = "call_3f5e697c0c4582bc9cb4919940be0929x0";
+    let attempt = "6202e858f9f0e530c620a1dbff7c04e2x9";
+    seed_parent_tool_turn(&mut store, &authorities, &parent, &message, call, attempt)?;
+    seed_parent_tool_outcome(&mut store, &authorities, &parent, &message, call, attempt)?;
 
     let parent_rows: i64 = store.connection().query_row(
         "SELECT count(*) FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1",
@@ -728,8 +750,57 @@ fn fork_keeps_nested_calls_nested(
     Ok(())
 }
 
+fn seed_unfinished_cutoff_history(
+    store: &mut EventStore,
+    authorities: &DeterministicAuthorities<'_>,
+    parent: &SessionId,
+) -> Result<(i64, i64), Box<dyn std::error::Error>> {
+    append_row(
+        store,
+        authorities,
+        parent,
+        "session.input.admitted",
+        1,
+        json!({"sessionID":parent.as_str(),"inputID":"msg_cutoff_prompt", "input":{"type":"user","data":{"text":"cutoff prompt"},"delivery":"queue"}}),
+    )?;
+    append_row(
+        store,
+        authorities,
+        parent,
+        "session.input.promoted",
+        1,
+        json!({"sessionID":parent.as_str(),"inputID":"msg_cutoff_prompt"}),
+    )?;
+    append_row(
+        store,
+        authorities,
+        parent,
+        "session.assistant-message.opened",
+        1,
+        json!({"message":"msg_cutoff", "attempt":"attempt_cutoff", "step":1}),
+    )?;
+    let opened = rows_of(store, parent, "session.assistant-message.opened.1")?[0].0;
+    append_row(
+        store,
+        authorities,
+        parent,
+        "session.step.ended",
+        2,
+        json!({"step":1,"completion":"asserted-continue"}),
+    )?;
+    append_row(
+        store,
+        authorities,
+        parent,
+        "session.tool.input.started",
+        1,
+        json!({"sessionID":parent.as_str(),"assistantMessageID":"msg_cutoff", "callID":"call_cutoff", "name":"shell"}),
+    )?;
+    let started = rows_of(store, parent, "session.tool.input.started.1")?[0].0;
+    Ok((opened, started))
+}
+
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn selected_fork_refuses_unfinished_hidden_and_foreign_prefixes_without_writing(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut store = EventStore::open_in_memory()?;
@@ -737,48 +808,7 @@ fn selected_fork_refuses_unfinished_hidden_and_foreign_prefixes_without_writing(
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let parent = create_session(&mut store, &authorities, &seed()?, &mut [])?.session;
-    append_row(
-        &mut store,
-        &authorities,
-        &parent,
-        "session.input.admitted",
-        1,
-        json!({"sessionID":parent.as_str(),"inputID":"msg_cutoff_prompt", "input":{"type":"user","data":{"text":"cutoff prompt"},"delivery":"queue"}}),
-    )?;
-    append_row(
-        &mut store,
-        &authorities,
-        &parent,
-        "session.input.promoted",
-        1,
-        json!({"sessionID":parent.as_str(),"inputID":"msg_cutoff_prompt"}),
-    )?;
-    append_row(
-        &mut store,
-        &authorities,
-        &parent,
-        "session.assistant-message.opened",
-        1,
-        json!({"message":"msg_cutoff", "attempt":"attempt_cutoff", "step":1}),
-    )?;
-    let opened = rows_of(&store, &parent, "session.assistant-message.opened.1")?[0].0;
-    append_row(
-        &mut store,
-        &authorities,
-        &parent,
-        "session.step.ended",
-        2,
-        json!({"step":1,"completion":"asserted-continue"}),
-    )?;
-    append_row(
-        &mut store,
-        &authorities,
-        &parent,
-        "session.tool.input.started",
-        1,
-        json!({"sessionID":parent.as_str(),"assistantMessageID":"msg_cutoff", "callID":"call_cutoff", "name":"shell"}),
-    )?;
-    let started = rows_of(&store, &parent, "session.tool.input.started.1")?[0].0;
+    let (opened, started) = seed_unfinished_cutoff_history(&mut store, &authorities, &parent)?;
     let before: i64 = store
         .connection()
         .query_row("SELECT COUNT(*) FROM event", [], |row| row.get(0))?;

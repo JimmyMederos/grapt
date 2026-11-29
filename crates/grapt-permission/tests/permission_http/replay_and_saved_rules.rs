@@ -3,6 +3,7 @@ use super::{
     EventLog, PermissionHttpError, PermissionHttpReply, PermissionHttpSource, PermissionHttpState,
     PermissionId, PermissionOwner, PermissionReplyCommand, ProjectId, SessionId, TestResult,
 };
+use grapt_store::EventStore;
 
 #[test]
 fn canonical_event_replay_rebuilds_every_http_coordinate_in_a_new_database() -> TestResult {
@@ -195,8 +196,54 @@ fn canonical_event_replay_rebuilds_every_http_coordinate_in_a_new_database() -> 
     Ok(())
 }
 
+struct GrantRequest<'a> {
+    event: &'a str,
+    id: &'a PermissionId,
+    action: &'a str,
+    resource: &'a str,
+    save: bool,
+    created_ms: i64,
+}
+
+fn create_grant_request(
+    state: &mut PermissionHttpState,
+    store: &mut EventStore,
+    owner: &PermissionOwner<'_>,
+    session: &SessionId,
+    project: &ProjectId,
+    req: GrantRequest<'_>,
+) -> Result<grapt_permission::PermissionCreateEffect, Box<dyn std::error::Error>> {
+    let resources = [req.resource.to_owned()];
+    let save = req.save.then_some(resources.as_slice());
+    Ok(state.create(
+        store,
+        owner,
+        &event(req.event)?,
+        req.id,
+        session,
+        &agent()?,
+        &[],
+        project,
+        req.action,
+        &resources,
+        save,
+        None,
+        None,
+        req.created_ms,
+    )?)
+}
+
+fn reply_grant(
+    state: &mut PermissionHttpState,
+    store: &mut EventStore,
+    command: PermissionReplyCommand<'_>,
+) -> Result<grapt_permission::PermissionReplyEffect, PermissionHttpError> {
+    state.reply(store, command, || {
+        Err(PermissionHttpError::Identity("no cascade".to_owned()))
+    })
+}
+
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn session_and_always_grants_reuse_only_matching_saved_resources() -> TestResult {
     let session: SessionId = "ses_grants".parse()?;
     let client = AuthenticatedClientId::new("client-grants").ok_or("client")?;
@@ -208,178 +255,173 @@ fn session_and_always_grants_reuse_only_matching_saved_resources() -> TestResult
     let mut store = store_at(None, &session)?;
     let mut state = PermissionHttpState::default();
 
+    assert_session_grant_reuse_and_withdrawal(&mut state, &mut store, &owner, &session, &project)?;
+    assert_always_grant_survives_reconstruction(&mut state, &mut store, &owner, &session, &project)
+}
+
+fn assert_session_grant_reuse_and_withdrawal(
+    state: &mut PermissionHttpState,
+    store: &mut EventStore,
+    owner: &PermissionOwner<'_>,
+    session: &SessionId,
+    project: &ProjectId,
+) -> TestResult {
     let session_request: PermissionId = "per_session_grant".parse()?;
     assert_eq!(
-        state.create(
-            &mut store,
-            &owner,
-            &event("evt_sessiongrant")?,
-            &session_request,
-            &session,
-            &agent()?,
-            &[],
-            &project,
-            "write",
-            &["/work/one".to_owned()],
-            Some(&["/work/one".to_owned()]),
-            None,
-            None,
-            40,
+        create_grant_request(
+            state,
+            store,
+            owner,
+            session,
+            project,
+            GrantRequest {
+                event: "evt_sessiongrant",
+                id: &session_request,
+                action: "write",
+                resource: "/work/one",
+                save: true,
+                created_ms: 40,
+            },
         )?,
         grapt_permission::PermissionCreateEffect::Ask
     );
     assert_eq!(
-        state.reply(
-            &mut store,
+        reply_grant(
+            state,
+            store,
             PermissionReplyCommand {
                 owner: owner.clone(),
-                session: &session,
+                session,
                 id: &session_request,
                 reply: PermissionHttpReply::Session,
-                project: Some(&project),
+                project: Some(project),
                 created_ms: 41,
                 decision: decision("sessiongrant")?,
             },
-            || Err(PermissionHttpError::Identity("no cascade".to_owned())),
         )?,
         CasOutcome::Applied
     );
     let matching: PermissionId = "per_session_matching".parse()?;
+    let match_req = GrantRequest {
+        event: "evt_sessionmatch",
+        id: &matching,
+        action: "write",
+        resource: "/work/one",
+        save: false,
+        created_ms: 42,
+    };
     assert_eq!(
-        state.create(
-            &mut store,
-            &owner,
-            &event("evt_sessionmatch")?,
-            &matching,
-            &session,
-            &agent()?,
-            &[],
-            &project,
-            "write",
-            &["/work/one".to_owned()],
-            None,
-            None,
-            None,
-            42,
-        )?,
+        create_grant_request(state, store, owner, session, project, match_req)?,
         grapt_permission::PermissionCreateEffect::Allow,
         "matching Session scope must reuse authority"
     );
     let nonmatching: PermissionId = "per_session_nonmatching".parse()?;
+    let miss_req = GrantRequest {
+        event: "evt_sessionmiss",
+        id: &nonmatching,
+        action: "write",
+        resource: "/outside/two",
+        save: false,
+        created_ms: 43,
+    };
     assert_eq!(
-        state.create(
-            &mut store,
-            &owner,
-            &event("evt_sessionmiss")?,
-            &nonmatching,
-            &session,
-            &agent()?,
-            &[],
-            &project,
-            "write",
-            &["/outside/two".to_owned()],
-            None,
-            None,
-            None,
-            43,
-        )?,
+        create_grant_request(state, store, owner, session, project, miss_req)?,
         grapt_permission::PermissionCreateEffect::Ask,
         "a nonmatching resource must ask again"
     );
-
-    assert_eq!(state.session_rules(&session)?.len(), 1);
-    state.revoke_session_rule(&session, "write", "/work/one");
-    assert!(state.session_rules(&session)?.is_empty());
+    assert_eq!(state.session_rules(session)?.len(), 1);
+    state.revoke_session_rule(session, "write", "/work/one");
+    assert!(state.session_rules(session)?.is_empty());
+    let withdrawn: PermissionId = "per_session_withdrawn".parse()?;
+    let req = GrantRequest {
+        event: "evt_sessionwithdrawn",
+        id: &withdrawn,
+        action: "write",
+        resource: "/work/one",
+        save: false,
+        created_ms: 43,
+    };
     assert_eq!(
-        state.create(
-            &mut store,
-            &owner,
-            &event("evt_sessionwithdrawn")?,
-            &"per_session_withdrawn".parse()?,
-            &session,
-            &agent()?,
-            &[],
-            &project,
-            "write",
-            &["/work/one".to_owned()],
-            None,
-            None,
-            None,
-            43,
-        )?,
+        create_grant_request(state, store, owner, session, project, req)?,
         grapt_permission::PermissionCreateEffect::Ask,
         "withdrawn session consent must ask again"
     );
+    Ok(())
+}
 
+fn assert_always_grant_survives_reconstruction(
+    state: &mut PermissionHttpState,
+    store: &mut EventStore,
+    owner: &PermissionOwner<'_>,
+    session: &SessionId,
+    project: &ProjectId,
+) -> TestResult {
     let always_request: PermissionId = "per_always_grant".parse()?;
-    state.create(
-        &mut store,
-        &owner,
-        &event("evt_alwaysgrant")?,
-        &always_request,
-        &session,
-        &agent()?,
-        &[],
-        &project,
-        "egress",
-        &["api.example.test".to_owned()],
-        Some(&["api.example.test".to_owned()]),
-        None,
-        None,
-        44,
+    create_grant_request(
+        state,
+        store,
+        owner,
+        session,
+        project,
+        GrantRequest {
+            event: "evt_alwaysgrant",
+            id: &always_request,
+            action: "egress",
+            resource: "api.example.test",
+            save: true,
+            created_ms: 44,
+        },
     )?;
-    state.reply(
-        &mut store,
+    reply_grant(
+        state,
+        store,
         PermissionReplyCommand {
             owner: owner.clone(),
-            session: &session,
+            session,
             id: &always_request,
             reply: PermissionHttpReply::Always,
-            project: Some(&project),
+            project: Some(project),
             created_ms: 45,
             decision: decision("alwaysgrant")?,
         },
-        || Err(PermissionHttpError::Identity("no cascade".to_owned())),
     )?;
     let mut durable = PermissionHttpState::default();
     let durable_match: PermissionId = "per_always_matching".parse()?;
     assert_eq!(
-        durable.create(
-            &mut store,
-            &owner,
-            &event("evt_alwaysmatch")?,
-            &durable_match,
-            &session,
-            &agent()?,
-            &[],
-            &project,
-            "egress",
-            &["api.example.test".to_owned()],
-            None,
-            None,
-            None,
-            46,
+        create_grant_request(
+            &mut durable,
+            store,
+            owner,
+            session,
+            project,
+            GrantRequest {
+                event: "evt_alwaysmatch",
+                id: &durable_match,
+                action: "egress",
+                resource: "api.example.test",
+                save: false,
+                created_ms: 46,
+            },
         )?,
         grapt_permission::PermissionCreateEffect::Allow,
         "Always scope must survive process-state reconstruction"
     );
     let durable_miss: PermissionId = "per_always_nonmatching".parse()?;
     assert_eq!(
-        durable.create(
-            &mut store,
-            &owner,
-            &event("evt_alwaysmiss")?,
-            &durable_miss,
-            &session,
-            &agent()?,
-            &[],
-            &project,
-            "egress",
-            &["example.invalid".to_owned()],
-            None,
-            None,
-            None,
-            47,
+        create_grant_request(
+            &mut durable,
+            store,
+            owner,
+            session,
+            project,
+            GrantRequest {
+                event: "evt_alwaysmiss",
+                id: &durable_miss,
+                action: "egress",
+                resource: "example.invalid",
+                save: false,
+                created_ms: 47,
+            },
         )?,
         grapt_permission::PermissionCreateEffect::Ask
     );

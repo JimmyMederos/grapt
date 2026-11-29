@@ -276,13 +276,7 @@ fn changed_source_is_refused_before_activation() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn cancellation_reaps_the_owned_generation_and_a_new_generation_recovers(
-) -> Result<(), Box<dyn Error>> {
-    let (root, plugin) = fixture(
-        "cancel",
-        r#"
+const CANCEL_HANG_FIXTURE: &str = r#"
 export default {
   id: "fixture.cancel",
   async setup(ctx) {
@@ -296,34 +290,52 @@ export default {
     }))
   }
 }
-"#,
-    )?;
+"#;
+
+struct CancelInvocationStarted(mpsc::SyncSender<()>);
+
+impl PluginHost for CancelInvocationStarted {
+    fn call(
+        &self,
+        _context: &PluginHostContext,
+        operation: HostOperation,
+        _payload: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        if operation != HostOperation::SessionGet {
+            return Err("unexpected cancellation fixture host operation".to_owned());
+        }
+        self.0.try_send(()).map_err(|error| error.to_string())?;
+        Ok(serde_json::Value::Null)
+    }
+}
+
+fn join_within(handle: thread::JoinHandle<()>, bound: Duration) -> Result<(), &'static str> {
+    let deadline = tokio::time::Instant::now() + bound;
+    while !handle.is_finished() && tokio::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    if handle.is_finished() {
+        handle.join().map_err(|_| "invocation worker panicked")
+    } else {
+        Err("invocation worker remained live after cancellation")
+    }
+}
+
+#[test]
+fn cancellation_reaps_the_owned_generation_and_a_new_generation_recovers(
+) -> Result<(), Box<dyn Error>> {
+    let (root, plugin) = fixture("cancel", CANCEL_HANG_FIXTURE)?;
     let limits = BridgeLimits {
         call_millis: 30_000,
         cleanup_millis: 100,
         ..DEFAULT_BRIDGE_LIMITS
     };
     let (runtime, _root_cleanup) = runtime()?;
-    struct InvocationStarted(mpsc::SyncSender<()>);
-    impl PluginHost for InvocationStarted {
-        fn call(
-            &self,
-            _context: &PluginHostContext,
-            operation: HostOperation,
-            _payload: serde_json::Value,
-        ) -> Result<serde_json::Value, String> {
-            if operation != HostOperation::SessionGet {
-                return Err("unexpected cancellation fixture host operation".to_owned());
-            }
-            self.0.try_send(()).map_err(|error| error.to_string())?;
-            Ok(serde_json::Value::Null)
-        }
-    }
     let (started, admitted) = mpsc::sync_channel(1);
     let supervisor = Arc::new(PluginSupervisor::with_host(
         runtime,
         limits,
-        Arc::new(InvocationStarted(started)),
+        Arc::new(CancelInvocationStarted(started)),
     )?);
     let outcome = (|| -> Result<(), Box<dyn Error>> {
         let declaration = declarations(&plugin)?;
@@ -355,15 +367,7 @@ export default {
         let cancelled = received
             .recv_timeout(Duration::from_secs(2))
             .map_err(|_| "owned plugin generation remained live after cancellation");
-        let join_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        while !invocation.is_finished() && tokio::time::Instant::now() < join_deadline {
-            thread::sleep(Duration::from_millis(10));
-        }
-        let joined = if invocation.is_finished() {
-            invocation.join().map_err(|_| "invocation worker panicked")
-        } else {
-            Err("invocation worker remained live after cancellation")
-        };
+        let joined = join_within(invocation, Duration::from_secs(2));
         started
             .map_err(|_| "guest invocation did not signal admission within the fixture bound")?;
         if !cancellation? {
@@ -615,8 +619,73 @@ fn one_failed_plugin_leaves_its_siblings_running() -> Result<(), Box<dyn Error>>
     Ok(())
 }
 
+const DUPLICATE_REPLY_BRIDGE: &str = r#"
+import readline from "node:readline"
+const lines = readline.createInterface({input:process.stdin,crlfDelay:Infinity})
+const payloads = {
+  "pin-files": {pinned: 1},
+  "load": {plugin_id: "fixture.duplicate"},
+  "activate": {plugin_id:"fixture.duplicate",tools:[{name:"duplicate_tool",description:null,input_schema:{type:"object"},callback:1}],callbacks:[],capabilities:[]},
+  "invoke-tool": {output: "first"},
+  "cleanup": {cleaned: true},
+}
+for await (const line of lines) {
+  const request = JSON.parse(line)
+  const response = {
+    version:2,generation:request.generation,correlation:request.correlation,outcome:"ok",
+    payload:payloads[request.operation] ?? null
+  }
+  process.stdout.write(JSON.stringify(response)+"\n")
+  if (request.operation === "invoke-tool") process.stdout.write(JSON.stringify(response)+"\n")
+}
+"#;
+
+fn assert_duplicate_reply_invalidates_generation(
+    root: &Path,
+    declarations: Vec<grapt_plugin::PluginDeclaration>,
+) -> Result<(), Box<dyn Error>> {
+    let duplicate = custom_bridge(root, "duplicate", DUPLICATE_REPLY_BRIDGE)?;
+    let (runtime, _root_cleanup) = runtime_for(&duplicate)?;
+    let supervisor = PluginSupervisor::new(runtime, DEFAULT_BRIDGE_LIMITS)?;
+    let generation = gated_activate(&supervisor, declarations, serde_json::json!({}))?;
+    let registration = generation.registrations().first().ok_or("registration")?;
+    let tool = registration.tools.first().ok_or("tool")?;
+    let first = supervisor.invoke(
+        generation.id(),
+        &registration.plugin_id,
+        tool.callback,
+        serde_json::json!({}),
+        serde_json::json!({}),
+        CallAuthority::Unscoped,
+    )?;
+    assert_eq!(first["output"], "first");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while supervisor.current_is_running(generation.id())? {
+        if tokio::time::Instant::now() > deadline {
+            return Err("a duplicated reply did not invalidate its generation".into());
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let duplicate_error = match supervisor.invoke(
+        generation.id(),
+        &registration.plugin_id,
+        tool.callback,
+        serde_json::json!({}),
+        serde_json::json!({}),
+        CallAuthority::Unscoped,
+    ) {
+        Ok(_) => panic!("an invalidated generation accepted another call"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        duplicate_error.contains("unknown, late, or duplicated"),
+        "duplicate reply was refused for the wrong reason: {duplicate_error}"
+    );
+    supervisor.shutdown()?;
+    Ok(())
+}
+
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn malformed_oversized_crashed_late_and_duplicate_bridge_frames_fail_closed(
 ) -> Result<(), Box<dyn Error>> {
     let (root, plugin) = fixture("hostile-frames", "export default {id:'unused',setup(){}}\n")?;
@@ -673,67 +742,7 @@ fn malformed_oversized_crashed_late_and_duplicate_bridge_frames_fail_closed(
         );
     }
 
-    let duplicate = custom_bridge(
-        &root,
-        "duplicate",
-        r#"
-import readline from "node:readline"
-const lines = readline.createInterface({input:process.stdin,crlfDelay:Infinity})
-const payloads = {
-  "pin-files": {pinned: 1},
-  "load": {plugin_id: "fixture.duplicate"},
-  "activate": {plugin_id:"fixture.duplicate",tools:[{name:"duplicate_tool",description:null,input_schema:{type:"object"},callback:1}],callbacks:[],capabilities:[]},
-  "invoke-tool": {output: "first"},
-  "cleanup": {cleaned: true},
-}
-for await (const line of lines) {
-  const request = JSON.parse(line)
-  const response = {
-    version:2,generation:request.generation,correlation:request.correlation,outcome:"ok",
-    payload:payloads[request.operation] ?? null
-  }
-  process.stdout.write(JSON.stringify(response)+"\n")
-  if (request.operation === "invoke-tool") process.stdout.write(JSON.stringify(response)+"\n")
-}
-"#,
-    )?;
-    let (runtime, _root_cleanup) = runtime_for(&duplicate)?;
-    let supervisor = PluginSupervisor::new(runtime, DEFAULT_BRIDGE_LIMITS)?;
-    let generation = gated_activate(&supervisor, declarations, serde_json::json!({}))?;
-    let registration = generation.registrations().first().ok_or("registration")?;
-    let tool = registration.tools.first().ok_or("tool")?;
-    let first = supervisor.invoke(
-        generation.id(),
-        &registration.plugin_id,
-        tool.callback,
-        serde_json::json!({}),
-        serde_json::json!({}),
-        CallAuthority::Unscoped,
-    )?;
-    assert_eq!(first["output"], "first");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while supervisor.current_is_running(generation.id())? {
-        if tokio::time::Instant::now() > deadline {
-            return Err("a duplicated reply did not invalidate its generation".into());
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    let duplicate_error = match supervisor.invoke(
-        generation.id(),
-        &registration.plugin_id,
-        tool.callback,
-        serde_json::json!({}),
-        serde_json::json!({}),
-        CallAuthority::Unscoped,
-    ) {
-        Ok(_) => panic!("an invalidated generation accepted another call"),
-        Err(error) => error.to_string(),
-    };
-    assert!(
-        duplicate_error.contains("unknown, late, or duplicated"),
-        "duplicate reply was refused for the wrong reason: {duplicate_error}"
-    );
-    supervisor.shutdown()?;
+    assert_duplicate_reply_invalidates_generation(&root, declarations)?;
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

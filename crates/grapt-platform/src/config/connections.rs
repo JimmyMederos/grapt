@@ -19,7 +19,112 @@ fn refused(error: std::io::Error) -> ConfigPublicationError {
     ConfigPublicationError::Load(format!("connection storage refused: {:?}", error.kind()))
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
+fn protocol_family(family: Family) -> ProtocolFamily {
+    match family {
+        Family::ChatgptCodex => ProtocolFamily::ChatGptCodex,
+        Family::OpenaiResponses => ProtocolFamily::OpenAiResponses,
+        Family::AnthropicMessages => ProtocolFamily::AnthropicMessages,
+        Family::VertexAnthropic => ProtocolFamily::VertexAnthropic,
+        Family::OpenaiCompatible => ProtocolFamily::OpenAiCompatible,
+        Family::BedrockConverse => ProtocolFamily::BedrockConverse,
+        Family::GoogleGemini => ProtocolFamily::GoogleGemini,
+        Family::CohereChat => ProtocolFamily::CohereChat,
+        Family::VertexGemini => ProtocolFamily::VertexGemini,
+        Family::WatsonxChat => ProtocolFamily::WatsonxChat,
+    }
+}
+
+fn connection_chatgpt_files(
+    connection: &grapt_connections::store::Connection,
+) -> Result<Option<grapt_login::chatgpt::SignInFiles>, ConfigPublicationError> {
+    if connection.method != AuthMethod::OauthDevice {
+        return Ok(None);
+    }
+    let files = grapt_login::chatgpt::SignInFiles::new(
+        connection.oauth_file.as_deref().ok_or_else(|| {
+            ConfigPublicationError::Load("ChatGPT state reference is absent".into())
+        })?,
+        &connection.credential_file,
+    )
+    .map_err(|error| ConfigPublicationError::Load(error.to_string()))?;
+    let bound = match &connection.credential_format {
+        grapt_connections::store::CredentialFormat::MessagesBearer { .. }
+        | grapt_connections::store::CredentialFormat::GoogleAdc { .. }
+        | grapt_connections::store::CredentialFormat::AwsChain { .. }
+        | grapt_connections::store::CredentialFormat::AzureCli { .. } => {
+            return Err(ConfigPublicationError::Load(
+                "Messages bearer credentials cannot authorize OAuth".into(),
+            ));
+        }
+        grapt_connections::store::CredentialFormat::CloudflareGateway { .. } => {
+            return Err(ConfigPublicationError::Load(
+                "Cloudflare credentials cannot authorize OAuth".into(),
+            ));
+        }
+        grapt_connections::store::CredentialFormat::LegacyFile => files,
+        grapt_connections::store::CredentialFormat::Vault { binding } => files
+            .with_vault(connection.id.clone(), binding.clone())
+            .map_err(|error| ConfigPublicationError::Load(error.to_string()))?,
+        grapt_connections::store::CredentialFormat::VaultedOAuth { binding } => files
+            .with_vault(connection.id.clone(), binding.clone())
+            .and_then(|files| files.with_generation(connection.credential_version.clone()))
+            .map_err(|error| ConfigPublicationError::Load(error.to_string()))?,
+    };
+    Ok(Some(bound))
+}
+
+fn connection_account(
+    connection: grapt_connections::store::Connection,
+) -> Result<AccountSpec, ConfigPublicationError> {
+    let family = protocol_family(connection.family);
+    if let Some(binding) = connection.credential_format.binding() {
+        let endpoint = connection
+            .endpoint
+            .as_deref()
+            .or(grapt_provider::family_default_endpoint(family))
+            .ok_or_else(|| {
+                ConfigPublicationError::EndpointRequired(connection.id.as_str().into())
+            })?;
+        binding
+            .check_api(endpoint)
+            .map_err(|error| ConfigPublicationError::Load(error.to_string()))?;
+    }
+    let chatgpt_files = connection_chatgpt_files(&connection)?;
+    let credential_source =
+        crate::credential::CredentialSourceName::new(&connection.credential_file).ok_or_else(
+            || ConfigPublicationError::Load("invalid connection credential reference".into()),
+        )?;
+    let credential_environment = match connection.method {
+        AuthMethod::Env { name } => Some(name),
+        _ => None,
+    };
+    let account = AccountSpec {
+        watsonx_project: connection.watsonx_project,
+        chatgpt_files,
+        credential_format: connection.credential_format,
+        provider: connection.id,
+        catalog_provider: connection.catalog_provider,
+        label: Some(connection.label),
+        routing: RoutingRequest {
+            route: connection.route,
+            account: connection.account,
+            credential_version: connection.credential_version,
+            policy: connection.policy_version,
+        },
+        protocol_family: family,
+        credential_source,
+        credential_environment,
+        discovery: connection.discovery_file,
+        endpoint: connection.endpoint,
+    };
+    if family == ProtocolFamily::OpenAiCompatible && account.endpoint.is_none() {
+        return Err(ConfigPublicationError::EndpointRequired(
+            account.provider.as_str().into(),
+        ));
+    }
+    Ok(account)
+}
+
 pub(super) fn catalog(
     resolution: &Resolution<'_>,
     connections: Connections,
@@ -33,103 +138,7 @@ pub(super) fn catalog(
     let mut primary = None;
     let mut secondary = Vec::new();
     for connection in connections.connections {
-        let family = match connection.family {
-            Family::ChatgptCodex => ProtocolFamily::ChatGptCodex,
-            Family::OpenaiResponses => ProtocolFamily::OpenAiResponses,
-            Family::AnthropicMessages => ProtocolFamily::AnthropicMessages,
-            Family::VertexAnthropic => ProtocolFamily::VertexAnthropic,
-            Family::OpenaiCompatible => ProtocolFamily::OpenAiCompatible,
-            Family::BedrockConverse => ProtocolFamily::BedrockConverse,
-            Family::GoogleGemini => ProtocolFamily::GoogleGemini,
-            Family::CohereChat => ProtocolFamily::CohereChat,
-            Family::VertexGemini => ProtocolFamily::VertexGemini,
-            Family::WatsonxChat => ProtocolFamily::WatsonxChat,
-        };
-        if let Some(binding) = connection.credential_format.binding() {
-            let endpoint = connection
-                .endpoint
-                .as_deref()
-                .or(grapt_provider::family_default_endpoint(family))
-                .ok_or_else(|| {
-                    ConfigPublicationError::EndpointRequired(connection.id.as_str().into())
-                })?;
-            binding
-                .check_api(endpoint)
-                .map_err(|error| ConfigPublicationError::Load(error.to_string()))?;
-        }
-        let account = AccountSpec {
-            watsonx_project: connection.watsonx_project,
-            chatgpt_files: if connection.method == AuthMethod::OauthDevice {
-                Some({
-                    let files = grapt_login::chatgpt::SignInFiles::new(
-                        connection.oauth_file.as_deref().ok_or_else(|| {
-                            ConfigPublicationError::Load("ChatGPT state reference is absent".into())
-                        })?,
-                        &connection.credential_file,
-                    )
-                    .map_err(|error| ConfigPublicationError::Load(error.to_string()))?;
-                    match &connection.credential_format {
-                        grapt_connections::store::CredentialFormat::MessagesBearer { .. }
-                        | grapt_connections::store::CredentialFormat::GoogleAdc { .. }
-                        | grapt_connections::store::CredentialFormat::AwsChain { .. }
-                        | grapt_connections::store::CredentialFormat::AzureCli { .. } => {
-                            return Err(ConfigPublicationError::Load(
-                                "Messages bearer credentials cannot authorize OAuth".into(),
-                            ));
-                        }
-                        grapt_connections::store::CredentialFormat::CloudflareGateway {
-                            ..
-                        } => {
-                            return Err(ConfigPublicationError::Load(
-                                "Cloudflare credentials cannot authorize OAuth".into(),
-                            ));
-                        }
-                        grapt_connections::store::CredentialFormat::LegacyFile => files,
-                        grapt_connections::store::CredentialFormat::Vault { binding } => files
-                            .with_vault(connection.id.clone(), binding.clone())
-                            .map_err(|error| ConfigPublicationError::Load(error.to_string()))?,
-                        grapt_connections::store::CredentialFormat::VaultedOAuth { binding } => {
-                            files
-                                .with_vault(connection.id.clone(), binding.clone())
-                                .and_then(|files| {
-                                    files.with_generation(connection.credential_version.clone())
-                                })
-                                .map_err(|error| ConfigPublicationError::Load(error.to_string()))?
-                        }
-                    }
-                })
-            } else {
-                None
-            },
-            credential_format: connection.credential_format,
-            provider: connection.id,
-            catalog_provider: connection.catalog_provider,
-            label: Some(connection.label),
-            routing: RoutingRequest {
-                route: connection.route,
-                account: connection.account,
-                credential_version: connection.credential_version,
-                policy: connection.policy_version,
-            },
-            protocol_family: family,
-            credential_source: crate::credential::CredentialSourceName::new(
-                &connection.credential_file,
-            )
-            .ok_or_else(|| {
-                ConfigPublicationError::Load("invalid connection credential reference".into())
-            })?,
-            credential_environment: match connection.method {
-                AuthMethod::Env { name } => Some(name),
-                _ => None,
-            },
-            discovery: connection.discovery_file,
-            endpoint: connection.endpoint,
-        };
-        if family == ProtocolFamily::OpenAiCompatible && account.endpoint.is_none() {
-            return Err(ConfigPublicationError::EndpointRequired(
-                account.provider.as_str().into(),
-            ));
-        }
+        let account = connection_account(connection)?;
         if account.provider == selected.provider {
             primary = Some(account);
         } else {

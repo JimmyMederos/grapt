@@ -182,7 +182,6 @@ impl Lexer {
     }
 
     /// Lex commands until `close` (or the end), appending them to `out`.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn sequence(&mut self, close: Option<char>, depth: usize) -> Result<(), TooDeep> {
         if depth > MAX_NESTING {
             return Err(TooDeep);
@@ -193,104 +192,115 @@ impl Lexer {
                 self.at += 1;
                 break;
             }
-            match ch {
-                ',' | '=' | ';' if self.dialect == Dialect::Cmd => {
-                    self.at += 1;
-                    pending.end_word();
-                }
-                ' ' | '\t' => {
-                    self.at += 1;
-                    pending.end_word();
-                }
-                // Enter, Ctrl-C and Ctrl-D end a line typed into a terminal.
-                '\n' | '\r' | '\u{3}' | '\u{4}' | ';' => {
-                    self.at += 1;
-                    self.finish(&mut pending, false);
-                }
-                '|' => {
-                    self.at += 1;
-                    let piped = match self.peek(0) {
-                        Some('|') => {
-                            self.at += 1;
-                            false
-                        }
-                        Some('&') => {
-                            self.at += 1;
-                            true
-                        }
-                        _ => true,
-                    };
-                    self.finish(&mut pending, piped);
-                }
-                '&' if self.peek(1) == Some('>') && self.dialect == Dialect::Posix => {
-                    self.at += 1;
-                    pending.end_word();
-                    self.redirect(&mut pending, depth)?;
-                }
-                '&' => {
-                    self.at += 1;
-                    if self.peek(0) == Some('&') {
-                        self.at += 1;
-                    }
-                    self.finish(&mut pending, false);
-                }
-                '>' => {
-                    // `2>` and PowerShell's `*>` name a stream, not a word.
-                    if pending.started
-                        && pending
-                            .word
-                            .text
-                            .chars()
-                            .all(|c| c.is_ascii_digit() || c == '*')
-                    {
-                        pending.word = Word::default();
-                        pending.started = false;
-                    }
-                    pending.end_word();
-                    self.redirect(&mut pending, depth)?;
-                }
-                '<' if self.peek(1) == Some('(') && self.dialect == Dialect::Posix => {
-                    self.at += 2;
-                    self.nested(&mut pending, ')', depth)?;
-                }
-                '<' => {
-                    self.at += 1;
-                    pending.end_word();
-                    // Here-documents and here-strings are read as commands too:
-                    // an interpreter would run them.
-                    while self.peek(0) == Some('<') {
-                        self.at += 1;
-                    }
-                }
-                '{' | '}' if self.brace_is_text(ch, &pending) => {
-                    self.word_char(&mut pending, depth)?;
-                }
-                '(' | '{' => {
-                    self.at += 1;
-                    self.finish(&mut pending, false);
-                    self.sequence(Some(if ch == '(' { ')' } else { '}' }), depth + 1)?;
-                }
-                ')' | '}' => {
-                    self.at += 1;
-                    self.finish(&mut pending, false);
-                }
-                '#' if !pending.started && self.dialect != Dialect::Cmd => {
-                    if self.dialect == Dialect::PowerShell
-                        && self.at > 0
-                        && self.chars[self.at - 1] == '<'
-                    {
-                        self.skip_block_comment();
-                    } else {
-                        while self.peek(0).is_some_and(|c| c != '\n') {
-                            self.at += 1;
-                        }
-                    }
-                }
-                _ => self.word_char(&mut pending, depth)?,
-            }
+            self.sequence_char(ch, &mut pending, depth)?;
         }
         self.finish(&mut pending, false);
         Ok(())
+    }
+
+    fn sequence_char(
+        &mut self,
+        ch: char,
+        pending: &mut Pending,
+        depth: usize,
+    ) -> Result<(), TooDeep> {
+        match ch {
+            ',' | '=' | ';' if self.dialect == Dialect::Cmd => {
+                self.at += 1;
+                pending.end_word();
+            }
+            ' ' | '\t' => {
+                self.at += 1;
+                pending.end_word();
+            }
+            // Enter, Ctrl-C and Ctrl-D end a line typed into a terminal.
+            '\n' | '\r' | '\u{3}' | '\u{4}' | ';' => {
+                self.at += 1;
+                self.finish(pending, false);
+            }
+            '|' => self.lex_pipe(pending),
+            '&' if self.peek(1) == Some('>') && self.dialect == Dialect::Posix => {
+                self.at += 1;
+                pending.end_word();
+                self.redirect(pending, depth)?;
+            }
+            '&' => {
+                self.at += 1;
+                if self.peek(0) == Some('&') {
+                    self.at += 1;
+                }
+                self.finish(pending, false);
+            }
+            '>' => self.lex_output_redirect(pending, depth)?,
+            '<' if self.peek(1) == Some('(') && self.dialect == Dialect::Posix => {
+                self.at += 2;
+                self.nested(pending, ')', depth)?;
+            }
+            '<' => {
+                self.at += 1;
+                pending.end_word();
+                // Here-documents and here-strings are read as commands too:
+                // an interpreter would run them.
+                while self.peek(0) == Some('<') {
+                    self.at += 1;
+                }
+            }
+            '{' | '}' if self.brace_is_text(ch, pending) => self.word_char(pending, depth)?,
+            '(' | '{' => {
+                self.at += 1;
+                self.finish(pending, false);
+                self.sequence(Some(if ch == '(' { ')' } else { '}' }), depth + 1)?;
+            }
+            ')' | '}' => {
+                self.at += 1;
+                self.finish(pending, false);
+            }
+            '#' if !pending.started && self.dialect != Dialect::Cmd => self.skip_comment(),
+            _ => self.word_char(pending, depth)?,
+        }
+        Ok(())
+    }
+
+    fn lex_pipe(&mut self, pending: &mut Pending) {
+        self.at += 1;
+        let piped = match self.peek(0) {
+            Some('|') => {
+                self.at += 1;
+                false
+            }
+            Some('&') => {
+                self.at += 1;
+                true
+            }
+            _ => true,
+        };
+        self.finish(pending, piped);
+    }
+
+    fn lex_output_redirect(&mut self, pending: &mut Pending, depth: usize) -> Result<(), TooDeep> {
+        // `2>` and PowerShell's `*>` name a stream, not a word.
+        if pending.started
+            && pending
+                .word
+                .text
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '*')
+        {
+            pending.word = Word::default();
+            pending.started = false;
+        }
+        pending.end_word();
+        self.redirect(pending, depth)
+    }
+
+    fn skip_comment(&mut self) {
+        if self.dialect == Dialect::PowerShell && self.at > 0 && self.chars[self.at - 1] == '<' {
+            self.skip_block_comment();
+        } else {
+            while self.peek(0).is_some_and(|c| c != '\n') {
+                self.at += 1;
+            }
+        }
     }
 
     /// POSIX `{` and `}` are reserved words, not operators: they group only

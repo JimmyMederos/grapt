@@ -145,51 +145,52 @@ fn a_running_source_refuses_a_replacement_directory_at_the_same_path() -> TestRe
     Ok(())
 }
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn vaulted_credentials_keep_their_binding_on_initial_and_renewed_capabilities() -> TestResult {
+fn load_refreshable_for_family(
+    root: &Path,
+    family: ProtocolFamily,
+) -> TestResult<(OpenerCredential, ReloadableCredentialAuthority)> {
+    let published = PublishedConfig::load(root)?;
+    let authority =
+        CredentialAuthority::load(root, published.credentials(), published.issue_target()?)?;
+    let target = published.issue_target()?;
+    let request = CredentialResolutionRequest::new(
+        &target,
+        authority.record().clone(),
+        family,
+        CredentialPlacement::BearerAuthorization,
+    );
+    Ok(authority.into_refreshable(request)?)
+}
+
+fn assert_vaulted_api_key_binding(
+    root: &Path,
+    vault: &mut grapt_login::vault::SealedFileVault,
+    records: &mut grapt_connections::store::Connections,
+) -> TestResult {
     use grapt_connections::store::{CredentialFormat, Store};
     use grapt_login::vault::{
-        ApiDestination, CredentialVault, DestinationBinding, SealedFileVault, VaultError, VaultKey,
-        VaultSecret,
+        ApiDestination, CredentialVault, DestinationBinding, VaultError, VaultKey, VaultSecret,
     };
     use grapt_types::Timestamp;
-    let (profile, legacy, old_source) = fixture("bound-vault-key")?;
-    drop(old_source);
-    assert!(legacy.ensure_connection_store()?);
+
     let binding = DestinationBinding::key(ApiDestination::parse("https://api.openai.com")?);
     let key = VaultKey::new(
         ProviderId::new("openai").ok_or("provider")?,
         "openai-vault.credential",
     )?;
-    let mut vault = SealedFileVault::open(&profile.0)?;
     vault.put(
         &key,
         &binding,
         VaultSecret::api_key(String::from("first-bound-key").into())?,
         Timestamp::from_millis(10),
     )?;
-    let mut records = Store::read_snapshot(&profile.0)?.ok_or("connections")?;
     let connection = records.connections.first_mut().ok_or("connection")?;
     connection.credential_file = "openai-vault.credential".into();
     connection.credential_format = CredentialFormat::Vault {
         binding: binding.clone(),
     };
-    Store::open(&profile.0)?.save(&records)?;
-    let published = PublishedConfig::load(&profile.0)?;
-    let authority = CredentialAuthority::load(
-        &profile.0,
-        published.credentials(),
-        published.issue_target()?,
-    )?;
-    let target = published.issue_target()?;
-    let request = CredentialResolutionRequest::new(
-        &target,
-        authority.record().clone(),
-        ProtocolFamily::OpenAiResponses,
-        CredentialPlacement::BearerAuthorization,
-    );
-    let (initial, mut source) = authority.into_refreshable(request)?;
+    Store::open(root)?.save(records)?;
+    let (initial, mut source) = load_refreshable_for_family(root, ProtocolFamily::OpenAiResponses)?;
     assert!(initial.bind_destination("https://foreign.example").is_err());
     let first = source.current()?;
     assert!(first
@@ -206,13 +207,13 @@ fn vaulted_credentials_keep_their_binding_on_initial_and_renewed_capabilities() 
     // An endpoint edit cannot rebind the existing vault document.
     let connection = records.connections.first_mut().ok_or("connection")?;
     connection.endpoint = Some("https://foreign.example/v1".into());
-    Store::open(&profile.0)?.save(&records)?;
-    assert!(PublishedConfig::load(&profile.0).is_err());
+    Store::open(root)?.save(records)?;
+    assert!(PublishedConfig::load(root).is_err());
     // An explicit vault format never guesses that raw bytes are an API key.
     vault.remove(&key)?;
     assert!(matches!(source.current(), Err(CredentialRefusal::Absent)));
     grapt_login::profile_security::replace_private_file(
-        &profile.0,
+        root,
         "openai-vault.credential",
         b"legacy-raw-key",
     )?;
@@ -220,9 +221,22 @@ fn vaulted_credentials_keep_their_binding_on_initial_and_renewed_capabilities() 
         source.current(),
         Err(CredentialRefusal::Vault(VaultError::LegacyImportRequired))
     ));
+    Ok(())
+}
+
+fn assert_vaulted_oauth_binding(
+    root: &Path,
+    vault: &mut grapt_login::vault::SealedFileVault,
+    records: &mut grapt_connections::store::Connections,
+) -> TestResult {
+    use grapt_connections::store::{AuthMethod, CredentialFormat, Family, Store};
+    use grapt_login::vault::{
+        ApiDestination, CredentialVault, DestinationBinding, OAuthRefreshDestination, VaultKey,
+        VaultSecret,
+    };
+    use grapt_types::Timestamp;
+
     // OAuth grants read their bound state, never the obsolete access file.
-    use grapt_connections::store::{AuthMethod, Family};
-    use grapt_login::vault::OAuthRefreshDestination;
     let oauth_binding = DestinationBinding::oauth(
         ApiDestination::parse("https://chatgpt.com")?,
         OAuthRefreshDestination::parse(grapt_login::chatgpt::ISSUER)?,
@@ -251,28 +265,15 @@ fn vaulted_credentials_keep_their_binding_on_initial_and_renewed_capabilities() 
     connection.credential_format = CredentialFormat::Vault {
         binding: oauth_binding.clone(),
     };
-    Store::open(&profile.0)?.save(&records)?;
+    Store::open(root)?.save(records)?;
     std::fs::write(
-        profile.0.join("account-models.json"),
+        root.join("account-models.json"),
         serde_json::json!({"models":[{
             "slug":"gpt-5.6", "context_window":200000, "supported_reasoning_levels":[]
         }]})
         .to_string(),
     )?;
-    let published = PublishedConfig::load(&profile.0)?;
-    let authority = CredentialAuthority::load(
-        &profile.0,
-        published.credentials(),
-        published.issue_target()?,
-    )?;
-    let target = published.issue_target()?;
-    let request = CredentialResolutionRequest::new(
-        &target,
-        authority.record().clone(),
-        ProtocolFamily::ChatGptCodex,
-        CredentialPlacement::BearerAuthorization,
-    );
-    let (initial, mut source) = authority.into_refreshable(request)?;
+    let (initial, mut source) = load_refreshable_for_family(root, ProtocolFamily::ChatGptCodex)?;
     assert!(initial.bind_destination("https://foreign.example").is_err());
     let first = source.current()?;
     vault.put(
@@ -297,5 +298,19 @@ fn vaulted_credentials_keep_their_binding_on_initial_and_renewed_capabilities() 
         source.current(),
         Err(CredentialRefusal::AccountMismatch)
     ));
+    Ok(())
+}
+
+#[test]
+fn vaulted_credentials_keep_their_binding_on_initial_and_renewed_capabilities() -> TestResult {
+    use grapt_connections::store::Store;
+    use grapt_login::vault::SealedFileVault;
+    let (profile, legacy, old_source) = fixture("bound-vault-key")?;
+    drop(old_source);
+    assert!(legacy.ensure_connection_store()?);
+    let mut vault = SealedFileVault::open(&profile.0)?;
+    let mut records = Store::read_snapshot(&profile.0)?.ok_or("connections")?;
+    assert_vaulted_api_key_binding(&profile.0, &mut vault, &mut records)?;
+    assert_vaulted_oauth_binding(&profile.0, &mut vault, &mut records)?;
     Ok(())
 }

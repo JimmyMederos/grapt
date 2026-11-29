@@ -40,12 +40,9 @@ fn model() -> Result<ConnectedModel, String> {
         context: Some(1000),
         variants: Vec::new(),
         default_variant: None,
-        responses_lite: false,
-        summary_parameter: false,
-        effort_updates: false,
+        responses: ResponsesCapabilities::default(),
         thinking: None,
-        original_image_detail: false,
-        image_input: false,
+        images: ImageCapabilities::default(),
     })
 }
 

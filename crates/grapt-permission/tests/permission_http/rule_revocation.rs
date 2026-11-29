@@ -152,8 +152,82 @@ fn withdrawal_survives_reordered_session_replay_and_preserves_a_new_grant() -> T
     Ok(())
 }
 
+fn seed_legacy_origins_before_migration(
+    database: &Path,
+    owner: &PermissionOwner<'_>,
+    session: &SessionId,
+) -> Result<grapt_permission::SavedPermissionRule, Box<dyn std::error::Error>> {
+    let mut store = store_at(Some(database), session)?;
+    let mut state = PermissionHttpState::default();
+    // Legacy installations could accumulate more origins than fit in one
+    // bounded canonical withdrawal event. These asks predate all approvals.
+    for index in 0..129 {
+        ask(
+            &mut store,
+            &mut state,
+            owner,
+            session,
+            &format!("existing_{index}"),
+        )?;
+    }
+    for index in 0..129 {
+        if index == 128 {
+            // The new command owner caps new origin growth. Legacy commands
+            // had no origin index; clear this derived index while seeding the
+            // last old decision, retaining every canonical ask and reply.
+            drop(store);
+            let legacy = rusqlite::Connection::open(database)?;
+            legacy.execute("DELETE FROM permission_http_rule_origin", [])?;
+            drop(legacy);
+            store = store_at(Some(database), session)?;
+        }
+        approve(
+            &mut store,
+            &mut state,
+            owner,
+            session,
+            &format!("existing_{index}"),
+        )?;
+    }
+    let rule = PermissionHttpState::saved_rules(&store, Some(&project()?))?
+        .into_iter()
+        .next()
+        .ok_or("saved consent absent")?;
+    drop(store);
+    // Model the installed schema before this additive migration. Its actual
+    // durable ask, reply and saved consent remain intact.
+    let connection = rusqlite::Connection::open(database)?;
+    connection.execute_batch(
+        "DROP TABLE permission_http_rule_origin; DROP TABLE permission_http_rule_revocation;",
+    )?;
+    drop(connection);
+    Ok(rule)
+}
+
+fn assert_corrupt_origin_storage_refused(database: &Path) -> TestResult {
+    for corrupt in [
+        "CREATE TABLE permission_http_rule_origin(project_id TEXT)",
+        "CREATE TABLE permission_http_rule_origin(project_id TEXT NOT NULL, action TEXT NOT NULL, resource TEXT COLLATE NOCASE NOT NULL, permission_id TEXT NOT NULL, PRIMARY KEY(project_id,action,resource,permission_id))",
+    ] {
+        let connection = rusqlite::Connection::open(database)?;
+        connection.execute_batch("DROP TABLE permission_http_rule_origin")?;
+        connection.execute_batch(corrupt)?;
+        drop(connection);
+        assert!(
+            EventStore::open(database, "0.0.1").is_err(),
+            "corrupt origin storage was accepted"
+        );
+    }
+    let connection = rusqlite::Connection::open(database)?;
+    let remaining: i64 =
+        connection.query_row("SELECT COUNT(*) FROM permission_http_rule", [], |row| {
+            row.get(0)
+        })?;
+    assert_eq!(remaining, 0, "failed open resurrected revoked consent");
+    Ok(())
+}
+
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn existing_saved_consent_migrates_to_revocable_origins_and_refuses_corrupt_storage() -> TestResult
 {
     let root = std::env::temp_dir().join(format!("grapt-rule-migrate-{}", std::process::id()));
@@ -165,50 +239,7 @@ fn existing_saved_consent_migrates_to_revocable_origins_and_refuses_corrupt_stor
         subject: "human",
         client: &client,
     };
-    let mut store = store_at(Some(&database), &session)?;
-    let mut state = PermissionHttpState::default();
-    // Legacy installations could accumulate more origins than fit in one
-    // bounded canonical withdrawal event. These asks predate all approvals.
-    for index in 0..129 {
-        ask(
-            &mut store,
-            &mut state,
-            &owner,
-            &session,
-            &format!("existing_{index}"),
-        )?;
-    }
-    for index in 0..129 {
-        if index == 128 {
-            // The new command owner caps new origin growth. Legacy commands
-            // had no origin index; clear this derived index while seeding the
-            // last old decision, retaining every canonical ask and reply.
-            drop(store);
-            let legacy = rusqlite::Connection::open(&database)?;
-            legacy.execute("DELETE FROM permission_http_rule_origin", [])?;
-            drop(legacy);
-            store = store_at(Some(&database), &session)?;
-        }
-        approve(
-            &mut store,
-            &mut state,
-            &owner,
-            &session,
-            &format!("existing_{index}"),
-        )?;
-    }
-    let rule = PermissionHttpState::saved_rules(&store, Some(&project()?))?
-        .into_iter()
-        .next()
-        .ok_or("saved consent absent")?;
-    drop(store);
-    // Model the installed schema before this additive migration. Its actual
-    // durable ask, reply and saved consent remain intact.
-    let connection = rusqlite::Connection::open(&database)?;
-    connection.execute_batch(
-        "DROP TABLE permission_http_rule_origin; DROP TABLE permission_http_rule_revocation;",
-    )?;
-    drop(connection);
+    let rule = seed_legacy_origins_before_migration(&database, &owner, &session)?;
     EventStore::migrate(&database, &root.join("backups"), "0.0.1")?;
     let mut migrated = store_at(Some(&database), &session)?;
     assert_eq!(
@@ -232,7 +263,7 @@ fn existing_saved_consent_migrates_to_revocable_origins_and_refuses_corrupt_stor
         PermissionHttpState::default().revoke_saved_rule(
             &mut migrated,
             PermissionRevokeRuleCommand {
-                owner: owner.clone(),
+                owner,
                 session: &session,
                 rule: &rule,
                 event: &event("evt_withdraw_migrated_final")?,
@@ -248,23 +279,7 @@ fn existing_saved_consent_migrates_to_revocable_origins_and_refuses_corrupt_stor
     assert!(PermissionHttpState::saved_rules(&rebuilt, Some(&project()?))?.is_empty());
     drop(log);
     drop(migrated);
-    for corrupt in [
-        "CREATE TABLE permission_http_rule_origin(project_id TEXT)",
-        "CREATE TABLE permission_http_rule_origin(project_id TEXT NOT NULL, action TEXT NOT NULL, resource TEXT COLLATE NOCASE NOT NULL, permission_id TEXT NOT NULL, PRIMARY KEY(project_id,action,resource,permission_id))",
-    ] {
-        let connection = rusqlite::Connection::open(&database)?;
-        connection.execute_batch("DROP TABLE permission_http_rule_origin")?;
-        connection.execute_batch(corrupt)?;
-        drop(connection);
-        assert!(EventStore::open(&database, "0.0.1").is_err(), "corrupt origin storage was accepted");
-    }
-    let connection = rusqlite::Connection::open(&database)?;
-    let remaining: i64 =
-        connection.query_row("SELECT COUNT(*) FROM permission_http_rule", [], |row| {
-            row.get(0)
-        })?;
-    assert_eq!(remaining, 0, "failed open resurrected revoked consent");
-    drop(connection);
+    assert_corrupt_origin_storage_refused(&database)?;
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

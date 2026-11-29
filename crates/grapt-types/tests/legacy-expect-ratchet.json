@@ -1,28 +1,6 @@
 {
   "comment": "Shrink-only scoped item+lint counts of #[expect(..., reason = \"legacy\")] attributes per file. Lower or remove an entry as legacy markers are retired; never add, raise, or swap one.",
   "files": {
-    "crates/grapt-api/src/u3a/integration_routes.rs": {
-      "fn handle :: clippy::cognitive_complexity": 1,
-      "fn handle :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-api/src/u3a/routes_dispatch.rs": {
-      "fn execute_application :: clippy::cognitive_complexity": 1,
-      "fn execute_application :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-api/src/u3a/routes_request.rs": {
-      "fn request_for :: clippy::cognitive_complexity": 1,
-      "fn request_for :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-api/src/u3a/vocabulary/catalog.rs": {
-      "impl serde :: Deserialize < ' de > for ReferenceSourceDto::fn deserialize :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-api/src/u3a/vocabulary/permission_preview.rs": {
-      "impl serde :: Deserialize < ' de > for PermissionPreviewDto::fn deserialize :: clippy::too_many_lines": 1,
-      "impl serde :: Deserialize < ' de > for PermissionPreviewDto::fn deserialize::impl serde :: de :: Visitor < ' de > for PreviewVisitor::fn visit_map :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-api/tests/loss_window.rs": {
-      "fn a_lost_subscriber_never_receives_the_missed_events_through_the_stream :: clippy::too_many_lines": 1
-    },
     "crates/grapt-client-transport/src/cache.rs": {
       "struct CacheSummary :: clippy::struct_excessive_bools": 1
     },
@@ -82,87 +60,6 @@
     },
     "crates/grapt-mail-transport/src/limits.rs": {
       "struct ClampedFields :: clippy::struct_excessive_bools": 1
-    },
-    "crates/grapt-permission/src/command_safety.rs": {
-      "impl Analyzer::fn powershell :: clippy::too_many_lines": 1,
-      "impl Analyzer::fn words :: clippy::cognitive_complexity": 1,
-      "impl Analyzer::fn words :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-permission/src/command_safety/git.rs": {
-      "fn arguments :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-permission/src/command_safety/lexer.rs": {
-      "impl Lexer::fn sequence :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-permission/src/command_safety/targets.rs": {
-      "fn write_targets :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-permission/src/service/http/consequences.rs": {
-      "impl PermissionHttpState::fn evaluate_tool_consequences :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-permission/tests/permission_http.rs": {
-      "fn ask_list_and_reply_commit_typed_v2_attribution :: clippy::too_many_lines": 1,
-      "fn failed_ask_commit_rolls_back_its_reserved_capacity :: clippy::too_many_lines": 1,
-      "fn sixty_fifth_tool_ask_creates_zero_orphan_and_reconciles_truthfully :: clippy::too_many_lines": 1,
-      "fn wrong_principal_wrong_client_and_second_answer_are_refused :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-permission/tests/permission_http/call_literals.rs": {
-      "fn concrete_approvals_do_not_expand_call_metacharacters :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-permission/tests/permission_http/replay_and_saved_rules.rs": {
-      "fn session_and_always_grants_reuse_only_matching_saved_resources :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-permission/tests/permission_http/rule_revocation.rs": {
-      "fn existing_saved_consent_migrates_to_revocable_origins_and_refuses_corrupt_storage :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-permission/tests/permission_http/tool_cancellation.rs": {
-      "fn seat01_disconnect_cancellation_is_durable_and_preserves_prior_decisions :: clippy::too_many_lines": 1,
-      "fn seat01_no_approver_refuses_only_ask_before_durable_admission :: clippy::too_many_lines": 1,
-      "fn tool_cancellation_requires_owner_and_commit_then_releases_capacity_without_effect :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-platform/src/config/connections.rs": {
-      "fn catalog :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-platform/src/config/derive.rs": {
-      "fn legacy_catalog :: clippy::too_many_lines": 1,
-      "fn secondary_accounts :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-platform/src/credential/renewal/tests.rs": {
-      "fn vaulted_credentials_keep_their_binding_on_initial_and_renewed_capabilities :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-platform/src/model_inventory.rs": {
-      "impl ModelInventory::fn admit_account :: clippy::too_many_lines": 1,
-      "struct ConnectedModel :: clippy::struct_excessive_bools": 1
-    },
-    "crates/grapt-platform/src/model_inventory/provider_listing.rs": {
-      "impl ModelInventory::fn admit_listing :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-platform/tests/platform_vertical/publication.rs": {
-      "fn every_grant_coordinate_and_issuance_mismatch_refuses_without_secret_text :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-plugin/src/claude/manifest.rs": {
-      "impl Manifest::fn parse :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-plugin/src/supervisor/process/journal_tests.rs": {
-      "struct Steps :: clippy::struct_excessive_bools": 1
-    },
-    "crates/grapt-plugin/src/supervisor/process/linux.rs": {
-      "fn start_cgroup_watchdog_sampling :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-plugin/tests/bridge.rs": {
-      "fn declared_transform_domains_receive_compatible_mutable_drafts :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-plugin/tests/bridge/access.rs": {
-      "fn native_plugin_policy_denies_io_without_node_permission_flags :: clippy::too_many_lines": 1,
-      "fn plugin_io_requires_its_declared_roots_and_network_origin :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-plugin/tests/bridge/lifecycle.rs": {
-      "fn cancellation_reaps_the_owned_generation_and_a_new_generation_recovers :: clippy::too_many_lines": 1,
-      "fn malformed_oversized_crashed_late_and_duplicate_bridge_frames_fail_closed :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-plugin/tests/bridge/transport.rs": {
-      "fn concurrent_calls_are_serialized_and_a_finished_call_grant_cannot_be_replayed :: clippy::too_many_lines": 1,
-      "fn explicit_cancellation_ends_only_its_call_and_an_ignored_cancel_is_bounded :: clippy::too_many_lines": 1
     },
     "crates/grapt-product/src/cache_accounting.rs": {
       "impl CacheScorecard::fn observe :: clippy::too_many_lines": 1,
@@ -931,60 +828,6 @@
     "crates/grapt-product/tests/support/native_mail_peer.rs": {
       "fn serve_controlled :: clippy::cognitive_complexity": 1,
       "fn serve_controlled :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-service/src/operator.rs": {
-      "mod tests::fn one_of_every_own_refusal :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-service/tests/attachment_corpus.rs": {
-      "fn replay :: clippy::too_many_lines": 1,
-      "fn validate_manifest :: clippy::cognitive_complexity": 1,
-      "fn validate_manifest :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-service/tests/controller_corpus.rs": {
-      "fn replay :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-service/tests/operator_corpus.rs": {
-      "fn replay :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-service/tests/schema_conformance.rs": {
-      "fn validate :: clippy::cognitive_complexity": 1,
-      "fn validate :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-session/src/deletion.rs": {
-      "fn decode_v1 :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-session/src/execution/read_tests.rs": {
-      "fn br_execution_rows_and_refusals_match_before_selection :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-session/src/lifecycle.rs": {
-      "fn fork_at :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-session/src/lifecycle/tests.rs": {
-      "fn a_fork_carries_the_tool_history_its_conversation_claims :: clippy::too_many_lines": 1,
-      "fn selected_fork_refuses_unfinished_hidden_and_foreign_prefixes_without_writing :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-session/src/notice/step_failure.rs": {
-      "fn record_step_failure :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-session/src/rewind.rs": {
-      "fn select_connection :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-session/tests/clone_session.rs": {
-      "fn projects_all_305_sessions_and_matches_the_table :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-session/tests/execution_failure_classes.rs": {
-      "fn swr_typed_failure_classes_are_recorded_verbatim_and_validated_on_read :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-session/tests/execution_observations.rs": {
-      "fn failure_before_any_step_is_durable_and_cannot_resurrect_as_success :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-session/tests/session_list_acceptance_corpus.rs": {
-      "fn validate :: clippy::cognitive_complexity": 1,
-      "fn validate :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-session/tests/session_list_acceptance_corpus/execution.rs": {
-      "fn apply :: clippy::too_many_lines": 1,
-      "fn execute :: clippy::too_many_lines": 1
     }
   }
 }

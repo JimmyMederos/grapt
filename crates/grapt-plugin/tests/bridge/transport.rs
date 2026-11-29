@@ -143,13 +143,7 @@ impl PluginHost for GrantHost {
     }
 }
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn concurrent_calls_are_serialized_and_a_finished_call_grant_cannot_be_replayed(
-) -> Result<(), Box<dyn Error>> {
-    let (root, _plugin) = fixture(
-        "grants",
-        r#"
+const GRANTS_FIXTURE: &str = r#"
 import { rename, writeFile } from "node:fs/promises"
 const spans = []
 export default {
@@ -178,8 +172,42 @@ export default {
     }))
   }
 }
-"#,
-    )?;
+"#;
+
+fn assert_serialized_grant_spans(results: &[serde_json::Value]) -> Result<(), Box<dyn Error>> {
+    let grants = results
+        .iter()
+        .map(|result| result["grant"].as_u64().ok_or("grant id"))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_ne!(grants[0], grants[1], "two calls shared one grant");
+    let spans = results
+        .iter()
+        .map(|result| result["spans"].as_array().map(Vec::len).unwrap_or(0))
+        .max()
+        .unwrap_or(0);
+    assert_eq!(spans, 2);
+    let final_spans = results
+        .iter()
+        .find(|result| {
+            result["spans"]
+                .as_array()
+                .is_some_and(|spans| spans.len() == 2)
+        })
+        .ok_or("final spans")?["spans"]
+        .clone();
+    let first_end = final_spans[0][1].as_u64().ok_or("first end")?;
+    let second_start = final_spans[1][0].as_u64().ok_or("second start")?;
+    assert!(
+        second_start >= first_end,
+        "two top-level calls ran concurrently on one plugin process: {final_spans}"
+    );
+    Ok(())
+}
+
+#[test]
+fn concurrent_calls_are_serialized_and_a_finished_call_grant_cannot_be_replayed(
+) -> Result<(), Box<dyn Error>> {
+    let (root, _plugin) = fixture("grants", GRANTS_FIXTURE)?;
     let host = Arc::new(GrantHost::default());
     let (runtime, _root_cleanup) = runtime()?;
     let supervisor = Arc::new(PluginSupervisor::with_host(
@@ -220,32 +248,7 @@ export default {
     for call in calls {
         results.push(call.join().map_err(|_| "grant call panicked")??);
     }
-    let grants = results
-        .iter()
-        .map(|result| result["grant"].as_u64().ok_or("grant id"))
-        .collect::<Result<Vec<_>, _>>()?;
-    assert_ne!(grants[0], grants[1], "two calls shared one grant");
-    let spans = results
-        .iter()
-        .map(|result| result["spans"].as_array().map(Vec::len).unwrap_or(0))
-        .max()
-        .unwrap_or(0);
-    assert_eq!(spans, 2);
-    let final_spans = results
-        .iter()
-        .find(|result| {
-            result["spans"]
-                .as_array()
-                .is_some_and(|spans| spans.len() == 2)
-        })
-        .ok_or("final spans")?["spans"]
-        .clone();
-    let first_end = final_spans[0][1].as_u64().ok_or("first end")?;
-    let second_start = final_spans[1][0].as_u64().ok_or("second start")?;
-    assert!(
-        second_start >= first_end,
-        "two top-level calls ran concurrently on one plugin process: {final_spans}"
-    );
+    assert_serialized_grant_spans(&results)?;
     let mut outcome = String::new();
     for _ in 0..100 {
         if let Ok(value) = std::fs::read_to_string(&replay) {
@@ -263,13 +266,7 @@ export default {
     Ok(())
 }
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn explicit_cancellation_ends_only_its_call_and_an_ignored_cancel_is_bounded(
-) -> Result<(), Box<dyn Error>> {
-    let (root, honoring) = fixture(
-        "cancel-honoring",
-        r#"
+const CANCEL_HONORING_FIXTURE: &str = r#"
 export default {
   id: "fixture.honoring",
   async setup(ctx) {
@@ -287,13 +284,9 @@ export default {
     })
   }
 }
-"#,
-    )?;
-    let other = root.join("other").join("other.mjs");
-    std::fs::create_dir_all(other.parent().ok_or("other parent")?)?;
-    std::fs::write(
-        &other,
-        r#"
+"#;
+
+const CANCEL_OTHER_FIXTURE: &str = r#"
 export default {
   id: "fixture.other",
   async setup(ctx) {
@@ -304,32 +297,41 @@ export default {
     }}))
   }
 }
-"#,
-    )?;
+"#;
+
+struct ScopedInvocationStarted(mpsc::SyncSender<String>);
+
+impl PluginHost for ScopedInvocationStarted {
+    fn call(
+        &self,
+        context: &PluginHostContext,
+        operation: HostOperation,
+        _payload: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        if operation != HostOperation::SessionGet {
+            return Err("unexpected cancellation fixture host operation".to_owned());
+        }
+        let call = context
+            .grant()
+            .and_then(|grant| grant.scope().downcast_ref::<String>())
+            .ok_or("cancellation fixture requires a scoped call")?;
+        self.0
+            .try_send(call.clone())
+            .map_err(|error| error.to_string())?;
+        Ok(serde_json::Value::Null)
+    }
+}
+
+#[test]
+fn explicit_cancellation_ends_only_its_call_and_an_ignored_cancel_is_bounded(
+) -> Result<(), Box<dyn Error>> {
+    let (root, honoring) = fixture("cancel-honoring", CANCEL_HONORING_FIXTURE)?;
+    let other = root.join("other").join("other.mjs");
+    std::fs::create_dir_all(other.parent().ok_or("other parent")?)?;
+    std::fs::write(&other, CANCEL_OTHER_FIXTURE)?;
     let mut declared = declarations(&honoring)?;
     declared.extend(declarations(&other)?);
     let (runtime, _root_cleanup) = runtime()?;
-    struct InvocationStarted(mpsc::SyncSender<String>);
-    impl PluginHost for InvocationStarted {
-        fn call(
-            &self,
-            context: &PluginHostContext,
-            operation: HostOperation,
-            _payload: serde_json::Value,
-        ) -> Result<serde_json::Value, String> {
-            if operation != HostOperation::SessionGet {
-                return Err("unexpected cancellation fixture host operation".to_owned());
-            }
-            let call = context
-                .grant()
-                .and_then(|grant| grant.scope().downcast_ref::<String>())
-                .ok_or("cancellation fixture requires a scoped call")?;
-            self.0
-                .try_send(call.clone())
-                .map_err(|error| error.to_string())?;
-            Ok(serde_json::Value::Null)
-        }
-    }
     let (started, ready) = mpsc::sync_channel(1);
     let admitted = |call: &str| -> Result<(), Box<dyn Error>> {
         assert_eq!(ready.recv_timeout(Duration::from_secs(5))?, call);
@@ -341,7 +343,7 @@ export default {
             cleanup_millis: 300,
             ..DEFAULT_BRIDGE_LIMITS
         },
-        Arc::new(InvocationStarted(started)),
+        Arc::new(ScopedInvocationStarted(started)),
     )?);
     let generation = gated_activate(&supervisor, declared, serde_json::json!({}))?;
     let wait = first_tool(&generation, "fixture.honoring", "wait")?;

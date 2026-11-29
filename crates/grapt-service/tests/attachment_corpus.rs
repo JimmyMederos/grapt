@@ -159,16 +159,132 @@ struct Replay {
     engines: BTreeMap<String, u64>,
 }
 
+fn replay_admit(
+    row: &Value,
+    ordinal: u64,
+    scenario: &str,
+    what: &str,
+    state: &mut ScenarioState,
+    replay: &mut Replay,
+) {
+    let selection = match EngineSelection::from_label(require_str(row, "selection", what)) {
+        Some(selection) => selection,
+        None => panic!("{what}: `selection` does not name an admitted engine"),
+    };
+    let clock = match row.get("clock_millis").and_then(Value::as_i64) {
+        Some(millis) => FixedClock(millis),
+        None => panic!("{what}: `clock_millis` is missing or not an integer"),
+    };
+    let probe = match row.get("probe") {
+        Some(probe) => probe,
+        None => panic!("{what}: `probe` is missing"),
+    };
+    let outcome = match require_str(probe, "kind", what) {
+        "healthy-unattributed" => ProbeOutcome::HealthyUnattributed,
+        "attributed" => {
+            let owner = match probe.get("owner") {
+                Some(owner) => owner,
+                None => panic!("{what}: an attributed probe must carry `owner`"),
+            };
+            ProbeOutcome::Attributed(owner_from(owner, what))
+        }
+        other => panic!("{what}: unknown probe kind {other:?}"),
+    };
+
+    match SelectionReceipt::admit(selection, outcome, &clock) {
+        Ok(receipt) => {
+            replay
+                .durable
+                .push(durable_row(ordinal, scenario, &receipt));
+            *replay
+                .engines
+                .entry(selection.label().to_owned())
+                .or_default() += 1;
+            state.admitted.push(receipt.clone());
+            state.selector = Some(SelectorState::attach(receipt));
+        }
+        Err(refusal) => replay.refusals.push(json!({
+            "ordinal": ordinal,
+            "scenario": scenario,
+            "action": "admit",
+            "refusal": refusal.label(),
+        })),
+    }
+}
+
+fn replay_still_current(
+    row: &Value,
+    ordinal: u64,
+    scenario: &str,
+    what: &str,
+    state: &ScenarioState,
+    replay: &mut Replay,
+) {
+    let against = match row.get("against") {
+        Some(against) => owner_from(against, what),
+        None => panic!("{what}: `against` is missing"),
+    };
+    let recorded = match state.admitted.last() {
+        Some(receipt) => receipt,
+        None => panic!("{what}: this scenario has admitted no receipt to check"),
+    };
+    match recorded.still_current(&against) {
+        Ok(()) => replay.confirmations.push(json!({
+            "ordinal": ordinal,
+            "scenario": scenario,
+            "outcome": "still-current",
+        })),
+        Err(refusal) => replay.refusals.push(json!({
+            "ordinal": ordinal,
+            "scenario": scenario,
+            "action": "still-current",
+            "refusal": refusal.label(),
+        })),
+    }
+}
+
+fn replay_differential(
+    ordinal: u64,
+    scenario: &str,
+    what: &str,
+    state: &ScenarioState,
+    replay: &mut Replay,
+) {
+    let (left, right) = match state.admitted.split_first() {
+        Some((left, rest)) => match rest.first() {
+            Some(right) => (left.clone(), right.clone()),
+            None => panic!("{what}: a differential needs two admitted receipts"),
+        },
+        None => panic!("{what}: a differential needs two admitted receipts"),
+    };
+    match AdmittedDifferential::admit(left, right) {
+        Ok(pair) => replay.differentials.push(json!({
+            "ordinal": ordinal,
+            "scenario": scenario,
+            "left": pair.left().selection().label(),
+            "right": pair.right().selection().label(),
+        })),
+        Err(refusal) => replay.refusals.push(json!({
+            "ordinal": ordinal,
+            "scenario": scenario,
+            "action": "differential",
+            "refusal": refusal.label(),
+        })),
+    }
+}
+
 /// Replay every action through the real API. This is the model; the expected
 /// surfaces below are its output, not a parallel description of it.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn replay(actions: &str) -> Replay {
     let mut scenarios: BTreeMap<String, ScenarioState> = BTreeMap::new();
-    let mut durable = Vec::new();
-    let mut refusals = Vec::new();
-    let mut confirmations = Vec::new();
-    let mut differentials = Vec::new();
-    let mut engines: BTreeMap<String, u64> = BTreeMap::new();
+    let mut replay = Replay {
+        durable: Vec::new(),
+        refusals: Vec::new(),
+        confirmations: Vec::new(),
+        differentials: Vec::new(),
+        selector_state: BTreeMap::new(),
+        engines: BTreeMap::new(),
+    };
 
     for (index, line) in actions.lines().enumerate() {
         let line = line.trim();
@@ -186,93 +302,11 @@ fn replay(actions: &str) -> Replay {
         let state = scenarios.entry(scenario.clone()).or_default();
 
         match action {
-            "admit" => {
-                let selection =
-                    match EngineSelection::from_label(require_str(&row, "selection", &what)) {
-                        Some(selection) => selection,
-                        None => panic!("{what}: `selection` does not name an admitted engine"),
-                    };
-                let clock = match row.get("clock_millis").and_then(Value::as_i64) {
-                    Some(millis) => FixedClock(millis),
-                    None => panic!("{what}: `clock_millis` is missing or not an integer"),
-                };
-                let probe = match row.get("probe") {
-                    Some(probe) => probe,
-                    None => panic!("{what}: `probe` is missing"),
-                };
-                let outcome = match require_str(probe, "kind", &what) {
-                    "healthy-unattributed" => ProbeOutcome::HealthyUnattributed,
-                    "attributed" => {
-                        let owner = match probe.get("owner") {
-                            Some(owner) => owner,
-                            None => panic!("{what}: an attributed probe must carry `owner`"),
-                        };
-                        ProbeOutcome::Attributed(owner_from(owner, &what))
-                    }
-                    other => panic!("{what}: unknown probe kind {other:?}"),
-                };
-
-                match SelectionReceipt::admit(selection, outcome, &clock) {
-                    Ok(receipt) => {
-                        durable.push(durable_row(ordinal, &scenario, &receipt));
-                        *engines.entry(selection.label().to_owned()).or_default() += 1;
-                        state.admitted.push(receipt.clone());
-                        state.selector = Some(SelectorState::attach(receipt));
-                    }
-                    Err(refusal) => refusals.push(json!({
-                        "ordinal": ordinal,
-                        "scenario": scenario,
-                        "action": "admit",
-                        "refusal": refusal.label(),
-                    })),
-                }
-            }
+            "admit" => replay_admit(&row, ordinal, &scenario, &what, state, &mut replay),
             "still-current" => {
-                let against = match row.get("against") {
-                    Some(against) => owner_from(against, &what),
-                    None => panic!("{what}: `against` is missing"),
-                };
-                let recorded = match state.admitted.last() {
-                    Some(receipt) => receipt,
-                    None => panic!("{what}: this scenario has admitted no receipt to check"),
-                };
-                match recorded.still_current(&against) {
-                    Ok(()) => confirmations.push(json!({
-                        "ordinal": ordinal,
-                        "scenario": scenario,
-                        "outcome": "still-current",
-                    })),
-                    Err(refusal) => refusals.push(json!({
-                        "ordinal": ordinal,
-                        "scenario": scenario,
-                        "action": "still-current",
-                        "refusal": refusal.label(),
-                    })),
-                }
+                replay_still_current(&row, ordinal, &scenario, &what, state, &mut replay);
             }
-            "differential" => {
-                let (left, right) = match state.admitted.split_first() {
-                    Some((left, rest)) => match rest.first() {
-                        Some(right) => (left.clone(), right.clone()),
-                        None => panic!("{what}: a differential needs two admitted receipts"),
-                    },
-                    None => panic!("{what}: a differential needs two admitted receipts"),
-                };
-                match AdmittedDifferential::admit(left, right) {
-                    Ok(pair) => differentials.push(json!({
-                        "ordinal": ordinal,
-                        "scenario": scenario,
-                        "left": pair.left().selection().label(),
-                        "right": pair.right().selection().label(),
-                    })),
-                    Err(refusal) => refusals.push(json!({
-                        "ordinal": ordinal,
-                        "scenario": scenario,
-                        "action": "differential",
-                        "refusal": refusal.label(),
-                    })),
-                }
-            }
+            "differential" => replay_differential(ordinal, &scenario, &what, state, &mut replay),
             "revert" => {
                 let current = state.selector.take().unwrap_or(SelectorState::Retained);
                 state.selector = Some(current.revert());
@@ -281,7 +315,7 @@ fn replay(actions: &str) -> Replay {
         }
     }
 
-    let selector_state = scenarios
+    replay.selector_state = scenarios
         .iter()
         .map(|(name, state)| {
             let label = match &state.selector {
@@ -294,14 +328,7 @@ fn replay(actions: &str) -> Replay {
         })
         .collect();
 
-    Replay {
-        durable,
-        refusals,
-        confirmations,
-        differentials,
-        selector_state,
-        engines,
-    }
+    replay
 }
 
 /// The projection, folded from the durable rows and the refusals.
@@ -324,28 +351,7 @@ fn projection(replay: &Replay) -> Value {
     })
 }
 
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn validate_manifest(manifest: &Value) {
-    let what = "manifest";
-    // `$schema` is checked by tests/schema_conformance.rs against the ratified
-    // file itself, not restated here — see the `$schema` note at the top of this
-    // file.
-    assert_eq!(require_str(manifest, "id", what), CORPUS_ID);
-    assert_eq!(
-        manifest.get("schema_version").and_then(Value::as_u64),
-        Some(1),
-        "schema_version must be the number 1, not a string"
-    );
-
-    // The absent-oracle branch. `oracle` must be OMITTED, not null: a null
-    // would still be a declared property, and the schema's own contract is that
-    // a scenario with nothing to capture names no oracle at all.
-    assert!(
-        manifest.get("oracle").is_none(),
-        "this corpus has no TypeScript oracle, so it must carry no `oracle` property at all"
-    );
-
+fn validate_law_conformance(manifest: &Value, what: &str) {
     let conformance = match manifest.get("law_conformance") {
         Some(value) => value,
         None => panic!("{what}: `law_conformance` is required on the absent-oracle branch"),
@@ -362,7 +368,9 @@ fn validate_manifest(manifest: &Value) {
         require_str(conformance, "note", "law_conformance").contains("defaultServerUrl"),
         "the note must name the exact absence, which is the bare URL the frozen desktop persists"
     );
+}
 
+fn validate_law_pack(manifest: &Value, what: &str) {
     let law_pack = match manifest.get("law_pack") {
         Some(value) => value,
         None => panic!("{what}: `law_pack` is required"),
@@ -396,7 +404,9 @@ fn validate_manifest(manifest: &Value) {
         law_pack.get("matrix").is_some(),
         "law_pack must pin the supersession matrix"
     );
+}
 
+fn validate_manifest_paths(manifest: &Value, what: &str) {
     let paths = match manifest.get("paths") {
         Some(value) => value,
         None => panic!("{what}: `paths` is required"),
@@ -418,7 +428,9 @@ fn validate_manifest(manifest: &Value) {
         require_str(expected, "waivers", "paths.expected"),
         "expected/waivers.json"
     );
+}
 
+fn validate_record_contracts(manifest: &Value, what: &str) {
     let contracts = match manifest.get("record_contracts") {
         Some(value) => value,
         None => panic!("{what}: `record_contracts` is required"),
@@ -436,7 +448,9 @@ fn validate_manifest(manifest: &Value) {
         durable_contract.contains("not a filesystem record"),
         "the durable contract must state that this is the receipt model, not filesystem persistence"
     );
+}
 
+fn validate_evidence(manifest: &Value, what: &str) {
     let evidence = match manifest.get("evidence").and_then(Value::as_array) {
         Some(evidence) => evidence,
         None => panic!("{what}: `evidence` must be a non-empty array"),
@@ -450,6 +464,33 @@ fn validate_manifest(manifest: &Value) {
             );
         }
     }
+}
+
+fn validate_manifest(manifest: &Value) {
+    let what = "manifest";
+    // `$schema` is checked by tests/schema_conformance.rs against the ratified
+    // file itself, not restated here — see the `$schema` note at the top of this
+    // file.
+    assert_eq!(require_str(manifest, "id", what), CORPUS_ID);
+    assert_eq!(
+        manifest.get("schema_version").and_then(Value::as_u64),
+        Some(1),
+        "schema_version must be the number 1, not a string"
+    );
+
+    // The absent-oracle branch. `oracle` must be OMITTED, not null: a null
+    // would still be a declared property, and the schema's own contract is that
+    // a scenario with nothing to capture names no oracle at all.
+    assert!(
+        manifest.get("oracle").is_none(),
+        "this corpus has no TypeScript oracle, so it must carry no `oracle` property at all"
+    );
+
+    validate_law_conformance(manifest, what);
+    validate_law_pack(manifest, what);
+    validate_manifest_paths(manifest, what);
+    validate_record_contracts(manifest, what);
+    validate_evidence(manifest, what);
 }
 
 fn validate_waivers(waivers: &Value) {

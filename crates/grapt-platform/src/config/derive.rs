@@ -77,7 +77,131 @@ pub(super) fn derive_spec_with_connections(
     })
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
+fn primary_routing(resolution: &Resolution<'_>) -> Result<RoutingRequest, ConfigPublicationError> {
+    let route = id(
+        ModelRouteId::new(required_string(
+            resolution,
+            &["provider", "route"],
+            "$.provider.route",
+        )?),
+        "$.provider.route",
+    )?;
+    let account = id(
+        AccountId::new(required_string(
+            resolution,
+            &["provider", "account"],
+            "$.provider.account",
+        )?),
+        "$.provider.account",
+    )?;
+    let credential_version = id(
+        CredentialVersion::new(required_string(
+            resolution,
+            &["provider", "credential_version"],
+            "$.provider.credential_version",
+        )?),
+        "$.provider.credential_version",
+    )?;
+    let policy = id(
+        PolicyVersion::new(required_string(
+            resolution,
+            &["provider", "policy_version"],
+            "$.provider.policy_version",
+        )?),
+        "$.provider.policy_version",
+    )?;
+    Ok(RoutingRequest {
+        route,
+        account,
+        credential_version,
+        policy,
+    })
+}
+
+fn selected_variant(
+    resolution: &Resolution<'_>,
+    variants: &[ModelVariantId],
+) -> Result<Option<ModelVariantId>, ConfigPublicationError> {
+    let selected_variant = optional_string(
+        resolution,
+        &["provider", "selected_variant"],
+        "$.provider.selected_variant",
+    )?
+    .map(|value| id(ModelVariantId::new(value), "$.provider.selected_variant"))
+    .transpose()?;
+    if let Some(selected) = &selected_variant {
+        if !variants.iter().any(|variant| variant == selected)
+            && optional_string(resolution, &["catalog", "source"], "$.catalog.source")?.is_none()
+        {
+            return Err(ConfigPublicationError::SelectedVariantAbsent(
+                selected.as_str().to_owned(),
+            ));
+        }
+    } else if !variants.is_empty() {
+        return Err(ConfigPublicationError::Missing {
+            path: "$.provider.selected_variant",
+        });
+    }
+    Ok(selected_variant)
+}
+
+fn primary_account(
+    resolution: &Resolution<'_>,
+    provider: ProviderId,
+    routing: RoutingRequest,
+) -> Result<AccountSpec, ConfigPublicationError> {
+    // OPTIONAL, and absent means exactly what it always meant: the primary
+    // connection keeps the family default it always used. Only a configuration
+    // that explicitly says otherwise moves it, and it says so through the same
+    // resolution and the same validation every other optional string uses —
+    // present-but-empty and wrong-type stay explicit refusals, never a silent
+    // fallback to the default.
+    let endpoint = optional_string(resolution, &["provider", "endpoint"], "$.provider.endpoint")?;
+    // OPTIONAL, for the same reason as the endpoint: absent keeps the family
+    // the primary always had, so every existing profile publishes unchanged.
+    let primary_family = optional_string(
+        resolution,
+        &["provider", "protocol_family"],
+        "$.provider.protocol_family",
+    )?
+    .map(|value| protocol_family(&value))
+    .transpose()?
+    .unwrap_or(ProtocolFamily::ChatGptCodex);
+    let credential_environment = optional_string(
+        resolution,
+        &["provider", "credential"],
+        "$.provider.credential",
+    )?
+    .map(|value| environment_reference(&value))
+    .transpose()?;
+    let catalog_provider = optional_string(
+        resolution,
+        &["provider", "catalog_provider"],
+        "$.provider.catalog_provider",
+    )?
+    .map(|value| id(ProviderId::new(value), "$.provider.catalog_provider"))
+    .transpose()?
+    .unwrap_or_else(|| provider.clone());
+    let chatgpt_files = (primary_family == ProtocolFamily::ChatGptCodex
+        && routing.credential_version.as_str() == grapt_login::chatgpt::SIGN_IN_CREDENTIAL_VERSION
+        && credential_environment.is_none())
+    .then(grapt_login::chatgpt::SignInFiles::legacy);
+    Ok(AccountSpec {
+        watsonx_project: None,
+        credential_format: grapt_connections::store::CredentialFormat::LegacyFile,
+        chatgpt_files,
+        catalog_provider,
+        label: optional_string(resolution, &["provider", "label"], "$.provider.label")?,
+        provider,
+        routing,
+        protocol_family: primary_family,
+        credential_source: crate::credential::CredentialSourceName::primary(),
+        credential_environment,
+        discovery: PRIMARY_DISCOVERY_FILE.to_owned(),
+        endpoint,
+    })
+}
+
 pub(super) fn legacy_catalog(
     resolution: &Resolution<'_>,
 ) -> Result<CatalogSpec, ConfigPublicationError> {
@@ -113,120 +237,10 @@ pub(super) fn legacy_catalog(
         )?),
         "$.provider.family",
     )?;
-    let route = id(
-        ModelRouteId::new(required_string(
-            resolution,
-            &["provider", "route"],
-            "$.provider.route",
-        )?),
-        "$.provider.route",
-    )?;
-    let account = id(
-        AccountId::new(required_string(
-            resolution,
-            &["provider", "account"],
-            "$.provider.account",
-        )?),
-        "$.provider.account",
-    )?;
-    let credential_version = id(
-        CredentialVersion::new(required_string(
-            resolution,
-            &["provider", "credential_version"],
-            "$.provider.credential_version",
-        )?),
-        "$.provider.credential_version",
-    )?;
-    let policy = id(
-        PolicyVersion::new(required_string(
-            resolution,
-            &["provider", "policy_version"],
-            "$.provider.policy_version",
-        )?),
-        "$.provider.policy_version",
-    )?;
+    let routing = primary_routing(resolution)?;
     let variants = variants(resolution)?;
-    let selected_variant = optional_string(
-        resolution,
-        &["provider", "selected_variant"],
-        "$.provider.selected_variant",
-    )?
-    .map(|value| id(ModelVariantId::new(value), "$.provider.selected_variant"))
-    .transpose()?;
-    if let Some(selected) = &selected_variant {
-        if !variants.iter().any(|variant| variant == selected)
-            && optional_string(resolution, &["catalog", "source"], "$.catalog.source")?.is_none()
-        {
-            return Err(ConfigPublicationError::SelectedVariantAbsent(
-                selected.as_str().to_owned(),
-            ));
-        }
-    } else if !variants.is_empty() {
-        return Err(ConfigPublicationError::Missing {
-            path: "$.provider.selected_variant",
-        });
-    }
-    // OPTIONAL, and absent means exactly what it always meant: the primary
-    // connection keeps the family default it always used. Only a configuration
-    // that explicitly says otherwise moves it, and it says so through the same
-    // resolution and the same validation every other optional string uses —
-    // present-but-empty and wrong-type stay explicit refusals, never a silent
-    // fallback to the default.
-    //
-    // Until this existed the primary was built with `endpoint: None` and no way
-    // to say otherwise, so no configuration could point it at a local fixture.
-    // That is not an abstract gap: a qualification turn whose model selection
-    // failed to bind fell back to the primary and left the host for a real
-    // provider address, and no configuration could have prevented it.
-    let endpoint = optional_string(resolution, &["provider", "endpoint"], "$.provider.endpoint")?;
-    // OPTIONAL, for the same reason as the endpoint: absent keeps the family
-    // the primary always had, so every existing profile publishes unchanged.
-    // An API-key first run (J01) declares `anthropic-messages` or
-    // `openai-responses` here, validated exactly as an additional account's.
-    let primary_family = optional_string(
-        resolution,
-        &["provider", "protocol_family"],
-        "$.provider.protocol_family",
-    )?
-    .map(|value| protocol_family(&value))
-    .transpose()?
-    .unwrap_or(ProtocolFamily::ChatGptCodex);
-    let credential_environment = optional_string(
-        resolution,
-        &["provider", "credential"],
-        "$.provider.credential",
-    )?
-    .map(|value| environment_reference(&value))
-    .transpose()?;
-    let primary = AccountSpec {
-        watsonx_project: None,
-        credential_format: grapt_connections::store::CredentialFormat::LegacyFile,
-        chatgpt_files: (primary_family == ProtocolFamily::ChatGptCodex
-            && credential_version.as_str() == grapt_login::chatgpt::SIGN_IN_CREDENTIAL_VERSION
-            && credential_environment.is_none())
-        .then(grapt_login::chatgpt::SignInFiles::legacy),
-        catalog_provider: optional_string(
-            resolution,
-            &["provider", "catalog_provider"],
-            "$.provider.catalog_provider",
-        )?
-        .map(|value| id(ProviderId::new(value), "$.provider.catalog_provider"))
-        .transpose()?
-        .unwrap_or_else(|| provider.clone()),
-        label: optional_string(resolution, &["provider", "label"], "$.provider.label")?,
-        provider,
-        routing: RoutingRequest {
-            route,
-            account,
-            credential_version,
-            policy,
-        },
-        protocol_family: primary_family,
-        credential_source: crate::credential::CredentialSourceName::primary(),
-        credential_environment,
-        discovery: PRIMARY_DISCOVERY_FILE.to_owned(),
-        endpoint,
-    };
+    let selected_variant = selected_variant(resolution, &variants)?;
+    let primary = primary_account(resolution, provider, routing)?;
     let secondary = secondary_accounts(resolution, &primary)?;
     Ok(CatalogSpec {
         managed_connections: false,
@@ -241,6 +255,170 @@ pub(super) fn legacy_catalog(
     })
 }
 
+type AccountFields = [(
+    grapt_config::Spanned<grapt_config::ConfigKey>,
+    grapt_config::Spanned<ConfigValue>,
+)];
+
+fn ensure_unique_account<F>(
+    primary_matches: bool,
+    admitted: &[AccountSpec],
+    matches: F,
+    provider: &ProviderId,
+    index: usize,
+    input: &'static str,
+) -> Result<(), ConfigPublicationError>
+where
+    F: Fn(&AccountSpec) -> bool,
+{
+    let existing = if primary_matches {
+        Some("the primary".to_owned())
+    } else {
+        admitted
+            .iter()
+            .position(matches)
+            .map(|position| format!("accounts[{position}]"))
+    };
+    if let Some(existing) = existing {
+        return Err(ConfigPublicationError::DuplicateAccount {
+            provider: provider.as_str().to_owned(),
+            entry: format!("accounts[{index}]"),
+            existing,
+            input,
+        });
+    }
+    Ok(())
+}
+
+fn secondary_routing(fields: &AccountFields) -> Result<RoutingRequest, ConfigPublicationError> {
+    let route = id(
+        ModelRouteId::new(account_string(
+            fields,
+            "route",
+            "$.provider.accounts[].route",
+        )?),
+        "$.provider.accounts[].route",
+    )?;
+    let account = id(
+        AccountId::new(account_string(
+            fields,
+            "account",
+            "$.provider.accounts[].account",
+        )?),
+        "$.provider.accounts[].account",
+    )?;
+    let credential_version = id(
+        CredentialVersion::new(account_string(
+            fields,
+            "credential_version",
+            "$.provider.accounts[].credential_version",
+        )?),
+        "$.provider.accounts[].credential_version",
+    )?;
+    let policy = id(
+        PolicyVersion::new(account_string(
+            fields,
+            "policy_version",
+            "$.provider.accounts[].policy_version",
+        )?),
+        "$.provider.accounts[].policy_version",
+    )?;
+    Ok(RoutingRequest {
+        route,
+        account,
+        credential_version,
+        policy,
+    })
+}
+
+fn parse_secondary_account(
+    fields: &AccountFields,
+    primary: &AccountSpec,
+    admitted: &[AccountSpec],
+    index: usize,
+) -> Result<AccountSpec, ConfigPublicationError> {
+    let provider = id(
+        ProviderId::new(account_string(fields, "id", "$.provider.accounts[].id")?),
+        "$.provider.accounts[].id",
+    )?;
+    ensure_unique_account(
+        provider == primary.provider,
+        admitted,
+        |account| account.provider == provider,
+        &provider,
+        index,
+        "provider id",
+    )?;
+    let routing = secondary_routing(fields)?;
+    let protocol_family = protocol_family(&account_string(
+        fields,
+        "protocol_family",
+        "$.provider.accounts[].protocol_family",
+    )?)?;
+    let credential_source = crate::credential::CredentialSourceName::new(&account_string(
+        fields,
+        "credential",
+        "$.provider.accounts[].credential",
+    )?)
+    .ok_or(ConfigPublicationError::Empty {
+        path: "$.provider.accounts[].credential",
+    })?;
+    ensure_unique_account(
+        credential_source == primary.credential_source,
+        admitted,
+        |account| account.credential_source == credential_source,
+        &provider,
+        index,
+        "credential source",
+    )?;
+    let endpoint = optional_account_string(fields, "endpoint", "$.provider.accounts[].endpoint")?;
+    // Checked here, at composition, rather than at the first attempt: a
+    // provider that cannot be reached is a configuration fact, and
+    // discovering it only when a user finally selects a model would make
+    // an unusable account look configured in the picker.
+    if endpoint.is_none() && grapt_provider::family_default_endpoint(protocol_family).is_none() {
+        return Err(ConfigPublicationError::EndpointRequired(
+            provider.as_str().to_owned(),
+        ));
+    }
+    let discovery = account_string(fields, "discovery", "$.provider.accounts[].discovery")?;
+    ensure_unique_account(
+        discovery == primary.discovery,
+        admitted,
+        |account| account.discovery == discovery,
+        &provider,
+        index,
+        "discovery file",
+    )?;
+    let catalog_provider = optional_account_string(
+        fields,
+        "catalog_provider",
+        "$.provider.accounts[].catalog_provider",
+    )?
+    .map(|value| {
+        id(
+            ProviderId::new(value),
+            "$.provider.accounts[].catalog_provider",
+        )
+    })
+    .transpose()?
+    .unwrap_or_else(|| provider.clone());
+    Ok(AccountSpec {
+        watsonx_project: None,
+        credential_format: grapt_connections::store::CredentialFormat::LegacyFile,
+        chatgpt_files: None,
+        catalog_provider,
+        label: optional_account_string(fields, "label", "$.provider.accounts[].label")?,
+        provider,
+        routing,
+        protocol_family,
+        credential_source,
+        credential_environment: None,
+        discovery,
+        endpoint,
+    })
+}
+
 /// Compose the optional additional connections at `$.provider.accounts`.
 ///
 /// Absent means exactly one connection, which is the established single-account
@@ -249,7 +427,6 @@ pub(super) fn legacy_catalog(
 /// from the primary account, because inheriting a route, account or credential
 /// version is how a second provider would silently borrow the first one's
 /// authority.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn secondary_accounts(
     resolution: &Resolution<'_>,
     primary: &AccountSpec,
@@ -277,166 +454,7 @@ pub(super) fn secondary_accounts(
                 expected: "an object",
             });
         };
-        let provider = id(
-            ProviderId::new(account_string(fields, "id", "$.provider.accounts[].id")?),
-            "$.provider.accounts[].id",
-        )?;
-        if provider == primary.provider
-            || admitted.iter().any(|account| account.provider == provider)
-        {
-            let existing = if provider == primary.provider {
-                "the primary".to_owned()
-            } else {
-                match admitted
-                    .iter()
-                    .position(|account| account.provider == provider)
-                {
-                    Some(position) => format!("accounts[{position}]"),
-                    None => "the primary".to_owned(),
-                }
-            };
-            return Err(ConfigPublicationError::DuplicateAccount {
-                provider: provider.as_str().to_owned(),
-                entry: format!("accounts[{index}]"),
-                existing,
-                input: "provider id",
-            });
-        }
-        let route = id(
-            ModelRouteId::new(account_string(
-                fields,
-                "route",
-                "$.provider.accounts[].route",
-            )?),
-            "$.provider.accounts[].route",
-        )?;
-        let account = id(
-            AccountId::new(account_string(
-                fields,
-                "account",
-                "$.provider.accounts[].account",
-            )?),
-            "$.provider.accounts[].account",
-        )?;
-        let credential_version = id(
-            CredentialVersion::new(account_string(
-                fields,
-                "credential_version",
-                "$.provider.accounts[].credential_version",
-            )?),
-            "$.provider.accounts[].credential_version",
-        )?;
-        let policy = id(
-            PolicyVersion::new(account_string(
-                fields,
-                "policy_version",
-                "$.provider.accounts[].policy_version",
-            )?),
-            "$.provider.accounts[].policy_version",
-        )?;
-        let protocol_family = protocol_family(&account_string(
-            fields,
-            "protocol_family",
-            "$.provider.accounts[].protocol_family",
-        )?)?;
-        let credential_source = crate::credential::CredentialSourceName::new(&account_string(
-            fields,
-            "credential",
-            "$.provider.accounts[].credential",
-        )?)
-        .ok_or(ConfigPublicationError::Empty {
-            path: "$.provider.accounts[].credential",
-        })?;
-        if credential_source == primary.credential_source
-            || admitted
-                .iter()
-                .any(|account| account.credential_source == credential_source)
-        {
-            let existing = if credential_source == primary.credential_source {
-                "the primary".to_owned()
-            } else {
-                match admitted
-                    .iter()
-                    .position(|account| account.credential_source == credential_source)
-                {
-                    Some(position) => format!("accounts[{position}]"),
-                    None => "the primary".to_owned(),
-                }
-            };
-            return Err(ConfigPublicationError::DuplicateAccount {
-                provider: provider.as_str().to_owned(),
-                entry: format!("accounts[{index}]"),
-                existing,
-                input: "credential source",
-            });
-        }
-        let endpoint =
-            optional_account_string(fields, "endpoint", "$.provider.accounts[].endpoint")?;
-        // Checked here, at composition, rather than at the first attempt: a
-        // provider that cannot be reached is a configuration fact, and
-        // discovering it only when a user finally selects a model would make
-        // an unusable account look configured in the picker.
-        if endpoint.is_none() && grapt_provider::family_default_endpoint(protocol_family).is_none()
-        {
-            return Err(ConfigPublicationError::EndpointRequired(
-                provider.as_str().to_owned(),
-            ));
-        }
-        let discovery = account_string(fields, "discovery", "$.provider.accounts[].discovery")?;
-        if discovery == primary.discovery
-            || admitted
-                .iter()
-                .any(|account| account.discovery == discovery)
-        {
-            let existing = if discovery == primary.discovery {
-                "the primary".to_owned()
-            } else {
-                match admitted
-                    .iter()
-                    .position(|account| account.discovery == discovery)
-                {
-                    Some(position) => format!("accounts[{position}]"),
-                    None => "the primary".to_owned(),
-                }
-            };
-            return Err(ConfigPublicationError::DuplicateAccount {
-                provider: provider.as_str().to_owned(),
-                entry: format!("accounts[{index}]"),
-                existing,
-                input: "discovery file",
-            });
-        }
-        admitted.push(AccountSpec {
-            watsonx_project: None,
-            credential_format: grapt_connections::store::CredentialFormat::LegacyFile,
-            chatgpt_files: None,
-            catalog_provider: optional_account_string(
-                fields,
-                "catalog_provider",
-                "$.provider.accounts[].catalog_provider",
-            )?
-            .map(|value| {
-                id(
-                    ProviderId::new(value),
-                    "$.provider.accounts[].catalog_provider",
-                )
-            })
-            .transpose()?
-            .unwrap_or_else(|| provider.clone()),
-            label: optional_account_string(fields, "label", "$.provider.accounts[].label")?,
-            provider,
-            routing: RoutingRequest {
-                route,
-                account,
-                credential_version,
-                policy,
-            },
-            protocol_family,
-            credential_source,
-            credential_environment: None,
-            discovery,
-            endpoint,
-        });
+        admitted.push(parse_secondary_account(fields, primary, &admitted, index)?);
     }
     Ok(admitted)
 }

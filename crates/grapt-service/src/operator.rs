@@ -232,8 +232,7 @@ mod tests {
     /// `every_own_variant_maps_to_its_own_label` requires this list to cover
     /// every index exactly once. A variant added and left out of this list makes
     /// that test fail on a missing index rather than passing quietly.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
-    fn one_of_every_own_refusal() -> Vec<OperatorRefusal> {
+    fn plan_and_custody_refusals() -> Vec<OperatorRefusal> {
         vec![
             OperatorRefusal::TierCarriesNoCapsOfItsOwn {
                 tier: EvidenceTier::LocalFocused,
@@ -297,6 +296,11 @@ mod tests {
                 name: "a".to_owned(),
                 preceding: u64::MAX,
             },
+        ]
+    }
+
+    fn timeout_and_identity_refusals() -> Vec<OperatorRefusal> {
+        vec![
             OperatorRefusal::ImageNameKillRefused {
                 image: "node.exe".to_owned(),
             },
@@ -345,6 +349,12 @@ mod tests {
                 operation_id: "v2.health.get".to_owned(),
             },
         ]
+    }
+
+    fn one_of_every_own_refusal() -> Vec<OperatorRefusal> {
+        let mut refusals = plan_and_custody_refusals();
+        refusals.extend(timeout_and_identity_refusals());
+        refusals
     }
 
     #[test]

@@ -9,9 +9,74 @@ use serde_json::Value;
 #[path = "../../../test-support/evidence.rs"]
 mod evidence;
 
+fn compare_session_row(
+    row: &rusqlite::Row<'_>,
+    projection: &SessionProjection,
+    mismatches: &mut Vec<String>,
+) {
+    let id: String = row.get(0).unwrap_or_default();
+    let slug: Option<String> = row.get(1).unwrap_or(None);
+    let project_id: Option<String> = row.get(2).unwrap_or(None);
+    let title: Option<String> = row.get(3).unwrap_or(None);
+    let agent: Option<String> = row.get(4).unwrap_or(None);
+    let model_json: Option<String> = row.get(5).unwrap_or(None);
+    let preset: Option<String> = row.get(6).unwrap_or(None);
+    let time_created: Option<i64> = row.get(7).unwrap_or(None);
+
+    let projected = projection
+        .rows
+        .get(&id.parse().unwrap_or_else(|e| panic!("bad id {id}: {e}")))
+        .unwrap_or_else(|| panic!("{id}: in table but never projected"));
+
+    let mut diff = |field: &str, table: String, folded: String| {
+        if table != folded {
+            mismatches.push(format!(
+                "{id}.{field}: table {table:?} vs folded {folded:?}"
+            ));
+        }
+    };
+    if projected.seeded {
+        diff("slug", format!("{slug:?}"), format!("{:?}", projected.slug));
+        diff(
+            "project_id",
+            format!("{project_id:?}"),
+            format!("{:?}", projected.project_id),
+        );
+        diff(
+            "time_created",
+            format!("{time_created:?}"),
+            format!("{:?}", projected.time_created_ms),
+        );
+    }
+    diff(
+        "title",
+        format!("{title:?}"),
+        format!("{:?}", projected.title),
+    );
+    diff(
+        "agent",
+        format!("{agent:?}"),
+        format!("{:?}", projected.agent),
+    );
+    diff(
+        "preset",
+        format!("{preset:?}"),
+        format!("{:?}", projected.preset),
+    );
+
+    let table_model: Option<Value> = model_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+    if table_model != projected.model {
+        mismatches.push(format!(
+            "{id}.model: table {table_model:?} vs folded {:?}",
+            projected.model
+        ));
+    }
+}
+
 #[test]
 #[ignore = "evidence-bearing: needs the frozen clone; run with --include-ignored on the evidence machine"]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn projects_all_305_sessions_and_matches_the_table() {
     let path = evidence::frozen_clone();
     let log = match grapt_store::EventLog::open_read_only(&path) {
@@ -53,65 +118,7 @@ fn projects_all_305_sessions_and_matches_the_table() {
     let mut checked = 0u64;
     let mut mismatches: Vec<String> = Vec::new();
     while let Some(row) = rows.next().unwrap_or(None) {
-        let id: String = row.get(0).unwrap_or_default();
-        let slug: Option<String> = row.get(1).unwrap_or(None);
-        let project_id: Option<String> = row.get(2).unwrap_or(None);
-        let title: Option<String> = row.get(3).unwrap_or(None);
-        let agent: Option<String> = row.get(4).unwrap_or(None);
-        let model_json: Option<String> = row.get(5).unwrap_or(None);
-        let preset: Option<String> = row.get(6).unwrap_or(None);
-        let time_created: Option<i64> = row.get(7).unwrap_or(None);
-
-        let projected = projection
-            .rows
-            .get(&id.parse().unwrap_or_else(|e| panic!("bad id {id}: {e}")))
-            .unwrap_or_else(|| panic!("{id}: in table but never projected"));
-
-        let mut diff = |field: &str, table: String, folded: String| {
-            if table != folded {
-                mismatches.push(format!(
-                    "{id}.{field}: table {table:?} vs folded {folded:?}"
-                ));
-            }
-        };
-        if projected.seeded {
-            diff("slug", format!("{slug:?}"), format!("{:?}", projected.slug));
-            diff(
-                "project_id",
-                format!("{project_id:?}"),
-                format!("{:?}", projected.project_id),
-            );
-            diff(
-                "time_created",
-                format!("{time_created:?}"),
-                format!("{:?}", projected.time_created_ms),
-            );
-        }
-        diff(
-            "title",
-            format!("{title:?}"),
-            format!("{:?}", projected.title),
-        );
-        diff(
-            "agent",
-            format!("{agent:?}"),
-            format!("{:?}", projected.agent),
-        );
-        diff(
-            "preset",
-            format!("{preset:?}"),
-            format!("{:?}", projected.preset),
-        );
-
-        let table_model: Option<Value> = model_json
-            .as_deref()
-            .and_then(|s| serde_json::from_str(s).ok());
-        if table_model != projected.model {
-            mismatches.push(format!(
-                "{id}.model: table {table_model:?} vs folded {:?}",
-                projected.model
-            ));
-        }
+        compare_session_row(row, &projection, &mut mismatches);
         checked += 1;
     }
     assert_eq!(checked, 305);

@@ -248,7 +248,231 @@ fn action_version(row: &Value) -> Result<ServiceRegistrationVersion, Fail> {
         .ok_or_else(|| format!("action version {raw:?} is not storable").into())
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
+fn replay_seed(
+    row: &Value,
+    ordinal: i64,
+    store: &ElectedControllerAuthority,
+    out: &mut Replay,
+) -> Result<(), Fail> {
+    let bytes = match row.get("raw").and_then(Value::as_str) {
+        Some(raw) => Some(raw.as_bytes().to_vec()),
+        None => match row.get("slot_state").and_then(Value::as_str) {
+            Some("empty") => None,
+            other => return Err(format!("seed row declares no usable state: {other:?}").into()),
+        },
+    };
+    store.seed_isolated(bytes)?;
+    out.durable.push(json!({
+        "ordinal": ordinal,
+        "transition": "seed",
+        "slot": render_slot(store)?,
+    }));
+    Ok(())
+}
+
+fn replay_ensure(
+    row: &Value,
+    ordinal: i64,
+    controller: &ServiceController<'_>,
+    out: &mut Replay,
+) -> Result<(), Fail> {
+    let required = ServiceRegistrationVersion::new(text(row, "required_version")?)
+        .ok_or("required version")?;
+    let discovered = controller.discover()?;
+    // A row may probe, or deliberately not probe at all.
+    let observation = match field(row, "probe")? {
+        Value::Null => None,
+        _ => {
+            let registered = discovered.registered_owner().cloned();
+            let declared = registered
+                .ok_or("an ensure row that probes needs a registered owner to probe for")?;
+            let probe = probe_of(row, &declared)?;
+            let observed_version = match row.get("observed_version") {
+                Some(value) => ServiceRegistrationVersion::new(
+                    value.as_str().ok_or("observed_version is not a string")?,
+                )
+                .ok_or("observed version")?,
+                None => match discovered.state() {
+                    SlotState::Registered(record) => record.version().clone(),
+                    SlotState::Empty | SlotState::Unreadable(_) => {
+                        return Err("an attributed ensure needs a readable record".into())
+                    }
+                },
+            };
+            Some(Observation::new(declared, probe, observed_version))
+        }
+    };
+    let outcome = controller.ensure(&discovered, observation.as_ref(), &required);
+    let rendered = match &outcome {
+        EnsureOutcome::ReusedIncumbent { owner } => json!({
+            "decision": "reused-incumbent",
+            "outcome": outcome.reused().as_ref().map(outcome_label),
+            "owner": render_owner(owner),
+        }),
+        EnsureOutcome::ReplacementRequired { reason } => json!({
+            "decision": "replacement-required",
+            "reason": reason_label(reason),
+        }),
+    };
+    out.durable.push(json!({
+        "ordinal": ordinal,
+        "transition": "ensure",
+        "result": rendered,
+    }));
+    Ok(())
+}
+
+fn replay_switch_or_reclaim(
+    action: &str,
+    row: &Value,
+    ordinal: i64,
+    controller: &ServiceController<'_>,
+    store: &ElectedControllerAuthority,
+    out: &mut Replay,
+) -> Result<(), Fail> {
+    let declared = owner_of(field(row, "candidate")?)?;
+    let probe = probe_of(row, &declared)?;
+    let candidate = Observation::new(declared, probe, action_version(row)?);
+    let discovered = controller.discover()?;
+    let prepared = if action == "switch" {
+        controller.prepare(&discovered, &candidate)
+    } else {
+        controller.reclaim(&discovered, &candidate)
+    };
+    let prepared = match prepared {
+        Ok(prepared) => prepared,
+        Err(refusal) => {
+            out.refuse(ordinal, &refusal);
+            return Ok(());
+        }
+    };
+    let receipt = match controller.commit(prepared, retirement_of(row)?) {
+        Ok(receipt) => receipt,
+        Err(refusal) => {
+            out.refuse(ordinal, &refusal);
+            return Ok(());
+        }
+    };
+    let receipt = match row.get("post_commit").and_then(Value::as_str) {
+        Some("candidate-failed") => receipt.candidate_failed_after_commit()?,
+        Some(other) => {
+            return Err(format!("unknown post_commit {other:?}").into());
+        }
+        None => receipt,
+    };
+    out.durable.push(json!({
+        "ordinal": ordinal,
+        "transition": action,
+        "outcome": outcome_label(&receipt.outcome()),
+        "committed_owner": receipt.committed_owner().map(render_owner),
+        "switched_at": receipt.switched_at().as_millis(),
+        "slot": render_slot(store)?,
+    }));
+    Ok(())
+}
+
+fn replay_upgrade(
+    row: &Value,
+    ordinal: i64,
+    controller: &ServiceController<'_>,
+    store: &ElectedControllerAuthority,
+    out: &mut Replay,
+) -> Result<(), Fail> {
+    let declared = owner_of(field(row, "candidate")?)?;
+    let probe = probe_of(row, &declared)?;
+    let candidate = Observation::new(declared, probe, action_version(row)?);
+    let discovered = controller.discover()?;
+    let prepared = match controller.prepare_upgrade(&discovered, &candidate) {
+        Ok(prepared) => prepared,
+        Err(refusal) => {
+            out.refuse_upgrade(ordinal, &refusal);
+            return Ok(());
+        }
+    };
+    let receipt = match controller.commit_upgrade(prepared, retirement_of(row)?) {
+        Ok(receipt) => receipt,
+        Err(refusal) => {
+            out.refuse(ordinal, &refusal);
+            return Ok(());
+        }
+    };
+    out.durable.push(json!({
+        "ordinal": ordinal,
+        "transition": "upgrade",
+        "outcome": outcome_label(&receipt.outcome()),
+        "incumbent_version": receipt.incumbent_version().as_str(),
+        "candidate_version": receipt.candidate_version().as_str(),
+        "committed_owner": receipt.committed_owner().map(render_owner),
+        "switched_at": receipt.switch_receipt().switched_at().as_millis(),
+        "slot": render_slot(store)?,
+    }));
+    Ok(())
+}
+
+fn replay_abandon(
+    row: &Value,
+    ordinal: i64,
+    controller: &ServiceController<'_>,
+    store: &ElectedControllerAuthority,
+    out: &mut Replay,
+) -> Result<(), Fail> {
+    let declared = owner_of(field(row, "candidate")?)?;
+    let probe = probe_of(row, &declared)?;
+    let candidate = Observation::new(
+        declared,
+        probe,
+        ServiceRegistrationVersion::new("0.1.0").ok_or("version")?,
+    );
+    let discovered = controller.discover()?;
+    let before = store.read_registration()?;
+    let prepared = match controller.prepare(&discovered, &candidate) {
+        Ok(prepared) => prepared,
+        Err(refusal) => {
+            out.refuse(ordinal, &refusal);
+            return Ok(());
+        }
+    };
+    let receipt = prepared.rollback();
+    let after = store.read_registration()?;
+    out.durable.push(json!({
+        "ordinal": ordinal,
+        "transition": "abandon",
+        "outcome": outcome_label(&receipt.outcome()),
+        "abandoned": render_owner(receipt.abandoned()),
+        "incumbent": receipt.incumbent().map(render_owner),
+        // The law this row exists to record: a pre-commit rollback
+        // writes nothing at all.
+        "slot_unchanged": before == after,
+        "slot": render_slot(store)?,
+    }));
+    Ok(())
+}
+
+fn replay_stop(
+    row: &Value,
+    ordinal: i64,
+    controller: &ServiceController<'_>,
+    store: &ElectedControllerAuthority,
+    out: &mut Replay,
+) -> Result<(), Fail> {
+    let owner = owner_of(field(row, "owner")?)?;
+    let discovered = controller.discover()?;
+    let outcome = match controller.stop(&discovered, &owner) {
+        Ok(outcome) => outcome,
+        Err(refusal) => {
+            out.refuse(ordinal, &refusal);
+            return Ok(());
+        }
+    };
+    out.durable.push(json!({
+        "ordinal": ordinal,
+        "transition": "stop",
+        "result": stop_label(&outcome),
+        "slot": render_slot(store)?,
+    }));
+    Ok(())
+}
+
 fn replay(actions: &str) -> Result<Replay, Fail> {
     let store = ElectedControllerAuthority::isolated();
     let mut out = Replay::default();
@@ -280,191 +504,14 @@ fn replay(actions: &str) -> Result<Replay, Fail> {
         );
 
         match action.as_str() {
-            "seed" => {
-                let bytes = match row.get("raw").and_then(Value::as_str) {
-                    Some(raw) => Some(raw.as_bytes().to_vec()),
-                    None => match row.get("slot_state").and_then(Value::as_str) {
-                        Some("empty") => None,
-                        other => {
-                            return Err(
-                                format!("seed row declares no usable state: {other:?}").into()
-                            )
-                        }
-                    },
-                };
-                store.seed_isolated(bytes)?;
-                out.durable.push(json!({
-                    "ordinal": ordinal,
-                    "transition": "seed",
-                    "slot": render_slot(&store)?,
-                }));
-            }
-            "ensure" => {
-                let required = ServiceRegistrationVersion::new(text(&row, "required_version")?)
-                    .ok_or("required version")?;
-                let discovered = controller.discover()?;
-                // A row may probe, or deliberately not probe at all.
-                let observation = match field(&row, "probe")? {
-                    Value::Null => None,
-                    _ => {
-                        let registered = discovered.registered_owner().cloned();
-                        let declared = registered.ok_or(
-                            "an ensure row that probes needs a registered owner to probe for",
-                        )?;
-                        let probe = probe_of(&row, &declared)?;
-                        let observed_version = match row.get("observed_version") {
-                            Some(value) => ServiceRegistrationVersion::new(
-                                value.as_str().ok_or("observed_version is not a string")?,
-                            )
-                            .ok_or("observed version")?,
-                            None => match discovered.state() {
-                                SlotState::Registered(record) => record.version().clone(),
-                                SlotState::Empty | SlotState::Unreadable(_) => {
-                                    return Err(
-                                        "an attributed ensure needs a readable record".into()
-                                    )
-                                }
-                            },
-                        };
-                        Some(Observation::new(declared, probe, observed_version))
-                    }
-                };
-                let outcome = controller.ensure(&discovered, observation.as_ref(), &required);
-                let rendered = match &outcome {
-                    EnsureOutcome::ReusedIncumbent { owner } => json!({
-                        "decision": "reused-incumbent",
-                        "outcome": outcome.reused().as_ref().map(outcome_label),
-                        "owner": render_owner(owner),
-                    }),
-                    EnsureOutcome::ReplacementRequired { reason } => json!({
-                        "decision": "replacement-required",
-                        "reason": reason_label(reason),
-                    }),
-                };
-                out.durable.push(json!({
-                    "ordinal": ordinal,
-                    "transition": "ensure",
-                    "result": rendered,
-                }));
-            }
+            "seed" => replay_seed(&row, ordinal, &store, &mut out)?,
+            "ensure" => replay_ensure(&row, ordinal, &controller, &mut out)?,
             "switch" | "reclaim" => {
-                let declared = owner_of(field(&row, "candidate")?)?;
-                let probe = probe_of(&row, &declared)?;
-                let candidate = Observation::new(declared, probe, action_version(&row)?);
-                let discovered = controller.discover()?;
-                let prepared = if action == "switch" {
-                    controller.prepare(&discovered, &candidate)
-                } else {
-                    controller.reclaim(&discovered, &candidate)
-                };
-                let prepared = match prepared {
-                    Ok(prepared) => prepared,
-                    Err(refusal) => {
-                        out.refuse(ordinal, &refusal);
-                        continue;
-                    }
-                };
-                let receipt = match controller.commit(prepared, retirement_of(&row)?) {
-                    Ok(receipt) => receipt,
-                    Err(refusal) => {
-                        out.refuse(ordinal, &refusal);
-                        continue;
-                    }
-                };
-                let receipt = match row.get("post_commit").and_then(Value::as_str) {
-                    Some("candidate-failed") => receipt.candidate_failed_after_commit()?,
-                    Some(other) => {
-                        return Err(format!("unknown post_commit {other:?}").into());
-                    }
-                    None => receipt,
-                };
-                out.durable.push(json!({
-                    "ordinal": ordinal,
-                    "transition": action,
-                    "outcome": outcome_label(&receipt.outcome()),
-                    "committed_owner": receipt.committed_owner().map(render_owner),
-                    "switched_at": receipt.switched_at().as_millis(),
-                    "slot": render_slot(&store)?,
-                }));
+                replay_switch_or_reclaim(&action, &row, ordinal, &controller, &store, &mut out)?;
             }
-            "upgrade" => {
-                let declared = owner_of(field(&row, "candidate")?)?;
-                let probe = probe_of(&row, &declared)?;
-                let candidate = Observation::new(declared, probe, action_version(&row)?);
-                let discovered = controller.discover()?;
-                let prepared = match controller.prepare_upgrade(&discovered, &candidate) {
-                    Ok(prepared) => prepared,
-                    Err(refusal) => {
-                        out.refuse_upgrade(ordinal, &refusal);
-                        continue;
-                    }
-                };
-                let receipt = match controller.commit_upgrade(prepared, retirement_of(&row)?) {
-                    Ok(receipt) => receipt,
-                    Err(refusal) => {
-                        out.refuse(ordinal, &refusal);
-                        continue;
-                    }
-                };
-                out.durable.push(json!({
-                    "ordinal": ordinal,
-                    "transition": "upgrade",
-                    "outcome": outcome_label(&receipt.outcome()),
-                    "incumbent_version": receipt.incumbent_version().as_str(),
-                    "candidate_version": receipt.candidate_version().as_str(),
-                    "committed_owner": receipt.committed_owner().map(render_owner),
-                    "switched_at": receipt.switch_receipt().switched_at().as_millis(),
-                    "slot": render_slot(&store)?,
-                }));
-            }
-            "abandon" => {
-                let declared = owner_of(field(&row, "candidate")?)?;
-                let probe = probe_of(&row, &declared)?;
-                let candidate = Observation::new(
-                    declared,
-                    probe,
-                    ServiceRegistrationVersion::new("0.1.0").ok_or("version")?,
-                );
-                let discovered = controller.discover()?;
-                let before = store.read_registration()?;
-                let prepared = match controller.prepare(&discovered, &candidate) {
-                    Ok(prepared) => prepared,
-                    Err(refusal) => {
-                        out.refuse(ordinal, &refusal);
-                        continue;
-                    }
-                };
-                let receipt = prepared.rollback();
-                let after = store.read_registration()?;
-                out.durable.push(json!({
-                    "ordinal": ordinal,
-                    "transition": "abandon",
-                    "outcome": outcome_label(&receipt.outcome()),
-                    "abandoned": render_owner(receipt.abandoned()),
-                    "incumbent": receipt.incumbent().map(render_owner),
-                    // The law this row exists to record: a pre-commit rollback
-                    // writes nothing at all.
-                    "slot_unchanged": before == after,
-                    "slot": render_slot(&store)?,
-                }));
-            }
-            "stop" => {
-                let owner = owner_of(field(&row, "owner")?)?;
-                let discovered = controller.discover()?;
-                let outcome = match controller.stop(&discovered, &owner) {
-                    Ok(outcome) => outcome,
-                    Err(refusal) => {
-                        out.refuse(ordinal, &refusal);
-                        continue;
-                    }
-                };
-                out.durable.push(json!({
-                    "ordinal": ordinal,
-                    "transition": "stop",
-                    "result": stop_label(&outcome),
-                    "slot": render_slot(&store)?,
-                }));
-            }
+            "upgrade" => replay_upgrade(&row, ordinal, &controller, &store, &mut out)?,
+            "abandon" => replay_abandon(&row, ordinal, &controller, &store, &mut out)?,
+            "stop" => replay_stop(&row, ordinal, &controller, &store, &mut out)?,
             other => return Err(format!("unknown action kind {other:?}").into()),
         }
     }

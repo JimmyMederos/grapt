@@ -47,9 +47,7 @@ fn frame_text(subscription: &DogfoodEventSubscription, what: &str) -> String {
     }
 }
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn a_lost_subscriber_never_receives_the_missed_events_through_the_stream() {
+fn bounded_hub() -> DogfoodEventHub {
     let limits = match SseLimits::try_new(SseLimitValues {
         subscribers: 4,
         pending_events: 2,
@@ -59,10 +57,61 @@ fn a_lost_subscriber_never_receives_the_missed_events_through_the_stream() {
         Ok(limits) => limits,
         Err(error) => panic!("SSE limits failed: {error}"),
     };
-    let hub = match DogfoodEventHub::try_new(limits, connected("initial")) {
+    match DogfoodEventHub::try_new(limits, connected("initial")) {
         Ok(hub) => hub,
         Err(error) => panic!("event hub failed: {error}"),
-    };
+    }
+}
+
+fn overflow_slow_subscriber(hub: &DogfoodEventHub, slow: &DogfoodEventSubscription) {
+    let first = DogfoodEvent::ServerConnected(connected("first"));
+    let second = DogfoodEvent::ServerConnected(connected("second"));
+    let third = DogfoodEvent::ServerConnected(connected("third"));
+    assert_eq!(
+        publish(hub, &first).delivered,
+        1,
+        "the first publish must be admitted to the bounded queue"
+    );
+    assert_eq!(
+        publish(hub, &second).delivered,
+        1,
+        "the second publish must fill the bounded queue"
+    );
+    assert_eq!(
+        publish(hub, &third).overflowed,
+        1,
+        "the bounded queue must overflow on the third publish"
+    );
+    match slow.next_frame() {
+        Err(SseError::SubscriberOverflow) => {}
+        other => panic!("overflow must surface as the typed refusal: {other:?}"),
+    }
+    match slow.next_frame() {
+        Err(SseError::SubscriberOverflow) => {}
+        other => panic!("the typed refusal must be sticky after overflow: {other:?}"),
+    }
+}
+
+fn assert_v2_cursorless_frames(frames: &[&str]) {
+    for frame in frames {
+        assert!(
+            !frame.contains("\nid:"),
+            "v2 frame carries an SSE id: {frame}"
+        );
+        assert!(
+            !frame.contains("\nretry:"),
+            "v2 frame carries an SSE retry: {frame}"
+        );
+        assert!(
+            frame.starts_with("event: message\ndata: "),
+            "v2 frame grammar changed: {frame}"
+        );
+    }
+}
+
+#[test]
+fn a_lost_subscriber_never_receives_the_missed_events_through_the_stream() {
+    let hub = bounded_hub();
 
     // 1. A subscriber connects and presents its connection frame.
     let slow = match hub.subscribe_host() {
@@ -79,52 +128,22 @@ fn a_lost_subscriber_never_receives_the_missed_events_through_the_stream() {
     //    third overflows. Overflow discards even the frames whose receipts
     //    said "delivered" - admission to a bounded queue is not presentation,
     //    and the typed refusal is sticky.
-    let first = DogfoodEvent::ServerConnected(connected("first"));
-    let second = DogfoodEvent::ServerConnected(connected("second"));
-    let third = DogfoodEvent::ServerConnected(connected("third"));
-    assert_eq!(
-        publish(&hub, &first).delivered,
-        1,
-        "the first publish must be admitted to the bounded queue"
-    );
-    assert_eq!(
-        publish(&hub, &second).delivered,
-        1,
-        "the second publish must fill the bounded queue"
-    );
-    let third_receipt = publish(&hub, &third);
-    assert_eq!(
-        third_receipt.overflowed, 1,
-        "the bounded queue must overflow on the third publish"
-    );
-    match slow.next_frame() {
-        Err(SseError::SubscriberOverflow) => {}
-        other => panic!("overflow must surface as the typed refusal: {other:?}"),
-    }
-    match slow.next_frame() {
-        Err(SseError::SubscriberOverflow) => {}
-        other => panic!("the typed refusal must be sticky after overflow: {other:?}"),
-    }
+    overflow_slow_subscriber(&hub, &slow);
 
     // 3. Events committed while the subscriber is absent reach no queue at all.
-    let missed_a = DogfoodEvent::ServerConnected(connected("missed_a"));
-    let missed_b = DogfoodEvent::ServerConnected(connected("missed_b"));
+    let empty_receipt = PublishReceipt {
+        delivered: 0,
+        overflowed: 0,
+        disconnected: 0,
+    };
     assert_eq!(
-        publish(&hub, &missed_a),
-        PublishReceipt {
-            delivered: 0,
-            overflowed: 0,
-            disconnected: 0
-        },
+        publish(&hub, &DogfoodEvent::ServerConnected(connected("missed_a"))),
+        empty_receipt,
         "an absent subscriber delivers nothing, overflows nothing, and no queue exists to replay"
     );
     assert_eq!(
-        publish(&hub, &missed_b),
-        PublishReceipt {
-            delivered: 0,
-            overflowed: 0,
-            disconnected: 0
-        },
+        publish(&hub, &DogfoodEvent::ServerConnected(connected("missed_b"))),
+        empty_receipt,
         "a second absent publish still reaches no queue"
     );
 
@@ -170,19 +189,6 @@ fn a_lost_subscriber_never_receives_the_missed_events_through_the_stream() {
 
     // 6. Protocol-v2 compatibility: the frames this stream handed over carry no
     //    SSE replay coordinates, so the frozen cursorless contract is intact.
-    for frame in [&connected_frame, &reconnected_frame, &late_frame] {
-        assert!(
-            !frame.contains("\nid:"),
-            "v2 frame carries an SSE id: {frame}"
-        );
-        assert!(
-            !frame.contains("\nretry:"),
-            "v2 frame carries an SSE retry: {frame}"
-        );
-        assert!(
-            frame.starts_with("event: message\ndata: "),
-            "v2 frame grammar changed: {frame}"
-        );
-    }
+    assert_v2_cursorless_frames(&[&connected_frame, &reconnected_frame, &late_frame]);
     drop(slow);
 }

@@ -2,15 +2,37 @@
 use super::*;
 use std::io::{Read as _, Write as _};
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn plugin_io_requires_its_declared_roots_and_network_origin() -> Result<(), Box<dyn Error>> {
-    let readable = tempfile::tempdir()?;
-    let private = tempfile::tempdir()?;
-    let allowed_file = readable.path().join("allowed.txt");
-    let private_file = private.path().join("private.txt");
-    std::fs::write(&allowed_file, "declared")?;
-    std::fs::write(&private_file, "undeclared")?;
+const DECLARED_IO_FIXTURE: &str = r#"
+import fs from "node:fs"
+export default { id: "fixture.access", async setup(ctx) {
+  await ctx.tool.transform(draft => draft.add({name:"io",args:{type:"object"},async execute(input) {
+    const refused = async (action, reason) => {
+      try { await action(); return false } catch (error) { return reason === undefined || error.message.startsWith(reason) }
+    }
+    const ownWriteDenied = await refused(() => fs.writeFileSync(new URL("./own.txt", import.meta.url), "own"))
+    const tmpFile = `${process.env.TMPDIR || process.env.TEMP}/plugin-scratch.txt`
+    fs.writeFileSync(tmpFile, "scratch")
+    return {
+      ownWriteDenied,
+      scratch: fs.readFileSync(tmpFile, "utf8"),
+      declared: fs.readFileSync(input.allowed, "utf8"),
+      readDenied: await refused(() => fs.readFileSync(input.private, "utf8")),
+      writeDenied: await refused(() => fs.writeFileSync(input.allowed, "overwritten")),
+      fetched: await (await fetch(input.origin)).text(),
+      networkDenied: await refused(() => fetch("http://127.0.0.1:1")),
+      metadataDenied: await refused(() => fetch(input.metadataUrl), "plugin_network_blocked:"),
+      socketDenied: await refused(() => import("node:net")),
+      globalSocketDenied: await refused(() => new WebSocket("ws://127.0.0.1:1"), "plugin_network_api_denied:"),
+    }
+  }}))
+}}
+"#;
+
+type FixtureHttpServer = (String, thread::JoinHandle<std::io::Result<()>>);
+
+fn spawn_single_response_http_server(
+    body: &'static [u8],
+) -> Result<FixtureHttpServer, Box<dyn Error>> {
     let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
     let origin = format!("http://{}", listener.local_addr()?);
@@ -40,37 +62,58 @@ fn plugin_io_requires_its_declared_roots_and_network_origin() -> Result<(), Box<
             }
             request.push(byte[0]);
         }
-        stream
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\ndeclared")
+        stream.write_all(body)
     });
-    let (root, _plugin) = fixture(
-        "declared-io",
-        r#"
-import fs from "node:fs"
-export default { id: "fixture.access", async setup(ctx) {
-  await ctx.tool.transform(draft => draft.add({name:"io",args:{type:"object"},async execute(input) {
-    const refused = async (action, reason) => {
-      try { await action(); return false } catch (error) { return reason === undefined || error.message.startsWith(reason) }
+    Ok((origin, server))
+}
+
+fn assert_declared_io_result(
+    result: &serde_json::Value,
+    allowed_file: &Path,
+) -> Result<(), Box<dyn Error>> {
+    assert_eq!(
+        result.get("scratch").and_then(serde_json::Value::as_str),
+        Some("scratch")
+    );
+    assert_eq!(
+        result.get("declared").and_then(serde_json::Value::as_str),
+        Some("declared")
+    );
+    assert_eq!(
+        result.get("fetched").and_then(serde_json::Value::as_str),
+        Some("declared")
+    );
+    for key in [
+        "ownWriteDenied",
+        "readDenied",
+        "writeDenied",
+        "networkDenied",
+        "metadataDenied",
+        "socketDenied",
+        "globalSocketDenied",
+    ] {
+        assert_eq!(
+            result.get(key).and_then(serde_json::Value::as_bool),
+            Some(true),
+            "{key}: {result}"
+        );
     }
-    const ownWriteDenied = await refused(() => fs.writeFileSync(new URL("./own.txt", import.meta.url), "own"))
-    const tmpFile = `${process.env.TMPDIR || process.env.TEMP}/plugin-scratch.txt`
-    fs.writeFileSync(tmpFile, "scratch")
-    return {
-      ownWriteDenied,
-      scratch: fs.readFileSync(tmpFile, "utf8"),
-      declared: fs.readFileSync(input.allowed, "utf8"),
-      readDenied: await refused(() => fs.readFileSync(input.private, "utf8")),
-      writeDenied: await refused(() => fs.writeFileSync(input.allowed, "overwritten")),
-      fetched: await (await fetch(input.origin)).text(),
-      networkDenied: await refused(() => fetch("http://127.0.0.1:1")),
-      metadataDenied: await refused(() => fetch(input.metadataUrl), "plugin_network_blocked:"),
-      socketDenied: await refused(() => import("node:net")),
-      globalSocketDenied: await refused(() => new WebSocket("ws://127.0.0.1:1"), "plugin_network_api_denied:"),
-    }
-  }}))
-}}
-"#,
+    assert_eq!(std::fs::read_to_string(allowed_file)?, "declared");
+    Ok(())
+}
+
+#[test]
+fn plugin_io_requires_its_declared_roots_and_network_origin() -> Result<(), Box<dyn Error>> {
+    let readable = tempfile::tempdir()?;
+    let private = tempfile::tempdir()?;
+    let allowed_file = readable.path().join("allowed.txt");
+    let private_file = private.path().join("private.txt");
+    std::fs::write(&allowed_file, "declared")?;
+    std::fs::write(&private_file, "undeclared")?;
+    let (origin, server) = spawn_single_response_http_server(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\ndeclared",
     )?;
+    let (root, _plugin) = fixture("declared-io", DECLARED_IO_FIXTURE)?;
     let mut resolved = resolve_declarations(&[ConfigDocument {
         directory: root.clone(),
         source: "explicit-fixture".into(),
@@ -103,34 +146,7 @@ export default { id: "fixture.access", async setup(ctx) {
         serde_json::json!({}),
         CallAuthority::Unscoped,
     )?;
-    assert_eq!(
-        result.get("scratch").and_then(serde_json::Value::as_str),
-        Some("scratch")
-    );
-    assert_eq!(
-        result.get("declared").and_then(serde_json::Value::as_str),
-        Some("declared")
-    );
-    assert_eq!(
-        result.get("fetched").and_then(serde_json::Value::as_str),
-        Some("declared")
-    );
-    for key in [
-        "ownWriteDenied",
-        "readDenied",
-        "writeDenied",
-        "networkDenied",
-        "metadataDenied",
-        "socketDenied",
-        "globalSocketDenied",
-    ] {
-        assert_eq!(
-            result.get(key).and_then(serde_json::Value::as_bool),
-            Some(true),
-            "{key}: {result}"
-        );
-    }
-    assert_eq!(std::fs::read_to_string(allowed_file)?, "declared");
+    assert_declared_io_result(&result, &allowed_file)?;
     server.join().map_err(|_| "HTTP fixture panicked")??;
     supervisor.shutdown()?;
     std::fs::remove_dir_all(root)?;
@@ -138,8 +154,72 @@ export default { id: "fixture.access", async setup(ctx) {
 }
 
 #[cfg(any(target_os = "linux", windows))]
+const NATIVE_POLICY_FIXTURE: &str = r#"
+const fs = require("node:fs")
+const net = require("node:net")
+const deadline = setTimeout(() => process.exit(2), 3000)
+fs.writeFileSync("own.txt", "own")
+const own = fs.readFileSync("own.txt", "utf8")
+let readDenied = false
+try { fs.readFileSync(process.argv[1]) } catch { readDenied = true }
+let writeDenied = false
+try { fs.writeFileSync(process.argv[1], "overwritten") } catch { writeDenied = true }
+const socket = net.createConnection({host:"127.0.0.1",port:Number(process.argv[2])})
+const done = networkDenied => {
+  socket.destroy()
+  clearTimeout(deadline)
+  process.stdout.write(JSON.stringify({own,readDenied,writeDenied,networkDenied}))
+}
+socket.once("connect", () => done(false))
+socket.once("error", () => done(true))
+"#;
+
+#[cfg(any(target_os = "linux", windows))]
+type NativePolicyOutput = (bool, String, Vec<u8>, Vec<u8>);
+
+#[cfg(any(target_os = "linux", windows))]
+fn run_native_policy_process(
+    request: &grapt_sandbox::ProcessRequest,
+) -> Result<NativePolicyOutput, Box<dyn Error>> {
+    #[cfg(target_os = "linux")]
+    {
+        let launch = grapt_sandbox::PipedCommand::prepare(request)?;
+        let mut command = Command::new("/usr/bin/env");
+        command.arg("-i");
+        launch.append_to(&mut command);
+        let output = command.output()?;
+        Ok((
+            output.status.success(),
+            output.status.to_string(),
+            output.stdout,
+            output.stderr,
+        ))
+    }
+    #[cfg(windows)]
+    {
+        let mut child = grapt_sandbox::spawn_piped(request)?;
+        let output = child.take_stdout().ok_or("native stdout is missing")?;
+        drop(child.take_stdin());
+        let diagnostics = child.take_stderr().ok_or("native stderr is missing")?;
+        let drain = thread::spawn(move || {
+            let mut bytes = Vec::new();
+            diagnostics
+                .take(4097)
+                .read_to_end(&mut bytes)
+                .map(|_| bytes)
+        });
+        let status = child.wait()?;
+        let mut bytes = Vec::new();
+        output.take(4097).read_to_end(&mut bytes)?;
+        let diagnostics = drain
+            .join()
+            .map_err(|_| "native diagnostic reader panicked")??;
+        Ok((status == 0, format!("exit {status:#x}"), bytes, diagnostics))
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn native_plugin_policy_denies_io_without_node_permission_flags() -> Result<(), Box<dyn Error>> {
     let own = tempfile::tempdir()?;
     let private = tempfile::tempdir()?;
@@ -161,26 +241,7 @@ fn native_plugin_policy_denies_io_without_node_permission_flags() -> Result<(), 
         executable: executable.clone(),
         arguments: vec![
             "-e".into(),
-            r#"
-const fs = require("node:fs")
-const net = require("node:net")
-const deadline = setTimeout(() => process.exit(2), 3000)
-fs.writeFileSync("own.txt", "own")
-const own = fs.readFileSync("own.txt", "utf8")
-let readDenied = false
-try { fs.readFileSync(process.argv[1]) } catch { readDenied = true }
-let writeDenied = false
-try { fs.writeFileSync(process.argv[1], "overwritten") } catch { writeDenied = true }
-const socket = net.createConnection({host:"127.0.0.1",port:Number(process.argv[2])})
-const done = networkDenied => {
-  socket.destroy()
-  clearTimeout(deadline)
-  process.stdout.write(JSON.stringify({own,readDenied,writeDenied,networkDenied}))
-}
-socket.once("connect", () => done(false))
-socket.once("error", () => done(true))
-"#
-            .into(),
+            NATIVE_POLICY_FIXTURE.into(),
             secret.to_string_lossy().into_owned(),
             port.to_string(),
         ],
@@ -194,41 +255,7 @@ socket.once("error", () => done(true))
             network: grapt_sandbox::NetworkAccess::Off,
         },
     };
-    #[cfg(target_os = "linux")]
-    let (success, status, bytes, diagnostics) = {
-        let launch = grapt_sandbox::PipedCommand::prepare(&request)?;
-        let mut command = Command::new("/usr/bin/env");
-        command.arg("-i");
-        launch.append_to(&mut command);
-        let output = command.output()?;
-        (
-            output.status.success(),
-            output.status.to_string(),
-            output.stdout,
-            output.stderr,
-        )
-    };
-    #[cfg(windows)]
-    let (success, status, bytes, diagnostics) = {
-        let mut child = grapt_sandbox::spawn_piped(&request)?;
-        let output = child.take_stdout().ok_or("native stdout is missing")?;
-        drop(child.take_stdin());
-        let diagnostics = child.take_stderr().ok_or("native stderr is missing")?;
-        let drain = thread::spawn(move || {
-            let mut bytes = Vec::new();
-            diagnostics
-                .take(4097)
-                .read_to_end(&mut bytes)
-                .map(|_| bytes)
-        });
-        let status = child.wait()?;
-        let mut bytes = Vec::new();
-        output.take(4097).read_to_end(&mut bytes)?;
-        let diagnostics = drain
-            .join()
-            .map_err(|_| "native diagnostic reader panicked")??;
-        (status == 0, format!("exit {status:#x}"), bytes, diagnostics)
-    };
+    let (success, status, bytes, diagnostics) = run_native_policy_process(&request)?;
     assert!(
         success,
         "native policy fixture {status}: {}",

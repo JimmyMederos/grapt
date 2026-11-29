@@ -216,7 +216,6 @@ fn local(word: &Word) -> bool {
 /// The files `name` writes, moves or deletes, as far as its arguments say.
 /// Names that are both POSIX tools and PowerShell or cmd aliases are read
 /// under every grammar they could have.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn write_targets(name: &str, written: &[Word]) -> Vec<Word> {
     let args: Vec<Word> = written
         .iter()
@@ -224,7 +223,6 @@ pub(super) fn write_targets(name: &str, written: &[Word]) -> Vec<Word> {
         .cloned()
         .collect();
     let args = args.as_slice();
-    let ps = || powershell(args, &PS_SWITCHES);
     let mut targets = match name {
         "tee" | "rm" | "unlink" | "rmdir" | "md" | "del" | "erase" | "rd" | "ren" | "rename"
         | "mklink" => posix(args, PLAIN).positional,
@@ -272,181 +270,14 @@ pub(super) fn write_targets(name: &str, written: &[Word]) -> Vec<Word> {
             )
             .positional
         }
-        "mv" | "move" | "cp" | "copy" | "ln" | "install" => {
-            let parsed = posix(
-                args,
-                Grammar {
-                    valued: "tSgmo",
-                    long: &[
-                        "target-directory",
-                        "suffix",
-                        "backup",
-                        "group",
-                        "mode",
-                        "owner",
-                    ],
-                    ..PLAIN
-                },
-            );
-            let mut targets = parsed.value(&["t", "target-directory"]);
-            if matches!(name, "mv" | "move") {
-                // A move removes its sources too.
-                targets.extend(parsed.positional);
-            } else if targets.is_empty() {
-                targets = last(parsed.positional);
-            }
-            targets
-        }
-        "xcopy" | "robocopy" => {
-            let parsed = posix(args, PLAIN);
-            let mut targets: Vec<Word> = parsed.positional.get(1).cloned().into_iter().collect();
-            // `/LOG:file` and its variants write a log wherever they name.
-            targets.extend(written.iter().filter_map(|word| {
-                let lower = word.text.to_ascii_lowercase();
-                let at = lower.find(':')?;
-                lower[..at]
-                    .contains("log")
-                    .then(|| part(word, &word.text[at + 1..]))
-            }));
-            targets
-        }
-        "rsync" | "scp" => {
-            let parsed = posix(
-                args,
-                Grammar {
-                    valued: "eBfTcFiJlPoS",
-                    long: &["rsh", "filter", "temp-dir", "partial-dir", "log-file"],
-                    ..PLAIN
-                },
-            );
-            let mut targets = parsed.value(&["log-file", "partial-dir", "temp-dir", "T"]);
-            targets.extend(last(parsed.positional).into_iter().filter(local));
-            targets
-        }
-        "sed" => {
-            let parsed = posix(
-                args,
-                Grammar {
-                    valued: "efl",
-                    attached: "i",
-                    long: &["expression", "file", "line-length"],
-                },
-            );
-            if !parsed.flag(&["i", "in-place"]) {
-                return Vec::new();
-            }
-            let scripted = parsed.flag(&["e", "f", "expression", "file"]);
-            parsed
-                .positional
-                .into_iter()
-                .skip(usize::from(!scripted))
-                .collect()
-        }
-        "chmod" | "chown" | "chgrp" => {
-            let parsed = posix(
-                args,
-                Grammar {
-                    long: &["reference"],
-                    ..PLAIN
-                },
-            );
-            let skip = usize::from(!parsed.flag(&["reference"]));
-            parsed.positional.into_iter().skip(skip).collect()
-        }
-        "curl" => posix(
-            args,
-            Grammar {
-                valued: "AbcCdDeEFHKmorTuUwxXyYzQPt",
-                long: &[
-                    "output",
-                    "output-dir",
-                    "cookie-jar",
-                    "dump-header",
-                    "trace",
-                    "trace-ascii",
-                    "stderr",
-                    "libcurl",
-                    "etag-save",
-                    "header",
-                    "data",
-                    "user-agent",
-                    "url",
-                ],
-                ..PLAIN
-            },
-        )
-        .value(&[
-            "o",
-            "c",
-            "D",
-            "output",
-            "output-dir",
-            "cookie-jar",
-            "dump-header",
-            "trace",
-            "trace-ascii",
-            "stderr",
-            "libcurl",
-            "etag-save",
-        ]),
-        "wget" => posix(
-            args,
-            Grammar {
-                valued: "OoaPeiBTtwUQYlDAR",
-                long: &[
-                    "output-document",
-                    "output-file",
-                    "append-output",
-                    "directory-prefix",
-                    "user-agent",
-                    "header",
-                ],
-                ..PLAIN
-            },
-        )
-        .value(&[
-            "O",
-            "o",
-            "a",
-            "P",
-            "output-document",
-            "output-file",
-            "append-output",
-            "directory-prefix",
-        ]),
-        "tar" => {
-            // Old-style `tar xfC archive dir` bundles options without a dash,
-            // and each letter that takes a value takes the next word in turn.
-            const TAR_VALUED: &str = "fCbHgKLNTVX";
-            let mut args = args.to_vec();
-            if let Some(first) = args.first().cloned().filter(|first| {
-                !first.text.starts_with('-') && first.text.chars().all(|c| c.is_ascii_alphabetic())
-            }) {
-                let mut rest = args.split_off(1).into_iter();
-                let mut letters = Vec::new();
-                for letter in first.text.chars() {
-                    letters.push(part(&first, &format!("-{letter}")));
-                    if TAR_VALUED.contains(letter) {
-                        letters.extend(rest.next());
-                    }
-                }
-                letters.extend(rest);
-                args = letters;
-            }
-            let parsed = posix(
-                &args,
-                Grammar {
-                    valued: TAR_VALUED,
-                    long: &["file", "directory", "exclude", "files-from"],
-                    ..PLAIN
-                },
-            );
-            let mut targets = parsed.value(&["C", "directory"]);
-            if parsed.flag(&["c", "r", "u", "create", "append", "update"]) {
-                targets.extend(parsed.value(&["f", "file"]));
-            }
-            targets
-        }
+        "mv" | "move" | "cp" | "copy" | "ln" | "install" => copy_move_targets(name, args),
+        "xcopy" | "robocopy" => xcopy_targets(args, written),
+        "rsync" | "scp" => rsync_targets(args),
+        "sed" => sed_targets(args),
+        "chmod" | "chown" | "chgrp" => chmod_targets(args),
+        "curl" => curl_targets(args),
+        "wget" => wget_targets(args),
+        "tar" => tar_targets(args),
         "unzip" => posix(
             args,
             Grammar {
@@ -455,6 +286,209 @@ pub(super) fn write_targets(name: &str, written: &[Word]) -> Vec<Word> {
             },
         )
         .value(&["d"]),
+        _ => powershell_write_targets(name, args),
+    };
+    // PowerShell resolves these names to cmdlets with their own parameters.
+    let cmdlet = match name {
+        "rm" | "del" | "erase" | "rd" | "rmdir" | "ren" | "md" | "mkdir" => "remove-item",
+        "cp" | "copy" => "copy-item",
+        "curl" | "wget" => "invoke-webrequest",
+        _ => return targets,
+    };
+    targets.extend(write_targets(cmdlet, args));
+    targets
+}
+
+fn copy_move_targets(name: &str, args: &[Word]) -> Vec<Word> {
+    let parsed = posix(
+        args,
+        Grammar {
+            valued: "tSgmo",
+            long: &[
+                "target-directory",
+                "suffix",
+                "backup",
+                "group",
+                "mode",
+                "owner",
+            ],
+            ..PLAIN
+        },
+    );
+    let mut targets = parsed.value(&["t", "target-directory"]);
+    if matches!(name, "mv" | "move") {
+        // A move removes its sources too.
+        targets.extend(parsed.positional);
+    } else if targets.is_empty() {
+        targets = last(parsed.positional);
+    }
+    targets
+}
+
+fn xcopy_targets(args: &[Word], written: &[Word]) -> Vec<Word> {
+    let parsed = posix(args, PLAIN);
+    let mut targets: Vec<Word> = parsed.positional.get(1).cloned().into_iter().collect();
+    // `/LOG:file` and its variants write a log wherever they name.
+    targets.extend(written.iter().filter_map(|word| {
+        let lower = word.text.to_ascii_lowercase();
+        let at = lower.find(':')?;
+        lower[..at]
+            .contains("log")
+            .then(|| part(word, &word.text[at + 1..]))
+    }));
+    targets
+}
+
+fn rsync_targets(args: &[Word]) -> Vec<Word> {
+    let parsed = posix(
+        args,
+        Grammar {
+            valued: "eBfTcFiJlPoS",
+            long: &["rsh", "filter", "temp-dir", "partial-dir", "log-file"],
+            ..PLAIN
+        },
+    );
+    let mut targets = parsed.value(&["log-file", "partial-dir", "temp-dir", "T"]);
+    targets.extend(last(parsed.positional).into_iter().filter(local));
+    targets
+}
+
+fn sed_targets(args: &[Word]) -> Vec<Word> {
+    let parsed = posix(
+        args,
+        Grammar {
+            valued: "efl",
+            attached: "i",
+            long: &["expression", "file", "line-length"],
+        },
+    );
+    if !parsed.flag(&["i", "in-place"]) {
+        return Vec::new();
+    }
+    let scripted = parsed.flag(&["e", "f", "expression", "file"]);
+    parsed
+        .positional
+        .into_iter()
+        .skip(usize::from(!scripted))
+        .collect()
+}
+
+fn chmod_targets(args: &[Word]) -> Vec<Word> {
+    let parsed = posix(
+        args,
+        Grammar {
+            long: &["reference"],
+            ..PLAIN
+        },
+    );
+    let skip = usize::from(!parsed.flag(&["reference"]));
+    parsed.positional.into_iter().skip(skip).collect()
+}
+
+fn curl_targets(args: &[Word]) -> Vec<Word> {
+    posix(
+        args,
+        Grammar {
+            valued: "AbcCdDeEFHKmorTuUwxXyYzQPt",
+            long: &[
+                "output",
+                "output-dir",
+                "cookie-jar",
+                "dump-header",
+                "trace",
+                "trace-ascii",
+                "stderr",
+                "libcurl",
+                "etag-save",
+                "header",
+                "data",
+                "user-agent",
+                "url",
+            ],
+            ..PLAIN
+        },
+    )
+    .value(&[
+        "o",
+        "c",
+        "D",
+        "output",
+        "output-dir",
+        "cookie-jar",
+        "dump-header",
+        "trace",
+        "trace-ascii",
+        "stderr",
+        "libcurl",
+        "etag-save",
+    ])
+}
+
+fn wget_targets(args: &[Word]) -> Vec<Word> {
+    posix(
+        args,
+        Grammar {
+            valued: "OoaPeiBTtwUQYlDAR",
+            long: &[
+                "output-document",
+                "output-file",
+                "append-output",
+                "directory-prefix",
+                "user-agent",
+                "header",
+            ],
+            ..PLAIN
+        },
+    )
+    .value(&[
+        "O",
+        "o",
+        "a",
+        "P",
+        "output-document",
+        "output-file",
+        "append-output",
+        "directory-prefix",
+    ])
+}
+
+fn tar_targets(args: &[Word]) -> Vec<Word> {
+    // Old-style `tar xfC archive dir` bundles options without a dash,
+    // and each letter that takes a value takes the next word in turn.
+    const TAR_VALUED: &str = "fCbHgKLNTVX";
+    let mut args = args.to_vec();
+    if let Some(first) = args.first().cloned().filter(|first| {
+        !first.text.starts_with('-') && first.text.chars().all(|c| c.is_ascii_alphabetic())
+    }) {
+        let mut rest = args.split_off(1).into_iter();
+        let mut letters = Vec::new();
+        for letter in first.text.chars() {
+            letters.push(part(&first, &format!("-{letter}")));
+            if TAR_VALUED.contains(letter) {
+                letters.extend(rest.next());
+            }
+        }
+        letters.extend(rest);
+        args = letters;
+    }
+    let parsed = posix(
+        &args,
+        Grammar {
+            valued: TAR_VALUED,
+            long: &["file", "directory", "exclude", "files-from"],
+            ..PLAIN
+        },
+    );
+    let mut targets = parsed.value(&["C", "directory"]);
+    if parsed.flag(&["c", "r", "u", "create", "append", "update"]) {
+        targets.extend(parsed.value(&["f", "file"]));
+    }
+    targets
+}
+
+fn powershell_write_targets(name: &str, args: &[Word]) -> Vec<Word> {
+    let ps = || powershell(args, &PS_SWITCHES);
+    match name {
         "out-file" | "set-content" | "add-content" | "ac" | "new-item" | "ni" | "clear-content"
         | "clc" | "remove-item" | "ri" | "rename-item" | "rni" | "move-item" | "mi"
         | "export-csv" | "expand-archive" => ps_paths(&ps()),
@@ -477,14 +511,5 @@ pub(super) fn write_targets(name: &str, written: &[Word]) -> Vec<Word> {
             .map(|(_, word)| word)
             .collect(),
         _ => Vec::new(),
-    };
-    // PowerShell resolves these names to cmdlets with their own parameters.
-    let cmdlet = match name {
-        "rm" | "del" | "erase" | "rd" | "rmdir" | "ren" | "md" | "mkdir" => "remove-item",
-        "cp" | "copy" => "copy-item",
-        "curl" | "wget" => "invoke-webrequest",
-        _ => return targets,
-    };
-    targets.extend(write_targets(cmdlet, args));
-    targets
+    }
 }

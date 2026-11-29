@@ -143,7 +143,6 @@ pub fn select(
     select_connection(store.connection(), session, before, true)
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn select_connection(
     connection: &rusqlite::Connection,
     session: &SessionId,
@@ -183,6 +182,36 @@ fn select_connection(
     }
     let prompt = prompt.ok_or(RewindError::Corrupt("the selected prompt text is absent"))?;
     let boundary = sequence(raw_boundary)?;
+    verify_not_mid_execution(connection, session, raw_boundary)?;
+
+    if require_visible && !HistoryVisibility::read(connection, session)?.contains(boundary.value())
+    {
+        return Err(RewindError::NotUserPrompt);
+    }
+    if boundary > tip {
+        return Err(RewindError::Corrupt(
+            "the selected prompt is beyond the session tip",
+        ));
+    }
+    verify_promotion_event(connection, session, before, raw_boundary)?;
+    corroborate_prompt(connection, session, before, &prompt)?;
+    if aggregate_tip(connection, session)? != tip {
+        return Err(RewindError::Stale);
+    }
+    Ok(RewindSelection {
+        session: session.clone(),
+        before: before.clone(),
+        boundary,
+        tip,
+        prompt,
+    })
+}
+
+fn verify_not_mid_execution(
+    connection: &rusqlite::Connection,
+    session: &SessionId,
+    raw_boundary: i64,
+) -> Result<(), RewindError> {
     let preceding: Option<String> = connection
         .query_row(
             "SELECT type FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
@@ -205,18 +234,16 @@ fn select_connection(
                 (session.as_str(), raw_boundary), |row| row.get(0),
             ).optional()?;
             match following.as_deref() {
-                Some("session.execution.started.1") => {}
+                Some("session.execution.started.1") => Ok(()),
                 Some(
                     "session.execution.succeeded.1"
                     | "session.execution.failed.1"
                     | "session.execution.interrupted.1",
                 )
-                | None => return Err(RewindError::MidExecution),
-                Some(_) => {
-                    return Err(RewindError::Corrupt(
-                        "the following execution observation is unsupported",
-                    ))
-                }
+                | None => Err(RewindError::MidExecution),
+                Some(_) => Err(RewindError::Corrupt(
+                    "the following execution observation is unsupported",
+                )),
             }
         }
         Some(
@@ -224,23 +251,19 @@ fn select_connection(
             | "session.execution.failed.1"
             | "session.execution.interrupted.1",
         )
-        | None => {}
-        Some(_) => {
-            return Err(RewindError::Corrupt(
-                "the preceding execution observation is unsupported",
-            ))
-        }
+        | None => Ok(()),
+        Some(_) => Err(RewindError::Corrupt(
+            "the preceding execution observation is unsupported",
+        )),
     }
+}
 
-    if require_visible && !HistoryVisibility::read(connection, session)?.contains(boundary.value())
-    {
-        return Err(RewindError::NotUserPrompt);
-    }
-    if boundary > tip {
-        return Err(RewindError::Corrupt(
-            "the selected prompt is beyond the session tip",
-        ));
-    }
+fn verify_promotion_event(
+    connection: &rusqlite::Connection,
+    session: &SessionId,
+    before: &MessageId,
+    raw_boundary: i64,
+) -> Result<(), RewindError> {
     let source: Option<(String, Option<String>)> = connection
         .query_row(
             "SELECT type, CASE WHEN length(CAST(data AS BLOB)) <= 1048576 THEN data END
@@ -265,17 +288,7 @@ fn select_connection(
             "the selected prompt has a different promotion",
         ));
     }
-    corroborate_prompt(connection, session, before, &prompt)?;
-    if aggregate_tip(connection, session)? != tip {
-        return Err(RewindError::Stale);
-    }
-    Ok(RewindSelection {
-        session: session.clone(),
-        before: before.clone(),
-        boundary,
-        tip,
-        prompt,
-    })
+    Ok(())
 }
 
 /// Reconstruct an exact preview for commit/reconciliation. A hidden target is

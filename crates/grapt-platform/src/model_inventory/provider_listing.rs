@@ -50,7 +50,6 @@ impl ModelInventory {
         Ok(inventory)
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(super) fn admit_listing(
         provider: &ProviderId,
         models: &serde_json::Map<String, Value>,
@@ -77,79 +76,14 @@ impl ModelInventory {
             if !seen.insert(raw) {
                 return Err("account discovery repeats a model".into());
             }
-            let catalog_id = match row.get("catalog_model_id") {
-                Some(value)
-                    if matches!(provider.as_str(), "azure" | "azure-cognitive-services") =>
-                {
-                    value
-                        .as_str()
-                        .filter(|id| !id.is_empty() && id.len() <= 256)
-                        .ok_or("Azure deployment catalog identity is invalid")?
-                }
-                _ => raw,
-            };
-            let mut metadata = match models.get(catalog_id) {
-                Some(value) if value.get("id").and_then(Value::as_str) == Some(catalog_id) => {
-                    value.clone()
-                }
-                Some(_) => {
-                    return Err("model catalog identity disagrees with its listing key".into())
-                }
-                None if matches!(provider.as_str(), "azure" | "azure-cognitive-services")
-                    && row.get("catalog_model_id").is_some() =>
-                {
-                    return Err("Azure deployment model is absent from catalog".into())
-                }
-                None => unknown_metadata(raw, row)?,
-            };
-            if catalog_id != raw {
-                metadata["id"] = raw.into();
-                metadata["catalog_model_id"] = catalog_id.into();
-            }
-            // A listing row may state its own catalogue facts beside the
-            // identity; only reported fields become metadata.
-            endpoint_fields::apply(&mut metadata, row)?;
-            let catalog_context = match metadata.get("limit") {
-                None | Some(Value::Null) => None,
-                Some(limit) => {
-                    let value = limit
-                        .as_object()
-                        .ok_or("model limits is not an object")?
-                        .get("context");
-                    // models.dev uses zero for image-only models with no
-                    // reported text context. Keep them listed, never runnable
-                    // on an invented capacity.
-                    if value.and_then(Value::as_u64) == Some(0) {
-                        None
-                    } else {
-                        positive(value, "catalog context limit")?
-                    }
-                }
-            };
-            let live_context = positive(row.get("max_model_len"), "provider max_model_len")?;
-            // An endpoint-reported context length never widens an explicitly
-            // configured window; it can only tighten it, like a catalog limit.
-            // A malformed report is remote data, so that field stays unknown
-            // rather than refusing a listing that was already valid.
-            let reported_context =
-                optional_positive(row.get("context_length")).filter(|value| *value > 0);
-            let context = match (catalog_context, live_context) {
-                (Some(catalog), Some(live)) => Some(catalog.min(live)),
-                (catalog, live) => live.or(catalog),
-            };
-            let context = match (context, reported_context) {
-                (Some(known), Some(reported)) => Some(known.min(reported)),
-                (known, reported) => known.or(reported),
-            };
-            if let Some(context) = context {
-                if metadata.get("limit").is_none_or(Value::is_null) {
-                    metadata["limit"] = serde_json::json!({});
-                }
-                metadata["limit"]["context"] = context.into();
-            }
             if available.len() >= MAX_ISSUABLE_RECORDS {
                 return Err("configured accounts exceed the issuable model bound".into());
             }
+            let mut metadata = listing_metadata(provider, models, raw, row)?;
+            // A listing row may state its own catalogue facts beside the
+            // identity; only reported fields become metadata.
+            endpoint_fields::apply(&mut metadata, row)?;
+            let context = listing_context(&mut metadata, row)?;
             let variants = reasoning::offered(provider.as_str(), raw, row)?;
             let default_variant = reasoning::default_for(provider.as_str(), raw, row, &variants)?;
             let image_input = image_capabilities::supports_images(&metadata, None)?;
@@ -160,24 +94,102 @@ impl ModelInventory {
                 context,
                 variants,
                 default_variant,
-                responses_lite: false,
-                summary_parameter: false,
-                effort_updates: false,
-                thinking: if provider.as_str() == "google-vertex-anthropic" {
-                    thinking::mode(raw.split_once('@').map_or(raw, |(native, _)| native), row)?
-                } else if provider.as_str() == "anthropic" {
-                    thinking::mode(raw, row)?
-                } else {
-                    None
+                responses: ResponsesCapabilities::default(),
+                thinking: listing_thinking(provider, raw, row)?,
+                images: ImageCapabilities {
+                    input: image_input,
+                    original_detail: false,
                 },
-                original_image_detail: false,
-                image_input,
             });
         }
         if listed.is_empty() {
             return Err("connected account has no listed models".into());
         }
         Ok(())
+    }
+}
+
+fn listing_metadata(
+    provider: &ProviderId,
+    models: &serde_json::Map<String, Value>,
+    raw: &str,
+    row: &Value,
+) -> Result<Value, String> {
+    let is_azure = matches!(provider.as_str(), "azure" | "azure-cognitive-services");
+    let catalog_id = match row.get("catalog_model_id") {
+        Some(value) if is_azure => value
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 256)
+            .ok_or("Azure deployment catalog identity is invalid")?,
+        _ => raw,
+    };
+    let mut metadata = match models.get(catalog_id) {
+        Some(value) if value.get("id").and_then(Value::as_str) == Some(catalog_id) => value.clone(),
+        Some(_) => return Err("model catalog identity disagrees with its listing key".into()),
+        None if is_azure && row.get("catalog_model_id").is_some() => {
+            return Err("Azure deployment model is absent from catalog".into())
+        }
+        None => unknown_metadata(raw, row)?,
+    };
+    if catalog_id != raw {
+        metadata["id"] = raw.into();
+        metadata["catalog_model_id"] = catalog_id.into();
+    }
+    Ok(metadata)
+}
+
+fn listing_context(metadata: &mut Value, row: &Value) -> Result<Option<u64>, String> {
+    let catalog_context = match metadata.get("limit") {
+        None | Some(Value::Null) => None,
+        Some(limit) => {
+            let value = limit
+                .as_object()
+                .ok_or("model limits is not an object")?
+                .get("context");
+            // models.dev uses zero for image-only models with no
+            // reported text context. Keep them listed, never runnable
+            // on an invented capacity.
+            if value.and_then(Value::as_u64) == Some(0) {
+                None
+            } else {
+                positive(value, "catalog context limit")?
+            }
+        }
+    };
+    let live_context = positive(row.get("max_model_len"), "provider max_model_len")?;
+    // An endpoint-reported context length never widens an explicitly
+    // configured window; it can only tighten it, like a catalog limit.
+    // A malformed report is remote data, so that field stays unknown
+    // rather than refusing a listing that was already valid.
+    let reported_context = optional_positive(row.get("context_length")).filter(|value| *value > 0);
+    let context = match (catalog_context, live_context) {
+        (Some(catalog), Some(live)) => Some(catalog.min(live)),
+        (catalog, live) => live.or(catalog),
+    };
+    let context = match (context, reported_context) {
+        (Some(known), Some(reported)) => Some(known.min(reported)),
+        (known, reported) => known.or(reported),
+    };
+    if let Some(context) = context {
+        if metadata.get("limit").is_none_or(Value::is_null) {
+            metadata["limit"] = serde_json::json!({});
+        }
+        metadata["limit"]["context"] = context.into();
+    }
+    Ok(context)
+}
+
+fn listing_thinking(
+    provider: &ProviderId,
+    raw: &str,
+    row: &Value,
+) -> Result<Option<AnthropicThinkingMode>, String> {
+    if provider.as_str() == "google-vertex-anthropic" {
+        thinking::mode(raw.split_once('@').map_or(raw, |(native, _)| native), row)
+    } else if provider.as_str() == "anthropic" {
+        thinking::mode(raw, row)
+    } else {
+        Ok(None)
     }
 }
 

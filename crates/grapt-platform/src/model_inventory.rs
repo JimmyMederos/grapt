@@ -104,8 +104,20 @@ pub(crate) enum Metadata {
     CatalogOrListing,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ResponsesCapabilities {
+    pub(super) lite: bool,
+    pub(super) summary_parameter: bool,
+    pub(super) effort_updates: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ImageCapabilities {
+    pub(super) input: bool,
+    pub(super) original_detail: bool,
+}
+
 #[derive(Debug, Clone)]
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
 pub struct ConnectedModel {
     provider: ProviderId,
     id: ModelId,
@@ -113,12 +125,9 @@ pub struct ConnectedModel {
     context: Option<u64>,
     variants: Vec<ModelVariantId>,
     default_variant: Option<ModelVariantId>,
-    responses_lite: bool,
-    summary_parameter: bool,
-    effort_updates: bool,
+    responses: ResponsesCapabilities,
     thinking: Option<AnthropicThinkingMode>,
-    original_image_detail: bool,
-    image_input: bool,
+    images: ImageCapabilities,
 }
 
 impl ConnectedModel {
@@ -139,13 +148,13 @@ impl ConnectedModel {
     }
     /// The account catalog's `use_responses_lite`; absent means false.
     pub fn responses_lite(&self) -> bool {
-        self.responses_lite
+        self.responses.lite
     }
     /// Whether the route accepts `reasoning.summary`: the account catalog's
     /// `supports_reasoning_summary_parameter` (the field Codex gates it on),
     /// or `supports_reasoning_summaries` where a row does not state it.
     pub fn summary_parameter(&self) -> bool {
-        self.summary_parameter
+        self.responses.summary_parameter
     }
     /// Thinking mode stated by discovery, or the documented native Claude fallback.
     /// Unknown models retain the provider's default instead of guessing support.
@@ -154,16 +163,16 @@ impl ConnectedModel {
     }
     /// Whether the effective account/catalog metadata advertises image input.
     pub fn supports_images(&self) -> bool {
-        self.image_input
+        self.images.input
     }
     /// The account's explicit original-detail capability; unknown is false.
     pub fn original_image_detail(&self) -> bool {
-        self.original_image_detail
+        self.images.original_detail
     }
     /// The connected account explicitly advertises chronological Responses updates.
     /// Missing capability data keeps ordinary request-level effort.
     pub fn effort_updates(&self) -> bool {
-        self.effort_updates
+        self.responses.effort_updates
     }
     pub fn variants(&self) -> &[ModelVariantId] {
         &self.variants
@@ -301,7 +310,6 @@ impl ModelInventory {
     /// Decode one account's discovery snapshot against that account's own
     /// provider metadata. Isolation is structural: this never sees another
     /// account's rows, so one account's discovery cannot widen another's.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn admit_account(
         provider: &ProviderId,
         models: &serde_json::Map<String, Value>,
@@ -328,101 +336,14 @@ impl ModelInventory {
             if !seen.insert(raw) {
                 return Err("account discovery repeats a model".into());
             }
-            let offered = match row.get("visibility") {
-                None => true,
-                Some(Value::String(value)) => matches!(value.as_str(), "list" | "none"),
-                Some(_) => false,
-            };
-            if row.get("visibility").and_then(Value::as_str) == Some("hide")
-                || (source == Metadata::CatalogOrListing && !offered)
-            {
+            if !account_row_offered(row, source) {
                 continue;
             }
-            let metadata = match (models.get(raw), source) {
-                (Some(metadata), _) => metadata.clone(),
-                (None, Metadata::CatalogOrListing) => listing_metadata(raw, row)?,
-                (None, Metadata::Catalog) => {
-                    return Err("an account model has no catalog metadata".into());
-                }
-            };
-            if metadata.get("id").and_then(Value::as_str) != Some(raw) {
-                return Err("model catalog identity disagrees with its listing key".into());
-            }
-            let context = row
-                .get("context_window")
-                .and_then(Value::as_u64)
-                .filter(|value| *value > 0)
-                .ok_or("account model has no positive context window")?;
-            let percent = match row.get("effective_context_window_percent") {
-                None => 95,
-                Some(value) => value
-                    .as_u64()
-                    .filter(|value| (1..=100).contains(value))
-                    .ok_or("account context percentage is invalid")?,
-            };
-            let context = context
-                .checked_mul(percent)
-                .map(|value| value / 100)
-                .filter(|value| *value > 0)
-                .ok_or("account context window overflows")?;
-            let efforts = row
-                .get("supported_reasoning_levels")
-                .and_then(Value::as_array)
-                .ok_or("account model has no reasoning-level array")?;
-            if efforts.len() > MAX_VARIANTS {
-                return Err("model reasoning levels exceed their bound".into());
-            }
-            let mut variants = Vec::new();
-            let mut seen_efforts = BTreeSet::new();
-            for effort in efforts {
-                let raw = effort
-                    .get("effort")
-                    .and_then(Value::as_str)
-                    .ok_or("reasoning level has no effort")?;
-                if !seen_efforts.insert(raw) {
-                    return Err("account reasoning level is repeated".into());
-                }
-                variants
-                    .push(ModelVariantId::new(raw).ok_or("reasoning effort identity is invalid")?);
-            }
-            let default_variant = reasoning::default_for(provider.as_str(), raw, row, &variants)?;
-            let flag = |key: &str| match row.get(key) {
-                None => Ok(false),
-                Some(value) => value
-                    .as_bool()
-                    .ok_or_else(|| format!("account model {key} is not a boolean")),
-            };
-            let image_input =
-                image_capabilities::supports_images(&metadata, row.get("input_modalities"))?;
-            let original_image_detail = flag("supports_image_detail_original")?;
-            let responses_lite = flag("use_responses_lite")?;
-            // Codex gates reasoning.summary on the parameter flag; a row
-            // without it keeps the summaries flag's answer.
-            let summary_parameter = match row.get("supports_reasoning_summary_parameter") {
-                None => flag("supports_reasoning_summaries")?,
-                Some(_) => flag("supports_reasoning_summary_parameter")?,
-            };
+            let model = decode_account_model(provider, models, raw, row, source)?;
             if available.len() >= MAX_ISSUABLE_RECORDS {
                 return Err("configured accounts exceed the issuable model bound".into());
             }
-            available.push(ConnectedModel {
-                provider: provider.clone(),
-                id: ModelId::new(raw).ok_or("account model identity is invalid")?,
-                metadata,
-                context: Some(context),
-                variants,
-                default_variant,
-                responses_lite,
-                summary_parameter,
-                effort_updates: flag("supports_reasoning_effort_updates")?,
-                thinking: if provider.as_str() == "anthropic" {
-                    thinking::mode(raw, row)?
-                } else {
-                    None
-                },
-                original_image_detail,
-                image_input,
-            });
+            available.push(model);
             admitted = admitted.saturating_add(1);
         }
         if admitted == 0 {
@@ -488,6 +409,130 @@ fn check_account_count(count: usize) -> Result<(), String> {
         return Err("configured account count exceeds its bound".into());
     }
     Ok(())
+}
+
+fn account_row_offered(row: &Value, source: Metadata) -> bool {
+    let offered = match row.get("visibility") {
+        None => true,
+        Some(Value::String(value)) => matches!(value.as_str(), "list" | "none"),
+        Some(_) => false,
+    };
+    row.get("visibility").and_then(Value::as_str) != Some("hide")
+        && (source != Metadata::CatalogOrListing || offered)
+}
+
+fn account_context_window(row: &Value) -> Result<u64, String> {
+    let context = row
+        .get("context_window")
+        .and_then(Value::as_u64)
+        .filter(|value| *value > 0)
+        .ok_or("account model has no positive context window")?;
+    let percent = match row.get("effective_context_window_percent") {
+        None => 95,
+        Some(value) => value
+            .as_u64()
+            .filter(|value| (1..=100).contains(value))
+            .ok_or("account context percentage is invalid")?,
+    };
+    context
+        .checked_mul(percent)
+        .map(|value| value / 100)
+        .filter(|value| *value > 0)
+        .ok_or_else(|| "account context window overflows".into())
+}
+
+fn account_variants(row: &Value) -> Result<Vec<ModelVariantId>, String> {
+    let efforts = row
+        .get("supported_reasoning_levels")
+        .and_then(Value::as_array)
+        .ok_or("account model has no reasoning-level array")?;
+    if efforts.len() > MAX_VARIANTS {
+        return Err("model reasoning levels exceed their bound".into());
+    }
+    let mut variants = Vec::new();
+    let mut seen_efforts = BTreeSet::new();
+    for effort in efforts {
+        let raw = effort
+            .get("effort")
+            .and_then(Value::as_str)
+            .ok_or("reasoning level has no effort")?;
+        if !seen_efforts.insert(raw) {
+            return Err("account reasoning level is repeated".into());
+        }
+        variants.push(ModelVariantId::new(raw).ok_or("reasoning effort identity is invalid")?);
+    }
+    Ok(variants)
+}
+
+fn account_capabilities(
+    row: &Value,
+    metadata: &Value,
+) -> Result<(ResponsesCapabilities, ImageCapabilities), String> {
+    let flag = |key: &str| match row.get(key) {
+        None => Ok(false),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| format!("account model {key} is not a boolean")),
+    };
+    let image_input = image_capabilities::supports_images(metadata, row.get("input_modalities"))?;
+    let original_detail = flag("supports_image_detail_original")?;
+    let lite = flag("use_responses_lite")?;
+    // Codex gates reasoning.summary on the parameter flag; a row
+    // without it keeps the summaries flag's answer.
+    let summary_parameter = match row.get("supports_reasoning_summary_parameter") {
+        None => flag("supports_reasoning_summaries")?,
+        Some(_) => flag("supports_reasoning_summary_parameter")?,
+    };
+    let effort_updates = flag("supports_reasoning_effort_updates")?;
+    Ok((
+        ResponsesCapabilities {
+            lite,
+            summary_parameter,
+            effort_updates,
+        },
+        ImageCapabilities {
+            input: image_input,
+            original_detail,
+        },
+    ))
+}
+
+fn decode_account_model(
+    provider: &ProviderId,
+    models: &serde_json::Map<String, Value>,
+    raw: &str,
+    row: &Value,
+    source: Metadata,
+) -> Result<ConnectedModel, String> {
+    let metadata = match (models.get(raw), source) {
+        (Some(metadata), _) => metadata.clone(),
+        (None, Metadata::CatalogOrListing) => listing_metadata(raw, row)?,
+        (None, Metadata::Catalog) => {
+            return Err("an account model has no catalog metadata".into());
+        }
+    };
+    if metadata.get("id").and_then(Value::as_str) != Some(raw) {
+        return Err("model catalog identity disagrees with its listing key".into());
+    }
+    let context = account_context_window(row)?;
+    let variants = account_variants(row)?;
+    let default_variant = reasoning::default_for(provider.as_str(), raw, row, &variants)?;
+    let (responses, images) = account_capabilities(row, &metadata)?;
+    Ok(ConnectedModel {
+        provider: provider.clone(),
+        id: ModelId::new(raw).ok_or("account model identity is invalid")?,
+        metadata,
+        context: Some(context),
+        variants,
+        default_variant,
+        responses,
+        thinking: if provider.as_str() == "anthropic" {
+            thinking::mode(raw, row)?
+        } else {
+            None
+        },
+        images,
+    })
 }
 
 /// Metadata for a listed model the public catalog does not describe, from

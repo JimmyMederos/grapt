@@ -16,728 +16,896 @@ use super::super::application::{
 
 use super::{json, unavailable_response, ApplicationUnavailable, Endpoint};
 
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
+struct Dispatcher<'a> {
+    application: &'a dyn ApplicationPort,
+    principal: SealedPrincipal,
+}
+
+impl Dispatcher<'_> {
+    async fn global_forms(self, r: ApplicationRequest) -> Response {
+        execute_global_forms(self.application, self.principal, r).await
+    }
+    async fn session_forms(self, r: ApplicationRequest) -> Response {
+        execute_session_forms(self.application, self.principal, r).await
+    }
+    async fn session_config(self, r: ApplicationRequest) -> Response {
+        execute_session_config(self.application, self.principal, r).await
+    }
+    async fn instructions(self, r: ApplicationRequest) -> Response {
+        execute_instructions(self.application, self.principal, r).await
+    }
+    async fn workspace(self, r: ApplicationRequest) -> Response {
+        execute_workspace(self.application, self.principal, r).await
+    }
+    async fn mcp(self, r: ApplicationRequest) -> Response {
+        execute_mcp(self.application, self.principal, r).await
+    }
+    async fn catalog(self, r: ApplicationRequest) -> Response {
+        execute_catalog(self.application, self.principal, r).await
+    }
+    async fn lifecycle(self, r: ApplicationRequest) -> Response {
+        execute_session_lifecycle(self.application, self.principal, r).await
+    }
+    async fn messages(self, r: ApplicationRequest) -> Response {
+        execute_session_messages(self.application, self.principal, r).await
+    }
+    async fn history(self, r: ApplicationRequest) -> Response {
+        execute_session_history(self.application, self.principal, r).await
+    }
+    async fn permissions(self, r: ApplicationRequest) -> Response {
+        execute_permissions(self.application, self.principal, r).await
+    }
+}
+
 pub(super) async fn execute_application(
     application: &dyn ApplicationPort,
     principal: SealedPrincipal,
     request: ApplicationRequest,
 ) -> Response {
+    use ApplicationRequest as R;
+    let d = Dispatcher {
+        application,
+        principal,
+    };
     match request {
-        ApplicationRequest::HostControl(request) => {
-            match application.host_control(principal, request).await {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => session_prompt_error_response(error),
-            }
-        }
-        ApplicationRequest::GlobalFormGet { form_id, query } => {
-            match application.global_form_get(principal, form_id, query).await {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => form_lookup_error_response(error),
-            }
-        }
-        ApplicationRequest::GlobalFormState { form_id, query } => match application
-            .global_form_state(principal, form_id, query)
-            .await
-        {
-            Ok(value) => json(StatusCode::OK, &value),
-            Err(error) => form_lookup_error_response(error),
-        },
+        R::HostControl(_)
+        | R::GlobalFormGet { .. }
+        | R::GlobalFormState { .. }
+        | R::GlobalFormReply { .. }
+        | R::GlobalFormCancel { .. } => d.global_forms(request).await,
+        R::SessionFormList(_)
+        | R::SessionFormCreate { .. }
+        | R::SessionFormGet { .. }
+        | R::SessionFormState { .. }
+        | R::SessionFormReply { .. }
+        | R::SessionFormCancel { .. } => d.session_forms(request).await,
+        R::SessionRename { .. }
+        | R::SessionAgentSelect { .. }
+        | R::SessionPresetGet(_)
+        | R::SessionPresetSelect { .. }
+        | R::SessionModelSelect { .. }
+        | R::SessionSandboxWorktreeConfigGet(_)
+        | R::SessionSandboxWorktreeConfigCreate { .. } => d.session_config(request).await,
+        R::SessionSubagentModelGet(_)
+        | R::SessionSubagentModelSet { .. }
+        | R::SessionSubagentModelClear(_)
+        | R::SessionPendingList(_)
+        | R::SessionCapabilityPut { .. }
+        | R::InstructionEntryList(_)
+        | R::InstructionInspect(_)
+        | R::InstructionEntryPut { .. }
+        | R::InstructionEntryRemove { .. } => d.instructions(request).await,
+        R::IntegrationList(_)
+        | R::PluginList(_)
+        | R::WorkspaceDiff(_)
+        | R::WorkspaceWorktree { .. }
+        | R::HookImport { .. } => d.workspace(request).await,
+        R::McpInspect(_)
+        | R::McpList(_)
+        | R::McpConfigurationList(_)
+        | R::McpAdd { .. }
+        | R::McpApproval { .. }
+        | R::McpConfiguration { .. }
+        | R::McpReconnect { .. }
+        | R::McpAuth { .. }
+        | R::McpContent { .. }
+        | R::McpResources(_) => d.mcp(request).await,
+        R::ShellList(_)
+        | R::QuestionRequestList(_)
+        | R::FormRequestList(_)
+        | R::ReferenceList(_)
+        | R::CommandInspect(_)
+        | R::CommandList(_)
+        | R::SkillList(_)
+        | R::LocationGet(_)
+        | R::ProjectList
+        | R::ProjectCurrent(_)
+        | R::ProviderList(_)
+        | R::ModelList(_)
+        | R::ModelDefault(_)
+        | R::AgentList(_) => d.catalog(request).await,
+        R::SessionList(_)
+        | R::SessionActive
+        | R::SessionCreate { .. }
+        | R::SessionGet(_)
+        | R::SessionDelete(_)
+        | R::SideQuestion { .. }
+        | R::SessionFork { .. } => d.lifecycle(request).await,
+        R::SessionMessages { .. }
+        | R::SessionSnapshot { .. }
+        | R::SessionMessage { .. }
+        | R::SessionPrompt { .. }
+        | R::SessionInterrupt { .. } => d.messages(request).await,
+        R::SessionRewindPreview { .. }
+        | R::SessionRewind { .. }
+        | R::SessionReconcile { .. }
+        | R::SessionUndoPreview { .. }
+        | R::SessionUndo { .. }
+        | R::SessionCompact { .. } => d.history(request).await,
+        R::SandboxGrantList(_)
+        | R::SandboxGrantRevoke { .. }
+        | R::PermissionSavedList(_)
+        | R::PermissionList(_)
+        | R::SessionPermissionCreate { .. }
+        | R::SessionPermissionList(_)
+        | R::SessionPermissionGet { .. }
+        | R::SessionPermissionReply { .. } => d.permissions(request).await,
+    }
+}
+
+fn json_or<T: serde::Serialize, E>(
+    result: Result<T, E>,
+    status: StatusCode,
+    on_err: impl FnOnce(E) -> Response,
+) -> Response {
+    match result {
+        Ok(value) => json(status, &value),
+        Err(error) => on_err(error),
+    }
+}
+
+fn empty_or<T, E>(
+    result: Result<T, E>,
+    status: StatusCode,
+    on_err: impl FnOnce(E) -> Response,
+) -> Response {
+    match result {
+        Ok(_) => status.into_response(),
+        Err(error) => on_err(error),
+    }
+}
+
+fn bad_request<E: serde::Serialize>(error: E) -> Response {
+    json(StatusCode::BAD_REQUEST, &error)
+}
+
+async fn execute_global_forms(
+    application: &dyn ApplicationPort,
+    principal: SealedPrincipal,
+    request: ApplicationRequest,
+) -> Response {
+    match request {
+        ApplicationRequest::HostControl(request) => json_or(
+            application.host_control(principal, request).await,
+            StatusCode::OK,
+            session_prompt_error_response,
+        ),
+        ApplicationRequest::GlobalFormGet { form_id, query } => json_or(
+            application.global_form_get(principal, form_id, query).await,
+            StatusCode::OK,
+            form_lookup_error_response,
+        ),
+        ApplicationRequest::GlobalFormState { form_id, query } => json_or(
+            application
+                .global_form_state(principal, form_id, query)
+                .await,
+            StatusCode::OK,
+            form_lookup_error_response,
+        ),
         ApplicationRequest::GlobalFormReply {
             form_id,
             query,
             request,
-        } => match application
-            .global_form_reply(principal, form_id, query, request)
-            .await
-        {
-            Ok(_) => StatusCode::NO_CONTENT.into_response(),
-            Err(error) => form_reply_error_response(error),
-        },
-        ApplicationRequest::GlobalFormCancel { form_id, query } => match application
-            .global_form_cancel(principal, form_id, query)
-            .await
-        {
-            Ok(_) => StatusCode::NO_CONTENT.into_response(),
-            Err(error) => form_cancel_error_response(error),
-        },
-        ApplicationRequest::SessionRename {
-            session_id,
-            request,
-        } => {
-            match application
-                .session_rename(principal, session_id, request)
-                .await
-            {
-                Ok(_) => StatusCode::NO_CONTENT.into_response(),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
-        ApplicationRequest::SessionAgentSelect {
-            session_id,
-            request,
-        } => {
-            match application
-                .session_agent_select(principal, session_id, request)
-                .await
-            {
-                Ok(_) => StatusCode::NO_CONTENT.into_response(),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
-        ApplicationRequest::SessionPresetGet(session) => {
-            match application.session_preset_get(principal, session).await {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
-        ApplicationRequest::SessionPresetSelect {
-            session_id,
-            request,
-        } => {
-            match application
-                .session_preset_select(principal, session_id, request)
-                .await
-            {
-                Ok(_) => StatusCode::NO_CONTENT.into_response(),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
-        ApplicationRequest::SessionModelSelect {
-            session_id,
-            request,
-        } => {
-            match application
-                .session_model_select(principal, session_id, request)
-                .await
-            {
-                Ok(_) => StatusCode::NO_CONTENT.into_response(),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
-        ApplicationRequest::SessionSandboxWorktreeConfigGet(session) => {
-            match application
-                .session_sandbox_worktree_config_get(principal, session)
-                .await
-            {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
-        ApplicationRequest::SessionSandboxWorktreeConfigCreate {
-            session_id,
-            request,
-        } => {
-            match application
-                .session_sandbox_worktree_config_create(principal, session_id, request)
-                .await
-            {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
-        ApplicationRequest::SessionSubagentModelGet(session) => {
-            match application
-                .session_subagent_model_get(principal, session)
-                .await
-            {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
-        ApplicationRequest::SessionSubagentModelSet {
-            session_id,
-            request,
-        } => {
-            match application
-                .session_subagent_model_set(principal, session_id, request)
-                .await
-            {
-                Ok(_) => StatusCode::NO_CONTENT.into_response(),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
-        ApplicationRequest::SessionSubagentModelClear(session) => {
-            match application
-                .session_subagent_model_clear(principal, session)
-                .await
-            {
-                Ok(_) => StatusCode::NO_CONTENT.into_response(),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
-        ApplicationRequest::SandboxGrantList(session) => {
-            match application.sandbox_grant_list(principal, session).await {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => permission_error_response(error),
-            }
-        }
-        ApplicationRequest::SandboxGrantRevoke { session, request } => {
-            match application
-                .sandbox_grant_revoke(principal, session, request)
-                .await
-            {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => permission_error_response(error),
-            }
-        }
-        ApplicationRequest::PermissionSavedList(project) => {
-            match application.permission_saved_list(principal, project).await {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
-        ApplicationRequest::SessionFormList(session) => {
-            match application.session_form_list(principal, session).await {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
+        } => empty_or(
+            application
+                .global_form_reply(principal, form_id, query, request)
+                .await,
+            StatusCode::NO_CONTENT,
+            form_reply_error_response,
+        ),
+        ApplicationRequest::GlobalFormCancel { form_id, query } => empty_or(
+            application
+                .global_form_cancel(principal, form_id, query)
+                .await,
+            StatusCode::NO_CONTENT,
+            form_cancel_error_response,
+        ),
+        _ => unreachable!("variant routed by exhaustive execute_application"),
+    }
+}
+
+async fn execute_session_forms(
+    application: &dyn ApplicationPort,
+    principal: SealedPrincipal,
+    request: ApplicationRequest,
+) -> Response {
+    match request {
+        ApplicationRequest::SessionFormList(session) => json_or(
+            application.session_form_list(principal, session).await,
+            StatusCode::OK,
+            session_lookup_error_response,
+        ),
         ApplicationRequest::SessionFormCreate {
             session_id,
             request,
-        } => {
-            match application
+        } => json_or(
+            application
                 .session_form_create(principal, session_id, request)
-                .await
-            {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => form_create_error_response(error),
-            }
-        }
+                .await,
+            StatusCode::OK,
+            form_create_error_response,
+        ),
         ApplicationRequest::SessionFormGet {
             session_id,
             form_id,
-        } => {
-            match application
+        } => json_or(
+            application
                 .session_form_get(principal, session_id, form_id)
-                .await
-            {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => form_lookup_error_response(error),
-            }
-        }
+                .await,
+            StatusCode::OK,
+            form_lookup_error_response,
+        ),
         ApplicationRequest::SessionFormState {
             session_id,
             form_id,
-        } => {
-            match application
+        } => json_or(
+            application
                 .session_form_state(principal, session_id, form_id)
-                .await
-            {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => form_lookup_error_response(error),
-            }
-        }
+                .await,
+            StatusCode::OK,
+            form_lookup_error_response,
+        ),
         ApplicationRequest::SessionFormReply {
             session_id,
             form_id,
             request,
-        } => {
-            match application
+        } => empty_or(
+            application
                 .session_form_reply(principal, session_id, form_id, request)
-                .await
-            {
-                Ok(_) => StatusCode::NO_CONTENT.into_response(),
-                Err(error) => form_reply_error_response(error),
-            }
-        }
+                .await,
+            StatusCode::NO_CONTENT,
+            form_reply_error_response,
+        ),
         ApplicationRequest::SessionFormCancel {
             session_id,
             form_id,
-        } => {
-            match application
+        } => empty_or(
+            application
                 .session_form_cancel(principal, session_id, form_id)
-                .await
-            {
-                Ok(_) => StatusCode::NO_CONTENT.into_response(),
-                Err(error) => form_cancel_error_response(error),
-            }
-        }
-        ApplicationRequest::SessionPendingList(session) => {
-            match application.session_pending_list(principal, session).await {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
+                .await,
+            StatusCode::NO_CONTENT,
+            form_cancel_error_response,
+        ),
+        _ => unreachable!("variant routed by exhaustive execute_application"),
+    }
+}
+
+async fn execute_session_config(
+    application: &dyn ApplicationPort,
+    principal: SealedPrincipal,
+    request: ApplicationRequest,
+) -> Response {
+    match request {
+        ApplicationRequest::SessionRename {
+            session_id,
+            request,
+        } => empty_or(
+            application
+                .session_rename(principal, session_id, request)
+                .await,
+            StatusCode::NO_CONTENT,
+            session_lookup_error_response,
+        ),
+        ApplicationRequest::SessionAgentSelect {
+            session_id,
+            request,
+        } => empty_or(
+            application
+                .session_agent_select(principal, session_id, request)
+                .await,
+            StatusCode::NO_CONTENT,
+            session_lookup_error_response,
+        ),
+        ApplicationRequest::SessionPresetGet(session) => json_or(
+            application.session_preset_get(principal, session).await,
+            StatusCode::OK,
+            session_lookup_error_response,
+        ),
+        ApplicationRequest::SessionPresetSelect {
+            session_id,
+            request,
+        } => empty_or(
+            application
+                .session_preset_select(principal, session_id, request)
+                .await,
+            StatusCode::NO_CONTENT,
+            session_lookup_error_response,
+        ),
+        ApplicationRequest::SessionModelSelect {
+            session_id,
+            request,
+        } => empty_or(
+            application
+                .session_model_select(principal, session_id, request)
+                .await,
+            StatusCode::NO_CONTENT,
+            session_lookup_error_response,
+        ),
+        ApplicationRequest::SessionSandboxWorktreeConfigGet(session) => json_or(
+            application
+                .session_sandbox_worktree_config_get(principal, session)
+                .await,
+            StatusCode::OK,
+            session_lookup_error_response,
+        ),
+        ApplicationRequest::SessionSandboxWorktreeConfigCreate {
+            session_id,
+            request,
+        } => json_or(
+            application
+                .session_sandbox_worktree_config_create(principal, session_id, request)
+                .await,
+            StatusCode::OK,
+            session_lookup_error_response,
+        ),
+        _ => unreachable!("variant routed by exhaustive execute_application"),
+    }
+}
+
+async fn execute_instructions(
+    application: &dyn ApplicationPort,
+    principal: SealedPrincipal,
+    request: ApplicationRequest,
+) -> Response {
+    match request {
+        ApplicationRequest::SessionSubagentModelGet(session) => json_or(
+            application
+                .session_subagent_model_get(principal, session)
+                .await,
+            StatusCode::OK,
+            session_lookup_error_response,
+        ),
+        ApplicationRequest::SessionSubagentModelSet {
+            session_id,
+            request,
+        } => empty_or(
+            application
+                .session_subagent_model_set(principal, session_id, request)
+                .await,
+            StatusCode::NO_CONTENT,
+            session_lookup_error_response,
+        ),
+        ApplicationRequest::SessionSubagentModelClear(session) => empty_or(
+            application
+                .session_subagent_model_clear(principal, session)
+                .await,
+            StatusCode::NO_CONTENT,
+            session_lookup_error_response,
+        ),
+        ApplicationRequest::SessionPendingList(session) => json_or(
+            application.session_pending_list(principal, session).await,
+            StatusCode::OK,
+            session_lookup_error_response,
+        ),
         ApplicationRequest::SessionCapabilityPut {
             session_id,
             request,
-        } => {
-            match application
+        } => empty_or(
+            application
                 .session_capability_put(principal, session_id, request)
-                .await
-            {
-                Ok(_) => StatusCode::NO_CONTENT.into_response(),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
-        ApplicationRequest::InstructionEntryList(session_id) => {
-            match application
+                .await,
+            StatusCode::NO_CONTENT,
+            session_lookup_error_response,
+        ),
+        ApplicationRequest::InstructionEntryList(session_id) => json_or(
+            application
                 .instruction_entry_list(principal, session_id)
-                .await
-            {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
-        ApplicationRequest::InstructionInspect(session_id) => {
-            match application.instruction_inspect(principal, session_id).await {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
+                .await,
+            StatusCode::OK,
+            session_lookup_error_response,
+        ),
+        ApplicationRequest::InstructionInspect(session_id) => json_or(
+            application.instruction_inspect(principal, session_id).await,
+            StatusCode::OK,
+            session_lookup_error_response,
+        ),
         ApplicationRequest::InstructionEntryPut {
             session_id,
             key,
             request,
-        } => {
-            match application
+        } => empty_or(
+            application
                 .instruction_entry_put(principal, session_id, key, request)
-                .await
-            {
-                Ok(_) => StatusCode::NO_CONTENT.into_response(),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
-        ApplicationRequest::InstructionEntryRemove { session_id, key } => {
-            match application
+                .await,
+            StatusCode::NO_CONTENT,
+            session_lookup_error_response,
+        ),
+        ApplicationRequest::InstructionEntryRemove { session_id, key } => empty_or(
+            application
                 .instruction_entry_remove(principal, session_id, key)
-                .await
-            {
-                Ok(_) => StatusCode::NO_CONTENT.into_response(),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
-        ApplicationRequest::IntegrationList(query) => {
-            match application.integration_list(principal, query).await {
-                Ok(value) => json(Endpoint::IntegrationList.success_status(), &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
-        ApplicationRequest::PluginList(query) => {
-            match application.plugin_list(principal, query).await {
-                Ok(value) => json(Endpoint::PluginList.success_status(), &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
-        ApplicationRequest::WorkspaceDiff(query) => {
-            match application.workspace_diff(principal, query).await {
-                Ok(value) => json(Endpoint::WorkspaceDiff.success_status(), &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
-        ApplicationRequest::WorkspaceWorktree { query, request } => {
-            match application
+                .await,
+            StatusCode::NO_CONTENT,
+            session_lookup_error_response,
+        ),
+        _ => unreachable!("variant routed by exhaustive execute_application"),
+    }
+}
+
+async fn execute_workspace(
+    application: &dyn ApplicationPort,
+    principal: SealedPrincipal,
+    request: ApplicationRequest,
+) -> Response {
+    match request {
+        ApplicationRequest::IntegrationList(query) => json_or(
+            application.integration_list(principal, query).await,
+            Endpoint::IntegrationList.success_status(),
+            bad_request,
+        ),
+        ApplicationRequest::PluginList(query) => json_or(
+            application.plugin_list(principal, query).await,
+            Endpoint::PluginList.success_status(),
+            bad_request,
+        ),
+        ApplicationRequest::WorkspaceDiff(query) => json_or(
+            application.workspace_diff(principal, query).await,
+            Endpoint::WorkspaceDiff.success_status(),
+            bad_request,
+        ),
+        ApplicationRequest::WorkspaceWorktree { query, request } => json_or(
+            application
                 .workspace_worktree(principal, query, request)
-                .await
-            {
-                Ok(value) => json(Endpoint::WorkspaceWorktree.success_status(), &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
-        ApplicationRequest::HookImport { query, request } => {
-            match application.hook_import(principal, query, request).await {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
-        ApplicationRequest::McpInspect(query) => {
-            match application.mcp_inspect(principal, query).await {
-                Ok(value) => json(Endpoint::McpInspect.success_status(), &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
-        ApplicationRequest::McpList(query) => match application.mcp_list(principal, query).await {
-            Ok(value) => json(Endpoint::McpList.success_status(), &value),
-            Err(error) => json(StatusCode::BAD_REQUEST, &error),
-        },
-        ApplicationRequest::McpConfigurationList(query) => {
-            match application.mcp_configuration_list(principal, query).await {
-                Ok(value) => json(Endpoint::McpConfigurationList.success_status(), &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
+                .await,
+            Endpoint::WorkspaceWorktree.success_status(),
+            bad_request,
+        ),
+        ApplicationRequest::HookImport { query, request } => json_or(
+            application.hook_import(principal, query, request).await,
+            StatusCode::OK,
+            bad_request,
+        ),
+        _ => unreachable!("variant routed by exhaustive execute_application"),
+    }
+}
+
+async fn execute_mcp(
+    application: &dyn ApplicationPort,
+    principal: SealedPrincipal,
+    request: ApplicationRequest,
+) -> Response {
+    match request {
+        ApplicationRequest::McpInspect(query) => json_or(
+            application.mcp_inspect(principal, query).await,
+            Endpoint::McpInspect.success_status(),
+            bad_request,
+        ),
+        ApplicationRequest::McpList(query) => json_or(
+            application.mcp_list(principal, query).await,
+            Endpoint::McpList.success_status(),
+            bad_request,
+        ),
+        ApplicationRequest::McpConfigurationList(query) => json_or(
+            application.mcp_configuration_list(principal, query).await,
+            Endpoint::McpConfigurationList.success_status(),
+            bad_request,
+        ),
         ApplicationRequest::McpAdd {
             server,
             query,
             request,
-        } => match application.mcp_add(principal, server, query, request).await {
-            Ok(_) => StatusCode::NO_CONTENT.into_response(),
-            Err(error) => json(StatusCode::BAD_REQUEST, &error),
-        },
-        ApplicationRequest::McpApproval { server, query } => {
-            match application.mcp_approval(principal, server, query).await {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
+        } => empty_or(
+            application.mcp_add(principal, server, query, request).await,
+            StatusCode::NO_CONTENT,
+            bad_request,
+        ),
+        ApplicationRequest::McpApproval { server, query } => json_or(
+            application.mcp_approval(principal, server, query).await,
+            StatusCode::OK,
+            bad_request,
+        ),
         ApplicationRequest::McpConfiguration {
             server,
             query,
             request,
-        } => {
-            match application
+        } => empty_or(
+            application
                 .mcp_configuration(principal, server, query, request)
-                .await
-            {
-                Ok(_) => StatusCode::NO_CONTENT.into_response(),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
-        ApplicationRequest::McpReconnect { server, query } => {
-            match application.mcp_reconnect(principal, server, query).await {
-                Ok(_) => StatusCode::NO_CONTENT.into_response(),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
+                .await,
+            StatusCode::NO_CONTENT,
+            bad_request,
+        ),
+        ApplicationRequest::McpReconnect { server, query } => empty_or(
+            application.mcp_reconnect(principal, server, query).await,
+            StatusCode::NO_CONTENT,
+            bad_request,
+        ),
         ApplicationRequest::McpAuth {
             server,
             query,
             request,
-        } => match application
-            .mcp_auth(principal, server, query, request)
-            .await
-        {
-            Ok(value) => json(Endpoint::McpAuth.success_status(), &value),
-            Err(error) => json(StatusCode::BAD_REQUEST, &error),
-        },
+        } => json_or(
+            application
+                .mcp_auth(principal, server, query, request)
+                .await,
+            Endpoint::McpAuth.success_status(),
+            bad_request,
+        ),
         ApplicationRequest::McpContent {
             server,
             query,
             request,
-        } => match application
-            .mcp_content(principal, server, query, request)
-            .await
-        {
-            Ok(value) => json(Endpoint::McpContent.success_status(), &value),
-            Err(error) => json(StatusCode::BAD_REQUEST, &error),
-        },
-        ApplicationRequest::McpResources(query) => {
-            match application.mcp_resources(principal, query).await {
-                Ok(value) => json(Endpoint::McpResources.success_status(), &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
-        ApplicationRequest::ShellList(query) => {
-            match application.shell_list(principal, query).await {
-                Ok(value) => json(Endpoint::ShellList.success_status(), &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
-        ApplicationRequest::QuestionRequestList(query) => {
-            match application.question_request_list(principal, query).await {
-                Ok(value) => json(Endpoint::QuestionRequestList.success_status(), &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
-        ApplicationRequest::FormRequestList(query) => {
-            match application.form_request_list(principal, query).await {
-                Ok(value) => json(Endpoint::FormRequestList.success_status(), &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
-        ApplicationRequest::ReferenceList(query) => {
-            match application.reference_list(principal, query).await {
-                Ok(value) => json(Endpoint::ReferenceList.success_status(), &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
-        ApplicationRequest::CommandInspect(query) => {
-            match application.command_inspect(principal, query).await {
-                Ok(value) => json(Endpoint::CommandInspect.success_status(), &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
-        ApplicationRequest::CommandList(query) => {
-            match application.command_list(principal, query).await {
-                Ok(value) => json(Endpoint::CommandList.success_status(), &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
-        ApplicationRequest::SkillList(query) => {
-            match application.skill_list(principal, query).await {
-                Ok(value) => json(Endpoint::SkillList.success_status(), &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
-        ApplicationRequest::LocationGet(query) => {
-            match application.location_get(principal, query).await {
-                Ok(value) => json(Endpoint::LocationGet.success_status(), &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
-        ApplicationRequest::ProjectList => match application.project_list(principal).await {
-            Ok(value) => json(Endpoint::ProjectList.success_status(), &value),
-            Err(error) => json(StatusCode::BAD_REQUEST, &error),
-        },
-        ApplicationRequest::ProjectCurrent(query) => {
-            match application.project_current(principal, query).await {
-                Ok(value) => json(Endpoint::ProjectCurrent.success_status(), &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
-        ApplicationRequest::ProviderList(query) => {
-            match application.provider_list(principal, query).await {
-                Ok(value) => json(Endpoint::ProviderList.success_status(), &value),
-                Err(error) => catalog_error_response(error),
-            }
-        }
-        ApplicationRequest::ModelList(query) => {
-            match application.model_list(principal, query).await {
-                Ok(value) => json(Endpoint::ModelList.success_status(), &value),
-                Err(error) => catalog_error_response(error),
-            }
-        }
-        ApplicationRequest::ModelDefault(query) => {
-            match application.model_default(principal, query).await {
-                Ok(value) => json(Endpoint::ModelDefault.success_status(), &value),
-                Err(error) => catalog_error_response(error),
-            }
-        }
-        ApplicationRequest::AgentList(query) => {
-            match application.agent_list(principal, query).await {
-                Ok(value) => json(Endpoint::AgentList.success_status(), &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
-        ApplicationRequest::SessionList(query) => {
-            match application.session_list(principal, query).await {
-                Ok(value) => json(Endpoint::SessionList.success_status(), &value),
-                Err(error) => session_list_error_response(error),
-            }
-        }
-        ApplicationRequest::SessionActive => match application.session_active(principal).await {
-            Ok(value) => json(Endpoint::SessionActive.success_status(), &value),
-            Err(error) => session_active_error_response(error),
-        },
-        ApplicationRequest::SessionCreate { request, launch } => {
-            match application.session_create(principal, request, launch).await {
-                Ok(value) => json(Endpoint::SessionCreate.success_status(), &value),
-                Err(error) => json(StatusCode::BAD_REQUEST, &error),
-            }
-        }
-        ApplicationRequest::SessionGet(session_id) => {
-            match application.session_get(principal, session_id).await {
-                Ok(value) => json(Endpoint::SessionGet.success_status(), &value),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
-        ApplicationRequest::SessionDelete(session_id) => {
-            match application.session_delete(principal, session_id).await {
-                Ok(_) => Endpoint::SessionDelete.success_status().into_response(),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
+        } => json_or(
+            application
+                .mcp_content(principal, server, query, request)
+                .await,
+            Endpoint::McpContent.success_status(),
+            bad_request,
+        ),
+        ApplicationRequest::McpResources(query) => json_or(
+            application.mcp_resources(principal, query).await,
+            Endpoint::McpResources.success_status(),
+            bad_request,
+        ),
+        _ => unreachable!("variant routed by exhaustive execute_application"),
+    }
+}
+
+async fn execute_catalog(
+    application: &dyn ApplicationPort,
+    principal: SealedPrincipal,
+    request: ApplicationRequest,
+) -> Response {
+    match request {
+        ApplicationRequest::ShellList(query) => json_or(
+            application.shell_list(principal, query).await,
+            Endpoint::ShellList.success_status(),
+            bad_request,
+        ),
+        ApplicationRequest::QuestionRequestList(query) => json_or(
+            application.question_request_list(principal, query).await,
+            Endpoint::QuestionRequestList.success_status(),
+            bad_request,
+        ),
+        ApplicationRequest::FormRequestList(query) => json_or(
+            application.form_request_list(principal, query).await,
+            Endpoint::FormRequestList.success_status(),
+            bad_request,
+        ),
+        ApplicationRequest::ReferenceList(query) => json_or(
+            application.reference_list(principal, query).await,
+            Endpoint::ReferenceList.success_status(),
+            bad_request,
+        ),
+        ApplicationRequest::CommandInspect(query) => json_or(
+            application.command_inspect(principal, query).await,
+            Endpoint::CommandInspect.success_status(),
+            bad_request,
+        ),
+        ApplicationRequest::CommandList(query) => json_or(
+            application.command_list(principal, query).await,
+            Endpoint::CommandList.success_status(),
+            bad_request,
+        ),
+        ApplicationRequest::SkillList(query) => json_or(
+            application.skill_list(principal, query).await,
+            Endpoint::SkillList.success_status(),
+            bad_request,
+        ),
+        ApplicationRequest::LocationGet(query) => json_or(
+            application.location_get(principal, query).await,
+            Endpoint::LocationGet.success_status(),
+            bad_request,
+        ),
+        ApplicationRequest::ProjectList => json_or(
+            application.project_list(principal).await,
+            Endpoint::ProjectList.success_status(),
+            bad_request,
+        ),
+        ApplicationRequest::ProjectCurrent(query) => json_or(
+            application.project_current(principal, query).await,
+            Endpoint::ProjectCurrent.success_status(),
+            bad_request,
+        ),
+        ApplicationRequest::ProviderList(query) => json_or(
+            application.provider_list(principal, query).await,
+            Endpoint::ProviderList.success_status(),
+            catalog_error_response,
+        ),
+        ApplicationRequest::ModelList(query) => json_or(
+            application.model_list(principal, query).await,
+            Endpoint::ModelList.success_status(),
+            catalog_error_response,
+        ),
+        ApplicationRequest::ModelDefault(query) => json_or(
+            application.model_default(principal, query).await,
+            Endpoint::ModelDefault.success_status(),
+            catalog_error_response,
+        ),
+        ApplicationRequest::AgentList(query) => json_or(
+            application.agent_list(principal, query).await,
+            Endpoint::AgentList.success_status(),
+            bad_request,
+        ),
+        _ => unreachable!("variant routed by exhaustive execute_application"),
+    }
+}
+
+async fn execute_session_lifecycle(
+    application: &dyn ApplicationPort,
+    principal: SealedPrincipal,
+    request: ApplicationRequest,
+) -> Response {
+    match request {
+        ApplicationRequest::SessionList(query) => json_or(
+            application.session_list(principal, query).await,
+            Endpoint::SessionList.success_status(),
+            session_list_error_response,
+        ),
+        ApplicationRequest::SessionActive => json_or(
+            application.session_active(principal).await,
+            Endpoint::SessionActive.success_status(),
+            session_active_error_response,
+        ),
+        ApplicationRequest::SessionCreate { request, launch } => json_or(
+            application.session_create(principal, request, launch).await,
+            Endpoint::SessionCreate.success_status(),
+            bad_request,
+        ),
+        ApplicationRequest::SessionGet(session_id) => json_or(
+            application.session_get(principal, session_id).await,
+            Endpoint::SessionGet.success_status(),
+            session_lookup_error_response,
+        ),
+        ApplicationRequest::SessionDelete(session_id) => empty_or(
+            application.session_delete(principal, session_id).await,
+            Endpoint::SessionDelete.success_status(),
+            session_lookup_error_response,
+        ),
         ApplicationRequest::SideQuestion {
             session_id,
             request,
-        } => {
-            match application
+        } => json_or(
+            application
                 .side_question(principal, session_id, request)
-                .await
-            {
-                Ok(value) => json(Endpoint::SideQuestion.success_status(), &value),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
+                .await,
+            Endpoint::SideQuestion.success_status(),
+            session_lookup_error_response,
+        ),
         ApplicationRequest::SessionFork {
             session_id,
             request,
-        } => {
-            match application
+        } => json_or(
+            application
                 .session_fork(principal, session_id, request)
-                .await
-            {
-                Ok(value) => json(Endpoint::SessionFork.success_status(), &value),
-                Err(error) => session_lookup_error_response(error),
-            }
-        }
+                .await,
+            Endpoint::SessionFork.success_status(),
+            session_lookup_error_response,
+        ),
+        _ => unreachable!("variant routed by exhaustive execute_application"),
+    }
+}
+
+async fn execute_session_messages(
+    application: &dyn ApplicationPort,
+    principal: SealedPrincipal,
+    request: ApplicationRequest,
+) -> Response {
+    match request {
         ApplicationRequest::SessionMessages {
             session_id,
             query,
             view,
-        } => {
-            match application
+        } => json_or(
+            application
                 .session_messages_view(principal, session_id, query, view)
-                .await
-            {
-                Ok(value) => json(Endpoint::SessionMessages.success_status(), &value),
-                Err(error) => session_messages_error_response(error),
-            }
-        }
-        ApplicationRequest::SessionSnapshot { session_id } => {
-            match application.session_snapshot(principal, session_id).await {
-                Ok(value) => json(Endpoint::SessionSnapshot.success_status(), &value),
-                Err(error) => session_messages_error_response(error),
-            }
-        }
+                .await,
+            Endpoint::SessionMessages.success_status(),
+            session_messages_error_response,
+        ),
+        ApplicationRequest::SessionSnapshot { session_id } => json_or(
+            application.session_snapshot(principal, session_id).await,
+            Endpoint::SessionSnapshot.success_status(),
+            session_messages_error_response,
+        ),
         ApplicationRequest::SessionMessage {
             session_id,
             message_id,
-        } => {
-            match application
+        } => json_or(
+            application
                 .session_message(principal, session_id, message_id)
-                .await
-            {
-                Ok(value) => json(Endpoint::SessionMessage.success_status(), &value),
-                Err(SessionMessageApplicationError::Unavailable) => history_read_unavailable(),
-                Err(SessionMessageApplicationError::InvalidRequest(error)) => {
-                    json(StatusCode::BAD_REQUEST, &error)
-                }
-                Err(SessionMessageApplicationError::SessionNotFound(error)) => {
-                    json(StatusCode::NOT_FOUND, &error)
-                }
-                Err(SessionMessageApplicationError::MessageNotFound(error)) => {
-                    json(StatusCode::NOT_FOUND, &error)
-                }
-                Err(SessionMessageApplicationError::Unknown(error)) => {
-                    json(StatusCode::INTERNAL_SERVER_ERROR, &error)
-                }
-            }
-        }
+                .await,
+            Endpoint::SessionMessage.success_status(),
+            session_message_error_response,
+        ),
         ApplicationRequest::SessionPrompt {
             session_id,
             request,
-        } => match application
-            .session_prompt(principal, session_id, request)
-            .await
-        {
-            Ok(value) => json(Endpoint::SessionPrompt.success_status(), &value),
-            Err(error) => session_prompt_error_response(error),
-        },
+        } => json_or(
+            application
+                .session_prompt(principal, session_id, request)
+                .await,
+            Endpoint::SessionPrompt.success_status(),
+            session_prompt_error_response,
+        ),
         ApplicationRequest::SessionInterrupt {
             session_id,
             request,
-        } => match application
-            .session_interrupt(principal, session_id, request)
-            .await
-        {
-            Ok(_) => Endpoint::SessionInterrupt.success_status().into_response(),
-            Err(error) => session_lookup_error_response(error),
-        },
+        } => empty_or(
+            application
+                .session_interrupt(principal, session_id, request)
+                .await,
+            Endpoint::SessionInterrupt.success_status(),
+            session_lookup_error_response,
+        ),
+        _ => unreachable!("variant routed by exhaustive execute_application"),
+    }
+}
+
+async fn execute_session_history(
+    application: &dyn ApplicationPort,
+    principal: SealedPrincipal,
+    request: ApplicationRequest,
+) -> Response {
+    match request {
         ApplicationRequest::SessionRewindPreview {
             session_id,
             request,
-        } => {
-            match application
+        } => json_or(
+            application
                 .session_rewind_preview(principal, session_id, request)
-                .await
-            {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => session_rewind_error_response(error),
-            }
-        }
+                .await,
+            StatusCode::OK,
+            session_rewind_error_response,
+        ),
         ApplicationRequest::SessionRewind {
             session_id,
             request,
-        } => {
-            match application
+        } => json_or(
+            application
                 .session_rewind(principal, session_id, request)
-                .await
-            {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => session_rewind_error_response(error),
-            }
-        }
+                .await,
+            StatusCode::OK,
+            session_rewind_error_response,
+        ),
         ApplicationRequest::SessionReconcile {
             session_id,
             request,
-        } => {
-            match application
+        } => json_or(
+            application
                 .session_reconcile(principal, session_id, request)
-                .await
-            {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => session_reconcile_error_response(error),
-            }
-        }
+                .await,
+            StatusCode::OK,
+            session_reconcile_error_response,
+        ),
         ApplicationRequest::SessionUndoPreview {
             session_id,
             request,
-        } => {
-            match application
+        } => json_or(
+            application
                 .session_undo_preview(principal, session_id, request)
-                .await
-            {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => session_undo_error_response(error),
-            }
-        }
+                .await,
+            StatusCode::OK,
+            session_undo_error_response,
+        ),
         ApplicationRequest::SessionUndo {
             session_id,
             request,
-        } => {
-            match application
+        } => json_or(
+            application
                 .session_undo(principal, session_id, request)
-                .await
-            {
-                Ok(value) => json(StatusCode::OK, &value),
-                Err(error) => session_undo_error_response(error),
-            }
-        }
+                .await,
+            StatusCode::OK,
+            session_undo_error_response,
+        ),
         ApplicationRequest::SessionCompact {
             session_id,
             request,
-        } => match application
-            .session_compact(principal, session_id, request)
-            .await
-        {
-            Ok(value) => json(Endpoint::SessionCompact.success_status(), &value),
-            Err(error) => session_compact_error_response(error),
-        },
-        ApplicationRequest::PermissionList(query) => {
-            match application.permission_list(principal, query).await {
-                Ok(value) => json(Endpoint::PermissionList.success_status(), &value),
-                Err(error) => permission_error_response(error),
-            }
-        }
+        } => json_or(
+            application
+                .session_compact(principal, session_id, request)
+                .await,
+            Endpoint::SessionCompact.success_status(),
+            session_compact_error_response,
+        ),
+        _ => unreachable!("variant routed by exhaustive execute_application"),
+    }
+}
+
+async fn execute_permissions(
+    application: &dyn ApplicationPort,
+    principal: SealedPrincipal,
+    request: ApplicationRequest,
+) -> Response {
+    match request {
+        ApplicationRequest::SandboxGrantList(session) => json_or(
+            application.sandbox_grant_list(principal, session).await,
+            StatusCode::OK,
+            permission_error_response,
+        ),
+        ApplicationRequest::SandboxGrantRevoke { session, request } => json_or(
+            application
+                .sandbox_grant_revoke(principal, session, request)
+                .await,
+            StatusCode::OK,
+            permission_error_response,
+        ),
+        ApplicationRequest::PermissionSavedList(project) => json_or(
+            application.permission_saved_list(principal, project).await,
+            StatusCode::OK,
+            bad_request,
+        ),
+        ApplicationRequest::PermissionList(query) => json_or(
+            application.permission_list(principal, query).await,
+            Endpoint::PermissionList.success_status(),
+            permission_error_response,
+        ),
         ApplicationRequest::SessionPermissionCreate {
             session_id,
             request,
-        } => {
-            match application
+        } => json_or(
+            application
                 .session_permission_create(principal, session_id, request)
-                .await
-            {
-                Ok(value) => json(Endpoint::SessionPermissionCreate.success_status(), &value),
-                Err(error) => permission_error_response(error),
-            }
-        }
-        ApplicationRequest::SessionPermissionList(session_id) => {
-            match application
+                .await,
+            Endpoint::SessionPermissionCreate.success_status(),
+            permission_error_response,
+        ),
+        ApplicationRequest::SessionPermissionList(session_id) => json_or(
+            application
                 .session_permission_list(principal, session_id)
-                .await
-            {
-                Ok(value) => json(Endpoint::SessionPermissionList.success_status(), &value),
-                Err(error) => permission_error_response(error),
-            }
-        }
+                .await,
+            Endpoint::SessionPermissionList.success_status(),
+            permission_error_response,
+        ),
         ApplicationRequest::SessionPermissionGet {
             session_id,
             request_id,
-        } => {
-            match application
+        } => json_or(
+            application
                 .session_permission_get(principal, session_id, request_id)
-                .await
-            {
-                Ok(value) => json(Endpoint::SessionPermissionGet.success_status(), &value),
-                Err(error) => permission_error_response(error),
-            }
-        }
+                .await,
+            Endpoint::SessionPermissionGet.success_status(),
+            permission_error_response,
+        ),
         ApplicationRequest::SessionPermissionReply {
             session_id,
             request_id,
             request,
-        } => match application
-            .session_permission_reply(principal, session_id, request_id, request)
-            .await
-        {
-            Ok(_) => Endpoint::SessionPermissionReply
-                .success_status()
-                .into_response(),
-            Err(error) => permission_error_response(error),
-        },
+        } => empty_or(
+            application
+                .session_permission_reply(principal, session_id, request_id, request)
+                .await,
+            Endpoint::SessionPermissionReply.success_status(),
+            permission_error_response,
+        ),
+        _ => unreachable!("variant routed by exhaustive execute_application"),
+    }
+}
+
+fn session_message_error_response(error: SessionMessageApplicationError) -> Response {
+    match error {
+        SessionMessageApplicationError::Unavailable => history_read_unavailable(),
+        SessionMessageApplicationError::InvalidRequest(error) => {
+            json(StatusCode::BAD_REQUEST, &error)
+        }
+        SessionMessageApplicationError::SessionNotFound(error) => {
+            json(StatusCode::NOT_FOUND, &error)
+        }
+        SessionMessageApplicationError::MessageNotFound(error) => {
+            json(StatusCode::NOT_FOUND, &error)
+        }
+        SessionMessageApplicationError::Unknown(error) => {
+            json(StatusCode::INTERNAL_SERVER_ERROR, &error)
+        }
     }
 }
 

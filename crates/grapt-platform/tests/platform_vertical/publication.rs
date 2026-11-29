@@ -11,6 +11,7 @@ use grapt_platform::{
 };
 use grapt_provider::{CredentialPlacement, ProtocolFamily};
 use grapt_types::CredentialRecordId;
+use std::path::Path;
 
 use super::shared::*;
 
@@ -295,14 +296,8 @@ fn credential_authority_resolves_once_and_target_authority_issues_per_attempt() 
     Ok(())
 }
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn every_grant_coordinate_and_issuance_mismatch_refuses_without_secret_text() -> TestResult {
-    let root = scratch("credential-authority-mismatches")?;
-    ready_database(&root)?;
-    write_config(&root, "open-ready", "build-a", &[], None)?;
-
-    let (credential, target) = credential_authority_and_target(&root)?;
+fn assert_direct_coordinate_mismatches(root: &Path) -> TestResult {
+    let (credential, target) = credential_authority_and_target(root)?;
     let wrong_record = CredentialRecordId::new("cred_another_record").ok_or("record")?;
     let refusal = resolve_refusal(
         credential,
@@ -314,7 +309,7 @@ fn every_grant_coordinate_and_issuance_mismatch_refuses_without_secret_text() ->
     )?;
     assert!(matches!(refusal, CredentialRefusal::RecordMismatch));
 
-    let (credential, target) = credential_authority_and_target(&root)?;
+    let (credential, target) = credential_authority_and_target(root)?;
     let record = credential.record().clone();
     let refusal = resolve_refusal(
         credential,
@@ -326,7 +321,7 @@ fn every_grant_coordinate_and_issuance_mismatch_refuses_without_secret_text() ->
     )?;
     assert!(matches!(refusal, CredentialRefusal::ProtocolMismatch));
 
-    let (credential, target) = credential_authority_and_target(&root)?;
+    let (credential, target) = credential_authority_and_target(root)?;
     let record = credential.record().clone();
     let refusal = resolve_refusal(
         credential,
@@ -337,8 +332,10 @@ fn every_grant_coordinate_and_issuance_mismatch_refuses_without_secret_text() ->
         "another credential placement",
     )?;
     assert!(matches!(refusal, CredentialRefusal::PlacementMismatch));
+    Ok(())
+}
 
-    let target_root = scratch("credential-authority-foreign-targets")?;
+fn assert_foreign_target_mismatches(root: &Path, target_root: &Path) -> TestResult {
     for (provider, route, account, version, expected) in [
         (
             "another-provider",
@@ -382,8 +379,8 @@ fn every_grant_coordinate_and_issuance_mismatch_refuses_without_secret_text() ->
                 version,
             ),
         )?;
-        let foreign = PublishedConfig::load(&target_root)?.issue_target()?;
-        let (credential, _own_target) = credential_authority_and_target(&root)?;
+        let foreign = PublishedConfig::load(target_root)?.issue_target()?;
+        let (credential, _own_target) = credential_authority_and_target(root)?;
         let record = credential.record().clone();
         let refusal = resolve_refusal(
             credential,
@@ -411,13 +408,16 @@ fn every_grant_coordinate_and_issuance_mismatch_refuses_without_secret_text() ->
         );
         assert!(!format!("{refusal:?} {refusal}").contains("sentinel-provider-secret"));
     }
+    Ok(())
+}
 
+fn assert_foreign_and_stale_issuance_mismatches(root: &Path, target_root: &Path) -> TestResult {
     std::fs::write(
         target_root.join("grapt.jsonc"),
         config("open-ready", "build-a", &[], None),
     )?;
-    let foreign_same_coordinates = PublishedConfig::load(&target_root)?.issue_target()?;
-    let (credential, _own_target) = credential_authority_and_target(&root)?;
+    let foreign_same_coordinates = PublishedConfig::load(target_root)?.issue_target()?;
+    let (credential, _own_target) = credential_authority_and_target(root)?;
     let record = credential.record().clone();
     let refusal = resolve_refusal(
         credential,
@@ -429,12 +429,12 @@ fn every_grant_coordinate_and_issuance_mismatch_refuses_without_secret_text() ->
     )?;
     assert!(matches!(refusal, CredentialRefusal::ForeignIssuance));
 
-    let published = PublishedConfig::load(&target_root)?;
+    let published = PublishedConfig::load(target_root)?;
     let stale = published.issue_target()?;
     let (current, _reload) = published.reload(&StdSourceReader)?;
     assert!(!stale.is_current_issuance());
     drop(current);
-    let (credential, _own_target) = credential_authority_and_target(&root)?;
+    let (credential, _own_target) = credential_authority_and_target(root)?;
     let record = credential.record().clone();
     let refusal = resolve_refusal(
         credential,
@@ -449,6 +449,19 @@ fn every_grant_coordinate_and_issuance_mismatch_refuses_without_secret_text() ->
         CredentialRefusal::StaleCapability { .. }
     ));
     assert!(!format!("{refusal:?} {refusal}").contains("sentinel-provider-secret"));
+    Ok(())
+}
+
+#[test]
+fn every_grant_coordinate_and_issuance_mismatch_refuses_without_secret_text() -> TestResult {
+    let root = scratch("credential-authority-mismatches")?;
+    ready_database(&root)?;
+    write_config(&root, "open-ready", "build-a", &[], None)?;
+    assert_direct_coordinate_mismatches(&root)?;
+
+    let target_root = scratch("credential-authority-foreign-targets")?;
+    assert_foreign_target_mismatches(&root, &target_root)?;
+    assert_foreign_and_stale_issuance_mismatches(&root, &target_root)?;
 
     std::fs::remove_dir_all(target_root)?;
     std::fs::remove_dir_all(root)?;

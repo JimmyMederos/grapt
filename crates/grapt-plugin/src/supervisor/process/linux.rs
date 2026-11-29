@@ -641,158 +641,152 @@ fn start_cgroup_watchdog(
 /// this boundary. Attach, baselines, OOM-first ordering, launcher
 /// liveness, the settled-state query and the missing count are the same
 /// code on both paths.
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 fn start_cgroup_watchdog_sampling(
     control: ProcessControl,
     unit: Arc<str>,
     limits: BridgeLimits,
-    mut sampler: impl FnMut(&Path) -> Option<CgroupSample> + Send + 'static,
+    sampler: impl FnMut(&Path) -> Option<CgroupSample> + Send + 'static,
 ) -> Result<(), PluginError> {
     thread::Builder::new()
         .name(format!("plugin-resource-{unit}"))
-        .spawn(move || {
-            let sample = Duration::from_millis(limits.sample_millis);
-            // R1: attach is bounded by the generation's own startup bound
-            // (see locate_cgroup), never a fixed attempt count.
-            let attach_bound = Duration::from_millis(limits.startup_millis);
-            let Some(cgroup) = locate_cgroup(&control, &unit, sample, attach_bound) else {
-                // A dead child is not an anomaly: the stream-end path owns
-                // the classification, so the watchdog records nothing for it.
-                if control.has_exited().unwrap_or(true) {
-                    return;
-                }
-                match control.containment_violation() {
-                    Ok(Some(reason)) => {
-                        let _ = control.terminate_for(ViolationKind::Resource, reason);
-                        return;
-                    }
-                    Err(reason) => {
-                        let _ = control.terminate_for(ViolationKind::Other, reason);
-                        return;
-                    }
-                    Ok(None) => {}
-                }
-                // PLR-R11 (successor of PLR-R10, the attach-branch twin
-                // of PLR-R8, corrected by the review RETURN on 80f3c50e):
-                // a settled terminal main-process exit is not a
-                // telemetry loss, but ONLY under LoadState loaded (the
-                // attach predicate). This branch fires when the attach
-                // exhausted its bound on a unit whose ControlGroup can
-                // no longer be located while the launcher is still
-                // running - and a unit that never created reads
-                // not-found/dead with rc 0 on this carrier, the shape
-                // the R10 shared predicate deferred and that left a unit
-                // activating just after the attach bound unwatched
-                // (finding PLR-R11-72933DEA-ATTACH-NOTFOUND-FAILS-OPEN).
-                // The decision is checked once here - no sample window
-                // in this branch - with the order unchanged: the
-                // dead-child check and the OOM verdict above still win
-                // (an OOM-killed main is a violation, never a silent
-                // exit); an unsettled, not-found, unknown, or
-                // unreadable unit falls through to the fail-close below.
-                if attach_unit_main_process_exited(&unit) {
-                    return;
-                }
-                let _ = control.terminate_for(
-                    ViolationKind::Other,
-                    "plugin cgroup telemetry was unavailable; the owned bridge was terminated fail-closed"
-                        .to_owned(),
-                );
-                return;
-            };
-            // The cgroup is unique to this bridge generation, so every OOM event belongs to
-            // it. Starting from the first observed value would erase a child OOM that races
-            // watchdog attachment while the main process remains alive.
-            let mut prior_oom = 0u64;
-            let mut prior_throttled =
-                read_named_counter(&cgroup.join("cpu.stat"), "nr_throttled").unwrap_or(0);
-            let mut hot = 0u16;
-            let mut missing = 0u8;
-            loop {
-                thread::sleep(sample);
-                let Some(CgroupSample {
-                    memory,
-                    oom,
-                    throttled,
-                }) = sampler(&cgroup)
-                else {
-                    // A dead child is not an anomaly: the stream-end path
-                    // owns the classification, so the watchdog records
-                    // nothing for it.
-                    if control.has_exited().unwrap_or(true) {
-                        return;
-                    }
-                    match control.containment_violation() {
-                        Ok(Some(reason)) => {
-                            let _ = control.terminate_for(ViolationKind::Resource, reason);
-                            return;
-                        }
-                        Err(reason) => {
-                            let _ = control.terminate_for(ViolationKind::Other, reason);
-                            return;
-                        }
-                        Ok(None) => {}
-                    }
-                    // PLR-R8: a known exit is not a telemetry loss. The
-                    // launcher's exit lags the unit's own state (shape
-                    // probe: the unit settled 100-290 ms after the main
-                    // process left while the launcher was still running
-                    // at 4 s), and in that window the emptied unit cgroup
-                    // is pruned, so this branch is the watchdog's only
-                    // view. A settled terminal state defers the
-                    // classification to the stream-end path exactly as
-                    // the dead-child path above does; the OOM verdict
-                    // above still wins - an OOM-killed main is a
-                    // violation, never a silent exit; and an unsettled,
-                    // unknown, or unreadable unit falls through to the
-                    // fail-close below.
-                    if unit_main_process_exited(&unit) {
-                        return;
-                    }
-                    missing = missing.saturating_add(1);
-                    if missing >= 3 {
-                        let _ = control.terminate_for(
-                            ViolationKind::Other,
-                            "plugin cgroup telemetry became unavailable; the owned bridge was terminated fail-closed"
-                                .to_owned(),
-                        );
-                        return;
-                    }
-                    continue;
-                };
-                missing = 0;
-                if oom > prior_oom {
-                    let _ = control.terminate_for(
-                        ViolationKind::Resource,
-                        memory_boundary_reason(control.memory_max_bytes),
-                    );
-                    return;
-                }
-                prior_oom = oom;
-                if memory > limits.rss_bytes {
-                    let _ = control.terminate_for(ViolationKind::Resource, format!(
-                        "plugin bridge RSS {memory} exceeded the observed {}-byte termination threshold",
-                        limits.rss_bytes
-                    ));
-                    return;
-                }
-                hot = if throttled > prior_throttled {
-                    hot.saturating_add(1)
-                } else {
-                    0
-                };
-                prior_throttled = throttled;
-                if hot >= limits.cpu_violation_samples {
-                    let _ = control.terminate_for(ViolationKind::Resource, format!(
-                        "plugin bridge CPU exhausted its {}% cgroup quota for {} samples; the owned process tree was terminated",
-                        limits.cpu_percent, limits.cpu_violation_samples
-                    ));
-                    return;
-                }
-            }
-        })
+        .spawn(move || run_cgroup_watchdog(control, unit, limits, sampler))
         .map(|_| ())
         .map_err(|error| PluginError::Spawn(error.to_string()))
+}
+
+fn run_cgroup_watchdog(
+    control: ProcessControl,
+    unit: Arc<str>,
+    limits: BridgeLimits,
+    mut sampler: impl FnMut(&Path) -> Option<CgroupSample>,
+) {
+    let sample = Duration::from_millis(limits.sample_millis);
+    // R1: attach is bounded by the generation's own startup bound
+    // (see locate_cgroup), never a fixed attempt count.
+    let attach_bound = Duration::from_millis(limits.startup_millis);
+    let Some(cgroup) = locate_cgroup(&control, &unit, sample, attach_bound) else {
+        handle_cgroup_attach_timeout(&control, &unit);
+        return;
+    };
+    // The cgroup is unique to this bridge generation, so every OOM event belongs to
+    // it. Starting from the first observed value would erase a child OOM that races
+    // watchdog attachment while the main process remains alive.
+    let mut prior_oom = 0u64;
+    let mut prior_throttled =
+        read_named_counter(&cgroup.join("cpu.stat"), "nr_throttled").unwrap_or(0);
+    let mut hot = 0u16;
+    let mut missing = 0u8;
+    loop {
+        thread::sleep(sample);
+        let Some(CgroupSample {
+            memory,
+            oom,
+            throttled,
+        }) = sampler(&cgroup)
+        else {
+            if handle_missing_cgroup_sample(&control, &unit, &mut missing) {
+                return;
+            }
+            continue;
+        };
+        missing = 0;
+        if oom > prior_oom {
+            let _ = control.terminate_for(
+                ViolationKind::Resource,
+                memory_boundary_reason(control.memory_max_bytes),
+            );
+            return;
+        }
+        prior_oom = oom;
+        if memory > limits.rss_bytes {
+            let _ = control.terminate_for(
+                ViolationKind::Resource,
+                format!(
+                    "plugin bridge RSS {memory} exceeded the observed {}-byte termination threshold",
+                    limits.rss_bytes
+                ),
+            );
+            return;
+        }
+        hot = if throttled > prior_throttled {
+            hot.saturating_add(1)
+        } else {
+            0
+        };
+        prior_throttled = throttled;
+        if hot >= limits.cpu_violation_samples {
+            let _ = control.terminate_for(
+                ViolationKind::Resource,
+                format!(
+                    "plugin bridge CPU exhausted its {}% cgroup quota for {} samples; the owned process tree was terminated",
+                    limits.cpu_percent, limits.cpu_violation_samples
+                ),
+            );
+            return;
+        }
+    }
+}
+
+/// Returns true if the child already exited or a containment violation was terminated.
+fn check_exit_or_containment_violation(control: &ProcessControl) -> bool {
+    // A dead child is not an anomaly: the stream-end path owns
+    // the classification, so the watchdog records nothing for it.
+    if control.has_exited().unwrap_or(true) {
+        return true;
+    }
+    match control.containment_violation() {
+        Ok(Some(reason)) => {
+            let _ = control.terminate_for(ViolationKind::Resource, reason);
+            true
+        }
+        Err(reason) => {
+            let _ = control.terminate_for(ViolationKind::Other, reason);
+            true
+        }
+        Ok(None) => false,
+    }
+}
+
+fn handle_cgroup_attach_timeout(control: &ProcessControl, unit: &str) {
+    if check_exit_or_containment_violation(control) {
+        return;
+    }
+    // PLR-R11 (successor of PLR-R10, the attach-branch twin of PLR-R8):
+    // a settled terminal main-process exit is not a telemetry loss, but
+    // ONLY under LoadState loaded (the attach predicate). The dead-child
+    // check and OOM verdict above still win; an unsettled, not-found,
+    // unknown, or unreadable unit falls through to the fail-close below.
+    if attach_unit_main_process_exited(unit) {
+        return;
+    }
+    let _ = control.terminate_for(
+        ViolationKind::Other,
+        "plugin cgroup telemetry was unavailable; the owned bridge was terminated fail-closed"
+            .to_owned(),
+    );
+}
+
+/// Returns true when the watchdog loop should exit.
+fn handle_missing_cgroup_sample(control: &ProcessControl, unit: &str, missing: &mut u8) -> bool {
+    if check_exit_or_containment_violation(control) {
+        return true;
+    }
+    // PLR-R8: a known exit is not a telemetry loss. The launcher's exit lags
+    // the unit's own state and in that window the emptied unit cgroup is
+    // pruned, so a settled terminal state defers to the stream-end path.
+    if unit_main_process_exited(unit) {
+        return true;
+    }
+    *missing = missing.saturating_add(1);
+    if *missing >= 3 {
+        let _ = control.terminate_for(
+            ViolationKind::Other,
+            "plugin cgroup telemetry became unavailable; the owned bridge was terminated fail-closed"
+                .to_owned(),
+        );
+        return true;
+    }
+    false
 }
 
 // R1/R6 (consolidated review HOLD + ruling, 2026-09-26): attach is

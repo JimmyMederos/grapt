@@ -543,7 +543,160 @@ impl Replayed {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
+fn replay_plan(
+    row: &Value,
+    ordinal: i64,
+    base_plan: &PlanSpec,
+    base_mapping: &MappingSpec,
+    base_custody: &CustodySpec,
+    out: &mut Replayed,
+) {
+    let mut plan = base_plan.clone();
+    if let Some(change) = row.get("change").and_then(Value::as_object) {
+        apply_plan_change(&mut plan, change, ordinal);
+    }
+    match build_plan(&plan, base_mapping, base_custody) {
+        Ok(admitted) => {
+            let receipts: Vec<Value> = admitted
+                .component_receipts()
+                .iter()
+                .map(|receipt| {
+                    json!({
+                        "component": receipt.component(),
+                        "declared": receipt.declared(),
+                    })
+                })
+                .collect();
+            out.admit(
+                "plan",
+                json!({
+                    "ordinal": ordinal,
+                    "kind": "plan",
+                    "tier": admitted.tier().label(),
+                    "entrypoint": admitted.entrypoint().label(),
+                    "matrix": admitted.matrix().label(),
+                    "boundary": admitted.boundary().label(),
+                    "comparison": admitted.comparison().label(),
+                    "component_receipts": receipts,
+                }),
+            );
+        }
+        Err(refusal) => out.refuse(ordinal, &refusal),
+    }
+}
+
+fn replay_mapping(row: &Value, ordinal: i64, base_mapping: &MappingSpec, out: &mut Replayed) {
+    let mut mapping = base_mapping.clone();
+    if let Some(change) = row.get("change").and_then(Value::as_object) {
+        apply_mapping_change(&mut mapping, change, ordinal);
+    }
+    match build_mapping(&mapping) {
+        Ok(admitted) => out.admit(
+            "mapping",
+            json!({
+                "ordinal": ordinal,
+                "kind": "mapping",
+                "receipt_id": admitted.receipt().receipt_id(),
+                "slot_source": admitted.receipt().slot_source().label(),
+                "instance_source": admitted.receipt().instance_source().label(),
+                "environment_source": admitted.receipt().environment_source().label(),
+                "basis": admitted.receipt().basis().label(),
+            }),
+        ),
+        Err(refusal) => out.refuse(ordinal, &refusal),
+    }
+}
+
+fn replay_custody(row: &Value, ordinal: i64, base_custody: &CustodySpec, out: &mut Replayed) {
+    let mut custody = base_custody.clone();
+    if let Some(change) = row.get("change").and_then(Value::as_object) {
+        apply_custody_change(&mut custody, change, ordinal);
+    }
+    match build_custody(&custody) {
+        Ok(admitted) => out.admit(
+            "custody",
+            json!({
+                "ordinal": ordinal,
+                "kind": "custody",
+                "receipt_root": admitted.root().receipt_root(),
+                "artifact_count": admitted.artifacts().len(),
+                "declared_bytes": admitted.declared_bytes(),
+            }),
+        ),
+        Err(refusal) => out.refuse(ordinal, &refusal),
+    }
+}
+
+fn replay_gate(row: &Value, ordinal: i64, base_plan: &PlanSpec, out: &mut Replayed) {
+    let phases = string_list(field(row, "phases", ordinal), "a phase list");
+    let mut gate = PhaseGate::open(RunAuthorization::Parked(park_of(&base_plan.authorization)));
+    for label in &phases {
+        if let Err(refusal) = gate.enter(phase_of(label)) {
+            out.refuse(ordinal, &refusal);
+            return;
+        }
+    }
+    match gate.conclude() {
+        Ok(conclusion) => out.admit(
+            "gate",
+            json!({
+                "ordinal": ordinal,
+                "kind": "gate",
+                "conclusion": conclusion.label(),
+                "entered": gate
+                    .entered()
+                    .iter()
+                    .map(|phase| phase.label())
+                    .collect::<Vec<_>>(),
+            }),
+        ),
+        Err(refusal) => out.refuse(ordinal, &refusal),
+    }
+}
+
+fn replay_construct(
+    row: &Value,
+    ordinal: i64,
+    base_plan: &PlanSpec,
+    base_mapping: &MappingSpec,
+    base_custody: &CustodySpec,
+    out: &mut Replayed,
+) {
+    let bounds_label = text_of(field(row, "bounds", ordinal), "a bounds source");
+    let bounds = match bounds_label.as_str() {
+        "no-host-has-run" => HostBoundsSource::NoHostHasRun,
+        other => panic!(
+            "action {ordinal} names the bounds source `{other}`; the only source this corpus can express before an entrypoint lands is `no-host-has-run`, because a host-reported recording cannot be fabricated here"
+        ),
+    };
+    let plan = match build_plan(base_plan, base_mapping, base_custody) {
+        Ok(plan) => plan,
+        Err(refusal) => {
+            panic!("the baseline plan must admit before a construction is attempted, got {refusal}")
+        }
+    };
+    let subset =
+        match OperationSubset::declare(DifferentialMatrix::Restart, vec![Operation::HealthGet]) {
+            Ok(subset) => subset,
+            Err(refusal) => panic!("the landed restart subset must declare, got {refusal}"),
+        };
+    match construct_differential_plan(
+        &plan,
+        DifferentialConstruction {
+            bounds,
+            subset,
+            engines: engine_pair(),
+            evidence: MatrixEvidence::None,
+            terminal_selector: SelectorState::Retained,
+        },
+    ) {
+        Ok(_) => panic!(
+            "action {ordinal} constructed a differential plan before any host reported its bounds; that is either a fabricated bound or a hole in the landed contract"
+        ),
+        Err(refusal) => out.refuse(ordinal, &refusal),
+    }
+}
+
 fn replay() -> Replayed {
     let actions_text = read(&corpus_dir().join("actions.jsonl"));
     let rows: Vec<Value> = lines(&actions_text)
@@ -573,150 +726,12 @@ fn replay() -> Replayed {
         let kind = text_of(field(row, "action", ordinal), "an action kind");
 
         match kind.as_str() {
-            "plan" => {
-                let mut plan = base_plan.clone();
-                let mapping = base_mapping.clone();
-                let custody = base_custody.clone();
-                if let Some(change) = row.get("change").and_then(Value::as_object) {
-                    apply_plan_change(&mut plan, change, ordinal);
-                }
-                match build_plan(&plan, &mapping, &custody) {
-                    Ok(admitted) => {
-                        let receipts: Vec<Value> = admitted
-                            .component_receipts()
-                            .iter()
-                            .map(|receipt| {
-                                json!({
-                                    "component": receipt.component(),
-                                    "declared": receipt.declared(),
-                                })
-                            })
-                            .collect();
-                        out.admit(
-                            "plan",
-                            json!({
-                                "ordinal": ordinal,
-                                "kind": "plan",
-                                "tier": admitted.tier().label(),
-                                "entrypoint": admitted.entrypoint().label(),
-                                "matrix": admitted.matrix().label(),
-                                "boundary": admitted.boundary().label(),
-                                "comparison": admitted.comparison().label(),
-                                "component_receipts": receipts,
-                            }),
-                        );
-                    }
-                    Err(refusal) => out.refuse(ordinal, &refusal),
-                }
-            }
-            "mapping" => {
-                let mut mapping = base_mapping.clone();
-                if let Some(change) = row.get("change").and_then(Value::as_object) {
-                    apply_mapping_change(&mut mapping, change, ordinal);
-                }
-                match build_mapping(&mapping) {
-                    Ok(admitted) => out.admit(
-                        "mapping",
-                        json!({
-                            "ordinal": ordinal,
-                            "kind": "mapping",
-                            "receipt_id": admitted.receipt().receipt_id(),
-                            "slot_source": admitted.receipt().slot_source().label(),
-                            "instance_source": admitted.receipt().instance_source().label(),
-                            "environment_source": admitted.receipt().environment_source().label(),
-                            "basis": admitted.receipt().basis().label(),
-                        }),
-                    ),
-                    Err(refusal) => out.refuse(ordinal, &refusal),
-                }
-            }
-            "custody" => {
-                let mut custody = base_custody.clone();
-                if let Some(change) = row.get("change").and_then(Value::as_object) {
-                    apply_custody_change(&mut custody, change, ordinal);
-                }
-                match build_custody(&custody) {
-                    Ok(admitted) => out.admit(
-                        "custody",
-                        json!({
-                            "ordinal": ordinal,
-                            "kind": "custody",
-                            "receipt_root": admitted.root().receipt_root(),
-                            "artifact_count": admitted.artifacts().len(),
-                            "declared_bytes": admitted.declared_bytes(),
-                        }),
-                    ),
-                    Err(refusal) => out.refuse(ordinal, &refusal),
-                }
-            }
-            "gate" => {
-                let phases = string_list(field(row, "phases", ordinal), "a phase list");
-                let mut gate = PhaseGate::open(RunAuthorization::Parked(park_of(
-                    &base_plan.authorization,
-                )));
-                let mut refused = false;
-                for label in &phases {
-                    if let Err(refusal) = gate.enter(phase_of(label)) {
-                        out.refuse(ordinal, &refusal);
-                        refused = true;
-                        break;
-                    }
-                }
-                if !refused {
-                    match gate.conclude() {
-                        Ok(conclusion) => out.admit(
-                            "gate",
-                            json!({
-                                "ordinal": ordinal,
-                                "kind": "gate",
-                                "conclusion": conclusion.label(),
-                                "entered": gate
-                                    .entered()
-                                    .iter()
-                                    .map(|phase| phase.label())
-                                    .collect::<Vec<_>>(),
-                            }),
-                        ),
-                        Err(refusal) => out.refuse(ordinal, &refusal),
-                    }
-                }
-            }
+            "plan" => replay_plan(row, ordinal, &base_plan, &base_mapping, &base_custody, &mut out),
+            "mapping" => replay_mapping(row, ordinal, &base_mapping, &mut out),
+            "custody" => replay_custody(row, ordinal, &base_custody, &mut out),
+            "gate" => replay_gate(row, ordinal, &base_plan, &mut out),
             "construct" => {
-                let bounds_label = text_of(field(row, "bounds", ordinal), "a bounds source");
-                let bounds = match bounds_label.as_str() {
-                    "no-host-has-run" => HostBoundsSource::NoHostHasRun,
-                    other => panic!(
-                        "action {ordinal} names the bounds source `{other}`; the only source this corpus can express before an entrypoint lands is `no-host-has-run`, because a host-reported recording cannot be fabricated here"
-                    ),
-                };
-                let plan = match build_plan(&base_plan, &base_mapping, &base_custody) {
-                    Ok(plan) => plan,
-                    Err(refusal) => {
-                        panic!("the baseline plan must admit before a construction is attempted, got {refusal}")
-                    }
-                };
-                let subset = match OperationSubset::declare(
-                    DifferentialMatrix::Restart,
-                    vec![Operation::HealthGet],
-                ) {
-                    Ok(subset) => subset,
-                    Err(refusal) => panic!("the landed restart subset must declare, got {refusal}"),
-                };
-                match construct_differential_plan(
-                    &plan,
-                    DifferentialConstruction {
-                        bounds,
-                        subset,
-                        engines: engine_pair(),
-                        evidence: MatrixEvidence::None,
-                        terminal_selector: SelectorState::Retained,
-                    },
-                ) {
-                    Ok(_) => panic!(
-                        "action {ordinal} constructed a differential plan before any host reported its bounds; that is either a fabricated bound or a hole in the landed contract"
-                    ),
-                    Err(refusal) => out.refuse(ordinal, &refusal),
-                }
+                replay_construct(row, ordinal, &base_plan, &base_mapping, &base_custody, &mut out);
             }
             other => panic!(
                 "action {ordinal} declares the kind `{other}`, which this owner does not know; an unknown kind is refused rather than skipped"

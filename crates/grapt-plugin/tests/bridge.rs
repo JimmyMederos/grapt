@@ -542,12 +542,7 @@ export default {
     Ok(())
 }
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn declared_transform_domains_receive_compatible_mutable_drafts() -> Result<(), Box<dyn Error>> {
-    let (root, plugin) = fixture(
-        "transform-drafts",
-        r#"
+const TRANSFORM_DRAFTS_FIXTURE: &str = r#"
 export default {
   id: "fixture.drafts",
   async setup(ctx) {
@@ -582,36 +577,11 @@ export default {
     })
   }
 }
-"#,
-    )?;
-    let (runtime, _root_cleanup) = runtime()?;
-    let supervisor = PluginSupervisor::new(
-        runtime,
-        BridgeLimits {
-            call_millis: 2_000,
-            ..DEFAULT_BRIDGE_LIMITS
-        },
-    )?;
-    let generation = gated_activate(&supervisor, declarations(&plugin)?, serde_json::json!({}))?;
-    let registration = generation.registrations().first().ok_or("registration")?;
-    let transform = |domain: &str| {
-        registration
-            .callbacks
-            .iter()
-            .find(|callback| callback.domain == domain && callback.name == "transform")
-            .map(|callback| callback.callback)
-            .ok_or_else(|| PluginError::Invocation(format!("{domain} transform is absent")))
-    };
-    let invoke = |domain: &str, value: serde_json::Value| {
-        supervisor.invoke_callback(
-            generation.id(),
-            &registration.plugin_id,
-            transform(domain)?,
-            value,
-            CallAuthority::Unscoped,
-        )
-    };
+"#;
 
+fn assert_core_transform_drafts(
+    invoke: &impl Fn(&str, serde_json::Value) -> Result<serde_json::Value, PluginError>,
+) -> Result<(), Box<dyn Error>> {
     let agent = invoke(
         "agent",
         serde_json::json!({"items":[{"id":"agent-a","name":"a"},{"id":"agent-b","name":"b"}],"default":null}),
@@ -654,6 +624,41 @@ export default {
     )?;
     assert_eq!(integration["items"][0]["name"], "updated-integration");
     assert_eq!(integration["methods"][0]["method"]["id"], "env");
+    Ok(())
+}
+
+#[test]
+fn declared_transform_domains_receive_compatible_mutable_drafts() -> Result<(), Box<dyn Error>> {
+    let (root, plugin) = fixture("transform-drafts", TRANSFORM_DRAFTS_FIXTURE)?;
+    let (runtime, _root_cleanup) = runtime()?;
+    let supervisor = PluginSupervisor::new(
+        runtime,
+        BridgeLimits {
+            call_millis: 2_000,
+            ..DEFAULT_BRIDGE_LIMITS
+        },
+    )?;
+    let generation = gated_activate(&supervisor, declarations(&plugin)?, serde_json::json!({}))?;
+    let registration = generation.registrations().first().ok_or("registration")?;
+    let transform = |domain: &str| {
+        registration
+            .callbacks
+            .iter()
+            .find(|callback| callback.domain == domain && callback.name == "transform")
+            .map(|callback| callback.callback)
+            .ok_or_else(|| PluginError::Invocation(format!("{domain} transform is absent")))
+    };
+    let invoke = |domain: &str, value: serde_json::Value| {
+        supervisor.invoke_callback(
+            generation.id(),
+            &registration.plugin_id,
+            transform(domain)?,
+            value,
+            CallAuthority::Unscoped,
+        )
+    };
+
+    assert_core_transform_drafts(&invoke)?;
 
     let reference = invoke(
         "reference",

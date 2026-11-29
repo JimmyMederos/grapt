@@ -36,7 +36,6 @@ impl PermissionHttpState {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(super) fn evaluate_tool_consequences(
         &self,
         store: &EventStore,
@@ -52,57 +51,12 @@ impl PermissionHttpState {
         let mut owner_floor = false;
         let mut removes_files = matches!(action, "fs.delete" | "fs.move");
         let effect = if let Some(consequences) = consequences {
-            if resources.len() > MAX_HTTP_PERMISSION_RESOURCES
-                || consequences.len() > MAX_HTTP_PERMISSION_RESOURCES
-                || save.is_some_and(|patterns| patterns.len() > MAX_HTTP_PERMISSION_RESOURCES)
-            {
-                return Err(PermissionHttpError::ResourceBound {
-                    max: MAX_HTTP_PERMISSION_RESOURCES,
-                });
-            }
-            if action.is_empty() {
-                return Err(PermissionError::InvalidAction {
-                    action: action.to_owned(),
-                }
-                .into());
-            }
-            let mut expected: Vec<&str> = resources.iter().map(String::as_str).collect();
-            let mut actual: Vec<&str> = consequences
-                .iter()
-                .map(|item| item.resource.as_str())
-                .collect();
-            expected.sort_unstable();
-            actual.sort_unstable();
-            if consequences.is_empty() || expected != actual {
-                return Err(PermissionError::InvalidAction {
-                    action: "tool consequences do not cover its resources".to_owned(),
-                }
-                .into());
-            }
+            validate_consequences(action, resources, save, consequences)?;
             // Deny before consulting remembered approvals, on every path.
-            for consequence in consequences {
-                let decision =
-                    crate::preset::decide(&consequence.action, &[&consequence.resource], layers);
-                if decision.effect == crate::preset::Effect::Deny {
-                    return Err(PermissionHttpError::Denied {
-                        action: consequence.action.clone(),
-                        layer: decision
-                            .layer
-                            .map_or("permission", crate::preset::LayerName::label),
-                    });
-                }
-                owner_floor |= decision.layer == Some(crate::preset::LayerName::Owner);
-                removes_files |= matches!(consequence.action.as_str(), "fs.delete" | "fs.move");
-            }
+            check_consequence_denies(layers, consequences, &mut owner_floor, &mut removes_files)?;
             // A prior whole-tool approval may cover ordinary files, but the
             // per-file deny and owner floor remain locked by the same decider.
-            let mut remembered: Vec<String> = self
-                .session_approvals
-                .iter()
-                .filter(|(held, held_action, _)| held == session && held_action == action)
-                .flat_map(|(_, _, patterns)| patterns.iter().cloned())
-                .collect();
-            remembered.extend(saved_rule_patterns(store, project, action)?);
+            let remembered = self.remembered_action_patterns(store, session, project, action)?;
             let mut result = PermissionCreateEffect::Allow;
             for consequence in consequences {
                 let mut stack = layers.to_vec();
@@ -160,6 +114,81 @@ impl PermissionHttpState {
             }),
         ))
     }
+
+    fn remembered_action_patterns(
+        &self,
+        store: &EventStore,
+        session: &SessionId,
+        project: &ProjectId,
+        action: &str,
+    ) -> Result<Vec<String>, PermissionHttpError> {
+        let mut remembered: Vec<String> = self
+            .session_approvals
+            .iter()
+            .filter(|(held, held_action, _)| held == session && held_action == action)
+            .flat_map(|(_, _, patterns)| patterns.iter().cloned())
+            .collect();
+        remembered.extend(saved_rule_patterns(store, project, action)?);
+        Ok(remembered)
+    }
+}
+
+fn validate_consequences(
+    action: &str,
+    resources: &[String],
+    save: Option<&[String]>,
+    consequences: &[PermissionConsequence],
+) -> Result<(), PermissionHttpError> {
+    if resources.len() > MAX_HTTP_PERMISSION_RESOURCES
+        || consequences.len() > MAX_HTTP_PERMISSION_RESOURCES
+        || save.is_some_and(|patterns| patterns.len() > MAX_HTTP_PERMISSION_RESOURCES)
+    {
+        return Err(PermissionHttpError::ResourceBound {
+            max: MAX_HTTP_PERMISSION_RESOURCES,
+        });
+    }
+    if action.is_empty() {
+        return Err(PermissionError::InvalidAction {
+            action: action.to_owned(),
+        }
+        .into());
+    }
+    let mut expected: Vec<&str> = resources.iter().map(String::as_str).collect();
+    let mut actual: Vec<&str> = consequences
+        .iter()
+        .map(|item| item.resource.as_str())
+        .collect();
+    expected.sort_unstable();
+    actual.sort_unstable();
+    if consequences.is_empty() || expected != actual {
+        return Err(PermissionError::InvalidAction {
+            action: "tool consequences do not cover its resources".to_owned(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+fn check_consequence_denies(
+    layers: &[crate::preset::Layer],
+    consequences: &[PermissionConsequence],
+    owner_floor: &mut bool,
+    removes_files: &mut bool,
+) -> Result<(), PermissionHttpError> {
+    for consequence in consequences {
+        let decision = crate::preset::decide(&consequence.action, &[&consequence.resource], layers);
+        if decision.effect == crate::preset::Effect::Deny {
+            return Err(PermissionHttpError::Denied {
+                action: consequence.action.clone(),
+                layer: decision
+                    .layer
+                    .map_or("permission", crate::preset::LayerName::label),
+            });
+        }
+        *owner_floor |= decision.layer == Some(crate::preset::LayerName::Owner);
+        *removes_files |= matches!(consequence.action.as_str(), "fs.delete" | "fs.move");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -167,21 +167,11 @@ impl Run {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
-pub(super) fn execute(actions: &[Value], initial: &Value) -> Fallible<Run> {
-    let root =
-        std::env::temp_dir().join(format!("grapt-session-list-corpus-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root)?;
-    let db = root.join("corpus.db");
-
-    // The initial state is the legacy oracle database this corpus starts
-    // from, including the declared collation on `session.id`.
-    let legacy = &initial["legacy_source"];
+fn seed_legacy_source(db: &std::path::Path, legacy: &Value) -> Fallible<()> {
     let collation = legacy["session_id_collation"]
         .as_str()
         .ok_or("initial state must declare the legacy id collation")?;
-    let conn = Connection::open(&db)?;
+    let conn = Connection::open(db)?;
     conn.execute_batch(&format!(
         "CREATE TABLE event_sequence (
             aggregate_id TEXT PRIMARY KEY,
@@ -239,7 +229,19 @@ pub(super) fn execute(actions: &[Value], initial: &Value) -> Fallible<Run> {
             rusqlite::params![format!("evt_head_{aggregate}"), aggregate, seq],
         )?;
     }
-    drop(conn);
+    Ok(())
+}
+
+pub(super) fn execute(actions: &[Value], initial: &Value) -> Fallible<Run> {
+    let root =
+        std::env::temp_dir().join(format!("grapt-session-list-corpus-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root)?;
+    let db = root.join("corpus.db");
+
+    // The initial state is the legacy oracle database this corpus starts
+    // from, including the declared collation on `session.id`.
+    seed_legacy_source(&db, &initial["legacy_source"])?;
 
     let mut run: Option<Run> = None;
 
@@ -284,73 +286,10 @@ pub(super) fn execute(actions: &[Value], initial: &Value) -> Fallible<Run> {
     run.ok_or_else(|| "the corpus never opened a store".into())
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn apply(state: &mut Run, ordinal: i64, kind: &str, action: &Value) -> Fallible<()> {
     match kind {
-        "harness.session-list.page" => {
-            if let Some(seed) = action["seed_match"].as_object() {
-                seed_projection_row(
-                    state.store.connection(),
-                    seed["session"].as_str().ok_or("seed session")?,
-                    seed["updated_ms"].as_i64().ok_or("seed updated_ms")?,
-                    seed["project"].as_str().ok_or("seed project")?,
-                    seed["workspace"].as_str(),
-                    seed["directory"].as_str().ok_or("seed directory")?,
-                    seed["title"].as_str().ok_or("seed title")?,
-                )?;
-            }
-            match build_criteria(action) {
-                Err(error) => {
-                    // A criteria-construction refusal IS the declared outcome
-                    // for the bound actions; record it in the same shape.
-                    let text = error.to_string();
-                    let name = if text.contains("page") && text.contains("128") {
-                        "PageLimitExceeded"
-                    } else {
-                        "SearchLimitExceeded"
-                    };
-                    state.api.push(json!({"action": ordinal, "outcome": "refused", "error": name}));
-                }
-                Ok(criteria) => match SessionListStore::over(&mut state.store).list(&criteria) {
-                    Ok(page) => state.api.push(json!({
-                        "action": ordinal,
-                        "outcome": "page",
-                        "order": action["order"].as_str().unwrap_or("ascending"),
-                        "ids": item_ids(&page),
-                    })),
-                    Err(error) => state.api.push(
-                        json!({"action": ordinal, "outcome": "refused", "error": refusal_name(&error)}),
-                    ),
-                },
-            }
-        }
-        "harness.append" => {
-            let session = action["session"].as_str().ok_or("append session")?;
-            let kind_name = action["type"].as_str().ok_or("append type")?;
-            let created = action["created_ms"].as_i64().ok_or("append created_ms")?;
-            let data = if action["data"].is_null() {
-                json!({"sessionID": session})
-            } else {
-                action["data"].clone()
-            };
-            let seq = state.append(
-                session,
-                action["event"].as_str().ok_or("append event id")?,
-                kind_name,
-                created,
-                &data,
-            )?;
-            state.durable.push(json!({
-                "action": ordinal,
-                "aggregate": session,
-                "seq": seq,
-                "type": kind_name,
-                "version": 1
-            }));
-            state
-                .events
-                .push(json!({"action": ordinal, "aggregate": session, "seq": seq}));
-        }
+        "harness.session-list.page" => apply_page(state, ordinal, action)?,
+        "harness.append" => apply_append(state, ordinal, action)?,
         "harness.session-list.seed-ties" => {
             let updated = action["updated_ms"].as_i64().ok_or("tie updated_ms")?;
             for session in action["sessions"].as_array().ok_or("tie sessions")? {
@@ -366,191 +305,276 @@ fn apply(state: &mut Run, ordinal: i64, kind: &str, action: &Value) -> Fallible<
             }
         }
         "harness.session-list.inject-oversize-title" => {
-            let session = action["session"].as_str().ok_or("oversize session")?;
-            let bytes = usize::try_from(action["title_bytes"].as_u64().ok_or("title_bytes")?)?;
-            seed_projection_row(
-                state.store.connection(),
-                session,
-                60_000,
-                "prj_oversize",
-                None,
-                "/work/oversize",
-                &"t".repeat(bytes),
-            )?;
-            let criteria = SessionListCriteria::new(
-                SessionListScope::All,
-                None,
-                None,
-                ParentFilter::Any,
-                SessionListOrder::Descending,
-                SessionListDirection::Next,
-                None,
-                1,
-                SessionListLimits::production(),
-            )?;
-            // The oversize row is skipped and named; it never fails the page.
-            let page = SessionListStore::over(&mut state.store).list(&criteria)?;
-            let degraded = page.degraded().iter().map(|row| {
-                row.session_id
-                    .as_ref()
-                    .map_or_else(String::new, ToString::to_string)
-            });
-            state.api.push(json!({
-                "action": ordinal,
-                "outcome": "degraded",
-                "degraded": degraded.collect::<Vec<_>>(),
-                "ids": item_ids(&page),
-            }));
-            if action["revert_injection"].as_bool() == Some(true) {
-                state.store.connection().execute(
-                    "DELETE FROM session_list_projection WHERE session_id = ?1",
-                    [session],
-                )?;
-            }
+            apply_inject_oversize_title(state, ordinal, action)?;
         }
         "harness.session-list.project-with-failure" => {
-            let session = action["session"].as_str().ok_or("atomic session")?;
-            let aggregate = AggregateId::Session(session.parse::<SessionId>()?);
-            state.store.elect_writer(&aggregate)?;
-            let writer = state.store.fencing_token(&aggregate)?;
-            let version = EventVersion::new(1).ok_or("version")?;
-            let id = "evt_atomic".parse()?;
-            let mut failing = FailingProjector;
-            let outcome = state.store.append(
-                AppendInput {
-                    id: &id,
-                    aggregate: aggregate.clone(),
-                    writer,
-                    kind_name: "session.created",
-                    version,
-                    created_ms: 45_000,
-                    data: &json!({
-                        "sessionID": session,
-                        "info": {
-                            "id": session, "projectID": "prj_atomic",
-                            "directory": "/work/atomic", "title": "atomic",
-                            "time": {"created": 45000, "updated": 45000}
-                        }
-                    }),
-                },
-                &mut [&mut failing],
-            );
-            assert!(
-                outcome.is_err(),
-                "action {ordinal}: a failing projector must refuse the append"
-            );
-            let expect = &action["expect"];
-            let conn = state.store.connection();
-            let event_rows: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM event WHERE aggregate_id = ?1",
-                [session],
-                |row| row.get(0),
-            )?;
-            let projection_rows: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM session_list_projection WHERE session_id = ?1",
-                [session],
-                |row| row.get(0),
-            )?;
-            let watermarks: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM projection_watermark WHERE aggregate_id = ?1",
-                [session],
-                |row| row.get(0),
-            )?;
-            assert_eq!(event_rows, expect["event_rows"].as_i64().unwrap_or(-1));
-            assert_eq!(
-                projection_rows,
-                expect["projection_rows"].as_i64().unwrap_or(-1)
-            );
-            assert_eq!(watermarks, expect["watermarks"].as_i64().unwrap_or(-1));
+            apply_project_with_failure(state, ordinal, action)?;
         }
-        "harness.session-list.catch-up" => {
-            let session = action["session"].as_str().ok_or("restart session")?;
-            let aggregate = AggregateId::Session(session.parse::<SessionId>()?);
-            state.store.elect_writer(&aggregate)?;
-            let writer = state.store.fencing_token(&aggregate)?;
-            let version = EventVersion::new(1).ok_or("version")?;
-            let id = action["event"].as_str().ok_or("restart event")?.parse()?;
-            let created = action["created_ms"].as_i64().ok_or("restart created_ms")?;
-            // Appended WITHOUT the session-list projector: this is the state a
-            // restart finds, a durable fact the projection has not folded.
-            let (appended, notices) = state.store.append(
-                AppendInput {
-                    id: &id,
-                    aggregate: aggregate.clone(),
-                    writer,
-                    kind_name: "session.created",
-                    version,
-                    created_ms: created,
-                    data: &json!({
-                        "sessionID": session,
-                        "info": {
-                            "id": session, "projectID": "prj_restart",
-                            "directory": "/work/restart", "title": "restarted",
-                            "time": {"created": created, "updated": created}
-                        }
-                    }),
-                },
-                &mut [],
-            )?;
-            notices.discard();
-            let seq = match appended {
-                grapt_store::Appended::Committed { seq }
-                | grapt_store::Appended::Idempotent { seq } => seq,
-            };
-            state.durable.push(json!({
-                "action": ordinal,
-                "aggregate": session,
-                "seq": seq,
-                "type": "session.created",
-                "version": 1
-            }));
-            state
-                .events
-                .push(json!({"action": ordinal, "aggregate": session, "seq": seq}));
-            let mut projector = SessionListProjector;
-            state.store.catch_up(&aggregate, &mut projector)?;
-            let watermark: i64 = state.store.connection().query_row(
-                "SELECT seq FROM projection_watermark
-                 WHERE projection = 'session-list-v1' AND aggregate_id = ?1",
-                [session],
-                |row| row.get(0),
-            )?;
-            assert_eq!(
-                watermark,
-                action["expect_watermark"].as_i64().unwrap_or(-1),
-                "action {ordinal}: catch-up must advance the watermark from durable truth"
-            );
-        }
-        "harness.session-list.page-local-race" => {
-            // Each page is internally consistent; a writer moving a key
-            // between requests is a legal observation, and the lane promises
-            // no cross-page snapshot.
-            let session = action["session"].as_str().ok_or("race session")?;
-            let moved = action["moved_updated_ms"]
-                .as_i64()
-                .ok_or("moved_updated_ms")?;
-            let before = page_ids(&mut state.store, 128)?;
-            state.store.connection().execute(
-                "UPDATE session_list_projection SET updated_ms = ?2 WHERE session_id = ?1",
-                rusqlite::params![session, moved],
-            )?;
-            let after = page_ids(&mut state.store, 128)?;
-            assert!(
-                before.contains(&session.to_owned()) && after.contains(&session.to_owned()),
-                "action {ordinal}: the moved key must remain listable"
-            );
-            assert_ne!(
-                before, after,
-                "action {ordinal}: the writer must be observable between page requests"
-            );
-            assert_eq!(
-                action["cross_page_snapshot_promised"].as_bool(),
-                Some(false),
-                "action {ordinal}: the corpus must state that no cross-page snapshot is promised"
-            );
-        }
+        "harness.session-list.catch-up" => apply_catch_up(state, ordinal, action)?,
+        "harness.session-list.page-local-race" => apply_page_local_race(state, ordinal, action)?,
         other => return Err(format!("action {ordinal}: unknown kind {other}").into()),
     }
+    Ok(())
+}
+
+fn apply_page(state: &mut Run, ordinal: i64, action: &Value) -> Fallible<()> {
+    if let Some(seed) = action["seed_match"].as_object() {
+        seed_projection_row(
+            state.store.connection(),
+            seed["session"].as_str().ok_or("seed session")?,
+            seed["updated_ms"].as_i64().ok_or("seed updated_ms")?,
+            seed["project"].as_str().ok_or("seed project")?,
+            seed["workspace"].as_str(),
+            seed["directory"].as_str().ok_or("seed directory")?,
+            seed["title"].as_str().ok_or("seed title")?,
+        )?;
+    }
+    match build_criteria(action) {
+        Err(error) => {
+            // A criteria-construction refusal IS the declared outcome
+            // for the bound actions; record it in the same shape.
+            let text = error.to_string();
+            let name = if text.contains("page") && text.contains("128") {
+                "PageLimitExceeded"
+            } else {
+                "SearchLimitExceeded"
+            };
+            state
+                .api
+                .push(json!({"action": ordinal, "outcome": "refused", "error": name}));
+        }
+        Ok(criteria) => match SessionListStore::over(&mut state.store).list(&criteria) {
+            Ok(page) => state.api.push(json!({
+                "action": ordinal,
+                "outcome": "page",
+                "order": action["order"].as_str().unwrap_or("ascending"),
+                "ids": item_ids(&page),
+            })),
+            Err(error) => state.api.push(
+                json!({"action": ordinal, "outcome": "refused", "error": refusal_name(&error)}),
+            ),
+        },
+    }
+    Ok(())
+}
+
+fn apply_append(state: &mut Run, ordinal: i64, action: &Value) -> Fallible<()> {
+    let session = action["session"].as_str().ok_or("append session")?;
+    let kind_name = action["type"].as_str().ok_or("append type")?;
+    let created = action["created_ms"].as_i64().ok_or("append created_ms")?;
+    let data = if action["data"].is_null() {
+        json!({"sessionID": session})
+    } else {
+        action["data"].clone()
+    };
+    let seq = state.append(
+        session,
+        action["event"].as_str().ok_or("append event id")?,
+        kind_name,
+        created,
+        &data,
+    )?;
+    state.durable.push(json!({
+        "action": ordinal,
+        "aggregate": session,
+        "seq": seq,
+        "type": kind_name,
+        "version": 1
+    }));
+    state
+        .events
+        .push(json!({"action": ordinal, "aggregate": session, "seq": seq}));
+    Ok(())
+}
+
+fn apply_inject_oversize_title(state: &mut Run, ordinal: i64, action: &Value) -> Fallible<()> {
+    let session = action["session"].as_str().ok_or("oversize session")?;
+    let bytes = usize::try_from(action["title_bytes"].as_u64().ok_or("title_bytes")?)?;
+    seed_projection_row(
+        state.store.connection(),
+        session,
+        60_000,
+        "prj_oversize",
+        None,
+        "/work/oversize",
+        &"t".repeat(bytes),
+    )?;
+    let criteria = SessionListCriteria::new(
+        SessionListScope::All,
+        None,
+        None,
+        ParentFilter::Any,
+        SessionListOrder::Descending,
+        SessionListDirection::Next,
+        None,
+        1,
+        SessionListLimits::production(),
+    )?;
+    // The oversize row is skipped and named; it never fails the page.
+    let page = SessionListStore::over(&mut state.store).list(&criteria)?;
+    let degraded = page.degraded().iter().map(|row| {
+        row.session_id
+            .as_ref()
+            .map_or_else(String::new, ToString::to_string)
+    });
+    state.api.push(json!({
+        "action": ordinal,
+        "outcome": "degraded",
+        "degraded": degraded.collect::<Vec<_>>(),
+        "ids": item_ids(&page),
+    }));
+    if action["revert_injection"].as_bool() == Some(true) {
+        state.store.connection().execute(
+            "DELETE FROM session_list_projection WHERE session_id = ?1",
+            [session],
+        )?;
+    }
+    Ok(())
+}
+
+fn apply_project_with_failure(state: &mut Run, ordinal: i64, action: &Value) -> Fallible<()> {
+    let session = action["session"].as_str().ok_or("atomic session")?;
+    let aggregate = AggregateId::Session(session.parse::<SessionId>()?);
+    state.store.elect_writer(&aggregate)?;
+    let writer = state.store.fencing_token(&aggregate)?;
+    let version = EventVersion::new(1).ok_or("version")?;
+    let id = "evt_atomic".parse()?;
+    let mut failing = FailingProjector;
+    let outcome = state.store.append(
+        AppendInput {
+            id: &id,
+            aggregate,
+            writer,
+            kind_name: "session.created",
+            version,
+            created_ms: 45_000,
+            data: &json!({
+                "sessionID": session,
+                "info": {
+                    "id": session, "projectID": "prj_atomic",
+                    "directory": "/work/atomic", "title": "atomic",
+                    "time": {"created": 45000, "updated": 45000}
+                }
+            }),
+        },
+        &mut [&mut failing],
+    );
+    assert!(
+        outcome.is_err(),
+        "action {ordinal}: a failing projector must refuse the append"
+    );
+    let expect = &action["expect"];
+    let conn = state.store.connection();
+    let event_rows: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM event WHERE aggregate_id = ?1",
+        [session],
+        |row| row.get(0),
+    )?;
+    let projection_rows: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM session_list_projection WHERE session_id = ?1",
+        [session],
+        |row| row.get(0),
+    )?;
+    let watermarks: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM projection_watermark WHERE aggregate_id = ?1",
+        [session],
+        |row| row.get(0),
+    )?;
+    assert_eq!(event_rows, expect["event_rows"].as_i64().unwrap_or(-1));
+    assert_eq!(
+        projection_rows,
+        expect["projection_rows"].as_i64().unwrap_or(-1)
+    );
+    assert_eq!(watermarks, expect["watermarks"].as_i64().unwrap_or(-1));
+    Ok(())
+}
+
+fn apply_catch_up(state: &mut Run, ordinal: i64, action: &Value) -> Fallible<()> {
+    let session = action["session"].as_str().ok_or("restart session")?;
+    let aggregate = AggregateId::Session(session.parse::<SessionId>()?);
+    state.store.elect_writer(&aggregate)?;
+    let writer = state.store.fencing_token(&aggregate)?;
+    let version = EventVersion::new(1).ok_or("version")?;
+    let id = action["event"].as_str().ok_or("restart event")?.parse()?;
+    let created = action["created_ms"].as_i64().ok_or("restart created_ms")?;
+    // Appended WITHOUT the session-list projector: this is the state a
+    // restart finds, a durable fact the projection has not folded.
+    let (appended, notices) = state.store.append(
+        AppendInput {
+            id: &id,
+            aggregate: aggregate.clone(),
+            writer,
+            kind_name: "session.created",
+            version,
+            created_ms: created,
+            data: &json!({
+                "sessionID": session,
+                "info": {
+                    "id": session, "projectID": "prj_restart",
+                    "directory": "/work/restart", "title": "restarted",
+                    "time": {"created": created, "updated": created}
+                }
+            }),
+        },
+        &mut [],
+    )?;
+    notices.discard();
+    let seq = match appended {
+        grapt_store::Appended::Committed { seq } | grapt_store::Appended::Idempotent { seq } => seq,
+    };
+    state.durable.push(json!({
+        "action": ordinal,
+        "aggregate": session,
+        "seq": seq,
+        "type": "session.created",
+        "version": 1
+    }));
+    state
+        .events
+        .push(json!({"action": ordinal, "aggregate": session, "seq": seq}));
+    let mut projector = SessionListProjector;
+    state.store.catch_up(&aggregate, &mut projector)?;
+    let watermark: i64 = state.store.connection().query_row(
+        "SELECT seq FROM projection_watermark
+         WHERE projection = 'session-list-v1' AND aggregate_id = ?1",
+        [session],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        watermark,
+        action["expect_watermark"].as_i64().unwrap_or(-1),
+        "action {ordinal}: catch-up must advance the watermark from durable truth"
+    );
+    Ok(())
+}
+
+fn apply_page_local_race(state: &mut Run, ordinal: i64, action: &Value) -> Fallible<()> {
+    // Each page is internally consistent; a writer moving a key
+    // between requests is a legal observation, and the lane promises
+    // no cross-page snapshot.
+    let session = action["session"].as_str().ok_or("race session")?;
+    let moved = action["moved_updated_ms"]
+        .as_i64()
+        .ok_or("moved_updated_ms")?;
+    let before = page_ids(&mut state.store, 128)?;
+    state.store.connection().execute(
+        "UPDATE session_list_projection SET updated_ms = ?2 WHERE session_id = ?1",
+        rusqlite::params![session, moved],
+    )?;
+    let after = page_ids(&mut state.store, 128)?;
+    assert!(
+        before.contains(&session.to_owned()) && after.contains(&session.to_owned()),
+        "action {ordinal}: the moved key must remain listable"
+    );
+    assert_ne!(
+        before, after,
+        "action {ordinal}: the writer must be observable between page requests"
+    );
+    assert_eq!(
+        action["cross_page_snapshot_promised"].as_bool(),
+        Some(false),
+        "action {ordinal}: the corpus must state that no cross-page snapshot is promised"
+    );
     Ok(())
 }
 

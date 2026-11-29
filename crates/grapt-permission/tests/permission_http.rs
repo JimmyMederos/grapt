@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use grapt_permission::{
-    DecisionIds, PermissionHttpError, PermissionHttpReply, PermissionHttpSource,
+    DecisionIds, PendingToolEffect, PermissionHttpError, PermissionHttpReply, PermissionHttpSource,
     PermissionHttpState, PermissionOwner, PermissionReplyCommand, ToolAuthorizationError,
     ToolPermissionAuthority, MAX_PENDING_TOOL_PERMISSIONS,
 };
@@ -57,66 +57,168 @@ fn tool_capability() -> CapabilityId {
     ))
 }
 
-#[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-async fn sixty_fifth_tool_ask_creates_zero_orphan_and_reconciles_truthfully() -> TestResult {
-    let session: SessionId = "ses_tool_capacity".parse()?;
-    let client = AuthenticatedClientId::new("client-tool-capacity").ok_or("client")?;
-    let owner = PermissionOwner {
-        subject: "human-tool-capacity",
-        client: &client,
-    };
-    let mut store = store_at(None, &session)?;
-    let mut state = PermissionHttpState::default();
-    let authority = ToolPermissionAuthority::default();
-    let project = project()?;
-    let agent = agent()?;
-    let mut pending = Vec::new();
-    for ordinal in 0..MAX_PENDING_TOOL_PERMISSIONS {
-        let id: PermissionId = format!("per_tool_capacity_{ordinal}").parse()?;
-        pending.push(state.begin_tool(
-            &mut store,
-            &authority,
-            tool_capability(),
-            &owner,
-            &event(&format!("evt_tool_capacity_{ordinal}"))?,
-            &id,
-            &session,
-            &agent,
-            &[],
-            &project,
-            "read",
-            &[format!("file-{ordinal}")],
-            None,
-            None,
-            None,
-            i64::try_from(ordinal)?,
-            None,
-            true,
-        )?);
+struct ToolHarness {
+    session: SessionId,
+    client: AuthenticatedClientId,
+    subject: &'static str,
+    project: ProjectId,
+    agent: AgentId,
+    store: EventStore,
+    state: PermissionHttpState,
+    authority: ToolPermissionAuthority,
+}
+
+impl ToolHarness {
+    fn new(
+        session: &str,
+        client: &str,
+        subject: &'static str,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let session: SessionId = session.parse()?;
+        let client = AuthenticatedClientId::new(client).ok_or("client")?;
+        let store = store_at(None, &session)?;
+        Ok(Self {
+            session,
+            client,
+            subject,
+            project: project()?,
+            agent: agent()?,
+            store,
+            state: PermissionHttpState::default(),
+            authority: ToolPermissionAuthority::default(),
+        })
     }
 
-    let overflow_id: PermissionId = "per_tool_capacity_64".parse()?;
-    let overflow = state.begin_tool(
-        &mut store,
-        &authority,
-        tool_capability(),
-        &owner,
-        &event("evt_tool_capacity_64")?,
-        &overflow_id,
-        &session,
-        &agent,
+    fn begin_read(
+        &mut self,
+        event_id: &EventId,
+        id: &PermissionId,
+        resource: &str,
+        created_ms: i64,
+    ) -> Result<PendingToolEffect, PermissionHttpError> {
+        let owner = PermissionOwner {
+            subject: self.subject,
+            client: &self.client,
+        };
+        self.state.begin_tool(
+            &mut self.store,
+            &self.authority,
+            tool_capability(),
+            &owner,
+            event_id,
+            id,
+            &self.session,
+            &self.agent,
+            &[],
+            &self.project,
+            "read",
+            &[resource.to_owned()],
+            None,
+            None,
+            None,
+            created_ms,
+            None,
+            true,
+        )
+    }
+
+    fn fill_pending(
+        &mut self,
+        prefix: &str,
+        resource_prefix: &str,
+        count: usize,
+    ) -> Result<Vec<PendingToolEffect>, Box<dyn std::error::Error>> {
+        let mut pending = Vec::with_capacity(count);
+        for ordinal in 0..count {
+            let id: PermissionId = format!("per_{prefix}_{ordinal}").parse()?;
+            let evt = event(&format!("evt_{prefix}_{ordinal}"))?;
+            let resource = format!("{resource_prefix}-{ordinal}");
+            pending.push(self.begin_read(&evt, &id, &resource, i64::try_from(ordinal)?)?);
+        }
+        Ok(pending)
+    }
+
+    fn reply_once(
+        &mut self,
+        id: &PermissionId,
+        created_ms: i64,
+        decision: DecisionIds,
+    ) -> Result<grapt_permission::PermissionReplyEffect, PermissionHttpError> {
+        let owner = PermissionOwner {
+            subject: self.subject,
+            client: &self.client,
+        };
+        self.state.reply(
+            &mut self.store,
+            PermissionReplyCommand {
+                owner,
+                session: &self.session,
+                id,
+                reply: PermissionHttpReply::Once,
+                project: None,
+                created_ms,
+                decision,
+            },
+            || Err(PermissionHttpError::Identity("no cascade".to_owned())),
+        )
+    }
+}
+
+struct BasicAsk<'a> {
+    event: &'a str,
+    id: &'a PermissionId,
+    action: &'a str,
+    resources: &'a [&'a str],
+    created_ms: i64,
+}
+
+fn create_basic_ask(
+    state: &mut PermissionHttpState,
+    store: &mut EventStore,
+    owner: &PermissionOwner<'_>,
+    session: &SessionId,
+    ask: BasicAsk<'_>,
+) -> TestResult {
+    let resources: Vec<String> = ask.resources.iter().map(|s| (*s).to_owned()).collect();
+    state.create(
+        store,
+        owner,
+        &event(ask.event)?,
+        ask.id,
+        session,
+        &agent()?,
         &[],
-        &project,
-        "read",
-        &["file-64".to_owned()],
+        &project()?,
+        ask.action,
+        &resources,
         None,
         None,
         None,
-        64,
-        None,
-        true,
-    );
+        ask.created_ms,
+    )?;
+    Ok(())
+}
+
+fn count_events(store: &EventStore, event_type: &str) -> Result<i64, rusqlite::Error> {
+    store.connection().query_row(
+        "SELECT COUNT(*) FROM event WHERE type = ?1",
+        [event_type],
+        |row| row.get(0),
+    )
+}
+
+#[tokio::test]
+async fn sixty_fifth_tool_ask_creates_zero_orphan_and_reconciles_truthfully() -> TestResult {
+    let mut harness = ToolHarness::new(
+        "ses_tool_capacity",
+        "client-tool-capacity",
+        "human-tool-capacity",
+    )?;
+    let mut pending =
+        harness.fill_pending("tool_capacity", "file", MAX_PENDING_TOOL_PERMISSIONS)?;
+
+    let overflow_id: PermissionId = "per_tool_capacity_64".parse()?;
+    let overflow = harness.begin_read(&event("evt_tool_capacity_64")?, &overflow_id, "file-64", 64);
     assert!(
         matches!(
             overflow,
@@ -126,143 +228,64 @@ async fn sixty_fifth_tool_ask_creates_zero_orphan_and_reconciles_truthfully() ->
         ),
         "the 65th tool ask did not fail at the process-local capacity boundary"
     );
-    let asks: i64 = store.connection().query_row(
-        "SELECT COUNT(*) FROM event WHERE type = 'permission.asked.2'",
-        [],
-        |row| row.get(0),
-    )?;
     assert_eq!(
-        asks, 64,
+        count_events(&harness.store, "permission.asked.2")?,
+        64,
         "the 65th capacity refusal created a durable orphan"
     );
     assert!(
         matches!(
-            state.reply(
-                &mut store,
-                PermissionReplyCommand {
-                    owner: owner.clone(),
-                    session: &session,
-                    id: &overflow_id,
-                    reply: PermissionHttpReply::Once,
-                    project: None,
-                    created_ms: 65,
-                    decision: decision("tool_capacity_overflow")?,
-                },
-                || Err(PermissionHttpError::Identity("no cascade".to_owned())),
-            ),
+            harness.reply_once(&overflow_id, 65, decision("tool_capacity_overflow")?),
             Err(PermissionHttpError::NotFound(_))
         ),
         "the uncommitted 65th ask falsely accepted a reply"
     );
 
     let first_id: PermissionId = "per_tool_capacity_0".parse()?;
-    let mut reply = state.reply(
-        &mut store,
-        PermissionReplyCommand {
-            owner: owner.clone(),
-            session: &session,
-            id: &first_id,
-            reply: PermissionHttpReply::Once,
-            project: None,
-            created_ms: 66,
-            decision: decision("tool_capacity_first")?,
-        },
-        || Err(PermissionHttpError::Identity("no cascade".to_owned())),
-    )?;
+    let mut reply = harness.reply_once(&first_id, 66, decision("tool_capacity_first")?)?;
     let committed = reply
         .take_committed()
         .ok_or("the first reply omitted its committed authority proof")?;
-    authority.settle(committed)?;
+    harness.authority.settle(committed)?;
     let first = pending.remove(0);
     assert_eq!(
         first.consume_and_run(|capability| capability).await?,
         tool_capability(),
         "the committed reply did not release exactly its reserved effect"
     );
-    let retry = state.reply(
-        &mut store,
-        PermissionReplyCommand {
-            owner: owner.clone(),
-            session: &session,
-            id: &first_id,
-            reply: PermissionHttpReply::Once,
-            project: None,
-            created_ms: 67,
-            decision: decision("tool_capacity_first")?,
-        },
-        || Err(PermissionHttpError::Identity("no cascade".to_owned())),
-    )?;
+    let retry = harness.reply_once(&first_id, 67, decision("tool_capacity_first")?)?;
     assert_eq!(retry.outcome(), CasOutcome::Applied);
 
     let replacement_id: PermissionId = "per_tool_capacity_replacement".parse()?;
-    pending.push(state.begin_tool(
-        &mut store,
-        &authority,
-        tool_capability(),
-        &owner,
+    pending.push(harness.begin_read(
         &event("evt_tool_capacity_replacement")?,
         &replacement_id,
-        &session,
-        &agent,
-        &[],
-        &project,
-        "read",
-        &["replacement".to_owned()],
-        None,
-        None,
-        None,
+        "replacement",
         68,
-        None,
-        true,
     )?);
     assert_eq!(pending.len(), MAX_PENDING_TOOL_PERMISSIONS);
     Ok(())
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn failed_ask_commit_rolls_back_its_reserved_capacity() -> TestResult {
-    let session: SessionId = "ses_tool_rollback".parse()?;
-    let client = AuthenticatedClientId::new("client-tool-rollback").ok_or("client")?;
-    let owner = PermissionOwner {
-        subject: "human-tool-rollback",
-        client: &client,
-    };
-    let mut store = store_at(None, &session)?;
-    let mut state = PermissionHttpState::default();
-    let authority = ToolPermissionAuthority::default();
-    let project = project()?;
-    let agent = agent()?;
-    let mut pending = Vec::new();
-    for ordinal in 0..(MAX_PENDING_TOOL_PERMISSIONS - 1) {
-        let id: PermissionId = format!("per_tool_rollback_{ordinal}").parse()?;
-        pending.push(state.begin_tool(
-            &mut store,
-            &authority,
-            tool_capability(),
-            &owner,
-            &event(&format!("evt_tool_rollback_{ordinal}"))?,
-            &id,
-            &session,
-            &agent,
-            &[],
-            &project,
-            "read",
-            &[format!("rollback-{ordinal}")],
-            None,
-            None,
-            None,
-            i64::try_from(ordinal)?,
-            None,
-            true,
-        )?);
-    }
+    let mut harness = ToolHarness::new(
+        "ses_tool_rollback",
+        "client-tool-rollback",
+        "human-tool-rollback",
+    )?;
+    let mut pending = harness.fill_pending(
+        "tool_rollback",
+        "rollback",
+        MAX_PENDING_TOOL_PERMISSIONS - 1,
+    )?;
 
     let conflict = event("evt_tool_rollback_conflict")?;
-    let aggregate = AggregateId::Session(session.clone());
-    let writer = store.fencing_token(&aggregate)?;
+    let aggregate = AggregateId::Session(harness.session.clone());
+    let writer = harness.store.fencing_token(&aggregate)?;
     let version = EventVersion::new(1).ok_or("event version")?;
-    store
+    harness
+        .store
         .append(
             AppendInput {
                 id: &conflict,
@@ -271,7 +294,7 @@ fn failed_ask_commit_rolls_back_its_reserved_capacity() -> TestResult {
                 kind_name: "session.created",
                 version,
                 created_ms: 63,
-                data: &serde_json::json!({"sessionID": session.as_str()}),
+                data: &serde_json::json!({"sessionID": harness.session.as_str()}),
             },
             &mut [],
         )?
@@ -279,52 +302,14 @@ fn failed_ask_commit_rolls_back_its_reserved_capacity() -> TestResult {
         .discard();
     let conflicted_id: PermissionId = "per_tool_rollback_conflict".parse()?;
     assert!(
-        state
-            .begin_tool(
-                &mut store,
-                &authority,
-                tool_capability(),
-                &owner,
-                &conflict,
-                &conflicted_id,
-                &session,
-                &agent,
-                &[],
-                &project,
-                "read",
-                &["conflict".to_owned()],
-                None,
-                None,
-                None,
-                64,
-                None,
-                true,
-            )
+        harness
+            .begin_read(&conflict, &conflicted_id, "conflict", 64)
             .is_err(),
         "the conflicting durable ask unexpectedly committed"
     );
 
     let final_id: PermissionId = "per_tool_rollback_final".parse()?;
-    pending.push(state.begin_tool(
-        &mut store,
-        &authority,
-        tool_capability(),
-        &owner,
-        &event("evt_tool_rollback_final")?,
-        &final_id,
-        &session,
-        &agent,
-        &[],
-        &project,
-        "read",
-        &["final".to_owned()],
-        None,
-        None,
-        None,
-        65,
-        None,
-        true,
-    )?);
+    pending.push(harness.begin_read(&event("evt_tool_rollback_final")?, &final_id, "final", 65)?);
     assert_eq!(
         pending.len(),
         MAX_PENDING_TOOL_PERMISSIONS,
@@ -333,59 +318,7 @@ fn failed_ask_commit_rolls_back_its_reserved_capacity() -> TestResult {
     Ok(())
 }
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn ask_list_and_reply_commit_typed_v2_attribution() -> TestResult {
-    let session: SessionId = "ses_http".parse()?;
-    let id: PermissionId = "per_http".parse()?;
-    let client = AuthenticatedClientId::new("client-http").ok_or("client")?;
-    let owner = PermissionOwner {
-        subject: "human-alpha",
-        client: &client,
-    };
-    let mut store = store_at(None, &session)?;
-    let mut state = PermissionHttpState::default();
-    state.create(
-        &mut store,
-        &owner,
-        &event("evt_askhttp")?,
-        &id,
-        &session,
-        &agent()?,
-        &[],
-        &project()?,
-        "write",
-        &["/work/file".to_owned()],
-        None,
-        None,
-        None,
-        10,
-    )?;
-
-    let listed = state.list(&store, &owner, Some(&session))?;
-    assert_eq!(listed.requests.len(), 1);
-    assert_eq!(listed.requests[0].id, id);
-    assert_eq!(listed.requests[0].resources, vec!["/work/file"]);
-
-    let ids = decision("http")?;
-    assert_eq!(
-        state.reply(
-            &mut store,
-            PermissionReplyCommand {
-                owner: owner.clone(),
-                session: &session,
-                id: &id,
-                reply: PermissionHttpReply::Once,
-                project: None,
-                created_ms: 11,
-                decision: ids.clone(),
-            },
-            || Err(PermissionHttpError::Identity(
-                "unexpected cascade mint".to_owned()
-            )),
-        )?,
-        CasOutcome::Applied
-    );
+fn assert_v2_reply_attribution(store: &EventStore) -> TestResult {
     let (principal, stored_client, request, nonce): (String, String, String, String) =
         store.connection().query_row(
             "SELECT json_extract(data, '$.principal'), json_extract(data, '$.clientID'),
@@ -410,96 +343,99 @@ fn ask_list_and_reply_commit_typed_v2_attribution() -> TestResult {
         nonce, "nonce-http",
         "v2 reply attribution must preserve the reply nonce"
     );
-    let retry = DecisionIds {
-        event: event("evt_replyretry")?,
-        request: ids.request.clone(),
-        nonce: ids.nonce.clone(),
+    Ok(())
+}
+
+#[test]
+fn ask_list_and_reply_commit_typed_v2_attribution() -> TestResult {
+    let session: SessionId = "ses_http".parse()?;
+    let id: PermissionId = "per_http".parse()?;
+    let client = AuthenticatedClientId::new("client-http").ok_or("client")?;
+    let owner = PermissionOwner {
+        subject: "human-alpha",
+        client: &client,
     };
-    assert_eq!(
+    let mut store = store_at(None, &session)?;
+    let mut state = PermissionHttpState::default();
+    create_basic_ask(
+        &mut state,
+        &mut store,
+        &owner,
+        &session,
+        BasicAsk {
+            event: "evt_askhttp",
+            id: &id,
+            action: "write",
+            resources: &["/work/file"],
+            created_ms: 10,
+        },
+    )?;
+
+    let listed = state.list(&store, &owner, Some(&session))?;
+    assert_eq!(listed.requests.len(), 1);
+    assert_eq!(listed.requests[0].id, id);
+    assert_eq!(listed.requests[0].resources, vec!["/work/file"]);
+
+    let ids = decision("http")?;
+    let reply_once = |state: &mut PermissionHttpState,
+                      store: &mut EventStore,
+                      created_ms: i64,
+                      decision: DecisionIds,
+                      err_msg: &'static str| {
         state.reply(
-            &mut store,
+            store,
             PermissionReplyCommand {
                 owner: owner.clone(),
                 session: &session,
                 id: &id,
                 reply: PermissionHttpReply::Once,
                 project: None,
-                created_ms: 12,
-                decision: retry,
+                created_ms,
+                decision,
             },
-            || Err(PermissionHttpError::Identity(
-                "retry must not mint".to_owned()
-            )),
+            || Err(PermissionHttpError::Identity(err_msg.to_owned())),
+        )
+    };
+    assert_eq!(
+        reply_once(
+            &mut state,
+            &mut store,
+            11,
+            ids.clone(),
+            "unexpected cascade mint"
         )?,
+        CasOutcome::Applied
+    );
+    assert_v2_reply_attribution(&store)?;
+    let retry = DecisionIds {
+        event: event("evt_replyretry")?,
+        request: ids.request.clone(),
+        nonce: ids.nonce.clone(),
+    };
+    assert_eq!(
+        reply_once(&mut state, &mut store, 12, retry, "retry must not mint")?,
         CasOutcome::Applied,
         "an exact client retry must reconcile to the settled outcome"
     );
-    let count: i64 = store.connection().query_row(
-        "SELECT COUNT(*) FROM event WHERE type = 'permission.replied.2'",
-        [],
-        |row| row.get(0),
-    )?;
-    assert_eq!(count, 1, "an exact retry must not append a second event");
+    assert_eq!(
+        count_events(&store, "permission.replied.2")?,
+        1,
+        "an exact retry must not append a second event"
+    );
     Ok(())
 }
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn wrong_principal_wrong_client_and_second_answer_are_refused() -> TestResult {
-    let session: SessionId = "ses_refusal".parse()?;
-    let id: PermissionId = "per_refusal".parse()?;
-    let suspended: PermissionId = "per_suspended_sibling".parse()?;
-    let client = AuthenticatedClientId::new("client-owner").ok_or("client")?;
-    let owner = PermissionOwner {
-        subject: "human-owner",
-        client: &client,
-    };
-    let mut store = store_at(None, &session)?;
-    let mut state = PermissionHttpState::default();
-    state.create(
-        &mut store,
-        &owner,
-        &event("evt_askrefusal")?,
-        &id,
-        &session,
-        &agent()?,
-        &[],
-        &project()?,
-        "read",
-        &[],
-        None,
-        None,
-        None,
-        20,
-    )?;
-    state.create(
-        &mut store,
-        &owner,
-        &event("evt_asksuspended")?,
-        &suspended,
-        &session,
-        &agent()?,
-        &[],
-        &project()?,
-        "read",
-        &[],
-        None,
-        None,
-        None,
-        20,
-    )?;
-    let tx = store.governed_transaction()?;
-    tx.execute(
-        "UPDATE permission_request SET status = 'suspended', suspended_reason = 'process-loss'
-         WHERE id = ?1",
-        [suspended.as_str()],
-    )?;
-    tx.commit()?.discard();
-
+fn assert_wrong_owner_refused(
+    state: &PermissionHttpState,
+    store: &EventStore,
+    client: &AuthenticatedClientId,
+    session: &SessionId,
+    id: &PermissionId,
+) -> TestResult {
     let intruder_client = AuthenticatedClientId::new("client-intruder").ok_or("client")?;
     let wrong_principal = PermissionOwner {
         subject: "human-intruder",
-        client: &client,
+        client,
     };
     let wrong_client = PermissionOwner {
         subject: "human-owner",
@@ -507,27 +443,37 @@ fn wrong_principal_wrong_client_and_second_answer_are_refused() -> TestResult {
     };
     assert!(
         matches!(
-            state.get(&store, &wrong_principal, &session, &id),
-            Err(PermissionHttpError::WrongPrincipal(found)) if found == id
+            state.get(store, &wrong_principal, session, id),
+            Err(PermissionHttpError::WrongPrincipal(found)) if found == *id
         ),
         "wrong principal must be refused"
     );
     assert!(
         matches!(
-            state.get(&store, &wrong_client, &session, &id),
-            Err(PermissionHttpError::WrongClient(found)) if found == id
+            state.get(store, &wrong_client, session, id),
+            Err(PermissionHttpError::WrongClient(found)) if found == *id
         ),
         "wrong client must be refused"
     );
+    Ok(())
+}
 
+fn assert_reject_cascade_and_second_answer_refused(
+    state: &mut PermissionHttpState,
+    store: &mut EventStore,
+    owner: &PermissionOwner<'_>,
+    session: &SessionId,
+    id: &PermissionId,
+    suspended: &PermissionId,
+) -> TestResult {
     let mut cascade = Some(decision("cascade")?);
     assert_eq!(
         state.reply(
-            &mut store,
+            store,
             PermissionReplyCommand {
                 owner: owner.clone(),
-                session: &session,
-                id: &id,
+                session,
+                id,
                 reply: PermissionHttpReply::Reject,
                 project: None,
                 created_ms: 21,
@@ -543,32 +489,26 @@ fn wrong_principal_wrong_client_and_second_answer_are_refused() -> TestResult {
     );
     assert_eq!(
         state.reply(
-            &mut store,
+            store,
             PermissionReplyCommand {
                 owner: owner.clone(),
-                session: &session,
-                id: &id,
+                session,
+                id,
                 reply: PermissionHttpReply::Once,
                 project: None,
                 created_ms: 22,
                 decision: decision("second")?,
             },
-            || {
-                Err(PermissionHttpError::Identity(
-                    "terminal reply must not mint".to_owned(),
-                ))
-            },
+            || Err(PermissionHttpError::Identity(
+                "terminal reply must not mint".to_owned()
+            )),
         )?,
         CasOutcome::AlreadyTerminal,
         "conflicting terminal reply stays already terminal"
     );
-    let count: i64 = store.connection().query_row(
-        "SELECT COUNT(*) FROM event WHERE type = 'permission.replied.2'",
-        [],
-        |row| row.get(0),
-    )?;
     assert_eq!(
-        count, 2,
+        count_events(store, "permission.replied.2")?,
+        2,
         "the primary and suspended sibling settle, while the losing answer appends nothing"
     );
     let sibling_status: String = store.connection().query_row(
@@ -581,6 +521,58 @@ fn wrong_principal_wrong_client_and_second_answer_are_refused() -> TestResult {
         "reject must cascade over suspended siblings"
     );
     Ok(())
+}
+
+#[test]
+fn wrong_principal_wrong_client_and_second_answer_are_refused() -> TestResult {
+    let session: SessionId = "ses_refusal".parse()?;
+    let id: PermissionId = "per_refusal".parse()?;
+    let suspended: PermissionId = "per_suspended_sibling".parse()?;
+    let client = AuthenticatedClientId::new("client-owner").ok_or("client")?;
+    let owner = PermissionOwner {
+        subject: "human-owner",
+        client: &client,
+    };
+    let mut store = store_at(None, &session)?;
+    let mut state = PermissionHttpState::default();
+    create_basic_ask(
+        &mut state,
+        &mut store,
+        &owner,
+        &session,
+        BasicAsk {
+            event: "evt_askrefusal",
+            id: &id,
+            action: "read",
+            resources: &[],
+            created_ms: 20,
+        },
+    )?;
+    create_basic_ask(
+        &mut state,
+        &mut store,
+        &owner,
+        &session,
+        BasicAsk {
+            event: "evt_asksuspended",
+            id: &suspended,
+            action: "read",
+            resources: &[],
+            created_ms: 20,
+        },
+    )?;
+    let tx = store.governed_transaction()?;
+    tx.execute(
+        "UPDATE permission_request SET status = 'suspended', suspended_reason = 'process-loss'
+         WHERE id = ?1",
+        [suspended.as_str()],
+    )?;
+    tx.commit()?.discard();
+
+    assert_wrong_owner_refused(&state, &store, &client, &session, &id)?;
+    assert_reject_cascade_and_second_answer_refused(
+        &mut state, &mut store, &owner, &session, &id, &suspended,
+    )
 }
 
 #[test]

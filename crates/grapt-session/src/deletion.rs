@@ -3,7 +3,6 @@
 use grapt_types::{ProjectId, SessionId, WorkspaceId};
 use serde_json::Value;
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(crate) fn decode_v1(data: &Value) -> Result<SessionId, String> {
     let session: SessionId = string(data, "sessionID")?
         .parse()
@@ -60,26 +59,13 @@ pub(crate) fn decode_v1(data: &Value) -> Result<SessionId, String> {
     {
         return Err("session.deleted.1 info.permission is not an array".into());
     }
+    validate_optional_sections(info)?;
+    Ok(session)
+}
+
+fn validate_optional_sections(info: &Value) -> Result<(), String> {
     if let Some(summary) = info.get("summary") {
-        for field in ["additions", "deletions", "files"] {
-            number(summary, field)?;
-        }
-        if let Some(diffs) = summary.get("diffs") {
-            for diff in diffs
-                .as_array()
-                .ok_or("session.deleted.1 summary.diffs is not an array")?
-            {
-                number(diff, "additions")?;
-                number(diff, "deletions")?;
-                optional_string(diff, "file")?;
-                optional_string(diff, "patch")?;
-                if let Some(status) = optional_string(diff, "status")? {
-                    if !matches!(status, "added" | "deleted" | "modified") {
-                        return Err("session.deleted.1 summary diff status is invalid".into());
-                    }
-                }
-            }
-        }
+        validate_summary(summary)?;
     }
     if let Some(tokens) = info.get("tokens") {
         for field in ["input", "output", "reasoning"] {
@@ -119,7 +105,30 @@ pub(crate) fn decode_v1(data: &Value) -> Result<SessionId, String> {
             }
         }
     }
-    Ok(session)
+    Ok(())
+}
+
+fn validate_summary(summary: &Value) -> Result<(), String> {
+    for field in ["additions", "deletions", "files"] {
+        number(summary, field)?;
+    }
+    if let Some(diffs) = summary.get("diffs") {
+        for diff in diffs
+            .as_array()
+            .ok_or("session.deleted.1 summary.diffs is not an array")?
+        {
+            number(diff, "additions")?;
+            number(diff, "deletions")?;
+            optional_string(diff, "file")?;
+            optional_string(diff, "patch")?;
+            if let Some(status) = optional_string(diff, "status")? {
+                if !matches!(status, "added" | "deleted" | "modified") {
+                    return Err("session.deleted.1 summary diff status is invalid".into());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn number(data: &Value, field: &str) -> Result<(), String> {

@@ -52,7 +52,6 @@ pub struct Manifest {
 }
 impl Manifest {
     /// Capabilities are explicit. Unsupported declarations never become metadata.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn parse(bytes: Option<&[u8]>, entry: &Value) -> Result<Self, String> {
         let entry = entry.as_object().ok_or("plugin entry must be an object")?;
         let mut allowed = METADATA.to_vec();
@@ -69,96 +68,28 @@ impl Manifest {
             .and_then(Value::as_str)
             .ok_or_else(|| "plugin requires name".to_owned())
             .and_then(Name::new)?;
-        if entry.get("strict").is_some_and(|v| !v.is_boolean()) {
-            return Err("marketplace strict must be boolean".into());
-        }
-        if own.is_some()
-            && entry.get("strict") == Some(&Value::Bool(false))
-            && ["commands", "skills", "agents", "hooks"]
-                .iter()
-                .any(|key| entry.contains_key(*key))
-        {
-            return Err("plugin has conflicting marketplace and plugin manifests".into());
-        }
-        let enabled = entry
-            .get("defaultEnabled")
-            .or_else(|| own.and_then(|m| m.get("defaultEnabled")));
-        if enabled.is_some_and(|v| v != &Value::Bool(true)) {
-            return Err(
-                "disabled-by-default plugins require enable support in a later slice".into(),
-            );
-        }
-        let mut commands = Vec::new();
-        let mut hooks = vec![HookSource::Path("hooks/hooks.json".into())];
-        let mut required_paths = Vec::new();
-        let mut skills = vec![PathBuf::from("skills")];
-        let mut agents = None::<Vec<PathBuf>>;
-        let mut declared_commands = false;
-        let mut declared_skills = false;
+        validate_manifest_flags(own, entry)?;
+        let mut collected = CollectedComponents {
+            commands: Vec::new(),
+            hooks: vec![HookSource::Path("hooks/hooks.json".into())],
+            required_paths: Vec::new(),
+            skills: vec![PathBuf::from("skills")],
+            agents: None,
+            declared_commands: false,
+            declared_skills: false,
+        };
         let layers: Vec<_> = if let Some(own) = own {
             vec![own, entry]
         } else {
             vec![entry]
         };
         for layer in layers {
-            if let Some(value) = layer.get("hooks") {
-                let values = value
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or(std::slice::from_ref(value));
-                if values.len() > 128 {
-                    return Err("plugin exceeds 128 hook sources".into());
-                }
-                for value in values {
-                    if let Some(path) = value.as_str() {
-                        let path = relative(path)?;
-                        if path.extension().and_then(|v| v.to_str()) != Some("json") {
-                            return Err("plugin hooks require JSON files".into());
-                        }
-                        required_paths.push(path.clone());
-                        hooks.push(HookSource::Path(path));
-                    } else if value.is_object() {
-                        hooks.push(HookSource::Inline(value.clone()));
-                    } else {
-                        return Err("plugin hooks require JSON paths or event objects".into());
-                    }
-                }
-                if hooks.len() > 129 {
-                    return Err("plugin exceeds 128 declared hook sources".into());
-                }
-            }
-            if let Some(value) = layer.get("commands") {
-                declared_commands = true;
-                let first = commands.len();
-                command_sources(value, &mut commands)?;
-                for command in &commands[first..] {
-                    if let CommandSource::Path(path) | CommandSource::File { path, .. } = command {
-                        required_paths.push(path.clone());
-                    }
-                }
-            }
-            if let Some(value) = layer.get("skills") {
-                declared_skills = true;
-                for path in paths(value)? {
-                    let path = relative(path)?;
-                    required_paths.push(path.clone());
-                    skills.push(path);
-                }
-            }
-            if let Some(value) = layer.get("agents") {
-                for path in paths(value)? {
-                    let path = relative(path)?;
-                    if path.extension().and_then(|value| value.to_str()) != Some("md") {
-                        return Err("declared plugin agents must name Markdown files".into());
-                    }
-                    required_paths.push(path.clone());
-                    agents.get_or_insert_with(Vec::new).push(path);
-                }
-                agents.get_or_insert_with(Vec::new);
-            }
+            collected.ingest_layer(layer)?;
         }
-        if !declared_commands {
-            commands.push(CommandSource::Path("commands".into()));
+        if !collected.declared_commands {
+            collected
+                .commands
+                .push(CommandSource::Path("commands".into()));
         }
         // Marketplace-root entries with explicit skill selections suppress the default.
         if matches!(
@@ -166,19 +97,119 @@ impl Manifest {
             Some("." | "./")
         ) && entry.contains_key("skills")
         {
-            skills.remove(0);
+            collected.skills.remove(0);
         }
-        skills.sort();
-        skills.dedup();
+        collected.skills.sort();
+        collected.skills.dedup();
         Ok(Self {
             name,
-            commands,
-            skills,
-            agents,
-            hooks,
-            root_skill: !declared_skills,
-            required_paths,
+            commands: collected.commands,
+            skills: collected.skills,
+            agents: collected.agents,
+            hooks: collected.hooks,
+            root_skill: !collected.declared_skills,
+            required_paths: collected.required_paths,
         })
+    }
+}
+
+fn validate_manifest_flags(
+    own: Option<&serde_json::Map<String, Value>>,
+    entry: &serde_json::Map<String, Value>,
+) -> Result<(), String> {
+    if entry.get("strict").is_some_and(|v| !v.is_boolean()) {
+        return Err("marketplace strict must be boolean".into());
+    }
+    if own.is_some()
+        && entry.get("strict") == Some(&Value::Bool(false))
+        && ["commands", "skills", "agents", "hooks"]
+            .iter()
+            .any(|key| entry.contains_key(*key))
+    {
+        return Err("plugin has conflicting marketplace and plugin manifests".into());
+    }
+    let enabled = entry
+        .get("defaultEnabled")
+        .or_else(|| own.and_then(|m| m.get("defaultEnabled")));
+    if enabled.is_some_and(|v| v != &Value::Bool(true)) {
+        return Err("disabled-by-default plugins require enable support in a later slice".into());
+    }
+    Ok(())
+}
+
+struct CollectedComponents {
+    commands: Vec<CommandSource>,
+    hooks: Vec<HookSource>,
+    required_paths: Vec<PathBuf>,
+    skills: Vec<PathBuf>,
+    agents: Option<Vec<PathBuf>>,
+    declared_commands: bool,
+    declared_skills: bool,
+}
+
+impl CollectedComponents {
+    fn ingest_layer(&mut self, layer: &serde_json::Map<String, Value>) -> Result<(), String> {
+        if let Some(value) = layer.get("hooks") {
+            self.ingest_hooks(value)?;
+        }
+        if let Some(value) = layer.get("commands") {
+            self.declared_commands = true;
+            let first = self.commands.len();
+            command_sources(value, &mut self.commands)?;
+            for command in &self.commands[first..] {
+                if let CommandSource::Path(path) | CommandSource::File { path, .. } = command {
+                    self.required_paths.push(path.clone());
+                }
+            }
+        }
+        if let Some(value) = layer.get("skills") {
+            self.declared_skills = true;
+            for path in paths(value)? {
+                let path = relative(path)?;
+                self.required_paths.push(path.clone());
+                self.skills.push(path);
+            }
+        }
+        if let Some(value) = layer.get("agents") {
+            for path in paths(value)? {
+                let path = relative(path)?;
+                if path.extension().and_then(|value| value.to_str()) != Some("md") {
+                    return Err("declared plugin agents must name Markdown files".into());
+                }
+                self.required_paths.push(path.clone());
+                self.agents.get_or_insert_with(Vec::new).push(path);
+            }
+            self.agents.get_or_insert_with(Vec::new);
+        }
+        Ok(())
+    }
+
+    fn ingest_hooks(&mut self, value: &Value) -> Result<(), String> {
+        let values = value
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(std::slice::from_ref(value));
+        if values.len() > 128 {
+            return Err("plugin exceeds 128 hook sources".into());
+        }
+        for value in values {
+            if let Some(path) = value.as_str() {
+                let path = relative(path)?;
+                if path.extension().and_then(|v| v.to_str()) != Some("json") {
+                    return Err("plugin hooks require JSON files".into());
+                }
+                self.required_paths.push(path.clone());
+                self.hooks.push(HookSource::Path(path));
+            } else if value.is_object() {
+                self.hooks.push(HookSource::Inline(value.clone()));
+            } else {
+                return Err("plugin hooks require JSON paths or event objects".into());
+            }
+        }
+        if self.hooks.len() > 129 {
+            return Err("plugin exceeds 128 declared hook sources".into());
+        }
+        Ok(())
     }
 }
 fn paths(value: &Value) -> Result<Vec<&str>, String> {
