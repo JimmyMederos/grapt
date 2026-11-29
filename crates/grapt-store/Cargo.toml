@@ -35,11 +35,15 @@ fs2 = { workspace = true }
 # handle and compares the OS volume/file tuple without exposing platform FFI to
 # Grapt; it was already locked transitively before this direct use.
 same-file = { workspace = true }
+# The store gateway's bounded queue, one-shot replies and blocking-pool reads.
+# No timer: a full queue refuses at once.
+tokio = { workspace = true, default-features = true, features = ["rt", "sync"] }
 
 [dev-dependencies]
 # Compile-fail probes only, matching the pattern grapt-types/-event/-schema/
 # -permission/-provider already use.
 trybuild = { workspace = true }
+tokio = { workspace = true, default-features = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]
 workspace = true

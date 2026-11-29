@@ -46,6 +46,9 @@ pub mod commit_projection;
 mod election;
 pub mod epoch;
 pub mod export;
+/// The async writer gateway: one OS thread owns the writer store and commits
+/// grouped closures; reads run on independent WAL snapshots.
+pub mod gateway;
 mod governed;
 pub mod history_visibility;
 /// The named production identity adapter. Public because a caller that wants

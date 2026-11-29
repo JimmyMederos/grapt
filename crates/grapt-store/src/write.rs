@@ -49,6 +49,7 @@ pub use error::{sqlite_storage_failure, ProjectorError, WriteError};
 pub use model::{AppendInput, Appended, CaughtUp, FencedWriter, HeldWriters, Projector};
 pub(crate) use open::{ExistingOpenError, FreshBoundary, FreshOpenError};
 pub use store::EventStore;
+pub(crate) use store::FileBinding;
 
 /// Allocates the next sequence for one aggregate and stores the cursor.
 ///

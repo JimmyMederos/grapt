@@ -118,6 +118,10 @@ impl EventStore {
         // Fresh schema creation retains its atomic rollback transaction. Only
         // the admitted, committed store switches to the live WAL policy.
         journal::configure(&conn)?;
-        Ok(Self::guarded(conn, ids)?)
+        let mut store = Self::guarded(conn, ids)?;
+        store.file = crate::write::FileBinding::Bound(
+            handle.try_clone().map_err(ExistingOpenError::Identity)?,
+        );
+        Ok(store)
     }
 }

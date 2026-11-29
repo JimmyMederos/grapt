@@ -39,6 +39,8 @@ pub struct EventStore {
     /// This connection's governed-write denial and the only lift for it.
     pub(super) gate: WriteGate,
     pub(crate) commit_executor: Option<std::sync::Arc<dyn crate::commit_executor::CommitExecutor>>,
+    /// The file this writer opened; see [`FileBinding`].
+    pub(crate) file: FileBinding,
     pub(crate) read_projection:
         Option<std::sync::Arc<dyn crate::commit_projection::CommittedReadProjection>>,
 }
@@ -63,8 +65,18 @@ impl EventStore {
             timing: None,
             read_projection: None,
             commit_executor: None,
+            file: FileBinding::Unbound("this store was not opened through a writer path"),
         })
     }
+}
+
+/// The file a writer opened, held open so independent connections can be
+/// bound to it rather than to whatever its path names later.
+#[derive(Debug)]
+pub(crate) enum FileBinding {
+    Bound(crate::migration::authority::DatabaseFileHandle),
+    /// Why there is no bound file. A store that needs one refuses with this.
+    Unbound(&'static str),
 }
 
 impl EventStore {

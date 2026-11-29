@@ -1,0 +1,371 @@
+//! The async face of the one writer. A dedicated OS thread owns the writer
+//! [`EventStore`]; async callers hand it `Send + 'static` closures through a
+//! bounded queue and await the answer, so no SQLite transaction or store
+//! borrow ever lives on an async task.
+//!
+//! Each write runs in a transaction of its own, `BEGIN IMMEDIATE .. COMMIT`
+//! under the durability it asks for, so a write can only ever affect itself.
+//! Its answer and its live notices are released only after its commit.
+//! Writes are not grouped: a closure holds the whole connection, and no
+//! closure may share a transaction with another. Each write's closure runs
+//! under one savepoint inside its transaction; if that savepoint is gone
+//! when the closure returns, the closure ended the transaction (or began
+//! another) and the write gets [`GatewayError::OutcomeUnknown`]. Savepoints
+//! a closure opens inside its own transaction are its own scope, as they are
+//! under [`EventStore::governed_transaction`]. `wal_autocheckpoint` is off
+//! on the writer; a separate thread copies the WAL back with PASSIVE
+//! checkpoints so commits never pay for it. Reads use the store's
+//! [`crate::read_pool::ReadPool`] on Tokio's blocking pool.
+//!
+//! Async entrypoints need a Tokio runtime only for `spawn_blocking`; the
+//! queue and the read admission have no timer, so either refuses at once
+//! when full.
+use crate::notify::CommittedNotices;
+use crate::read_pool::{ReadPoolError, READ_CAPACITY};
+use crate::{EventStore, GovernedTransaction};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use tokio::sync::{mpsc, oneshot};
+
+mod checkpoint;
+mod job;
+mod read;
+mod writer;
+
+#[cfg(test)]
+mod tests;
+
+pub use checkpoint::CheckpointStats;
+use job::{Exclusive, Job, Write};
+use read::Readers;
+
+/// How a write's transaction commits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Durability {
+    /// `synchronous=FULL`: the commit survives power loss before it answers.
+    /// Effect intents and authority writes require this.
+    Full,
+    /// `synchronous=NORMAL`: streaming content, block openings and usage only;
+    /// the store refuses an intent written here.
+    Normal,
+}
+
+/// Bounds the gateway admits work under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GatewayConfig {
+    /// Writes and exclusive jobs waiting for the writer at once.
+    pub queue: usize,
+    /// File reads admitted at once, running or waiting for a blocking thread.
+    pub reads: usize,
+}
+
+impl Default for GatewayConfig {
+    fn default() -> Self {
+        Self {
+            queue: 256,
+            reads: 4 * READ_CAPACITY,
+        }
+    }
+}
+
+/// Why the gateway did not deliver an answer.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum GatewayError {
+    /// The writer's queue is full: storage is not keeping up. Nothing was
+    /// queued; retry after backing off.
+    #[error("storage is stalled: the writer queue is full; nothing was queued")]
+    StorageStalled,
+    /// Another connection holds the database lock, or every reader is lent
+    /// out. Nothing was committed; retry the request.
+    #[error("database is busy; nothing was committed")]
+    Busy,
+    /// The gateway is closing or closed, or the writer stopped; the work
+    /// never ran.
+    #[error("the store gateway is closed")]
+    Closed,
+    /// The work panicked. A write's transaction was rolled back; a read
+    /// changed nothing.
+    #[error("the work panicked and was rolled back")]
+    Panicked,
+    /// An exclusive job panicked. Anything it committed before panicking
+    /// stays committed; a transaction it left open was rolled back.
+    #[error("the exclusive job panicked; what it committed before that stays committed")]
+    ExclusivePanicked,
+    /// An exclusive job returned with a transaction still open. That
+    /// transaction was rolled back; anything it committed earlier stays.
+    #[error("the exclusive job left a transaction open; it was rolled back")]
+    LeftOpen,
+    /// The write's transaction ended or was rolled back while its work ran,
+    /// for example by raw transaction control or an `ON CONFLICT ROLLBACK`.
+    /// What the work wrote before or after that is not known, and none of
+    /// its live notices are published; read the store before retrying.
+    #[error("the write's transaction ended while it ran; what it wrote is unknown")]
+    OutcomeUnknown,
+    /// SQLite refused the transaction; nothing in it was committed.
+    #[error("storage failed; nothing was committed: {0}")]
+    Storage(String),
+    /// The writer could not return its connection to a clean state and
+    /// stopped. What earlier jobs committed stays committed; queued work
+    /// is answered with [`GatewayError::Closed`].
+    #[error("the store writer stopped: {0}")]
+    WriterStopped(String),
+    /// The writer finished but could not hand the store back as it arrived.
+    #[error("the store could not be handed back: {0}")]
+    Close(String),
+    /// A read could not be served.
+    #[error("read failed: {0}")]
+    Read(String),
+    /// The writer could not be started.
+    #[error("store gateway did not start: {0}")]
+    Start(String),
+}
+
+impl GatewayError {
+    pub(crate) fn sqlite(error: &rusqlite::Error) -> Self {
+        match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+                Self::Busy
+            }
+            _ => Self::Storage(error.to_string()),
+        }
+    }
+}
+
+impl From<ReadPoolError> for GatewayError {
+    fn from(error: ReadPoolError) -> Self {
+        match error {
+            ReadPoolError::Busy => Self::Busy,
+            error => Self::Read(error.to_string()),
+        }
+    }
+}
+
+/// A write that did not commit.
+#[derive(Debug, thiserror::Error)]
+pub enum WriteFailure<E> {
+    /// The work returned `Err`; its transaction was rolled back.
+    #[error("write refused: {0}")]
+    Refused(E),
+    #[error(transparent)]
+    Gateway(GatewayError),
+}
+
+/// A committed write: the work's value and the live notices its facts
+/// minted, publishable because the commit has happened.
+#[derive(Debug)]
+pub struct Committed<R> {
+    pub value: R,
+    pub notices: CommittedNotices,
+}
+
+/// Owns the writer and checkpoint threads. Drop or [`Self::close`] stops
+/// them after the queued work has run.
+#[derive(Debug)]
+pub struct StoreGateway {
+    handle: GatewayHandle,
+    writer: writer::Thread,
+}
+
+/// A cheap, cloneable way to submit work to a running [`StoreGateway`].
+#[derive(Debug, Clone)]
+pub struct GatewayHandle {
+    jobs: mpsc::Sender<Job>,
+    readers: Option<Readers>,
+    checkpoints: Arc<checkpoint::State>,
+    admission: Arc<Admission>,
+}
+
+/// Whether the gateway still admits work. Admission and closing take the
+/// same lock, so no write or read enters after `close` begins. Closing is
+/// never undone: every handle refuses new work from then on, even if the
+/// `close` call itself is cancelled.
+#[derive(Debug, Default)]
+struct Admission {
+    closed: Mutex<bool>,
+    closing: AtomicBool,
+}
+
+impl Admission {
+    /// Hand `item` to `admit` unless closing, holding the lock while it
+    /// runs. A refused item comes back to the caller, so it is dropped only
+    /// after the lock is released: its captures are caller code, and their
+    /// `Drop` may re-enter the gateway.
+    fn admit<I, T>(
+        &self,
+        item: I,
+        admit: impl FnOnce(I) -> Result<T, (GatewayError, I)>,
+    ) -> Result<T, (GatewayError, I)> {
+        let closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        if *closed {
+            return Err((GatewayError::Closed, item));
+        }
+        admit(item)
+    }
+
+    fn close(&self) {
+        let mut closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        *closed = true;
+        self.closing.store(true, Ordering::Release);
+    }
+
+    /// Lock-free view for the threads that only need to notice closing.
+    fn closing(&self) -> bool {
+        self.closing.load(Ordering::Acquire)
+    }
+}
+
+impl StoreGateway {
+    /// Take ownership of the writer store and start its threads. Turns off
+    /// the store's automatic checkpoint; the checkpoint thread replaces it.
+    pub fn start(store: EventStore, config: GatewayConfig) -> Result<Self, GatewayError> {
+        if config.queue == 0 || config.reads == 0 {
+            return Err(GatewayError::Start(
+                "queue and read bounds must be at least one".into(),
+            ));
+        }
+        let admission = Arc::new(Admission::default());
+        let readers = store
+            .read_pool()?
+            .map(|pool| Readers::new(pool, config.reads, Arc::clone(&admission)))
+            .transpose()?;
+        let checkpoints = Arc::new(checkpoint::State::default());
+        let (jobs, queue) = mpsc::channel(config.queue);
+        let writer = writer::Thread::spawn(
+            store,
+            queue,
+            Arc::clone(&admission),
+            readers.as_ref().map(Readers::pool),
+            Arc::clone(&checkpoints),
+        )?;
+        Ok(Self {
+            handle: GatewayHandle {
+                jobs,
+                readers,
+                checkpoints,
+                admission,
+            },
+            writer,
+        })
+    }
+
+    pub fn handle(&self) -> GatewayHandle {
+        self.handle.clone()
+    }
+
+    /// Stop admitting work, wait for admitted reads, let the writes already
+    /// queued finish, and return the store with its automatic checkpoint
+    /// restored. Every handle is refused with [`GatewayError::Closed`] from
+    /// the moment this starts. Closing cannot be undone: if this call is
+    /// cancelled, handles stay refused and the writer and checkpoint threads
+    /// still exit once the queue drains. Dropping the gateway without
+    /// closing keeps the writer serving until the last handle drops.
+    pub async fn close(self) -> Result<EventStore, GatewayError> {
+        let Self { handle, writer } = self;
+        handle.admission.close();
+        // Wake an idle writer. A full queue means the writer is busy, and it
+        // checks the closing flag after every job.
+        let _ = handle.jobs.try_send(Job::Close);
+        if let Some(readers) = &handle.readers {
+            readers.fence().await;
+        }
+        drop(handle);
+        tokio::task::spawn_blocking(move || writer.join())
+            .await
+            .map_err(|_| GatewayError::Panicked)?
+    }
+}
+
+impl GatewayHandle {
+    /// Commit `work` with [`Durability::Full`].
+    pub async fn write_full<R, E, F>(&self, work: F) -> Result<Committed<R>, WriteFailure<E>>
+    where
+        F: FnOnce(&GovernedTransaction<'_>) -> Result<R, E> + Send + 'static,
+        R: Send + 'static,
+        E: Send + 'static,
+    {
+        self.write(Durability::Full, work).await
+    }
+
+    /// Commit `work` with [`Durability::Normal`].
+    pub async fn write_normal<R, E, F>(&self, work: F) -> Result<Committed<R>, WriteFailure<E>>
+    where
+        F: FnOnce(&GovernedTransaction<'_>) -> Result<R, E> + Send + 'static,
+        R: Send + 'static,
+        E: Send + 'static,
+    {
+        self.write(Durability::Normal, work).await
+    }
+
+    /// Run `work` in a transaction of its own. A write whose caller stopped
+    /// waiting before it began is skipped, never run.
+    pub async fn write<R, E, F>(
+        &self,
+        durability: Durability,
+        work: F,
+    ) -> Result<Committed<R>, WriteFailure<E>>
+    where
+        F: FnOnce(&GovernedTransaction<'_>) -> Result<R, E> + Send + 'static,
+        R: Send + 'static,
+        E: Send + 'static,
+    {
+        let (reply, answer) = oneshot::channel();
+        let job = Job::Run(Box::new(Write::new(durability, work, reply)));
+        self.admit(job).map_err(WriteFailure::Gateway)?;
+        answer
+            .await
+            .map_err(|_| WriteFailure::Gateway(GatewayError::Closed))?
+    }
+
+    /// Run `work` alone on the writer thread with the store itself, outside
+    /// any transaction: election, migration, configuration.
+    pub async fn exclusive<R, F>(&self, work: F) -> Result<R, GatewayError>
+    where
+        F: FnOnce(&mut EventStore) -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        let (reply, answer) = oneshot::channel();
+        self.admit(Job::Run(Box::new(Exclusive::new(work, reply))))?;
+        answer.await.map_err(|_| GatewayError::Closed)?
+    }
+
+    /// Run `work` against an independent WAL snapshot on Tokio's blocking
+    /// pool, admitted under [`GatewayConfig::reads`]; a full admission
+    /// refuses with [`GatewayError::StorageStalled`]. A read whose caller
+    /// stopped waiting before its callback began is skipped. A memory store
+    /// has no independent readers, so its reads queue on the writer like an
+    /// exclusive job.
+    pub async fn read<R, F>(&self, work: F) -> Result<R, GatewayError>
+    where
+        F: FnOnce(&mut EventStore) -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        match &self.readers {
+            Some(readers) => readers.read(work).await,
+            None => self.exclusive(work).await,
+        }
+    }
+
+    /// What the checkpoint thread has done so far.
+    pub fn checkpoints(&self) -> CheckpointStats {
+        self.checkpoints.stats()
+    }
+
+    /// Jobs waiting for the writer now.
+    pub fn queued(&self) -> usize {
+        self.jobs.max_capacity() - self.jobs.capacity()
+    }
+
+    fn admit(&self, job: Job) -> Result<(), GatewayError> {
+        let admitted = self.admission.admit(job, |job| {
+            self.jobs.try_send(job).map_err(|error| match error {
+                mpsc::error::TrySendError::Full(job) => (GatewayError::StorageStalled, job),
+                mpsc::error::TrySendError::Closed(job) => (GatewayError::Closed, job),
+            })
+        });
+        // The lock is released here; a refused job drops outside it.
+        admitted.map_err(|(error, refused)| {
+            drop(refused);
+            error
+        })
+    }
+}

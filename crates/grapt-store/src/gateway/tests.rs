@@ -1,0 +1,98 @@
+//! A rollback that fails stops the writer. SQLite will not fail a ROLLBACK
+//! on demand, so this injects the failure at the one place the writer rolls
+//! back.
+use super::{GatewayConfig, GatewayError, StoreGateway, WriteFailure};
+use crate::{EventStore, OsRandomIds};
+use grapt_types::IdAuthority;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+pub(super) static ROLLBACK_FAILS: AtomicBool = AtomicBool::new(false);
+
+type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_rollback_stops_the_writer_and_keeps_earlier_commits() -> TestResult {
+    let ids = OsRandomIds::seed()?;
+    let root = std::env::temp_dir().join(format!("gateway-fault-{}", ids.mint().as_str()));
+    std::fs::create_dir(&root)?;
+    let path = root.join("events.db");
+    let store = EventStore::open(&path, "gateway-fault-fixture")?;
+    store
+        .connection()
+        .execute_batch("CREATE TABLE probe (name TEXT PRIMARY KEY)")?;
+    let owner = StoreGateway::start(store, GatewayConfig::default())?;
+    let gateway = owner.handle();
+    let insert = |name: &'static str| {
+        move |tx: &crate::GovernedTransaction<'_>| {
+            tx.execute("INSERT INTO probe (name) VALUES (?1)", [name])
+        }
+    };
+    gateway
+        .write_full(insert("durable"))
+        .await
+        .map_err(|error| error.to_string())?;
+    let (started, running) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let handle = gateway.clone();
+    let held = tokio::spawn(async move {
+        handle
+            .exclusive(move |_| {
+                let _ = started.send(());
+                let _ = wait.recv();
+            })
+            .await
+    });
+    tokio::task::spawn_blocking(move || running.recv()).await??;
+    let handle = gateway.clone();
+    let failing = tokio::spawn(async move {
+        handle
+            .exclusive(|store| {
+                store
+                    .connection()
+                    .execute_batch("BEGIN IMMEDIATE; INSERT INTO probe (name) VALUES ('open')")
+            })
+            .await
+    });
+    let handle = gateway.clone();
+    let queued = tokio::spawn(async move { handle.write_full(insert("queued")).await });
+    for _ in 0..5_000 {
+        if gateway.queued() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(gateway.queued(), 2);
+    ROLLBACK_FAILS.store(true, Ordering::SeqCst);
+    drop(release);
+    held.await??;
+    let failing = failing.await;
+    ROLLBACK_FAILS.store(false, Ordering::SeqCst);
+    let failing = failing?;
+    assert!(
+        matches!(failing, Err(GatewayError::WriterStopped(_))),
+        "{failing:?}"
+    );
+    let queued = queued.await?;
+    assert!(
+        matches!(queued, Err(WriteFailure::Gateway(GatewayError::Closed))),
+        "{queued:?}"
+    );
+    let closed = owner.close().await;
+    assert!(
+        matches!(closed, Err(GatewayError::WriterStopped(_))),
+        "{closed:?}"
+    );
+    let reopened = EventStore::open(&path, "gateway-fault-fixture")?;
+    let names = {
+        let mut statement = reopened
+            .connection()
+            .prepare("SELECT name FROM probe ORDER BY name")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    assert_eq!(names, ["durable"]);
+    drop(reopened);
+    let _removed = std::fs::remove_dir_all(&root);
+    Ok(())
+}

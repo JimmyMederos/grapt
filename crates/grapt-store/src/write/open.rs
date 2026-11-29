@@ -50,11 +50,39 @@ impl EventStore {
         engine_version: &str,
         ids: &dyn IdAuthority,
     ) -> Result<Self, WriteError> {
-        let conn = Connection::open(path)?;
+        // SQLite's own names (`:memory:`, the empty temporary name and
+        // `file:` URIs) are not files to create or hold before SQLite opens
+        // them. A memory database stays unbound; a disk-backed URI binds to
+        // the file SQLite reports it opened, held only after the open.
+        if !names_a_file(path) {
+            let conn = Connection::open(path)?;
+            conn.busy_timeout(std::time::Duration::from_secs(10))?;
+            let mut store = Self::open_prepared(conn, engine_version, ids)?;
+            let resolved = store.connection().path().unwrap_or_default().to_owned();
+            if !resolved.is_empty() {
+                let resolved = Path::new(&resolved);
+                let file = crate::migration::authority::database_file_handle(resolved)
+                    .map_err(|error| cannot_open(resolved, &error))?;
+                store.file = super::FileBinding::Bound(file);
+            }
+            return Ok(store);
+        }
+        // The file is held first, then SQLite opens it by a name (the held
+        // descriptor's entry where the platform has one, else the path).
+        // SQLite resolves that name to a path itself, so this does not rule
+        // out a rename racing the open: the path is checked to name the held
+        // file before and after, which refuses a replacement in place at
+        // either check.
+        let file = retained_file(path)?;
+        let conn = file.open_sqlite(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        require_same_file(path, &file)?;
         // Concurrent openers/writers serialize on the immediate transaction;
         // a bounded busy wait turns contention into ordering, not failure.
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
-        Self::open_prepared(conn, engine_version, ids)
+        let mut store = Self::open_prepared(conn, engine_version, ids)?;
+        require_same_file(path, &file)?;
+        store.file = super::FileBinding::Bound(file);
+        Ok(store)
     }
 
     pub(crate) fn open_existing_with_ids(
@@ -69,9 +97,11 @@ impl EventStore {
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         expected.revalidate().map_err(ExistingOpenError::Identity)?;
         Self::require_file_identity(path, expected.identity())?;
-        let store = Self::open_prepared(conn, engine_version, ids)?;
+        let mut store = Self::open_prepared(conn, engine_version, ids)?;
         expected.revalidate().map_err(ExistingOpenError::Identity)?;
         Self::require_file_identity(path, expected.identity())?;
+        store.file =
+            super::FileBinding::Bound(expected.try_clone().map_err(ExistingOpenError::Identity)?);
         Ok(store)
     }
 
@@ -193,4 +223,58 @@ impl EventStore {
             }),
         }
     }
+}
+
+/// Whether SQLite would read `path` as a plain file name.
+fn names_a_file(path: &Path) -> bool {
+    let name = path.to_string_lossy();
+    !(name.is_empty() || name == ":memory:" || name.starts_with("file:"))
+}
+
+/// Hold the database file open, creating it empty when absent; SQLite
+/// treats an empty file as a new database.
+fn retained_file(
+    path: &Path,
+) -> Result<crate::migration::authority::DatabaseFileHandle, WriteError> {
+    use crate::migration::authority::database_file_handle;
+    match database_file_handle(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+            {
+                Ok(created) => drop(created),
+                // Another opener created it first; hold theirs.
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(cannot_open(path, &error)),
+            }
+            database_file_handle(path).map_err(|error| cannot_open(path, &error))
+        }
+        held => held.map_err(|error| cannot_open(path, &error)),
+    }
+}
+
+/// The path still names the held file.
+fn require_same_file(
+    path: &Path,
+    file: &crate::migration::authority::DatabaseFileHandle,
+) -> Result<(), WriteError> {
+    let named = crate::migration::authority::database_file_identity(path)
+        .map_err(|error| cannot_open(path, &error))?;
+    if &named != file.identity() {
+        return Err(cannot_open(
+            path,
+            &"the path named another file while the store opened",
+        ));
+    }
+    Ok(())
+}
+
+/// A database that cannot be held open is SQLite's "cannot open".
+fn cannot_open(path: &Path, detail: &dyn std::fmt::Display) -> WriteError {
+    WriteError::Sqlite(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+        Some(format!("{}: {detail}", path.display())),
+    ))
 }

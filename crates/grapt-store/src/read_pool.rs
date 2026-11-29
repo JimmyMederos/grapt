@@ -1,7 +1,5 @@
 //! Bounded independent WAL snapshots for finite synchronous projections.
-use crate::migration::authority::{
-    database_file_handle, database_file_identity, DatabaseFileHandle,
-};
+use crate::migration::authority::{database_file_identity, DatabaseFileHandle};
 use crate::{EventStore, WriteError};
 use rusqlite::{ErrorCode, OpenFlags};
 use std::path::PathBuf;
@@ -116,9 +114,17 @@ impl EventStore {
             None
         } else {
             let path = PathBuf::from(file);
+            // Bound to the file the writer opened, not to whatever the path
+            // names now; `validate` refuses once the two differ.
+            let file = match &self.file {
+                crate::write::FileBinding::Bound(handle) => handle.try_clone()?,
+                crate::write::FileBinding::Unbound(reason) => {
+                    return Err(ReadPoolError::Identity(std::io::Error::other(*reason)))
+                }
+            };
             Some(ReadPool {
                 inner: Arc::new(Pool {
-                    file: database_file_handle(&path)?,
+                    file,
                     path,
                     state: Mutex::new(State::default()),
                     available: Condvar::new(),
@@ -195,11 +201,29 @@ impl ReadPool {
         Ok(ReadLease { store, reservation })
     }
 
+    /// Open another connection on the file this pool is bound to, through
+    /// the same retained handle, checking the path still names it before and
+    /// after the open and that SQLite's resolved name does too. SQLite opens
+    /// by name, so a rename that races the open and is undone before the
+    /// checks is not detected; any replacement still in place is refused.
+    pub(crate) fn open_bound(
+        &self,
+        flags: OpenFlags,
+    ) -> Result<rusqlite::Connection, ReadPoolError> {
+        self.validate()?;
+        let connection = self.inner.file.open_sqlite(&self.inner.path, flags)?;
+        self.validate()?;
+        // The file SQLite actually opened, by the name it resolved. Read
+        // from the handle, not by query, so it takes no lock and cannot wait.
+        let opened = connection.path().ok_or(ReadPoolError::Replaced)?;
+        if database_file_identity(std::path::Path::new(opened))? != *self.inner.file.identity() {
+            return Err(ReadPoolError::Replaced);
+        }
+        Ok(connection)
+    }
+
     fn connect(&self, busy: Duration) -> Result<EventStore, ReadPoolError> {
-        let connection = self
-            .inner
-            .file
-            .open_sqlite(&self.inner.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let connection = self.open_bound(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.busy_timeout(busy)?;
         connection.pragma_update(None, "query_only", true)?;
         let journal: String =

@@ -41,6 +41,11 @@ impl DatabaseFileHandle {
         Ok(Self { identity })
     }
 
+    /// A second handle on the same open file, sharing its identity.
+    pub(crate) fn try_clone(&self) -> Result<Self, std::io::Error> {
+        Self::from_file(self.identity.0.as_file().try_clone()?)
+    }
+
     pub(crate) fn revalidate(&self) -> Result<(), std::io::Error> {
         let observed = DatabaseFileIdentity(same_file::Handle::from_file(
             self.identity.0.as_file().try_clone()?,
