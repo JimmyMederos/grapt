@@ -7,10 +7,14 @@ mod admission_coordinates;
 mod clone_inbox;
 #[path = "../compaction_admission.rs"]
 mod compaction_admission;
+#[path = "../compile_fail.rs"]
+mod compile_fail;
 #[path = "../fold.rs"]
 mod fold;
 #[path = "../image_admission.rs"]
 mod image_admission;
+#[path = "../inbox_gateway.rs"]
+mod inbox_gateway;
 #[path = "../native_mail_wake.rs"]
 mod native_mail_wake;
 #[path = "../schema_single_commit.rs"]

@@ -22,5 +22,10 @@ rusqlite = { workspace = true, features = ["bundled"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+tempfile = { workspace = true }
+trybuild = { workspace = true }
+tokio = { workspace = true, default-features = true, features = ["macros", "rt-multi-thread", "time"] }
+
 [lints]
 workspace = true

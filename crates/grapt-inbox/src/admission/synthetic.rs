@@ -31,20 +31,6 @@ impl PromotedInputKind {
 }
 
 impl Inbox {
-    /// Admit a newly authorized synthetic input. The explicit marker is what
-    /// separates this write path from imported oracle-era synthetic rows,
-    /// which remain audit-only during migration and replay.
-    pub fn admit_synthetic(
-        &mut self,
-        request: SyntheticAdmitRequest<'_>,
-    ) -> Result<AdmitOutcome, InboxError> {
-        let held = self.store.held_writers();
-        let tx = self.store.governed_transaction()?;
-        let outcome = Self::admit_synthetic_within(&tx, &held, &request)?;
-        tx.commit()?.discard();
-        Ok(outcome)
-    }
-
     /// Admit native work inside its owner's existing transaction, so an
     /// authorized followup can bind its operation and input atomically.
     pub fn admit_synthetic_within(
@@ -190,5 +176,21 @@ impl Inbox {
             wake
         };
         Ok(AdmitOutcome::Reconciled { wake })
+    }
+}
+
+impl<S: InboxStore> Inbox<S> {
+    /// Admit a newly authorized synthetic input. The explicit marker is what
+    /// separates this write path from imported oracle-era synthetic rows,
+    /// which remain audit-only during migration and replay.
+    pub fn admit_synthetic(
+        &mut self,
+        request: SyntheticAdmitRequest<'_>,
+    ) -> Result<AdmitOutcome, InboxError> {
+        let held = self.store.held_writers();
+        let tx = self.store.governed_transaction()?;
+        let outcome = Inbox::admit_synthetic_within(&tx, &held, &request)?;
+        tx.commit()?.discard();
+        Ok(outcome)
     }
 }

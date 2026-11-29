@@ -56,7 +56,7 @@ impl CompactionAdmission {
     }
 }
 
-impl Inbox {
+impl<S: InboxStore> Inbox<S> {
     /// Admit a user-requested compaction: the decision reads, the append and
     /// its projection in one immediate transaction, as every admission here.
     pub fn admit_compaction(
@@ -78,7 +78,7 @@ impl Inbox {
         let held = self.store.held_writers();
         let aggregate = AggregateId::Session(request.session.clone());
         let tx = self.store.governed_transaction()?;
-        if let Some(existing) = Self::find_existing(&tx, request.input)? {
+        if let Some(existing) = Inbox::find_existing(&tx, request.input)? {
             let differs = if existing.session != request.session.as_str() {
                 "session"
             } else if existing.input_type != "compaction" {

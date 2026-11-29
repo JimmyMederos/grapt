@@ -10,19 +10,21 @@
 pub mod admission;
 pub mod event;
 pub mod fold;
+pub mod gateway;
 pub mod operation_mail;
 pub mod promoted_read;
 
 pub use admission::InboxProjector;
 pub use admission::{
     AdmissionCoordinates, AdmitOutcome, AdmitRequest, CompactionAdmission, CompactionAdmitRequest,
-    CompactionFailRequest, CompactionFailure, Inbox, InboxError, InputAcceptance, NativeMailResume,
-    PendingCompaction, PendingInput, PromoteOutcome, PromoteScope, Promoted, PromotedInput,
-    PromotedInputKind, PromotedMessage, SyntheticAdmitRequest, UserInputOptions, UserInputOrigin,
-    WakeDisposition,
+    CompactionFailRequest, CompactionFailure, ExposedStore, Inbox, InboxError, InboxStore,
+    InputAcceptance, NativeMailResume, OwnedStore, PendingCompaction, PendingInput, PromoteOutcome,
+    PromoteScope, Promoted, PromotedInput, PromotedInputKind, PromotedMessage, ReadOnlyStore,
+    SyntheticAdmitRequest, UserInputOptions, UserInputOrigin, WakeDisposition,
 };
 pub use event::{InboxEvent, InboxEventError, OperationDeliverySettlement};
 pub use fold::{InboxFold, OperationDeliveryRow, PendingRow};
+pub use gateway::{InboxGateway, InboxGatewayOwner, InboxGatewayStartError, LentInbox, ReadInbox};
 
 /// Canonical user image references, decoded by the admission owner.
 pub use admission::images::references as user_image_references;

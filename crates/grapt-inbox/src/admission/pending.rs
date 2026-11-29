@@ -15,11 +15,6 @@ pub struct PendingInput {
 }
 
 impl Inbox {
-    /// A complete bounded inventory; exceeding a bound refuses rather than truncates.
-    pub fn pending_inputs(&self, session: &SessionId) -> Result<Vec<PendingInput>, InboxError> {
-        Self::pending_inputs_within(self.store.connection(), session)
-    }
-
     /// Read the same bounded inventory while an existing owner holds its
     /// transaction, for an atomic native followup claim.
     pub fn pending_inputs_within(
@@ -156,5 +151,12 @@ impl Inbox {
             });
         }
         Ok(result)
+    }
+}
+
+impl<S: InboxStore> Inbox<S> {
+    /// A complete bounded inventory; exceeding a bound refuses rather than truncates.
+    pub fn pending_inputs(&self, session: &SessionId) -> Result<Vec<PendingInput>, InboxError> {
+        Inbox::pending_inputs_within(self.store.connection(), session)
     }
 }

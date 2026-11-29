@@ -130,9 +130,6 @@
     "crates/grapt-inbox/src/admission/existing.rs": {
       "impl Inbox::fn find_existing :: clippy::too_many_lines": 1
     },
-    "crates/grapt-inbox/src/admission/external_notice.rs": {
-      "impl Inbox::fn native_notice_superseded :: clippy::too_many_lines": 1
-    },
     "crates/grapt-inbox/src/admission/operation_delivery.rs": {
       "fn load_stored_operation_delivery :: clippy::too_many_lines": 1
     },

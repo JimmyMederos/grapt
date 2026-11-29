@@ -2,7 +2,7 @@
 use super::*;
 use rusqlite::OptionalExtension;
 
-impl Inbox {
+impl<S: InboxStore> Inbox<S> {
     /// Resolve the input preceding an assistant opening without materializing
     /// discarded transcript text. The strict boundary preserves replay order.
     pub fn promoted_input_before(

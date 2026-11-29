@@ -433,12 +433,23 @@ impl Projector for InboxProjector {
     }
 }
 
-/// The durable Session inbox. Owns the synchronous store; every mutation —
-/// including its decision reads — is one immediate transaction.
+/// The durable Session inbox. Every mutation, including its decision reads,
+/// is one immediate transaction on the store it runs on: by default a store
+/// it owns ([`OwnedStore`]), or `&mut EventStore` lent by the store gateway's
+/// writer thread through `InboxGateway`.
 #[derive(Debug)]
-pub struct Inbox {
-    store: StoreHandle,
+pub struct Inbox<S = OwnedStore> {
+    store: S,
 }
+
+/// A store an [`Inbox`] can run on.
+pub trait InboxStore: std::ops::DerefMut<Target = EventStore> {}
+
+impl<T: std::ops::DerefMut<Target = EventStore>> InboxStore for T {}
+
+/// The store an [`Inbox`] owns: the writer store, or a pooled read lease.
+#[derive(Debug)]
+pub struct OwnedStore(StoreHandle);
 
 #[derive(Debug)]
 enum StoreHandle {
@@ -446,21 +457,64 @@ enum StoreHandle {
     Reader(grapt_store::read_pool::ReadLease),
 }
 
-impl std::ops::Deref for StoreHandle {
+impl std::ops::Deref for OwnedStore {
     type Target = EventStore;
     fn deref(&self) -> &EventStore {
-        match self {
-            Self::Writer(store) => store,
-            Self::Reader(read) => read.store(),
+        match &self.0 {
+            StoreHandle::Writer(store) => store,
+            StoreHandle::Reader(read) => read.store(),
         }
     }
 }
 
-impl std::ops::DerefMut for StoreHandle {
+impl std::ops::DerefMut for OwnedStore {
     fn deref_mut(&mut self) -> &mut EventStore {
-        match self {
-            Self::Writer(store) => store,
-            Self::Reader(read) => read.store_mut(),
+        match &mut self.0 {
+            StoreHandle::Writer(store) => store,
+            StoreHandle::Reader(read) => read.store_mut(),
+        }
+    }
+}
+
+/// A store an [`Inbox`] hands out through [`Inbox::store`] and
+/// [`Inbox::store_mut`]. [`ReadOnlyStore`] is not one.
+pub trait ExposedStore: InboxStore {}
+
+impl ExposedStore for OwnedStore {}
+
+impl ExposedStore for &mut EventStore {}
+
+/// The store a gateway read runs on. It exposes neither the store nor its
+/// connection, and a shared `Inbox` reaches only reads, so a read cannot
+/// write even when a memory store serves it on the writer connection.
+#[derive(Debug)]
+pub struct ReadOnlyStore<'s>(&'s mut EventStore);
+
+impl std::ops::Deref for ReadOnlyStore<'_> {
+    type Target = EventStore;
+    fn deref(&self) -> &EventStore {
+        self.0
+    }
+}
+
+impl std::ops::DerefMut for ReadOnlyStore<'_> {
+    fn deref_mut(&mut self) -> &mut EventStore {
+        self.0
+    }
+}
+
+impl<'s> Inbox<&'s mut EventStore> {
+    /// Run on a lent store whose inbox tables are already ensured.
+    pub(crate) fn lent(store: &'s mut EventStore) -> Self {
+        Self { store }
+    }
+}
+
+impl<'s> Inbox<ReadOnlyStore<'s>> {
+    /// Read a lent store whose inbox tables are already ensured.
+    pub(crate) fn read_only(store: &'s mut EventStore) -> Self {
+        Self {
+            store: ReadOnlyStore(store),
         }
     }
 }
@@ -498,20 +552,20 @@ impl Inbox {
     pub fn new(store: EventStore) -> Result<Self, InboxError> {
         Self::ensure_tables(store.connection())?;
         Ok(Self {
-            store: StoreHandle::Writer(store),
+            store: OwnedStore(StoreHandle::Writer(store)),
         })
     }
 
     /// Borrow an already initialized database without DDL or writer authority.
     pub fn from_read(read: grapt_store::read_pool::ReadLease) -> Self {
         Self {
-            store: StoreHandle::Reader(read),
+            store: OwnedStore(StoreHandle::Reader(read)),
         }
     }
 
     /// End a finite read projection and return its idle connection to the pool.
     pub fn finish_read(self) -> Result<(), grapt_store::read_pool::ReadPoolError> {
-        match self.store {
+        match self.store.0 {
             StoreHandle::Reader(read) => read.finish(),
             StoreHandle::Writer(_) => Ok(()),
         }
@@ -523,12 +577,174 @@ impl Inbox {
     /// reach the database it just failed on, so this closes it and returns only
     /// the capacity. See [`ReadLease::discard`](grapt_store::read_pool::ReadLease::discard).
     pub fn discard_read(self) {
-        match self.store {
+        match self.store.0 {
             StoreHandle::Reader(read) => read.discard(),
             StoreHandle::Writer(_) => {}
         }
     }
 
+    /// Register an owner-issued automatic-resume synthetic input binding inside
+    /// the caller's governed transaction, fencing against stale writer epochs
+    /// and retiring any earlier inactive resume inputs for the session out of
+    /// `session_pending` atomically. Refuses a stream (NORMAL) transaction.
+    pub fn register_resume_input_within(
+        tx: &GovernedTransaction<'_>,
+        writer: grapt_store::FencedWriter,
+        session: &SessionId,
+        input: &MessageId,
+        turn_origin_seq: u64,
+    ) -> Result<(), InboxError> {
+        // These rows are resume authority and carry no event the store's
+        // durability policy would check, so the policy is checked here.
+        tx.require_durable_commit()?;
+        EventStore::verify_writer_within(tx, &AggregateId::Session(session.clone()), writer)?;
+        let seq = i64::try_from(turn_origin_seq)
+            .map_err(|_| InboxError::PendingBound("resume turn origin seq exceeds SQLite range"))?;
+        tx.execute(
+            "UPDATE session_resume_input SET active = 0
+             WHERE session_id = ?1 AND input_id != ?2 AND active != 0",
+            rusqlite::params![session.as_str(), input.as_str()],
+        )?;
+        tx.execute(
+            "DELETE FROM session_pending
+             WHERE session_id = ?1 AND input_type = 'synthetic'
+               AND id IN (
+                   SELECT input_id FROM session_resume_input
+                   WHERE session_id = ?1 AND active = 0
+               )",
+            [session.as_str()],
+        )?;
+        tx.execute(
+            "INSERT INTO session_resume_input (session_id, input_id, turn_origin_seq, active)
+             VALUES (?1, ?2, ?3, 1)
+             ON CONFLICT(session_id, input_id) DO UPDATE SET
+                 turn_origin_seq = excluded.turn_origin_seq,
+                 active = 1",
+            rusqlite::params![session.as_str(), input.as_str(), seq],
+        )?;
+        Ok(())
+    }
+
+    /// Retire all active automatic-resume bindings for `session` and remove
+    /// their queued synthetic rows from `session_pending` inside the caller's
+    /// governed transaction after verifying the caller's elected writer epoch.
+    /// Refuses a stream (NORMAL) transaction.
+    pub fn retire_resume_inputs_within(
+        tx: &GovernedTransaction<'_>,
+        writer: grapt_store::FencedWriter,
+        session: &SessionId,
+    ) -> Result<usize, InboxError> {
+        // These rows are resume authority and carry no event the store's
+        // durability policy would check, so the policy is checked here.
+        tx.require_durable_commit()?;
+        EventStore::verify_writer_within(tx, &AggregateId::Session(session.clone()), writer)?;
+        tx.execute(
+            "UPDATE session_resume_input SET active = 0
+             WHERE session_id = ?1 AND active != 0",
+            [session.as_str()],
+        )?;
+        let removed = tx.execute(
+            "DELETE FROM session_pending
+             WHERE session_id = ?1 AND input_type = 'synthetic'
+               AND id IN (
+                   SELECT input_id FROM session_resume_input
+                   WHERE session_id = ?1 AND active = 0
+               )",
+            [session.as_str()],
+        )?;
+        Ok(removed)
+    }
+
+    /// Look up the owner-issued `turn_origin_seq` for a synthetic resume input.
+    /// Fails closed if `session_resume_input` is absent or corrupt.
+    pub fn resume_input_origin(
+        conn: &rusqlite::Connection,
+        session: &SessionId,
+        input: &str,
+    ) -> Result<Option<u64>, InboxError> {
+        use rusqlite::OptionalExtension as _;
+        let origin: Option<i64> = conn
+            .query_row(
+                "SELECT turn_origin_seq FROM session_resume_input
+                 WHERE session_id = ?1 AND input_id = ?2",
+                rusqlite::params![session.as_str(), input],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match origin.filter(|value| *value > 0) {
+            Some(value) => u64::try_from(value)
+                .map(Some)
+                .map_err(|_| InboxError::PendingBound("resume turn origin seq negative")),
+            None => Ok(None),
+        }
+    }
+
+    fn auto_resume_input_eligible_within(
+        tx: &GovernedTransaction<'_>,
+        held: &HeldWriters,
+        aggregate: &AggregateId,
+        session: &SessionId,
+        candidate: &PendingInput,
+    ) -> Result<bool, InboxError> {
+        use rusqlite::OptionalExtension as _;
+        if candidate.kind != PromotedInputKind::Synthetic {
+            return Ok(true);
+        }
+        let binding: Option<(i64, i64)> = tx
+            .query_row(
+                "SELECT active, turn_origin_seq FROM session_resume_input
+                 WHERE session_id = ?1 AND input_id = ?2",
+                rusqlite::params![session.as_str(), candidate.input.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((active, turn_origin_seq)) = binding else {
+            return Ok(true);
+        };
+        if active == 0 {
+            EventStore::verify_writer_within(tx, aggregate, held.token(aggregate)?)?;
+            tx.execute(
+                "DELETE FROM session_pending
+                 WHERE session_id = ?1 AND id = ?2 AND input_type = 'synthetic'",
+                rusqlite::params![session.as_str(), candidate.input.as_str()],
+            )?;
+            return Ok(false);
+        }
+        let newer_human: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM event
+                 WHERE aggregate_family = 'session' AND aggregate_id = ?1
+                   AND type = 'session.input.admitted.1'
+                   AND seq > ?2
+                   AND CASE WHEN json_valid(data)
+                       THEN COALESCE(json_extract(data, '$.input.type'), json_extract(data, '$.kind'), 'user') = 'user'
+                            AND COALESCE(json_extract(data, '$.input.data.metadata.origin'), '') != 'seat-startup'
+                       ELSE 0
+                   END
+                 LIMIT 1",
+                rusqlite::params![session.as_str(), turn_origin_seq],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if newer_human.is_some() {
+            EventStore::verify_writer_within(tx, aggregate, held.token(aggregate)?)?;
+            tx.execute(
+                "UPDATE session_resume_input SET active = 0
+                 WHERE session_id = ?1 AND input_id = ?2",
+                rusqlite::params![session.as_str(), candidate.input.as_str()],
+            )?;
+            tx.execute(
+                "DELETE FROM session_pending
+                 WHERE session_id = ?1 AND id = ?2 AND input_type = 'synthetic'",
+                rusqlite::params![session.as_str(), candidate.input.as_str()],
+            )?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+}
+
+impl<S: ExposedStore> Inbox<S> {
     pub fn store(&self) -> &EventStore {
         &self.store
     }
@@ -541,7 +757,9 @@ impl Inbox {
     pub fn store_mut(&mut self) -> &mut EventStore {
         &mut self.store
     }
+}
 
+impl<S: InboxStore> Inbox<S> {
     /// Durable admission: reconciliation reads, the decision, and the
     /// append+projection all inside ONE immediate transaction (review A).
     pub fn admit(&mut self, request: AdmitRequest<'_>) -> Result<AdmitOutcome, InboxError> {
@@ -590,8 +808,8 @@ impl Inbox {
         let aggregate = AggregateId::Session(request.session.clone());
         let tx = self.store.governed_transaction()?;
 
-        if let Some(existing) = Self::find_existing(&tx, request.input)? {
-            let outcome = Self::reconcile_user(&request, existing, wake, metadata.as_ref());
+        if let Some(existing) = Inbox::find_existing(&tx, request.input)? {
+            let outcome = Inbox::reconcile_user(&request, existing, wake, metadata.as_ref());
             tx.commit()?.discard();
             return outcome;
         }
@@ -843,21 +1061,21 @@ impl Inbox {
             // Use the bounded, corroborated pending fold inside the promotion
             // transaction. A held or superseded native notice must not block a
             // later human input, and its authority must still be current here.
-            let mut pending = Self::pending_inputs_for_promotion_within(&tx, session)?;
+            let mut pending = Inbox::pending_inputs_for_promotion_within(&tx, session)?;
             pending.sort_by_key(|input| (input.delivery != DeliveryMode::Steer, input.seq));
             let mut next = None;
             let mut retired = 0usize;
             for candidate in pending {
                 if candidate.delivery == DeliveryMode::Queue
                     && scope != PromoteScope::InputAtIdle
-                    && !Self::resumed_native_queue_within(&tx, session, &candidate)?
+                    && !Inbox::resumed_native_queue_within(&tx, session, &candidate)?
                 {
                     continue;
                 }
-                if !Self::native_mail_input_eligible_within(&tx, session, &candidate)? {
+                if !Inbox::native_mail_input_eligible_within(&tx, session, &candidate)? {
                     continue;
                 }
-                if Self::auto_resume_input_eligible_within(
+                if Inbox::auto_resume_input_eligible_within(
                     &tx, &held, &aggregate, session, &candidate,
                 )? {
                     next = Some(candidate);
@@ -873,7 +1091,7 @@ impl Inbox {
                     PromoteOutcome::Empty
                 });
             };
-            Self::resume_native_mail_after_human_within(
+            Inbox::resume_native_mail_after_human_within(
                 &tx, &held, session, &selected, created_ms,
             )?;
             let input = selected.input;
@@ -909,158 +1127,5 @@ impl Inbox {
             })
         };
         Ok(outcome)
-    }
-
-    /// Register an owner-issued automatic-resume synthetic input binding inside
-    /// the caller's governed transaction, fencing against stale writer epochs
-    /// and retiring any earlier inactive resume inputs for the session out of
-    /// `session_pending` atomically.
-    pub fn register_resume_input_within(
-        tx: &GovernedTransaction<'_>,
-        writer: grapt_store::FencedWriter,
-        session: &SessionId,
-        input: &MessageId,
-        turn_origin_seq: u64,
-    ) -> Result<(), InboxError> {
-        EventStore::verify_writer_within(tx, &AggregateId::Session(session.clone()), writer)?;
-        let seq = i64::try_from(turn_origin_seq)
-            .map_err(|_| InboxError::PendingBound("resume turn origin seq exceeds SQLite range"))?;
-        tx.execute(
-            "UPDATE session_resume_input SET active = 0
-             WHERE session_id = ?1 AND input_id != ?2 AND active != 0",
-            rusqlite::params![session.as_str(), input.as_str()],
-        )?;
-        tx.execute(
-            "DELETE FROM session_pending
-             WHERE session_id = ?1 AND input_type = 'synthetic'
-               AND id IN (
-                   SELECT input_id FROM session_resume_input
-                   WHERE session_id = ?1 AND active = 0
-               )",
-            [session.as_str()],
-        )?;
-        tx.execute(
-            "INSERT INTO session_resume_input (session_id, input_id, turn_origin_seq, active)
-             VALUES (?1, ?2, ?3, 1)
-             ON CONFLICT(session_id, input_id) DO UPDATE SET
-                 turn_origin_seq = excluded.turn_origin_seq,
-                 active = 1",
-            rusqlite::params![session.as_str(), input.as_str(), seq],
-        )?;
-        Ok(())
-    }
-
-    /// Retire all active automatic-resume bindings for `session` and remove
-    /// their queued synthetic rows from `session_pending` inside the caller's
-    /// governed transaction after verifying the caller's elected writer epoch.
-    pub fn retire_resume_inputs_within(
-        tx: &GovernedTransaction<'_>,
-        writer: grapt_store::FencedWriter,
-        session: &SessionId,
-    ) -> Result<usize, InboxError> {
-        EventStore::verify_writer_within(tx, &AggregateId::Session(session.clone()), writer)?;
-        tx.execute(
-            "UPDATE session_resume_input SET active = 0
-             WHERE session_id = ?1 AND active != 0",
-            [session.as_str()],
-        )?;
-        let removed = tx.execute(
-            "DELETE FROM session_pending
-             WHERE session_id = ?1 AND input_type = 'synthetic'
-               AND id IN (
-                   SELECT input_id FROM session_resume_input
-                   WHERE session_id = ?1 AND active = 0
-               )",
-            [session.as_str()],
-        )?;
-        Ok(removed)
-    }
-
-    /// Look up the owner-issued `turn_origin_seq` for a synthetic resume input.
-    /// Fails closed if `session_resume_input` is absent or corrupt.
-    pub fn resume_input_origin(
-        conn: &rusqlite::Connection,
-        session: &SessionId,
-        input: &str,
-    ) -> Result<Option<u64>, InboxError> {
-        use rusqlite::OptionalExtension as _;
-        let origin: Option<i64> = conn
-            .query_row(
-                "SELECT turn_origin_seq FROM session_resume_input
-                 WHERE session_id = ?1 AND input_id = ?2",
-                rusqlite::params![session.as_str(), input],
-                |row| row.get(0),
-            )
-            .optional()?;
-        match origin.filter(|value| *value > 0) {
-            Some(value) => u64::try_from(value)
-                .map(Some)
-                .map_err(|_| InboxError::PendingBound("resume turn origin seq negative")),
-            None => Ok(None),
-        }
-    }
-
-    fn auto_resume_input_eligible_within(
-        tx: &GovernedTransaction<'_>,
-        held: &HeldWriters,
-        aggregate: &AggregateId,
-        session: &SessionId,
-        candidate: &PendingInput,
-    ) -> Result<bool, InboxError> {
-        use rusqlite::OptionalExtension as _;
-        if candidate.kind != PromotedInputKind::Synthetic {
-            return Ok(true);
-        }
-        let binding: Option<(i64, i64)> = tx
-            .query_row(
-                "SELECT active, turn_origin_seq FROM session_resume_input
-                 WHERE session_id = ?1 AND input_id = ?2",
-                rusqlite::params![session.as_str(), candidate.input.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        let Some((active, turn_origin_seq)) = binding else {
-            return Ok(true);
-        };
-        if active == 0 {
-            EventStore::verify_writer_within(tx, aggregate, held.token(aggregate)?)?;
-            tx.execute(
-                "DELETE FROM session_pending
-                 WHERE session_id = ?1 AND id = ?2 AND input_type = 'synthetic'",
-                rusqlite::params![session.as_str(), candidate.input.as_str()],
-            )?;
-            return Ok(false);
-        }
-        let newer_human: Option<i64> = tx
-            .query_row(
-                "SELECT 1 FROM event
-                 WHERE aggregate_family = 'session' AND aggregate_id = ?1
-                   AND type = 'session.input.admitted.1'
-                   AND seq > ?2
-                   AND CASE WHEN json_valid(data)
-                       THEN COALESCE(json_extract(data, '$.input.type'), json_extract(data, '$.kind'), 'user') = 'user'
-                            AND COALESCE(json_extract(data, '$.input.data.metadata.origin'), '') != 'seat-startup'
-                       ELSE 0
-                   END
-                 LIMIT 1",
-                rusqlite::params![session.as_str(), turn_origin_seq],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if newer_human.is_some() {
-            EventStore::verify_writer_within(tx, aggregate, held.token(aggregate)?)?;
-            tx.execute(
-                "UPDATE session_resume_input SET active = 0
-                 WHERE session_id = ?1 AND input_id = ?2",
-                rusqlite::params![session.as_str(), candidate.input.as_str()],
-            )?;
-            tx.execute(
-                "DELETE FROM session_pending
-                 WHERE session_id = ?1 AND id = ?2 AND input_type = 'synthetic'",
-                rusqlite::params![session.as_str(), candidate.input.as_str()],
-            )?;
-            return Ok(false);
-        }
-        Ok(true)
     }
 }

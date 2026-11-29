@@ -24,25 +24,6 @@ pub(super) struct ExistingAdmission {
 }
 
 impl Inbox {
-    /// Recover the immutable mode of a stable retry before applying a new default.
-    /// The ordinary admission still validates the complete identity and content.
-    pub fn admitted_delivery(
-        &mut self,
-        input: &MessageId,
-    ) -> Result<Option<DeliveryMode>, InboxError> {
-        let tx = self.store.governed_transaction()?;
-        let delivery = Self::find_existing(&tx, input)?
-            .map(|existing| {
-                delivery_from_str(&existing.delivery).ok_or_else(|| InboxError::Corruption {
-                    input: input.clone(),
-                    reason: "stored admission delivery is outside the closed vocabulary".into(),
-                })
-            })
-            .transpose()?;
-        tx.commit()?.discard();
-        Ok(delivery)
-    }
-
     /// Locate an existing admission for this input UNDER the caller's
     /// transaction. Pending row wins; otherwise the durable admitted event,
     /// strictly decoded and corroborated by exactly one projected user
@@ -330,5 +311,26 @@ impl Inbox {
             });
         }
         Ok(AdmitOutcome::Reconciled { wake })
+    }
+}
+
+impl<S: InboxStore> Inbox<S> {
+    /// Recover the immutable mode of a stable retry before applying a new default.
+    /// The ordinary admission still validates the complete identity and content.
+    pub fn admitted_delivery(
+        &mut self,
+        input: &MessageId,
+    ) -> Result<Option<DeliveryMode>, InboxError> {
+        let tx = self.store.governed_transaction()?;
+        let delivery = Inbox::find_existing(&tx, input)?
+            .map(|existing| {
+                delivery_from_str(&existing.delivery).ok_or_else(|| InboxError::Corruption {
+                    input: input.clone(),
+                    reason: "stored admission delivery is outside the closed vocabulary".into(),
+                })
+            })
+            .transpose()?;
+        tx.commit()?.discard();
+        Ok(delivery)
     }
 }

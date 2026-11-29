@@ -13,7 +13,7 @@ pub struct InputAcceptance {
     pub delivery: DeliveryMode,
 }
 
-impl Inbox {
+impl<S: InboxStore> Inbox<S> {
     /// Read durable acceptance without taking a write lock or opening a transaction.
     pub fn input_acceptance(
         &self,

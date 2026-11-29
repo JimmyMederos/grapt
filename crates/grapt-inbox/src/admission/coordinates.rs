@@ -1,10 +1,10 @@
 //! Bounded read-only admission coordinates through the Inbox owner.
-use super::{AdmissionCoordinates, Inbox, InboxError, MessageId, Value};
+use super::{AdmissionCoordinates, Inbox, InboxError, InboxStore, MessageId, Value};
 use std::collections::BTreeMap;
 
 const PAGE_LIMIT: usize = 200;
 
-impl Inbox {
+impl<S: InboxStore> Inbox<S> {
     /// Read one stable input's exact admission coordinates.
     pub fn admission_coordinates(
         &self,

@@ -14,7 +14,7 @@ const PENDING_NATIVE_WAKE_ADMISSION: &str =
 #[path = "native_mail_query_tests.rs"]
 mod query_tests;
 
-impl Inbox {
+impl<S: InboxStore> Inbox<S> {
     pub fn admit_native_mail_wake(
         &mut self,
         claim: &RemoteMailWakeClaim,
@@ -31,7 +31,7 @@ impl Inbox {
         // A genuine human resume authorizes retained input without deleting
         // its historical per-input hold. Fresh mail cannot grant that authority.
         refuse_held_work(&tx, request.session)?;
-        let outcome = Self::admit_synthetic_owned_within(&tx, &held, &request, true)?;
+        let outcome = Inbox::admit_synthetic_owned_within(&tx, &held, &request, true)?;
         if matches!(outcome, AdmitOutcome::Reconciled { .. }) {
             return Err(InboxError::Conflict {
                 input: request.input.clone(),
@@ -51,8 +51,9 @@ impl Inbox {
         &self,
         session: &SessionId,
     ) -> Result<Option<PendingInput>, InboxError> {
-        for input in Self::pending_inputs_for_promotion_within(self.store.connection(), session)? {
-            if !Self::native_mail_input_eligible_within(self.store.connection(), session, &input)? {
+        for input in Inbox::pending_inputs_for_promotion_within(self.store.connection(), session)? {
+            if !Inbox::native_mail_input_eligible_within(self.store.connection(), session, &input)?
+            {
                 continue;
             }
             if input.kind != PromotedInputKind::Synthetic {
@@ -96,7 +97,7 @@ pub(super) fn refuse_held_work(
     Ok(())
 }
 
-impl Inbox {
+impl<S: InboxStore> Inbox<S> {
     /// An acknowledged explicit stop survives reconnect and process loss.
     /// The input stays in the ordinary pending fold for an explicit resume;
     /// only automatic native recovery excludes it. No projection is rewritten.
@@ -109,7 +110,7 @@ impl Inbox {
         let tx = self.store.governed_transaction()?;
         super::native_mail_state::pause(&tx, &held, session, created_ms)?;
         let mut count = 0;
-        for input in Self::pending_inputs_for_promotion_within(&tx, session)? {
+        for input in Inbox::pending_inputs_for_promotion_within(&tx, session)? {
             if input.kind != PromotedInputKind::Synthetic {
                 continue;
             }

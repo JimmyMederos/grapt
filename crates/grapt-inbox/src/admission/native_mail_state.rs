@@ -198,6 +198,85 @@ pub(super) fn admission_target(
 }
 
 impl Inbox {
+    /// A genuine human promotion resumes already-held native work at the next
+    /// boundary. Other queued inputs retain their ordinary idle-only delivery.
+    pub(super) fn resumed_native_queue_within(
+        connection: &rusqlite::Connection,
+        session: &SessionId,
+        input: &PendingInput,
+    ) -> Result<bool, InboxError> {
+        Ok(input.delivery == DeliveryMode::Queue
+            && native_wake_admission(connection, session, input)?.is_some()
+            && latest(connection, session)?.1.human_resumed
+            && super::native_mail::native_wake_held(connection, session, &input.input)?)
+    }
+
+    /// Called in the same transaction that promotes a selected human input.
+    pub fn resume_native_mail_after_human_within(
+        tx: &GovernedTransaction<'_>,
+        held: &HeldWriters,
+        session: &SessionId,
+        input: &PendingInput,
+        created_ms: i64,
+    ) -> Result<(), InboxError> {
+        if input.kind != PromotedInputKind::User
+            || input
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get("origin"))
+                .and_then(Value::as_str)
+                == Some("seat-startup")
+        {
+            return Ok(());
+        }
+        let (_, mut state) = latest(tx, session)?;
+        if !state.held && (state.human_resumed || !has_held_native_input(tx, session)?) {
+            return Ok(());
+        }
+        state.held = false;
+        state.human_resumed = true;
+        let event: EventId = format!("evt_native_resume_{}", input.input.as_str())
+            .parse()
+            .map_err(|_| InboxError::PendingBound("native mail resume identity"))?;
+        append(tx, held, session, &event, &state, created_ms)
+    }
+
+    /// Canonical provenance is outside caller-controlled metadata. A held or
+    /// superseded notice stays pending while unrelated human input can advance.
+    pub fn native_mail_input_eligible_within(
+        connection: &rusqlite::Connection,
+        session: &SessionId,
+        input: &PendingInput,
+    ) -> Result<bool, InboxError> {
+        let Some(data) = native_wake_admission(connection, session, input)? else {
+            return Ok(true);
+        };
+        let (_, state) = latest(connection, session)?;
+        if !state.available()
+            || (!state.human_resumed
+                && super::native_mail::native_wake_held(connection, session, &input.input)?)
+        {
+            return Ok(false);
+        }
+        let stamp = data.pointer("/input/nativeMailTarget");
+        let expected = state
+            .target
+            .as_ref()
+            .map(|id| Value::String(id.to_string()))
+            .unwrap_or(Value::Null);
+        if stamp.unwrap_or(&Value::Null) != &expected {
+            return Ok(false);
+        }
+        if let Some(binding) = state.binding {
+            if !binding_matches(connection, session, &binding)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl<S: InboxStore> Inbox<S> {
     /// The current stop generation, not the selected target generation.
     pub fn native_mail_hold(&self, session: &SessionId) -> Result<Option<EventId>, InboxError> {
         let (event, state) = latest(self.store.connection(), session)?;
@@ -243,19 +322,6 @@ impl Inbox {
         session: &SessionId,
     ) -> Result<Option<(EventId, String, bool)>, InboxError> {
         notice_target(self.store.connection(), session)
-    }
-
-    /// A genuine human promotion resumes already-held native work at the next
-    /// boundary. Other queued inputs retain their ordinary idle-only delivery.
-    pub(super) fn resumed_native_queue_within(
-        connection: &rusqlite::Connection,
-        session: &SessionId,
-        input: &PendingInput,
-    ) -> Result<bool, InboxError> {
-        Ok(input.delivery == DeliveryMode::Queue
-            && native_wake_admission(connection, session, input)?.is_some()
-            && latest(connection, session)?.1.human_resumed
-            && super::native_mail::native_wake_held(connection, session, &input.input)?)
     }
 
     /// One registry transition revokes old targets and establishes the new
@@ -364,70 +430,6 @@ impl Inbox {
             }
         }
         Ok(selected)
-    }
-
-    /// Called in the same transaction that promotes a selected human input.
-    pub fn resume_native_mail_after_human_within(
-        tx: &GovernedTransaction<'_>,
-        held: &HeldWriters,
-        session: &SessionId,
-        input: &PendingInput,
-        created_ms: i64,
-    ) -> Result<(), InboxError> {
-        if input.kind != PromotedInputKind::User
-            || input
-                .metadata
-                .as_ref()
-                .and_then(|m| m.get("origin"))
-                .and_then(Value::as_str)
-                == Some("seat-startup")
-        {
-            return Ok(());
-        }
-        let (_, mut state) = latest(tx, session)?;
-        if !state.held && (state.human_resumed || !has_held_native_input(tx, session)?) {
-            return Ok(());
-        }
-        state.held = false;
-        state.human_resumed = true;
-        let event: EventId = format!("evt_native_resume_{}", input.input.as_str())
-            .parse()
-            .map_err(|_| InboxError::PendingBound("native mail resume identity"))?;
-        append(tx, held, session, &event, &state, created_ms)
-    }
-
-    /// Canonical provenance is outside caller-controlled metadata. A held or
-    /// superseded notice stays pending while unrelated human input can advance.
-    pub fn native_mail_input_eligible_within(
-        connection: &rusqlite::Connection,
-        session: &SessionId,
-        input: &PendingInput,
-    ) -> Result<bool, InboxError> {
-        let Some(data) = native_wake_admission(connection, session, input)? else {
-            return Ok(true);
-        };
-        let (_, state) = latest(connection, session)?;
-        if !state.available()
-            || (!state.human_resumed
-                && super::native_mail::native_wake_held(connection, session, &input.input)?)
-        {
-            return Ok(false);
-        }
-        let stamp = data.pointer("/input/nativeMailTarget");
-        let expected = state
-            .target
-            .as_ref()
-            .map(|id| Value::String(id.to_string()))
-            .unwrap_or(Value::Null);
-        if stamp.unwrap_or(&Value::Null) != &expected {
-            return Ok(false);
-        }
-        if let Some(binding) = state.binding {
-            if !binding_matches(connection, session, &binding)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
     }
 }
 
