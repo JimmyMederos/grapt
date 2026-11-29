@@ -1648,7 +1648,7 @@
         "usage_accounting::report::tests::lua_report_keeps_absent_fields_and_missing_timing_absent": 0.008,
         "usage_accounting::report::tests::summary_usage_is_visible_without_inventing_model_cost_or_total_coverage": 0.009
       },
-      "total": 514.9139999999983
+      "total": 516.532
     },
     "grapt-product::capture": {
       "total": 8.685
@@ -2435,9 +2435,6 @@
     },
     "grapt-subagent::subagent_operation": {
       "total": 2.739
-    },
-    "grapt-tools-local": {
-      "total": 1.6180000000000003
     },
     "grapt-tui-driver": {
       "total": 2.0119999999999996

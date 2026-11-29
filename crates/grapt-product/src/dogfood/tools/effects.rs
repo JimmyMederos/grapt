@@ -17,8 +17,8 @@ pub(super) use unix_shell::supervise as supervise_shell;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+use crate::tools_local::read_window;
 use grapt_runtime::BoundedToolInput;
-use grapt_tools_local::read_window;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 #[cfg(windows)]

@@ -3,7 +3,7 @@ use super::{collect_shell, containment_notice, shell_cancelled, ShellOutcome, Sh
 use crate::dogfood::process_control::ShellControl;
 #[cfg(target_os = "linux")]
 use crate::dogfood::tools::sandbox;
-use grapt_tools_local::terminal::stop::STOP_SETTLE_BOUND;
+use crate::tools_local::terminal::STOP_SETTLE_BOUND;
 use grapt_types::RealizedEnforcement;
 use std::time::Duration;
 

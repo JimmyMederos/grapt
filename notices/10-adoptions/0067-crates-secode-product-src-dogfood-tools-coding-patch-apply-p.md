@@ -1,1 +1,1 @@
-| `crates/secode-tools-local/src/patch/parser.rs` | `openai/codex`: `codex-rs/apply-patch/src/parser.rs` | `bb64b894fd67158be0f874872e6d7bfe717e7368` | Modified: bounded parsing/matching and ordered workspace effects through the existing governed executor. |
+| `crates/grapt-product/src/tools_local/patch/parser.rs` | `openai/codex`: `codex-rs/apply-patch/src/parser.rs` | `bb64b894fd67158be0f874872e6d7bfe717e7368` | Modified: bounded parsing/matching and ordered workspace effects through the existing governed executor. |

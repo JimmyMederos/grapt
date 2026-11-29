@@ -1,1 +1,1 @@
-| `crates/secode-tools-local/src/patch/streaming.rs` | `openai/codex`: `codex-rs/apply-patch/src/streaming_parser.rs` | `bb64b894fd67158be0f874872e6d7bfe717e7368` | Modified: bounded parsing/matching and ordered workspace effects through the existing governed executor. |
+| `crates/grapt-product/src/tools_local/patch/streaming.rs` | `openai/codex`: `codex-rs/apply-patch/src/streaming_parser.rs` | `bb64b894fd67158be0f874872e6d7bfe717e7368` | Modified: bounded parsing/matching and ordered workspace effects through the existing governed executor. |

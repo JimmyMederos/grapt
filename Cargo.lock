@@ -2332,11 +2332,11 @@ dependencies = [
  "grapt-stateengine-ipc",
  "grapt-store",
  "grapt-subagent",
- "grapt-tools-local",
  "grapt-tui-driver",
  "grapt-types",
  "grapt-web",
  "grapt-worktree",
+ "ignore",
  "image",
  "interprocess",
  "jsonschema",
@@ -2553,17 +2553,6 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "thiserror 2.0.20",
-]
-
-[[package]]
-name = "grapt-tools-local"
-version = "0.1.0"
-dependencies = [
- "ignore",
- "regex",
- "ring",
- "serde_json",
- "tokio",
 ]
 
 [[package]]

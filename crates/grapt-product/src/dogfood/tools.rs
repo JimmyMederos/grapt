@@ -45,6 +45,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::tools_local::FILE_EFFECT_MAX_BYTES;
 use grapt_api::{DogfoodEventHub, SealedPrincipal};
 use grapt_artifact::FilesystemArtifactStore;
 #[cfg(test)]
@@ -60,7 +61,6 @@ use grapt_runtime::{
     GovernedToolRunner, ToolCancellation, ToolExecutionTerminal, ToolRunner,
 };
 use grapt_store::{OsRandomIds, SystemClock};
-use grapt_tools_local::FILE_EFFECT_MAX_BYTES;
 use grapt_types::{
     AgentId, CapabilityId, ClockAuthority, EffectClass, EgressAuthority, EventId,
     FilesystemAuthority, IdAuthority, MessageId, PathIdentity, PermissionId, ProgramIdentity,
@@ -993,9 +993,9 @@ mod effects;
 pub(in crate::dogfood) mod read_history;
 mod skill;
 mod web;
+use crate::tools_local::read_window;
 use delegation::{run_subagent, SubagentArguments};
 use effects::*;
-use grapt_tools_local::read_window;
 
 #[cfg(test)]
 mod tests;

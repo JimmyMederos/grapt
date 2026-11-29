@@ -9,7 +9,7 @@ mod streaming;
 mod text;
 mod update;
 
-pub use parser::{parse_patch, Chunk, Hunk, ParseError, ParsedPatch};
+pub use parser::{parse_patch, Hunk};
 pub use update::updated;
 
 /// Text patch input grammar for providers that support freeform tool input.

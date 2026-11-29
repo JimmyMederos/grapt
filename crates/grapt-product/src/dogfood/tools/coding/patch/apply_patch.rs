@@ -3,7 +3,7 @@
 //! Modified by Grapt: bounded matching and the existing governed patch executor.
 //! Text patch parsing and matching through the existing governed patch path.
 use super::*;
-use grapt_tools_local::patch::{parse_patch, updated, Hunk};
+use crate::tools_local::patch::{parse_patch, updated, Hunk};
 
 pub(super) mod filesystem;
 
@@ -24,7 +24,7 @@ impl ToolArguments for Arguments {
 pub(in crate::dogfood::tools) fn definition() -> grapt_provider::ToolDefinition {
     let mut definition = super::super::super::catalog::tool_definition::<Arguments>(DESCRIPTION);
     definition.input_format = grapt_provider::ToolInputFormat::Text {
-        grammar: grapt_tools_local::patch::GRAMMAR.into(),
+        grammar: crate::tools_local::patch::GRAMMAR.into(),
     };
     definition
 }

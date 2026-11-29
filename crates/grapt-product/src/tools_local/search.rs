@@ -13,8 +13,8 @@ mod list;
 
 pub use list::list;
 
-use crate::filesystem::{is_link, read_bounded, reject_links};
-use crate::FILE_EFFECT_MAX_BYTES;
+use super::filesystem::{is_link, read_bounded, reject_links};
+use super::FILE_EFFECT_MAX_BYTES;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

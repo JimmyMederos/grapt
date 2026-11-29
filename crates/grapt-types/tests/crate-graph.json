@@ -201,7 +201,6 @@
     "grapt-stateengine-ipc",
     "grapt-store",
     "grapt-subagent",
-    "grapt-tools-local",
     "grapt-types",
     "grapt-web",
     "grapt-worktree"
@@ -306,10 +305,6 @@
     "grapt-store",
     "grapt-types"
    ],
-   "dev": []
-  },
-  "grapt-tools-local": {
-   "deps": [],
    "dev": []
   },
   "grapt-tui": {

@@ -2,9 +2,9 @@
 
 use std::path::Path;
 
-use crate::filesystem::{is_link, read_bounded, reject_links};
-use crate::search::OUTPUT_BYTES;
-use crate::FILE_EFFECT_MAX_BYTES;
+use super::filesystem::{is_link, read_bounded, reject_links};
+use super::search::OUTPUT_BYTES;
+use super::FILE_EFFECT_MAX_BYTES;
 
 mod render;
 pub use render::encode_page;

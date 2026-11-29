@@ -11,11 +11,11 @@ mod tests;
 use std::path::{Component, Path, PathBuf};
 
 use super::*;
-pub(super) use grapt_tools_local::filesystem::read_bounded;
-use grapt_tools_local::filesystem::{is_link, reject_links, walk_without_links};
-use grapt_tools_local::read_lines as source_pages;
-use grapt_tools_local::search as discovery;
-use grapt_tools_local::search::{OUTPUT_BYTES, PATH_BYTES, RESULT_LIMIT};
+pub(super) use crate::tools_local::filesystem::read_bounded;
+use crate::tools_local::filesystem::{is_link, reject_links, walk_without_links};
+use crate::tools_local::read_lines as source_pages;
+use crate::tools_local::search as discovery;
+use crate::tools_local::search::{OUTPUT_BYTES, PATH_BYTES, RESULT_LIMIT};
 
 impl ProviderFieldSchema for bool {
     fn provider_schema() -> serde_json::Value {

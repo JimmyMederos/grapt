@@ -75,6 +75,7 @@ grapt-worktree = { path = "../grapt-worktree" }
 base64 = { workspace = true }
 crc32fast = { workspace = true }
 globset = { workspace = true }
+ignore = { version = "=0.4.33", default-features = false }
 # Image viewing: decoder stays behind an exact dependency pin.
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp"] }
 jsonschema = { version = "=0.56.0", default-features = false }
@@ -113,7 +114,6 @@ grapt-stateengine-api = { path = "../grapt-stateengine-api" }
 grapt-stateengine-ipc = { path = "../grapt-stateengine-ipc" }
 grapt-store = { path = "../grapt-store" }
 grapt-subagent = { path = "../grapt-subagent" }
-grapt-tools-local = { path = "../grapt-tools-local" }
 grapt-types = { path = "../grapt-types" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

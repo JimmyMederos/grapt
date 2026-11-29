@@ -28,7 +28,7 @@ mod grants;
 pub(super) use grants::GrantLease;
 mod command;
 mod observed;
-use grapt_tools_local::terminal::output;
+use crate::tools_local::terminal::output;
 mod process;
 #[cfg(windows)]
 pub(super) use process::{launch_path, shell_cwd};
@@ -38,16 +38,16 @@ mod session_stop;
 mod shell_owners;
 mod shell_path;
 #[cfg(windows)]
-use grapt_tools_local::terminal::shim_protocol;
+use crate::tools_local::terminal::shim_protocol;
 #[cfg(windows)]
-pub(super) use grapt_tools_local::terminal::stop;
+pub(super) use crate::tools_local::terminal::stop;
 mod supervise;
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
 pub(super) mod windows_diagnostics;
 #[cfg(windows)]
-use grapt_tools_local::terminal::windows_input;
+use crate::tools_local::terminal::windows_input;
 #[cfg(windows)]
 pub(super) mod windows_job;
 #[cfg(windows)]
@@ -77,7 +77,7 @@ pub(in crate::dogfood) fn exec_description(environment: &shell_environment::Envi
 pub(super) const STDIN_DESCRIPTION: &str = "Poll exec_command or send chars (empty polls). Poll wait 5..300s; write 250..30000ms. Opaque. Pass back exactly the output_cursor from the most recent response to continue; do not add page lengths or compute it. Handles expire on eviction/restart: use history; never rerun. Failed/cancelled input stops process; never replay uncertain input. Windows Ctrl-C stops the owned job without PTY; tty=true sends console Ctrl-C.";
 
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
-pub(super) use grapt_tools_local::terminal::stop::STOP_SETTLE_BOUND;
+pub(super) use crate::tools_local::terminal::STOP_SETTLE_BOUND;
 /// How long a console Ctrl-C may take to end a Windows terminal command
 /// before its job is terminated instead.
 #[cfg(windows)]

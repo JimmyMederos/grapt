@@ -11,11 +11,6 @@
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// How long the supervisor waits for a stopped terminal to be observed
-/// exiting before it settles cleanup as unconfirmed. It outlasts the whole
-/// Windows stop chain (`stop`: stop bound, kill and reap, late report).
-pub const STOP_SETTLE_BOUND: Duration = Duration::from_millis(4000);
-
 /// How long the shim may take, after its shell exits or its job is
 /// terminated, to see the job empty before it reports cleanup unconfirmed.
 pub const CONFIRM_BOUND: Duration = Duration::from_millis(1500);
@@ -146,6 +141,7 @@ impl Stop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools_local::terminal::STOP_SETTLE_BOUND;
 
     #[derive(Default)]
     enum RequestDelivery {
