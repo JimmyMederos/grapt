@@ -1,6 +1,6 @@
 //! Tokio 1.53.1 owns SetConsoleCtrlHandler and its unsafe callback. Its
 //! terminating-event callback stays parked until we exit or Windows' timeout.
-use crate::Event;
+use crate::console::event::Event;
 use std::{
     sync::{mpsc::SyncSender, Arc},
     task::{Context, Poll, Wake, Waker},

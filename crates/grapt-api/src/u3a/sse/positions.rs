@@ -1,9 +1,9 @@
 //! The positions subscriber class (opt-in `positions=1`). Legacy subscribers
 //! keep the single encode and offer path, byte for byte; only this class sees
 //! `id: <epoch>-<seq>` lines, `from` offsets on deltas and `stream.resync`.
-//! The positions themselves live in `grapt-stream`; this encodes the frames.
+//! The positions themselves live in `crate::event_stream`; this encodes the frames.
 use super::*;
-use grapt_stream::positions::{StreamPositions, POSITION_HEADROOM_BYTES};
+use crate::event_stream::positions::{StreamPositions, POSITION_HEADROOM_BYTES};
 use serde::Serialize;
 
 /// The positioned form of one published frame. A delta whose block is

@@ -355,7 +355,7 @@ fn only_the_same_session_running_to_idle_is_a_completion() {
 }
 #[test]
 fn closing_console_never_touches_notification_restore_or_error_sinks() {
-    use grapt_console::{Access, Restore};
+    use crate::console::{Access, Restore};
     use std::{cell::Cell, io};
 
     struct Sink<'a>(&'a Cell<usize>);

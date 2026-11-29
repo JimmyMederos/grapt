@@ -11,8 +11,6 @@ description = "Owns the authenticated HTTP boundary: sealed seat principals, bou
 # say nothing about a crates.io name and an author could otherwise admit their own.
 [dependencies]
 grapt-auth-basic = { path = "../grapt-auth-basic" }
-grapt-stream = { path = "../grapt-stream" }
-grapt-window-lease = { path = "../grapt-window-lease" }
 grapt-schema = { path = "../grapt-schema" }
 grapt-types = { path = "../grapt-types" }
 thiserror = "2"

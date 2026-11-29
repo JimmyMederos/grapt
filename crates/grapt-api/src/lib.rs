@@ -55,6 +55,7 @@ pub mod deadline;
 pub mod directory;
 pub mod dto;
 pub mod error;
+mod event_stream;
 pub mod host;
 pub mod http1;
 pub mod limits;
@@ -63,6 +64,7 @@ pub mod router;
 mod stream;
 pub mod takeover;
 pub mod u3a;
+mod window_lease;
 
 #[cfg(test)]
 mod witness;
@@ -138,14 +140,15 @@ pub use u3a::{
     DogfoodRouteRegistrationError, DtoCodecError, InterruptRequestDto, MessageListQueryDto,
     PageOrderDto, PermissionListResponseDto, PromptRequestDto, PromptResponseDto, PromptText,
     ProvisionalBlock, ProvisionalChange, ProvisionalKind, ProvisionalText, PublishReceipt,
-    ReconcileCounts, ReconcileReason, SandboxWorktreeConfigDataDto,
+    ReconcileCounts, ReconcileReason, ReplayCounts, SandboxWorktreeConfigDataDto,
     SandboxWorktreeConfigRequestDto, SandboxWorktreeConfigResponseDto, SessionActiveResponseDto,
     SessionCreateRequestDto, SessionInfoDto, SessionListApplicationError, SessionListQueryDto,
     SessionLookupApplicationError, SessionMessagesApplicationError, SessionMessagesResponseDto,
     SessionPromptApplicationError, SessionResponseDto, SessionsResponseDto, SseError,
     SseLimitValues, SseLimits, StreamEnd, StreamEndCause, StreamEndObserver, U3aLimitValues,
-    U3aLimits, U3aLimitsError, WindowWatch, WireId, CAPTURE_EVENT_PATH, CAPTURE_PROTOCOL_VERSION,
-    DOGFOOD_EVENT_PATH, DOGFOOD_NON_SSE_ROUTE_COUNT, FROZEN_OPENAPI_SHA256, FROZEN_SCHEMA_BYTES,
-    FROZEN_SCHEMA_COUNT, MAX_SSE_FRAME_BYTES, NAMED_SCHEMA_CODECS, NAMED_SCHEMA_MANIFEST,
-    OPTIONAL_NULLABLE_CARRIERS, U3A_DTO_VERSION, U3A_PRODUCTION_LIMITS,
+    U3aLimits, U3aLimitsError, WindowClaim, WindowWatch, WireId, CAPTURE_EVENT_PATH,
+    CAPTURE_PROTOCOL_VERSION, DOGFOOD_EVENT_PATH, DOGFOOD_NON_SSE_ROUTE_COUNT,
+    FROZEN_OPENAPI_SHA256, FROZEN_SCHEMA_BYTES, FROZEN_SCHEMA_COUNT, MAX_SSE_FRAME_BYTES,
+    NAMED_SCHEMA_CODECS, NAMED_SCHEMA_MANIFEST, OPTIONAL_NULLABLE_CARRIERS, U3A_DTO_VERSION,
+    U3A_PRODUCTION_LIMITS,
 };

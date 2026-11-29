@@ -143,8 +143,8 @@ holds for its replacement and falls back when none arrives.
    window-presence fallback.
 3. The pending grace for turns owed at startup after a restart.
 4. ~~The Unix signal handlers that turn a hangup into a deliberate close~~ —
-   implemented: `grapt-console/src/listener/unix.rs` registers `SIGHUP` and
-   `SIGTERM`, `console/src/lib.rs:63` maps them to `Intent::Close`, and
+   implemented: `crates/grapt-tui/src/console/listener/unix.rs` registers `SIGHUP` and
+   `SIGTERM`, `crates/grapt-tui/src/console/event.rs` maps them to `Intent::Close`, and
    `tui/src/main.rs:271` takes the same path a Windows console close takes.
    Two parts of the original wording need separating.
    - **Redirected stdin** cannot inject an end of file: the input owner opens

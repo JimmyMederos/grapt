@@ -12,7 +12,7 @@
 //! current-thread runtime and hands what it saw to the loop as STATE, never as a
 //! queued event: a close that arrived while an interrupt was unread is still a
 //! close, because nothing between the handler and the loop can discard it.
-use crate::Event;
+use crate::console::event::Event;
 use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},
     mpsc::SyncSender,

@@ -85,9 +85,9 @@ pub(super) struct SubscriberRegistry {
     senders: Vec<SubscriberSender>,
     observations: Vec<std::sync::Weak<ApprovalState>>,
     /// The hub's stream positions, advanced only under this lock.
-    pub(super) positions: grapt_stream::positions::StreamPositions,
+    pub(super) positions: crate::event_stream::positions::StreamPositions,
     /// Every positioned frame offered, for resumes; under the same lock.
-    pub(super) replay: grapt_stream::replay::ReplayRing,
+    pub(super) replay: crate::event_stream::replay::ReplayRing,
 }
 
 impl SubscriberRegistry {
@@ -95,8 +95,8 @@ impl SubscriberRegistry {
         Self {
             senders: Vec::with_capacity(capacity),
             observations: Vec::new(),
-            positions: grapt_stream::positions::StreamPositions::new(),
-            replay: grapt_stream::replay::ReplayRing::default(),
+            positions: crate::event_stream::positions::StreamPositions::new(),
+            replay: crate::event_stream::replay::ReplayRing::default(),
         }
     }
 

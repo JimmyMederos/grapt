@@ -3,7 +3,7 @@
 //! change: one linearization point. Readers and discards take only this lock,
 //! never one a writer holds across a commit. Keyed by identity, a block leaves
 //! only at its own (durable) end.
-use crate::limits::SseError;
+use crate::event_stream::limits::SseError;
 use grapt_types::{MessageId, SessionId};
 
 /// The most live blocks one session's snapshot carries: 16 held finished

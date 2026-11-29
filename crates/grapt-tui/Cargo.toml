@@ -18,7 +18,6 @@ grapt-client = { path = "../grapt-client" }
 grapt-tui-transcript = { path = "../grapt-tui-transcript" }
 grapt-tui-forms = { path = "../grapt-tui-forms" }
 grapt-types = { path = "../grapt-types" }
-grapt-console = { path = "../grapt-console" }
 grapt-api = { path = "../grapt-api" }
 ratatui = { workspace = true, features = ["crossterm"] }
 ratatui-textarea = { workspace = true, features = ["crossterm"] }

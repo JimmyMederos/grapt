@@ -13,7 +13,7 @@ use grapt_types::{MessageId, SessionId};
 /// Live blocks one session can carry: the producer holds up to 16 finished
 /// reasoning blocks uncommitted, beside one open text and one open reasoning
 /// block. One value, shared with the stream's live-block registry.
-pub use grapt_stream::provisional::MAX_PROVISIONAL_BLOCKS;
+pub use crate::event_stream::provisional::MAX_PROVISIONAL_BLOCKS;
 
 string_enum! { pub enum SessionSnapshotProvisionalKindDto {
     Text => "text",

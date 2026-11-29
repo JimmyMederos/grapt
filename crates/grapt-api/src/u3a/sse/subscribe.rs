@@ -1,6 +1,6 @@
 //! Subscribing one HTTP window, fresh or resumed (B3 S3b).
 use super::*;
-use grapt_stream::replay::MAX_BOOTSTRAP_BYTES;
+use crate::event_stream::replay::MAX_BOOTSTRAP_BYTES;
 
 impl DogfoodEventHub {
     /// [`Self::subscribe_window_at`] in either subscriber class. A positions
@@ -112,7 +112,7 @@ impl DogfoodEventHub {
     }
 
     /// Replay-ring diagnostics, without the subscriber lock a publish holds across a commit.
-    pub fn replay_counts(&self) -> grapt_stream::replay::ReplayCounts {
+    pub fn replay_counts(&self) -> crate::event_stream::replay::ReplayCounts {
         self.replay_counts.snapshot()
     }
 }

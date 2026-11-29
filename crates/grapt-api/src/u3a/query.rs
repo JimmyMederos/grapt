@@ -252,7 +252,7 @@ fn retained_sessions(raw: &str) -> Result<Vec<grapt_types::SessionId>, QueryErro
     for part in raw.split(',') {
         let session: grapt_types::SessionId = part.parse().map_err(|_| invalid)?;
         if sessions.contains(&session)
-            || sessions.len() == grapt_window_lease::MAX_RETAINED_SESSIONS
+            || sessions.len() == crate::window_lease::MAX_RETAINED_SESSIONS
         {
             return Err(invalid);
         }

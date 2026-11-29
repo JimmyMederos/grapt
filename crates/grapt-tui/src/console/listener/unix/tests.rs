@@ -11,7 +11,7 @@ use std::{
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 const CASE: &str = "GRAPT_TEST_UNIX_SIGNAL_CASE";
-const CHILD: &str = "listener::unix::signal_tests::signal_child";
+const CHILD: &str = "console::listener::unix::signal_tests::signal_child";
 struct Owned(Child);
 impl Drop for Owned {
     fn drop(&mut self) {

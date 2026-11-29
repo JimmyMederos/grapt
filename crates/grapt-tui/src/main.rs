@@ -12,6 +12,7 @@ mod command_pane;
 mod composer;
 mod config;
 mod connect;
+mod console;
 mod editor;
 mod followups;
 mod gap_notice;
@@ -112,7 +113,7 @@ fn main() -> std::process::ExitCode {
             }
         }
     }
-    let console = grapt_console::Access::default();
+    let console = crate::console::Access::default();
     match Config::parse_args(arguments).and_then(|config| run(config, &console)) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(reason) => {
@@ -138,7 +139,7 @@ fn main() -> std::process::ExitCode {
 fn terminal_lost(
     ui: &mut Ui,
     backend: &Backend,
-    access: &grapt_console::Access,
+    access: &crate::console::Access,
     elapsed: std::time::Duration,
     error: impl std::fmt::Display,
 ) {
@@ -286,19 +287,19 @@ fn after_burst(received: &Commands) -> Result<Vec<Command>, String> {
 
 #[expect(clippy::cognitive_complexity, reason = "legacy")]
 #[expect(clippy::too_many_lines, reason = "legacy")]
-fn run(config: Config, access: &grapt_console::Access) -> Result<(), String> {
+fn run(config: Config, access: &crate::console::Access) -> Result<(), String> {
     let bindings = keybindings::Bindings::load(&config.root)?;
     let preferences = settings::Preferences::load(&config.root)?;
     let pins = sessions::Pins::load(&config.root)?;
     let mut capture =
         grapt_tui_transcript::profile::Capture::from_env().map_err(|e| e.to_string())?;
     let (wake, notification) = mpsc::sync_channel(1);
-    let mut console = grapt_console::Listener::new(wake.clone())?;
+    let mut console = crate::console::Listener::new(wake.clone())?;
     let backend = Backend::start(config.clone(), wake.clone())?;
     #[cfg(windows)]
     let _console_mode = windows_input::Mode::enter(access)?;
     terminal::enable_raw_mode().map_err(|e| e.to_string())?;
-    let _restore = grapt_console::Restore::new(access, io::stdout());
+    let _restore = crate::console::Restore::new(access, io::stdout());
     execute!(
         io::stdout(),
         BeginSynchronizedUpdate,
@@ -306,7 +307,7 @@ fn run(config: Config, access: &grapt_console::Access) -> Result<(), String> {
         EnableBracketedPaste,
         EnableFocusChange,
         crossterm::style::Print("\x1b[?1003h\x1b[?1006h"),
-        crossterm::style::Print(grapt_console::DISABLE_ALTERNATE_SCROLL),
+        crossterm::style::Print(crate::console::DISABLE_ALTERNATE_SCROLL),
         EndSynchronizedUpdate
     )
     .map_err(|e| e.to_string())?;
@@ -349,10 +350,10 @@ fn run(config: Config, access: &grapt_console::Access) -> Result<(), String> {
         grapt_tui_transcript::profile::iteration();
         if let Some(event) = console.poll() {
             match event.intent() {
-                grapt_console::Intent::Interrupt => {
+                crate::console::Intent::Interrupt => {
                     quit::console_interrupt(&mut ui, &backend, input_started.elapsed());
                 }
-                grapt_console::Intent::Close => {
+                crate::console::Intent::Close => {
                     access.close();
                     ui.launch.cancel();
                     ui.quit.close_console(&backend, input_started.elapsed());

@@ -24,24 +24,25 @@ use super::{encode_page, query, U3aLimitValues, U3aLimits, U3A_PRODUCTION_LIMITS
 use grapt_types::CaptureInterest;
 
 mod approvals;
-pub use approvals::ApprovalWatch;
-use approvals::{ApprovalDrop, Approver, SubscriberRegistry};
-pub use grapt_stream::limits::{
+pub use crate::event_stream::limits::{
     SseError, SseLimitValues, SseLimits, MAX_SSE_EVENT_BYTES, MAX_SSE_FRAME_BYTES,
     MAX_SSE_PENDING_EVENTS, MAX_SSE_SUBSCRIBERS,
 };
-use grapt_window_lease::{WindowClaim, WindowWatch};
+use crate::window_lease::{WindowClaim, WindowWatch};
+pub use approvals::ApprovalWatch;
+use approvals::{ApprovalDrop, Approver, SubscriberRegistry};
 pub const DOGFOOD_EVENT_PATH: &str = "/api/event";
-use grapt_window_lease::DEFAULT_CLOSE_GRACE;
+use crate::window_lease::DEFAULT_CLOSE_GRACE;
 mod positions;
-pub use grapt_stream::positions::MAX_POSITIONED_FRAME_BYTES;
+pub use crate::event_stream::positions::MAX_POSITIONED_FRAME_BYTES;
 mod provisional;
 mod subscribe;
-pub use grapt_stream::provisional::{
+pub use crate::event_stream::provisional::{
     ProvisionalBlock, ProvisionalChange, ProvisionalKind, ProvisionalText,
 };
-use grapt_stream::reconciles::ReconcileCounters;
-pub use grapt_stream::reconciles::{ReconcileCounts, ReconcileReason};
+use crate::event_stream::reconciles::ReconcileCounters;
+pub use crate::event_stream::reconciles::{ReconcileCounts, ReconcileReason};
+pub use crate::event_stream::replay::ReplayCounts;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PublishReceipt {
@@ -371,7 +372,7 @@ pub struct DogfoodEventHub {
     /// Live blocks a snapshot may show. Its own lock, taken after the
     /// subscriber lock by a publish and alone by a reader, so no writer that
     /// holds the subscriber lock across a commit can make a snapshot wait.
-    provisional: Mutex<grapt_stream::provisional::ProvisionalRegistry>,
+    provisional: Mutex<crate::event_stream::provisional::ProvisionalRegistry>,
     /// Which Sessions still have a watching window, and the signal a deadline
     /// owner waits on. A window that vanishes cannot announce itself, so its
     /// subscription ending is the only truthful signal.
@@ -379,7 +380,7 @@ pub struct DogfoodEventHub {
     ends: OnceLock<StreamEndObserver>,
     status_hydrator: OnceLock<StatusHydrator>,
     reconciles: ReconcileCounters,
-    replay_counts: Arc<grapt_stream::replay::ReplayCounters>,
+    replay_counts: Arc<crate::event_stream::replay::ReplayCounters>,
     approval_changes: Arc<tokio::sync::watch::Sender<()>>,
 }
 
@@ -413,7 +414,9 @@ impl DogfoodEventHub {
             connected,
             replay_counts: registry.replay.counters(),
             subscribers: Arc::new(Mutex::new(registry)),
-            provisional: Mutex::new(grapt_stream::provisional::ProvisionalRegistry::default()),
+            provisional: Mutex::new(
+                crate::event_stream::provisional::ProvisionalRegistry::default(),
+            ),
             windows: Arc::new(WindowWatch::with_grace(grace)),
             ends: OnceLock::new(),
             status_hydrator: OnceLock::new(),
@@ -567,11 +570,13 @@ impl DogfoodEventHub {
         match &positioned {
             Some(positioned) => {
                 let seq = subscribers.positions.seq();
-                subscribers.replay.push(grapt_stream::replay::ReplayEntry {
-                    seq,
-                    location: location.cloned(),
-                    frame: positioned.clone(),
-                });
+                subscribers
+                    .replay
+                    .push(crate::event_stream::replay::ReplayEntry {
+                        seq,
+                        location: location.cloned(),
+                        frame: positioned.clone(),
+                    });
             }
             // Positions subscribers are ended below; no resume may cross it.
             None => subscribe::replay_barrier(&mut subscribers),

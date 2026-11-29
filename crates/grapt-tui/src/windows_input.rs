@@ -8,13 +8,13 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 /// Keep console mode changes on the UI thread so shutdown cannot race a
 /// reader that enables VT input after the terminal has already been restored.
 pub struct Mode<'a> {
-    access: &'a grapt_console::Access,
+    access: &'a crate::console::Access,
     console: ConsoleMode,
     original: u32,
 }
 
 impl<'a> Mode<'a> {
-    pub fn enter(access: &'a grapt_console::Access) -> Result<Self, String> {
+    pub fn enter(access: &'a crate::console::Access) -> Result<Self, String> {
         let handle = Handle::new(HandleType::InputHandle).map_err(|e| e.to_string())?;
         let console = ConsoleMode::from(handle);
         let original = console.mode().map_err(|e| e.to_string())?;
@@ -292,7 +292,7 @@ mod tests {
             ConsoleMode::from(Handle::new(HandleType::InputHandle).map_err(|e| e.to_string())?);
         let original = console.mode().map_err(|e| e.to_string())?;
         {
-            let access = grapt_console::Access::default();
+            let access = crate::console::Access::default();
             let _mode = Mode::enter(&access)?;
             crossterm::terminal::enable_raw_mode().map_err(|e| e.to_string())?;
             let active = console.mode().map_err(|e| e.to_string())?;

@@ -72,8 +72,9 @@ mod operations;
 mod permission;
 #[path = "vocabulary/permission_preview.rs"]
 mod permission_preview;
-pub use grapt_window_lease::{
-    CloseRegistry, WindowId, WindowWatch, DEFAULT_CLOSE_GRACE, MAX_RETAINED_SESSIONS, STALL_TICK,
+pub use crate::window_lease::{
+    CloseRegistry, WindowClaim, WindowId, WindowWatch, DEFAULT_CLOSE_GRACE, MAX_RETAINED_SESSIONS,
+    STALL_TICK,
 };
 mod query;
 mod routes;
@@ -165,7 +166,8 @@ pub use session::*;
 pub use sse::{
     register_dogfood_event_route, ApprovalWatch, DogfoodEventHub, DogfoodEventSubscription,
     ProvisionalBlock, ProvisionalChange, ProvisionalKind, ProvisionalText, PublishReceipt,
-    ReconcileCounts, ReconcileReason, SseError, SseLimitValues, SseLimits, StatusHydrator,
-    StreamEnd, StreamEndCause, StreamEndObserver, DOGFOOD_EVENT_PATH, MAX_POSITIONED_FRAME_BYTES,
-    MAX_SSE_EVENT_BYTES, MAX_SSE_FRAME_BYTES, MAX_SSE_PENDING_EVENTS, MAX_SSE_SUBSCRIBERS,
+    ReconcileCounts, ReconcileReason, ReplayCounts, SseError, SseLimitValues, SseLimits,
+    StatusHydrator, StreamEnd, StreamEndCause, StreamEndObserver, DOGFOOD_EVENT_PATH,
+    MAX_POSITIONED_FRAME_BYTES, MAX_SSE_EVENT_BYTES, MAX_SSE_FRAME_BYTES, MAX_SSE_PENDING_EVENTS,
+    MAX_SSE_SUBSCRIBERS,
 };

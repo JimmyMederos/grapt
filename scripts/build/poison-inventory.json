@@ -4940,7 +4940,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-stream/src/reconciles.rs",
+   "file": "crates/grapt-api/src/event_stream/reconciles.rs",
    "line": 39,
    "function": "record",
    "guard": "self.0",
@@ -4957,7 +4957,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-stream/src/reconciles.rs",
+   "file": "crates/grapt-api/src/event_stream/reconciles.rs",
    "line": 52,
    "function": "snapshot",
    "guard": "self.0",
@@ -4974,7 +4974,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-stream/src/replay.rs",
+   "file": "crates/grapt-api/src/event_stream/replay.rs",
    "line": 98,
    "function": "update",
    "guard": "self.0",
@@ -4991,7 +4991,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-stream/src/replay.rs",
+   "file": "crates/grapt-api/src/event_stream/replay.rs",
    "line": 106,
    "function": "snapshot",
    "guard": "self.0",
@@ -5198,7 +5198,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-window-lease/src/lib.rs",
+   "file": "crates/grapt-api/src/window_lease.rs",
    "line": 357,
    "function": "with_registry",
    "guard": "self.registry",

@@ -180,14 +180,14 @@
     },
     {
       "id": "IPR16",
-      "package": "grapt-product",
-      "test_target": "integration",
-      "test": "grapt_product_dependencies_are_exactly_the_wiring_set",
+      "package": "grapt-types",
+      "test_target": "crate_graph",
+      "test": "workspace_dependencies_match_the_reviewed_graph",
       "file": "crates/grapt-product/Cargo.toml",
       "old": "grapt-api = { path = \"../grapt-api\" }",
-      "new": "grapt-api = { path = \"../grapt-api\" }\ngrapt-stream = { path = \"../grapt-stream\" }",
-      "red": "grapt-product dependency set drifted",
-      "repin_note": "Final current-canonical composition makes grapt-permission a legitimate product dependency while preserving the accepted provider wiring, so the former resurrection became a duplicate manifest key that Cargo refused before the owned dependency-direction witness ran. grapt-stream is a live workspace library outside the exact product wiring set, so this mutation reaches and kills the named architecture gate. Retained r3 adds external Git identity dependencies before grapt-api; anchor the exact dependency row so the same forbidden workspace edge still reaches the witness. The bait was retargeted from the removed grapt-campaign crate to grapt-stream, which does not depend on the product and adds nothing new to compile."
+      "new": "grapt-api = { path = \"../grapt-api\" }\ngrapt-fault-harness = { path = \"../grapt-fault-harness\" }",
+      "red": "grapt-product: new deps edge to grapt-fault-harness",
+      "repin_note": "Final current-canonical composition makes grapt-permission a legitimate product dependency while preserving the accepted provider wiring, so the former resurrection became a duplicate manifest key that Cargo refused before the owned dependency-direction witness ran. grapt-fault-harness is a live workspace library outside the exact product wiring set, so this mutation reaches and kills the named architecture gate. Retained r3 adds external Git identity dependencies before grapt-api; anchor the exact dependency row so the same forbidden workspace edge still reaches the witness. The bait was retargeted from the folded grapt-stream crate to grapt-fault-harness, which does not depend on the product and adds nothing new to compile."
     },
     {
       "id": "IPR17",
@@ -241,14 +241,14 @@
     },
     {
       "id": "IPR21",
-      "package": "grapt-product",
-      "test_target": "integration",
-      "test": "grapt_product_dependencies_are_exactly_the_wiring_set",
+      "package": "grapt-types",
+      "test_target": "crate_graph",
+      "test": "workspace_dependencies_match_the_reviewed_graph",
       "file": "crates/grapt-product/Cargo.toml",
       "old": "[target.'cfg(windows)'.dependencies]\n",
-      "new": "[target.'cfg(windows)'.dependencies]\ngrapt-stream = { path = \"../grapt-stream\" }\n",
-      "red": "grapt-product dependency set drifted",
-      "repin_note": "The dependency gate intentionally compares an effective identity set, so repeating an allowed identity in a target mirror is observationally equivalent and survives. Final current-canonical composition admits grapt-permission; out-of-set grapt-stream preserves IPR21's target-specific-table traversal law while making the resurrection observable. The bait was retargeted from the removed grapt-campaign crate to grapt-stream, which does not depend on the product and adds nothing new to compile. The product manifest now carries its own cfg(windows) dependency table, so the bait row is added inside that table rather than as a second copy of its header."
+      "new": "[target.'cfg(windows)'.dependencies]\ngrapt-fault-harness = { path = \"../grapt-fault-harness\" }\n",
+      "red": "grapt-product: new deps edge to grapt-fault-harness",
+      "repin_note": "The dependency gate intentionally compares an effective identity set, so repeating an allowed identity in a target mirror is observationally equivalent and survives. Final current-canonical composition admits grapt-permission; out-of-set grapt-fault-harness preserves IPR21's target-specific-table traversal law while making the resurrection observable. The bait was retargeted from the folded grapt-stream crate to grapt-fault-harness, which does not depend on the product and adds nothing new to compile. The product manifest now carries its own cfg(windows) dependency table, so the bait row is added inside that table rather than as a second copy of its header."
     },
     {
       "id": "IPR22",

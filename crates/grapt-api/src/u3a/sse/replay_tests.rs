@@ -228,7 +228,7 @@ async fn a_legacy_subscriber_naming_an_id_is_never_resumed() -> TestResult {
     );
     assert_eq!(
         hub.replay_counts(),
-        grapt_stream::replay::ReplayCounts::default()
+        crate::event_stream::replay::ReplayCounts::default()
     );
     Ok(())
 }

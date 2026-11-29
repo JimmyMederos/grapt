@@ -11,7 +11,7 @@
 //! subscriber (an invalidation, a reconcile, a shutdown, or a frame that could
 //! not be positioned): no resume may cross it, because no uninterrupted
 //! subscriber survived it either.
-use bytes::Bytes;
+use axum::body::Bytes;
 use grapt_types::LocationRef;
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -259,6 +259,7 @@ impl ReplayRing {
         Ok(batch)
     }
 
+    #[cfg(test)]
     pub fn counts(&self) -> ReplayCounts {
         self.counts.snapshot()
     }

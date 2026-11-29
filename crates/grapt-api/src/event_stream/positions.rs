@@ -1,8 +1,8 @@
 //! The hub's stream positions (`id: <epoch>-<seq>`) for the opt-in positions
 //! subscriber class. The API encodes the frames this stamps; legacy
 //! subscribers never see a position.
-use crate::limits::{SseError, MAX_SSE_FRAME_BYTES};
-use bytes::Bytes;
+use crate::event_stream::limits::{SseError, MAX_SSE_FRAME_BYTES};
+use axum::body::Bytes;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Room a positioned frame takes past the legacy bounds, once for its JSON (a
