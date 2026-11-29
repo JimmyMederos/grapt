@@ -52,7 +52,6 @@ impl Decoder {
             sink.fail(Failure::InvalidProviderOutput, reason);
         }
     }
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn event(&mut self, value: &Value, sink: &mut DecodeSink<'_>) -> Result<(), &'static str> {
         let kind = value["type"]
             .as_str()
@@ -136,107 +135,123 @@ impl Decoder {
                         .ok_or("Cohere tool plan is malformed")?,
                 );
             }
-            "tool-call-start" => {
-                if self.tool.is_some() || self.content.is_some() || self.calls.len() >= 16 {
-                    return Err("Cohere tool opening exceeds its bound or overlaps content");
-                }
-                sink.close_reasoning();
-                let call = &delta["tool_calls"];
-                if call["type"] != "function" {
-                    return Err("Cohere tool call type is unsupported");
-                }
-                let id = call["id"]
-                    .as_str()
-                    .filter(|id| id.len() <= 256)
-                    .ok_or("Cohere call identity is malformed")?;
-                let typed =
-                    grapt_types::ToolCallId::new(id).ok_or("Cohere call identity is invalid")?;
-                if !self.calls.insert(id.to_owned()) {
-                    return Err("Cohere repeated a tool identity");
-                }
-                let name = call["function"]["name"]
-                    .as_str()
-                    .and_then(|name| self.names.get(name))
-                    .ok_or("Cohere called an unoffered function")?;
-                let arguments = call["function"]["arguments"]
-                    .as_str()
-                    .filter(|text| text.len() <= MAX_TOOL_INPUT_BYTES)
-                    .ok_or("Cohere initial tool arguments are malformed")?;
-                self.tool = Some((index(value)?, id.to_owned(), arguments.to_owned()));
-                sink.tool_input_opened(id, typed, name, ToolExecution::Local);
-            }
-            "tool-call-delta" => {
-                let (held, _, arguments) = self
-                    .tool
-                    .as_mut()
-                    .ok_or("Cohere tool delta has no opening")?;
-                check_index(*held, index(value)?)?;
-                let text = delta["tool_calls"]["function"]["arguments"]
-                    .as_str()
-                    .ok_or("Cohere tool delta is malformed")?;
-                if text.len() > MAX_TOOL_INPUT_BYTES.saturating_sub(arguments.len()) {
-                    return Err("Cohere tool arguments exceed their byte bound");
-                }
-                arguments.push_str(text);
-            }
-            "tool-call-end" => {
-                let (held, id, arguments) =
-                    self.tool.take().ok_or("Cohere tool close has no opening")?;
-                check_index(held, index(value)?)?;
-                let arguments = if arguments.trim().is_empty() {
-                    "{}"
-                } else {
-                    arguments.as_str()
-                };
-                let parsed: Value = serde_json::from_str(arguments)
-                    .map_err(|_| "Cohere tool arguments are not JSON")?;
-                if !parsed.is_object() && !parsed.is_null() {
-                    return Err("Cohere tool arguments must be an object");
-                }
-                // Cohere uses null or empty arguments for parameterless functions.
-                sink.tool_input_delta(&id, if parsed.is_null() { "{}" } else { arguments });
-                sink.tool_input_closed(&id);
-            }
-            "message-end" => {
-                if self.tool.is_some() || self.content.is_some() {
-                    return Err("Cohere finished with an open block");
-                }
-                sink.close_reasoning();
-                let usage = match crate::usage::cohere::normalize_cohere_usage(&value["delta"]) {
-                    Ok(value) => value,
-                    Err(error) => {
-                        sink.invalid_usage(error);
-                        None
-                    }
-                };
-                let finish = match value["delta"]["finish_reason"].as_str() {
-                    Some("COMPLETE" | "STOP_SEQUENCE") if !self.calls.is_empty() => {
-                        FinishReason::ToolCalls
-                    }
-                    Some("COMPLETE" | "STOP_SEQUENCE") => FinishReason::Stop,
-                    Some("TOOL_CALL") if !self.calls.is_empty() => FinishReason::ToolCalls,
-                    Some("MAX_TOKENS") => FinishReason::Length,
-                    Some("TIMEOUT") => {
-                        sink.fail(
-                            Failure::ProviderInternal { retry_after: None },
-                            "Cohere generation exceeded its time limit",
-                        );
-                        return Ok(());
-                    }
-                    Some("ERROR") => {
-                        sink.fail(
-                            Failure::ProviderInternal { retry_after: None },
-                            "Cohere ended with an error",
-                        );
-                        return Ok(());
-                    }
-                    _ => return Err("Cohere finish reason is absent or unsupported"),
-                };
-                sink.terminal(finish, usage);
-            }
+            "tool-call-start" => self.start_tool(value, delta, sink)?,
+            "tool-call-delta" => self.tool_delta(value, delta)?,
+            "tool-call-end" => self.end_tool(value, sink)?,
+            "message-end" => self.finish_message(value, sink)?,
             // RAG citation metadata and diagnostics are observable as unmodeled events.
             _ => sink.unmodeled(),
         }
+        Ok(())
+    }
+    fn start_tool(
+        &mut self,
+        value: &Value,
+        delta: &Value,
+        sink: &mut DecodeSink<'_>,
+    ) -> Result<(), &'static str> {
+        if self.tool.is_some() || self.content.is_some() || self.calls.len() >= 16 {
+            return Err("Cohere tool opening exceeds its bound or overlaps content");
+        }
+        sink.close_reasoning();
+        let call = &delta["tool_calls"];
+        if call["type"] != "function" {
+            return Err("Cohere tool call type is unsupported");
+        }
+        let id = call["id"]
+            .as_str()
+            .filter(|id| id.len() <= 256)
+            .ok_or("Cohere call identity is malformed")?;
+        let typed = grapt_types::ToolCallId::new(id).ok_or("Cohere call identity is invalid")?;
+        if !self.calls.insert(id.to_owned()) {
+            return Err("Cohere repeated a tool identity");
+        }
+        let name = call["function"]["name"]
+            .as_str()
+            .and_then(|name| self.names.get(name))
+            .ok_or("Cohere called an unoffered function")?;
+        let arguments = call["function"]["arguments"]
+            .as_str()
+            .filter(|text| text.len() <= MAX_TOOL_INPUT_BYTES)
+            .ok_or("Cohere initial tool arguments are malformed")?;
+        self.tool = Some((index(value)?, id.to_owned(), arguments.to_owned()));
+        sink.tool_input_opened(id, typed, name, ToolExecution::Local);
+        Ok(())
+    }
+
+    fn tool_delta(&mut self, value: &Value, delta: &Value) -> Result<(), &'static str> {
+        let (held, _, arguments) = self
+            .tool
+            .as_mut()
+            .ok_or("Cohere tool delta has no opening")?;
+        check_index(*held, index(value)?)?;
+        let text = delta["tool_calls"]["function"]["arguments"]
+            .as_str()
+            .ok_or("Cohere tool delta is malformed")?;
+        if text.len() > MAX_TOOL_INPUT_BYTES.saturating_sub(arguments.len()) {
+            return Err("Cohere tool arguments exceed their byte bound");
+        }
+        arguments.push_str(text);
+        Ok(())
+    }
+
+    fn end_tool(&mut self, value: &Value, sink: &mut DecodeSink<'_>) -> Result<(), &'static str> {
+        let (held, id, arguments) = self.tool.take().ok_or("Cohere tool close has no opening")?;
+        check_index(held, index(value)?)?;
+        let arguments = if arguments.trim().is_empty() {
+            "{}"
+        } else {
+            arguments.as_str()
+        };
+        let parsed: Value =
+            serde_json::from_str(arguments).map_err(|_| "Cohere tool arguments are not JSON")?;
+        if !parsed.is_object() && !parsed.is_null() {
+            return Err("Cohere tool arguments must be an object");
+        }
+        // Cohere uses null or empty arguments for parameterless functions.
+        sink.tool_input_delta(&id, if parsed.is_null() { "{}" } else { arguments });
+        sink.tool_input_closed(&id);
+        Ok(())
+    }
+
+    fn finish_message(
+        &mut self,
+        value: &Value,
+        sink: &mut DecodeSink<'_>,
+    ) -> Result<(), &'static str> {
+        if self.tool.is_some() || self.content.is_some() {
+            return Err("Cohere finished with an open block");
+        }
+        sink.close_reasoning();
+        let usage = match crate::usage::cohere::normalize_cohere_usage(&value["delta"]) {
+            Ok(value) => value,
+            Err(error) => {
+                sink.invalid_usage(error);
+                None
+            }
+        };
+        let finish = match value["delta"]["finish_reason"].as_str() {
+            Some("COMPLETE" | "STOP_SEQUENCE") if !self.calls.is_empty() => FinishReason::ToolCalls,
+            Some("COMPLETE" | "STOP_SEQUENCE") => FinishReason::Stop,
+            Some("TOOL_CALL") if !self.calls.is_empty() => FinishReason::ToolCalls,
+            Some("MAX_TOKENS") => FinishReason::Length,
+            Some("TIMEOUT") => {
+                sink.fail(
+                    Failure::ProviderInternal { retry_after: None },
+                    "Cohere generation exceeded its time limit",
+                );
+                return Ok(());
+            }
+            Some("ERROR") => {
+                sink.fail(
+                    Failure::ProviderInternal { retry_after: None },
+                    "Cohere ended with an error",
+                );
+                return Ok(());
+            }
+            _ => return Err("Cohere finish reason is absent or unsupported"),
+        };
+        sink.terminal(finish, usage);
         Ok(())
     }
 }

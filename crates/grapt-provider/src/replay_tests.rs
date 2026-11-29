@@ -623,7 +623,6 @@ fn advertised_request_effort_preserves_signatures_without_guessing_a_default(
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn changed_compaction_effort_requires_a_supported_fresh_control_before_user_input(
 ) -> Result<(), Box<dyn std::error::Error>> {
     for case in [
@@ -637,54 +636,7 @@ fn changed_compaction_effort_requires_a_supported_fresh_control_before_user_inpu
         "image-fresh",
         "image-late",
     ] {
-        let ProviderRequest::OpenAiResponses(base) =
-            crate::transport::fixtures::responses_request()
-        else {
-            return Err("Responses fixture".into());
-        };
-        let request = ProviderRequest::ChatGptCodex(crate::ChatGptCodexRequest {
-            model: base.model,
-            input: vec![],
-            prompt_cache_key: None,
-            tools: vec![],
-            web_search: None,
-            tool_choice: None,
-            reasoning: crate::CodexReasoning {
-                effort: crate::EffortPolicy {
-                    mode: if case == "request" {
-                        crate::EffortMode::Request
-                    } else {
-                        crate::EffortMode::Chronological
-                    },
-                    default: if case == "unknown" {
-                        None
-                    } else {
-                        Some(crate::ReasoningEffort::High)
-                    },
-                },
-                ..Default::default()
-            },
-            turn: Default::default(),
-        });
-        let mut input = input(
-            "effort-compaction",
-            "http://127.0.0.1:1",
-            ProtocolFamily::ChatGptCodex,
-            request,
-        );
-        let binding = ReplayBinding::for_compaction(&input.replay_coordinates())
-            .ok_or("compaction binding")?;
-        let state = compaction_state(
-            &serde_json::json!({"type":"compaction","id":"cmp_effort","encrypted_content":"COMPACTED"}),
-            &binding,
-        );
-        let selected = input.request.model();
-        let replay = ProviderReplay::restore(
-            selected.provider().clone(),
-            selected.model().clone(),
-            Some(grapt_types::ModelVariantId::new("low").ok_or("effort")?),
-            std::str::from_utf8(state.capture_bytes().ok_or("compaction state")?)?,
-        )?;
+        let (mut input, replay) = effort_compaction_input(case)?;
         let ProviderRequest::ChatGptCodex(request) = &mut input.request else {
             return Err("Codex fixture".into());
         };
@@ -736,6 +688,59 @@ fn changed_compaction_effort_requires_a_supported_fresh_control_before_user_inpu
         );
     }
     Ok(())
+}
+
+fn effort_compaction_input(
+    case: &str,
+) -> Result<(crate::AttemptInput, ProviderReplay), Box<dyn std::error::Error>> {
+    let ProviderRequest::OpenAiResponses(base) = crate::transport::fixtures::responses_request()
+    else {
+        return Err("Responses fixture".into());
+    };
+    let request = ProviderRequest::ChatGptCodex(crate::ChatGptCodexRequest {
+        model: base.model,
+        input: vec![],
+        prompt_cache_key: None,
+        tools: vec![],
+        web_search: None,
+        tool_choice: None,
+        reasoning: crate::CodexReasoning {
+            effort: crate::EffortPolicy {
+                mode: if case == "request" {
+                    crate::EffortMode::Request
+                } else {
+                    crate::EffortMode::Chronological
+                },
+                default: if case == "unknown" {
+                    None
+                } else {
+                    Some(crate::ReasoningEffort::High)
+                },
+            },
+            ..Default::default()
+        },
+        turn: Default::default(),
+    });
+    let input = input(
+        "effort-compaction",
+        "http://127.0.0.1:1",
+        ProtocolFamily::ChatGptCodex,
+        request,
+    );
+    let binding =
+        ReplayBinding::for_compaction(&input.replay_coordinates()).ok_or("compaction binding")?;
+    let state = compaction_state(
+        &serde_json::json!({"type":"compaction","id":"cmp_effort","encrypted_content":"COMPACTED"}),
+        &binding,
+    );
+    let selected = input.request.model();
+    let replay = ProviderReplay::restore(
+        selected.provider().clone(),
+        selected.model().clone(),
+        Some(grapt_types::ModelVariantId::new("low").ok_or("effort")?),
+        std::str::from_utf8(state.capture_bytes().ok_or("compaction state")?)?,
+    )?;
+    Ok((input, replay))
 }
 
 #[test]

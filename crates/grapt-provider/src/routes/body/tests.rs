@@ -661,11 +661,17 @@ fn the_compatible_body_uses_max_tokens_and_asks_for_usage() {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn each_family_emits_its_own_tool_shape() {
     // A shared tool shape would be accepted as JSON by all three and understood
     // by at most one. These are the three real shapes.
 
+    assert_responses_tool_shape();
+    assert_anthropic_tool_shape();
+    assert_compatible_tool_shape();
+    assert_optional_tool_description();
+}
+
+fn assert_responses_tool_shape() {
     // Responses: flat, `parameters`.
     let responses = ProviderRequest::OpenAiResponses(OpenAiResponsesRequest {
         model: model("openai", "gpt-5"),
@@ -691,7 +697,9 @@ fn each_family_emits_its_own_tool_shape() {
         tools[0].get("function").is_none(),
         "the Responses shape is flat, not nested"
     );
+}
 
+fn assert_anthropic_tool_shape() {
     // Anthropic: `input_schema`, no `type`.
     let anthropic = ProviderRequest::AnthropicMessages(AnthropicMessagesRequest {
         web_search: None,
@@ -725,7 +733,9 @@ fn each_family_emits_its_own_tool_shape() {
             .and_then(|v| v.as_str()),
         Some("any")
     );
+}
 
+fn assert_compatible_tool_shape() {
     // Chat completions: nested under `function`.
     let compat = ProviderRequest::OpenAiCompatible(OpenAiCompatibleRequest {
         reasoning_replay: Default::default(),
@@ -761,7 +771,9 @@ fn each_family_emits_its_own_tool_shape() {
             .and_then(|v| v.as_str()),
         Some("read_file")
     );
+}
 
+fn assert_optional_tool_description() {
     let codex = ProviderRequest::ChatGptCodex(ChatGptCodexRequest {
         model: model("openai", "gpt-5-codex"),
         input: vec![user("Hi").into()],

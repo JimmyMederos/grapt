@@ -29,7 +29,6 @@ fn images(contents: &mut Vec<Value>, images: &InputImages) {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn project(
     input: &[Item],
     selected_model: &str,
@@ -37,19 +36,8 @@ pub(super) fn project(
     let mut contents = Vec::new();
     let mut system = Vec::new();
     let mut names = BTreeMap::new();
-    let mut native_calls = BTreeMap::new();
+    let native_calls = native_calls(input)?;
     let mut boundary = false;
-    for item in input {
-        if let Item::ProviderReplay(replay) = item {
-            if let Some(part) = replay.gemini_part() {
-                if let Some(id) = part["functionCall"]["id"].as_str() {
-                    if native_calls.insert(id, part).is_some() {
-                        return Err("duplicate Gemini call replay");
-                    }
-                }
-            }
-        }
-    }
     for item in input {
         match item {
             Item::AssistantResponseStart => {
@@ -102,29 +90,12 @@ pub(super) fn project(
                 let args = typed.unwrap_or_else(|| arguments.object_value());
                 let function =
                     json!({"id":call.as_str(),"name":super::wire_name(tool.as_str()),"args":args});
-                let part = if let Some(native) = native_calls.get(call.as_str()) {
-                    // The native part carries the provider's own arguments. When
-                    // the typed arguments had to be replaced, only the call's
-                    // identity can agree.
-                    let agrees = if replaced {
-                        native["functionCall"]["id"] == function["id"]
-                            && native["functionCall"]["name"] == function["name"]
-                    } else {
-                        native["functionCall"] == function
-                    };
-                    if !agrees {
-                        return Err("Gemini native and typed call disagree");
-                    }
-                    (*native).clone()
-                } else {
-                    let mut part = json!({"functionCall":function});
-                    // Google documents this sentinel for imported/cross-model tool history
-                    // whose original signature is unavailable; live signatures are retained.
-                    if selected_model.starts_with("gemini-3") {
-                        part["thoughtSignature"] = json!("skip_thought_signature_validator");
-                    }
-                    part
-                };
+                let part = call_part(
+                    native_calls.get(call.as_str()).copied(),
+                    function,
+                    replaced,
+                    selected_model,
+                )?;
                 if names
                     .insert(call.as_str(), super::wire_name(tool.as_str()))
                     .is_some()
@@ -133,41 +104,99 @@ pub(super) fn project(
                 }
                 model(&mut contents, &mut boundary, part);
             }
-            Item::ToolOutput {
-                call,
-                output,
-                is_error,
-            } => {
-                let name = names
-                    .get(call.as_str())
-                    .ok_or("Gemini result has no call")?;
-                let response = if *is_error {
-                    json!({"error":output.as_str()})
-                } else {
-                    json!({"output":output.as_str()})
-                };
-                push(
-                    &mut contents,
-                    "user",
-                    json!({"functionResponse":{"id":call.as_str(),"name":name,"response":response}}),
-                );
-            }
-            Item::ImageToolOutput {
-                call,
-                output,
-                images: media,
-            } => {
-                let name = names
-                    .get(call.as_str())
-                    .ok_or("Gemini image result has no call")?;
-                push(
-                    &mut contents,
-                    "user",
-                    json!({"functionResponse":{"id":call.as_str(),"name":name,"response":{"output":output.as_str()}}}),
-                );
-                images(&mut contents, media);
+            Item::ToolOutput { .. } | Item::ImageToolOutput { .. } => {
+                project_result(item, &names, &mut contents)?;
             }
         }
     }
     Ok((contents, system))
+}
+
+fn native_calls(input: &[Item]) -> Result<BTreeMap<&str, &Value>, &'static str> {
+    let mut native_calls = BTreeMap::new();
+    for item in input {
+        if let Item::ProviderReplay(replay) = item {
+            if let Some(part) = replay.gemini_part() {
+                if let Some(id) = part["functionCall"]["id"].as_str() {
+                    if native_calls.insert(id, part).is_some() {
+                        return Err("duplicate Gemini call replay");
+                    }
+                }
+            }
+        }
+    }
+    Ok(native_calls)
+}
+
+fn call_part(
+    native: Option<&Value>,
+    function: Value,
+    replaced: bool,
+    selected_model: &str,
+) -> Result<Value, &'static str> {
+    if let Some(native) = native {
+        // The native part carries the provider's own arguments. When
+        // the typed arguments had to be replaced, only the call's
+        // identity can agree.
+        let agrees = if replaced {
+            native["functionCall"]["id"] == function["id"]
+                && native["functionCall"]["name"] == function["name"]
+        } else {
+            native["functionCall"] == function
+        };
+        if !agrees {
+            return Err("Gemini native and typed call disagree");
+        }
+        Ok(native.clone())
+    } else {
+        let mut part = json!({"functionCall":function});
+        // Google documents this sentinel for imported/cross-model tool history
+        // whose original signature is unavailable; live signatures are retained.
+        if selected_model.starts_with("gemini-3") {
+            part["thoughtSignature"] = json!("skip_thought_signature_validator");
+        }
+        Ok(part)
+    }
+}
+
+fn project_result(
+    item: &Item,
+    names: &BTreeMap<&str, String>,
+    contents: &mut Vec<Value>,
+) -> Result<(), &'static str> {
+    let (call, response, media, missing_call) = match item {
+        Item::ToolOutput {
+            call,
+            output,
+            is_error,
+        } => {
+            let response = if *is_error {
+                json!({"error":output.as_str()})
+            } else {
+                json!({"output":output.as_str()})
+            };
+            (call, response, None, "Gemini result has no call")
+        }
+        Item::ImageToolOutput {
+            call,
+            output,
+            images,
+        } => (
+            call,
+            json!({"output":output.as_str()}),
+            Some(images),
+            "Gemini image result has no call",
+        ),
+        _ => return Err("Gemini expected a tool result"),
+    };
+    let name = names.get(call.as_str()).ok_or(missing_call)?;
+    push(
+        contents,
+        "user",
+        json!({"functionResponse":{"id":call.as_str(),"name":name,"response":response}}),
+    );
+    if let Some(media) = media {
+        images(contents, media);
+    }
+    Ok(())
 }

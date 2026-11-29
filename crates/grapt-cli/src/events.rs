@@ -127,33 +127,8 @@ pub enum AdvisoryError {
 }
 
 impl AdvisoryEvent {
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn decode_sse(frame: &[u8], limits: CliLimits) -> Result<Self, AdvisoryError> {
-        let maximum = limits.values().sse_frame_bytes;
-        if frame.is_empty() || frame.len() > maximum {
-            return Err(AdvisoryError::FrameBound { maximum });
-        }
-        let text = core::str::from_utf8(frame).map_err(|_| AdvisoryError::FrameEnvelope)?;
-        let mut event_line = None;
-        let mut data_line = None;
-        for raw in text.trim_end_matches(['\r', '\n']).split('\n') {
-            let line = raw.trim_end_matches('\r');
-            if let Some(value) = line.strip_prefix("event: ") {
-                if event_line.replace(value).is_some() {
-                    return Err(AdvisoryError::FrameEnvelope);
-                }
-            } else if let Some(value) = line.strip_prefix("data: ") {
-                if data_line.replace(value).is_some() {
-                    return Err(AdvisoryError::FrameEnvelope);
-                }
-            } else {
-                return Err(AdvisoryError::FrameEnvelope);
-            }
-        }
-        if event_line != Some("message") {
-            return Err(AdvisoryError::FrameEnvelope);
-        }
-        let data = data_line.ok_or(AdvisoryError::FrameEnvelope)?;
+        let data = frame_data(frame, limits)?;
         let wire: WireEvent =
             serde_json::from_str(data).map_err(|_| AdvisoryError::EventEnvelope)?;
         // Scoped catalog hints use the same closed envelope. Validate its
@@ -169,43 +144,7 @@ impl AdvisoryEvent {
         {
             return Err(AdvisoryError::EventIdentity);
         }
-        let durable_kind = match wire.kind.as_str() {
-            "server.connected"
-            | "session.reasoning.delta"
-            | "session.text.delta"
-            | "session.usage.updated"
-            | "session.tool.progress"
-            | "websearch.updated" => false,
-            "permission.asked"
-            | "permission.replied"
-            | "form.created"
-            | "form.replied"
-            | "form.cancelled"
-            | "form.suspended"
-            | "session.model.selected"
-            | "session.agent.selected"
-            | "session.subagent-model.selected"
-            | "session.subagent-model.cleared"
-            | "session.input.admitted"
-            | "session.input.promoted"
-            | "session.step.started"
-            | "session.reasoning.started"
-            | "session.reasoning.ended"
-            | "session.text.started"
-            | "session.text.ended"
-            | "session.tool.input.started"
-            | "session.tool.called"
-            | "session.tool.success"
-            | "session.tool.failed"
-            | "session.execution.started"
-            | "session.execution.succeeded"
-            | "session.execution.failed"
-            | "session.execution.interrupted"
-            // Published whenever any compaction commits, automatic or
-            // requested; refusing it ended every ACP turn that compacted.
-            | "session.compaction.ended" => true,
-            _ => return Err(AdvisoryError::EventKind),
-        };
+        let durable_kind = is_durable_kind(&wire.kind)?;
         let (created, durable) = match (wire.kind.as_str(), wire.created, wire.durable) {
             ("server.connected", Presence::Missing, Presence::Missing) => (None, None),
             (_, Presence::Value(created), Presence::Value(durable)) if durable_kind => (
@@ -296,6 +235,74 @@ impl AdvisoryEvent {
             })
             .transpose()
     }
+}
+
+fn frame_data(frame: &[u8], limits: CliLimits) -> Result<&str, AdvisoryError> {
+    let maximum = limits.values().sse_frame_bytes;
+    if frame.is_empty() || frame.len() > maximum {
+        return Err(AdvisoryError::FrameBound { maximum });
+    }
+    let text = core::str::from_utf8(frame).map_err(|_| AdvisoryError::FrameEnvelope)?;
+    let mut event_line = None;
+    let mut data_line = None;
+    for raw in text.trim_end_matches(['\r', '\n']).split('\n') {
+        let line = raw.trim_end_matches('\r');
+        if let Some(value) = line.strip_prefix("event: ") {
+            if event_line.replace(value).is_some() {
+                return Err(AdvisoryError::FrameEnvelope);
+            }
+        } else if let Some(value) = line.strip_prefix("data: ") {
+            if data_line.replace(value).is_some() {
+                return Err(AdvisoryError::FrameEnvelope);
+            }
+        } else {
+            return Err(AdvisoryError::FrameEnvelope);
+        }
+    }
+    if event_line != Some("message") {
+        return Err(AdvisoryError::FrameEnvelope);
+    }
+    data_line.ok_or(AdvisoryError::FrameEnvelope)
+}
+
+fn is_durable_kind(kind: &str) -> Result<bool, AdvisoryError> {
+    Ok(match kind {
+        "server.connected"
+        | "session.reasoning.delta"
+        | "session.text.delta"
+        | "session.usage.updated"
+        | "session.tool.progress"
+        | "websearch.updated" => false,
+        "permission.asked"
+        | "permission.replied"
+        | "form.created"
+        | "form.replied"
+        | "form.cancelled"
+        | "form.suspended"
+        | "session.model.selected"
+        | "session.agent.selected"
+        | "session.subagent-model.selected"
+        | "session.subagent-model.cleared"
+        | "session.input.admitted"
+        | "session.input.promoted"
+        | "session.step.started"
+        | "session.reasoning.started"
+        | "session.reasoning.ended"
+        | "session.text.started"
+        | "session.text.ended"
+        | "session.tool.input.started"
+        | "session.tool.called"
+        | "session.tool.success"
+        | "session.tool.failed"
+        | "session.execution.started"
+        | "session.execution.succeeded"
+        | "session.execution.failed"
+        | "session.execution.interrupted"
+        // Published whenever any compaction commits, automatic or
+        // requested; refusing it ended every ACP turn that compacted.
+        | "session.compaction.ended" => true,
+        _ => return Err(AdvisoryError::EventKind),
+    })
 }
 
 fn exact_version(kind: &str) -> Option<u8> {

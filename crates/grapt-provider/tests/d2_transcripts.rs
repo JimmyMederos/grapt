@@ -20,7 +20,6 @@
 //! fixture runner with no fixtures is a broken gate, and a gate that passes
 //! silently is worse than one that fails.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -137,12 +136,10 @@ fn call_id(raw: &str) -> ToolCallId {
 /// Returns the fragments plus the durable types that were deliberately not
 /// translated, so the test can assert the skip list rather than let unmapped
 /// types disappear silently.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn to_fragments(events: &[DurableEvent]) -> (Vec<AttemptFragment>, Vec<String>) {
     let mut fragments = vec![AttemptFragment::AttemptOpened];
     let mut skipped = Vec::new();
     // The oracle numbers text and reasoning blocks with its own `ordinal`.
-    let mut open_tools: BTreeMap<String, ToolExecution> = BTreeMap::new();
 
     for event in events {
         let raw = event.raw.as_str();
@@ -154,56 +151,10 @@ fn to_fragments(events: &[DurableEvent]) -> (Vec<AttemptFragment>, Vec<String>) 
             | "session.input.promoted.1"
             | "session.step.started.1" => skipped.push(event.kind.clone()),
 
-            "session.reasoning.started.1" => {
-                let ordinal = u64_field(raw, "ordinal").unwrap_or(0);
-                fragments.push(AttemptFragment::ReasoningOpened {
-                    block: BlockOrdinal::new(ordinal as u32),
-                    state: AdapterState::none(),
-                });
+            "session.reasoning.started.1" | "session.reasoning.ended.1"
+            | "session.text.started.1" | "session.text.ended.1" => {
+                content_fragments(event.kind.as_str(), raw, &mut fragments);
             }
-            "session.reasoning.ended.1" => {
-                let ordinal = u64_field(raw, "ordinal").unwrap_or(0);
-                let block = BlockOrdinal::new(ordinal as u32);
-                // The oracle persists the accumulated text on the END event;
-                // deltas are live-only. The contract explicitly permits this:
-                // "Text/reasoning/input deltas may be live-only to avoid
-                // durable projection churn". Reconstruct one delta so the
-                // replayable content is not lost.
-                if let Some(text) = string_field(raw, "text") {
-                    fragments.push(AttemptFragment::ReasoningDelta {
-                        block,
-                        text,
-                        state: AdapterState::none(),
-                    });
-                }
-                fragments.push(AttemptFragment::ReasoningClosed {
-                    block,
-                    state: AdapterState::none(),
-                });
-            }
-            "session.text.started.1" => {
-                let ordinal = u64_field(raw, "ordinal").unwrap_or(0);
-                fragments.push(AttemptFragment::TextOpened {
-                    block: BlockOrdinal::new(ordinal as u32),
-                    state: AdapterState::none(),
-                });
-            }
-            "session.text.ended.1" => {
-                let ordinal = u64_field(raw, "ordinal").unwrap_or(0);
-                let block = BlockOrdinal::new(ordinal as u32);
-                if let Some(text) = string_field(raw, "text") {
-                    fragments.push(AttemptFragment::TextDelta {
-                        block,
-                        text,
-                        state: AdapterState::none(),
-                    });
-                }
-                fragments.push(AttemptFragment::TextClosed {
-                    block,
-                    state: AdapterState::none(),
-                });
-            }
-
             "session.tool.input.started.1" => {
                 let call = call_id(raw);
                 let tool = string_field(raw, "name").unwrap_or_default();
@@ -211,7 +162,6 @@ fn to_fragments(events: &[DurableEvent]) -> (Vec<AttemptFragment>, Vec<String>) 
                 // `executed`; the oracle's input events do not state it.
                 // Default to Local and correct on `called`, which is the only
                 // event that declares it.
-                open_tools.insert(call.as_str().to_owned(), ToolExecution::Local);
                 fragments.push(AttemptFragment::ToolInputOpened {
                     call,
                     tool,
@@ -238,7 +188,6 @@ fn to_fragments(events: &[DurableEvent]) -> (Vec<AttemptFragment>, Vec<String>) 
                     Some(true) => ToolExecution::ProviderHosted,
                     _ => ToolExecution::Local,
                 };
-                open_tools.insert(call.as_str().to_owned(), execution);
                 fragments.push(AttemptFragment::ToolCalled {
                     call,
                     tool,
@@ -294,6 +243,62 @@ fn to_fragments(events: &[DurableEvent]) -> (Vec<AttemptFragment>, Vec<String>) 
         }
     }
     (fragments, skipped)
+}
+
+fn content_fragments(kind: &str, raw: &str, fragments: &mut Vec<AttemptFragment>) {
+    match kind {
+        "session.reasoning.started.1" => {
+            let ordinal = u64_field(raw, "ordinal").unwrap_or(0);
+            fragments.push(AttemptFragment::ReasoningOpened {
+                block: BlockOrdinal::new(ordinal as u32),
+                state: AdapterState::none(),
+            });
+        }
+        "session.reasoning.ended.1" => {
+            let ordinal = u64_field(raw, "ordinal").unwrap_or(0);
+            let block = BlockOrdinal::new(ordinal as u32);
+            // The oracle persists the accumulated text on the END event;
+            // deltas are live-only. The contract explicitly permits this:
+            // "Text/reasoning/input deltas may be live-only to avoid
+            // durable projection churn". Reconstruct one delta so the
+            // replayable content is not lost.
+            if let Some(text) = string_field(raw, "text") {
+                fragments.push(AttemptFragment::ReasoningDelta {
+                    block,
+                    text,
+                    state: AdapterState::none(),
+                });
+            }
+            fragments.push(AttemptFragment::ReasoningClosed {
+                block,
+                state: AdapterState::none(),
+            });
+        }
+        "session.text.started.1" => {
+            let ordinal = u64_field(raw, "ordinal").unwrap_or(0);
+            fragments.push(AttemptFragment::TextOpened {
+                block: BlockOrdinal::new(ordinal as u32),
+                state: AdapterState::none(),
+            });
+        }
+        "session.text.ended.1" => {
+            let ordinal = u64_field(raw, "ordinal").unwrap_or(0);
+            let block = BlockOrdinal::new(ordinal as u32);
+            if let Some(text) = string_field(raw, "text") {
+                fragments.push(AttemptFragment::TextDelta {
+                    block,
+                    text,
+                    state: AdapterState::none(),
+                });
+            }
+            fragments.push(AttemptFragment::TextClosed {
+                block,
+                state: AdapterState::none(),
+            });
+        }
+
+        _ => unreachable!("content event kind was checked by the caller"),
+    }
 }
 
 /// Recover a tool's name from the fragments already emitted for that call.

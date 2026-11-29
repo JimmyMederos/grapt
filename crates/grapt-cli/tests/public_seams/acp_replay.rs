@@ -30,24 +30,242 @@ enum Scenario {
     Malformed,
 }
 
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn journey(scenario: Scenario) -> TestResult {
-    let repeat = scenario == Scenario::Repeat;
-    let fail = scenario == Scenario::Failure;
     let root = Scratch::new("acp-history")?;
     let cwd = root.path().to_string_lossy().replace('\\', "/");
     std::fs::write(root.path().join("target.txt"), "current human contents")?;
-    let query = format!("?location%5Bdirectory%5D={}", encode_query_component(&cwd));
     let pid = std::process::id();
     let build = "acp-history";
+    let long = format!("{}{}", "é".repeat(90_000), "\u{1}".repeat(50_000));
+    let scripts = replay_script(scenario, &cwd, &long, pid, build);
+    let (endpoint, server) = spawn_server(scripts).await?;
+    write_discovery_fixture(root.path(), pid, &endpoint, build)?;
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+        .args(["acp", "--service"])
+        .arg(root.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut input = child.stdin.take().ok_or("ACP stdin missing")?;
+    let mut output = BufReader::new(child.stdout.take().ok_or("ACP stdout missing")?);
+    write_rpc(
+        &mut input,
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+        "params":{"protocolVersion":1,"clientCapabilities":{"fs":{"writeTextFile":true}}}}),
+    )
+    .await?;
+    let (initialized, _) = response(&mut output, 1).await?;
+    assert!(initialized.get("error").is_none(), "{initialized}");
+    write_rpc(
+        &mut input,
+        json!({"jsonrpc":"2.0","id":2,"method":"session/load",
+        "params":{"sessionId":"ses_history","cwd":cwd,"mcpServers":[]}}),
+    )
+    .await?;
+    let (loaded, frames) = response(&mut output, 2).await?;
+    verify_replay(scenario, &loaded, &frames, &long)?;
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("target.txt"))?,
+        "current human contents"
+    );
+    write_rpc(
+        &mut input,
+        json!({"jsonrpc":"2.0","id":3,"method":"session/resume",
+        "params":{"sessionId":"ses_history","cwd":cwd,"mcpServers":[]}}),
+    )
+    .await?;
+    let (resumed, resume_frames) = response(&mut output, 3).await?;
+    assert!(resumed.get("error").is_none(), "{resumed}");
+    assert!(
+        !resume_frames
+            .iter()
+            .any(|frame| frame["params"]["_meta"]["isReplay"] == true),
+        "resume replayed history"
+    );
+    drop(input);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(10), child.wait())
+            .await??
+            .success()
+    );
+    let requests = tokio::time::timeout(std::time::Duration::from_secs(15), server).await???;
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.contains("/message?"))
+            .count(),
+        if scenario != Scenario::Complete { 2 } else { 3 }
+    );
+    Ok(())
+}
+
+fn verify_replay(scenario: Scenario, loaded: &Value, frames: &[Value], long: &str) -> TestResult {
+    let replay: Vec<_> = frames
+        .iter()
+        .filter(|frame| frame["params"]["_meta"]["isReplay"] == true)
+        .collect();
+    assert!(
+        !replay.is_empty(),
+        "history replay did not start: {loaded}; received {} frames",
+        frames.len()
+    );
+    let user_text = |id: &str| {
+        replay
+            .iter()
+            .filter(|frame| frame["params"]["update"]["messageId"] == id)
+            .filter_map(|frame| frame["params"]["update"]["content"]["text"].as_str())
+            .collect::<String>()
+    };
+    for i in 0..200 {
+        let expected = if i == 180 {
+            long.to_owned()
+        } else {
+            format!("user-{i:04}")
+        };
+        assert_eq!(user_text(&format!("msg_{i:04}")), expected);
+    }
+    if scenario != Scenario::Complete {
+        assert!(
+            loaded.get("error").is_some(),
+            "incomplete history returned successful load: {loaded}"
+        );
+        assert!(!frames
+            .iter()
+            .any(|frame| frame.to_string().contains("MUST NOT DISPLAY")));
+        if scenario == Scenario::Repeat {
+            assert!(loaded.to_string().contains("no progress"), "{loaded}");
+        }
+    } else {
+        verify_complete_replay(loaded, &replay, user_text)?;
+    }
+    assert!(
+        frames
+            .iter()
+            .all(|frame| frame["method"] == "session/update"),
+        "load requested a historical effect"
+    );
+    Ok(())
+}
+
+fn verify_complete_replay(
+    loaded: &Value,
+    replay: &[&Value],
+    user_text: impl Fn(&str) -> String,
+) -> TestResult {
+    assert!(loaded.get("error").is_none(), "{loaded}");
+    assert_eq!(
+        user_text("msg_last"),
+        "LAST HISTORY MESSAGE",
+        "replay lost the later-page tail"
+    );
+    let mut user_ids = Vec::new();
+    for frame in replay {
+        let update = &frame["params"]["update"];
+        if update["sessionUpdate"] == "user_message_chunk" {
+            let id = update["messageId"]
+                .as_str()
+                .ok_or("replay user identity missing")?;
+            if user_ids.last().copied() != Some(id) {
+                user_ids.push(id);
+            }
+        }
+    }
+    let mut expected_ids: Vec<_> = (0..200).map(|i| format!("msg_{i:04}")).collect();
+    expected_ids.push("msg_last".into());
+    assert_eq!(
+        user_ids, expected_ids,
+        "history replay changed durable row ordering"
+    );
+    let updates: Vec<_> = replay
+        .iter()
+        .map(|frame| &frame["params"]["update"])
+        .collect();
+    let assistant: Vec<_> = updates
+        .iter()
+        .filter(|update| {
+            update["messageId"] == "msg_assistant" || update.get("toolCallId").is_some()
+        })
+        .collect();
+    assert_eq!(assistant[0]["content"]["text"], "before-tool");
+    assert_eq!(assistant[1]["sessionUpdate"], "tool_call");
+    assert_eq!(assistant[1]["toolCallId"], "call_done");
+    assert_eq!(assistant[2]["status"], "completed");
+    assert_eq!(
+        assistant[2]["content"][0]["content"]["text"],
+        "historical result"
+    );
+    assert_eq!(assistant[3]["content"]["text"], "after-tool");
+    for (call, status) in [
+        ("call_stream", "pending"),
+        ("call_running", "in_progress"),
+        ("call_error", "failed"),
+    ] {
+        assert!(updates
+            .iter()
+            .any(|update| update["toolCallId"] == call && update["status"] == status));
+    }
+    let lifecycle: Vec<_> = updates
+        .iter()
+        .filter_map(|update| update["content"]["text"].as_str())
+        .map(str::trim)
+        .filter(|text| text.starts_with("[system]"))
+        .collect();
+    assert!(
+        lifecycle.windows(3).any(|rows| rows
+            == [
+                "[system] Execution stopped before completing.",
+                "[system] Compaction running.",
+                "[system] Compaction completed.\nSummary: preserved context"
+            ]),
+        "{lifecycle:?}"
+    );
+    assert!(lifecycle.contains(&"[system] Compaction failed: refused summary"));
+    for notice in [
+        "[system] Agent changed to review.",
+        "[system] Model changed to vendor/next.",
+        "[system] Skill audit: audit instructions",
+        "[system] historical context",
+        "[system] Shell killed: echo historical",
+        "[system] Shell output is truncated in recorded history.",
+        "[system] Assistant failed: interrupted answer",
+    ] {
+        assert!(
+            lifecycle.contains(&notice),
+            "history lifecycle missing: {notice}"
+        );
+    }
+    assert_eq!(user_text("msg_shell"),"\n[system] Shell killed: echo historical\nrecorded output\n[system] Shell output is truncated in recorded history.\n");
+    assert!(
+        updates
+            .iter()
+            .any(|update| update["messageId"] == "msg_shell"
+                && update["content"]["text"] == "recorded output"),
+        "recorded output bytes were changed"
+    );
+    assert_eq!(
+        user_text("msg_failed"),
+        "unfinished answer\n[system] Assistant failed: interrupted answer\n",
+        "assistant failure ran into its unfinished text"
+    );
+    assert!(updates
+        .iter()
+        .any(|update| update["messageId"] == "msg_assistant"
+            && update["_meta"]["grapt/finish"] == "tool-calls"));
+    Ok(())
+}
+
+fn replay_script(scenario: Scenario, cwd: &str, long: &str, pid: u32, build: &str) -> Vec<Script> {
+    let repeat = scenario == Scenario::Repeat;
+    let fail = scenario == Scenario::Failure;
+    let query = format!("?location%5Bdirectory%5D={}", encode_query_component(cwd));
     let session = json!({"data":{"id":"ses_history","title":"History","location":{"directory":cwd},
         "agent":"build","model":{"providerID":"vendor","id":"model"}}});
-    let long = format!("{}{}", "é".repeat(90_000), "\u{1}".repeat(50_000));
     let users: Vec<_> = (0..200)
         .map(|i| {
             json!({"type":"user","id":format!("msg_{i:04}"),
-        "text":if i == 180 {long.clone()} else {format!("user-{i:04}")}})
+        "text":if i == 180 {long.to_owned()} else {format!("user-{i:04}")}})
         })
         .collect();
     let mut scripts = vec![Script::json("GET", "/api/health", 200,
@@ -113,208 +331,7 @@ async fn journey(scenario: Scenario) -> TestResult {
             r#"{"data":[],"cursor":{}}"#,
         ));
     }
-    let (endpoint, server) = spawn_server(scripts).await?;
-    write_discovery_fixture(root.path(), pid, &endpoint, build)?;
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
-        .args(["acp", "--service"])
-        .arg(root.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
-    let mut input = child.stdin.take().ok_or("ACP stdin missing")?;
-    let mut output = BufReader::new(child.stdout.take().ok_or("ACP stdout missing")?);
-    write_rpc(
-        &mut input,
-        json!({"jsonrpc":"2.0","id":1,"method":"initialize",
-        "params":{"protocolVersion":1,"clientCapabilities":{"fs":{"writeTextFile":true}}}}),
-    )
-    .await?;
-    let (initialized, _) = response(&mut output, 1).await?;
-    assert!(initialized.get("error").is_none(), "{initialized}");
-    write_rpc(
-        &mut input,
-        json!({"jsonrpc":"2.0","id":2,"method":"session/load",
-        "params":{"sessionId":"ses_history","cwd":cwd,"mcpServers":[]}}),
-    )
-    .await?;
-    let (loaded, frames) = response(&mut output, 2).await?;
-    let replay: Vec<_> = frames
-        .iter()
-        .filter(|frame| frame["params"]["_meta"]["isReplay"] == true)
-        .collect();
-    assert!(
-        !replay.is_empty(),
-        "history replay did not start: {loaded}; received {} frames",
-        frames.len()
-    );
-    let user_text = |id: &str| {
-        replay
-            .iter()
-            .filter(|frame| frame["params"]["update"]["messageId"] == id)
-            .filter_map(|frame| frame["params"]["update"]["content"]["text"].as_str())
-            .collect::<String>()
-    };
-    for i in 0..200 {
-        let expected = if i == 180 {
-            long.clone()
-        } else {
-            format!("user-{i:04}")
-        };
-        assert_eq!(user_text(&format!("msg_{i:04}")), expected);
-    }
-    if scenario != Scenario::Complete {
-        assert!(
-            loaded.get("error").is_some(),
-            "incomplete history returned successful load: {loaded}"
-        );
-        assert!(!frames
-            .iter()
-            .any(|frame| frame.to_string().contains("MUST NOT DISPLAY")));
-        if repeat {
-            assert!(loaded.to_string().contains("no progress"), "{loaded}");
-        }
-    } else {
-        assert!(loaded.get("error").is_none(), "{loaded}");
-        assert_eq!(
-            user_text("msg_last"),
-            "LAST HISTORY MESSAGE",
-            "replay lost the later-page tail"
-        );
-        let mut user_ids = Vec::new();
-        for frame in &replay {
-            let update = &frame["params"]["update"];
-            if update["sessionUpdate"] == "user_message_chunk" {
-                let id = update["messageId"]
-                    .as_str()
-                    .ok_or("replay user identity missing")?;
-                if user_ids.last().copied() != Some(id) {
-                    user_ids.push(id);
-                }
-            }
-        }
-        let mut expected_ids: Vec<_> = (0..200).map(|i| format!("msg_{i:04}")).collect();
-        expected_ids.push("msg_last".into());
-        assert_eq!(
-            user_ids, expected_ids,
-            "history replay changed durable row ordering"
-        );
-        let updates: Vec<_> = replay
-            .iter()
-            .map(|frame| &frame["params"]["update"])
-            .collect();
-        let assistant: Vec<_> = updates
-            .iter()
-            .filter(|update| {
-                update["messageId"] == "msg_assistant" || update.get("toolCallId").is_some()
-            })
-            .collect();
-        assert_eq!(assistant[0]["content"]["text"], "before-tool");
-        assert_eq!(assistant[1]["sessionUpdate"], "tool_call");
-        assert_eq!(assistant[1]["toolCallId"], "call_done");
-        assert_eq!(assistant[2]["status"], "completed");
-        assert_eq!(
-            assistant[2]["content"][0]["content"]["text"],
-            "historical result"
-        );
-        assert_eq!(assistant[3]["content"]["text"], "after-tool");
-        for (call, status) in [
-            ("call_stream", "pending"),
-            ("call_running", "in_progress"),
-            ("call_error", "failed"),
-        ] {
-            assert!(updates
-                .iter()
-                .any(|update| update["toolCallId"] == call && update["status"] == status));
-        }
-        let lifecycle: Vec<_> = updates
-            .iter()
-            .filter_map(|update| update["content"]["text"].as_str())
-            .map(str::trim)
-            .filter(|text| text.starts_with("[system]"))
-            .collect();
-        assert!(
-            lifecycle.windows(3).any(|rows| rows
-                == [
-                    "[system] Execution stopped before completing.",
-                    "[system] Compaction running.",
-                    "[system] Compaction completed.\nSummary: preserved context"
-                ]),
-            "{lifecycle:?}"
-        );
-        assert!(lifecycle.contains(&"[system] Compaction failed: refused summary"));
-        for notice in [
-            "[system] Agent changed to review.",
-            "[system] Model changed to vendor/next.",
-            "[system] Skill audit: audit instructions",
-            "[system] historical context",
-            "[system] Shell killed: echo historical",
-            "[system] Shell output is truncated in recorded history.",
-            "[system] Assistant failed: interrupted answer",
-        ] {
-            assert!(
-                lifecycle.contains(&notice),
-                "history lifecycle missing: {notice}"
-            );
-        }
-        assert_eq!(user_text("msg_shell"),"\n[system] Shell killed: echo historical\nrecorded output\n[system] Shell output is truncated in recorded history.\n");
-        assert!(
-            updates
-                .iter()
-                .any(|update| update["messageId"] == "msg_shell"
-                    && update["content"]["text"] == "recorded output"),
-            "recorded output bytes were changed"
-        );
-        assert_eq!(
-            user_text("msg_failed"),
-            "unfinished answer\n[system] Assistant failed: interrupted answer\n",
-            "assistant failure ran into its unfinished text"
-        );
-        assert!(updates
-            .iter()
-            .any(|update| update["messageId"] == "msg_assistant"
-                && update["_meta"]["grapt/finish"] == "tool-calls"));
-    }
-    assert!(
-        frames
-            .iter()
-            .all(|frame| frame["method"] == "session/update"),
-        "load requested a historical effect"
-    );
-    assert_eq!(
-        std::fs::read_to_string(root.path().join("target.txt"))?,
-        "current human contents"
-    );
-    write_rpc(
-        &mut input,
-        json!({"jsonrpc":"2.0","id":3,"method":"session/resume",
-        "params":{"sessionId":"ses_history","cwd":cwd,"mcpServers":[]}}),
-    )
-    .await?;
-    let (resumed, resume_frames) = response(&mut output, 3).await?;
-    assert!(resumed.get("error").is_none(), "{resumed}");
-    assert!(
-        !resume_frames
-            .iter()
-            .any(|frame| frame["params"]["_meta"]["isReplay"] == true),
-        "resume replayed history"
-    );
-    drop(input);
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_secs(10), child.wait())
-            .await??
-            .success()
-    );
-    let requests = tokio::time::timeout(std::time::Duration::from_secs(15), server).await???;
-    assert_eq!(
-        requests
-            .iter()
-            .filter(|request| request.contains("/message?"))
-            .count(),
-        if scenario != Scenario::Complete { 2 } else { 3 }
-    );
-    Ok(())
+    scripts
 }
 
 fn tail() -> Vec<Value> {

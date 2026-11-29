@@ -105,6 +105,282 @@ pub(super) struct Package {
     manifest_stamp: Stamp,
 }
 
+fn verify_declared_bounds(manifest: &Manifest, manifest_len: u64) -> Result<(), String> {
+    // Reject excessive declared work before opening or hashing artifacts.
+    let mut declared = MANIFEST_BYTES + GUIDE_BYTES + manifest_len;
+    declared = declared
+        .checked_add(stateengine::declared(&manifest.stateengine)?)
+        .ok_or("package byte count overflow")?;
+    for entry in manifest.binaries.values() {
+        if entry.bytes == 0 || entry.bytes > ARTIFACT_BYTES {
+            return Err("package binary size is outside its bound".into());
+        }
+        declared = declared
+            .checked_add(entry.bytes)
+            .ok_or("package byte count overflow")?;
+    }
+    if let Some(assets) = manifest
+        .plugin_runtime
+        .get("assets")
+        .and_then(Value::as_object)
+    {
+        if assets.len() > ASSETS {
+            return Err("plugin asset count exceeds its bound".into());
+        }
+        for asset in assets.values() {
+            let length = asset
+                .get("bytes")
+                .and_then(Value::as_u64)
+                .filter(|length| *length <= ASSET_BYTES)
+                .ok_or("plugin asset size exceeds its bound")?;
+            declared = declared
+                .checked_add(length)
+                .ok_or("package byte count overflow")?;
+        }
+    }
+    if declared > PACKAGE_BYTES {
+        return Err("package exceeds its total byte bound".into());
+    }
+    Ok(())
+}
+
+fn verify_binaries(
+    root: &Path,
+    manifest: &Manifest,
+    inputs: &mut Vec<Input>,
+    reporter: Option<&progress::Reporter>,
+) -> Result<BTreeMap<PathBuf, String>, String> {
+    let mut receipts = BTreeMap::new();
+    for (name, entry) in &manifest.binaries {
+        if entry.target != manifest.target
+            || entry.profile != manifest.profile
+            || entry.source_commit != manifest.engine_version
+            || !hex(&entry.sha256)
+            || !hex(&entry.build_receipt_sha256)
+        {
+            return Err("package binaries disagree on build identity or digests".into());
+        }
+        let signing = &manifest.signing[name];
+        if let Some(publisher) = manifest.publisher.as_deref() {
+            if publisher.trim().is_empty()
+                || publisher.len() > 2048
+                || signing.get("signed").and_then(Value::as_bool) != Some(true)
+            {
+                return Err("package publisher or signing claim is malformed".into());
+            }
+            #[cfg(windows)]
+            super::windows_signing::verify(
+                &root.join(name),
+                publisher,
+                &entry.sha256,
+                entry.bytes,
+            )?;
+            #[cfg(not(windows))]
+            return Err("package publisher verification requires Windows".into());
+        } else if signing.get("signed").and_then(Value::as_bool) != Some(false)
+            || signing
+                .get("reason")
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty)
+        {
+            return Err("package signing claim cannot be verified".into());
+        }
+        if let Some(reporter) = reporter {
+            reporter.file(inputs.len() + 2, 0, Path::new(name), entry.bytes);
+        }
+        let (sha, length, executable, stamp) =
+            fingerprint_reporting(&root.join(name), ARTIFACT_BYTES, reporter)?;
+        if !sha.eq_ignore_ascii_case(&entry.sha256) || length != entry.bytes || !executable {
+            return Err("package binary differs from its digest, size or executable mode".into());
+        }
+        inputs.push(Input {
+            relative: relative(name)?,
+            bytes: length,
+            sha256: sha,
+            #[cfg(unix)]
+            executable,
+            identity: InputIdentity::Retained(stamp),
+        });
+        let receipt = relative(&entry.build_receipt)?;
+        if receipt.components().count() != 1
+            || inventory::reserved(&entry.build_receipt)
+            || ["release-manifest.json", "QUICKSTART.md"].contains(&entry.build_receipt.as_str())
+        {
+            return Err("package build receipt has an unsafe location".into());
+        }
+        if let Some(previous) = receipts.insert(receipt, entry.build_receipt_sha256.clone()) {
+            if previous != entry.build_receipt_sha256 {
+                return Err("package binaries disagree on their build receipt digest".into());
+            }
+        }
+    }
+    Ok(receipts)
+}
+
+fn verify_build_receipt(
+    root: &Path,
+    manifest: &Manifest,
+    receipts: BTreeMap<PathBuf, String>,
+    inputs: &mut Vec<Input>,
+    reporter: Option<&progress::Reporter>,
+) -> Result<(), String> {
+    if receipts.len() != 1 {
+        return Err("package must carry one common build receipt".into());
+    }
+    for (path, attested) in receipts {
+        if let Some(reporter) = reporter {
+            reporter.file(inputs.len() + 2, 0, &path, 0);
+        }
+        let (receipt_bytes, stamp) = snapshot::read(&root.join(&path), MANIFEST_BYTES)?;
+        if let Some(reporter) = reporter {
+            reporter.bytes(receipt_bytes.len() as u64);
+        }
+        let sha = format!("{:x}", Sha256::digest(&receipt_bytes));
+        let receipt: Value = serde_json::from_slice(&receipt_bytes)
+            .map_err(|_| "package build receipt is malformed")?;
+        let supported_schema = matches!(
+            receipt.get("schema").and_then(Value::as_str),
+            Some(
+                "secode.release.build.v1"
+                    | "secode.release.linux-build.v1"
+                    | "secode.daily-use.candidate-build.v1"
+            )
+        );
+        if !supported_schema
+            || receipt.get("profile").and_then(Value::as_str) != Some(manifest.profile.as_str())
+            || !sha.eq_ignore_ascii_case(&attested)
+            || receipt.get("source_commit").and_then(Value::as_str)
+                != Some(manifest.engine_version.as_str())
+            || receipt.get("target").and_then(Value::as_str) != Some(manifest.target.as_str())
+            || receipt.get("tree_dirty").and_then(Value::as_bool) != Some(false)
+        {
+            return Err("package build receipt does not attest these inputs".into());
+        }
+        for (name, binary) in &manifest.binaries {
+            let accounted = receipt
+                .get("commands")
+                .and_then(Value::as_array)
+                .is_some_and(|commands| {
+                    commands.iter().any(|step| {
+                        step.get("produces").is_some_and(|produces| {
+                            produces.as_str() == Some(name.as_str())
+                                || produces.as_array().is_some_and(|names| {
+                                    names
+                                        .iter()
+                                        .any(|produced| produced.as_str() == Some(name.as_str()))
+                                })
+                        })
+                    })
+                });
+            if !accounted {
+                return Err("package receipt has no build command for a binary".into());
+            }
+            let output = receipt.get("outputs").and_then(|outputs| outputs.get(name));
+            if output
+                .and_then(|out| out.get("sha256"))
+                .and_then(Value::as_str)
+                != Some(binary.sha256.as_str())
+                || output
+                    .and_then(|out| out.get("bytes"))
+                    .and_then(Value::as_u64)
+                    != Some(binary.bytes)
+            {
+                return Err("package build receipt does not attest each binary".into());
+            }
+        }
+        inputs.push(Input {
+            relative: path,
+            bytes: receipt_bytes.len() as u64,
+            sha256: sha,
+            #[cfg(unix)]
+            executable: false,
+            identity: InputIdentity::Retained(stamp),
+        });
+    }
+
+    Ok(())
+}
+
+fn verify_plugins(
+    root: &Path,
+    manifest: &Manifest,
+    inputs: &mut Vec<Input>,
+    reporter: Option<&progress::Reporter>,
+) -> Result<(), String> {
+    match manifest
+        .plugin_runtime
+        .get("status")
+        .and_then(Value::as_str)
+    {
+        Some("included") => {
+            let assets = manifest
+                .plugin_runtime
+                .get("assets")
+                .and_then(Value::as_object)
+                .ok_or("included plugin runtime has no asset inventory")?;
+            if assets.len() > ASSETS {
+                return Err("plugin runtime asset count is outside its bound".into());
+            }
+            for required in [
+                NODE,
+                "plugin-runtime/LICENSE",
+                "plugin-runtime/runtime.json",
+                "plugin-bridge/index.mjs",
+            ] {
+                if !assets.contains_key(required) {
+                    return Err(
+                        "included plugin runtime is missing a required package asset".into(),
+                    );
+                }
+            }
+            for (name, attested) in assets {
+                let path = relative(name)?;
+                if !name.starts_with("plugin-runtime/") && !name.starts_with("plugin-bridge/") {
+                    return Err("plugin runtime asset is outside its package directory".into());
+                }
+                let sha = attested
+                    .get("sha256")
+                    .and_then(Value::as_str)
+                    .filter(|sha| hex(sha))
+                    .ok_or("plugin asset digest is malformed")?;
+                let length = attested
+                    .get("bytes")
+                    .and_then(Value::as_u64)
+                    .ok_or("plugin asset size is malformed")?;
+                let mut parent = root.to_path_buf();
+                if let Some(parents) = path.parent() {
+                    for component in parents.components() {
+                        parent.push(component);
+                        io::directory(&parent)?;
+                    }
+                }
+                if let Some(reporter) = reporter {
+                    reporter.file(inputs.len() + 2, 0, &path, length);
+                }
+                let (actual, counted, executable, stamp) =
+                    fingerprint_reporting(&root.join(&path), ASSET_BYTES, reporter)?;
+                if !actual.eq_ignore_ascii_case(sha)
+                    || counted != length
+                    || (name == NODE && !executable)
+                {
+                    return Err("plugin runtime asset differs from its attestation".into());
+                }
+                inputs.push(Input {
+                    relative: path,
+                    bytes: counted,
+                    sha256: actual,
+                    #[cfg(unix)]
+                    executable,
+                    identity: InputIdentity::Retained(stamp),
+                });
+            }
+        }
+        Some("not-included") => {}
+        _ => return Err("package plugin-runtime status is unsupported".into()),
+    }
+    Ok(())
+}
+
 pub(super) fn commit(value: &str) -> bool {
     value.len() == 40
         && value
@@ -215,7 +491,6 @@ impl Package {
         })
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(super) fn verify_with(
         root: &Path,
         reporter: Option<&progress::Reporter>,
@@ -245,254 +520,11 @@ impl Package {
             &manifest.compat_aliases_removal,
         )?;
 
-        // Reject excessive declared work before opening or hashing artifacts.
-        let mut declared = MANIFEST_BYTES + GUIDE_BYTES + bytes.len() as u64;
-        declared = declared
-            .checked_add(stateengine::declared(&manifest.stateengine)?)
-            .ok_or("package byte count overflow")?;
-        for entry in manifest.binaries.values() {
-            if entry.bytes == 0 || entry.bytes > ARTIFACT_BYTES {
-                return Err("package binary size is outside its bound".into());
-            }
-            declared = declared
-                .checked_add(entry.bytes)
-                .ok_or("package byte count overflow")?;
-        }
-        if let Some(assets) = manifest
-            .plugin_runtime
-            .get("assets")
-            .and_then(Value::as_object)
-        {
-            if assets.len() > ASSETS {
-                return Err("plugin asset count exceeds its bound".into());
-            }
-            for asset in assets.values() {
-                let length = asset
-                    .get("bytes")
-                    .and_then(Value::as_u64)
-                    .filter(|length| *length <= ASSET_BYTES)
-                    .ok_or("plugin asset size exceeds its bound")?;
-                declared = declared
-                    .checked_add(length)
-                    .ok_or("package byte count overflow")?;
-            }
-        }
-        if declared > PACKAGE_BYTES {
-            return Err("package exceeds its total byte bound".into());
-        }
+        verify_declared_bounds(&manifest, bytes.len() as u64)?;
         let mut inputs = Vec::new();
-        let mut receipts = BTreeMap::new();
-        for (name, entry) in &manifest.binaries {
-            if entry.target != manifest.target
-                || entry.profile != manifest.profile
-                || entry.source_commit != manifest.engine_version
-                || !hex(&entry.sha256)
-                || !hex(&entry.build_receipt_sha256)
-            {
-                return Err("package binaries disagree on build identity or digests".into());
-            }
-            let signing = &manifest.signing[name];
-            if let Some(publisher) = manifest.publisher.as_deref() {
-                if publisher.trim().is_empty()
-                    || publisher.len() > 2048
-                    || signing.get("signed").and_then(Value::as_bool) != Some(true)
-                {
-                    return Err("package publisher or signing claim is malformed".into());
-                }
-                #[cfg(windows)]
-                super::windows_signing::verify(
-                    &root.join(name),
-                    publisher,
-                    &entry.sha256,
-                    entry.bytes,
-                )?;
-                #[cfg(not(windows))]
-                return Err("package publisher verification requires Windows".into());
-            } else if signing.get("signed").and_then(Value::as_bool) != Some(false)
-                || signing
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .is_none_or(str::is_empty)
-            {
-                return Err("package signing claim cannot be verified".into());
-            }
-            if let Some(reporter) = reporter {
-                reporter.file(inputs.len() + 2, 0, Path::new(name), entry.bytes);
-            }
-            let (sha, length, executable, stamp) =
-                fingerprint_reporting(&root.join(name), ARTIFACT_BYTES, reporter)?;
-            if !sha.eq_ignore_ascii_case(&entry.sha256) || length != entry.bytes || !executable {
-                return Err(
-                    "package binary differs from its digest, size or executable mode".into(),
-                );
-            }
-            inputs.push(Input {
-                relative: relative(name)?,
-                bytes: length,
-                sha256: sha,
-                #[cfg(unix)]
-                executable,
-                identity: InputIdentity::Retained(stamp),
-            });
-            let receipt = relative(&entry.build_receipt)?;
-            if receipt.components().count() != 1
-                || inventory::reserved(&entry.build_receipt)
-                || ["release-manifest.json", "QUICKSTART.md"]
-                    .contains(&entry.build_receipt.as_str())
-            {
-                return Err("package build receipt has an unsafe location".into());
-            }
-            if let Some(previous) = receipts.insert(receipt, entry.build_receipt_sha256.clone()) {
-                if previous != entry.build_receipt_sha256 {
-                    return Err("package binaries disagree on their build receipt digest".into());
-                }
-            }
-        }
-        if receipts.len() != 1 {
-            return Err("package must carry one common build receipt".into());
-        }
-        for (path, attested) in receipts {
-            if let Some(reporter) = reporter {
-                reporter.file(inputs.len() + 2, 0, &path, 0);
-            }
-            let (receipt_bytes, stamp) = snapshot::read(&root.join(&path), MANIFEST_BYTES)?;
-            if let Some(reporter) = reporter {
-                reporter.bytes(receipt_bytes.len() as u64);
-            }
-            let sha = format!("{:x}", Sha256::digest(&receipt_bytes));
-            let receipt: Value = serde_json::from_slice(&receipt_bytes)
-                .map_err(|_| "package build receipt is malformed")?;
-            let supported_schema = matches!(
-                receipt.get("schema").and_then(Value::as_str),
-                Some(
-                    "secode.release.build.v1"
-                        | "secode.release.linux-build.v1"
-                        | "secode.daily-use.candidate-build.v1"
-                )
-            );
-            if !supported_schema
-                || receipt.get("profile").and_then(Value::as_str) != Some(manifest.profile.as_str())
-                || !sha.eq_ignore_ascii_case(&attested)
-                || receipt.get("source_commit").and_then(Value::as_str)
-                    != Some(manifest.engine_version.as_str())
-                || receipt.get("target").and_then(Value::as_str) != Some(manifest.target.as_str())
-                || receipt.get("tree_dirty").and_then(Value::as_bool) != Some(false)
-            {
-                return Err("package build receipt does not attest these inputs".into());
-            }
-            for (name, binary) in &manifest.binaries {
-                let accounted = receipt
-                    .get("commands")
-                    .and_then(Value::as_array)
-                    .is_some_and(|commands| {
-                        commands.iter().any(|step| {
-                            step.get("produces").is_some_and(|produces| {
-                                produces.as_str() == Some(name.as_str())
-                                    || produces.as_array().is_some_and(|names| {
-                                        names.iter().any(|produced| {
-                                            produced.as_str() == Some(name.as_str())
-                                        })
-                                    })
-                            })
-                        })
-                    });
-                if !accounted {
-                    return Err("package receipt has no build command for a binary".into());
-                }
-                let output = receipt.get("outputs").and_then(|outputs| outputs.get(name));
-                if output
-                    .and_then(|out| out.get("sha256"))
-                    .and_then(Value::as_str)
-                    != Some(binary.sha256.as_str())
-                    || output
-                        .and_then(|out| out.get("bytes"))
-                        .and_then(Value::as_u64)
-                        != Some(binary.bytes)
-                {
-                    return Err("package build receipt does not attest each binary".into());
-                }
-            }
-            inputs.push(Input {
-                relative: path,
-                bytes: receipt_bytes.len() as u64,
-                sha256: sha,
-                #[cfg(unix)]
-                executable: false,
-                identity: InputIdentity::Retained(stamp),
-            });
-        }
-
-        match manifest
-            .plugin_runtime
-            .get("status")
-            .and_then(Value::as_str)
-        {
-            Some("included") => {
-                let assets = manifest
-                    .plugin_runtime
-                    .get("assets")
-                    .and_then(Value::as_object)
-                    .ok_or("included plugin runtime has no asset inventory")?;
-                if assets.len() > ASSETS {
-                    return Err("plugin runtime asset count is outside its bound".into());
-                }
-                for required in [
-                    NODE,
-                    "plugin-runtime/LICENSE",
-                    "plugin-runtime/runtime.json",
-                    "plugin-bridge/index.mjs",
-                ] {
-                    if !assets.contains_key(required) {
-                        return Err(
-                            "included plugin runtime is missing a required package asset".into(),
-                        );
-                    }
-                }
-                for (name, attested) in assets {
-                    let path = relative(name)?;
-                    if !name.starts_with("plugin-runtime/") && !name.starts_with("plugin-bridge/") {
-                        return Err("plugin runtime asset is outside its package directory".into());
-                    }
-                    let sha = attested
-                        .get("sha256")
-                        .and_then(Value::as_str)
-                        .filter(|sha| hex(sha))
-                        .ok_or("plugin asset digest is malformed")?;
-                    let length = attested
-                        .get("bytes")
-                        .and_then(Value::as_u64)
-                        .ok_or("plugin asset size is malformed")?;
-                    let mut parent = root.to_path_buf();
-                    if let Some(parents) = path.parent() {
-                        for component in parents.components() {
-                            parent.push(component);
-                            io::directory(&parent)?;
-                        }
-                    }
-                    if let Some(reporter) = reporter {
-                        reporter.file(inputs.len() + 2, 0, &path, length);
-                    }
-                    let (actual, counted, executable, stamp) =
-                        fingerprint_reporting(&root.join(&path), ASSET_BYTES, reporter)?;
-                    if !actual.eq_ignore_ascii_case(sha)
-                        || counted != length
-                        || (name == NODE && !executable)
-                    {
-                        return Err("plugin runtime asset differs from its attestation".into());
-                    }
-                    inputs.push(Input {
-                        relative: path,
-                        bytes: counted,
-                        sha256: actual,
-                        #[cfg(unix)]
-                        executable,
-                        identity: InputIdentity::Retained(stamp),
-                    });
-                }
-            }
-            Some("not-included") => {}
-            _ => return Err("package plugin-runtime status is unsupported".into()),
-        }
+        let receipts = verify_binaries(root, &manifest, &mut inputs, reporter)?;
+        verify_build_receipt(root, &manifest, receipts, &mut inputs, reporter)?;
+        verify_plugins(root, &manifest, &mut inputs, reporter)?;
         let stateengine_entry =
             stateengine::verify(root, &manifest.stateengine, &mut inputs, reporter)?;
         match std::fs::symlink_metadata(root.join("QUICKSTART.md")) {
@@ -613,7 +645,6 @@ fn remaining_input(
 // A quarantine may have missing payloads after an interrupted removal. Keep its
 // manifest until the end, and admit only its bounded declared paths. This is
 // deletion recovery, never a package that may be activated.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn prune_paths(
     root: &Path,
     expected: &str,
@@ -708,6 +739,17 @@ pub(super) fn prune_paths(
         )?;
         paths.insert(alias);
     }
+    prune_plugin_paths(root, &manifest, &mut paths)?;
+    stateengine::prune(root, &manifest.stateengine, &mut paths)?;
+    remaining_input(root, Path::new("QUICKSTART.md"), GUIDE_BYTES, None, None)?;
+    Ok(Some(paths))
+}
+
+fn prune_plugin_paths(
+    root: &Path,
+    manifest: &Manifest,
+    paths: &mut BTreeSet<PathBuf>,
+) -> Result<(), String> {
     match manifest
         .plugin_runtime
         .get("status")
@@ -749,9 +791,7 @@ pub(super) fn prune_paths(
         Some("not-included") => {}
         _ => return Err("prune manifest has an unsupported plugin inventory".into()),
     }
-    stateengine::prune(root, &manifest.stateengine, &mut paths)?;
-    remaining_input(root, Path::new("QUICKSTART.md"), GUIDE_BYTES, None, None)?;
-    Ok(Some(paths))
+    Ok(())
 }
 
 pub(super) fn bundled_entry(root: &Path) -> Result<PathBuf, String> {

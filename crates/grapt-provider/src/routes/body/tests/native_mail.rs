@@ -22,7 +22,6 @@ const FAMILIES: [ProtocolFamily; 4] = [
     ProtocolFamily::OpenAiCompatible,
 ];
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn request(family: ProtocolFamily, input: Vec<CodexInputItem>, cached: bool) -> ProviderRequest {
     let tools = vec![
         tool(),
@@ -92,42 +91,10 @@ fn request(family: ProtocolFamily, input: Vec<CodexInputItem>, cached: bool) -> 
             turn: Default::default(),
         }),
         ProtocolFamily::AnthropicMessages => {
-            ProviderRequest::AnthropicMessages(AnthropicMessagesRequest {
-                web_search: None,
-                uncached_system_suffix: None,
-                effort: crate::EffortPolicy::default(),
-                model: model("anthropic", "fixture-model"),
-                messages: input,
-                tools,
-                max_tokens: bound(8192),
-                instruction_mode: crate::AnthropicInstructionMode::CurrentPrefix,
-                thinking: None,
-                tool_choice: None,
-                prompt_cache: if cached {
-                    AnthropicPromptCache::StablePrefix
-                } else {
-                    AnthropicPromptCache::Off
-                },
-            })
+            ProviderRequest::AnthropicMessages(anthropic(input, tools, cached))
         }
         ProtocolFamily::VertexAnthropic => {
-            ProviderRequest::VertexAnthropic(AnthropicMessagesRequest {
-                web_search: None,
-                uncached_system_suffix: None,
-                effort: crate::EffortPolicy::default(),
-                model: model("anthropic", "fixture-model"),
-                messages: input,
-                tools,
-                max_tokens: bound(8192),
-                instruction_mode: crate::AnthropicInstructionMode::CurrentPrefix,
-                thinking: None,
-                tool_choice: None,
-                prompt_cache: if cached {
-                    AnthropicPromptCache::StablePrefix
-                } else {
-                    AnthropicPromptCache::Off
-                },
-            })
+            ProviderRequest::VertexAnthropic(anthropic(input, tools, cached))
         }
         ProtocolFamily::OpenAiCompatible => {
             ProviderRequest::OpenAiCompatible(OpenAiCompatibleRequest {
@@ -145,6 +112,30 @@ fn request(family: ProtocolFamily, input: Vec<CodexInputItem>, cached: bool) -> 
                 },
             })
         }
+    }
+}
+
+fn anthropic(
+    input: Vec<CodexInputItem>,
+    tools: Vec<ToolDefinition>,
+    cached: bool,
+) -> AnthropicMessagesRequest {
+    AnthropicMessagesRequest {
+        web_search: None,
+        uncached_system_suffix: None,
+        effort: crate::EffortPolicy::default(),
+        model: model("anthropic", "fixture-model"),
+        messages: input,
+        tools,
+        max_tokens: bound(8192),
+        instruction_mode: crate::AnthropicInstructionMode::CurrentPrefix,
+        thinking: None,
+        tool_choice: None,
+        prompt_cache: if cached {
+            AnthropicPromptCache::StablePrefix
+        } else {
+            AnthropicPromptCache::Off
+        },
     }
 }
 

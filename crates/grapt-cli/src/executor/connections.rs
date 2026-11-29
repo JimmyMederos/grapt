@@ -37,50 +37,9 @@ pub(super) async fn execute(command: ConnectionCommand, limits: CliLimits) -> u8
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn run(command: ConnectionCommand, limits: CliLimits) -> Result<bool, Failure> {
     if matches!(command.action, ConnectionAction::List) {
-        let providers = grapt_connections::catalog::integrations().map_err(|_| protocol())?;
-        let mut rows = vec![
-            json!({"id":"chatgpt","name":"ChatGPT","supported":true,"methods":["oauth-browser","oauth-device"]}),
-        ];
-        for provider in providers {
-            let mut methods = Vec::new();
-            if let Some(key) = provider.key {
-                methods.push("key");
-                if matches!(provider.id, "azure" | "azure-cognitive-services") {
-                    methods.push("azure-cli");
-                }
-                if matches!(provider.id, "google-vertex" | "google-vertex-anthropic") {
-                    methods.push("google-adc");
-                }
-                if provider.id == "amazon-bedrock" {
-                    methods.push("aws-chain");
-                }
-                if !key.environment_names().map_err(|_| protocol())?.is_empty() {
-                    methods.push("env");
-                }
-            }
-            rows.push(json!({"id":provider.id,"name":provider.name,
-                "supported":provider.key.is_some(),"methods":methods}));
-        }
-        let text = rows
-            .iter()
-            .filter_map(|row| {
-                row["id"].as_str().map(|id| {
-                    format!(
-                        "{id}{}",
-                        if row["supported"] == true {
-                            ""
-                        } else {
-                            " (not yet supported)"
-                        }
-                    )
-                })
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        event(command.json, json!({"providers":rows}), &text, limits).await?;
+        list_providers(command.json, limits).await?;
         return Ok(true);
     }
     let root = command
@@ -98,25 +57,7 @@ async fn run(command: ConnectionCommand, limits: CliLimits) -> Result<bool, Fail
             .map_err(|_| (ExitClass::Usage, "current directory is unreadable".into()))?
             .join(root)
     };
-    if let ConnectionAction::Login { provider, key, .. } = &command.action {
-        if provider != "chatgpt" {
-            let provider = grapt_connections::catalog::KeyProvider::from_id(provider)
-                .map_err(|_| protocol())?
-                .ok_or((
-                    ExitClass::Usage,
-                    "this provider has no implemented API key adapter".into(),
-                ))?;
-            if let KeyInput::Environment(name) = key {
-                if !provider.allows_environment(name).map_err(|_| protocol())? {
-                    return Err((
-                        ExitClass::Usage,
-                        "that variable is not a supported credential source for this provider"
-                            .into(),
-                    ));
-                }
-            }
-        }
-    }
+    validate_credential_source(&command.action)?;
     // Retain the pre-service legacy sign-in command. It has no service metadata
     // or database authority and must not be silently converted into a service.
     if let ConnectionAction::Login {
@@ -167,6 +108,80 @@ async fn run(command: ConnectionCommand, limits: CliLimits) -> Result<bool, Fail
     Ok(usable)
 }
 
+fn validate_credential_source(action: &ConnectionAction) -> Result<(), Failure> {
+    if let ConnectionAction::Login { provider, key, .. } = action {
+        if provider != "chatgpt" {
+            let provider = grapt_connections::catalog::KeyProvider::from_id(provider)
+                .map_err(|_| protocol())?
+                .ok_or((
+                    ExitClass::Usage,
+                    "this provider has no implemented API key adapter".into(),
+                ))?;
+            if let KeyInput::Environment(name) = key {
+                ensure_environment_allowed(provider, name)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn ensure_environment_allowed(
+    provider: grapt_connections::catalog::KeyProvider,
+    name: &str,
+) -> Result<(), Failure> {
+    if !provider.allows_environment(name).map_err(|_| protocol())? {
+        return Err((
+            ExitClass::Usage,
+            "that variable is not a supported credential source for this provider".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn list_providers(json: bool, limits: CliLimits) -> Result<(), Failure> {
+    let providers = grapt_connections::catalog::integrations().map_err(|_| protocol())?;
+    let mut rows = vec![
+        json!({"id":"chatgpt","name":"ChatGPT","supported":true,"methods":["oauth-browser","oauth-device"]}),
+    ];
+    for provider in providers {
+        let mut methods = Vec::new();
+        if let Some(key) = provider.key {
+            methods.push("key");
+            if matches!(provider.id, "azure" | "azure-cognitive-services") {
+                methods.push("azure-cli");
+            }
+            if matches!(provider.id, "google-vertex" | "google-vertex-anthropic") {
+                methods.push("google-adc");
+            }
+            if provider.id == "amazon-bedrock" {
+                methods.push("aws-chain");
+            }
+            if !key.environment_names().map_err(|_| protocol())?.is_empty() {
+                methods.push("env");
+            }
+        }
+        rows.push(json!({"id":provider.id,"name":provider.name,
+            "supported":provider.key.is_some(),"methods":methods}));
+    }
+    let text = rows
+        .iter()
+        .filter_map(|row| {
+            row["id"].as_str().map(|id| {
+                format!(
+                    "{id}{}",
+                    if row["supported"] == true {
+                        ""
+                    } else {
+                        " (not yet supported)"
+                    }
+                )
+            })
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    event(json, json!({"providers":rows}), &text, limits).await
+}
+
 fn structured_service_profile(root: &Path) -> Result<bool, Failure> {
     match std::fs::symlink_metadata(root.join("service.conf")) {
         Ok(_) => Ok(true),
@@ -178,7 +193,6 @@ fn structured_service_profile(root: &Path) -> Result<bool, Failure> {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn operate(
     client: &ApiClient,
     root: &Path,
@@ -189,32 +203,7 @@ async fn operate(
         ConnectionAction::List => Err(protocol()),
         ConnectionAction::Status => status(client, command.json, limits).await,
         ConnectionAction::Logout { provider } => {
-            let records = Store::read_snapshot(root)
-                .map_err(|error| {
-                    (
-                        ExitClass::Discovery,
-                        format!("connections are unreadable: {:?}", error.kind()),
-                    )
-                })?
-                .ok_or_else(|| not_signed_in(&provider, &[]))?;
-            let Some(record) = records
-                .connections
-                .iter()
-                .find(|record| record.id.as_str() == provider)
-            else {
-                return Err(not_signed_in(&provider, &records.connections));
-            };
-            let id = CredentialIdDto::try_new(format!("cred_{}", record.id.as_str()))
-                .map_err(|_| protocol())?;
-            client.credential_remove(&id).await.map_err(remote)?;
-            event(
-                command.json,
-                json!({"status":"signed_out","provider":provider,"revoked":false}),
-                DISCONNECTED,
-                limits,
-            )
-            .await?;
-            Ok(true)
+            logout(client, root, provider, command.json, limits).await
         }
         ConnectionAction::Login {
             provider,
@@ -246,35 +235,12 @@ async fn operate(
                 }
                 None => Optional::absent(),
             };
-            // An explicit key source wins. With none, the provider's own
-            // standard variable is used when it is set, before any prompt,
-            // but only by a service this command started: a service already
-            // running did not inherit this shell's environment, so it asks.
-            // An environment connect carries no endpoint or model setup, so
-            // a login that supplies one enters its key instead.
             let supplied = setup.is_some()
                 || vertex.is_some()
                 || bedrock.is_some()
                 || azure.is_some()
                 || cloudflare.is_some();
-            let key = match key {
-                KeyInput::Terminal if client.owns_service() && !supplied => {
-                    match ambient_variable(provider)? {
-                        Some(name) => {
-                            super::emit(
-                            format!("Using {name} from the environment; pass --key-stdin to enter a different key."),
-                            true,
-                            limits,
-                        )
-                        .await
-                        .map_err(|error| (ExitClass::Output, error))?;
-                            KeyInput::Environment(name.to_owned())
-                        }
-                        None => KeyInput::Terminal,
-                    }
-                }
-                other => other,
-            };
+            let key = choose_key_source(client, provider, key, supplied, limits).await?;
             let azure_cli = key == KeyInput::AzureCli;
             let aws_profile = match &key {
                 KeyInput::AwsChain { profile } => Some(profile.clone()),
@@ -282,13 +248,7 @@ async fn operate(
             };
             match key {
                 KeyInput::Environment(name) => {
-                    if !provider.allows_environment(&name).map_err(|_| protocol())? {
-                        return Err((
-                            ExitClass::Usage,
-                            "that variable is not a supported credential source for this provider"
-                                .into(),
-                        ));
-                    }
+                    ensure_environment_allowed(provider, &name)?;
                     client
                         .integration_environment(
                             &id,
@@ -302,128 +262,23 @@ async fn operate(
                         .map_err(remote)?;
                 }
                 input => {
-                    let permits_empty = provider.permits_empty_local_key()
-                        && setup
-                            .as_ref()
-                            .is_some_and(|setup| setup.base_url.starts_with("http://"));
-                    let key = match input {
-                        KeyInput::AwsChain { .. } | KeyInput::AzureCli | KeyInput::GoogleAdc => {
-                            String::new()
-                        }
-                        KeyInput::Stdin => stdin_key(permits_empty).await?,
-                        // A local server on this machine usually takes no key;
-                        // --key-stdin still supplies one for a server that does.
-                        KeyInput::Terminal
-                            if permits_empty
-                                && grapt_connections::catalog::endpoint_provider(provider.id())
-                                    .is_some_and(|row| row.local.is_some()) =>
-                        {
-                            String::new()
-                        }
-                        KeyInput::Terminal => crate::client::terminal::read_api_key(permits_empty)
-                            .map_err(|reason| (ExitClass::Usage, reason))?,
-                        KeyInput::Environment(_) => return Err(protocol()),
-                    };
+                    let key = read_key(input, provider, setup.as_deref()).await?;
                     client
                         .integration_key(
                             &id,
                             connection.as_deref(),
                             &IntegrationKeyConnectRequestDto {
-                                vertex: match vertex {
-                                    Some(native) => Optional::present(VertexProviderRequestDto {
-                                        auth: Optional::present(
-                                            VertexAuthRequestDto::ApplicationDefault,
-                                        ),
-                                        project: DtoString::try_new(native.project)
-                                            .map_err(|_| protocol())?,
-                                        location: DtoString::try_new(native.location)
-                                            .map_err(|_| protocol())?,
-                                        model: DtoString::try_new(native.model)
-                                            .map_err(|_| protocol())?,
-                                    }),
-                                    None => Optional::absent(),
-                                },
+                                vertex: vertex_request(vertex)?,
                                 watsonx: grapt_schema::Optional::absent(),
                                 key: DtoString::try_new(key).map_err(|_| {
                                     (ExitClass::Usage, "API key input is invalid".into())
                                 })?,
                                 label,
-                                custom: match setup {
-                                    Some(setup) => Optional::present(CustomProviderRequestDto {
-                                        endpoint: DtoString::try_new(setup.base_url)
-                                            .map_err(|_| protocol())?,
-                                        model: setup
-                                            .model
-                                            .map(DtoString::try_new)
-                                            .transpose()
-                                            .map_err(|_| protocol())?
-                                            .map_or_else(Optional::absent, Optional::present),
-                                        context_window: setup
-                                            .context_window
-                                            .map_or_else(Optional::absent, Optional::present),
-                                    }),
-                                    None => Optional::absent(),
-                                },
-                                bedrock: match bedrock {
-                                    Some(native) => Optional::present(BedrockProviderRequestDto {
-                                        auth: match aws_profile {
-                                            Some(profile) => {
-                                                Optional::present(BedrockAuthRequestDto::AwsChain {
-                                                    profile: profile
-                                                        .map(DtoString::try_new)
-                                                        .transpose()
-                                                        .map_err(|_| protocol())?
-                                                        .map_or_else(
-                                                            Optional::absent,
-                                                            Optional::present,
-                                                        ),
-                                                })
-                                            }
-                                            None => Optional::absent(),
-                                        },
-                                        region: DtoString::try_new(native.region)
-                                            .map_err(|_| protocol())?,
-                                        model: DtoString::try_new(native.model)
-                                            .map_err(|_| protocol())?,
-                                        endpoint: native
-                                            .endpoint
-                                            .map(DtoString::try_new)
-                                            .transpose()
-                                            .map_err(|_| protocol())?
-                                            .map_or_else(Optional::absent, Optional::present),
-                                    }),
-                                    None => Optional::absent(),
-                                },
+                                custom: custom_request(setup)?,
+                                bedrock: bedrock_request(bedrock, aws_profile)?,
                                 databricks: Optional::absent(),
-                                azure: match azure {
-                                    Some(native) => Optional::present(AzureProviderRequestDto {
-                                        auth: Optional::present(if azure_cli {
-                                            AzureAuthRequestDto::AzureCli
-                                        } else {
-                                            AzureAuthRequestDto::ApiKey
-                                        }),
-                                        endpoint: DtoString::try_new(native.endpoint)
-                                            .map_err(|_| protocol())?,
-                                        deployment: DtoString::try_new(native.deployment)
-                                            .map_err(|_| protocol())?,
-                                        model: DtoString::try_new(native.model)
-                                            .map_err(|_| protocol())?,
-                                    }),
-                                    None => Optional::absent(),
-                                },
-                                cloudflare: match cloudflare {
-                                    Some(scope) => {
-                                        Optional::present(IntegrationCloudflareGatewayConnectDto {
-                                            account: DtoString::try_new(scope.account().as_str())
-                                                .map_err(|_| protocol())?,
-                                            gateway: DtoString::try_new(scope.gateway().as_str())
-                                                .map_err(|_| protocol())?,
-                                            provider: DtoString::try_new(scope.provider().as_str())
-                                                .map_err(|_| protocol())?,
-                                        })
-                                    }
-                                    None => Optional::absent(),
-                                },
+                                azure: azure_request(azure, azure_cli)?,
+                                cloudflare: cloudflare_request(cloudflare)?,
                             },
                         )
                         .await
@@ -440,6 +295,196 @@ async fn operate(
             Ok(true)
         }
     }
+}
+
+fn vertex_request(
+    vertex: Option<Box<crate::command::login::VertexCoordinates>>,
+) -> Result<Optional<VertexProviderRequestDto>, Failure> {
+    Ok(match vertex {
+        Some(native) => Optional::present(VertexProviderRequestDto {
+            auth: Optional::present(VertexAuthRequestDto::ApplicationDefault),
+            project: DtoString::try_new(native.project).map_err(|_| protocol())?,
+            location: DtoString::try_new(native.location).map_err(|_| protocol())?,
+            model: DtoString::try_new(native.model).map_err(|_| protocol())?,
+        }),
+        None => Optional::absent(),
+    })
+}
+
+fn custom_request(
+    setup: Option<Box<crate::command::login::EndpointCoordinates>>,
+) -> Result<Optional<CustomProviderRequestDto>, Failure> {
+    Ok(match setup {
+        Some(setup) => Optional::present(CustomProviderRequestDto {
+            endpoint: DtoString::try_new(setup.base_url).map_err(|_| protocol())?,
+            model: setup
+                .model
+                .map(DtoString::try_new)
+                .transpose()
+                .map_err(|_| protocol())?
+                .map_or_else(Optional::absent, Optional::present),
+            context_window: setup
+                .context_window
+                .map_or_else(Optional::absent, Optional::present),
+        }),
+        None => Optional::absent(),
+    })
+}
+
+fn bedrock_request(
+    bedrock: Option<Box<crate::command::login::BedrockCoordinates>>,
+    aws_profile: Option<Option<String>>,
+) -> Result<Optional<BedrockProviderRequestDto>, Failure> {
+    Ok(match bedrock {
+        Some(native) => Optional::present(BedrockProviderRequestDto {
+            auth: match aws_profile {
+                Some(profile) => Optional::present(BedrockAuthRequestDto::AwsChain {
+                    profile: profile
+                        .map(DtoString::try_new)
+                        .transpose()
+                        .map_err(|_| protocol())?
+                        .map_or_else(Optional::absent, Optional::present),
+                }),
+                None => Optional::absent(),
+            },
+            region: DtoString::try_new(native.region).map_err(|_| protocol())?,
+            model: DtoString::try_new(native.model).map_err(|_| protocol())?,
+            endpoint: native
+                .endpoint
+                .map(DtoString::try_new)
+                .transpose()
+                .map_err(|_| protocol())?
+                .map_or_else(Optional::absent, Optional::present),
+        }),
+        None => Optional::absent(),
+    })
+}
+
+fn azure_request(
+    azure: Option<Box<crate::command::login::AzureCoordinates>>,
+    azure_cli: bool,
+) -> Result<Optional<AzureProviderRequestDto>, Failure> {
+    Ok(match azure {
+        Some(native) => Optional::present(AzureProviderRequestDto {
+            auth: Optional::present(if azure_cli {
+                AzureAuthRequestDto::AzureCli
+            } else {
+                AzureAuthRequestDto::ApiKey
+            }),
+            endpoint: DtoString::try_new(native.endpoint).map_err(|_| protocol())?,
+            deployment: DtoString::try_new(native.deployment).map_err(|_| protocol())?,
+            model: DtoString::try_new(native.model).map_err(|_| protocol())?,
+        }),
+        None => Optional::absent(),
+    })
+}
+
+fn cloudflare_request(
+    cloudflare: Option<grapt_types::cloudflare::CloudflareGatewayScope>,
+) -> Result<Optional<IntegrationCloudflareGatewayConnectDto>, Failure> {
+    Ok(match cloudflare {
+        Some(scope) => Optional::present(IntegrationCloudflareGatewayConnectDto {
+            account: DtoString::try_new(scope.account().as_str()).map_err(|_| protocol())?,
+            gateway: DtoString::try_new(scope.gateway().as_str()).map_err(|_| protocol())?,
+            provider: DtoString::try_new(scope.provider().as_str()).map_err(|_| protocol())?,
+        }),
+        None => Optional::absent(),
+    })
+}
+
+async fn choose_key_source(
+    client: &ApiClient,
+    provider: grapt_connections::catalog::KeyProvider,
+    key: KeyInput,
+    has_setup: bool,
+    limits: CliLimits,
+) -> Result<KeyInput, Failure> {
+    // An explicit key source wins. With none, the provider's own
+    // standard variable is used when it is set, before any prompt,
+    // but only by a service this command started: a service already
+    // running did not inherit this shell's environment, so it asks.
+    // An environment connect carries no endpoint or model setup, so
+    // a login that supplies one enters its key instead.
+    let key = match key {
+        KeyInput::Terminal if client.owns_service() && !has_setup => {
+            match ambient_variable(provider)? {
+                Some(name) => {
+                    super::emit(
+                    format!("Using {name} from the environment; pass --key-stdin to enter a different key."),
+                    true,
+                    limits,
+                )
+                .await
+                .map_err(|error| (ExitClass::Output, error))?;
+                    KeyInput::Environment(name.to_owned())
+                }
+                None => KeyInput::Terminal,
+            }
+        }
+        other => other,
+    };
+    Ok(key)
+}
+
+async fn read_key(
+    input: KeyInput,
+    provider: grapt_connections::catalog::KeyProvider,
+    setup: Option<&crate::command::login::EndpointCoordinates>,
+) -> Result<String, Failure> {
+    let permits_empty = provider.permits_empty_local_key()
+        && setup.is_some_and(|setup| setup.base_url.starts_with("http://"));
+    let key = match input {
+        KeyInput::AwsChain { .. } | KeyInput::AzureCli | KeyInput::GoogleAdc => String::new(),
+        KeyInput::Stdin => stdin_key(permits_empty).await?,
+        // A local server on this machine usually takes no key;
+        // --key-stdin still supplies one for a server that does.
+        KeyInput::Terminal
+            if permits_empty
+                && grapt_connections::catalog::endpoint_provider(provider.id())
+                    .is_some_and(|row| row.local.is_some()) =>
+        {
+            String::new()
+        }
+        KeyInput::Terminal => crate::client::terminal::read_api_key(permits_empty)
+            .map_err(|reason| (ExitClass::Usage, reason))?,
+        KeyInput::Environment(_) => return Err(protocol()),
+    };
+    Ok(key)
+}
+
+async fn logout(
+    client: &ApiClient,
+    root: &Path,
+    provider: String,
+    json: bool,
+    limits: CliLimits,
+) -> Result<bool, Failure> {
+    let records = Store::read_snapshot(root)
+        .map_err(|error| {
+            (
+                ExitClass::Discovery,
+                format!("connections are unreadable: {:?}", error.kind()),
+            )
+        })?
+        .ok_or_else(|| not_signed_in(&provider, &[]))?;
+    let Some(record) = records
+        .connections
+        .iter()
+        .find(|record| record.id.as_str() == provider)
+    else {
+        return Err(not_signed_in(&provider, &records.connections));
+    };
+    let id =
+        CredentialIdDto::try_new(format!("cred_{}", record.id.as_str())).map_err(|_| protocol())?;
+    client.credential_remove(&id).await.map_err(remote)?;
+    event(
+        json,
+        json!({"status":"signed_out","provider":provider,"revoked":false}),
+        DISCONNECTED,
+        limits,
+    )
+    .await?;
+    Ok(true)
 }
 
 async fn stdin_key(permits_empty: bool) -> Result<String, Failure> {

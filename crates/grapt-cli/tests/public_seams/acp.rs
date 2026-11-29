@@ -91,44 +91,13 @@ async fn acp_broken_stdout_terminates_an_inflight_connection() -> TestResult {
 }
 
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn acp_session_registration_is_live_and_deduplicated_per_session_config() -> TestResult {
     let (cwd, encoded_cwd) = if cfg!(windows) {
         ("C:/workspace", "C%3A%2Fworkspace")
     } else {
         ("/workspace", "%2Fworkspace")
     };
-    let query = format!("?location%5Bdirectory%5D={encoded_cwd}");
-    let default = r#"{"data":{"providerID":"vendor/slash","id":"model/name","variant":"high"}}"#;
-    let models = r#"{"data":[{"providerID":"vendor/slash","id":"model/name","name":"Model","enabled":true,"variants":[{"id":"high"},{"id":"low"}]}]}"#;
-    let agents = r#"{"data":[{"id":"build","name":"Build","mode":"primary","hidden":false},{"id":"review","name":"Review","mode":"primary","hidden":false}]}"#;
-    let empty = r#"{"data":[]}"#;
-    let session = format!(
-        r#"{{"data":{{"id":"ses_1","title":"ACP","location":{{"directory":"{cwd}"}},"agent":"build","model":{{"providerID":"vendor/slash","id":"model/name","variant":"high"}}}}}}"#
-    );
-    let mut scripts = Vec::new();
-    for _ in 0..3 {
-        scripts.extend([
-            Script::json("GET", format!("/api/model/default{query}"), 200, default),
-            Script::json("GET", format!("/api/model{query}"), 200, models),
-            Script::json("GET", format!("/api/agent{query}"), 200, agents),
-            Script::json("GET", format!("/api/command{query}"), 200, empty),
-            Script::json("GET", format!("/api/skill{query}"), 200, empty),
-        ]);
-    }
-    scripts.extend([
-        Script::json("POST", "/api/session", 200, &session),
-        Script::json("GET", "/api/session/ses_1", 200, &session),
-        Script::json("GET", "/api/session/ses_1", 200, &session),
-        Script::status("PUT", format!("/api/mcp/tools{query}"), 204),
-        Script::status("PUT", format!("/api/mcp/docs%2Fapi{query}"), 204),
-        Script::status("PUT", format!("/api/mcp/tools{query}"), 204),
-        Script::status("POST", "/api/session/ses_1/model", 204).expect_json(
-            serde_json::json!({"model":{"providerID":"vendor/slash","id":"model/name","variant":"low"}}),
-        ),
-        Script::status("POST", "/api/session/ses_1/agent", 204)
-            .expect_json(serde_json::json!({"agent":"review"})),
-    ]);
+    let scripts = mcp_registration_script(cwd, encoded_cwd);
     let (endpoint, server) = spawn_server(scripts).await?;
     let (agent_input, mut client_input) = tokio::io::duplex(65_536);
     let (agent_output, client_output) = tokio::io::duplex(65_536);
@@ -181,40 +150,7 @@ async fn acp_session_registration_is_live_and_deduplicated_per_session_config() 
         "unchanged MCP registration was not deduplicated: {resumed}"
     );
 
-    write_rpc(&mut client_input, serde_json::json!({
-        "jsonrpc":"2.0", "id":4, "method":"session/resume",
-        "params":{"cwd":cwd,"sessionId":"ses_1","mcpServers":[{"name":"tools","command":"runner","args":["changed"],"env":[]}]}
-    })).await?;
-    let changed = read_rpc_response(&mut output, 4).await?;
-    assert!(
-        changed.get("error").is_none(),
-        "changed MCP registration did not reconcile: {changed}"
-    );
-    write_rpc(
-        &mut client_input,
-        serde_json::json!({
-            "jsonrpc":"2.0", "id":5, "method":"session/set_config_option",
-            "params":{"sessionId":"ses_1","configId":"effort","value":"low"}
-        }),
-    )
-    .await?;
-    let effort = read_rpc_response(&mut output, 5).await?;
-    assert_eq!(
-        effort["result"]["configOptions"][1]["currentValue"], "low",
-        "{effort}"
-    );
-    write_rpc(
-        &mut client_input,
-        serde_json::json!({
-            "jsonrpc":"2.0", "id":6, "method":"session/set_mode",
-            "params":{"sessionId":"ses_1","modeId":"review"}
-        }),
-    )
-    .await?;
-    assert!(read_rpc_response(&mut output, 6)
-        .await?
-        .get("error")
-        .is_none());
+    set_session_config(&mut client_input, &mut output, cwd).await?;
     drop(client_input);
     task.await??;
     let requests = server.await??;
@@ -227,6 +163,80 @@ async fn acp_session_registration_is_live_and_deduplicated_per_session_config() 
         "duplicate or unchanged ACP MCP registration reached the runtime"
     );
     Ok(())
+}
+
+async fn set_session_config(
+    input: &mut tokio::io::DuplexStream,
+    output: &mut BufReader<tokio::io::DuplexStream>,
+    cwd: &str,
+) -> TestResult {
+    write_rpc(input, serde_json::json!({
+        "jsonrpc":"2.0", "id":4, "method":"session/resume",
+        "params":{"cwd":cwd,"sessionId":"ses_1","mcpServers":[{"name":"tools","command":"runner","args":["changed"],"env":[]}]}
+    })).await?;
+    let changed = read_rpc_response(output, 4).await?;
+    assert!(
+        changed.get("error").is_none(),
+        "changed MCP registration did not reconcile: {changed}"
+    );
+    write_rpc(
+        input,
+        serde_json::json!({
+            "jsonrpc":"2.0", "id":5, "method":"session/set_config_option",
+            "params":{"sessionId":"ses_1","configId":"effort","value":"low"}
+        }),
+    )
+    .await?;
+    let effort = read_rpc_response(output, 5).await?;
+    assert_eq!(
+        effort["result"]["configOptions"][1]["currentValue"], "low",
+        "{effort}"
+    );
+    write_rpc(
+        input,
+        serde_json::json!({
+            "jsonrpc":"2.0", "id":6, "method":"session/set_mode",
+            "params":{"sessionId":"ses_1","modeId":"review"}
+        }),
+    )
+    .await?;
+    assert!(read_rpc_response(output, 6).await?.get("error").is_none());
+    Ok(())
+}
+
+fn mcp_registration_script(cwd: &str, encoded_cwd: &str) -> Vec<Script> {
+    let query = format!("?location%5Bdirectory%5D={encoded_cwd}");
+    let default = r#"{"data":{"providerID":"vendor/slash","id":"model/name","variant":"high"}}"#;
+    let models = r#"{"data":[{"providerID":"vendor/slash","id":"model/name","name":"Model","enabled":true,"variants":[{"id":"high"},{"id":"low"}]}]}"#;
+    let agents = r#"{"data":[{"id":"build","name":"Build","mode":"primary","hidden":false},{"id":"review","name":"Review","mode":"primary","hidden":false}]}"#;
+    let empty = r#"{"data":[]}"#;
+    let session = format!(
+        r#"{{"data":{{"id":"ses_1","title":"ACP","location":{{"directory":"{cwd}"}},"agent":"build","model":{{"providerID":"vendor/slash","id":"model/name","variant":"high"}}}}}}"#
+    );
+    let mut scripts = Vec::new();
+    for _ in 0..3 {
+        scripts.extend([
+            Script::json("GET", format!("/api/model/default{query}"), 200, default),
+            Script::json("GET", format!("/api/model{query}"), 200, models),
+            Script::json("GET", format!("/api/agent{query}"), 200, agents),
+            Script::json("GET", format!("/api/command{query}"), 200, empty),
+            Script::json("GET", format!("/api/skill{query}"), 200, empty),
+        ]);
+    }
+    scripts.extend([
+        Script::json("POST", "/api/session", 200, &session),
+        Script::json("GET", "/api/session/ses_1", 200, &session),
+        Script::json("GET", "/api/session/ses_1", 200, &session),
+        Script::status("PUT", format!("/api/mcp/tools{query}"), 204),
+        Script::status("PUT", format!("/api/mcp/docs%2Fapi{query}"), 204),
+        Script::status("PUT", format!("/api/mcp/tools{query}"), 204),
+        Script::status("POST", "/api/session/ses_1/model", 204).expect_json(
+            serde_json::json!({"model":{"providerID":"vendor/slash","id":"model/name","variant":"low"}}),
+        ),
+        Script::status("POST", "/api/session/ses_1/agent", 204)
+            .expect_json(serde_json::json!({"agent":"review"})),
+    ]);
+    scripts
 }
 
 /// Benchmark rerun 2026-10-07: selecting a model chose its FIRST effort, so
@@ -316,63 +326,13 @@ async fn acp_leaves_an_unchosen_effort_to_the_account_default() -> TestResult {
 }
 
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn acp_lifecycle_uses_durable_load_replay_resume_fork_close_delete_and_list() -> TestResult {
     let (cwd, encoded_cwd) = if cfg!(windows) {
         ("C:/workspace", "C%3A%2Fworkspace")
     } else {
         ("/workspace", "%2Fworkspace")
     };
-    let query = format!("?location%5Bdirectory%5D={encoded_cwd}");
-    let default = r#"{"data":{"providerID":"vendor","id":"model","variant":"high"}}"#;
-    let models = r#"{"data":[{"providerID":"vendor","id":"model","name":"Model","enabled":true,"variants":[{"id":"high"}]}]}"#;
-    let agents = r#"{"data":[{"id":"build","name":"Build","mode":"primary","hidden":false}]}"#;
-    let commands = r#"{"data":[{"name":"review","description":"Review code"}]}"#;
-    let skills = r#"{"data":[{"name":"audit","description":"Audit changes","slash":true}]}"#;
-    let parent = format!(
-        r#"{{"data":{{"id":"ses_parent","title":"Parent","location":{{"directory":"{cwd}"}},"agent":"build","model":{{"providerID":"vendor","id":"model","variant":"high"}}}}}}"#
-    );
-    // The fork response is decoded as the typed Session.Info (ApiClient::fork_session).
-    let child = format!(
-        r#"{{"data":{{"id":"ses_child","parentID":"ses_parent","projectID":"prj_acp","cost":0.0,"tokens":{{"input":0.0,"output":0.0,"reasoning":0.0,"cache":{{"read":0.0,"write":0.0}}}},"time":{{"created":1.0,"updated":1.0}},"title":"Child","location":{{"directory":"{cwd}"}},"agent":"build","model":{{"providerID":"vendor","id":"model","variant":"high"}}}}}}"#
-    );
-    let history = r#"{"data":[{"id":"msg_user","type":"user","text":"hello"},{"id":"msg_agent","type":"assistant","content":[{"type":"reasoning","text":"thought"},{"type":"text","text":"answer"}]}]}"#;
-    let mut scripts = Vec::new();
-    for _ in 0..3 {
-        scripts.extend([
-            Script::json("GET", format!("/api/model/default{query}"), 200, default),
-            Script::json("GET", format!("/api/model{query}"), 200, models),
-            Script::json("GET", format!("/api/agent{query}"), 200, agents),
-            Script::json("GET", format!("/api/command{query}"), 200, commands),
-            Script::json("GET", format!("/api/skill{query}"), 200, skills),
-        ]);
-    }
-    scripts.extend([
-        Script::json("GET", "/api/session/ses_parent", 200, &parent),
-        Script::json(
-            "GET",
-            "/api/session/ses_parent/message?order=asc&limit=200",
-            200,
-            history,
-        ),
-        Script::status("POST", "/api/session/ses_parent/interrupt", 204),
-        Script::json("GET", "/api/session/ses_parent", 200, &parent),
-        Script::json("POST", "/api/session/ses_parent/fork", 200, &child)
-            .expect_json(serde_json::json!({})),
-        Script::json(
-            "GET",
-            "/api/session/ses_child/message?order=asc&limit=200",
-            200,
-            history,
-        ),
-        Script::status("DELETE", "/api/session/ses_child", 204),
-        Script::json(
-            "GET",
-            format!("/api/session?order=desc&limit=100&directory={encoded_cwd}&cursor=cursor_1"),
-            200,
-            &format!(r#"{{"data":[{{"id":"ses_parent","title":"Parent","location":{{"directory":"{cwd}"}}}}],"cursor":{{"next":"cursor_2"}}}}"#),
-        ),
-    ]);
+    let scripts = lifecycle_script(cwd, encoded_cwd);
     let (endpoint, server) = spawn_server(scripts).await?;
     let (agent_input, mut client_input) = tokio::io::duplex(65_536);
     let (agent_output, client_output) = tokio::io::duplex(65_536);
@@ -393,46 +353,7 @@ async fn acp_lifecycle_uses_durable_load_replay_resume_fork_close_delete_and_lis
         .get("error")
         .is_none());
 
-    write_rpc(
-        &mut client_input,
-        serde_json::json!({
-            "jsonrpc":"2.0", "id":2, "method":"session/load",
-            "params":{"cwd":cwd,"sessionId":"ses_parent","mcpServers":[]}
-        }),
-    )
-    .await?;
-    let (loaded, load_frames) = read_rpc_response_with_frames(&mut output, 2).await?;
-    assert!(loaded.get("error").is_none(), "{loaded}");
-    let replayed = serde_json::to_string(&load_frames)?;
-    assert!(replayed.contains("available_commands_update"));
-    assert!(replayed.contains("review") && replayed.contains("audit"));
-    assert!(replayed.contains("thought") && replayed.contains("answer"));
-
-    write_rpc(
-        &mut client_input,
-        serde_json::json!({
-            "jsonrpc":"2.0", "id":3, "method":"session/close",
-            "params":{"sessionId":"ses_parent"}
-        }),
-    )
-    .await?;
-    assert!(read_rpc_response(&mut output, 3)
-        .await?
-        .get("error")
-        .is_none());
-
-    write_rpc(
-        &mut client_input,
-        serde_json::json!({
-            "jsonrpc":"2.0", "id":4, "method":"session/resume",
-            "params":{"cwd":cwd,"sessionId":"ses_parent"}
-        }),
-    )
-    .await?;
-    assert!(read_rpc_response(&mut output, 4)
-        .await?
-        .get("error")
-        .is_none());
+    verify_parent_reconnection(&mut client_input, &mut output, cwd).await?;
 
     write_rpc(
         &mut client_input,
@@ -486,6 +407,103 @@ async fn acp_lifecycle_uses_durable_load_replay_resume_fork_close_delete_and_lis
         "load and fork must replay, while resume must not"
     );
     Ok(())
+}
+
+async fn verify_parent_reconnection(
+    input: &mut tokio::io::DuplexStream,
+    output: &mut BufReader<tokio::io::DuplexStream>,
+    cwd: &str,
+) -> TestResult {
+    write_rpc(
+        input,
+        serde_json::json!({
+            "jsonrpc":"2.0", "id":2, "method":"session/load",
+            "params":{"cwd":cwd,"sessionId":"ses_parent","mcpServers":[]}
+        }),
+    )
+    .await?;
+    let (loaded, load_frames) = read_rpc_response_with_frames(output, 2).await?;
+    assert!(loaded.get("error").is_none(), "{loaded}");
+    let replayed = serde_json::to_string(&load_frames)?;
+    assert!(replayed.contains("available_commands_update"));
+    assert!(replayed.contains("review") && replayed.contains("audit"));
+    assert!(replayed.contains("thought") && replayed.contains("answer"));
+
+    write_rpc(
+        input,
+        serde_json::json!({
+            "jsonrpc":"2.0", "id":3, "method":"session/close",
+            "params":{"sessionId":"ses_parent"}
+        }),
+    )
+    .await?;
+    assert!(read_rpc_response(output, 3).await?.get("error").is_none());
+
+    write_rpc(
+        input,
+        serde_json::json!({
+            "jsonrpc":"2.0", "id":4, "method":"session/resume",
+            "params":{"cwd":cwd,"sessionId":"ses_parent"}
+        }),
+    )
+    .await?;
+    assert!(read_rpc_response(output, 4).await?.get("error").is_none());
+
+    Ok(())
+}
+
+fn lifecycle_script(cwd: &str, encoded_cwd: &str) -> Vec<Script> {
+    let query = format!("?location%5Bdirectory%5D={encoded_cwd}");
+    let default = r#"{"data":{"providerID":"vendor","id":"model","variant":"high"}}"#;
+    let models = r#"{"data":[{"providerID":"vendor","id":"model","name":"Model","enabled":true,"variants":[{"id":"high"}]}]}"#;
+    let agents = r#"{"data":[{"id":"build","name":"Build","mode":"primary","hidden":false}]}"#;
+    let commands = r#"{"data":[{"name":"review","description":"Review code"}]}"#;
+    let skills = r#"{"data":[{"name":"audit","description":"Audit changes","slash":true}]}"#;
+    let parent = format!(
+        r#"{{"data":{{"id":"ses_parent","title":"Parent","location":{{"directory":"{cwd}"}},"agent":"build","model":{{"providerID":"vendor","id":"model","variant":"high"}}}}}}"#
+    );
+    // The fork response is decoded as the typed Session.Info (ApiClient::fork_session).
+    let child = format!(
+        r#"{{"data":{{"id":"ses_child","parentID":"ses_parent","projectID":"prj_acp","cost":0.0,"tokens":{{"input":0.0,"output":0.0,"reasoning":0.0,"cache":{{"read":0.0,"write":0.0}}}},"time":{{"created":1.0,"updated":1.0}},"title":"Child","location":{{"directory":"{cwd}"}},"agent":"build","model":{{"providerID":"vendor","id":"model","variant":"high"}}}}}}"#
+    );
+    let history = r#"{"data":[{"id":"msg_user","type":"user","text":"hello"},{"id":"msg_agent","type":"assistant","content":[{"type":"reasoning","text":"thought"},{"type":"text","text":"answer"}]}]}"#;
+    let mut scripts = Vec::new();
+    for _ in 0..3 {
+        scripts.extend([
+            Script::json("GET", format!("/api/model/default{query}"), 200, default),
+            Script::json("GET", format!("/api/model{query}"), 200, models),
+            Script::json("GET", format!("/api/agent{query}"), 200, agents),
+            Script::json("GET", format!("/api/command{query}"), 200, commands),
+            Script::json("GET", format!("/api/skill{query}"), 200, skills),
+        ]);
+    }
+    scripts.extend([
+        Script::json("GET", "/api/session/ses_parent", 200, &parent),
+        Script::json(
+            "GET",
+            "/api/session/ses_parent/message?order=asc&limit=200",
+            200,
+            history,
+        ),
+        Script::status("POST", "/api/session/ses_parent/interrupt", 204),
+        Script::json("GET", "/api/session/ses_parent", 200, &parent),
+        Script::json("POST", "/api/session/ses_parent/fork", 200, &child)
+            .expect_json(serde_json::json!({})),
+        Script::json(
+            "GET",
+            "/api/session/ses_child/message?order=asc&limit=200",
+            200,
+            history,
+        ),
+        Script::status("DELETE", "/api/session/ses_child", 204),
+        Script::json(
+            "GET",
+            format!("/api/session?order=desc&limit=100&directory={encoded_cwd}&cursor=cursor_1"),
+            200,
+            &format!(r#"{{"data":[{{"id":"ses_parent","title":"Parent","location":{{"directory":"{cwd}"}}}}],"cursor":{{"next":"cursor_2"}}}}"#),
+        ),
+    ]);
+    scripts
 }
 
 #[tokio::test]
@@ -547,7 +565,6 @@ async fn acp_new_session_retries_a_transiently_incomplete_catalog() -> TestResul
 }
 
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn acp_prompt_projects_duplex_events_permissions_files_usage_and_terminal_reason(
 ) -> TestResult {
     let root = Scratch::new("acp-prompt-duplex")?;
@@ -556,7 +573,197 @@ async fn acp_prompt_projects_duplex_events_permissions_files_usage_and_terminal_
     let second = root.path().join("second.txt");
     std::fs::write(&first, "first contents")?;
     std::fs::write(&second, "second contents")?;
-    let encoded_cwd = encode_query_component(&cwd);
+    let scripts = duplex_script(&cwd, &first, &second);
+    let (endpoint, server) = spawn_server(scripts).await?;
+    let (agent_input, mut client_input) = tokio::io::duplex(65_536);
+    let (agent_output, client_output) = tokio::io::duplex(65_536);
+    let task = tokio::spawn(serve_acp(
+        client(&endpoint)?,
+        agent_input,
+        agent_output,
+        tokio::io::sink(),
+        CliLimits::production(),
+    ));
+    let mut output = BufReader::new(client_output);
+    write_rpc(&mut client_input, serde_json::json!({
+        "jsonrpc":"2.0", "id":1, "method":"initialize",
+        "params":{"protocolVersion":1,"clientCapabilities":{"fs":{"writeTextFile":true}},"clientInfo":{"name":"fixture","version":"1"}}
+    })).await?;
+    assert!(read_rpc_response(&mut output, 1)
+        .await?
+        .get("error")
+        .is_none());
+    write_rpc(
+        &mut client_input,
+        serde_json::json!({
+            "jsonrpc":"2.0", "id":2, "method":"session/new",
+            "params":{"cwd":cwd,"mcpServers":[]}
+        }),
+    )
+    .await?;
+    let created = read_rpc_response(&mut output, 2).await?;
+    assert_eq!(created["result"]["sessionId"], "ses_1", "{created}");
+    write_rpc(
+        &mut client_input,
+        serde_json::json!({
+            "jsonrpc":"2.0", "id":3, "method":"session/prompt",
+            "params":{"sessionId":"ses_1","prompt":[
+                {"type":"text","text":"hello"},
+                {"type":"resource_link","uri":"file:///work/input.txt","name":"input.txt"},
+                {"type":"image","mimeType":"image/png","data":"AA==","uri":"file:///pixel.png"}
+            ]}
+        }),
+    )
+    .await?;
+
+    let (terminal, frames, duplicate_seen) =
+        observe_duplex_prompt(&mut client_input, &mut output).await?;
+    assert_duplex_prompt(&terminal, &frames, duplicate_seen)?;
+    drop(client_input);
+    task.await??;
+    let requests = server.await??;
+    assert!(requests.contains(&"POST /api/session/ses_1/permission/per_1/reply".to_owned()));
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.as_str() == "POST /api/session/ses_1/interrupt")
+            .count(),
+        2,
+        "cancel and close did not independently reach interrupt authority"
+    );
+    assert!(requests.contains(&"POST /api/session/ses_1/form/form_1/cancel".to_owned()));
+    Ok(())
+}
+
+async fn observe_duplex_prompt(
+    input: &mut tokio::io::DuplexStream,
+    output: &mut BufReader<tokio::io::DuplexStream>,
+) -> TestResult<(serde_json::Value, Vec<serde_json::Value>, bool)> {
+    let mut frames = Vec::new();
+    let mut duplicate_seen = false;
+    let terminal = loop {
+        let mut line = String::new();
+        if output.read_line(&mut line).await? == 0 {
+            return Err("ACP output closed before prompt terminal".into());
+        }
+        let value: serde_json::Value = serde_json::from_str(&line)?;
+        if value.get("method").and_then(serde_json::Value::as_str)
+            == Some("session/request_permission")
+        {
+            let id = value
+                .get("id")
+                .cloned()
+                .ok_or("permission request id absent")?;
+            frames.push(value);
+            write_rpc(
+                input,
+                serde_json::json!({
+                    "jsonrpc":"2.0", "method":"session/cancel",
+                    "params":{"sessionId":"ses_1"}
+                }),
+            )
+            .await?;
+            write_rpc(
+                input,
+                serde_json::json!({
+                    "jsonrpc":"2.0", "id":4, "method":"session/close",
+                    "params":{"sessionId":"ses_1"}
+                }),
+            )
+            .await?;
+            write_rpc(
+                input,
+                serde_json::json!({
+                    "jsonrpc":"2.0", "id":3, "method":"session/cancel",
+                    "params":{"sessionId":"ses_1"}
+                }),
+            )
+            .await?;
+            write_rpc(
+                input,
+                serde_json::json!({
+                    "jsonrpc":"2.0","id":id,
+                    "result":{"outcome":{"outcome":"selected","optionId":"always"}}
+                }),
+            )
+            .await?;
+            continue;
+        }
+        if value.get("method").and_then(serde_json::Value::as_str) == Some("fs/write_text_file") {
+            let id = value
+                .get("id")
+                .cloned()
+                .ok_or("file write request id absent")?;
+            frames.push(value);
+            write_rpc(
+                input,
+                serde_json::json!({
+                    "jsonrpc":"2.0","id":id,"result":{}
+                }),
+            )
+            .await?;
+            continue;
+        }
+        if value.get("id").and_then(serde_json::Value::as_i64) == Some(3) {
+            if value.get("error").is_some() {
+                assert_eq!(value["error"]["code"], -32600, "{value}");
+                assert!(value["error"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("duplicate active request id")));
+                duplicate_seen = true;
+                continue;
+            }
+            break value;
+        }
+        frames.push(value);
+        if frames.len() > 32 {
+            return Err("ACP prompt exceeded the fixture frame bound".into());
+        }
+    };
+    Ok((terminal, frames, duplicate_seen))
+}
+
+fn assert_duplex_prompt(
+    terminal: &serde_json::Value,
+    frames: &[serde_json::Value],
+    duplicate_seen: bool,
+) -> TestResult {
+    assert_eq!(terminal["result"]["stopReason"], "max_tokens", "{terminal}");
+    assert!(duplicate_seen, "live duplicate request id was not refused");
+    assert!(
+        frames.iter().any(|frame| {
+            frame.get("id").and_then(serde_json::Value::as_i64) == Some(4)
+                && frame.get("result").is_some()
+        }),
+        "close could not complete while a prompt awaited permission"
+    );
+    assert_eq!(terminal["result"]["usage"]["totalTokens"], 20);
+    let rendered = serde_json::to_string(frames)?;
+    assert!(rendered.contains("agent_thought_chunk"));
+    assert!(rendered.contains("agent_message_chunk"));
+    assert!(rendered.contains("tool_call_update"));
+    assert!(
+        !rendered.contains("foreign"),
+        "foreign session event crossed the attachment boundary"
+    );
+    let writes = frames
+        .iter()
+        .filter(|frame| {
+            frame.get("method").and_then(serde_json::Value::as_str) == Some("fs/write_text_file")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(writes.len(), 2, "all edited files must be synchronized");
+    assert!(writes
+        .iter()
+        .any(|frame| frame["params"]["content"] == "first contents"));
+    assert!(writes
+        .iter()
+        .any(|frame| frame["params"]["content"] == "second contents"));
+    Ok(())
+}
+
+fn duplex_script(cwd: &str, first: &std::path::Path, second: &std::path::Path) -> Vec<Script> {
+    let encoded_cwd = encode_query_component(cwd);
     let query = format!("?location%5Bdirectory%5D={encoded_cwd}");
     let default = r#"{"data":{"providerID":"vendor","id":"model","variant":"high"}}"#;
     let models = r#"{"data":[{"providerID":"vendor","id":"model","name":"Model","enabled":true,"variants":[{"id":"high"}]}]}"#;
@@ -566,124 +773,9 @@ async fn acp_prompt_projects_duplex_events_permissions_files_usage_and_terminal_
         r#"{{"data":{{"id":"ses_1","title":"ACP","location":{{"directory":"{cwd}"}},"agent":"build","model":{{"providerID":"vendor","id":"model","variant":"high"}}}}}}"#
     );
 
-    let mut event_values = vec![serde_json::json!({
-        "type":"server.connected", "id":"evt_connected", "data":{}
-    })];
-    let durable =
-        |kind: &str, id: &str, session_id: &str, seq: u64, version: u8, data: serde_json::Value| {
-            serde_json::json!({
-                "type":kind, "id":id, "created":1.0,
-                "durable":{"aggregateID":session_id,"seq":seq,"version":version},
-                "data":data
-            })
-        };
-    let live = |kind: &str, id: &str, data: serde_json::Value| serde_json::json!({"type":kind,"id":id,"created":1.0,"data":data});
-    event_values.extend([
-        durable(
-            "session.input.promoted",
-            "evt_promoted",
-            "ses_1",
-            1,
-            1,
-            serde_json::json!({"sessionID":"ses_1","inputID":"inp_1"}),
-        ),
-        durable(
-            "session.execution.started",
-            "evt_execution_started",
-            "ses_1",
-            2,
-            1,
-            serde_json::json!({"sessionID":"ses_1","executionID":"exe_1"}),
-        ),
-        durable(
-            "session.step.started",
-            "evt_step",
-            "ses_1",
-            3,
-            1,
-            serde_json::json!({"sessionID":"ses_1","assistantMessageID":"msg_1"}),
-        ),
-        live(
-            "session.text.delta",
-            "evt_foreign",
-            serde_json::json!({"sessionID":"ses_foreign","assistantMessageID":"msg_x","ordinal":0,"delta":"foreign"}),
-        ),
-        durable(
-            "session.tool.input.started",
-            "evt_tool_input",
-            "ses_1",
-            4,
-            1,
-            serde_json::json!({"sessionID":"ses_1","assistantMessageID":"msg_1","callID":"call_1","name":"edit"}),
-        ),
-        durable(
-            "session.tool.called",
-            "evt_tool_called",
-            "ses_1",
-            5,
-            1,
-            serde_json::json!({"sessionID":"ses_1","assistantMessageID":"msg_1","callID":"call_1","input":{"path":"first.txt"}}),
-        ),
-        durable(
-            "permission.asked",
-            "evt_permission",
-            "ses_1",
-            6,
-            2,
-            serde_json::json!({"sessionID":"ses_1","id":"per_1","action":"edit","source":{"callID":"call_1"},"resources":["first.txt","*"]}),
-        ),
-        durable(
-            "form.created",
-            "evt_form",
-            "ses_1",
-            7,
-            2,
-            serde_json::json!({"form":{"id":"form_1","sessionID":"ses_1"}}),
-        ),
-        live(
-            "session.reasoning.delta",
-            "evt_reasoning",
-            serde_json::json!({"sessionID":"ses_1","assistantMessageID":"msg_1","ordinal":0,"delta":"thinking"}),
-        ),
-        live(
-            "session.text.delta",
-            "evt_text",
-            serde_json::json!({"sessionID":"ses_1","assistantMessageID":"msg_1","ordinal":0,"delta":"answer"}),
-        ),
-        live(
-            "session.usage.updated",
-            "evt_usage",
-            serde_json::json!({"sessionID":"ses_1","tokens":{"input":3,"output":4,"reasoning":2,"cache":{"read":5,"write":6}}}),
-        ),
-        durable(
-            "session.tool.success",
-            "evt_tool_success",
-            "ses_1",
-            8,
-            2,
-            serde_json::json!({
-                "sessionID":"ses_1","assistantMessageID":"msg_1","callID":"call_1",
-                "content":[{"type":"text","text":"edited"}],
-                "metadata":{"files":[{"file":first},{"file":second}]},"executed":true
-            }),
-        ),
-        durable(
-            "session.execution.succeeded",
-            "evt_terminal",
-            "ses_1",
-            9,
-            1,
-            serde_json::json!({"sessionID":"ses_1"}),
-        ),
-    ]);
-    let sse = event_values
-        .into_iter()
-        .map(|value| format!("event: message\r\ndata: {value}"))
-        .collect::<Vec<_>>()
-        .join("\r\n\r\n")
-        + "\r\n\r\n";
+    let sse = duplex_events(first, second);
 
-    let scripts = vec![
+    vec![
         Script::json("GET", format!("/api/model/default{query}"), 200, default),
         Script::json("GET", format!("/api/model{query}"), 200, models),
         Script::json("GET", format!("/api/agent{query}"), 200, agents),
@@ -727,175 +819,141 @@ async fn acp_prompt_projects_duplex_events_permissions_files_usage_and_terminal_
             200,
             r#"{"data":{"finish":"length"}}"#,
         ),
-    ];
-    let (endpoint, server) = spawn_server(scripts).await?;
-    let (agent_input, mut client_input) = tokio::io::duplex(65_536);
-    let (agent_output, client_output) = tokio::io::duplex(65_536);
-    let task = tokio::spawn(serve_acp(
-        client(&endpoint)?,
-        agent_input,
-        agent_output,
-        tokio::io::sink(),
-        CliLimits::production(),
-    ));
-    let mut output = BufReader::new(client_output);
-    write_rpc(&mut client_input, serde_json::json!({
-        "jsonrpc":"2.0", "id":1, "method":"initialize",
-        "params":{"protocolVersion":1,"clientCapabilities":{"fs":{"writeTextFile":true}},"clientInfo":{"name":"fixture","version":"1"}}
-    })).await?;
-    assert!(read_rpc_response(&mut output, 1)
-        .await?
-        .get("error")
-        .is_none());
-    write_rpc(
-        &mut client_input,
-        serde_json::json!({
-            "jsonrpc":"2.0", "id":2, "method":"session/new",
-            "params":{"cwd":cwd,"mcpServers":[]}
-        }),
-    )
-    .await?;
-    let created = read_rpc_response(&mut output, 2).await?;
-    assert_eq!(created["result"]["sessionId"], "ses_1", "{created}");
-    write_rpc(
-        &mut client_input,
-        serde_json::json!({
-            "jsonrpc":"2.0", "id":3, "method":"session/prompt",
-            "params":{"sessionId":"ses_1","prompt":[
-                {"type":"text","text":"hello"},
-                {"type":"resource_link","uri":"file:///work/input.txt","name":"input.txt"},
-                {"type":"image","mimeType":"image/png","data":"AA==","uri":"file:///pixel.png"}
-            ]}
-        }),
-    )
-    .await?;
+    ]
+}
 
-    let mut frames = Vec::new();
-    let mut duplicate_seen = false;
-    let terminal = loop {
-        let mut line = String::new();
-        if output.read_line(&mut line).await? == 0 {
-            return Err("ACP output closed before prompt terminal".into());
-        }
-        let value: serde_json::Value = serde_json::from_str(&line)?;
-        if value.get("method").and_then(serde_json::Value::as_str)
-            == Some("session/request_permission")
-        {
-            let id = value
-                .get("id")
-                .cloned()
-                .ok_or("permission request id absent")?;
-            frames.push(value);
-            write_rpc(
-                &mut client_input,
-                serde_json::json!({
-                    "jsonrpc":"2.0", "method":"session/cancel",
-                    "params":{"sessionId":"ses_1"}
-                }),
-            )
-            .await?;
-            write_rpc(
-                &mut client_input,
-                serde_json::json!({
-                    "jsonrpc":"2.0", "id":4, "method":"session/close",
-                    "params":{"sessionId":"ses_1"}
-                }),
-            )
-            .await?;
-            write_rpc(
-                &mut client_input,
-                serde_json::json!({
-                    "jsonrpc":"2.0", "id":3, "method":"session/cancel",
-                    "params":{"sessionId":"ses_1"}
-                }),
-            )
-            .await?;
-            write_rpc(
-                &mut client_input,
-                serde_json::json!({
-                    "jsonrpc":"2.0","id":id,
-                    "result":{"outcome":{"outcome":"selected","optionId":"always"}}
-                }),
-            )
-            .await?;
-            continue;
-        }
-        if value.get("method").and_then(serde_json::Value::as_str) == Some("fs/write_text_file") {
-            let id = value
-                .get("id")
-                .cloned()
-                .ok_or("file write request id absent")?;
-            frames.push(value);
-            write_rpc(
-                &mut client_input,
-                serde_json::json!({
-                    "jsonrpc":"2.0","id":id,"result":{}
-                }),
-            )
-            .await?;
-            continue;
-        }
-        if value.get("id").and_then(serde_json::Value::as_i64) == Some(3) {
-            if value.get("error").is_some() {
-                assert_eq!(value["error"]["code"], -32600, "{value}");
-                assert!(value["error"]["message"]
-                    .as_str()
-                    .is_some_and(|message| message.contains("duplicate active request id")));
-                duplicate_seen = true;
-                continue;
-            }
-            break value;
-        }
-        frames.push(value);
-        if frames.len() > 32 {
-            return Err("ACP prompt exceeded the fixture frame bound".into());
-        }
-    };
-    assert_eq!(terminal["result"]["stopReason"], "max_tokens", "{terminal}");
-    assert!(duplicate_seen, "live duplicate request id was not refused");
-    assert!(
-        frames.iter().any(|frame| {
-            frame.get("id").and_then(serde_json::Value::as_i64) == Some(4)
-                && frame.get("result").is_some()
-        }),
-        "close could not complete while a prompt awaited permission"
-    );
-    assert_eq!(terminal["result"]["usage"]["totalTokens"], 20);
-    let rendered = serde_json::to_string(&frames)?;
-    assert!(rendered.contains("agent_thought_chunk"));
-    assert!(rendered.contains("agent_message_chunk"));
-    assert!(rendered.contains("tool_call_update"));
-    assert!(
-        !rendered.contains("foreign"),
-        "foreign session event crossed the attachment boundary"
-    );
-    let writes = frames
-        .iter()
-        .filter(|frame| {
-            frame.get("method").and_then(serde_json::Value::as_str) == Some("fs/write_text_file")
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(writes.len(), 2, "all edited files must be synchronized");
-    assert!(writes
-        .iter()
-        .any(|frame| frame["params"]["content"] == "first contents"));
-    assert!(writes
-        .iter()
-        .any(|frame| frame["params"]["content"] == "second contents"));
-    drop(client_input);
-    task.await??;
-    let requests = server.await??;
-    assert!(requests.contains(&"POST /api/session/ses_1/permission/per_1/reply".to_owned()));
-    assert_eq!(
-        requests
-            .iter()
-            .filter(|request| request.as_str() == "POST /api/session/ses_1/interrupt")
-            .count(),
-        2,
-        "cancel and close did not independently reach interrupt authority"
-    );
-    assert!(requests.contains(&"POST /api/session/ses_1/form/form_1/cancel".to_owned()));
-    Ok(())
+fn duplex_events(first: &std::path::Path, second: &std::path::Path) -> String {
+    let mut event_values = vec![serde_json::json!({
+        "type":"server.connected", "id":"evt_connected", "data":{}
+    })];
+    let live = |kind: &str, id: &str, data: serde_json::Value| serde_json::json!({"type":kind,"id":id,"created":1.0,"data":data});
+    event_values.extend([
+        duplex_durable(
+            "session.input.promoted",
+            "evt_promoted",
+            "ses_1",
+            1,
+            1,
+            serde_json::json!({"sessionID":"ses_1","inputID":"inp_1"}),
+        ),
+        duplex_durable(
+            "session.execution.started",
+            "evt_execution_started",
+            "ses_1",
+            2,
+            1,
+            serde_json::json!({"sessionID":"ses_1","executionID":"exe_1"}),
+        ),
+        duplex_durable(
+            "session.step.started",
+            "evt_step",
+            "ses_1",
+            3,
+            1,
+            serde_json::json!({"sessionID":"ses_1","assistantMessageID":"msg_1"}),
+        ),
+        live(
+            "session.text.delta",
+            "evt_foreign",
+            serde_json::json!({"sessionID":"ses_foreign","assistantMessageID":"msg_x","ordinal":0,"delta":"foreign"}),
+        ),
+    ]);
+    event_values.extend(duplex_tool_opening());
+    event_values.extend([
+        duplex_durable(
+            "form.created",
+            "evt_form",
+            "ses_1",
+            7,
+            2,
+            serde_json::json!({"form":{"id":"form_1","sessionID":"ses_1"}}),
+        ),
+        live(
+            "session.reasoning.delta",
+            "evt_reasoning",
+            serde_json::json!({"sessionID":"ses_1","assistantMessageID":"msg_1","ordinal":0,"delta":"thinking"}),
+        ),
+        live(
+            "session.text.delta",
+            "evt_text",
+            serde_json::json!({"sessionID":"ses_1","assistantMessageID":"msg_1","ordinal":0,"delta":"answer"}),
+        ),
+        live(
+            "session.usage.updated",
+            "evt_usage",
+            serde_json::json!({"sessionID":"ses_1","tokens":{"input":3,"output":4,"reasoning":2,"cache":{"read":5,"write":6}}}),
+        ),
+        duplex_durable(
+            "session.tool.success",
+            "evt_tool_success",
+            "ses_1",
+            8,
+            2,
+            serde_json::json!({
+                "sessionID":"ses_1","assistantMessageID":"msg_1","callID":"call_1",
+                "content":[{"type":"text","text":"edited"}],
+                "metadata":{"files":[{"file":first},{"file":second}]},"executed":true
+            }),
+        ),
+        duplex_durable(
+            "session.execution.succeeded",
+            "evt_terminal",
+            "ses_1",
+            9,
+            1,
+            serde_json::json!({"sessionID":"ses_1"}),
+        ),
+    ]);
+    event_values
+        .into_iter()
+        .map(|value| format!("event: message\r\ndata: {value}"))
+        .collect::<Vec<_>>()
+        .join("\r\n\r\n")
+        + "\r\n\r\n"
+}
+
+fn duplex_tool_opening() -> [serde_json::Value; 3] {
+    [
+        duplex_durable(
+            "session.tool.input.started",
+            "evt_tool_input",
+            "ses_1",
+            4,
+            1,
+            serde_json::json!({"sessionID":"ses_1","assistantMessageID":"msg_1","callID":"call_1","name":"edit"}),
+        ),
+        duplex_durable(
+            "session.tool.called",
+            "evt_tool_called",
+            "ses_1",
+            5,
+            1,
+            serde_json::json!({"sessionID":"ses_1","assistantMessageID":"msg_1","callID":"call_1","input":{"path":"first.txt"}}),
+        ),
+        duplex_durable(
+            "permission.asked",
+            "evt_permission",
+            "ses_1",
+            6,
+            2,
+            serde_json::json!({"sessionID":"ses_1","id":"per_1","action":"edit","source":{"callID":"call_1"},"resources":["first.txt","*"]}),
+        ),
+    ]
+}
+
+fn duplex_durable(
+    kind: &str,
+    id: &str,
+    session_id: &str,
+    seq: u64,
+    version: u8,
+    data: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({
+        "type":kind, "id":id, "created":1.0,
+        "durable":{"aggregateID":session_id,"seq":seq,"version":version},
+        "data":data
+    })
 }
 
 /// ACP `session/fork` decodes the fork response as the typed `Session.Info`

@@ -92,7 +92,6 @@ pub(super) fn inventory(root: &Path) -> Result<BTreeSet<PathBuf>, String> {
     Ok(files)
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn verify(
     root: &Path,
     value: &Value,
@@ -158,7 +157,33 @@ pub(super) fn verify(
     {
         return Err("StateEngine payload and package inventories disagree".into());
     }
-    let mut required = vec![entry.clone(), manifest_path.to_path_buf()];
+    let node = verify_required_resources(&payload, assets, &entry, manifest_path, native)?;
+    let expected = assets
+        .keys()
+        .map(|name| resource(name))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    if inventory(root)? != expected {
+        return Err("StateEngine resource tree contains unlisted or missing files".into());
+    }
+    PayloadInventory {
+        assets,
+        files,
+        entry: &entry,
+        manifest: manifest_path,
+        node: (!native).then_some(node),
+    }
+    .verify(root, inputs, reporter)?;
+    Ok(Some(entry))
+}
+
+fn verify_required_resources(
+    payload: &Value,
+    assets: &serde_json::Map<String, Value>,
+    entry: &Path,
+    manifest_path: &Path,
+    native: bool,
+) -> Result<&'static Path, String> {
+    let mut required = vec![entry.to_path_buf(), manifest_path.to_path_buf()];
     for field in ["license_path", "notices_path"] {
         required.push(payload_resource(
             payload
@@ -186,55 +211,69 @@ pub(super) fn verify(
     {
         return Err("StateEngine runtime or legal notice is missing from its inventory".into());
     }
-    let expected = assets
-        .keys()
-        .map(|name| resource(name))
-        .collect::<Result<BTreeSet<_>, _>>()?;
-    if inventory(root)? != expected {
-        return Err("StateEngine resource tree contains unlisted or missing files".into());
-    }
-    for (name, asset) in assets {
-        let path = resource(name)?;
-        if path != manifest_path {
-            let inner = name
-                .strip_prefix("stateengine/")
-                .ok_or("StateEngine resource prefix is malformed")?;
-            if files.get(inner) != Some(asset) {
-                return Err("StateEngine payload and package file attestations disagree".into());
+    Ok(node)
+}
+
+struct PayloadInventory<'a> {
+    assets: &'a serde_json::Map<String, Value>,
+    files: &'a serde_json::Map<String, Value>,
+    entry: &'a Path,
+    manifest: &'a Path,
+    node: Option<&'a Path>,
+}
+
+impl PayloadInventory<'_> {
+    fn verify(
+        &self,
+        root: &Path,
+        inputs: &mut Vec<Input>,
+        reporter: Option<&progress::Reporter>,
+    ) -> Result<(), String> {
+        for (name, asset) in self.assets {
+            let path = resource(name)?;
+            if path != self.manifest {
+                let inner = name
+                    .strip_prefix("stateengine/")
+                    .ok_or("StateEngine resource prefix is malformed")?;
+                if self.files.get(inner) != Some(asset) {
+                    return Err("StateEngine payload and package file attestations disagree".into());
+                }
             }
+            let sha = asset
+                .get("sha256")
+                .and_then(Value::as_str)
+                .filter(|sha| hex(sha))
+                .ok_or("StateEngine resource digest is malformed")?;
+            let bytes = asset
+                .get("bytes")
+                .and_then(Value::as_u64)
+                .ok_or("StateEngine resource size is malformed")?;
+            if let Some(reporter) = reporter {
+                reporter.file(inputs.len() + 2, 0, &path, bytes);
+            }
+            let (actual, counted, executable, _stamp) =
+                fingerprint_reporting(&root.join(&path), ASSET_BYTES, reporter)?;
+            if actual != sha
+                || counted != bytes
+                || (!cfg!(windows)
+                    && (path == self.entry || self.node.is_some_and(|node| path == node))
+                    && !executable)
+            {
+                return Err(
+                    "StateEngine resource differs from its digest, size or executable mode".into(),
+                );
+            }
+            inputs.push(Input {
+                relative: path,
+                bytes,
+                sha256: actual,
+                #[cfg(unix)]
+                executable,
+                identity: InputIdentity::Content,
+            });
         }
-        let sha = asset
-            .get("sha256")
-            .and_then(Value::as_str)
-            .filter(|sha| hex(sha))
-            .ok_or("StateEngine resource digest is malformed")?;
-        let bytes = asset
-            .get("bytes")
-            .and_then(Value::as_u64)
-            .ok_or("StateEngine resource size is malformed")?;
-        if let Some(reporter) = reporter {
-            reporter.file(inputs.len() + 2, 0, &path, bytes);
-        }
-        let (actual, counted, executable, _stamp) =
-            fingerprint_reporting(&root.join(&path), ASSET_BYTES, reporter)?;
-        if actual != sha
-            || counted != bytes
-            || (!cfg!(windows) && (path == entry || (!native && path == node)) && !executable)
-        {
-            return Err(
-                "StateEngine resource differs from its digest, size or executable mode".into(),
-            );
-        }
-        inputs.push(Input {
-            relative: path,
-            bytes,
-            sha256: actual,
-            #[cfg(unix)]
-            executable,
-            identity: InputIdentity::Content,
-        });
+        Ok(())
     }
-    Ok(Some(entry))
 }
 
 pub(super) fn prune(

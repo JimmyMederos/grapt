@@ -32,58 +32,9 @@ fn checksum(bytes: &[u8]) -> u32 {
 }
 
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn native_bedrock_preserves_tools_late_usage_and_frame_integrity(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use serde_json::json;
-    let mut bytes = Vec::new();
-    for (kind, body) in [
-        ("messageStart", json!({"role":"assistant"})),
-        (
-            "contentBlockDelta",
-            json!({"contentBlockIndex":0,"delta":{"reasoningContent":{"text":"Plan"}}}),
-        ),
-        (
-            "contentBlockDelta",
-            json!({"contentBlockIndex":0,"delta":{"reasoningContent":{"signature":"synthetic-bedrock-signature"}}}),
-        ),
-        ("contentBlockStop", json!({"contentBlockIndex":0})),
-        (
-            "contentBlockDelta",
-            json!({"contentBlockIndex":1,"delta":{"reasoningContent":{"redactedContent":"AA=="}}}),
-        ),
-        (
-            "contentBlockDelta",
-            json!({"contentBlockIndex":1,"delta":{"reasoningContent":{"redactedContent":"AQI="}}}),
-        ),
-        ("contentBlockStop", json!({"contentBlockIndex":1})),
-        (
-            "contentBlockDelta",
-            json!({"contentBlockIndex":4,"delta":{"reasoningContent":{"text":"Unsigned"}}}),
-        ),
-        ("contentBlockStop", json!({"contentBlockIndex":4})),
-        (
-            "contentBlockDelta",
-            json!({"contentBlockIndex":2,"delta":{"text":"Café"}}),
-        ),
-        ("contentBlockStop", json!({"contentBlockIndex":2})),
-        (
-            "contentBlockStart",
-            json!({"contentBlockIndex":3,"start":{"toolUse":{"toolUseId":"call-1","name":"lookup"}}}),
-        ),
-        (
-            "contentBlockDelta",
-            json!({"contentBlockIndex":3,"delta":{"toolUse":{"input":"{\"query\":\"ok\"}"}}}),
-        ),
-        ("contentBlockStop", json!({"contentBlockIndex":3})),
-        ("messageStop", json!({"stopReason":"tool_use"})),
-        (
-            "metadata",
-            json!({"usage":{"inputTokens":5,"outputTokens":3,"cacheReadInputTokens":7,"cacheWriteInputTokens":0,"totalTokens":15}}),
-        ),
-    ] {
-        bytes.extend(frame(kind, body));
-    }
+    let bytes = reasoning_frames();
     for corrupted in [false, true] {
         let mut wire = bytes.clone();
         if corrupted {
@@ -151,90 +102,150 @@ async fn native_bedrock_preserves_tools_late_usage_and_frame_integrity(
             assert!(fragments
                 .iter()
                 .any(|f| matches!(f, AttemptFragment::ToolCalled { .. })));
-            let mut followup = request;
-            let selected = followup.model().clone();
-            let crate::ProviderRequest::BedrockConverse(native) = &mut followup else {
-                return Err("family".into());
-            };
-            for fragment in &fragments {
-                if let AttemptFragment::ReasoningClosed { state, .. } = fragment {
-                    if !state.is_present() {
-                        continue;
-                    }
-                    let replay = crate::ProviderReplay::restore(
-                        selected.provider().clone(),
-                        selected.model().clone(),
-                        selected.variant().cloned(),
-                        std::str::from_utf8(
-                            state.capture_bytes().ok_or("missing reasoning artifact")?,
-                        )?,
-                    )?;
-                    native
-                        .messages
-                        .push(crate::CodexInputItem::ProviderReplay(replay));
-                }
-            }
-            let call = grapt_types::ToolCallId::new("call-1").ok_or("call")?;
-            native.messages.extend([
-                crate::CodexInputItem::Message(crate::InputMessage {
-                    role: crate::MessageRole::Assistant,
-                    content: "Café".into(),
-                }),
-                crate::CodexInputItem::ToolCall {
-                    call: call.clone(),
-                    tool: crate::ToolName::new("lookup").ok_or("tool")?,
-                    arguments: crate::CodexToolText::try_new(r#"{"query":"ok"}"#.into())?,
-                },
-                crate::CodexInputItem::ToolOutput {
-                    call,
-                    output: crate::CodexToolText::try_new("OK".into())?,
-                    is_error: false,
-                },
-            ]);
-            native.tool_choice = Some(crate::ToolChoice::None);
-            let next = drain(
-                provider
-                    .open(input(
-                        "bedrock-replay",
-                        &fixture.base,
-                        ProtocolFamily::BedrockConverse,
-                        followup.clone(),
-                    ))
-                    .await?,
-            )
-            .await;
-            assert_eq!(finish_of(&next), Some(FinishReason::ToolCalls));
-            let body: serde_json::Value =
-                serde_json::from_str(&fixture.body.lock().map_err(|_| "fixture body")?)?;
-            assert_eq!(
-                body["messages"][1]["content"][0]["reasoningContent"]["reasoningText"]["signature"],
-                "synthetic-bedrock-signature"
-            );
-            assert_eq!(
-                body["messages"][1]["content"][1]["reasoningContent"]["redactedContent"],
-                "AAEC"
-            );
-            assert!(body["toolConfig"]["tools"].is_array());
-            assert!(body["toolConfig"].get("toolChoice").is_none());
-            let mut changed = input(
-                "bedrock-rekey",
-                &fixture.base,
-                ProtocolFamily::BedrockConverse,
-                followup,
-            );
-            changed.lease = CredentialLease::issue(
-                grapt_types::AccountId::new("acct_fixture").ok_or("account")?,
-                grapt_types::CredentialVersion::new("8").ok_or("version")?,
-                CredentialPlacement::BearerAuthorization,
-                grapt_types::Secret::new("synthetic-changed-key".into()),
-            )?;
-            drain(provider.open(changed).await?).await;
-            assert_eq!(fixture.requests.load(Ordering::SeqCst), 3);
-            let body: serde_json::Value =
-                serde_json::from_str(&fixture.body.lock().map_err(|_| "fixture body")?)?;
-            assert!(!body.to_string().contains("reasoningContent"));
+            verify_reasoning_replay(&provider, &fixture, request, &fragments).await?;
         }
     }
+    Ok(())
+}
+
+fn reasoning_frames() -> Vec<u8> {
+    use serde_json::json;
+    let mut bytes = Vec::new();
+    for (kind, body) in [
+        ("messageStart", json!({"role":"assistant"})),
+        (
+            "contentBlockDelta",
+            json!({"contentBlockIndex":0,"delta":{"reasoningContent":{"text":"Plan"}}}),
+        ),
+        (
+            "contentBlockDelta",
+            json!({"contentBlockIndex":0,"delta":{"reasoningContent":{"signature":"synthetic-bedrock-signature"}}}),
+        ),
+        ("contentBlockStop", json!({"contentBlockIndex":0})),
+        (
+            "contentBlockDelta",
+            json!({"contentBlockIndex":1,"delta":{"reasoningContent":{"redactedContent":"AA=="}}}),
+        ),
+        (
+            "contentBlockDelta",
+            json!({"contentBlockIndex":1,"delta":{"reasoningContent":{"redactedContent":"AQI="}}}),
+        ),
+        ("contentBlockStop", json!({"contentBlockIndex":1})),
+        (
+            "contentBlockDelta",
+            json!({"contentBlockIndex":4,"delta":{"reasoningContent":{"text":"Unsigned"}}}),
+        ),
+        ("contentBlockStop", json!({"contentBlockIndex":4})),
+        (
+            "contentBlockDelta",
+            json!({"contentBlockIndex":2,"delta":{"text":"Café"}}),
+        ),
+        ("contentBlockStop", json!({"contentBlockIndex":2})),
+        (
+            "contentBlockStart",
+            json!({"contentBlockIndex":3,"start":{"toolUse":{"toolUseId":"call-1","name":"lookup"}}}),
+        ),
+        (
+            "contentBlockDelta",
+            json!({"contentBlockIndex":3,"delta":{"toolUse":{"input":"{\"query\":\"ok\"}"}}}),
+        ),
+        ("contentBlockStop", json!({"contentBlockIndex":3})),
+        ("messageStop", json!({"stopReason":"tool_use"})),
+        (
+            "metadata",
+            json!({"usage":{"inputTokens":5,"outputTokens":3,"cacheReadInputTokens":7,"cacheWriteInputTokens":0,"totalTokens":15}}),
+        ),
+    ] {
+        bytes.extend(frame(kind, body));
+    }
+    bytes
+}
+
+async fn verify_reasoning_replay(
+    provider: &crate::ProviderAdapter,
+    fixture: &Fixture,
+    mut followup: crate::ProviderRequest,
+    fragments: &[AttemptFragment],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let selected = followup.model().clone();
+    let crate::ProviderRequest::BedrockConverse(native) = &mut followup else {
+        return Err("family".into());
+    };
+    for fragment in fragments {
+        if let AttemptFragment::ReasoningClosed { state, .. } = fragment {
+            if !state.is_present() {
+                continue;
+            }
+            let replay = crate::ProviderReplay::restore(
+                selected.provider().clone(),
+                selected.model().clone(),
+                selected.variant().cloned(),
+                std::str::from_utf8(state.capture_bytes().ok_or("missing reasoning artifact")?)?,
+            )?;
+            native
+                .messages
+                .push(crate::CodexInputItem::ProviderReplay(replay));
+        }
+    }
+    let call = grapt_types::ToolCallId::new("call-1").ok_or("call")?;
+    native.messages.extend([
+        crate::CodexInputItem::Message(crate::InputMessage {
+            role: crate::MessageRole::Assistant,
+            content: "Café".into(),
+        }),
+        crate::CodexInputItem::ToolCall {
+            call: call.clone(),
+            tool: crate::ToolName::new("lookup").ok_or("tool")?,
+            arguments: crate::CodexToolText::try_new(r#"{"query":"ok"}"#.into())?,
+        },
+        crate::CodexInputItem::ToolOutput {
+            call,
+            output: crate::CodexToolText::try_new("OK".into())?,
+            is_error: false,
+        },
+    ]);
+    native.tool_choice = Some(crate::ToolChoice::None);
+    let next = drain(
+        provider
+            .open(input(
+                "bedrock-replay",
+                &fixture.base,
+                ProtocolFamily::BedrockConverse,
+                followup.clone(),
+            ))
+            .await?,
+    )
+    .await;
+    assert_eq!(finish_of(&next), Some(FinishReason::ToolCalls));
+    let body: serde_json::Value =
+        serde_json::from_str(&fixture.body.lock().map_err(|_| "fixture body")?)?;
+    assert_eq!(
+        body["messages"][1]["content"][0]["reasoningContent"]["reasoningText"]["signature"],
+        "synthetic-bedrock-signature"
+    );
+    assert_eq!(
+        body["messages"][1]["content"][1]["reasoningContent"]["redactedContent"],
+        "AAEC"
+    );
+    assert!(body["toolConfig"]["tools"].is_array());
+    assert!(body["toolConfig"].get("toolChoice").is_none());
+    let mut changed = input(
+        "bedrock-rekey",
+        &fixture.base,
+        ProtocolFamily::BedrockConverse,
+        followup,
+    );
+    changed.lease = CredentialLease::issue(
+        grapt_types::AccountId::new("acct_fixture").ok_or("account")?,
+        grapt_types::CredentialVersion::new("8").ok_or("version")?,
+        CredentialPlacement::BearerAuthorization,
+        grapt_types::Secret::new("synthetic-changed-key".into()),
+    )?;
+    drain(provider.open(changed).await?).await;
+    assert_eq!(fixture.requests.load(Ordering::SeqCst), 3);
+    let body: serde_json::Value =
+        serde_json::from_str(&fixture.body.lock().map_err(|_| "fixture body")?)?;
+    assert!(!body.to_string().contains("reasoningContent"));
     Ok(())
 }
 

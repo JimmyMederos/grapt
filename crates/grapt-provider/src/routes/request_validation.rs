@@ -5,7 +5,6 @@ use crate::{CodexInputItem, ProtocolFamily, ProviderRequest, ToolChoice};
 use crate::request_effort::policy;
 use crate::tool_eligibility::MAX_REQUEST_TOOLS;
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(crate) fn validate(request: &ProviderRequest) -> Result<(), &'static str> {
     if request.family() == ProtocolFamily::BedrockConverse && request.model().variant().is_some() {
         return Err("Bedrock effort variants are not yet supported");
@@ -63,6 +62,26 @@ pub(crate) fn validate(request: &ProviderRequest) -> Result<(), &'static str> {
     {
         return Err("native web_search is reserved and cannot be selected as a function");
     }
+    validate_items(request, items)?;
+    // A definition the provider cannot carry at all is excluded by the product,
+    // through `tool_eligibility`, with a notice naming it: one bad definition
+    // must not brick a long-lived session. Size is capacity and lives there.
+    //
+    // Shape is not capacity. A schema that is not a JSON object would be sent
+    // as a malformed request, and the product's eligibility pass should already
+    // have excluded it, so this stays as the fail-closed invariant for
+    // anything that reaches staging anyway.
+    for tool in request.tools() {
+        let schema: serde_json::Value = serde_json::from_str(&tool.input_schema)
+            .map_err(|_| "provider tool schema is not JSON")?;
+        if !schema.is_object() {
+            return Err("provider tool schema must be an object");
+        }
+    }
+    Ok(())
+}
+
+fn validate_items(request: &ProviderRequest, items: &[CodexInputItem]) -> Result<(), &'static str> {
     let mut image_count = 0usize;
     for item in items {
         match item {
@@ -95,32 +114,7 @@ pub(crate) fn validate(request: &ProviderRequest) -> Result<(), &'static str> {
                 }
             }
             CodexInputItem::ProviderReplay(replay) => {
-                let protocol = if replay.is_bedrock_thinking() {
-                    request.family() == ProtocolFamily::BedrockConverse
-                } else if replay.is_gemini() {
-                    matches!(
-                        request.family(),
-                        ProtocolFamily::GoogleGemini | ProtocolFamily::VertexGemini
-                    )
-                } else if replay.is_anthropic_search() || replay.is_anthropic_text() {
-                    request.family().is_anthropic()
-                } else if replay.is_responses_reasoning()
-                    || replay.is_responses_compaction()
-                    || replay.native_search_call().is_some()
-                {
-                    matches!(
-                        request.family(),
-                        ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex
-                    )
-                } else {
-                    request.family().is_anthropic()
-                };
-                let target_matches = if replay.is_responses_compaction() {
-                    replay.matches_compaction(request.model(), policy(request))
-                } else {
-                    replay.matches_effort(request.model(), policy(request))
-                };
-                if !protocol || !target_matches {
+                if !replay_matches(request, replay) {
                     return Err("provider replay does not match the selected protocol and target");
                 }
             }
@@ -137,22 +131,36 @@ pub(crate) fn validate(request: &ProviderRequest) -> Result<(), &'static str> {
             }
         }
     }
-    // A definition the provider cannot carry at all is excluded by the product,
-    // through `tool_eligibility`, with a notice naming it: one bad definition
-    // must not brick a long-lived session. Size is capacity and lives there.
-    //
-    // Shape is not capacity. A schema that is not a JSON object would be sent
-    // as a malformed request, and the product's eligibility pass should already
-    // have excluded it, so this stays as the fail-closed invariant for
-    // anything that reaches staging anyway.
-    for tool in request.tools() {
-        let schema: serde_json::Value = serde_json::from_str(&tool.input_schema)
-            .map_err(|_| "provider tool schema is not JSON")?;
-        if !schema.is_object() {
-            return Err("provider tool schema must be an object");
-        }
-    }
     Ok(())
+}
+
+fn replay_matches(request: &ProviderRequest, replay: &crate::ProviderReplay) -> bool {
+    let protocol = if replay.is_bedrock_thinking() {
+        request.family() == ProtocolFamily::BedrockConverse
+    } else if replay.is_gemini() {
+        matches!(
+            request.family(),
+            ProtocolFamily::GoogleGemini | ProtocolFamily::VertexGemini
+        )
+    } else if replay.is_anthropic_search() || replay.is_anthropic_text() {
+        request.family().is_anthropic()
+    } else if replay.is_responses_reasoning()
+        || replay.is_responses_compaction()
+        || replay.native_search_call().is_some()
+    {
+        matches!(
+            request.family(),
+            ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex
+        )
+    } else {
+        request.family().is_anthropic()
+    };
+    let target_matches = if replay.is_responses_compaction() {
+        replay.matches_compaction(request.model(), policy(request))
+    } else {
+        replay.matches_effort(request.model(), policy(request))
+    };
+    protocol && target_matches
 }
 
 #[cfg(test)]

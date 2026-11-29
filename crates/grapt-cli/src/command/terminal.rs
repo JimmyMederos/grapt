@@ -12,7 +12,6 @@ pub const HELP: &str = "usage: grapt\n       grapt code [--profile <profile>] [-
 impl TerminalCommand {
     /// `user_profile` is where a profile goes when none is named and the
     /// repository has none of its own; see [`user_profile`].
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn parse(
         arguments: &[String],
         current: PathBuf,
@@ -31,117 +30,15 @@ impl TerminalCommand {
                 "terminal arguments must be nonempty, at most 4096 bytes and contain no control characters",
             ));
         }
-        let mut profile = None;
-        let mut profile_trust = ProfileTrustDecision::Check;
-        let mut repository = None;
-        let mut setup = None;
-        let mut preset = None;
-        let mut reasoning_effort = None;
-        let mut selection = crate::StartupSelection::default();
-        let mut positional_only = false;
-        let mut values = arguments.iter();
-        while let Some(value) = values.next() {
-            if !positional_only && value == "--" {
-                positional_only = true;
-                continue;
-            }
-            if positional_only {
-                if repository.replace(PathBuf::from(value)).is_some() {
-                    return Err(argument_error(
-                        "too many repository paths (expected at most one)",
-                    ));
-                }
-            } else if matches!(value.as_str(), "--trust-profile" | "--revoke-profile-trust") {
-                if profile_trust != ProfileTrustDecision::Check {
-                    return Err(argument_error(
-                        "--trust-profile and --revoke-profile-trust cannot be repeated or combined",
-                    ));
-                }
-                profile_trust = if value == "--trust-profile" {
-                    ProfileTrustDecision::Remember
-                } else {
-                    ProfileTrustDecision::Revoke
-                };
-            } else if matches!(
-                value.as_str(),
-                "--inspect" | "--author" | "--maintainer" | "--dangerously-bypass-permissions"
-            ) {
-                let name = match value.as_str() {
-                    "--inspect" => "inspect",
-                    "--author" => "author",
-                    "--dangerously-bypass-permissions" => "bypass",
-                    _ => "maintainer",
-                };
-                super::choose_preset(&mut preset, name);
-            } else if matches!(value.as_str(), "--model" | "-m" | "--agent") {
-                let selected = values
-                    .next()
-                    .filter(|selected| !selected.starts_with('-'))
-                    .ok_or_else(|| argument_error("--model and --agent require a value"))?;
-                if value == "--agent" {
-                    selection.set_agent(selected)
-                } else {
-                    selection.set_model(selected)
-                }
-                .map_err(|error| format!("{error}\nRun `grapt code --help` for usage."))?;
-            } else if value == "--reasoning-effort" {
-                if reasoning_effort.is_some() {
-                    return Err(argument_error("duplicate --reasoning-effort option"));
-                }
-                let effort = values
-                    .next()
-                    .filter(|effort| !effort.starts_with('-'))
-                    .ok_or_else(|| argument_error("missing value for --reasoning-effort"))?;
-                if grapt_types::ModelVariantId::new(effort).is_none() {
-                    return Err(argument_error("invalid --reasoning-effort level"));
-                }
-                reasoning_effort = Some(effort.clone());
-            } else if value == "--profile" {
-                if profile.is_some() {
-                    return Err(argument_error("duplicate --profile option"));
-                }
-                profile = Some(PathBuf::from(
-                    values
-                        .next()
-                        .filter(|path| !path.starts_with('-'))
-                        .ok_or_else(|| argument_error("missing value for --profile"))?,
-                ));
-            } else if value == "--setup" {
-                if setup.is_some() {
-                    return Err(argument_error("duplicate --setup option"));
-                }
-                setup = Some(PathBuf::from(
-                    values
-                        .next()
-                        .filter(|path| !path.starts_with('-'))
-                        .ok_or_else(|| argument_error("missing value for --setup"))?,
-                ));
-            } else if value.starts_with('-') {
-                return Err(argument_error("unknown terminal option"));
-            } else if repository.is_none() {
-                repository = Some(PathBuf::from(value));
-            } else {
-                return Err(argument_error(
-                    "too many repository paths (expected at most one)",
-                ));
-            }
-        }
-        if arguments.len()
-            > 8 + usize::from(reasoning_effort.is_some()) * 2
-                + usize::from(profile_trust != ProfileTrustDecision::Check)
-                + usize::from(positional_only)
-                + usize::from(selection.model.is_some()) * 2
-                + usize::from(selection.agent.is_some()) * 2
-        {
-            return Err(argument_error(
-                "too many terminal arguments for the selected options",
-            ));
-        }
-        if profile_trust != ProfileTrustDecision::Check && profile.is_none() {
-            return Err(argument_error(
-                "--trust-profile and --revoke-profile-trust require an explicit --profile",
-            ));
-        }
+        let TerminalOptions {
+            profile,
+            profile_trust,
+            repository,
+            setup,
+            preset,
+            reasoning_effort,
+            selection,
+        } = TerminalOptions::parse(arguments)?;
         let absolute = |path: PathBuf| {
             if path.is_absolute() {
                 path
@@ -166,6 +63,149 @@ impl TerminalCommand {
             selection,
         })
     }
+}
+
+struct TerminalOptions {
+    profile: Option<PathBuf>,
+    profile_trust: ProfileTrustDecision,
+    repository: Option<PathBuf>,
+    setup: Option<PathBuf>,
+    preset: Option<&'static str>,
+    reasoning_effort: Option<String>,
+    selection: crate::StartupSelection,
+}
+
+impl TerminalOptions {
+    fn parse(arguments: &[String]) -> Result<Self, String> {
+        let mut options = Self {
+            profile: None,
+            profile_trust: ProfileTrustDecision::Check,
+            repository: None,
+            setup: None,
+            preset: None,
+            reasoning_effort: None,
+            selection: crate::StartupSelection::default(),
+        };
+        let mut positional_only = false;
+        let mut values = arguments.iter();
+        while let Some(value) = values.next() {
+            if !positional_only && value == "--" {
+                positional_only = true;
+                continue;
+            }
+            if positional_only {
+                if options.repository.replace(PathBuf::from(value)).is_some() {
+                    return Err(argument_error(
+                        "too many repository paths (expected at most one)",
+                    ));
+                }
+            } else if matches!(value.as_str(), "--trust-profile" | "--revoke-profile-trust") {
+                if options.profile_trust != ProfileTrustDecision::Check {
+                    return Err(argument_error(
+                        "--trust-profile and --revoke-profile-trust cannot be repeated or combined",
+                    ));
+                }
+                options.profile_trust = if value == "--trust-profile" {
+                    ProfileTrustDecision::Remember
+                } else {
+                    ProfileTrustDecision::Revoke
+                };
+            } else if matches!(
+                value.as_str(),
+                "--inspect" | "--author" | "--maintainer" | "--dangerously-bypass-permissions"
+            ) {
+                let name = match value.as_str() {
+                    "--inspect" => "inspect",
+                    "--author" => "author",
+                    "--dangerously-bypass-permissions" => "bypass",
+                    _ => "maintainer",
+                };
+                super::choose_preset(&mut options.preset, name);
+            } else if matches!(value.as_str(), "--model" | "-m" | "--agent") {
+                let selected = values
+                    .next()
+                    .filter(|selected| !selected.starts_with('-'))
+                    .ok_or_else(|| argument_error("--model and --agent require a value"))?;
+                if value == "--agent" {
+                    options.selection.set_agent(selected)
+                } else {
+                    options.selection.set_model(selected)
+                }
+                .map_err(|error| format!("{error}\nRun `grapt code --help` for usage."))?;
+            } else if value == "--reasoning-effort" {
+                if options.reasoning_effort.is_some() {
+                    return Err(argument_error("duplicate --reasoning-effort option"));
+                }
+                let effort = values
+                    .next()
+                    .filter(|effort| !effort.starts_with('-'))
+                    .ok_or_else(|| argument_error("missing value for --reasoning-effort"))?;
+                if grapt_types::ModelVariantId::new(effort).is_none() {
+                    return Err(argument_error("invalid --reasoning-effort level"));
+                }
+                options.reasoning_effort = Some(effort.clone());
+            } else if value == "--profile" {
+                options.profile = Some(path_option(
+                    options.profile.as_ref(),
+                    values.next(),
+                    "duplicate --profile option",
+                    "missing value for --profile",
+                )?);
+            } else if value == "--setup" {
+                options.setup = Some(path_option(
+                    options.setup.as_ref(),
+                    values.next(),
+                    "duplicate --setup option",
+                    "missing value for --setup",
+                )?);
+            } else if value.starts_with('-') {
+                return Err(argument_error("unknown terminal option"));
+            } else if options.repository.is_none() {
+                options.repository = Some(PathBuf::from(value));
+            } else {
+                return Err(argument_error(
+                    "too many repository paths (expected at most one)",
+                ));
+            }
+        }
+        options.validate(arguments.len(), positional_only)?;
+        Ok(options)
+    }
+
+    fn validate(&self, count: usize, positional_only: bool) -> Result<(), String> {
+        if count
+            > 8 + usize::from(self.reasoning_effort.is_some()) * 2
+                + usize::from(self.profile_trust != ProfileTrustDecision::Check)
+                + usize::from(positional_only)
+                + usize::from(self.selection.model.is_some()) * 2
+                + usize::from(self.selection.agent.is_some()) * 2
+        {
+            return Err(argument_error(
+                "too many terminal arguments for the selected options",
+            ));
+        }
+        if self.profile_trust != ProfileTrustDecision::Check && self.profile.is_none() {
+            return Err(argument_error(
+                "--trust-profile and --revoke-profile-trust require an explicit --profile",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn path_option(
+    existing: Option<&PathBuf>,
+    value: Option<&String>,
+    duplicate: &'static str,
+    missing: &'static str,
+) -> Result<PathBuf, String> {
+    if existing.is_some() {
+        return Err(argument_error(duplicate));
+    }
+    value
+        .filter(|path| !path.starts_with('-'))
+        .map(PathBuf::from)
+        .ok_or_else(|| argument_error(missing))
 }
 
 // Diagnostics name only known options, never caller-supplied values or unknown flags.

@@ -202,7 +202,6 @@ impl AnthropicDecoder {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn block_start(&mut self, value: &serde_json::Value, sink: &mut DecodeSink<'_>) {
         let Some(index) = block_index(value) else {
             sink.unmodeled();
@@ -296,89 +295,8 @@ impl AnthropicDecoder {
                     Err(reason) => sink.fail(ProviderFailureClass::InvalidProviderOutput, reason),
                 }
             }
-            "thinking" | "redacted_thinking" => {
-                if self.open.values().any(|block| {
-                    matches!(
-                        block,
-                        OpenBlock::Thinking { .. }
-                            | OpenBlock::Redacted { .. }
-                            | OpenBlock::ToolUse
-                    )
-                }) {
-                    sink.fail(
-                        ProviderFailureClass::InvalidProviderOutput,
-                        "thinking cannot overlap another thinking or tool block",
-                    );
-                    return;
-                }
-                if kind == "redacted_thinking" {
-                    let Some(data) =
-                        block
-                            .get("data")
-                            .and_then(|value| value.as_str())
-                            .filter(|data| {
-                                !data.is_empty() && data.len() <= crate::AdapterState::MAX_BYTES
-                            })
-                    else {
-                        sink.fail(
-                            ProviderFailureClass::InvalidProviderOutput,
-                            "redacted thinking payload is missing or oversized",
-                        );
-                        return;
-                    };
-                    self.open
-                        .insert(index, OpenBlock::Redacted { data: data.into() });
-                    return;
-                }
-                let text = text_of(block, "thinking");
-                let signature = text_of(block, "signature");
-                if text.len().saturating_add(signature.len()) > crate::AdapterState::MAX_BYTES {
-                    sink.fail(
-                        ProviderFailureClass::InvalidProviderOutput,
-                        "thinking exceeds its replay bound",
-                    );
-                    return;
-                }
-                self.open.insert(
-                    index,
-                    OpenBlock::Thinking {
-                        text: text.into(),
-                        signature: signature.into(),
-                    },
-                );
-                if !text.is_empty() {
-                    sink.reasoning_delta(text);
-                }
-            }
-            "tool_use" => {
-                if self.open.values().any(|block| {
-                    matches!(
-                        block,
-                        OpenBlock::Thinking { .. } | OpenBlock::Redacted { .. }
-                    )
-                }) {
-                    sink.fail(
-                        ProviderFailureClass::InvalidProviderOutput,
-                        "tool input began before signed thinking closed",
-                    );
-                    return;
-                }
-                let (Some(id), Some(name)) = (
-                    block
-                        .get("id")
-                        .and_then(|id| id.as_str())
-                        .and_then(ToolCallId::new),
-                    block.get("name").and_then(|name| name.as_str()),
-                ) else {
-                    sink.fail(
-                        ProviderFailureClass::InvalidProviderOutput,
-                        "the provider opened a tool_use block without an id or name",
-                    );
-                    return;
-                };
-                self.open.insert(index, OpenBlock::ToolUse);
-                sink.tool_input_opened(&key(index), id, name, ToolExecution::Local);
-            }
+            "thinking" | "redacted_thinking" => self.open_thinking(index, kind, block, sink),
+            "tool_use" => self.open_tool(index, block, sink),
             _ => sink.fail(
                 ProviderFailureClass::InvalidProviderOutput,
                 "the provider returned content this history projection cannot replay",
@@ -386,7 +304,92 @@ impl AnthropicDecoder {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
+    fn open_thinking(
+        &mut self,
+        index: u64,
+        kind: &str,
+        block: &serde_json::Value,
+        sink: &mut DecodeSink<'_>,
+    ) {
+        if self.open.values().any(|block| {
+            matches!(
+                block,
+                OpenBlock::Thinking { .. } | OpenBlock::Redacted { .. } | OpenBlock::ToolUse
+            )
+        }) {
+            sink.fail(
+                ProviderFailureClass::InvalidProviderOutput,
+                "thinking cannot overlap another thinking or tool block",
+            );
+            return;
+        }
+        if kind == "redacted_thinking" {
+            let Some(data) = block
+                .get("data")
+                .and_then(|value| value.as_str())
+                .filter(|data| !data.is_empty() && data.len() <= crate::AdapterState::MAX_BYTES)
+            else {
+                sink.fail(
+                    ProviderFailureClass::InvalidProviderOutput,
+                    "redacted thinking payload is missing or oversized",
+                );
+                return;
+            };
+            self.open
+                .insert(index, OpenBlock::Redacted { data: data.into() });
+            return;
+        }
+        let text = text_of(block, "thinking");
+        let signature = text_of(block, "signature");
+        if text.len().saturating_add(signature.len()) > crate::AdapterState::MAX_BYTES {
+            sink.fail(
+                ProviderFailureClass::InvalidProviderOutput,
+                "thinking exceeds its replay bound",
+            );
+            return;
+        }
+        self.open.insert(
+            index,
+            OpenBlock::Thinking {
+                text: text.into(),
+                signature: signature.into(),
+            },
+        );
+        if !text.is_empty() {
+            sink.reasoning_delta(text);
+        }
+    }
+
+    fn open_tool(&mut self, index: u64, block: &serde_json::Value, sink: &mut DecodeSink<'_>) {
+        if self.open.values().any(|block| {
+            matches!(
+                block,
+                OpenBlock::Thinking { .. } | OpenBlock::Redacted { .. }
+            )
+        }) {
+            sink.fail(
+                ProviderFailureClass::InvalidProviderOutput,
+                "tool input began before signed thinking closed",
+            );
+            return;
+        }
+        let (Some(id), Some(name)) = (
+            block
+                .get("id")
+                .and_then(|id| id.as_str())
+                .and_then(ToolCallId::new),
+            block.get("name").and_then(|name| name.as_str()),
+        ) else {
+            sink.fail(
+                ProviderFailureClass::InvalidProviderOutput,
+                "the provider opened a tool_use block without an id or name",
+            );
+            return;
+        };
+        self.open.insert(index, OpenBlock::ToolUse);
+        sink.tool_input_opened(&key(index), id, name, ToolExecution::Local);
+    }
+
     fn block_delta(&mut self, value: &serde_json::Value, sink: &mut DecodeSink<'_>) {
         let Some(index) = block_index(value) else {
             sink.unmodeled();
@@ -447,55 +450,7 @@ impl AnthropicDecoder {
                 ProviderFailureClass::InvalidProviderOutput,
                 "Anthropic search result must arrive as a complete block",
             ),
-            OpenBlock::Thinking { text, signature } => {
-                // `thinking_delta` carries `thinking`; a `signature_delta`
-                // carries an opaque signature that is NOT transcript text and
-                // must not be rendered as reasoning.
-                if delta
-                    .get("type")
-                    .and_then(|kind| kind.as_str())
-                    .map(|kind| kind == "signature_delta")
-                    .unwrap_or(false)
-                {
-                    let delta = text_of(delta, "signature");
-                    if text
-                        .len()
-                        .saturating_add(signature.len())
-                        .saturating_add(delta.len())
-                        > crate::AdapterState::MAX_BYTES
-                    {
-                        sink.fail(
-                            ProviderFailureClass::InvalidProviderOutput,
-                            "thinking exceeds its replay bound",
-                        );
-                        return;
-                    }
-                    signature.push_str(delta);
-                    return;
-                }
-                let delta = text_of(delta, "thinking");
-                if !signature.is_empty() {
-                    sink.fail(
-                        ProviderFailureClass::InvalidProviderOutput,
-                        "thinking text followed its signature",
-                    );
-                    return;
-                }
-                if text
-                    .len()
-                    .saturating_add(signature.len())
-                    .saturating_add(delta.len())
-                    > crate::AdapterState::MAX_BYTES
-                {
-                    sink.fail(
-                        ProviderFailureClass::InvalidProviderOutput,
-                        "thinking exceeds its replay bound",
-                    );
-                    return;
-                }
-                text.push_str(delta);
-                sink.reasoning_delta(delta);
-            }
+            OpenBlock::Thinking { text, signature } => thinking_delta(text, signature, delta, sink),
             OpenBlock::ToolUse => {
                 sink.tool_input_delta(&key(index), text_of(delta, "partial_json"));
             }
@@ -600,6 +555,61 @@ impl AnthropicDecoder {
             }
         }
     }
+}
+
+fn thinking_delta(
+    text: &mut String,
+    signature: &mut String,
+    delta: &serde_json::Value,
+    sink: &mut DecodeSink<'_>,
+) {
+    // `thinking_delta` carries `thinking`; a `signature_delta`
+    // carries an opaque signature that is NOT transcript text and
+    // must not be rendered as reasoning.
+    if delta
+        .get("type")
+        .and_then(|kind| kind.as_str())
+        .map(|kind| kind == "signature_delta")
+        .unwrap_or(false)
+    {
+        let delta = text_of(delta, "signature");
+        if text
+            .len()
+            .saturating_add(signature.len())
+            .saturating_add(delta.len())
+            > crate::AdapterState::MAX_BYTES
+        {
+            sink.fail(
+                ProviderFailureClass::InvalidProviderOutput,
+                "thinking exceeds its replay bound",
+            );
+            return;
+        }
+        signature.push_str(delta);
+        return;
+    }
+    let delta = text_of(delta, "thinking");
+    if !signature.is_empty() {
+        sink.fail(
+            ProviderFailureClass::InvalidProviderOutput,
+            "thinking text followed its signature",
+        );
+        return;
+    }
+    if text
+        .len()
+        .saturating_add(signature.len())
+        .saturating_add(delta.len())
+        > crate::AdapterState::MAX_BYTES
+    {
+        sink.fail(
+            ProviderFailureClass::InvalidProviderOutput,
+            "thinking exceeds its replay bound",
+        );
+        return;
+    }
+    text.push_str(delta);
+    sink.reasoning_delta(delta);
 }
 
 /// The accumulation key for one provider block index.

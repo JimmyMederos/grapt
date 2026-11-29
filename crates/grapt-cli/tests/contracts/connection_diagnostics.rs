@@ -21,7 +21,6 @@ async fn login(status: u16, body: &str, environment: bool, structured: bool) -> 
     login_request(status, body, environment, structured, "google").await
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn login_request(
     status: u16,
     body: &str,
@@ -35,34 +34,7 @@ async fn login_request(
     let root = HelpSandbox::new()?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let endpoint = format!("http://{}", listener.local_addr()?);
-    let pid = std::process::id();
-    let owner = OwnerReceipt::new(
-        ServiceSlotId::new("grapt").ok_or("slot")?,
-        ServiceInstanceId::new("instance-live").ok_or("instance")?,
-        EnvironmentReceipt::new("test").ok_or("environment")?,
-        ServiceGeneration::new(7),
-        ProcessId::new(pid).ok_or("pid")?,
-        Endpoint::new(&endpoint).ok_or("endpoint")?,
-    );
-    let registration = RegistrationRecord::new(
-        owner,
-        ServiceRegistrationVersion::new(env!("CARGO_PKG_VERSION")).ok_or("version")?,
-        Timestamp::from_millis(1),
-    )?;
-    std::fs::write(root.0.join("registration"), registration.encode())?;
-    std::fs::write(root.0.join("basic.credential"), b"test:test\n")?;
-    std::fs::write(
-        root.0.join("serve-ready.json"),
-        json!({
-            "schema":"secode.product.ready.v2","operation":"serve","service_slot":"grapt",
-            "service_instance":"instance-live","environment":"test","service_generation":7,
-            "pid":pid,"observed_endpoint":endpoint,"serve_window_ms":1,"build":"diagnostic-test"
-        })
-        .to_string(),
-    )?;
-    let health = json!({"schema":"secode.api.health.v1","pid":pid,"build":"diagnostic-test",
-        "environment":"test","service_instance":"instance-live"})
-    .to_string();
+    let health = register_peer(&root.0, &endpoint)?;
     let peer = async {
         for (method, path, code, response) in [
             ("GET", "/api/health", 200, health.as_str()),
@@ -79,36 +51,7 @@ async fn login_request(
         ] {
             let (stream, _) = listener.accept().await?;
             let mut stream = BufReader::new(stream);
-            let mut headers = String::new();
-            loop {
-                if headers.len() >= 8192 {
-                    return Err("fixture headers exceeded bound".into());
-                }
-                let mut byte = [0];
-                stream.read_exact(&mut byte).await?;
-                headers.push(char::from(byte[0]));
-                if headers.ends_with("\r\n\r\n") {
-                    break;
-                }
-            }
-            assert!(headers.starts_with(&format!("{method} {path} HTTP/1.1\r\n")));
-            assert!(headers
-                .to_ascii_lowercase()
-                .contains("authorization: basic dgvzddp0zxn0"));
-            let length = headers
-                .lines()
-                .find_map(|line| {
-                    line.split_once(':')
-                        .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-                        .map(|(_, value)| value.trim().parse::<usize>())
-                })
-                .transpose()?
-                .unwrap_or(0);
-            if length > 65536 {
-                return Err("fixture body exceeded bound".into());
-            }
-            let mut request = vec![0; length];
-            stream.read_exact(&mut request).await?;
+            let (headers, request) = read_request(&mut stream, method, path).await?;
             if method == "POST" {
                 assert!(headers
                     .to_ascii_lowercase()
@@ -141,57 +84,7 @@ async fn login_request(
         }
         Ok::<_, Box<dyn std::error::Error>>(())
     };
-    let child = async {
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"));
-        command
-            .args(["login", provider, "--id", "work", "--profile"])
-            .arg(&root.0)
-            .env_clear()
-            .env("HOME", &root.0)
-            .env("USERPROFILE", &root.0)
-            .env("APPDATA", &root.0)
-            .env("LOCALAPPDATA", &root.0)
-            .env("XDG_CONFIG_HOME", &root.0)
-            .env("XDG_DATA_HOME", &root.0)
-            .env("PATH", root.0.join("no-programs"))
-            .current_dir(&root.0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        #[cfg(windows)]
-        command.env(
-            "SystemRoot",
-            std::env::var_os("SystemRoot").ok_or("SystemRoot absent")?,
-        );
-        if structured {
-            command.arg("--json");
-        }
-        if aws {
-            command.args(["--aws", "--region", "us-east-1", "--model", "fixture-model"]);
-        } else if adc {
-            command.args([
-                "--google-adc",
-                "--google-project",
-                "fixture-project",
-                "--google-location",
-                "us-central1",
-                "--model",
-                "fixture-model",
-            ]);
-        } else if environment {
-            command.args(["--api-key-env", "GOOGLE_API_KEY"]);
-        } else {
-            command.arg("--key-stdin");
-        }
-        let mut child = command.spawn()?;
-        let mut stdin = child.stdin.take().ok_or("child stdin absent")?;
-        if !environment && !aws && !adc {
-            stdin.write_all(format!("{KEY}\n").as_bytes()).await?;
-        }
-        drop(stdin);
-        Ok::<_, Box<dyn std::error::Error>>(child.wait_with_output().await?)
-    };
+    let child = launch_login(&root.0, provider, structured, environment, aws, adc);
     let (output, served) =
         tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(child, peer) }).await?;
     served?;
@@ -204,6 +97,135 @@ async fn login_request(
     assert!(output.stdout.len() <= CliLimits::production().values().stdout_bytes);
     assert!(output.stderr.len() <= CliLimits::production().values().stderr_bytes);
     Ok(output)
+}
+
+async fn launch_login(
+    root: &std::path::Path,
+    provider: &str,
+    structured: bool,
+    environment: bool,
+    aws: bool,
+    adc: bool,
+) -> TestResult<Output> {
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"));
+    command
+        .args(["login", provider, "--id", "work", "--profile"])
+        .arg(root)
+        .env_clear()
+        .env("HOME", root)
+        .env("USERPROFILE", root)
+        .env("APPDATA", root)
+        .env("LOCALAPPDATA", root)
+        .env("XDG_CONFIG_HOME", root)
+        .env("XDG_DATA_HOME", root)
+        .env("PATH", root.join("no-programs"))
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.env(
+        "SystemRoot",
+        std::env::var_os("SystemRoot").ok_or("SystemRoot absent")?,
+    );
+    if structured {
+        command.arg("--json");
+    }
+    if aws {
+        command.args(["--aws", "--region", "us-east-1", "--model", "fixture-model"]);
+    } else if adc {
+        command.args([
+            "--google-adc",
+            "--google-project",
+            "fixture-project",
+            "--google-location",
+            "us-central1",
+            "--model",
+            "fixture-model",
+        ]);
+    } else if environment {
+        command.args(["--api-key-env", "GOOGLE_API_KEY"]);
+    } else {
+        command.arg("--key-stdin");
+    }
+    let mut child = command.spawn()?;
+    let mut stdin = child.stdin.take().ok_or("child stdin absent")?;
+    if !environment && !aws && !adc {
+        stdin.write_all(format!("{KEY}\n").as_bytes()).await?;
+    }
+    drop(stdin);
+    Ok(child.wait_with_output().await?)
+}
+
+async fn read_request(
+    stream: &mut BufReader<tokio::net::TcpStream>,
+    method: &str,
+    path: &str,
+) -> TestResult<(String, Vec<u8>)> {
+    let mut headers = String::new();
+    loop {
+        if headers.len() >= 8192 {
+            return Err("fixture headers exceeded bound".into());
+        }
+        let mut byte = [0];
+        stream.read_exact(&mut byte).await?;
+        headers.push(char::from(byte[0]));
+        if headers.ends_with("\r\n\r\n") {
+            break;
+        }
+    }
+    assert!(headers.starts_with(&format!("{method} {path} HTTP/1.1\r\n")));
+    assert!(headers
+        .to_ascii_lowercase()
+        .contains("authorization: basic dgvzddp0zxn0"));
+    let length = headers
+        .lines()
+        .find_map(|line| {
+            line.split_once(':')
+                .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .map(|(_, value)| value.trim().parse::<usize>())
+        })
+        .transpose()?
+        .unwrap_or(0);
+    if length > 65536 {
+        return Err("fixture body exceeded bound".into());
+    }
+    let mut request = vec![0; length];
+    stream.read_exact(&mut request).await?;
+    Ok((headers, request))
+}
+
+fn register_peer(root: &std::path::Path, endpoint: &str) -> TestResult<String> {
+    let pid = std::process::id();
+    let owner = OwnerReceipt::new(
+        ServiceSlotId::new("grapt").ok_or("slot")?,
+        ServiceInstanceId::new("instance-live").ok_or("instance")?,
+        EnvironmentReceipt::new("test").ok_or("environment")?,
+        ServiceGeneration::new(7),
+        ProcessId::new(pid).ok_or("pid")?,
+        Endpoint::new(endpoint).ok_or("endpoint")?,
+    );
+    let registration = RegistrationRecord::new(
+        owner,
+        ServiceRegistrationVersion::new(env!("CARGO_PKG_VERSION")).ok_or("version")?,
+        Timestamp::from_millis(1),
+    )?;
+    std::fs::write(root.join("registration"), registration.encode())?;
+    std::fs::write(root.join("basic.credential"), b"test:test\n")?;
+    std::fs::write(
+        root.join("serve-ready.json"),
+        json!({
+            "schema":"secode.product.ready.v2","operation":"serve","service_slot":"grapt",
+            "service_instance":"instance-live","environment":"test","service_generation":7,
+            "pid":pid,"observed_endpoint":endpoint,"serve_window_ms":1,"build":"diagnostic-test"
+        })
+        .to_string(),
+    )?;
+    let health = json!({"schema":"secode.api.health.v1","pid":pid,"build":"diagnostic-test",
+        "environment":"test","service_instance":"instance-live"})
+    .to_string();
+    Ok(health)
 }
 
 fn failure(output: &Output, code: i32) -> TestResult<String> {

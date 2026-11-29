@@ -34,41 +34,291 @@ fn sse(events: Vec<Value>) -> String {
 
 #[tokio::test]
 async fn binary_acp_drop_recovers_ordered_parts_and_tools_once() -> TestResult {
-    recover(false, false, false, false).await
+    recover(GapScenario::Drop).await
 }
 #[tokio::test]
 async fn binary_acp_double_drop_holds_display_and_keeps_controls_live() -> TestResult {
-    recover(true, false, false, false).await
+    recover(GapScenario::DoubleDrop).await
 }
 #[tokio::test]
 async fn binary_acp_history_prefix_mismatch_is_a_fault() -> TestResult {
-    recover(false, true, false, false).await
+    recover(GapScenario::CorruptHistory).await
 }
 
 #[tokio::test]
 async fn binary_acp_pending_overflow_recovers_before_the_stream_reaches_eof() -> TestResult {
-    recover(false, false, true, false).await
+    recover(GapScenario::Overflow).await
 }
 
 #[tokio::test]
 async fn binary_acp_completed_file_sync_is_not_repeated_after_a_gap() -> TestResult {
-    recover(false, false, false, true).await
+    recover(GapScenario::CompletedFile).await
 }
 
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-async fn recover(double: bool, corrupt: bool, overflow: bool, completed_file: bool) -> TestResult {
+async fn recover(scenario: GapScenario) -> TestResult {
     let root = Scratch::new("acp-gap-host")?;
     let cwd = root.path().to_string_lossy().replace('\\', "/");
-    let query = format!("?location%5Bdirectory%5D={}", encode_query_component(&cwd));
     let pid = std::process::id();
     let build = "acp-gap-host";
+    std::fs::write(root.path().join("target.txt"), "written once")?;
+    let flood_ready = std::sync::Arc::new(tokio::sync::Notify::new());
+    let scripts = gap_script(&cwd, pid, build, scenario, &flood_ready)?;
+    let (endpoint, server) = spawn_server(scripts).await?;
+    write_discovery_fixture(root.path(), pid, &endpoint, build)?;
+    let mut child = tokio::process::Command::new(binary())
+        .args(["acp", "--service"])
+        .arg(root.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut input = child.stdin.take().ok_or("ACP stdin missing")?;
+    let mut output = BufReader::new(child.stdout.take().ok_or("ACP stdout missing")?);
+    for (id, method, params) in [
+        (
+            1,
+            "initialize",
+            json!({"protocolVersion":1,"clientCapabilities":{"fs":{"writeTextFile":(scenario == GapScenario::CompletedFile)}}}),
+        ),
+        (2, "session/new", json!({"cwd":cwd,"mcpServers":[]})),
+    ] {
+        write_rpc(
+            &mut input,
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
+        )
+        .await?;
+        let (response, _, _) = read_host(&mut output, &mut input, id, None).await?;
+        assert!(response.get("error").is_none(), "{response}");
+    }
+    write_rpc(&mut input,json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"ses_1","prompt":[{"type":"text","text":"hello"}]}})).await?;
+    let (response, updates, writes) = read_host(
+        &mut output,
+        &mut input,
+        3,
+        (scenario == GapScenario::Overflow).then_some(flood_ready.as_ref()),
+    )
+    .await?;
+    drop(input);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(10), child.wait())
+            .await
+            .map_err(|error| format!("ACP child exit after stdin EOF exceeded 10s: {error}"))??
+            .success()
+    );
+    let requests = tokio::time::timeout(std::time::Duration::from_secs(15), server)
+        .await
+        .map_err(|error| format!("ACP scripted server join exceeded 15s: {error}"))???;
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.starts_with("POST /api/session/ses_1/prompt"))
+            .count(),
+        1
+    );
+    if scenario == GapScenario::CorruptHistory {
+        assert!(
+            response["error"]["message"]
+                .as_str()
+                .is_some_and(|text| text.contains("prefix disagrees")),
+            "{response}"
+        );
+        return Ok(());
+    }
+    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+    verify_updates(
+        root.path(),
+        &updates,
+        &writes,
+        scenario == GapScenario::CompletedFile,
+    )?;
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.contains("permission/per_1/reply"))
+            .count(),
+        usize::from(scenario == GapScenario::DoubleDrop)
+    );
+    Ok(())
+}
+
+fn verify_updates(
+    root: &Path,
+    updates: &[Value],
+    writes: &[Value],
+    completed_file: bool,
+) -> TestResult {
+    let observed = updates
+        .iter()
+        .map(|update| match update["sessionUpdate"].as_str() {
+            Some("agent_message_chunk" | "agent_thought_chunk") => format!(
+                "{}:{}",
+                update["sessionUpdate"].as_str().unwrap_or_default(),
+                update["content"]["text"].as_str().unwrap_or_default()
+            ),
+            _ => format!(
+                "{}:{}:{}",
+                update["sessionUpdate"].as_str().unwrap_or_default(),
+                update["toolCallId"].as_str().unwrap_or_default(),
+                update["status"].as_str().unwrap_or_default()
+            ),
+        })
+        .collect::<Vec<_>>();
+    let mut expected = vec![
+        "agent_thought_chunk:think",
+        "agent_message_chunk:pré",
+        "tool_call:call_1:pending",
+        "agent_thought_chunk:ing",
+        "agent_message_chunk:fix",
+        "tool_call_update:call_1:completed",
+        "agent_message_chunk:after",
+        "tool_call:call_2:pending",
+        "tool_call_update:call_2:failed",
+        "agent_thought_chunk:done",
+    ];
+    if completed_file {
+        let final_update = expected.remove(5);
+        expected.insert(3, final_update);
+        assert_eq!(writes.len(), 1, "completed file synchronization repeated");
+        assert_eq!(writes[0]["content"], "written once");
+        let path = writes[0]["path"].as_str().ok_or("file sync path absent")?;
+        assert_eq!(
+            std::fs::canonicalize(path)?,
+            std::fs::canonicalize(root.join("target.txt"))?
+        );
+    } else {
+        assert!(writes.is_empty(), "unexpected client file effect");
+    }
+    assert_eq!(
+        observed, expected,
+        "lost, duplicated or reordered ACP output"
+    );
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GapScenario {
+    Drop,
+    DoubleDrop,
+    CorruptHistory,
+    Overflow,
+    CompletedFile,
+}
+
+fn gap_script(
+    cwd: &str,
+    pid: u32,
+    build: &str,
+    scenario: GapScenario,
+    flood_ready: &std::sync::Arc<tokio::sync::Notify>,
+) -> TestResult<Vec<Script>> {
+    let double = scenario == GapScenario::DoubleDrop;
+    let corrupt = scenario == GapScenario::CorruptHistory;
+    let overflow = scenario == GapScenario::Overflow;
+    let completed_file = scenario == GapScenario::CompletedFile;
+    let query = format!("?location%5Bdirectory%5D={}", encode_query_component(cwd));
     let health = json!({"schema":"secode.api.health.v1","pid":pid,"build":build,
         "environment":"test","service_instance":"instance-live"});
     let session = json!({"data":{"id":"ses_1","title":"ACP","location":{"directory":cwd},
         "agent":"build","model":{"providerID":"vendor","id":"model","variant":"high"}}});
-    let connected = json!({"type":"server.connected","id":"evt_connected","data":{}});
-    std::fs::write(root.path().join("target.txt"), "written once")?;
+    let (first, second) = gap_streams(double, completed_file);
+    let history = gap_history(corrupt, completed_file);
+    let first_stream = if overflow {
+        let (connected_chunk, prefix) = first
+            .split_once("\n\n")
+            .ok_or("first connected frame missing")?;
+        // Compact recognized frames exceed the 64-pending bound within one
+        // ordinary receive buffer. The host releases them after its prefix.
+        let flood = sse((0..80)
+            .map(|_| json!({"type":"server.connected","id":"evt_flood","data":{}}))
+            .collect());
+        Script::sse_chunks_open(
+            "/api/event",
+            vec![format!("{connected_chunk}\n\n"), prefix.to_owned()],
+        )
+        .defer_sse(std::sync::Arc::clone(flood_ready), flood)
+    } else {
+        Script::sse("GET", "/api/event", &first)
+    };
+    let mut scripts = vec![
+        Script::json("GET", "/api/health", 200, &health.to_string()),
+        Script::json(
+            "GET",
+            format!("/api/model/default{query}"),
+            200,
+            r#"{"data":{"providerID":"vendor","id":"model","variant":"high"}}"#,
+        ),
+        Script::json(
+            "GET",
+            format!("/api/model{query}"),
+            200,
+            r#"{"data":[{"providerID":"vendor","id":"model","name":"Model","enabled":true,"variants":[{"id":"high"}]}]}"#,
+        ),
+        Script::json(
+            "GET",
+            format!("/api/agent{query}"),
+            200,
+            r#"{"data":[{"id":"build","name":"Build","mode":"primary","hidden":false}]}"#,
+        ),
+        Script::json("GET", format!("/api/command{query}"), 200, r#"{"data":[]}"#),
+        Script::json("GET", format!("/api/skill{query}"), 200, r#"{"data":[]}"#),
+        Script::json("POST", "/api/session", 200, &session.to_string()),
+        first_stream,
+        Script::json(
+            "POST",
+            "/api/session/ses_1/prompt",
+            200,
+            r#"{"data":{"id":"inp_1"}}"#,
+        ),
+        Script::json(
+            "GET",
+            "/api/session/ses_1/message?order=desc&limit=50",
+            200,
+            r#"{"data":[]}"#,
+        ),
+        Script::sse("GET", "/api/event", &second),
+        Script::json(
+            "GET",
+            "/api/session/ses_1/permission",
+            200,
+            r#"{"data":[]}"#,
+        ),
+        Script::json(
+            "GET",
+            "/api/session/active",
+            200,
+            if double {
+                r#"{"data":{"ses_1":{"type":"running"}}}"#
+            } else {
+                r#"{"data":{}}"#
+            },
+        ),
+    ];
+    if double {
+        scripts.extend([
+        Script::status("POST","/api/session/ses_1/permission/per_1/reply",204).expect_json(json!({"reply":"reject"})),
+        Script::status("POST","/api/session/ses_1/form/form_1/cancel",204),
+        Script::sse("GET","/api/event",&sse(vec![connected_event()])),
+        // Seeing the same permission again must not ask or grant again.
+        Script::json("GET","/api/session/ses_1/permission",200,r#"{"data":[{"id":"per_1","status":"pending","action":"edit","source":{"callID":"call_2"},"resources":["target.txt"]}]}"#),
+        Script::json("GET","/api/session/active",200,r#"{"data":{}}"#),
+    ]);
+    }
+    scripts.push(Script::json(
+        "GET",
+        "/api/session/ses_1/message?order=desc&limit=50",
+        200,
+        &history.to_string(),
+    ));
+    Ok(scripts)
+}
+
+fn connected_event() -> Value {
+    json!({"type":"server.connected","id":"evt_connected","data":{}})
+}
+
+fn gap_streams(double: bool, completed_file: bool) -> (String, String) {
+    let connected = connected_event();
     let mut first_events = vec![
         connected.clone(),
         durable(
@@ -141,6 +391,10 @@ async fn recover(double: bool, corrupt: bool, overflow: bool, completed_file: bo
     } else {
         sse(vec![connected.clone()])
     };
+    (first, second)
+}
+
+fn gap_history(corrupt: bool, completed_file: bool) -> Value {
     let mut history = json!({"data":[
         {"type":"assistant","id":"msg_1","finish":"stop","content":[
             {"type":"reasoning","text":"thinking"},
@@ -155,210 +409,7 @@ async fn recover(double: bool, corrupt: bool, overflow: bool, completed_file: bo
         history["data"][0]["content"][2]["state"]["metadata"] =
             json!({"files":[{"file":"target.txt"}]});
     }
-    let flood_ready = std::sync::Arc::new(tokio::sync::Notify::new());
-    let first_stream = if overflow {
-        let (connected_chunk, prefix) = first
-            .split_once("\n\n")
-            .ok_or("first connected frame missing")?;
-        // Compact recognized frames exceed the 64-pending bound within one
-        // ordinary receive buffer. The host releases them after its prefix.
-        let flood = sse((0..80)
-            .map(|_| json!({"type":"server.connected","id":"evt_flood","data":{}}))
-            .collect());
-        Script::sse_chunks_open(
-            "/api/event",
-            vec![format!("{connected_chunk}\n\n"), prefix.to_owned()],
-        )
-        .defer_sse(std::sync::Arc::clone(&flood_ready), flood)
-    } else {
-        Script::sse("GET", "/api/event", &first)
-    };
-    let mut scripts = vec![
-        Script::json("GET", "/api/health", 200, &health.to_string()),
-        Script::json(
-            "GET",
-            format!("/api/model/default{query}"),
-            200,
-            r#"{"data":{"providerID":"vendor","id":"model","variant":"high"}}"#,
-        ),
-        Script::json(
-            "GET",
-            format!("/api/model{query}"),
-            200,
-            r#"{"data":[{"providerID":"vendor","id":"model","name":"Model","enabled":true,"variants":[{"id":"high"}]}]}"#,
-        ),
-        Script::json(
-            "GET",
-            format!("/api/agent{query}"),
-            200,
-            r#"{"data":[{"id":"build","name":"Build","mode":"primary","hidden":false}]}"#,
-        ),
-        Script::json("GET", format!("/api/command{query}"), 200, r#"{"data":[]}"#),
-        Script::json("GET", format!("/api/skill{query}"), 200, r#"{"data":[]}"#),
-        Script::json("POST", "/api/session", 200, &session.to_string()),
-        first_stream,
-        Script::json(
-            "POST",
-            "/api/session/ses_1/prompt",
-            200,
-            r#"{"data":{"id":"inp_1"}}"#,
-        ),
-        Script::json(
-            "GET",
-            "/api/session/ses_1/message?order=desc&limit=50",
-            200,
-            r#"{"data":[]}"#,
-        ),
-        Script::sse("GET", "/api/event", &second),
-        Script::json(
-            "GET",
-            "/api/session/ses_1/permission",
-            200,
-            r#"{"data":[]}"#,
-        ),
-        Script::json(
-            "GET",
-            "/api/session/active",
-            200,
-            if double {
-                r#"{"data":{"ses_1":{"type":"running"}}}"#
-            } else {
-                r#"{"data":{}}"#
-            },
-        ),
-    ];
-    if double {
-        scripts.extend([
-        Script::status("POST","/api/session/ses_1/permission/per_1/reply",204).expect_json(json!({"reply":"reject"})),
-        Script::status("POST","/api/session/ses_1/form/form_1/cancel",204),
-        Script::sse("GET","/api/event",&sse(vec![connected])),
-        // Seeing the same permission again must not ask or grant again.
-        Script::json("GET","/api/session/ses_1/permission",200,r#"{"data":[{"id":"per_1","status":"pending","action":"edit","source":{"callID":"call_2"},"resources":["target.txt"]}]}"#),
-        Script::json("GET","/api/session/active",200,r#"{"data":{}}"#),
-    ]);
-    }
-    scripts.push(Script::json(
-        "GET",
-        "/api/session/ses_1/message?order=desc&limit=50",
-        200,
-        &history.to_string(),
-    ));
-    let (endpoint, server) = spawn_server(scripts).await?;
-    write_discovery_fixture(root.path(), pid, &endpoint, build)?;
-    let mut child = tokio::process::Command::new(binary())
-        .args(["acp", "--service"])
-        .arg(root.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
-    let mut input = child.stdin.take().ok_or("ACP stdin missing")?;
-    let mut output = BufReader::new(child.stdout.take().ok_or("ACP stdout missing")?);
-    for (id, method, params) in [
-        (
-            1,
-            "initialize",
-            json!({"protocolVersion":1,"clientCapabilities":{"fs":{"writeTextFile":completed_file}}}),
-        ),
-        (2, "session/new", json!({"cwd":cwd,"mcpServers":[]})),
-    ] {
-        write_rpc(
-            &mut input,
-            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
-        )
-        .await?;
-        let (response, _, _) = read_host(&mut output, &mut input, id, None).await?;
-        assert!(response.get("error").is_none(), "{response}");
-    }
-    write_rpc(&mut input,json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"ses_1","prompt":[{"type":"text","text":"hello"}]}})).await?;
-    let (response, updates, writes) = read_host(
-        &mut output,
-        &mut input,
-        3,
-        overflow.then_some(flood_ready.as_ref()),
-    )
-    .await?;
-    drop(input);
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_secs(10), child.wait())
-            .await
-            .map_err(|error| format!("ACP child exit after stdin EOF exceeded 10s: {error}"))??
-            .success()
-    );
-    let requests = tokio::time::timeout(std::time::Duration::from_secs(15), server)
-        .await
-        .map_err(|error| format!("ACP scripted server join exceeded 15s: {error}"))???;
-    assert_eq!(
-        requests
-            .iter()
-            .filter(|request| request.starts_with("POST /api/session/ses_1/prompt"))
-            .count(),
-        1
-    );
-    if corrupt {
-        assert!(
-            response["error"]["message"]
-                .as_str()
-                .is_some_and(|text| text.contains("prefix disagrees")),
-            "{response}"
-        );
-        return Ok(());
-    }
-    assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
-    let observed = updates
-        .iter()
-        .map(|update| match update["sessionUpdate"].as_str() {
-            Some("agent_message_chunk" | "agent_thought_chunk") => format!(
-                "{}:{}",
-                update["sessionUpdate"].as_str().unwrap_or_default(),
-                update["content"]["text"].as_str().unwrap_or_default()
-            ),
-            _ => format!(
-                "{}:{}:{}",
-                update["sessionUpdate"].as_str().unwrap_or_default(),
-                update["toolCallId"].as_str().unwrap_or_default(),
-                update["status"].as_str().unwrap_or_default()
-            ),
-        })
-        .collect::<Vec<_>>();
-    let mut expected = vec![
-        "agent_thought_chunk:think",
-        "agent_message_chunk:pré",
-        "tool_call:call_1:pending",
-        "agent_thought_chunk:ing",
-        "agent_message_chunk:fix",
-        "tool_call_update:call_1:completed",
-        "agent_message_chunk:after",
-        "tool_call:call_2:pending",
-        "tool_call_update:call_2:failed",
-        "agent_thought_chunk:done",
-    ];
-    if completed_file {
-        let final_update = expected.remove(5);
-        expected.insert(3, final_update);
-        assert_eq!(writes.len(), 1, "completed file synchronization repeated");
-        assert_eq!(writes[0]["content"], "written once");
-        let path = writes[0]["path"].as_str().ok_or("file sync path absent")?;
-        assert_eq!(
-            std::fs::canonicalize(path)?,
-            std::fs::canonicalize(root.path().join("target.txt"))?
-        );
-    } else {
-        assert!(writes.is_empty(), "unexpected client file effect");
-    }
-    assert_eq!(
-        observed, expected,
-        "lost, duplicated or reordered ACP output"
-    );
-    assert_eq!(
-        requests
-            .iter()
-            .filter(|request| request.contains("permission/per_1/reply"))
-            .count(),
-        usize::from(double)
-    );
-    Ok(())
+    history
 }
 
 async fn read_host(

@@ -277,7 +277,6 @@ impl ProviderAdapter {
     }
 
     /// [`Self::stage`], with the attempt's slot already reserved.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(crate) fn stage_reserved(
         &self,
         mut input: AttemptInput,
@@ -302,46 +301,14 @@ impl ProviderAdapter {
             .with_feedback(self.children.clone());
         let family = input.request.family();
 
-        // The endpoint's family and the request's family must agree. They are
-        // set independently — the endpoint by configuration, the request by the
-        // runtime — so a disagreement means an Anthropic body is about to be
-        // posted to an OpenAI path, and it is refused before a socket exists
-        // rather than diagnosed later from a 404.
-        if input.lease.cloudflare() != input.endpoint.cloudflare() {
-            return Err(CodexError::RequestBuild {
-                reason: "credential gateway scope differs from the endpoint; reconnect Cloudflare and pick its model".to_owned(),
-            });
-        }
-        if input.endpoint.family() != family {
-            return Err(CodexError::RequestBuild {
-                reason: "the endpoint's protocol family does not match the request's".to_owned(),
-            });
-        }
-
-        if input.lease.messages_auth() != input.endpoint.messages_auth()
-            || !crate::credential_can_authenticate(
-                family,
-                input.endpoint.cloudflare(),
-                input.endpoint.messages_auth(),
-                input.lease.placement(),
-            )
-        {
-            return Err(CodexError::RequestBuild {
-                reason: "Messages authentication differs from its captured credential; reconnect and pick its model".into(),
-            });
-        }
+        verify_scope(&input, family)?;
         let projected = request_body(&input.request, &input.endpoint, self.compatible_protocol)
             .map_err(|reason| CodexError::RequestBuild {
                 reason: reason.to_owned(),
             })?;
-        let body = match serde_json::to_string(&projected) {
-            Ok(body) => body,
-            Err(error) => {
-                return Err(CodexError::RequestBuild {
-                    reason: error.to_string(),
-                })
-            }
-        };
+        let body = serde_json::to_string(&projected).map_err(|error| CodexError::RequestBuild {
+            reason: error.to_string(),
+        })?;
 
         // Snapshot sticky routing once: diagnostics and the actual HTTP request
         // must describe the same header, even if a response captures a token.
@@ -564,7 +531,55 @@ fn triggers_compaction(request: &ProviderRequest) -> bool {
         .any(|item| matches!(item, crate::CodexInputItem::CompactionTrigger))
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
+fn verify_scope(input: &AttemptInput, family: ProtocolFamily) -> Result<(), CodexError> {
+    // The endpoint's family and the request's family must agree. They are
+    // set independently — the endpoint by configuration, the request by the
+    // runtime — so a disagreement means an Anthropic body is about to be
+    // posted to an OpenAI path, and it is refused before a socket exists
+    // rather than diagnosed later from a 404.
+    if input.lease.cloudflare() != input.endpoint.cloudflare() {
+        return Err(CodexError::RequestBuild {
+            reason: "credential gateway scope differs from the endpoint; reconnect Cloudflare and pick its model".to_owned(),
+        });
+    }
+    if input.endpoint.family() != family {
+        return Err(CodexError::RequestBuild {
+            reason: "the endpoint's protocol family does not match the request's".to_owned(),
+        });
+    }
+
+    if input.lease.messages_auth() != input.endpoint.messages_auth()
+        || !crate::credential_can_authenticate(
+            family,
+            input.endpoint.cloudflare(),
+            input.endpoint.messages_auth(),
+            input.lease.placement(),
+        )
+    {
+        return Err(CodexError::RequestBuild {
+            reason: "Messages authentication differs from its captured credential; reconnect and pick its model".into(),
+        });
+    }
+    Ok(())
+}
+
+fn verify_replay_bindings(
+    items: &[crate::CodexInputItem],
+    binding: &ReplayBinding,
+    reason: &'static str,
+) -> Result<(), CodexError> {
+    for item in items {
+        if let crate::CodexInputItem::ProviderReplay(replay) = item {
+            if !replay.bound_to(binding) {
+                return Err(CodexError::RequestBuild {
+                    reason: reason.into(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn decoder_for(input: &AttemptInput) -> Result<RouteDecoder, CodexError> {
     let coordinates = input.replay_coordinates();
     Ok(match coordinates.family {
@@ -579,15 +594,11 @@ fn decoder_for(input: &AttemptInput) -> Result<RouteDecoder, CodexError> {
                     reason: "replay protocol mismatch".into(),
                 });
             };
-            for item in &request.messages {
-                if let crate::CodexInputItem::ProviderReplay(replay) = item {
-                    if !replay.bound_to(&binding) {
-                        return Err(CodexError::RequestBuild {
-                            reason: "Bedrock replay routing or credential binding changed".into(),
-                        });
-                    }
-                }
-            }
+            verify_replay_bindings(
+                &request.messages,
+                &binding,
+                "Bedrock replay routing or credential binding changed",
+            )?;
             RouteDecoder::Bedrock(Box::new(
                 crate::routes::bedrock::BedrockDecoder::with_binding(binding),
             ))
@@ -623,15 +634,11 @@ fn decoder_for(input: &AttemptInput) -> Result<RouteDecoder, CodexError> {
                     reason: "replay protocol mismatch".into(),
                 });
             };
-            for item in &request.messages {
-                if let crate::CodexInputItem::ProviderReplay(replay) = item {
-                    if !replay.bound_to(&binding) {
-                        return Err(CodexError::RequestBuild {
-                            reason: "provider replay routing or credential binding changed".into(),
-                        });
-                    }
-                }
-            }
+            verify_replay_bindings(
+                &request.messages,
+                &binding,
+                "provider replay routing or credential binding changed",
+            )?;
             RouteDecoder::Anthropic(Box::new(
                 crate::routes::anthropic::AnthropicDecoder::with_binding(binding)
                     .searching(request.web_search.as_ref().map(|search| search.max_uses()))
@@ -651,15 +658,11 @@ fn decoder_for(input: &AttemptInput) -> Result<RouteDecoder, CodexError> {
                     reason: "Gemini protocol mismatch".into(),
                 });
             };
-            for item in &request.messages {
-                if let crate::CodexInputItem::ProviderReplay(replay) = item {
-                    if !replay.bound_to(&binding) {
-                        return Err(CodexError::RequestBuild {
-                            reason: "Gemini replay routing or credential binding changed".into(),
-                        });
-                    }
-                }
-            }
+            verify_replay_bindings(
+                &request.messages,
+                &binding,
+                "Gemini replay routing or credential binding changed",
+            )?;
             RouteDecoder::Gemini(Box::new(crate::gemini::Decoder::new(
                 binding,
                 input.attempt.as_str().into(),
@@ -721,7 +724,6 @@ impl StagedAttempt {
 
     /// Send the staged request. The single point at which bytes leave the
     /// process for this attempt.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(crate) async fn send(self) -> ProviderOpen {
         let StagedAttempt {
             clients,
@@ -795,25 +797,9 @@ impl StagedAttempt {
         if let Some(timing) = &mut timing {
             timing.request(diagnostic_session, request_fingerprint, diagnostic_model);
         }
-        let sent = tokio::time::timeout(response_head, request.send()).await;
-
-        let mut response = match sent {
-            Err(_elapsed) => {
-                return ProviderOpen::Failed(Box::new(failure(
-                    ProviderFailureClass::Transport,
-                    "the response-head deadline elapsed before the provider replied",
-                )))
-            }
-            Ok(Err(_error)) => {
-                // The reqwest error is deliberately not rendered into the
-                // message: it can contain the request URL and, on some paths,
-                // header context.
-                return ProviderOpen::Failed(Box::new(failure(
-                    ProviderFailureClass::Transport,
-                    "the provider connection failed before a response was received",
-                )));
-            }
-            Ok(Ok(response)) => response,
+        let response = match send_request(request, response_head).await {
+            Ok(response) => response,
+            Err(fragment) => return ProviderOpen::Failed(fragment),
         };
 
         let status = response.status();
@@ -824,80 +810,17 @@ impl StagedAttempt {
             timing.response_head(status.as_u16());
         }
         if !status.is_success() {
-            // Read at most 16 KiB under a deadline to recognize the exact
-            // overflow condition and the vendor's machine words. A client
-            // error's failure message carries only the masked, 512-byte
-            // preview of that body; unknown, oversized or unreadable bodies
-            // keep the ordinary status classification.
-            let retry_after = parse_retry_after_at(
-                response
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|value| value.to_str().ok()),
-                response
-                    .headers()
-                    .get("date")
-                    .and_then(|value| value.to_str().ok()),
-            );
-            let details = tokio::time::timeout(
-                response_head.min(Duration::from_secs(5)),
-                crate::classify::error_details(
-                    &mut response,
-                    overflow_route(&decoder),
-                    // The excerpt is shown for every failed status, so the body
-                    // is read for a 5xx as well as a 4xx. Classification still
-                    // parses only a client-error body, so a 5xx gains no typed
-                    // verdict from its own bytes.
-                    error_lease.as_ref(),
-                ),
-            )
-            .await
-            .unwrap_or_default();
-            let class = classify_error(status.as_u16(), retry_after, &details);
-            if let crate::ProviderFailureClass::RateLimit { retry_after } = &class {
-                slot.rate_limited(*retry_after);
+            return ResponseRefusal {
+                route: overflow_route(&decoder),
+                response_head,
+                lease: error_lease.as_ref(),
+                slot: &slot,
+                timing: timing.as_ref(),
+                renewal: renewal.as_ref(),
+                error_text,
             }
-            // The volatile diagnostic gets the vendor's machine words as typed
-            // fields; the failure message gets only the masked preview.
-            if let Some(timing) = &timing {
-                timing.refused(
-                    status.as_u16(),
-                    details.error_type.clone(),
-                    details.error_code.clone(),
-                );
-            }
-            // The failure row states the status, the vendor's machine code and a
-            // bounded, already-redacted excerpt of the vendor's own message, so
-            // a user sees why the provider refused without opting in. The
-            // opt-in only ever added a copy of the FULL body to a file; it no
-            // longer gates what the row says.
-            let message = crate::transport::error_text::refusal_message(
-                status.as_u16(),
-                details.error_code,
-                details.text.as_ref(),
-            );
-            let detail = if status.is_client_error() {
-                error_text.map(|policy| policy.report(status.as_u16(), details.text))
-            } else {
-                None
-            };
-            let classification = match &renewal {
-                Some(renewal) if renewal.recover(status.as_u16()).await => {
-                    Some(crate::FailureClassification::CredentialRefreshed)
-                }
-                _ => details.classification,
-            };
-            let fragment = Box::new(AttemptFragment::ProviderFailure {
-                class,
-                classification,
-                diagnostic: None,
-                message,
-                state: crate::fragment::AdapterState::none(),
-            });
-            return match detail {
-                Some(detail) => ProviderOpen::FailedWithDetail { fragment, detail },
-                None => ProviderOpen::Failed(fragment),
-            };
+            .interpret(response)
+            .await;
         }
 
         if let Some(renewal) = renewal {
@@ -916,6 +839,121 @@ impl StagedAttempt {
         ProviderOpen::Streaming(Box::new(
             ProviderStream::new(response, decoder, slot, capture, timing).redacting(error_lease),
         ))
+    }
+}
+
+async fn send_request(
+    request: reqwest::RequestBuilder,
+    response_head: Duration,
+) -> Result<reqwest::Response, Box<AttemptFragment>> {
+    let sent = tokio::time::timeout(response_head, request.send()).await;
+
+    match sent {
+        Err(_elapsed) => Err(Box::new(failure(
+            ProviderFailureClass::Transport,
+            "the response-head deadline elapsed before the provider replied",
+        ))),
+        Ok(Err(_error)) => {
+            // The reqwest error is deliberately not rendered into the
+            // message: it can contain the request URL and, on some paths,
+            // header context.
+            Err(Box::new(failure(
+                ProviderFailureClass::Transport,
+                "the provider connection failed before a response was received",
+            )))
+        }
+        Ok(Ok(response)) => Ok(response),
+    }
+}
+
+struct ResponseRefusal<'a> {
+    route: crate::classify::OverflowRoute,
+    response_head: Duration,
+    lease: Option<&'a CredentialLease>,
+    slot: &'a AttemptSlot,
+    timing: Option<&'a super::dispatch::DispatchTiming>,
+    renewal: Option<&'a super::renewal::AttemptRenewal>,
+    error_text: Option<crate::ProviderErrorText>,
+}
+
+impl ResponseRefusal<'_> {
+    async fn interpret(self, mut response: reqwest::Response) -> ProviderOpen {
+        let status = response.status();
+        // Read at most 16 KiB under a deadline to recognize the exact
+        // overflow condition and the vendor's machine words. A client
+        // error's failure message carries only the masked, 512-byte
+        // preview of that body; unknown, oversized or unreadable bodies
+        // keep the ordinary status classification.
+        let retry_after = parse_retry_after_at(
+            response
+                .headers()
+                .get("retry-after")
+                .and_then(|value| value.to_str().ok()),
+            response
+                .headers()
+                .get("date")
+                .and_then(|value| value.to_str().ok()),
+        );
+        let details = tokio::time::timeout(
+            self.response_head.min(Duration::from_secs(5)),
+            crate::classify::error_details(
+                &mut response,
+                self.route,
+                // The excerpt is shown for every failed status, so the body
+                // is read for a 5xx as well as a 4xx. Classification still
+                // parses only a client-error body, so a 5xx gains no typed
+                // verdict from its own bytes.
+                self.lease,
+            ),
+        )
+        .await
+        .unwrap_or_default();
+        let class = classify_error(status.as_u16(), retry_after, &details);
+        if let crate::ProviderFailureClass::RateLimit { retry_after } = &class {
+            self.slot.rate_limited(*retry_after);
+        }
+        // The volatile diagnostic gets the vendor's machine words as typed
+        // fields; the failure message gets only the masked preview.
+        if let Some(timing) = self.timing {
+            timing.refused(
+                status.as_u16(),
+                details.error_type.clone(),
+                details.error_code.clone(),
+            );
+        }
+        // The failure row states the status, the vendor's machine code and a
+        // bounded, already-redacted excerpt of the vendor's own message, so
+        // a user sees why the provider refused without opting in. The
+        // opt-in only ever added a copy of the FULL body to a file; it no
+        // longer gates what the row says.
+        let message = crate::transport::error_text::refusal_message(
+            status.as_u16(),
+            details.error_code,
+            details.text.as_ref(),
+        );
+        let detail = if status.is_client_error() {
+            self.error_text
+                .map(|policy| policy.report(status.as_u16(), details.text))
+        } else {
+            None
+        };
+        let classification = match self.renewal {
+            Some(renewal) if renewal.recover(status.as_u16()).await => {
+                Some(crate::FailureClassification::CredentialRefreshed)
+            }
+            _ => details.classification,
+        };
+        let fragment = Box::new(AttemptFragment::ProviderFailure {
+            class,
+            classification,
+            diagnostic: None,
+            message,
+            state: crate::fragment::AdapterState::none(),
+        });
+        match detail {
+            Some(detail) => ProviderOpen::FailedWithDetail { fragment, detail },
+            None => ProviderOpen::Failed(fragment),
+        }
     }
 }
 

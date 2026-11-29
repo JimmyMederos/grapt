@@ -3,11 +3,27 @@
 use crate::{BedrockConverseRequest, CodexInputItem, MessageRole, ToolChoice};
 use serde_json::{json, Value};
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(crate) fn body(request: &BedrockConverseRequest) -> Result<Value, &'static str> {
+    let (messages, system) = project_messages(&request.messages)?;
+    let mut body =
+        json!({"messages":messages,"inferenceConfig":{"maxTokens":request.max_tokens.value()}});
+    if crate::replay::bedrock::binding_controls(request.model.model().as_str()) {
+        body["additionalModelRequestFields"] = json!({
+            "thinking":{"type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}},
+            "anthropic_beta":["thinking-binding-controls-2026-08-01"]
+        });
+    }
+    if !system.is_empty() {
+        body["system"] = json!(system);
+    }
+    add_tools(request, &mut body)?;
+    Ok(body)
+}
+
+fn project_messages(input: &[CodexInputItem]) -> Result<(Vec<Value>, Vec<Value>), &'static str> {
     let mut messages: Vec<Value> = Vec::new();
     let mut system = Vec::new();
-    for item in &request.messages {
+    for item in input {
         let (role, content) = match item {
             CodexInputItem::AssistantResponseStart => continue,
             CodexInputItem::Message(message) if message.role == MessageRole::System => {
@@ -94,17 +110,10 @@ pub(crate) fn body(request: &BedrockConverseRequest) -> Result<Value, &'static s
             messages.push(json!({"role":role,"content":content}));
         }
     }
-    let mut body =
-        json!({"messages":messages,"inferenceConfig":{"maxTokens":request.max_tokens.value()}});
-    if crate::replay::bedrock::binding_controls(request.model.model().as_str()) {
-        body["additionalModelRequestFields"] = json!({
-            "thinking":{"type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}},
-            "anthropic_beta":["thinking-binding-controls-2026-08-01"]
-        });
-    }
-    if !system.is_empty() {
-        body["system"] = json!(system);
-    }
+    Ok((messages, system))
+}
+
+fn add_tools(request: &BedrockConverseRequest, body: &mut Value) -> Result<(), &'static str> {
     if !request.tools.is_empty() {
         let tools = request
             .tools
@@ -130,7 +139,7 @@ pub(crate) fn body(request: &BedrockConverseRequest) -> Result<Value, &'static s
             };
         }
     }
-    Ok(body)
+    Ok(())
 }
 
 fn image_content(images: &crate::InputImages) -> impl Iterator<Item = Value> + '_ {
@@ -187,7 +196,6 @@ impl BedrockDecoder {
             sink.fail(ProviderFailureClass::InvalidProviderOutput, reason);
         }
     }
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn event(&mut self, payload: &str, sink: &mut DecodeSink<'_>) -> Result<(), &'static str> {
         let value: Value =
             serde_json::from_str(payload).map_err(|_| "invalid Bedrock event JSON")?;
@@ -203,82 +211,9 @@ impl BedrockDecoder {
                 }
                 self.started = true;
             }
-            "contentBlockStart" => {
-                self.require_started()?;
-                let index = index(value)?;
-                if let Some(tool) = value["start"].get("toolUse") {
-                    if self.reasoning.is_some()
-                        || self.tools.len() >= 16
-                        || !self.tools.insert(index.clone())
-                    {
-                        return Err("invalid Bedrock tool block");
-                    }
-                    let call = tool["toolUseId"]
-                        .as_str()
-                        .filter(|s| !s.is_empty() && s.len() <= 256)
-                        .and_then(grapt_types::ToolCallId::new)
-                        .ok_or("invalid Bedrock tool identity")?;
-                    let name = tool["name"]
-                        .as_str()
-                        .filter(|s| !s.is_empty() && s.len() <= 256)
-                        .ok_or("invalid Bedrock tool name")?;
-                    sink.tool_input_opened(&index, call, name, ToolExecution::Local);
-                }
-            }
-            "contentBlockDelta" => {
-                self.require_started()?;
-                let index = index(value)?;
-                let delta = &value["delta"];
-                if delta.as_object().is_none_or(|delta| delta.len() != 1) {
-                    return Err("Bedrock content delta must have one member");
-                }
-                if let Some(reasoning) = delta.get("reasoningContent") {
-                    if !self.tools.is_empty() {
-                        return Err("Bedrock reasoning overlaps tool input");
-                    }
-                    sink.close_text();
-                    let (held, accumulation) = self
-                        .reasoning
-                        .get_or_insert_with(|| (index.clone(), Default::default()));
-                    if *held != index {
-                        return Err("Bedrock reasoning blocks overlap");
-                    }
-                    if let Some(text) = accumulation.delta(reasoning)? {
-                        sink.reasoning_delta(text);
-                    }
-                } else if self.reasoning.is_some() {
-                    return Err("Bedrock content overlaps reasoning");
-                } else if let Some(text) = delta["text"].as_str() {
-                    sink.text_delta(text);
-                } else if let Some(input) = delta["toolUse"]["input"].as_str() {
-                    if !self.tools.contains(&index) {
-                        return Err("Bedrock tool delta has no opening");
-                    }
-                    sink.tool_input_delta(&index, input);
-                } else {
-                    sink.unmodeled();
-                }
-            }
-            "contentBlockStop" => {
-                self.require_started()?;
-                let index = index(value)?;
-                if let Some((held, _)) = &self.reasoning {
-                    if *held != index {
-                        return Err("Bedrock reasoning stop has another index");
-                    }
-                    let (_, accumulation) =
-                        self.reasoning.take().ok_or("missing Bedrock reasoning")?;
-                    let state = accumulation.finish(&self.binding)?;
-                    sink.reasoning_delta("");
-                    sink.close_reasoning_with_state(state);
-                } else if self.tools.remove(&index) {
-                    sink.tool_input_final(&index, None);
-                    sink.tool_input_closed(&index);
-                } else {
-                    sink.close_text();
-                    sink.close_reasoning();
-                }
-            }
+            "contentBlockStart" => self.open_block(value, sink)?,
+            "contentBlockDelta" => self.block_delta(value, sink)?,
+            "contentBlockStop" => self.close_block(value, sink)?,
             "messageStop" => {
                 self.require_started()?;
                 if self.finish.is_some() || !self.tools.is_empty() || self.reasoning.is_some() {
@@ -307,49 +242,140 @@ impl BedrockDecoder {
                     sink.terminal(finish, self.usage.take());
                 }
             }
-            "exception" => {
-                self.failed = true;
-                let (safe_kind, class) = match value["type"].as_str() {
-                    Some("throttlingException") => (
-                        "throttlingException",
-                        ProviderFailureClass::RateLimit { retry_after: None },
-                    ),
-                    Some("serviceUnavailableException") => (
-                        "serviceUnavailableException",
-                        ProviderFailureClass::ProviderInternal { retry_after: None },
-                    ),
-                    Some("internalServerException") => (
-                        "internalServerException",
-                        ProviderFailureClass::ProviderInternal { retry_after: None },
-                    ),
-                    Some("modelStreamErrorException") => (
-                        "modelStreamErrorException",
-                        ProviderFailureClass::ProviderInternal { retry_after: None },
-                    ),
-                    Some("validationException") => {
-                        ("validationException", ProviderFailureClass::InvalidRequest)
-                    }
-                    Some("accessDeniedException") => (
-                        "accessDeniedException",
-                        ProviderFailureClass::Authentication,
-                    ),
-                    _ => ("unknown", ProviderFailureClass::Transport),
-                };
-                let mut detail = format!("Bedrock returned a stream exception ({safe_kind})");
-                if let Some(message) = value["message"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|message| !message.is_empty())
-                {
-                    detail.push_str(": ");
-                    detail.push_str(message);
-                }
-                sink.fail(class, &detail);
-            }
+            "exception" => self.exception(value, sink),
             _ => sink.unmodeled(),
         }
         Ok(())
     }
+    fn open_block(&mut self, value: &Value, sink: &mut DecodeSink<'_>) -> Result<(), &'static str> {
+        self.require_started()?;
+        let index = index(value)?;
+        if let Some(tool) = value["start"].get("toolUse") {
+            if self.reasoning.is_some()
+                || self.tools.len() >= 16
+                || !self.tools.insert(index.clone())
+            {
+                return Err("invalid Bedrock tool block");
+            }
+            let call = tool["toolUseId"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 256)
+                .and_then(grapt_types::ToolCallId::new)
+                .ok_or("invalid Bedrock tool identity")?;
+            let name = tool["name"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 256)
+                .ok_or("invalid Bedrock tool name")?;
+            sink.tool_input_opened(&index, call, name, ToolExecution::Local);
+        }
+        Ok(())
+    }
+
+    fn block_delta(
+        &mut self,
+        value: &Value,
+        sink: &mut DecodeSink<'_>,
+    ) -> Result<(), &'static str> {
+        self.require_started()?;
+        let index = index(value)?;
+        let delta = &value["delta"];
+        if delta.as_object().is_none_or(|delta| delta.len() != 1) {
+            return Err("Bedrock content delta must have one member");
+        }
+        if let Some(reasoning) = delta.get("reasoningContent") {
+            if !self.tools.is_empty() {
+                return Err("Bedrock reasoning overlaps tool input");
+            }
+            sink.close_text();
+            let (held, accumulation) = self
+                .reasoning
+                .get_or_insert_with(|| (index.clone(), Default::default()));
+            if *held != index {
+                return Err("Bedrock reasoning blocks overlap");
+            }
+            if let Some(text) = accumulation.delta(reasoning)? {
+                sink.reasoning_delta(text);
+            }
+        } else if self.reasoning.is_some() {
+            return Err("Bedrock content overlaps reasoning");
+        } else if let Some(text) = delta["text"].as_str() {
+            sink.text_delta(text);
+        } else if let Some(input) = delta["toolUse"]["input"].as_str() {
+            if !self.tools.contains(&index) {
+                return Err("Bedrock tool delta has no opening");
+            }
+            sink.tool_input_delta(&index, input);
+        } else {
+            sink.unmodeled();
+        }
+        Ok(())
+    }
+
+    fn close_block(
+        &mut self,
+        value: &Value,
+        sink: &mut DecodeSink<'_>,
+    ) -> Result<(), &'static str> {
+        self.require_started()?;
+        let index = index(value)?;
+        if let Some((held, _)) = &self.reasoning {
+            if *held != index {
+                return Err("Bedrock reasoning stop has another index");
+            }
+            let (_, accumulation) = self.reasoning.take().ok_or("missing Bedrock reasoning")?;
+            let state = accumulation.finish(&self.binding)?;
+            sink.reasoning_delta("");
+            sink.close_reasoning_with_state(state);
+        } else if self.tools.remove(&index) {
+            sink.tool_input_final(&index, None);
+            sink.tool_input_closed(&index);
+        } else {
+            sink.close_text();
+            sink.close_reasoning();
+        }
+        Ok(())
+    }
+
+    fn exception(&mut self, value: &Value, sink: &mut DecodeSink<'_>) {
+        self.failed = true;
+        let (safe_kind, class) = match value["type"].as_str() {
+            Some("throttlingException") => (
+                "throttlingException",
+                ProviderFailureClass::RateLimit { retry_after: None },
+            ),
+            Some("serviceUnavailableException") => (
+                "serviceUnavailableException",
+                ProviderFailureClass::ProviderInternal { retry_after: None },
+            ),
+            Some("internalServerException") => (
+                "internalServerException",
+                ProviderFailureClass::ProviderInternal { retry_after: None },
+            ),
+            Some("modelStreamErrorException") => (
+                "modelStreamErrorException",
+                ProviderFailureClass::ProviderInternal { retry_after: None },
+            ),
+            Some("validationException") => {
+                ("validationException", ProviderFailureClass::InvalidRequest)
+            }
+            Some("accessDeniedException") => (
+                "accessDeniedException",
+                ProviderFailureClass::Authentication,
+            ),
+            _ => ("unknown", ProviderFailureClass::Transport),
+        };
+        let mut detail = format!("Bedrock returned a stream exception ({safe_kind})");
+        if let Some(message) = value["message"]
+            .as_str()
+            .map(str::trim)
+            .filter(|message| !message.is_empty())
+        {
+            detail.push_str(": ");
+            detail.push_str(message);
+        }
+        sink.fail(class, &detail);
+    }
+
     fn require_started(&self) -> Result<(), &'static str> {
         if self.started && self.finish.is_none() {
             Ok(())

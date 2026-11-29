@@ -69,7 +69,6 @@ pub(super) async fn browser(url: &Secret<String>) {
     .await;
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn run(command: McpCommand, limits: CliLimits) -> Result<(), Failure> {
     let McpCommand {
         server,
@@ -90,24 +89,7 @@ async fn run(command: McpCommand, limits: CliLimits) -> Result<(), Failure> {
     let client = ApiClient::from_discovered(&service, limits)
         .map_err(|error| (ExitClass::Protocol, error.to_string()))?;
     if let McpAction::List { json } = action {
-        let response = client
-            .mcp_list(directory.as_deref())
-            .await
-            .map_err(|error| {
-                (
-                    error.exit_class(),
-                    error.to_string().escape_debug().to_string(),
-                )
-            })?;
-        let message = if json {
-            serde_json::to_string_pretty(&response)
-                .map_err(|error| (ExitClass::Protocol, error.to_string()))?
-        } else {
-            list_text(&response)
-        };
-        return super::emit(message, false, limits)
-            .await
-            .map_err(|error| (ExitClass::Output, error));
+        return list(&client, directory.as_deref(), json, limits).await;
     }
     let server = server.ok_or((
         ExitClass::Usage,
@@ -122,22 +104,14 @@ async fn run(command: McpCommand, limits: CliLimits) -> Result<(), Failure> {
         _ => None,
     };
     if let Some(configuration) = configuration {
-        client
-            .mcp_configuration(&server, directory.as_deref(), &configuration)
-            .await
-            .map_err(|error| {
-                (
-                    error.exit_class(),
-                    error.to_string().escape_debug().to_string(),
-                )
-            })?;
-        return super::emit(
-            format!("Updated MCP server {server} in user configuration."),
-            false,
+        return configure(
+            &client,
+            &server,
+            directory.as_deref(),
+            &configuration,
             limits,
         )
-        .await
-        .map_err(|error| (ExitClass::Output, error));
+        .await;
     }
     let McpAction::Login {
         client_id,
@@ -145,13 +119,7 @@ async fn run(command: McpCommand, limits: CliLimits) -> Result<(), Failure> {
         no_browser,
     } = action
     else {
-        client
-            .mcp_auth(&server, directory.as_deref(), &McpAuthRequestDto::Logout {})
-            .await
-            .map_err(super::remote)?;
-        return super::emit(format!("Signed out of {server}."), false, limits)
-            .await
-            .map_err(|error| (ExitClass::Output, error));
+        return logout(&client, &server, directory.as_deref(), limits).await;
     };
     let request = McpAuthRequestDto::Login {
         client_id: client_id
@@ -186,6 +154,45 @@ async fn run(command: McpCommand, limits: CliLimits) -> Result<(), Failure> {
     if !no_browser {
         browser(&url).await;
     }
+    wait_for_login(
+        &client,
+        &server,
+        directory.as_deref(),
+        &discovery,
+        &endpoint,
+        expected,
+        login_id,
+    )
+    .await?;
+    super::emit(format!("Signed in to {server}."), false, limits)
+        .await
+        .map_err(|error| (ExitClass::Output, error))
+}
+
+async fn logout(
+    client: &ApiClient,
+    server: &str,
+    directory: Option<&str>,
+    limits: CliLimits,
+) -> Result<(), Failure> {
+    client
+        .mcp_auth(server, directory, &McpAuthRequestDto::Logout {})
+        .await
+        .map_err(super::remote)?;
+    super::emit(format!("Signed out of {server}."), false, limits)
+        .await
+        .map_err(|error| (ExitClass::Output, error))
+}
+
+async fn wait_for_login(
+    client: &ApiClient,
+    server: &str,
+    directory: Option<&str>,
+    discovery: &ServiceDiscovery,
+    endpoint: &str,
+    expected: grapt_api::ProductHealth,
+    login_id: grapt_api::u3a::WireId<grapt_types::McpLoginId>,
+) -> Result<(), Failure> {
     let polling = async {
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -206,8 +213,8 @@ async fn run(command: McpCommand, limits: CliLimits) -> Result<(), Failure> {
             }
             let response = client
                 .mcp_auth(
-                    &server,
-                    directory.as_deref(),
+                    server,
+                    directory,
                     &McpAuthRequestDto::Status {
                         login_id: login_id.clone(),
                     },
@@ -228,8 +235,53 @@ async fn run(command: McpCommand, limits: CliLimits) -> Result<(), Failure> {
     };
     tokio::time::timeout(Duration::from_secs(180), polling)
         .await
-        .map_err(|_| (ExitClass::Remote, "MCP sign-in timed out".to_owned()))??;
-    super::emit(format!("Signed in to {server}."), false, limits)
+        .map_err(|_| (ExitClass::Remote, "MCP sign-in timed out".to_owned()))?
+}
+
+async fn configure(
+    client: &ApiClient,
+    server: &str,
+    directory: Option<&str>,
+    configuration: &grapt_api::u3a::McpConfigurationRequestDto,
+    limits: CliLimits,
+) -> Result<(), Failure> {
+    client
+        .mcp_configuration(server, directory, configuration)
+        .await
+        .map_err(|error| {
+            (
+                error.exit_class(),
+                error.to_string().escape_debug().to_string(),
+            )
+        })?;
+    super::emit(
+        format!("Updated MCP server {server} in user configuration."),
+        false,
+        limits,
+    )
+    .await
+    .map_err(|error| (ExitClass::Output, error))
+}
+
+async fn list(
+    client: &ApiClient,
+    directory: Option<&str>,
+    json: bool,
+    limits: CliLimits,
+) -> Result<(), Failure> {
+    let response = client.mcp_list(directory).await.map_err(|error| {
+        (
+            error.exit_class(),
+            error.to_string().escape_debug().to_string(),
+        )
+    })?;
+    let message = if json {
+        serde_json::to_string_pretty(&response)
+            .map_err(|error| (ExitClass::Protocol, error.to_string()))?
+    } else {
+        list_text(&response)
+    };
+    super::emit(message, false, limits)
         .await
         .map_err(|error| (ExitClass::Output, error))
 }

@@ -41,7 +41,6 @@ impl Decoder {
             usage: None,
         }
     }
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(crate) fn decode(&mut self, payload: &str, sink: &mut DecodeSink<'_>) {
         let value: Value = match serde_json::from_str(payload) {
             Ok(value) => value,
@@ -54,39 +53,7 @@ impl Decoder {
             }
         };
         if let Some(error) = value.get("error") {
-            let status = error["status"].as_str();
-            let class = match status {
-                Some("UNAUTHENTICATED" | "PERMISSION_DENIED") => Failure::Authentication,
-                Some("RESOURCE_EXHAUSTED") => Failure::RateLimit { retry_after: None },
-                Some("INTERNAL" | "UNAVAILABLE") => Failure::ProviderInternal { retry_after: None },
-                Some("INVALID_ARGUMENT") => Failure::InvalidRequest,
-                Some("NOT_FOUND") => Failure::NoRoute,
-                _ => Failure::InvalidProviderOutput,
-            };
-            let mut detail = "Gemini returned an error in the stream".to_owned();
-            if let Some(status) = status.map(str::trim).filter(|s| !s.is_empty()) {
-                detail.push_str("; status: ");
-                detail.push_str(status);
-            }
-            if let Some(code) = error["code"].as_u64() {
-                detail.push_str(&format!("; code: {code}"));
-            } else if let Some(code) = error["code"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                detail.push_str("; code: ");
-                detail.push_str(code);
-            }
-            if let Some(message) = error["message"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                detail.push_str("; message: ");
-                detail.push_str(message);
-            }
-            sink.fail(class, &detail);
+            fail_frame(error, sink);
             return;
         }
         match crate::usage::gemini::normalize(&value) {
@@ -126,34 +93,9 @@ impl Decoder {
         let Some(candidate) = candidates.first() else {
             return;
         };
-        if let Some(parts) = candidate["content"].get("parts") {
-            let Some(parts) = parts.as_array().filter(|parts| parts.len() <= 1024) else {
-                sink.fail(
-                    Failure::InvalidProviderOutput,
-                    "Gemini parts exceed their shape bound",
-                );
-                return;
-            };
-            if self.finish.is_some() && !parts.is_empty() {
-                sink.fail(
-                    Failure::InvalidProviderOutput,
-                    "Gemini output followed its finish",
-                );
-                return;
-            }
-            for (index, part) in parts.iter().enumerate() {
-                // Distinct parts in one response keep their positional context.
-                if index != 0 {
-                    if let Err(reason) = self.close_text(sink) {
-                        sink.fail(Failure::InvalidProviderOutput, reason);
-                        return;
-                    }
-                }
-                if let Err(reason) = self.part(part, sink) {
-                    sink.fail(Failure::InvalidProviderOutput, reason);
-                    return;
-                }
-            }
+        if let Err(reason) = self.candidate_parts(candidate, sink) {
+            sink.fail(Failure::InvalidProviderOutput, reason);
+            return;
         }
         if let Some(reason) = candidate.get("finishReason") {
             let Some(reason) = reason.as_str() else {
@@ -184,6 +126,30 @@ impl Decoder {
             });
         }
     }
+    fn candidate_parts(
+        &mut self,
+        candidate: &Value,
+        sink: &mut DecodeSink<'_>,
+    ) -> Result<(), &'static str> {
+        if let Some(parts) = candidate["content"].get("parts") {
+            let parts = parts
+                .as_array()
+                .filter(|parts| parts.len() <= 1024)
+                .ok_or("Gemini parts exceed their shape bound")?;
+            if self.finish.is_some() && !parts.is_empty() {
+                return Err("Gemini output followed its finish");
+            }
+            for (index, part) in parts.iter().enumerate() {
+                // Distinct parts in one response keep their positional context.
+                if index != 0 {
+                    self.close_text(sink)?;
+                }
+                self.part(part, sink)?;
+            }
+        }
+        Ok(())
+    }
+
     fn part(&mut self, raw: &Value, sink: &mut DecodeSink<'_>) -> Result<(), &'static str> {
         if let Some(call) = raw.get("functionCall") {
             if !call.is_object() {
@@ -292,4 +258,40 @@ impl Decoder {
             sink.terminal(finish, self.usage.take());
         }
     }
+}
+
+fn fail_frame(error: &Value, sink: &mut DecodeSink<'_>) {
+    let status = error["status"].as_str();
+    let class = match status {
+        Some("UNAUTHENTICATED" | "PERMISSION_DENIED") => Failure::Authentication,
+        Some("RESOURCE_EXHAUSTED") => Failure::RateLimit { retry_after: None },
+        Some("INTERNAL" | "UNAVAILABLE") => Failure::ProviderInternal { retry_after: None },
+        Some("INVALID_ARGUMENT") => Failure::InvalidRequest,
+        Some("NOT_FOUND") => Failure::NoRoute,
+        _ => Failure::InvalidProviderOutput,
+    };
+    let mut detail = "Gemini returned an error in the stream".to_owned();
+    if let Some(status) = status.map(str::trim).filter(|s| !s.is_empty()) {
+        detail.push_str("; status: ");
+        detail.push_str(status);
+    }
+    if let Some(code) = error["code"].as_u64() {
+        detail.push_str(&format!("; code: {code}"));
+    } else if let Some(code) = error["code"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        detail.push_str("; code: ");
+        detail.push_str(code);
+    }
+    if let Some(message) = error["message"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        detail.push_str("; message: ");
+        detail.push_str(message);
+    }
+    sink.fail(class, &detail);
 }

@@ -1,7 +1,6 @@
 use grapt_cli::{command_error_exit, execute, CliCommand};
 
 #[tokio::main]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn main() {
     let arguments: Vec<String> = match std::env::args_os()
         .skip(1)
@@ -23,25 +22,7 @@ async fn main() {
         std::process::exit(i32::from(code));
     }
     #[cfg(any(target_os = "linux", windows))]
-    let bundled = std::env::args_os().next().is_some_and(|value| {
-        std::path::Path::new(&value)
-            .file_name()
-            .is_some_and(|name| {
-                name == "se"
-                    || cfg!(windows) && name.to_string_lossy().eq_ignore_ascii_case("se.exe")
-            })
-    });
-    #[cfg(any(target_os = "linux", windows))]
-    if bundled {
-        let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-        match grapt_cli::installation::bundled_stateengine(&raw).await {
-            Ok(code) => std::process::exit(code),
-            Err(error) => {
-                eprintln!("se: {error}");
-                std::process::exit(2);
-            }
-        }
-    }
+    bundled_entrypoint().await;
     // Standalone command help precedes installation and profile discovery.
     let help = std::env::args_os()
         .skip(1)
@@ -56,24 +37,7 @@ async fn main() {
         std::process::exit(i32::from(execute(CliCommand::FocusedHelp(topic)).await));
     }
     #[cfg(windows)]
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|value| value == "--installation-user-path")
-    {
-        std::process::exit(grapt_cli::installation::user_path_worker());
-    }
-    #[cfg(windows)]
-    {
-        let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-        match grapt_cli::installation::windows_redirect(&raw).await {
-            Ok(Some(code)) => std::process::exit(code),
-            Ok(None) => {}
-            Err(error) => {
-                eprintln!("grapt: {error}");
-                std::process::exit(2);
-            }
-        }
-    }
+    redirect_installed().await;
     if arguments.first().is_some_and(|value| {
         matches!(
             value.as_str(),
@@ -131,6 +95,49 @@ async fn main() {
     // Exit without joining runtime threads: a run cancelled while its stdout
     // reader was not draining leaves one blocked in that write.
     std::process::exit(i32::from(code))
+}
+
+#[cfg(any(target_os = "linux", windows))]
+async fn bundled_entrypoint() {
+    let bundled = std::env::args_os().next().is_some_and(|value| {
+        std::path::Path::new(&value)
+            .file_name()
+            .is_some_and(|name| {
+                name == "se"
+                    || cfg!(windows) && name.to_string_lossy().eq_ignore_ascii_case("se.exe")
+            })
+    });
+    if bundled {
+        let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        match grapt_cli::installation::bundled_stateengine(&raw).await {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("se: {error}");
+                std::process::exit(2);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+async fn redirect_installed() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|value| value == "--installation-user-path")
+    {
+        std::process::exit(grapt_cli::installation::user_path_worker());
+    }
+    {
+        let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        match grapt_cli::installation::windows_redirect(&raw).await {
+            Ok(Some(code)) => std::process::exit(code),
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("grapt: {error}");
+                std::process::exit(2);
+            }
+        }
+    }
 }
 
 async fn terminal(arguments: &[String]) -> u8 {

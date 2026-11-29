@@ -307,7 +307,6 @@ impl StreamValidator {
     /// On `Err` the fragment is rejected and state is left unchanged, so a
     /// caller that chooses to continue reading cannot observe a half-applied
     /// fragment.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn accept(&mut self, fragment: &AttemptFragment) -> Result<Accepted, StreamViolation> {
         if self.terminated {
             return Err(StreamViolation::AfterTerminal);
@@ -361,21 +360,7 @@ impl StreamValidator {
                 execution,
                 ..
             } => {
-                if self.calls.contains_key(call) {
-                    return Err(StreamViolation::ToolInputAlreadyOpened {
-                        call: call.as_str().to_owned(),
-                    });
-                }
-                self.calls.insert(
-                    call.clone(),
-                    ToolCallState {
-                        tool: tool.clone(),
-                        execution: *execution,
-                        input_closed: false,
-                        called: false,
-                        settled: false,
-                    },
-                );
+                self.open_tool_input(call, tool, *execution)?;
             }
 
             AttemptFragment::ToolInputDelta { call, tool, .. }
@@ -398,85 +383,23 @@ impl StreamValidator {
                 execution,
                 ..
             } => {
-                // Contract: "ToolCalled occurs once and closes any open input
-                // first." A call may also arrive without a preceding input
-                // sequence, which adapters do for zero-argument tools.
-                if let Some(state) = self.calls.get_mut(call) {
-                    if state.called {
-                        return Err(StreamViolation::ToolCalledTwice {
-                            call: call.as_str().to_owned(),
-                        });
-                    }
-                    if state.tool != *tool {
-                        return Err(StreamViolation::ToolNameChanged {
-                            call: call.as_str().to_owned(),
-                            expected: state.tool.clone(),
-                            actual: tool.clone(),
-                        });
-                    }
-                    if state.execution != *execution {
-                        return Err(StreamViolation::ToolExecutionChanged {
-                            call: call.as_str().to_owned(),
-                        });
-                    }
-                    state.input_closed = true;
-                    state.called = true;
-                } else {
-                    self.calls.insert(
-                        call.clone(),
-                        ToolCallState {
-                            tool: tool.clone(),
-                            execution: *execution,
-                            input_closed: true,
-                            called: true,
-                            settled: false,
-                        },
-                    );
-                }
+                self.mark_called(call, tool, *execution)?;
             }
 
             AttemptFragment::HostedToolResult { call, tool, .. }
             | AttemptFragment::HostedToolFailed { call, tool, .. } => {
-                let state = self.call_mut(call)?;
-                check_tool_name(call, &state.tool, tool)?;
-                if state.execution != ToolExecution::ProviderHosted {
-                    return Err(StreamViolation::HostedResultForLocalCall {
-                        call: call.as_str().to_owned(),
-                    });
-                }
-                if !state.called {
-                    return Err(StreamViolation::HostedResultBeforeCall {
-                        call: call.as_str().to_owned(),
-                    });
-                }
-                if state.settled {
-                    // A late hosted result after settlement is a STRAGGLER, not
-                    // a step-failing violation. Evidence: the
-                    // provider-straggler-asymmetry fixture — caseA (late ERROR after a
-                    // success) records `toolSuccessEvents: 1, ranToCompletion:
-                    // true`, so the run must survive it. Its corrected
-                    // expectation extends the same treatment to caseB (a
-                    // duplicate SUCCESS, which the oracle turns into an
-                    // unchecked defect, "Duplicate tool result: call-dup"):
-                    // "Rust records it as ignored transport evidence with a
-                    // diagnostic, never a second settlement and never a crash".
-                    //
-                    // So: no state change (settlement stays exactly-once), no
-                    // error, and the straggler is reported for diagnosis.
-                    let kind = match fragment {
-                        AttemptFragment::HostedToolResult { .. } => StragglerKind::Success,
-                        _ => StragglerKind::Failure,
-                    };
+                let kind = if matches!(fragment, AttemptFragment::HostedToolResult { .. }) {
+                    StragglerKind::Success
+                } else {
+                    StragglerKind::Failure
+                };
+                if let Some(ignored) = self.settle_hosted(call, tool, kind)? {
                     return Ok(Accepted {
                         first_visible_output: false,
                         terminal: false,
-                        ignored: Some(IgnoredEvidence {
-                            call: call.as_str().to_owned(),
-                            kind,
-                        }),
+                        ignored: Some(ignored),
                     });
                 }
-                state.settled = true;
             }
 
             AttemptFragment::Usage { .. } => {}
@@ -495,6 +418,103 @@ impl StreamValidator {
             terminal: fragment.is_terminal(),
             ignored: None,
         })
+    }
+
+    fn open_tool_input(
+        &mut self,
+        call: &ToolCallId,
+        tool: &str,
+        execution: ToolExecution,
+    ) -> Result<(), StreamViolation> {
+        if self.calls.contains_key(call) {
+            return Err(StreamViolation::ToolInputAlreadyOpened {
+                call: call.as_str().to_owned(),
+            });
+        }
+        self.calls.insert(
+            call.clone(),
+            ToolCallState {
+                tool: tool.to_owned(),
+                execution,
+                input_closed: false,
+                called: false,
+                settled: false,
+            },
+        );
+        Ok(())
+    }
+
+    fn mark_called(
+        &mut self,
+        call: &ToolCallId,
+        tool: &str,
+        execution: ToolExecution,
+    ) -> Result<(), StreamViolation> {
+        // Contract: "ToolCalled occurs once and closes any open input
+        // first." A call may also arrive without a preceding input
+        // sequence, which adapters do for zero-argument tools.
+        if let Some(state) = self.calls.get_mut(call) {
+            if state.called {
+                return Err(StreamViolation::ToolCalledTwice {
+                    call: call.as_str().to_owned(),
+                });
+            }
+            if state.tool != tool {
+                return Err(StreamViolation::ToolNameChanged {
+                    call: call.as_str().to_owned(),
+                    expected: state.tool.clone(),
+                    actual: tool.to_owned(),
+                });
+            }
+            if state.execution != execution {
+                return Err(StreamViolation::ToolExecutionChanged {
+                    call: call.as_str().to_owned(),
+                });
+            }
+            state.input_closed = true;
+            state.called = true;
+        } else {
+            self.calls.insert(
+                call.clone(),
+                ToolCallState {
+                    tool: tool.to_owned(),
+                    execution,
+                    input_closed: true,
+                    called: true,
+                    settled: false,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn settle_hosted(
+        &mut self,
+        call: &ToolCallId,
+        tool: &str,
+        kind: StragglerKind,
+    ) -> Result<Option<IgnoredEvidence>, StreamViolation> {
+        let state = self.call_mut(call)?;
+        check_tool_name(call, &state.tool, tool)?;
+        if state.execution != ToolExecution::ProviderHosted {
+            return Err(StreamViolation::HostedResultForLocalCall {
+                call: call.as_str().to_owned(),
+            });
+        }
+        if !state.called {
+            return Err(StreamViolation::HostedResultBeforeCall {
+                call: call.as_str().to_owned(),
+            });
+        }
+        if state.settled {
+            // Preserve late hosted results as ignored evidence without settling twice.
+            return Ok(Some(IgnoredEvidence {
+                call: call.as_str().to_owned(),
+                kind,
+            }));
+        }
+        state.settled = true;
+        Ok(None)
     }
 
     fn call_mut(&mut self, call: &ToolCallId) -> Result<&mut ToolCallState, StreamViolation> {

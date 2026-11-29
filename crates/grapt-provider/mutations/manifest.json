@@ -68,9 +68,9 @@
       "law": "A Responses function-call item missing its durable call identity fails the attempt closed instead of being dropped into a clean stop",
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/routes/responses.rs",
-      "test": "codex::tests::a_tool_call_fails_closed_rather_than_being_dropped",
-      "old": "                ) else {\n                    sink.fail(\n                        ProviderFailureClass::InvalidProviderOutput,\n                        \"the provider announced a function call without an id, call id or name\",\n                    );\n                    return;\n                };",
-      "new": "                ) else {\n                    sink.unmodeled();\n                    return;\n                };"
+      "test": "codex::tests::transport_stream::a_tool_call_fails_closed_rather_than_being_dropped",
+      "old": "        ) else {\n            sink.fail(\n                ProviderFailureClass::InvalidProviderOutput,\n                \"the provider announced a tool call without an id, call id or name\",\n            );\n            return;\n        };",
+      "new": "        ) else {\n            sink.unmodeled();\n            return;\n        };"
     },
     {
       "id": "Z05",

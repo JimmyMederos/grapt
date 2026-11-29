@@ -103,7 +103,6 @@ async fn read_probe_request(stream: &mut tokio::net::TcpStream) -> std::io::Resu
 /// `grapt service start` with a product that never publishes is refused at
 /// the real 30 s window, and its exact child is reaped before the CLI exits.
 #[tokio::test]
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 async fn a_windowed_service_owner_is_refused_named_and_reaped() -> TestResult {
     let root = Scratch::new("window-service-owner")?;
     let service = root.path().join("service");
@@ -159,6 +158,32 @@ async fn a_windowed_service_owner_is_refused_named_and_reaped() -> TestResult {
         Some(i32::from(ExitClass::Child.code())),
         "the refusal must carry the child exit class; stderr: {stderr}"
     );
+    let reported_pid = reported_child(&stderr, &service)?;
+    let child_pid: u32 = std::fs::read_to_string(&owned_pid)?
+        .trim()
+        .parse()
+        .ok()
+        .ok_or("the stub never wrote its own pid")?;
+    assert_eq!(
+        reported_pid, child_pid,
+        "the refusal must name the still-alive child it reaps"
+    );
+    let mut reaped = false;
+    for _ in 0..40 {
+        if pid_state_of(child_pid)?.is_none() {
+            reaped = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        reaped,
+        "the failed launch left its exact child alive or as a zombie (pid {child_pid})"
+    );
+    Ok(())
+}
+
+fn reported_child(stderr: &str, service: &std::path::Path) -> TestResult<u32> {
     let line = stderr
         .lines()
         .find(|line| line.starts_with("grapt: "))
@@ -197,28 +222,7 @@ async fn a_windowed_service_owner_is_refused_named_and_reaped() -> TestResult {
         (400..=1260).contains(&polls),
         "the window ran {polls} probes, not the 25 ms pending pacing"
     );
-    let child_pid: u32 = std::fs::read_to_string(&owned_pid)?
-        .trim()
-        .parse()
-        .ok()
-        .ok_or("the stub never wrote its own pid")?;
-    assert_eq!(
-        reported_pid, child_pid,
-        "the refusal must name the still-alive child it reaps"
-    );
-    let mut reaped = false;
-    for _ in 0..40 {
-        if pid_state_of(child_pid)?.is_none() {
-            reaped = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert!(
-        reaped,
-        "the failed launch left its exact child alive or as a zombie (pid {child_pid})"
-    );
-    Ok(())
+    Ok(reported_pid)
 }
 
 /// The embedded path on a real clock: the killed child is reaped inside the
@@ -393,15 +397,87 @@ async fn an_aborted_embedded_launch_delivers_the_drop_kill_and_leaves_no_running
 
 /// A service that reaches readiness outlives the CLI untouched by cleanup.
 #[tokio::test]
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 async fn a_service_owner_that_reaches_readiness_detaches_untouched() -> TestResult {
     let root = Scratch::new("window-detach-untouched")?;
     let service = root.path().join("service");
     std::fs::create_dir_all(&service)?;
     let pidfile = root.path().join("stub.pid");
     let stub = root.path().join("stub-product.py");
+    write_ready_service(&stub)?;
+
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+        .args(["service", "start", "--service"])
+        .arg(&service)
+        .arg("--product")
+        .arg(&stub)
+        .env("GRAPT_STUB_VERSION", env!("CARGO_PKG_VERSION"))
+        .env("GRAPT_STUB_PIDFILE", &pidfile)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let status = child.wait().await?;
+    let mut stdout = String::new();
+    if let Some(mut pipe) = child.stdout.take() {
+        pipe.read_to_string(&mut stdout).await?;
+    }
+    let mut stderr = String::new();
+    if let Some(mut pipe) = child.stderr.take() {
+        pipe.read_to_string(&mut stderr).await?;
+    }
+    let stub_pid = std::fs::read_to_string(&pidfile)
+        .map_err(|error| {
+            format!(
+                "the stub pid was unreadable after CLI exit {:?}: {error}; stdout: {stdout} stderr: {stderr}",
+                status.code()
+            )
+        })?
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| "the stub never wrote its own pid".to_owned())?;
+    let mut detached = false;
+    for _ in 0..400 {
+        if matches!(pid_state_of(stub_pid)?, Some('R') | Some('S')) {
+            detached = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    if !detached {
+        std::process::Command::new("kill")
+            .args(["-TERM", &stub_pid.to_string()])
+            .output()
+            .ok();
+        return Err(format!(
+            "the launched service did not survive its CLI (exit {:?}); stdout: {stdout} stderr: {stderr}",
+            status.code()
+        )
+        .into());
+    }
+    assert_eq!(
+        status.code(),
+        Some(i32::from(ExitClass::Success.code())),
+        "the ready launch must exit as success; stdout: {stdout} stderr: {stderr}"
+    );
+    assert!(
+        stdout.trim_start().starts_with("http://127.0.0.1:"),
+        "the service receipt is missing; stdout: {stdout}"
+    );
+    // Stop the detached service.
+    std::process::Command::new("kill")
+        .args(["-TERM", &stub_pid.to_string()])
+        .output()?;
+    for _ in 0..200 {
+        if pid_state_of(stub_pid)?.is_none() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    Ok(())
+}
+
+fn write_ready_service(stub: &std::path::Path) -> TestResult {
     write_executable(
-        &stub,
+        stub,
         r#"#!/usr/bin/env python3
 import base64, json, os, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -478,74 +554,5 @@ with open(os.environ["GRAPT_STUB_PIDFILE"], "w") as f:
     f.write(str(pid))
 server.serve_forever()
 "#,
-    )?;
-
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
-        .args(["service", "start", "--service"])
-        .arg(&service)
-        .arg("--product")
-        .arg(&stub)
-        .env("GRAPT_STUB_VERSION", env!("CARGO_PKG_VERSION"))
-        .env("GRAPT_STUB_PIDFILE", &pidfile)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()?;
-    let status = child.wait().await?;
-    let mut stdout = String::new();
-    if let Some(mut pipe) = child.stdout.take() {
-        pipe.read_to_string(&mut stdout).await?;
-    }
-    let mut stderr = String::new();
-    if let Some(mut pipe) = child.stderr.take() {
-        pipe.read_to_string(&mut stderr).await?;
-    }
-    let stub_pid = std::fs::read_to_string(&pidfile)
-        .map_err(|error| {
-            format!(
-                "the stub pid was unreadable after CLI exit {:?}: {error}; stdout: {stdout} stderr: {stderr}",
-                status.code()
-            )
-        })?
-        .trim()
-        .parse::<u32>()
-        .map_err(|_| "the stub never wrote its own pid".to_owned())?;
-    let mut detached = false;
-    for _ in 0..400 {
-        if matches!(pid_state_of(stub_pid)?, Some('R') | Some('S')) {
-            detached = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
-    if !detached {
-        std::process::Command::new("kill")
-            .args(["-TERM", &stub_pid.to_string()])
-            .output()
-            .ok();
-        return Err(format!(
-            "the launched service did not survive its CLI (exit {:?}); stdout: {stdout} stderr: {stderr}",
-            status.code()
-        )
-        .into());
-    }
-    assert_eq!(
-        status.code(),
-        Some(i32::from(ExitClass::Success.code())),
-        "the ready launch must exit as success; stdout: {stdout} stderr: {stderr}"
-    );
-    assert!(
-        stdout.trim_start().starts_with("http://127.0.0.1:"),
-        "the service receipt is missing; stdout: {stdout}"
-    );
-    // Stop the detached service.
-    std::process::Command::new("kill")
-        .args(["-TERM", &stub_pid.to_string()])
-        .output()?;
-    for _ in 0..200 {
-        if pid_state_of(stub_pid)?.is_none() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
-    Ok(())
+    )
 }

@@ -3,7 +3,7 @@
 //! select ephemeral persistence policy before session initialization.
 //! Copyright 2025 OpenAI. License/NOTICE: licenses/openai-codex/.
 
-use super::{CliCommand, CommandError, Parsed};
+use super::{CliCommand, CommandError, Flag, Parsed};
 
 /// Called before bundled dispatch, installation preparation and Windows redirects.
 /// Literal prompt/option values and words after `--` are not mode switches.
@@ -32,18 +32,18 @@ pub fn parse_early(arguments: &[String]) -> Option<Result<CliCommand, CommandErr
 }
 
 pub(super) fn validate(parsed: &Parsed) -> Result<(), CommandError> {
-    if parsed.ephemeral
-        && (!parsed.embedded
+    if parsed.has(Flag::Ephemeral)
+        && (!parsed.has(Flag::Embedded)
             || parsed.remote.is_some()
             || parsed.credential_file.is_some()
             || parsed.service_root.is_none()
             || parsed.product_binary.is_none()
             || parsed.session.is_some()
-            || parsed.resume
+            || parsed.has(Flag::Resume)
             || parsed.project.is_some()
-            || parsed.fork
-            || parsed.background
-            || parsed.resident
+            || parsed.has(Flag::Fork)
+            || parsed.has(Flag::Background)
+            || parsed.has(Flag::Resident)
             || parsed.worktree.is_some())
     {
         return Err(CommandError::EphemeralTarget);

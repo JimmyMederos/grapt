@@ -4,7 +4,6 @@ use super::data::{CodexInputItem, MessageRole, ProviderRequest};
 /// byte of its first `items` input items, opaque replay included, so a later
 /// request can be checked to repeat this one exactly without retaining it.
 /// `None` when the request has fewer items. Not an identity; never displayed.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub fn prefix_digest(request: &ProviderRequest, items: usize) -> Option<[u8; 32]> {
     use sha2::Digest;
     let input = match request {
@@ -64,74 +63,78 @@ pub fn prefix_digest(request: &ProviderRequest, items: usize) -> Option<[u8; 32]
     }
 
     for item in items {
-        match item {
-            CodexInputItem::EffortUpdate(effort) => {
-                field(b"effort");
-                field(effort.as_str().as_bytes());
-            }
-            CodexInputItem::CompatibleReasoning(text) => {
-                field(b"compatible-reasoning");
-                field(text.as_str().as_bytes());
-            }
-            CodexInputItem::ProviderReplay(replay) => {
-                field(b"replay");
-                replay.digest_fields(&mut field);
-            }
-            CodexInputItem::Message(message) => {
-                field(match message.role {
-                    MessageRole::System => b"system",
-                    MessageRole::User => b"user",
-                    MessageRole::Assistant => b"assistant",
-                });
-                field(message.content.as_bytes());
-            }
-            CodexInputItem::ImageUser { text, images } => {
-                field(b"image_user");
-                field(text.as_str().as_bytes());
-                images.digest_fields(&mut field);
-            }
-            CodexInputItem::ImageToolOutput {
-                call,
-                output,
-                images,
-            } => {
-                field(b"image_tool_output");
-                field(call.as_str().as_bytes());
-                field(output.as_str().as_bytes());
-                images.digest_fields(&mut field);
-            }
-            CodexInputItem::ToolCall {
-                call,
-                tool,
-                arguments,
-            } => {
-                field(b"call");
-                field(call.as_str().as_bytes());
-                field(tool.as_str().as_bytes());
-                // The digest covers the arguments as stored. Arguments that are
-                // not a JSON object go on the wire as a marker object; that
-                // projection is deterministic, so the same history still
-                // repeats exactly.
-                field(arguments.as_str().as_bytes());
-            }
-            CodexInputItem::TextToolCall { call, tool, input } => {
-                field(b"text-call");
-                field(call.as_str().as_bytes());
-                field(tool.as_str().as_bytes());
-                field(input.as_str().as_bytes());
-            }
-            CodexInputItem::ToolOutput {
-                call,
-                output,
-                is_error,
-            } => {
-                field(if *is_error { b"error" } else { b"output" });
-                field(call.as_str().as_bytes());
-                field(output.as_str().as_bytes());
-            }
-            CodexInputItem::AssistantResponseStart => field(b"assistant_response_start"),
-            CodexInputItem::CompactionTrigger => field(b"compaction_trigger"),
-        }
+        digest_item(item, &mut field);
     }
     Some(hash.finalize().into())
+}
+
+fn digest_item(item: &CodexInputItem, field: &mut impl FnMut(&[u8])) {
+    match item {
+        CodexInputItem::EffortUpdate(effort) => {
+            field(b"effort");
+            field(effort.as_str().as_bytes());
+        }
+        CodexInputItem::CompatibleReasoning(text) => {
+            field(b"compatible-reasoning");
+            field(text.as_str().as_bytes());
+        }
+        CodexInputItem::ProviderReplay(replay) => {
+            field(b"replay");
+            replay.digest_fields(&mut *field);
+        }
+        CodexInputItem::Message(message) => {
+            field(match message.role {
+                MessageRole::System => b"system",
+                MessageRole::User => b"user",
+                MessageRole::Assistant => b"assistant",
+            });
+            field(message.content.as_bytes());
+        }
+        CodexInputItem::ImageUser { text, images } => {
+            field(b"image_user");
+            field(text.as_str().as_bytes());
+            images.digest_fields(&mut *field);
+        }
+        CodexInputItem::ImageToolOutput {
+            call,
+            output,
+            images,
+        } => {
+            field(b"image_tool_output");
+            field(call.as_str().as_bytes());
+            field(output.as_str().as_bytes());
+            images.digest_fields(&mut *field);
+        }
+        CodexInputItem::ToolCall {
+            call,
+            tool,
+            arguments,
+        } => {
+            field(b"call");
+            field(call.as_str().as_bytes());
+            field(tool.as_str().as_bytes());
+            // The digest covers the arguments as stored. Arguments that are
+            // not a JSON object go on the wire as a marker object; that
+            // projection is deterministic, so the same history still
+            // repeats exactly.
+            field(arguments.as_str().as_bytes());
+        }
+        CodexInputItem::TextToolCall { call, tool, input } => {
+            field(b"text-call");
+            field(call.as_str().as_bytes());
+            field(tool.as_str().as_bytes());
+            field(input.as_str().as_bytes());
+        }
+        CodexInputItem::ToolOutput {
+            call,
+            output,
+            is_error,
+        } => {
+            field(if *is_error { b"error" } else { b"output" });
+            field(call.as_str().as_bytes());
+            field(output.as_str().as_bytes());
+        }
+        CodexInputItem::AssistantResponseStart => field(b"assistant_response_start"),
+        CodexInputItem::CompactionTrigger => field(b"compaction_trigger"),
+    }
 }

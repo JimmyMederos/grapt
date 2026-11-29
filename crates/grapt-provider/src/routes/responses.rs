@@ -126,8 +126,6 @@ impl ResponsesDecoder {
         self
     }
 
-    #[expect(clippy::cognitive_complexity, reason = "legacy")]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(crate) fn decode(&mut self, payload: &str, sink: &mut DecodeSink<'_>) {
         let value: serde_json::Value = match serde_json::from_str(payload) {
             Ok(value) => value,
@@ -188,32 +186,7 @@ impl ResponsesDecoder {
             // streams its arguments as deltas keyed by `item_id`, and then
             // marks them done. `item_id` is the attempt-local accumulation key;
             // `call_id` is the durable handle.
-            "response.output_item.added" => {
-                let Some(item) = value.get("item") else {
-                    sink.unmodeled();
-                    return;
-                };
-                if !is_tool_call(item) {
-                    sink.unmodeled();
-                    return;
-                }
-                let (Some(key), Some(call), Some(name)) = (
-                    item.get("id").and_then(|id| id.as_str()),
-                    call_id(item),
-                    item.get("name").and_then(|name| name.as_str()),
-                ) else {
-                    sink.fail(
-                        ProviderFailureClass::InvalidProviderOutput,
-                        "the provider announced a tool call without an id, call id or name",
-                    );
-                    return;
-                };
-                if item["type"] == "custom_tool_call" {
-                    sink.text_tool_input_opened(key, call, name);
-                } else {
-                    sink.tool_input_opened(key, call, name, ToolExecution::Local);
-                }
-            }
+            "response.output_item.added" => Self::open_tool(&value, sink),
             "response.function_call_arguments.delta" | "response.custom_tool_call_input.delta" => {
                 let Some(key) = value.get("item_id").and_then(|id| id.as_str()) else {
                     sink.unmodeled();
@@ -222,81 +195,10 @@ impl ResponsesDecoder {
                 sink.tool_input_delta(key, delta_text(&value));
             }
             "response.function_call_arguments.done" | "response.custom_tool_call_input.done" => {
-                let Some(key) = value.get("item_id").and_then(|id| id.as_str()) else {
-                    sink.unmodeled();
-                    return;
-                };
-                // The event carries the complete arguments: the input itself
-                // when the provider streamed no deltas.
-                let field = if kind == "response.custom_tool_call_input.done" {
-                    "input"
-                } else {
-                    "arguments"
-                };
-                if value.get(field).is_some_and(|input| !input.is_string()) {
-                    sink.fail(
-                        ProviderFailureClass::InvalidProviderOutput,
-                        "the provider's final tool input must be a string",
-                    );
-                    return;
-                }
-                let arguments = value.get(field).and_then(|text| text.as_str());
-                if !sink.tool_input_final(key, arguments) {
-                    return;
-                }
-                if sink.tool_input_closed(key) {
-                    self.emitted_tool_call = true;
-                }
+                self.finish_tool_input(kind, &value, sink)
             }
             "response.output_item.done" if value["item"]["type"] == "web_search_call" => {
-                let Some(binding) = &self.search else {
-                    sink.fail(
-                        ProviderFailureClass::InvalidProviderOutput,
-                        "the provider returned an unadvertised native web search",
-                    );
-                    return;
-                };
-                let item =
-                    match crate::native_search::SearchHistoryItem::from_output(&value["item"]) {
-                        Ok(item) => item,
-                        Err(_) => {
-                            sink.fail(
-                                ProviderFailureClass::InvalidProviderOutput,
-                                "native web search history is malformed or exceeds its bound",
-                            );
-                            return;
-                        }
-                    };
-                let state = match crate::replay::search_state(&item, binding) {
-                    Ok(state) => state,
-                    Err(reason) => {
-                        sink.fail(ProviderFailureClass::InvalidProviderOutput, reason);
-                        return;
-                    }
-                };
-                let key = item.call().as_str();
-                sink.tool_input_opened(
-                    key,
-                    item.call().clone(),
-                    "web_search",
-                    ToolExecution::ProviderHosted,
-                );
-                let arguments = item
-                    .item()
-                    .get("action")
-                    .cloned()
-                    .unwrap_or_else(|| serde_json::json!({}))
-                    .to_string();
-                if !sink.tool_input_final(key, Some(&arguments)) || !sink.tool_input_closed(key) {
-                    return;
-                }
-                let text = item.fallback_text();
-                sink.hosted_tool_terminal(
-                    item.call().clone(),
-                    "web_search",
-                    if item.failed() { Err(text) } else { Ok(text) },
-                    state,
-                );
+                self.finish_search(&value["item"], sink)
             }
             // A completed reasoning item is retained, under this attempt's
             // binding, so the next request can carry it back. One that cannot
@@ -326,67 +228,10 @@ impl ResponsesDecoder {
             // accumulation, so this is ordinarily a no-op; it is handled rather
             // than counted as unmodeled so a provider that omits the arguments
             // `done` event still settles its call.
-            "response.output_item.done" => {
-                if !is_tool_call(&value["item"]) {
-                    self.dropped(sink);
-                }
-                let Some(key) = value
-                    .get("item")
-                    .and_then(|item| item.get("id"))
-                    .and_then(|id| id.as_str())
-                else {
-                    sink.unmodeled();
-                    return;
-                };
-                // A completed function call item carries its arguments too.
-                if is_tool_call(&value["item"]) {
-                    let field = if value["item"]["type"] == "custom_tool_call" {
-                        "input"
-                    } else {
-                        "arguments"
-                    };
-                    if value["item"]
-                        .get(field)
-                        .is_some_and(|input| !input.is_string())
-                    {
-                        sink.fail(
-                            ProviderFailureClass::InvalidProviderOutput,
-                            "the provider's final tool input must be a string",
-                        );
-                        return;
-                    }
-                    let arguments = value["item"].get(field).and_then(|text| text.as_str());
-                    if !sink.tool_input_final(key, arguments) {
-                        return;
-                    }
-                }
-                if sink.tool_input_closed(key) {
-                    self.emitted_tool_call = true;
-                }
-            }
+            "response.output_item.done" => self.finish_item(&value, sink),
 
             "response.completed" | "response.incomplete" => {
-                let finish = match finish_reason_for(kind, &value) {
-                    FinishReason::Stop if self.emitted_tool_call => FinishReason::ToolCalls,
-                    finish => finish,
-                };
-                let response = &value["response"];
-                let incomplete = kind == "response.incomplete";
-                let usage = match normalize_responses_usage(response, self.usage_route) {
-                    Ok(usage) => usage,
-                    Err(error) => {
-                        sink.invalid_usage(error);
-                        None
-                    }
-                };
-                if incomplete && finish == FinishReason::Unknown {
-                    if let Some(usage) = usage {
-                        sink.remember_usage(usage);
-                    }
-                    super::responses_terminal::fail(kind, response, sink);
-                } else {
-                    sink.terminal(finish, usage);
-                }
+                self.finish_response(kind, &value, sink)
             }
             "response.failed" => {
                 // Failed responses can legitimately have no accounting. A malformed
@@ -399,6 +244,183 @@ impl ResponsesDecoder {
                 super::responses_terminal::fail(kind, &value["response"], sink);
             }
             _ => sink.unmodeled(),
+        }
+    }
+    fn open_tool(value: &serde_json::Value, sink: &mut DecodeSink<'_>) {
+        let Some(item) = value.get("item") else {
+            sink.unmodeled();
+            return;
+        };
+        if !is_tool_call(item) {
+            sink.unmodeled();
+            return;
+        }
+        let (Some(key), Some(call), Some(name)) = (
+            item.get("id").and_then(|id| id.as_str()),
+            call_id(item),
+            item.get("name").and_then(|name| name.as_str()),
+        ) else {
+            sink.fail(
+                ProviderFailureClass::InvalidProviderOutput,
+                "the provider announced a tool call without an id, call id or name",
+            );
+            return;
+        };
+        if item["type"] == "custom_tool_call" {
+            sink.text_tool_input_opened(key, call, name);
+        } else {
+            sink.tool_input_opened(key, call, name, ToolExecution::Local);
+        }
+    }
+
+    fn finish_tool_input(
+        &mut self,
+        kind: &str,
+        value: &serde_json::Value,
+        sink: &mut DecodeSink<'_>,
+    ) {
+        let Some(key) = value.get("item_id").and_then(|id| id.as_str()) else {
+            sink.unmodeled();
+            return;
+        };
+        // The event carries the complete arguments: the input itself
+        // when the provider streamed no deltas.
+        let field = if kind == "response.custom_tool_call_input.done" {
+            "input"
+        } else {
+            "arguments"
+        };
+        if value.get(field).is_some_and(|input| !input.is_string()) {
+            sink.fail(
+                ProviderFailureClass::InvalidProviderOutput,
+                "the provider's final tool input must be a string",
+            );
+            return;
+        }
+        let arguments = value.get(field).and_then(|text| text.as_str());
+        if !sink.tool_input_final(key, arguments) {
+            return;
+        }
+        if sink.tool_input_closed(key) {
+            self.emitted_tool_call = true;
+        }
+    }
+
+    fn finish_search(&mut self, item: &serde_json::Value, sink: &mut DecodeSink<'_>) {
+        let Some(binding) = &self.search else {
+            sink.fail(
+                ProviderFailureClass::InvalidProviderOutput,
+                "the provider returned an unadvertised native web search",
+            );
+            return;
+        };
+        let item = match crate::native_search::SearchHistoryItem::from_output(item) {
+            Ok(item) => item,
+            Err(_) => {
+                sink.fail(
+                    ProviderFailureClass::InvalidProviderOutput,
+                    "native web search history is malformed or exceeds its bound",
+                );
+                return;
+            }
+        };
+        let state = match crate::replay::search_state(&item, binding) {
+            Ok(state) => state,
+            Err(reason) => {
+                sink.fail(ProviderFailureClass::InvalidProviderOutput, reason);
+                return;
+            }
+        };
+        let key = item.call().as_str();
+        sink.tool_input_opened(
+            key,
+            item.call().clone(),
+            "web_search",
+            ToolExecution::ProviderHosted,
+        );
+        let arguments = item
+            .item()
+            .get("action")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}))
+            .to_string();
+        if !sink.tool_input_final(key, Some(&arguments)) || !sink.tool_input_closed(key) {
+            return;
+        }
+        let text = item.fallback_text();
+        sink.hosted_tool_terminal(
+            item.call().clone(),
+            "web_search",
+            if item.failed() { Err(text) } else { Ok(text) },
+            state,
+        );
+    }
+
+    fn finish_item(&mut self, value: &serde_json::Value, sink: &mut DecodeSink<'_>) {
+        if !is_tool_call(&value["item"]) {
+            self.dropped(sink);
+        }
+        let Some(key) = value
+            .get("item")
+            .and_then(|item| item.get("id"))
+            .and_then(|id| id.as_str())
+        else {
+            sink.unmodeled();
+            return;
+        };
+        // A completed function call item carries its arguments too.
+        if is_tool_call(&value["item"]) {
+            let field = if value["item"]["type"] == "custom_tool_call" {
+                "input"
+            } else {
+                "arguments"
+            };
+            if value["item"]
+                .get(field)
+                .is_some_and(|input| !input.is_string())
+            {
+                sink.fail(
+                    ProviderFailureClass::InvalidProviderOutput,
+                    "the provider's final tool input must be a string",
+                );
+                return;
+            }
+            let arguments = value["item"].get(field).and_then(|text| text.as_str());
+            if !sink.tool_input_final(key, arguments) {
+                return;
+            }
+        }
+        if sink.tool_input_closed(key) {
+            self.emitted_tool_call = true;
+        }
+    }
+
+    fn finish_response(
+        &mut self,
+        kind: &str,
+        value: &serde_json::Value,
+        sink: &mut DecodeSink<'_>,
+    ) {
+        let finish = match finish_reason_for(kind, value) {
+            FinishReason::Stop if self.emitted_tool_call => FinishReason::ToolCalls,
+            finish => finish,
+        };
+        let response = &value["response"];
+        let incomplete = kind == "response.incomplete";
+        let usage = match normalize_responses_usage(response, self.usage_route) {
+            Ok(usage) => usage,
+            Err(error) => {
+                sink.invalid_usage(error);
+                None
+            }
+        };
+        if incomplete && finish == FinishReason::Unknown {
+            if let Some(usage) = usage {
+                sink.remember_usage(usage);
+            }
+            super::responses_terminal::fail(kind, response, sink);
+        } else {
+            sink.terminal(finish, usage);
         }
     }
 }

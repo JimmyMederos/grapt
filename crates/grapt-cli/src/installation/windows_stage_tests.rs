@@ -305,36 +305,10 @@ fn custom_prefix_is_contained_before_any_directory_is_created() -> Result {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, expect(clippy::too_many_lines, reason = "legacy"))]
 async fn launcher_difference_prints_the_exact_optional_refresh_command() -> Result {
     let root = Scratch::new()?;
     let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else {
-        // The native runner clears user environment values. Run the same
-        // witness in a bounded child with a disposable user installation root.
-        let mut child = tokio::process::Command::new(std::env::current_exe()?)
-            .args([
-                "--exact",
-                "installation::windows_stage_tests::launcher_difference_prints_the_exact_optional_refresh_command",
-                "--test-threads=1",
-                "--nocapture",
-            ])
-            .env("LOCALAPPDATA", &root.0)
-            .env("SystemRoot", system_root())
-            .kill_on_drop(true)
-            .spawn()?;
-        let status =
-            match tokio::time::timeout(std::time::Duration::from_secs(10), child.wait()).await {
-                Ok(status) => status?,
-                Err(_) => {
-                    child.start_kill()?;
-                    tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await??;
-                    return Err("launcher command witness exceeded its deadline".into());
-                }
-            };
-        if !status.success() {
-            return Err("isolated launcher command witness failed".into());
-        }
-        return Ok(());
+        return isolated_launcher_witness(&root.0).await;
     };
     io::directory(&local)?;
     let marker = local.join(format!(
@@ -428,6 +402,35 @@ async fn launcher_difference_prints_the_exact_optional_refresh_command() -> Resu
             .current,
         B
     );
+    Ok(())
+}
+
+async fn isolated_launcher_witness(root: &Path) -> Result {
+    // The native runner clears user environment values. Run the same
+    // witness in a bounded child with a disposable user installation root.
+    let mut child = tokio::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "installation::windows_stage_tests::launcher_difference_prints_the_exact_optional_refresh_command",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env("LOCALAPPDATA", root)
+        .env("SystemRoot", system_root())
+        .kill_on_drop(true)
+        .spawn()?;
+    let status = match tokio::time::timeout(std::time::Duration::from_secs(10), child.wait()).await
+    {
+        Ok(status) => status?,
+        Err(_) => {
+            child.start_kill()?;
+            tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await??;
+            return Err("launcher command witness exceeded its deadline".into());
+        }
+    };
+    if !status.success() {
+        return Err("isolated launcher command witness failed".into());
+    }
     Ok(())
 }
 

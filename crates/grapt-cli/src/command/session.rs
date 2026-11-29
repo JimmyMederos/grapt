@@ -7,16 +7,16 @@ pub(super) fn rename(arguments: &[String]) -> Result<CliCommand, CommandError> {
     let mut parsed = parse_options(arguments, true)?;
     let words = std::mem::take(&mut parsed.message);
     if words.len() != 2
-        || parsed.embedded
+        || parsed.has(Flag::Embedded)
         || parsed.product_binary.is_some()
         || parsed.session.is_some()
-        || parsed.resume
-        || parsed.new_session
+        || parsed.has(Flag::Resume)
+        || parsed.has(Flag::NewSession)
         || parsed.project.is_some()
         || parsed.prompt.is_some()
-        || parsed.stdin
-        || parsed.json
-        || parsed.jsonl
+        || parsed.has(Flag::Stdin)
+        || parsed.has(Flag::Json)
+        || parsed.has(Flag::Jsonl)
         || parsed.has_run_only()
     {
         return Err(CommandError::RenameArguments);

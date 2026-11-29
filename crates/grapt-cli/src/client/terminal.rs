@@ -72,8 +72,6 @@ async fn run_with_binaries(
         })
 }
 
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn run_with_binaries_inner(
     command: TerminalCommand,
     product: &Path,
@@ -95,6 +93,71 @@ async fn run_with_binaries_inner(
         profile_trust::Authorization::Revoked => return Ok(0),
         profile_trust::Authorization::Launch(approval) => approval,
     };
+    prepare_profile(&command, product).await?;
+    let discovery = ServiceDiscovery::try_new(&command.profile, env!("CARGO_PKG_VERSION"))
+        .map_err(|error| error.to_string())?;
+    match discovery.discover().await {
+        Ok(ready) => return attached::run(&command, terminal, directory, ready).await,
+        // The product's election still decides whether a stale registration
+        // can be replaced. A client never removes or repairs it itself.
+        Err(crate::DiscoveryError::Absent | crate::DiscoveryError::Stale(_)) => {}
+        Err(error) => return Err(error.to_string().into()),
+    }
+    let mut child = spawn_product(product, &command.profile, approval).await?;
+    let pid = match child.id() {
+        Some(pid) => pid,
+        None => {
+            force_reap(&mut child).await?;
+            return Err("product started without an observable process identity".into());
+        }
+    };
+    let ready = ready::start(&mut child, &discovery, pid).await?;
+    // Keep the receipt pipe open: the product writes its bounded final receipt
+    // during drain. Closing it early would turn a clean shutdown into a broken pipe.
+    let health = match ready.product_health().and_then(|health| {
+        health
+            .encoded()
+            .map_err(|_| crate::DiscoveryError::ReadyMismatch)
+    }) {
+        Ok(health) => health,
+        Err(error) => {
+            drain(&mut child).await?;
+            return Err(error.to_string().into());
+        }
+    };
+    println!(
+        "{}",
+        crate::operator_text::opening_repository(directory, cfg!(windows))
+    );
+    let mut terminal_launch =
+        match selection::launch(&command, terminal, directory, &health, &ready).await {
+            Ok(launch) => launch,
+            Err(error) => {
+                drain(&mut child).await?;
+                return Err(error);
+            }
+        };
+    let ui = match terminal_launch
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+    {
+        Ok(ui) => ui,
+        Err(error) => {
+            drain(&mut child).await?;
+            return Err(format!(
+                "terminal cannot start: {:?}; extract grapt-tui beside grapt",
+                error.kind()
+            )
+            .into());
+        }
+    };
+    supervise(child, ui).await
+}
+
+async fn prepare_profile(command: &TerminalCommand, product: &Path) -> Result<(), CommandFailure> {
     if let Some(source) = &command.setup {
         create_profile_parent(&command.profile)?;
         initialize_profile(product, &command.profile, Some(source)).await?;
@@ -148,17 +211,16 @@ async fn run_with_binaries_inner(
             }
         }
     }
-    let discovery = ServiceDiscovery::try_new(&command.profile, env!("CARGO_PKG_VERSION"))
-        .map_err(|error| error.to_string())?;
-    match discovery.discover().await {
-        Ok(ready) => return attached::run(&command, terminal, directory, ready).await,
-        // The product's election still decides whether a stale registration
-        // can be replaced. A client never removes or repairs it itself.
-        Err(crate::DiscoveryError::Absent | crate::DiscoveryError::Stale(_)) => {}
-        Err(error) => return Err(error.to_string().into()),
-    }
-    crate::client::chatgpt::renew_before_start(&command.profile).await?;
-    let stderr = crate::server_log::open(&command.profile)
+    Ok(())
+}
+
+async fn spawn_product(
+    product: &Path,
+    profile: &Path,
+    approval: Option<String>,
+) -> Result<Child, CommandFailure> {
+    crate::client::chatgpt::renew_before_start(profile).await?;
+    let stderr = crate::server_log::open(profile)
         .map_err(|error| format!("server log cannot be opened: {error}"))?;
     let mut launch = Command::new(product);
     grapt_service::launcher_environment::scrub(launch.as_std_mut());
@@ -170,9 +232,9 @@ async fn run_with_binaries_inner(
     } else {
         launch.arg("serve-terminal");
     }
-    let mut child = launch
+    launch
         .arg("--service")
-        .arg(&command.profile)
+        .arg(profile)
         .arg("--port")
         .arg("0")
         .arg("--notify-ready")
@@ -186,57 +248,11 @@ async fn run_with_binaries_inner(
                 "product cannot start: {:?}; extract all installation binaries together",
                 error.kind()
             )
-        })?;
-    let pid = match child.id() {
-        Some(pid) => pid,
-        None => {
-            force_reap(&mut child).await?;
-            return Err("product started without an observable process identity".into());
-        }
-    };
-    let ready = ready::start(&mut child, &discovery, pid).await?;
-    // Keep the receipt pipe open: the product writes its bounded final receipt
-    // during drain. Closing it early would turn a clean shutdown into a broken pipe.
-    let health = match ready.product_health().and_then(|health| {
-        health
-            .encoded()
-            .map_err(|_| crate::DiscoveryError::ReadyMismatch)
-    }) {
-        Ok(health) => health,
-        Err(error) => {
-            drain(&mut child).await?;
-            return Err(error.to_string().into());
-        }
-    };
-    println!(
-        "{}",
-        crate::operator_text::opening_repository(directory, cfg!(windows))
-    );
-    let mut terminal_launch =
-        match selection::launch(&command, terminal, directory, &health, &ready).await {
-            Ok(launch) => launch,
-            Err(error) => {
-                drain(&mut child).await?;
-                return Err(error);
-            }
-        };
-    let mut ui = match terminal_launch
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .kill_on_drop(true)
-        .spawn()
-    {
-        Ok(ui) => ui,
-        Err(error) => {
-            drain(&mut child).await?;
-            return Err(format!(
-                "terminal cannot start: {:?}; extract grapt-tui beside grapt",
-                error.kind()
-            )
-            .into());
-        }
-    };
+        })
+        .map_err(Into::into)
+}
+
+async fn supervise(mut child: Child, mut ui: Child) -> Result<u8, CommandFailure> {
     // Tokio Child::wait closes its own stdin before polling for exit. Hold
     // this private control pipe separately so observing loss cannot SEND EOF.
     let control = match control::retain(&mut child) {

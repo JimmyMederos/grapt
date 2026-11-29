@@ -76,8 +76,6 @@ pub(super) fn parse(arguments: &[String]) -> Result<ConnectionCommand, CommandEr
     operator("login", arguments)
 }
 
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn operator(
     verb: &str,
     arguments: &[String],
@@ -107,282 +105,20 @@ pub(super) fn operator(
         }
         (Some(provider.clone()), &arguments[1..])
     };
-    let mut profile = None;
-    let mut json = false;
-    let mut no_browser = false;
-    let mut key = KeyInput::Terminal;
-    let mut label = None;
-    let mut connection = None;
-    let mut base_url = None;
-    let mut model = None;
-    let mut context_window = None;
-    let mut google_project = None;
-    let mut google_location = None;
-    let mut region = None;
-    let mut deployment = None;
-    let mut cf_account = None;
-    let mut cf_gateway = None;
-    let mut cf_provider = None;
-    let mut seen = std::collections::BTreeSet::new();
-    let mut rest = rest.iter();
-    while let Some(option) = rest.next() {
-        let canonical = match option.as_str() {
-            "--jsonl" => "--json",
-            value => value,
-        };
-        if !seen.insert(canonical) {
-            return Err(CommandError::Login("duplicate connection option"));
-        }
-        match canonical {
-            "--json" => json = true,
-            "--no-browser" if verb == "login" => no_browser = true,
-            "--azure-cli" if verb == "login" => {
-                if key != KeyInput::Terminal {
-                    return Err(CommandError::Login("choose one credential input"));
-                }
-                key = KeyInput::AzureCli;
-            }
-            "--google-adc" if verb == "login" => {
-                if key != KeyInput::Terminal {
-                    return Err(CommandError::Login("choose one credential input"));
-                }
-                key = KeyInput::GoogleAdc;
-            }
-            "--aws" if verb == "login" => {
-                if key != KeyInput::Terminal {
-                    return Err(CommandError::Login("choose one credential input"));
-                }
-                key = KeyInput::AwsChain { profile: None };
-            }
-            "--key-stdin" if verb == "login" => {
-                if key != KeyInput::Terminal {
-                    return Err(CommandError::Login("choose one API key input"));
-                }
-                key = KeyInput::Stdin;
-            }
-            "--profile" | "--label" | "--api-key-env" | "--id" | "--base-url" | "--model"
-            | "--context-window" | "--deployment" | "--google-project" | "--google-location"
-            | "--region" | "--aws-profile" | "--cf-account" | "--cf-gateway" | "--cf-provider" => {
-                let value = rest
-                    .next()
-                    .ok_or(CommandError::Login("connection option needs a value"))?;
-                let maximum = if matches!(canonical, "--profile" | "--base-url") {
-                    4096
-                } else {
-                    256
-                };
-                if value.trim().is_empty()
-                    || value.len() > maximum
-                    || value.chars().any(char::is_control)
-                {
-                    return Err(CommandError::Login(
-                        "connection option is empty, oversized or contains control characters",
-                    ));
-                }
-                match canonical {
-                    "--google-project" if verb == "login" => google_project = Some(value.clone()),
-                    "--google-location" if verb == "login" => google_location = Some(value.clone()),
-                    "--region" if verb == "login" => region = Some(value.clone()),
-                    "--deployment" if verb == "login" => deployment = Some(value.clone()),
-                    "--aws-profile" if verb == "login" => {
-                        if key != KeyInput::Terminal {
-                            return Err(CommandError::Login("choose one credential input"));
-                        }
-                        key = KeyInput::AwsChain {
-                            profile: Some(value.clone()),
-                        };
-                    }
-                    "--cf-account" if verb == "login" => cf_account = Some(value.clone()),
-                    "--cf-gateway" if verb == "login" => cf_gateway = Some(value.clone()),
-                    "--cf-provider" if verb == "login" => cf_provider = Some(value.clone()),
-                    "--profile" => profile = Some(PathBuf::from(value)),
-                    "--label" if verb == "login" => label = Some(value.clone()),
-                    "--base-url" if verb == "login" => base_url = Some(value.trim().to_owned()),
-                    "--model" if verb == "login" => model = Some(value.trim().to_owned()),
-                    "--context-window" if verb == "login" => {
-                        context_window = Some(
-                            value
-                                .parse::<u32>()
-                                .ok()
-                                .filter(|value| (512..=16_777_216).contains(value))
-                                .ok_or(CommandError::Login(
-                                    "context window must be 512 to 16777216 tokens",
-                                ))?,
-                        );
-                    }
-                    "--id" if verb == "login" => {
-                        if grapt_api::u3a::connection_target(value).is_err() {
-                            return Err(CommandError::Login("connection identity is invalid"));
-                        }
-                        connection = Some(value.clone());
-                    }
-                    "--api-key-env" if verb == "login" => {
-                        if key != KeyInput::Terminal {
-                            return Err(CommandError::Login("choose one API key input"));
-                        }
-                        if !environment_name(value) {
-                            return Err(CommandError::Login(
-                                "environment variable name is invalid",
-                            ));
-                        }
-                        key = KeyInput::Environment(value.clone());
-                    }
-                    _ => return Err(CommandError::Login("this option requires login")),
-                }
-            }
-            other => return Err(CommandError::UnknownOption(other.into())),
-        }
-    }
-    let vertex = if key == KeyInput::GoogleAdc {
-        if !matches!(
-            provider.as_deref(),
-            Some("google-vertex" | "google-vertex-anthropic")
-        ) {
-            return Err(CommandError::Login(
-                "--google-adc requires login google-vertex or google-vertex-anthropic",
-            ));
-        }
-        if base_url.is_some() || context_window.is_some() {
-            return Err(CommandError::Login(
-                "Vertex uses its project and location endpoint",
-            ));
-        }
-        Some(Box::new(VertexCoordinates {
-            project: google_project.take().unwrap_or_default(),
-            location: google_location.take().unwrap_or_default(),
-            model: model
-                .take()
-                .ok_or(CommandError::Login("Google ADC requires --model"))?,
-        }))
-    } else {
-        if google_project.is_some() || google_location.is_some() {
-            return Err(CommandError::Login(
-                "Google coordinates require --google-adc",
-            ));
-        }
-        None
-    };
-    let bedrock = if provider.as_deref() == Some("amazon-bedrock") && verb == "login" {
-        if context_window.is_some() || matches!(key, KeyInput::Environment(_)) {
-            return Err(CommandError::Login(
-                "Bedrock accepts a bearer token or --aws/--aws-profile with --region and --model",
-            ));
-        }
-        Some(Box::new(BedrockCoordinates {
-            region: region
-                .take()
-                .ok_or(CommandError::Login("Bedrock requires --region"))?,
-            model: model
-                .take()
-                .ok_or(CommandError::Login("Bedrock requires --model"))?,
-            endpoint: base_url.take(),
-        }))
-    } else {
-        if region.is_some() || matches!(key, KeyInput::AwsChain { .. }) {
-            return Err(CommandError::Login(
-                "AWS credential selection and --region require login amazon-bedrock",
-            ));
-        }
-        None
-    };
-    let azure = if matches!(
-        provider.as_deref(),
-        Some("azure" | "azure-cognitive-services")
-    ) && verb == "login"
-    {
-        if context_window.is_some() || matches!(key, KeyInput::Environment(_)) {
-            return Err(CommandError::Login(
-                "Azure requires an endpoint, deployment and catalog model",
-            ));
-        }
-        Some(Box::new(AzureCoordinates {
-            endpoint: base_url
-                .take()
-                .ok_or(CommandError::Login("Azure requires --base-url"))?,
-            deployment: deployment
-                .take()
-                .ok_or(CommandError::Login("Azure requires --deployment"))?,
-            model: model
-                .take()
-                .ok_or(CommandError::Login("Azure requires --model"))?,
-        }))
-    } else {
-        if deployment.is_some() || key == KeyInput::AzureCli {
-            return Err(CommandError::Login(
-                "--azure-cli and --deployment require login azure or azure-cognitive-services",
-            ));
-        }
-        None
-    };
-    let endpoint = provider.as_deref().filter(|id| {
-        *id == "custom" || grapt_connections::catalog::endpoint_provider(id).is_some()
-    });
-    let setup = match endpoint {
-        Some(id) if verb == "login" => {
-            if context_window.is_some() && model.is_none() {
-                return Err(CommandError::Login("--context-window requires --model"));
-            }
-            if matches!(key, KeyInput::Environment(_)) {
-                return Err(CommandError::Login(
-                    "endpoint setup requires an entered key or --key-stdin",
-                ));
-            }
-            let base_url = base_url
-                .or_else(|| {
-                    grapt_connections::catalog::endpoint_provider(id)
-                        .and_then(|row| row.local)
-                        .map(|local| local.base.to_owned())
-                })
-                .ok_or(CommandError::Login("enter --base-url for this provider"))?;
-            Some(Box::new(EndpointCoordinates {
-                base_url,
-                model,
-                context_window,
-            }))
-        }
-        _ if base_url.is_some() || model.is_some() || context_window.is_some() => {
-            return Err(CommandError::Login(
-                "this provider does not accept endpoint setup",
-            ))
-        }
-        _ => None,
-    };
-    let cloudflare = if provider.as_deref() == Some("cloudflare-ai-gateway") && verb == "login" {
-        if matches!(key, KeyInput::Environment(_)) {
-            return Err(CommandError::Login(
-                "Cloudflare requires token input with account, gateway and provider coordinates",
-            ));
-        }
-        let invalid_scope = || {
-            CommandError::Login(
-                "Cloudflare requires valid --cf-account, --cf-gateway and --cf-provider",
-            )
-        };
-        Some(grapt_types::cloudflare::CloudflareGatewayScope::new(
-            cf_account
-                .ok_or_else(invalid_scope)?
-                .try_into()
-                .map_err(|_| invalid_scope())?,
-            cf_gateway
-                .ok_or_else(invalid_scope)?
-                .try_into()
-                .map_err(|_| invalid_scope())?,
-            cf_provider
-                .ok_or_else(invalid_scope)?
-                .try_into()
-                .map_err(|_| invalid_scope())?,
-        ))
-    } else {
-        if cf_account.is_some() || cf_gateway.is_some() || cf_provider.is_some() {
-            return Err(CommandError::Login(
-                "Cloudflare coordinates require login cloudflare-ai-gateway",
-            ));
-        }
-        None
-    };
+    let mut options = LoginOptions::new(KeyInput::Terminal);
+    options.read(verb, rest)?;
+    let vertex = options.vertex(provider.as_deref())?;
+    let bedrock = options.bedrock(provider.as_deref(), verb)?;
+    let azure = options.azure(provider.as_deref(), verb)?;
+    let setup = options.setup(provider.as_deref(), verb)?;
+    let cloudflare = options.cloudflare(provider.as_deref(), verb)?;
     let action = match provider {
         None if listing => {
-            if no_browser || key != KeyInput::Terminal || label.is_some() || connection.is_some() {
+            if options.no_browser
+                || options.key != KeyInput::Terminal
+                || options.label.is_some()
+                || options.connection.is_some()
+            {
                 return Err(CommandError::Login(
                     "provider listing accepts only --profile and --json",
                 ));
@@ -392,27 +128,27 @@ pub(super) fn operator(
         None => ConnectionAction::Status,
         Some(provider) if verb == "logout" => ConnectionAction::Logout { provider },
         Some(provider) => {
-            if provider == "chatgpt" && key != KeyInput::Terminal {
+            if provider == "chatgpt" && options.key != KeyInput::Terminal {
                 return Err(CommandError::Login(
                     "ChatGPT uses OAuth; use openai for an API key",
                 ));
             }
-            if no_browser && provider != "chatgpt" {
+            if options.no_browser && provider != "chatgpt" {
                 return Err(CommandError::Login(
                     "--no-browser applies to ChatGPT sign-in",
                 ));
             }
-            if json && provider != "chatgpt" && key == KeyInput::Terminal {
+            if options.json && provider != "chatgpt" && options.key == KeyInput::Terminal {
                 return Err(CommandError::Login(
                     "JSON login requires --key-stdin or --api-key-env",
                 ));
             }
             ConnectionAction::Login {
                 provider,
-                key,
-                no_browser,
-                label,
-                connection,
+                key: options.key,
+                no_browser: options.no_browser,
+                label: options.label,
+                connection: options.connection,
                 setup,
                 vertex,
                 bedrock,
@@ -422,10 +158,362 @@ pub(super) fn operator(
         }
     };
     Ok(ConnectionCommand {
-        profile,
-        json,
+        profile: options.profile,
+        json: options.json,
         action,
     })
+}
+
+struct LoginOptions {
+    profile: Option<PathBuf>,
+    json: bool,
+    no_browser: bool,
+    key: KeyInput,
+    label: Option<String>,
+    connection: Option<String>,
+    base_url: Option<String>,
+    model: Option<String>,
+    context_window: Option<u32>,
+    google_project: Option<String>,
+    google_location: Option<String>,
+    region: Option<String>,
+    deployment: Option<String>,
+    cf_account: Option<String>,
+    cf_gateway: Option<String>,
+    cf_provider: Option<String>,
+}
+
+impl LoginOptions {
+    fn new(key: KeyInput) -> Self {
+        Self {
+            profile: None,
+            json: false,
+            no_browser: false,
+            key,
+            label: None,
+            connection: None,
+            base_url: None,
+            model: None,
+            context_window: None,
+            google_project: None,
+            google_location: None,
+            region: None,
+            deployment: None,
+            cf_account: None,
+            cf_gateway: None,
+            cf_provider: None,
+        }
+    }
+
+    fn read(&mut self, verb: &str, arguments: &[String]) -> Result<(), CommandError> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut rest = arguments.iter();
+        while let Some(option) = rest.next() {
+            let canonical = match option.as_str() {
+                "--jsonl" => "--json",
+                value => value,
+            };
+            if !seen.insert(canonical) {
+                return Err(CommandError::Login("duplicate connection option"));
+            }
+            match canonical {
+                "--json" => self.json = true,
+                "--no-browser" if verb == "login" => self.no_browser = true,
+                "--azure-cli" if verb == "login" => {
+                    if self.key != KeyInput::Terminal {
+                        return Err(CommandError::Login("choose one credential input"));
+                    }
+                    self.key = KeyInput::AzureCli;
+                }
+                "--google-adc" if verb == "login" => {
+                    if self.key != KeyInput::Terminal {
+                        return Err(CommandError::Login("choose one credential input"));
+                    }
+                    self.key = KeyInput::GoogleAdc;
+                }
+                "--aws" if verb == "login" => {
+                    if self.key != KeyInput::Terminal {
+                        return Err(CommandError::Login("choose one credential input"));
+                    }
+                    self.key = KeyInput::AwsChain { profile: None };
+                }
+                "--key-stdin" if verb == "login" => {
+                    if self.key != KeyInput::Terminal {
+                        return Err(CommandError::Login("choose one API key input"));
+                    }
+                    self.key = KeyInput::Stdin;
+                }
+                "--profile" | "--label" | "--api-key-env" | "--id" | "--base-url" | "--model"
+                | "--context-window" | "--deployment" | "--google-project"
+                | "--google-location" | "--region" | "--aws-profile" | "--cf-account"
+                | "--cf-gateway" | "--cf-provider" => {
+                    let value = rest
+                        .next()
+                        .ok_or(CommandError::Login("connection option needs a value"))?;
+                    self.read_value(verb, canonical, value)?;
+                }
+                other => return Err(CommandError::UnknownOption(other.into())),
+            }
+        }
+        Ok(())
+    }
+
+    fn read_value(&mut self, verb: &str, canonical: &str, value: &str) -> Result<(), CommandError> {
+        let maximum = if matches!(canonical, "--profile" | "--base-url") {
+            4096
+        } else {
+            256
+        };
+        if value.trim().is_empty() || value.len() > maximum || value.chars().any(char::is_control) {
+            return Err(CommandError::Login(
+                "connection option is empty, oversized or contains control characters",
+            ));
+        }
+        match canonical {
+            "--google-project" if verb == "login" => self.google_project = Some(value.to_owned()),
+            "--google-location" if verb == "login" => self.google_location = Some(value.to_owned()),
+            "--region" if verb == "login" => self.region = Some(value.to_owned()),
+            "--deployment" if verb == "login" => self.deployment = Some(value.to_owned()),
+            "--aws-profile" if verb == "login" => {
+                if self.key != KeyInput::Terminal {
+                    return Err(CommandError::Login("choose one credential input"));
+                }
+                self.key = KeyInput::AwsChain {
+                    profile: Some(value.to_owned()),
+                };
+            }
+            "--cf-account" if verb == "login" => self.cf_account = Some(value.to_owned()),
+            "--cf-gateway" if verb == "login" => self.cf_gateway = Some(value.to_owned()),
+            "--cf-provider" if verb == "login" => self.cf_provider = Some(value.to_owned()),
+            "--profile" => self.profile = Some(PathBuf::from(value)),
+            "--label" if verb == "login" => self.label = Some(value.to_owned()),
+            "--base-url" if verb == "login" => self.base_url = Some(value.trim().to_owned()),
+            "--model" if verb == "login" => self.model = Some(value.trim().to_owned()),
+            "--context-window" if verb == "login" => {
+                self.context_window = Some(
+                    value
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|value| (512..=16_777_216).contains(value))
+                        .ok_or(CommandError::Login(
+                            "context window must be 512 to 16777216 tokens",
+                        ))?,
+                );
+            }
+            "--id" if verb == "login" => {
+                if grapt_api::u3a::connection_target(value).is_err() {
+                    return Err(CommandError::Login("connection identity is invalid"));
+                }
+                self.connection = Some(value.to_owned());
+            }
+            "--api-key-env" if verb == "login" => {
+                if self.key != KeyInput::Terminal {
+                    return Err(CommandError::Login("choose one API key input"));
+                }
+                if !environment_name(value) {
+                    return Err(CommandError::Login("environment variable name is invalid"));
+                }
+                self.key = KeyInput::Environment(value.to_owned());
+            }
+            _ => return Err(CommandError::Login("this option requires login")),
+        }
+        Ok(())
+    }
+
+    fn vertex(
+        &mut self,
+        provider: Option<&str>,
+    ) -> Result<Option<Box<VertexCoordinates>>, CommandError> {
+        Ok(if self.key == KeyInput::GoogleAdc {
+            if !matches!(provider, Some("google-vertex" | "google-vertex-anthropic")) {
+                return Err(CommandError::Login(
+                    "--google-adc requires login google-vertex or google-vertex-anthropic",
+                ));
+            }
+            if self.base_url.is_some() || self.context_window.is_some() {
+                return Err(CommandError::Login(
+                    "Vertex uses its project and location endpoint",
+                ));
+            }
+            Some(Box::new(VertexCoordinates {
+                project: self.google_project.take().unwrap_or_default(),
+                location: self.google_location.take().unwrap_or_default(),
+                model: self
+                    .model
+                    .take()
+                    .ok_or(CommandError::Login("Google ADC requires --model"))?,
+            }))
+        } else {
+            if self.google_project.is_some() || self.google_location.is_some() {
+                return Err(CommandError::Login(
+                    "Google coordinates require --google-adc",
+                ));
+            }
+            None
+        })
+    }
+
+    fn bedrock(
+        &mut self,
+        provider: Option<&str>,
+        verb: &str,
+    ) -> Result<Option<Box<BedrockCoordinates>>, CommandError> {
+        Ok(if provider == Some("amazon-bedrock") && verb == "login" {
+            if self.context_window.is_some() || matches!(self.key, KeyInput::Environment(_)) {
+                return Err(CommandError::Login(
+                    "Bedrock accepts a bearer token or --aws/--aws-profile with --region and --model",
+                ));
+            }
+            Some(Box::new(BedrockCoordinates {
+                region: self
+                    .region
+                    .take()
+                    .ok_or(CommandError::Login("Bedrock requires --region"))?,
+                model: self
+                    .model
+                    .take()
+                    .ok_or(CommandError::Login("Bedrock requires --model"))?,
+                endpoint: self.base_url.take(),
+            }))
+        } else {
+            if self.region.is_some() || matches!(self.key, KeyInput::AwsChain { .. }) {
+                return Err(CommandError::Login(
+                    "AWS credential selection and --region require login amazon-bedrock",
+                ));
+            }
+            None
+        })
+    }
+
+    fn azure(
+        &mut self,
+        provider: Option<&str>,
+        verb: &str,
+    ) -> Result<Option<Box<AzureCoordinates>>, CommandError> {
+        Ok(
+            if matches!(provider, Some("azure" | "azure-cognitive-services")) && verb == "login" {
+                if self.context_window.is_some() || matches!(self.key, KeyInput::Environment(_)) {
+                    return Err(CommandError::Login(
+                        "Azure requires an endpoint, deployment and catalog model",
+                    ));
+                }
+                Some(Box::new(AzureCoordinates {
+                    endpoint: self
+                        .base_url
+                        .take()
+                        .ok_or(CommandError::Login("Azure requires --base-url"))?,
+                    deployment: self
+                        .deployment
+                        .take()
+                        .ok_or(CommandError::Login("Azure requires --deployment"))?,
+                    model: self
+                        .model
+                        .take()
+                        .ok_or(CommandError::Login("Azure requires --model"))?,
+                }))
+            } else {
+                if self.deployment.is_some() || self.key == KeyInput::AzureCli {
+                    return Err(CommandError::Login(
+                    "--azure-cli and --deployment require login azure or azure-cognitive-services",
+                ));
+                }
+                None
+            },
+        )
+    }
+
+    fn setup(
+        &mut self,
+        provider: Option<&str>,
+        verb: &str,
+    ) -> Result<Option<Box<EndpointCoordinates>>, CommandError> {
+        let endpoint = provider.filter(|id| {
+            *id == "custom" || grapt_connections::catalog::endpoint_provider(id).is_some()
+        });
+        Ok(match endpoint {
+            Some(id) if verb == "login" => {
+                if self.context_window.is_some() && self.model.is_none() {
+                    return Err(CommandError::Login("--context-window requires --model"));
+                }
+                if matches!(self.key, KeyInput::Environment(_)) {
+                    return Err(CommandError::Login(
+                        "endpoint setup requires an entered key or --key-stdin",
+                    ));
+                }
+                let base_url = self
+                    .base_url
+                    .take()
+                    .or_else(|| {
+                        grapt_connections::catalog::endpoint_provider(id)
+                            .and_then(|row| row.local)
+                            .map(|local| local.base.to_owned())
+                    })
+                    .ok_or(CommandError::Login("enter --base-url for this provider"))?;
+                Some(Box::new(EndpointCoordinates {
+                    base_url,
+                    model: self.model.take(),
+                    context_window: self.context_window.take(),
+                }))
+            }
+            _ if self.base_url.is_some()
+                || self.model.is_some()
+                || self.context_window.is_some() =>
+            {
+                return Err(CommandError::Login(
+                    "this provider does not accept endpoint setup",
+                ))
+            }
+            _ => None,
+        })
+    }
+
+    fn cloudflare(
+        &mut self,
+        provider: Option<&str>,
+        verb: &str,
+    ) -> Result<Option<grapt_types::cloudflare::CloudflareGatewayScope>, CommandError> {
+        Ok(
+            if provider == Some("cloudflare-ai-gateway") && verb == "login" {
+                if matches!(self.key, KeyInput::Environment(_)) {
+                    return Err(CommandError::Login(
+                    "Cloudflare requires token input with account, gateway and provider coordinates",
+                ));
+                }
+                let invalid_scope = || {
+                    CommandError::Login(
+                        "Cloudflare requires valid --cf-account, --cf-gateway and --cf-provider",
+                    )
+                };
+                Some(grapt_types::cloudflare::CloudflareGatewayScope::new(
+                    self.cf_account
+                        .take()
+                        .ok_or_else(invalid_scope)?
+                        .try_into()
+                        .map_err(|_| invalid_scope())?,
+                    self.cf_gateway
+                        .take()
+                        .ok_or_else(invalid_scope)?
+                        .try_into()
+                        .map_err(|_| invalid_scope())?,
+                    self.cf_provider
+                        .take()
+                        .ok_or_else(invalid_scope)?
+                        .try_into()
+                        .map_err(|_| invalid_scope())?,
+                ))
+            } else {
+                if self.cf_account.is_some()
+                    || self.cf_gateway.is_some()
+                    || self.cf_provider.is_some()
+                {
+                    return Err(CommandError::Login(
+                        "Cloudflare coordinates require login cloudflare-ai-gateway",
+                    ));
+                }
+                None
+            },
+        )
+    }
 }
 
 fn environment_name(name: &str) -> bool {

@@ -23,44 +23,65 @@ pub(super) fn project(
     )
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn project_with_effort<'a>(
     input: &'a [CodexInputItem],
     system_updates: bool,
     effort: &crate::request_effort::Projection,
 ) -> Result<(Vec<&'a str>, Vec<Value>), &'static str> {
     let mut established = effort.baseline;
-    let mut system = Vec::new();
-    let mut updates = Vec::new();
-    let mut messages: Vec<Value> = Vec::new();
-    let mut pending = BTreeSet::new();
-    let mut calls = BTreeSet::new();
-    let mut results_started = false;
-    let mut boundary = false;
+    let mut projection = MessageProjection::default();
     for item in input {
         if let CodexInputItem::EffortUpdate(value) = item {
             if effort.updates && established != Some(*value) {
-                if !value.native() || !pending.is_empty() {
+                if !value.native() || !projection.pending.is_empty() {
                     return Err("invalid native effort update or incomplete tool group");
                 }
                 // Effort-only System controls are valid before User input and
                 // do not obey content-bearing System placement rules.
-                messages.push(
+                projection.messages.push(
                     json!({"role":"system","content":[],"output_config":{"effort":value.as_str()}}),
                 );
-                boundary = true;
+                projection.boundary = true;
             }
             established = Some(*value);
             continue;
         }
-        let (role, block) = match item {
+        if let Some((role, block)) = projection.block(item, system_updates)? {
+            projection.push(role, block)?;
+        }
+    }
+    if !projection.pending.is_empty() {
+        return Err("Anthropic history has unresolved tool calls");
+    }
+    release_updates(&mut projection.messages, &mut projection.updates)?;
+    Ok((projection.system, projection.messages))
+}
+
+#[derive(Default)]
+struct MessageProjection<'a> {
+    system: Vec<&'a str>,
+    updates: Vec<&'a str>,
+    messages: Vec<Value>,
+    pending: BTreeSet<&'a grapt_types::ToolCallId>,
+    calls: BTreeSet<&'a grapt_types::ToolCallId>,
+    results_started: bool,
+    boundary: bool,
+}
+
+impl<'a> MessageProjection<'a> {
+    fn block(
+        &mut self,
+        item: &'a CodexInputItem,
+        system_updates: bool,
+    ) -> Result<Option<(&'static str, Value)>, &'static str> {
+        let block = match item {
             CodexInputItem::EffortUpdate(_) => return Err("unexpected effort control"),
             CodexInputItem::AssistantResponseStart => {
-                if !pending.is_empty() {
+                if !self.pending.is_empty() {
                     return Err("Anthropic response starts before its preceding results");
                 }
-                boundary = true;
-                continue;
+                self.boundary = true;
+                return Ok(None);
             }
             CodexInputItem::CompatibleReasoning(_) => {
                 return Err("compatible reasoning requires its declared protocol")
@@ -69,11 +90,11 @@ pub(super) fn project_with_effort<'a>(
                 return Err("a compaction trigger requires the OpenAI Responses protocol")
             }
             CodexInputItem::ProviderReplay(replay) => {
-                if !pending.is_empty() && results_started {
+                if !self.pending.is_empty() && self.results_started {
                     return Err("Anthropic replay interrupts unresolved tool results");
                 }
                 if let Some(call) = replay.native_search_call() {
-                    if !calls.insert(call) {
+                    if !self.calls.insert(call) {
                         return Err("Anthropic history contains a duplicate tool call");
                     }
                 }
@@ -84,37 +105,9 @@ pub(super) fn project_with_effort<'a>(
                         .ok_or("signed replay requires its original protocol")?,
                 )
             }
-            CodexInputItem::Message(message) => {
-                if message.role == MessageRole::System {
-                    if messages.is_empty() {
-                        system.push(message.content.as_str());
-                    } else {
-                        if !system_updates {
-                            return Err(
-                                "Anthropic system instructions must precede conversation history",
-                            );
-                        }
-                        if !pending.is_empty() {
-                            return Err("Anthropic system update splits tool calls and results");
-                        }
-                        updates.push(message.content.as_str());
-                    }
-                    continue;
-                }
-                if !pending.is_empty() && (message.role == MessageRole::User || results_started) {
-                    return Err("Anthropic tool results must immediately follow their calls");
-                }
-                (
-                    match message.role {
-                        MessageRole::Assistant => "assistant",
-                        MessageRole::User => "user",
-                        MessageRole::System => return Err("unexpected system message"),
-                    },
-                    json!({"type":"text","text":message.content}),
-                )
-            }
+            CodexInputItem::Message(message) => return self.text(message, system_updates),
             CodexInputItem::ImageUser { text, images } => {
-                if !pending.is_empty() {
+                if !self.pending.is_empty() {
                     return Err("Anthropic image input interrupts unresolved tool results");
                 }
                 (
@@ -127,10 +120,10 @@ pub(super) fn project_with_effort<'a>(
                 output,
                 images,
             } => {
-                if !pending.remove(call) {
+                if !self.pending.remove(call) {
                     return Err("Anthropic image tool result has no pending call");
                 }
-                results_started = true;
+                self.results_started = true;
                 (
                     "user",
                     json!({"type":"tool_result","tool_use_id":call.as_str(),
@@ -148,34 +141,22 @@ pub(super) fn project_with_effort<'a>(
                 tool,
                 input: arguments,
             } => {
-                if results_started && !pending.is_empty() {
-                    return Err("Anthropic tool result group is incomplete");
-                }
-                if !calls.insert(call) {
-                    return Err("Anthropic history contains a duplicate tool call");
-                }
                 let arguments: Value = if matches!(item, CodexInputItem::TextToolCall { .. }) {
                     json!({"input":arguments.as_str()})
                 } else {
                     arguments.object_value()
                 };
-                pending.insert(call);
-                results_started = false;
-                (
-                    "assistant",
-                    json!({"type":"tool_use","id":call.as_str(),
-                    "name":tool.as_str(),"input":arguments}),
-                )
+                self.call(call, tool, arguments)?
             }
             CodexInputItem::ToolOutput {
                 call,
                 output,
                 is_error,
             } => {
-                if !pending.remove(call) {
+                if !self.pending.remove(call) {
                     return Err("Anthropic tool result has no pending call");
                 }
-                results_started = true;
+                self.results_started = true;
                 (
                     "user",
                     json!({"type":"tool_result","tool_use_id":call.as_str(),
@@ -183,12 +164,70 @@ pub(super) fn project_with_effort<'a>(
                 )
             }
         };
-        if role == "assistant" {
-            release_updates(&mut messages, &mut updates)?;
+        Ok(Some(block))
+    }
+
+    fn text(
+        &mut self,
+        message: &'a crate::InputMessage,
+        system_updates: bool,
+    ) -> Result<Option<(&'static str, Value)>, &'static str> {
+        if message.role == MessageRole::System {
+            if self.messages.is_empty() {
+                self.system.push(message.content.as_str());
+            } else {
+                if !system_updates {
+                    return Err("Anthropic system instructions must precede conversation history");
+                }
+                if !self.pending.is_empty() {
+                    return Err("Anthropic system update splits tool calls and results");
+                }
+                self.updates.push(message.content.as_str());
+            }
+            return Ok(None);
         }
-        if let Some(previous) = messages
+        if !self.pending.is_empty() && (message.role == MessageRole::User || self.results_started) {
+            return Err("Anthropic tool results must immediately follow their calls");
+        }
+        Ok(Some((
+            match message.role {
+                MessageRole::Assistant => "assistant",
+                MessageRole::User => "user",
+                MessageRole::System => return Err("unexpected system message"),
+            },
+            json!({"type":"text","text":message.content}),
+        )))
+    }
+
+    fn call(
+        &mut self,
+        call: &'a grapt_types::ToolCallId,
+        tool: &grapt_policy::ToolName,
+        arguments: Value,
+    ) -> Result<(&'static str, Value), &'static str> {
+        if self.results_started && !self.pending.is_empty() {
+            return Err("Anthropic tool result group is incomplete");
+        }
+        if !self.calls.insert(call) {
+            return Err("Anthropic history contains a duplicate tool call");
+        }
+        self.pending.insert(call);
+        self.results_started = false;
+        Ok((
+            "assistant",
+            json!({"type":"tool_use","id":call.as_str(),
+            "name":tool.as_str(),"input":arguments}),
+        ))
+    }
+
+    fn push(&mut self, role: &str, block: Value) -> Result<(), &'static str> {
+        if role == "assistant" {
+            release_updates(&mut self.messages, &mut self.updates)?;
+        }
+        if let Some(previous) = self
+            .messages
             .last_mut()
-            .filter(|previous| !boundary && previous["role"] == role)
+            .filter(|previous| !self.boundary && previous["role"] == role)
         {
             let Some(content) = previous["content"].as_array_mut() else {
                 return Err("Anthropic content projection is not an array");
@@ -202,15 +241,11 @@ pub(super) fn project_with_effort<'a>(
                 Value::Array(blocks) => blocks,
                 block => vec![block],
             };
-            messages.push(json!({"role":role,"content":blocks}));
+            self.messages.push(json!({"role":role,"content":blocks}));
         }
-        boundary = false;
+        self.boundary = false;
+        Ok(())
     }
-    if !pending.is_empty() {
-        return Err("Anthropic history has unresolved tool calls");
-    }
-    release_updates(&mut messages, &mut updates)?;
-    Ok((system, messages))
 }
 
 fn release_updates(messages: &mut Vec<Value>, updates: &mut Vec<&str>) -> Result<(), &'static str> {

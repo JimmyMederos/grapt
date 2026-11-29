@@ -30,41 +30,22 @@ mod signals;
 
 use signals::termination_signal;
 
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub async fn execute(command: CliCommand) -> u8 {
     let limits = CliLimits::production();
     match command {
         CliCommand::Mcp(command) => mcp::execute(command, limits).await,
         CliCommand::Plugin(command) => plugin::execute(command, limits).await,
         CliCommand::Import(command) => import::execute(command, limits).await,
-        CliCommand::FocusedHelp(topic) => {
-            let mut sink = output_sink(OutputMode::Text, limits);
-            match sink.text(topic.text()) {
-                Ok(()) => ExitClass::Success.code(),
-                Err(error) => output_failure(&mut sink, error),
-            }
-        }
-        CliCommand::Help => {
-            let mut sink = output_sink(OutputMode::Text, limits);
-            match sink.text(USAGE) {
-                Ok(()) => ExitClass::Success.code(),
-                Err(error) => output_failure(&mut sink, error),
-            }
-        }
+        CliCommand::FocusedHelp(topic) => print_text(topic.text(), limits),
+        CliCommand::Help => print_text(USAGE, limits),
         CliCommand::Version => {
-            let mut sink = output_sink(OutputMode::Text, limits);
-            // The crate version alone cannot tell two builds apart; the second
-            // line is the attested build, or says why there is none.
+            // Report the attested build alongside the crate version.
             let version = format!(
                 "grapt {}\n{}",
                 env!("CARGO_PKG_VERSION"),
                 crate::build_identity::of_running_binary()
             );
-            match sink.text(&version) {
-                Ok(()) => ExitClass::Success.code(),
-                Err(error) => output_failure(&mut sink, error),
-            }
+            print_text(&version, limits)
         }
         CliCommand::SessionProvision(command) => crate::seat::execute(command).await,
         CliCommand::Connections(command) => connections::execute(command, limits).await,
@@ -81,19 +62,7 @@ pub async fn execute(command: CliCommand) -> u8 {
         CliCommand::ServiceStatus {
             service_root,
             output,
-        } => {
-            let mut sink = output_sink(output, limits);
-            match ServiceDiscovery::try_new(service_root, env!("CARGO_PKG_VERSION")) {
-                Ok(discovery) => match discovery.discover().await {
-                    Ok(service) => match emit_service(&mut sink, &service, "ready") {
-                        Ok(()) => ExitClass::Success.code(),
-                        Err(error) => output_failure(&mut sink, error),
-                    },
-                    Err(error) => diagnostic_exit(&mut sink, ExitClass::Discovery, &error),
-                },
-                Err(error) => diagnostic_exit(&mut sink, ExitClass::Discovery, &error),
-            }
-        }
+        } => service_status(service_root, output, limits).await,
         CliCommand::Launch {
             service_root,
             product_binary,
@@ -133,89 +102,199 @@ pub async fn execute(command: CliCommand) -> u8 {
             preset,
             auto,
         } => {
-            let mut sink = output_sink(output, limits);
-            if ephemeral
-                && (!matches!(&connection, ConnectionChoice::Embedded { .. })
-                    || selector != SessionSelector::New
-                    || fork
-                    || background
-                    || resident
-                    || worktree.is_some())
-            {
-                return diagnostic_exit(
-                    &mut sink,
-                    ExitClass::Usage,
-                    &crate::CommandError::EphemeralTarget,
-                );
-            }
-            let prompt = match prompt {
-                PromptSource::Argument(prompt) => prompt,
-                PromptSource::Stdin => match read_stdin(limits).await {
-                    Ok(prompt) => prompt,
-                    Err(message) => return diagnostic_exit(&mut sink, ExitClass::Usage, &message),
+            PromptRun {
+                connection,
+                selector,
+                prompt,
+                input_id,
+                images,
+                title,
+                output,
+                reasoning,
+                reasoning_effort,
+                selection,
+                max_steps,
+                fork,
+                worktree,
+                preset,
+                auto,
+                mode: RunMode {
+                    ephemeral,
+                    background,
+                    resident,
                 },
-            };
-            let images = match images::load(&images) {
-                Ok(images) => images,
-                Err(error) => return diagnostic_exit(&mut sink, ExitClass::Usage, &error),
-            };
-            let connected = if ephemeral {
-                ephemeral::connect_ephemeral(connection, limits).await
-            } else {
-                connect(connection, limits).await
-            };
-            match connected {
-                Ok(client) => {
-                    let ephemeral_owner = ephemeral.then(|| client.clone());
-                    let runner = Runner::new(client)
-                        .with_input_id(input_id)
-                        .with_images(images)
-                        .with_title(title)
-                        .with_reasoning(reasoning)
-                        .with_reasoning_effort(reasoning_effort)
-                        .with_selection(selection)
-                        .with_max_steps(max_steps)
-                        .with_fork(fork)
-                        .with_worktree(worktree)
-                        .with_preset(preset)
-                        .with_auto(auto)
-                        .with_resident(resident);
-                    if background {
-                        return match runner.start_background(selector, prompt, &mut sink).await {
-                            Ok(_) => ExitClass::Success.code(),
-                            Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
-                        };
-                    }
-                    let (result, mut sink) =
-                        run_with_cancellation(runner, selector, prompt, sink, termination_signal())
-                            .await;
-                    if let Some(owner) = ephemeral_owner {
-                        if let Err(cleanup) = ephemeral::close(&owner).await {
-                            let message = match &result {
-                                Ok(_) => cleanup,
-                                Err(error) => format!("{error}; {cleanup}"),
-                            };
-                            return match sink.as_mut() {
-                                Some(sink) => diagnostic_exit(sink, ExitClass::Child, &message),
-                                None => ExitClass::Child.code(),
-                            };
-                        }
-                    }
-                    match (result, sink) {
-                        (Ok(receipt), Some(mut sink)) => receipt_exit(&mut sink, &receipt),
-                        (Err(error), Some(mut sink)) => {
-                            diagnostic_exit(&mut sink, error.exit_class(), &error)
-                        }
-                        // The output stayed with a write its reader is not
-                        // draining; the exit code alone reports the outcome.
-                        (Ok(receipt), None) => receipt.exit.code(),
-                        (Err(error), None) => error.exit_class().code(),
-                    }
-                }
-                Err((class, message)) => diagnostic_exit(&mut sink, class, &message),
             }
+            .execute(limits)
+            .await
         }
         CliCommand::Acp { connection } => acp::execute(connection, limits).await,
+    }
+}
+
+async fn service_status(
+    service_root: std::path::PathBuf,
+    output: OutputMode,
+    limits: CliLimits,
+) -> u8 {
+    let mut sink = output_sink(output, limits);
+    match ServiceDiscovery::try_new(service_root, env!("CARGO_PKG_VERSION")) {
+        Ok(discovery) => match discovery.discover().await {
+            Ok(service) => match emit_service(&mut sink, &service, "ready") {
+                Ok(()) => ExitClass::Success.code(),
+                Err(error) => output_failure(&mut sink, error),
+            },
+            Err(error) => diagnostic_exit(&mut sink, ExitClass::Discovery, &error),
+        },
+        Err(error) => diagnostic_exit(&mut sink, ExitClass::Discovery, &error),
+    }
+}
+
+fn print_text(text: &str, limits: CliLimits) -> u8 {
+    let mut sink = output_sink(OutputMode::Text, limits);
+    match sink.text(text) {
+        Ok(()) => ExitClass::Success.code(),
+        Err(error) => output_failure(&mut sink, error),
+    }
+}
+
+struct RunMode {
+    ephemeral: bool,
+    background: bool,
+    resident: bool,
+}
+
+struct PromptRun {
+    connection: ConnectionChoice,
+    selector: SessionSelector,
+    prompt: PromptSource,
+    input_id: Option<grapt_types::MessageId>,
+    images: Vec<std::path::PathBuf>,
+    title: Option<String>,
+    output: OutputMode,
+    reasoning: bool,
+    reasoning_effort: Option<String>,
+    selection: crate::StartupSelection,
+    max_steps: Option<std::num::NonZeroU32>,
+    fork: bool,
+    worktree: Option<std::path::PathBuf>,
+    preset: Option<&'static str>,
+    auto: crate::command::AutoReply,
+    mode: RunMode,
+}
+
+impl PromptRun {
+    async fn execute(self, limits: CliLimits) -> u8 {
+        let Self {
+            connection,
+            selector,
+            prompt,
+            input_id,
+            images,
+            title,
+            output,
+            reasoning,
+            reasoning_effort,
+            selection,
+            max_steps,
+            fork,
+            worktree,
+            preset,
+            auto,
+            mode:
+                RunMode {
+                    ephemeral,
+                    background,
+                    resident,
+                },
+        } = self;
+        let mut sink = output_sink(output, limits);
+        if ephemeral
+            && (!matches!(&connection, ConnectionChoice::Embedded { .. })
+                || selector != SessionSelector::New
+                || fork
+                || background
+                || resident
+                || worktree.is_some())
+        {
+            return diagnostic_exit(
+                &mut sink,
+                ExitClass::Usage,
+                &crate::CommandError::EphemeralTarget,
+            );
+        }
+        let prompt = match prompt {
+            PromptSource::Argument(prompt) => prompt,
+            PromptSource::Stdin => match read_stdin(limits).await {
+                Ok(prompt) => prompt,
+                Err(message) => return diagnostic_exit(&mut sink, ExitClass::Usage, &message),
+            },
+        };
+        let images = match images::load(&images) {
+            Ok(images) => images,
+            Err(error) => return diagnostic_exit(&mut sink, ExitClass::Usage, &error),
+        };
+        let connected = if ephemeral {
+            ephemeral::connect_ephemeral(connection, limits).await
+        } else {
+            connect(connection, limits).await
+        };
+        match connected {
+            Ok(client) => {
+                let ephemeral_owner = ephemeral.then(|| client.clone());
+                let runner = Runner::new(client)
+                    .with_input_id(input_id)
+                    .with_images(images)
+                    .with_title(title)
+                    .with_reasoning(reasoning)
+                    .with_reasoning_effort(reasoning_effort)
+                    .with_selection(selection)
+                    .with_max_steps(max_steps)
+                    .with_fork(fork)
+                    .with_worktree(worktree)
+                    .with_preset(preset)
+                    .with_auto(auto)
+                    .with_resident(resident);
+                if background {
+                    return match runner.start_background(selector, prompt, &mut sink).await {
+                        Ok(_) => ExitClass::Success.code(),
+                        Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
+                    };
+                }
+                run_foreground(runner, selector, prompt, sink, ephemeral_owner).await
+            }
+            Err((class, message)) => diagnostic_exit(&mut sink, class, &message),
+        }
+    }
+}
+
+async fn run_foreground(
+    runner: Runner,
+    selector: SessionSelector,
+    prompt: String,
+    sink: BoundedOutput<io::Stdout, io::Stderr>,
+    ephemeral_owner: Option<ApiClient>,
+) -> u8 {
+    let (result, mut sink) =
+        run_with_cancellation(runner, selector, prompt, sink, termination_signal()).await;
+    if let Some(owner) = ephemeral_owner {
+        if let Err(cleanup) = ephemeral::close(&owner).await {
+            let message = match &result {
+                Ok(_) => cleanup,
+                Err(error) => format!("{error}; {cleanup}"),
+            };
+            return match sink.as_mut() {
+                Some(sink) => diagnostic_exit(sink, ExitClass::Child, &message),
+                None => ExitClass::Child.code(),
+            };
+        }
+    }
+    match (result, sink) {
+        (Ok(receipt), Some(mut sink)) => receipt_exit(&mut sink, &receipt),
+        (Err(error), Some(mut sink)) => diagnostic_exit(&mut sink, error.exit_class(), &error),
+        // The output stayed with a write its reader is not
+        // draining; the exit code alone reports the outcome.
+        (Ok(receipt), None) => receipt.exit.code(),
+        (Err(error), None) => error.exit_class().code(),
     }
 }
 

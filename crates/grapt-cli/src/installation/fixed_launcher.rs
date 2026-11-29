@@ -61,7 +61,6 @@ fn verify(path: &Path, receipt: &Receipt) -> Result<Stamp, String> {
     Ok(stamp)
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn prepare_named(
     prefix: &Path,
     package: &package::Package,
@@ -89,53 +88,14 @@ fn prepare_named(
     match std::fs::symlink_metadata(&path) {
         Ok(_) => {
             let receipt = receipt.ok_or("fixed installation launcher has no receipt")?;
-            let input = launcher_input(package, name)?;
-            let differs = input.is_some_and(|input| {
-                receipt.sha256 != input.sha256 || receipt.bytes != input.bytes
-            });
-            let stamp = match (verify(&path, &receipt), input) {
-                (Ok(stamp), _) => stamp,
-                #[cfg(target_os = "linux")]
-                (Err(reason), Some(input))
-                    if receipt.schema == SCHEMA
-                        && package::commit(&receipt.source_commit)
-                        && receipt.bytes <= BYTES
-                        && receipt.sha256.len() == 64
-                        && receipt
-                            .sha256
-                            .bytes()
-                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) =>
-                {
-                    // Linux automatically refreshes this owned se launcher. A
-                    // crash after its rename can leave the previous receipt.
-                    // Repair only when the file is exactly the requested,
-                    // verified CLI; an unknown replacement is never overwritten.
-                    let replacement = Receipt {
-                        schema: SCHEMA.into(),
-                        source_commit: package.commit.clone(),
-                        sha256: input.sha256.clone(),
-                        bytes: input.bytes,
-                    };
-                    let stamp = verify(&path, &replacement).map_err(|_| reason)?;
-                    io::replace(
-                        &receipt_path,
-                        &serde_json::to_vec(&replacement)
-                            .map_err(|_| "launcher recovery receipt cannot be encoded")?,
-                    )?;
-                    stamp.recheck(&path)?;
-                    return Ok(Prepared {
-                        path,
-                        stamp,
-                        differs: None,
-                    });
-                }
-                (Err(reason), _) => return Err(reason),
-            };
-            return Ok(Prepared {
-                stamp,
+            return verify_existing_launcher(
+                package,
+                name,
                 path,
-                differs: differs.then_some(receipt.source_commit),
-            });
+                receipt,
+                #[cfg(target_os = "linux")]
+                &receipt_path,
+            );
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
@@ -405,4 +365,59 @@ pub(in super::super) fn prepare_update(
     refresh: bool,
 ) -> Result<Update, String> {
     prepare_update_named(prefix, package, refresh, "grapt.exe", "bootstrap.json")
+}
+
+fn verify_existing_launcher(
+    package: &package::Package,
+    name: &str,
+    path: PathBuf,
+    receipt: Receipt,
+    #[cfg(target_os = "linux")] receipt_path: &Path,
+) -> Result<Prepared, String> {
+    let input = launcher_input(package, name)?;
+    let differs =
+        input.is_some_and(|input| receipt.sha256 != input.sha256 || receipt.bytes != input.bytes);
+    let stamp = match (verify(&path, &receipt), input) {
+        (Ok(stamp), _) => stamp,
+        #[cfg(target_os = "linux")]
+        (Err(reason), Some(input))
+            if receipt.schema == SCHEMA
+                && package::commit(&receipt.source_commit)
+                && receipt.bytes <= BYTES
+                && receipt.sha256.len() == 64
+                && receipt
+                    .sha256
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) =>
+        {
+            // Linux automatically refreshes this owned se launcher. A
+            // crash after its rename can leave the previous receipt.
+            // Repair only when the file is exactly the requested,
+            // verified CLI; an unknown replacement is never overwritten.
+            let replacement = Receipt {
+                schema: SCHEMA.into(),
+                source_commit: package.commit.clone(),
+                sha256: input.sha256.clone(),
+                bytes: input.bytes,
+            };
+            let stamp = verify(&path, &replacement).map_err(|_| reason)?;
+            io::replace(
+                receipt_path,
+                &serde_json::to_vec(&replacement)
+                    .map_err(|_| "launcher recovery receipt cannot be encoded")?,
+            )?;
+            stamp.recheck(&path)?;
+            return Ok(Prepared {
+                path,
+                stamp,
+                differs: None,
+            });
+        }
+        (Err(reason), _) => return Err(reason),
+    };
+    Ok(Prepared {
+        stamp,
+        path,
+        differs: differs.then_some(receipt.source_commit),
+    })
 }

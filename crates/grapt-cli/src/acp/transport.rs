@@ -24,8 +24,6 @@ enum RequestAdmission {
     Busy,
 }
 
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(crate) async fn run_connection<R, W, E>(
     service: Arc<AcpService>,
     input: R,
@@ -49,8 +47,13 @@ where
         frame_bytes,
         Arc::clone(&service.timing),
     ));
-    let semaphore = Arc::new(Semaphore::new(limits.values().acp_inflight));
-    let active = Arc::new(Mutex::new(BTreeSet::new()));
+    let dispatch = ConnectionDispatch {
+        service,
+        peer,
+        semaphore: Arc::new(Semaphore::new(limits.values().acp_inflight)),
+        active: Arc::new(Mutex::new(BTreeSet::new())),
+        maximum: limits.values().acp_inflight,
+    };
     let mut tasks = JoinSet::new();
     let mut reader = FrameReader::new(input, limits);
 
@@ -72,74 +75,14 @@ where
                 }
             }
             frame = reader.next() => {
-                let frame = match frame {
-                    Ok(frame) => frame,
-                    Err(error) => break Err(AcpConnectionError::Read(error.kind())),
-                };
                 match frame {
-                    FrameRead::Eof => break Ok(()),
-                    FrameRead::TooLarge { maximum } => {
-                        let fault = RpcFault::invalid_request(format!("ACP frame exceeds {maximum} bytes"));
-                        if let Err(error) = peer.message(Inbound::failure(None, &fault)).await {
+                    Ok(FrameRead::Eof) => break Ok(()),
+                    Ok(frame) => {
+                        if let Err(error) = dispatch.frame(frame, &mut tasks).await {
                             break Err(error);
                         }
                     }
-                    FrameRead::Frame(frame) => match Inbound::decode(&frame) {
-                        Ok(Inbound::Request { id, method, params }) => {
-                            let permit = match admit_request(&active, &semaphore, &id).await {
-                                RequestAdmission::Admitted(permit) => permit,
-                                RequestAdmission::Duplicate => {
-                                    let fault = RpcFault::invalid_request("duplicate active request id");
-                                    if let Err(error) = peer.message(Inbound::failure(Some(&id), &fault)).await {
-                                        break Err(error);
-                                    }
-                                    continue;
-                                }
-                                RequestAdmission::Busy => {
-                                    let fault = RpcFault::server_busy(limits.values().acp_inflight);
-                                    if let Err(error) = peer.message(Inbound::failure(Some(&id), &fault)).await {
-                                        break Err(error);
-                                    }
-                                    continue;
-                                }
-                            };
-                            let service = service.clone();
-                            let peer = peer.clone();
-                            let active = active.clone();
-                            tasks.spawn(async move {
-                                let _permit = permit;
-                                let timing = if method == "session/prompt" {
-                                    super::session::session_id(&params).ok().map(|session| service.timing.context(session))
-                                } else { None };
-                                let result = service.handle_request(&method, params).await;
-                                let message = match result {
-                                    Ok(result) => Inbound::success(&id, result),
-                                    Err(fault) => Inbound::failure(Some(&id), &fault),
-                                };
-                                let written = peer.message_with_timing(message, timing).await;
-                                remove_active(&active, &id).await;
-                                written
-                            });
-                        }
-                        Ok(Inbound::Notification { method, params }) => {
-                            if let Err(fault) = service.handle_notification(&method, params).await {
-                                peer.diagnostic(format!(
-                                    "ACP notification refused: {} ({})",
-                                    fault.message, fault.code
-                                ));
-                            }
-                        }
-                        Ok(Inbound::Response { id, result }) => {
-                            if !peer.response(&id, result).await {
-                                peer.diagnostic("ACP response carried an unknown or stale id");
-                            }
-                        }
-                        Err((id, fault)) => {
-                            if let Err(error) = peer.message(Inbound::failure(id.as_ref(), &fault)).await {
-                                break Err(error);
-                            }
-                        }
-                    },
+                    Err(error) => break Err(AcpConnectionError::Read(error.kind())),
                 }
             }
         }
@@ -147,12 +90,101 @@ where
 
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}
-    peer.drain().await;
+    dispatch.peer.drain().await;
     if !writer.is_finished() {
         writer.abort();
         let _writer_stopped = writer.await;
     }
     result
+}
+
+struct ConnectionDispatch {
+    service: Arc<AcpService>,
+    peer: Peer,
+    semaphore: Arc<Semaphore>,
+    active: Arc<Mutex<BTreeSet<RpcId>>>,
+    maximum: usize,
+}
+
+impl ConnectionDispatch {
+    async fn frame(
+        &self,
+        frame: FrameRead,
+        tasks: &mut JoinSet<Result<(), AcpConnectionError>>,
+    ) -> Result<(), AcpConnectionError> {
+        let frame = match frame {
+            FrameRead::Frame(frame) => frame,
+            FrameRead::Eof => return Ok(()),
+            FrameRead::TooLarge { maximum } => {
+                let fault = RpcFault::invalid_request(format!("ACP frame exceeds {maximum} bytes"));
+                return self.peer.message(Inbound::failure(None, &fault)).await;
+            }
+        };
+        match Inbound::decode(&frame) {
+            Ok(Inbound::Request { id, method, params }) => {
+                self.request(tasks, id, method, params).await
+            }
+            Ok(Inbound::Notification { method, params }) => {
+                if let Err(fault) = self.service.handle_notification(&method, params).await {
+                    self.peer.diagnostic(format!(
+                        "ACP notification refused: {} ({})",
+                        fault.message, fault.code
+                    ));
+                }
+                Ok(())
+            }
+            Ok(Inbound::Response { id, result }) => {
+                if !self.peer.response(&id, result).await {
+                    self.peer
+                        .diagnostic("ACP response carried an unknown or stale id");
+                }
+                Ok(())
+            }
+            Err((id, fault)) => {
+                self.peer
+                    .message(Inbound::failure(id.as_ref(), &fault))
+                    .await
+            }
+        }
+    }
+
+    async fn request(
+        &self,
+        tasks: &mut JoinSet<Result<(), AcpConnectionError>>,
+        id: RpcId,
+        method: String,
+        params: Value,
+    ) -> Result<(), AcpConnectionError> {
+        let fault = match admit_request(&self.active, &self.semaphore, &id).await {
+            RequestAdmission::Admitted(permit) => {
+                let service = self.service.clone();
+                let peer = self.peer.clone();
+                let active = self.active.clone();
+                tasks.spawn(async move {
+                    let _permit = permit;
+                    let timing = if method == "session/prompt" {
+                        super::session::session_id(&params)
+                            .ok()
+                            .map(|session| service.timing.context(session))
+                    } else {
+                        None
+                    };
+                    let result = service.handle_request(&method, params).await;
+                    let message = match result {
+                        Ok(result) => Inbound::success(&id, result),
+                        Err(fault) => Inbound::failure(Some(&id), &fault),
+                    };
+                    let written = peer.message_with_timing(message, timing).await;
+                    remove_active(&active, &id).await;
+                    written
+                });
+                return Ok(());
+            }
+            RequestAdmission::Duplicate => RpcFault::invalid_request("duplicate active request id"),
+            RequestAdmission::Busy => RpcFault::server_busy(self.maximum),
+        };
+        self.peer.message(Inbound::failure(Some(&id), &fault)).await
+    }
 }
 
 async fn write_output<W, E>(

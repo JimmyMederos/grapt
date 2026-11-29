@@ -151,8 +151,42 @@ async fn prove_runner_convergence() -> TestResult {
     prove_runner_advisory(true).await
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn prove_runner_advisory(conflict: bool) -> TestResult {
+    let scripts = runner_advisory_script(conflict);
+    let (endpoint, server) = spawn_server(scripts).await?;
+    let runner = Runner::new(client(&endpoint)?);
+    let mut output = BoundedOutput::new(
+        Vec::new(),
+        Vec::new(),
+        OutputMode::Jsonl,
+        CliLimits::production(),
+    );
+    let result = runner
+        .run_selected("ses_a".parse()?, 1, "hello".to_owned(), &mut output)
+        .await;
+    if conflict {
+        assert!(
+            matches!(
+                result,
+                Err(RunError::Convergence(
+                    ConvergenceError::ConflictingDuplicate { sequence: 1 }
+                ))
+            ),
+            "unexpected runner result: {result:?}"
+        );
+    } else {
+        assert_eq!(result?.exit, ExitClass::Success);
+    }
+    let (stdout, _stderr, receipt) = output.into_parts();
+    let rendered = String::from_utf8(stdout)?;
+    assert!(receipt.visible);
+    assert!(!rendered.contains("session.text.ended"));
+    assert!(!rendered.contains("evt_1"));
+    assert_eq!(server.await??.len(), if conflict { 8 } else { 14 });
+    Ok(())
+}
+
+fn runner_advisory_script(conflict: bool) -> Vec<Script> {
     let first_event = concat!(
         "event: message\n",
         "data: {\"type\":\"session.text.ended\",\"id\":\"evt_1\",\"created\":1.0,\"durable\":{\"aggregateID\":\"ses_a\",\"seq\":1,\"version\":1},\"data\":{\"sessionID\":\"ses_a\",\"assistantMessageID\":\"msg_a\",\"ordinal\":0,\"text\":\"one\"}}\n\n"
@@ -227,37 +261,7 @@ async fn prove_runner_advisory(conflict: bool) -> TestResult {
             r#"{"data":{}}"#,
         ));
     }
-    let (endpoint, server) = spawn_server(scripts).await?;
-    let runner = Runner::new(client(&endpoint)?);
-    let mut output = BoundedOutput::new(
-        Vec::new(),
-        Vec::new(),
-        OutputMode::Jsonl,
-        CliLimits::production(),
-    );
-    let result = runner
-        .run_selected("ses_a".parse()?, 1, "hello".to_owned(), &mut output)
-        .await;
-    if conflict {
-        assert!(
-            matches!(
-                result,
-                Err(RunError::Convergence(
-                    ConvergenceError::ConflictingDuplicate { sequence: 1 }
-                ))
-            ),
-            "unexpected runner result: {result:?}"
-        );
-    } else {
-        assert_eq!(result?.exit, ExitClass::Success);
-    }
-    let (stdout, _stderr, receipt) = output.into_parts();
-    let rendered = String::from_utf8(stdout)?;
-    assert!(receipt.visible);
-    assert!(!rendered.contains("session.text.ended"));
-    assert!(!rendered.contains("evt_1"));
-    assert_eq!(server.await??.len(), if conflict { 8 } else { 14 });
-    Ok(())
+    scripts
 }
 
 #[tokio::test]

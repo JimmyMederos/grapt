@@ -67,6 +67,41 @@ struct RunRendering {
     jsonl: jsonl::JsonlMessages,
 }
 
+struct RunWatch {
+    rendering: RunRendering,
+    convergence: CursorConvergence,
+    waiting: ProgressBound,
+    observed_events: u32,
+    last_messages: Option<Vec<u8>>,
+    last_permissions: Option<Vec<u8>>,
+}
+
+impl RunWatch {
+    fn new(reasoning: bool, limits: crate::CliLimits) -> Self {
+        Self {
+            rendering: RunRendering {
+                text: TextRendering::new(reasoning),
+                jsonl: Default::default(),
+            },
+            convergence: CursorConvergence::new(limits),
+            waiting: ProgressBound::default(),
+            observed_events: 0,
+            last_messages: None,
+            last_permissions: None,
+        }
+    }
+
+    fn count_event(&mut self) -> Result<(), RunError> {
+        self.observed_events = self.observed_events.saturating_add(1);
+        if self.observed_events > MAX_OBSERVED_SSE_EVENTS {
+            return Err(RunError::SseEventBound {
+                maximum: MAX_OBSERVED_SSE_EVENTS,
+            });
+        }
+        Ok(())
+    }
+}
+
 /// History pages read back to a run's admitted prompt: 200 default pages of 50
 /// rows. A turn longer than that is refused by name, never shown in part.
 const MAX_ADMISSION_PAGES: u16 = 200;
@@ -270,8 +305,6 @@ impl Runner {
         self.run_selected(session, attempts, prompt, output).await
     }
 
-    #[expect(clippy::cognitive_complexity, reason = "legacy")]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub async fn run_selected<O: Write, E: Write>(
         &self,
         session: SessionId,
@@ -297,130 +330,15 @@ impl Runner {
             )));
         }
         let admitted = accepted.data().get().id().get().as_inner().to_string();
-        let mut rendering = RunRendering {
-            text: TextRendering::new(self.reasoning),
-            jsonl: Default::default(),
-        };
-        let limits = self.client.limits();
-        let mut convergence = CursorConvergence::new(limits);
-        let mut waiting = ProgressBound::default();
-        let mut observed_events = 0_u32;
-        let mut last_messages = None;
-        let mut last_permissions = None;
-        let mut terminal = false;
-        // One pinned sleep for the whole loop: a per-iteration sleep would
-        // let a steady event stream defer the activity poll without bound.
-        let poll = tokio::time::sleep(TERMINAL_POLL_INTERVAL);
-        tokio::pin!(poll);
-        loop {
-            tokio::select! {
-                event = events.next() => match event {
-                    Ok(event) => {
-                        observed_events = observed_events.saturating_add(1);
-                        if observed_events > MAX_OBSERVED_SSE_EVENTS {
-                            return Err(RunError::SseEventBound {
-                                maximum: MAX_OBSERVED_SSE_EVENTS,
-                            });
-                        }
-                        let belongs = event
-                            .session_id()
-                            .is_none_or(|candidate| candidate == &session);
-                        if belongs {
-                            if let Some(record) = event.cursor_record()? {
-                                let page = CursorPage::try_new(vec![record], None, limits)?;
-                                convergence.admit_advisory(page)?;
-                            }
-                            if event.requires_durable_relist() {
-                                let (changed, _) = self
-                                    .emit_changed_messages(
-                                        &session,
-                                        &admitted,
-                                        &mut last_messages,
-                                        &mut rendering,
-                                        output,
-                                        false,
-                                    )
-                                    .await?;
-                                waiting.observe(changed);
-                                waiting.observe(
-                                    self.emit_changed_permissions(
-                                        &session,
-                                        &mut last_permissions,
-                                        output,
-                                    )
-                                    .await?,
-                                );
-                            }
-                            // Advisory bytes never become terminal or user-visible
-                            // truth. They only trigger authoritative durable reads.
-                            if event.is_terminal() && !self.client.session_active(&session).await? {
-                                terminal = true;
-                                break;
-                            }
-                        }
-                    }
-                    Err(_advisory_error) => {
-                        // SSE is advisory. Re-list durable truth before a bounded,
-                        // idempotent transport rebind; no provider/tool effect is retried.
-                        // A stream also ends routinely (server reconciliation, the
-                        // idle allowance), so only reconnects without durable
-                        // progress between them count.
-                        let (changed, _) = self
-                            .emit_changed_messages(
-                                &session,
-                                &admitted,
-                                &mut last_messages,
-                                &mut rendering,
-                                output,
-                                false,
-                            )
-                            .await?;
-                        waiting.observe(changed);
-                        waiting.observe(
-                            self.emit_changed_permissions(&session, &mut last_permissions, output)
-                                .await?,
-                        );
-                        if !self.client.session_active(&session).await? {
-                            if self.resident {
-                                events = self.client.events_with_approver(
-                                    (self.auto != crate::AutoReply::Off).then_some(&session),
-                                ).await?;
-                            }
-                            terminal = true;
-                            break;
-                        }
-                        waiting.reconnect()?;
-                        events = self.client.events_with_approver((self.auto != crate::AutoReply::Off).then_some(&session)).await?;
-                    }
-                },
-                () = &mut poll => {
-                    waiting.observe(
-                        self.emit_changed_permissions(&session, &mut last_permissions, output)
-                            .await?,
-                    );
-                    if !self.client.session_active(&session).await? {
-                        terminal = true;
-                        break;
-                    }
-                    if waiting.quiet_poll_exhausted() {
-                        break;
-                    }
-                    poll.as_mut().reset(tokio::time::Instant::now() + TERMINAL_POLL_INTERVAL);
-                }
-            }
-        }
-        if !terminal {
-            return Err(RunError::TerminalTimeout {
-                maximum: MAX_TERMINAL_POLLS,
-                pending: permission_stall::pending_permission_stall(&last_permissions, &session),
-            });
-        }
+        let mut watch = RunWatch::new(self.reasoning, self.client.limits());
+        self.wait_for_terminal(&session, &admitted, &mut events, &mut watch, output)
+            .await?;
         let (_, run) = self
             .emit_changed_messages(
                 &session,
                 &admitted,
-                &mut last_messages,
-                &mut rendering,
+                &mut watch.last_messages,
+                &mut watch.rendering,
                 output,
                 true,
             )
@@ -445,12 +363,102 @@ impl Runner {
                 &receipt.session,
                 events,
                 output,
-                rendering.jsonl,
-                last_permissions,
+                watch.rendering.jsonl,
+                watch.last_permissions,
             )
             .await?;
         }
         Ok(receipt)
+    }
+
+    async fn wait_for_terminal<O: Write, E: Write>(
+        &self,
+        session: &SessionId,
+        admitted: &str,
+        events: &mut crate::client::AdvisoryStream,
+        watch: &mut RunWatch,
+        output: &mut BoundedOutput<O, E>,
+    ) -> Result<(), RunError> {
+        // Retain one timer so a steady stream cannot defer activity polling.
+        let poll = tokio::time::sleep(TERMINAL_POLL_INTERVAL);
+        tokio::pin!(poll);
+        loop {
+            tokio::select! {
+                event = events.next() => match event {
+                    Ok(event) => {
+                        watch.count_event()?;
+                        if event.session_id().is_none_or(|candidate| candidate == session) {
+                            if let Some(record) = event.cursor_record()? {
+                                let page = CursorPage::try_new(vec![record], None, self.client.limits())?;
+                                watch.convergence.admit_advisory(page)?;
+                            }
+                            if event.requires_durable_relist() {
+                                self.observe_progress(session, admitted, watch, output).await?;
+                            }
+                            if event.is_terminal() && !self.client.session_active(session).await? {
+                                return Ok(());
+                            }
+                        }
+                    }
+                    Err(_advisory_error) => {
+                        // Recheck durable truth before rebinding the advisory stream.
+                        self.observe_progress(session, admitted, watch, output).await?;
+                        if !self.client.session_active(session).await? {
+                            if self.resident {
+                                *events = self.client.events_with_approver(
+                                    (self.auto != crate::AutoReply::Off).then_some(session),
+                                ).await?;
+                            }
+                            return Ok(());
+                        }
+                        watch.waiting.reconnect()?;
+                        *events = self.client.events_with_approver(
+                            (self.auto != crate::AutoReply::Off).then_some(session),
+                        ).await?;
+                    }
+                },
+                () = &mut poll => {
+                    watch.waiting.observe(
+                        self.emit_changed_permissions(session, &mut watch.last_permissions, output).await?,
+                    );
+                    if !self.client.session_active(session).await? {
+                        return Ok(());
+                    }
+                    if watch.waiting.quiet_poll_exhausted() {
+                        return Err(RunError::TerminalTimeout {
+                            maximum: MAX_TERMINAL_POLLS,
+                            pending: permission_stall::pending_permission_stall(&watch.last_permissions, session),
+                        });
+                    }
+                    poll.as_mut().reset(tokio::time::Instant::now() + TERMINAL_POLL_INTERVAL);
+                }
+            }
+        }
+    }
+
+    async fn observe_progress<O: Write, E: Write>(
+        &self,
+        session: &SessionId,
+        admitted: &str,
+        watch: &mut RunWatch,
+        output: &mut BoundedOutput<O, E>,
+    ) -> Result<(), RunError> {
+        let (changed, _) = self
+            .emit_changed_messages(
+                session,
+                admitted,
+                &mut watch.last_messages,
+                &mut watch.rendering,
+                output,
+                false,
+            )
+            .await?;
+        watch.waiting.observe(changed);
+        watch.waiting.observe(
+            self.emit_changed_permissions(session, &mut watch.last_permissions, output)
+                .await?,
+        );
+        Ok(())
     }
 
     /// Machine modes emit each changed page; text mode renders the answer.

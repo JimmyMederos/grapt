@@ -40,7 +40,6 @@ pub(super) async fn execute(command: ImportCommand, limits: CliLimits) -> u8 {
     class.code()
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(crate) async fn report(
     command: ImportCommand,
     limits: CliLimits,
@@ -112,27 +111,7 @@ pub(crate) async fn report(
     rows.insert(0, plan_header(source, adds.len(), present, apply));
     for row in &adds {
         if apply {
-            let request = McpConfigurationRequestDto::Add {
-                config: serde_json::from_value(row.config.clone()).map_err(|_| {
-                    (
-                        ExitClass::Protocol,
-                        "the import configuration is invalid".to_owned(),
-                    )
-                })?,
-            };
-            client
-                .mcp_configuration(&row.name, directory.as_deref(), &request)
-                .await
-                .map_err(|error| {
-                    (
-                        error.exit_class(),
-                        format!(
-                            "add {} failed: {}; earlier servers may already have been added",
-                            row.name.escape_debug(),
-                            error
-                        ),
-                    )
-                })?;
+            add_server(&client, directory.as_deref(), row).await?;
         }
         rows.push(format!(
             "{} {} ({}, {} source)",
@@ -146,6 +125,34 @@ pub(crate) async fn report(
         rows.push(format!("skipped {present} already present"));
     }
     Ok(rows)
+}
+
+async fn add_server(
+    client: &ApiClient,
+    directory: Option<&str>,
+    row: &Imported,
+) -> Result<(), Failure> {
+    let request = McpConfigurationRequestDto::Add {
+        config: serde_json::from_value(row.config.clone()).map_err(|_| {
+            (
+                ExitClass::Protocol,
+                "the import configuration is invalid".to_owned(),
+            )
+        })?,
+    };
+    client
+        .mcp_configuration(&row.name, directory, &request)
+        .await
+        .map_err(|error| {
+            (
+                error.exit_class(),
+                format!(
+                    "add {} failed: {}; earlier servers may already have been added",
+                    row.name.escape_debug(),
+                    error
+                ),
+            )
+        })
 }
 
 fn refused_line(name: &str, reason: &str) -> String {

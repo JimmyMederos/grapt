@@ -219,43 +219,188 @@ impl CliCommand {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Flag {
+    Embedded,
+    Resume,
+    NewSession,
+    Stdin,
+    Json,
+    Jsonl,
+    Thinking,
+    Fork,
+    Ephemeral,
+    Background,
+    Resident,
+}
+
 #[derive(Default)]
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
 struct Parsed {
+    flags: std::collections::BTreeSet<Flag>,
     service_root: Option<PathBuf>,
     product_binary: Option<PathBuf>,
     remote: Option<String>,
     credential_file: Option<PathBuf>,
-    embedded: bool,
     session: Option<SessionId>,
-    resume: bool,
-    new_session: bool,
     project: Option<ProjectId>,
     prompt: Option<String>,
     input_id: Option<MessageId>,
     images: Vec<PathBuf>,
     /// The Session title (`--title`, run only).
     title: Option<String>,
-    stdin: bool,
-    json: bool,
-    jsonl: bool,
     /// oracle-style message words (`run` only).
     message: Vec<String>,
     format: Option<String>,
-    thinking: bool,
     reasoning_effort: Option<String>,
     selection: crate::StartupSelection,
     max_steps: Option<std::num::NonZeroU32>,
-    fork: bool,
-    ephemeral: bool,
-    background: bool,
-    resident: bool,
     worktree: Option<PathBuf>,
     preset: Option<&'static str>,
     auto: AutoReply,
 }
 
 impl Parsed {
+    fn has(&self, flag: Flag) -> bool {
+        self.flags.contains(&flag)
+    }
+
+    fn read_flag(&mut self, option: &str) -> Result<bool, CommandError> {
+        let (flag, canonical) = match option {
+            "--embedded" => (Flag::Embedded, "--embedded"),
+            "--ephemeral" => (Flag::Ephemeral, "--ephemeral"),
+            "--resume" | "--continue" | "-c" => (Flag::Resume, "--resume"),
+            "--thinking" => (Flag::Thinking, "--thinking"),
+            "--fork" => (Flag::Fork, "--fork"),
+            "--background" => (Flag::Background, "--background"),
+            "--new" => (Flag::NewSession, "--new"),
+            "--stdin" => (Flag::Stdin, "--stdin"),
+            "--json" => (Flag::Json, "--json"),
+            "--jsonl" => (Flag::Jsonl, "--jsonl"),
+            "--resident" => (Flag::Resident, "--resident"),
+            _ => return Ok(false),
+        };
+        if !self.flags.insert(flag) {
+            return Err(CommandError::Duplicate(canonical));
+        }
+        Ok(true)
+    }
+
+    fn read_option(
+        &mut self,
+        option: &str,
+        arguments: &[String],
+        index: &mut usize,
+    ) -> Result<(), CommandError> {
+        match option {
+            "--service" => assign(
+                &mut self.service_root,
+                path_value(arguments, index, "--service")?,
+                "--service",
+            )?,
+            "--product" => assign(
+                &mut self.product_binary,
+                path_value(arguments, index, "--product")?,
+                "--product",
+            )?,
+            "--remote" => assign(
+                &mut self.remote,
+                string_value(arguments, index, "--remote")?,
+                "--remote",
+            )?,
+            "--credential" => assign(
+                &mut self.credential_file,
+                path_value(arguments, index, "--credential")?,
+                "--credential",
+            )?,
+            "--session" | "-s" => {
+                let raw = string_value(arguments, index, "--session")?;
+                assign(
+                    &mut self.session,
+                    raw.parse().map_err(|_| CommandError::InvalidSession)?,
+                    "--session",
+                )?;
+            }
+            "--project" => {
+                let raw = string_value(arguments, index, "--project")?;
+                assign(
+                    &mut self.project,
+                    ProjectId::new(raw).ok_or(CommandError::InvalidProject)?,
+                    "--project",
+                )?;
+            }
+            "--prompt" => assign(
+                &mut self.prompt,
+                string_value(arguments, index, "--prompt")?,
+                "--prompt",
+            )?,
+            "--input-id" => {
+                let raw = string_value(arguments, index, "--input-id")?;
+                assign(
+                    &mut self.input_id,
+                    raw.parse().map_err(|_| CommandError::InvalidInputId)?,
+                    "--input-id",
+                )?;
+            }
+            "--image" | "-i" => self.read_image(arguments, index)?,
+            "--title" => assign(
+                &mut self.title,
+                string_value(arguments, index, "--title")?,
+                "--title",
+            )?,
+            "--format" => assign(
+                &mut self.format,
+                string_value(arguments, index, "--format")?,
+                "--format",
+            )?,
+            "--reasoning-effort" => assign(
+                &mut self.reasoning_effort,
+                string_value(arguments, index, "--reasoning-effort")?,
+                "--reasoning-effort",
+            )?,
+            "--model" | "-m" => self
+                .selection
+                .set_model(&string_value(arguments, index, "--model")?)?,
+            "--agent" => self
+                .selection
+                .set_agent(&string_value(arguments, index, "--agent")?)?,
+            "--max-steps" => {
+                let value = string_value(arguments, index, "--max-steps")?;
+                let maximum = value
+                    .parse::<std::num::NonZeroU32>()
+                    .map_err(|_| CommandError::MaxSteps)?;
+                assign(&mut self.max_steps, maximum, "--max-steps")?;
+            }
+            "--worktree" => assign(
+                &mut self.worktree,
+                path_value(arguments, index, "--worktree")?,
+                "--worktree",
+            )?,
+            "--inspect" => self.choose_preset("inspect"),
+            "--author" => self.choose_preset("author"),
+            "--maintainer" => self.choose_preset("maintainer"),
+            "--dangerously-bypass-permissions" => self.choose_preset("bypass"),
+            "--auto" | "--yolo" => self.auto = self.auto.max(AutoReply::Auto),
+            "--dangerously-skip-permissions" => self.auto = AutoReply::Everything,
+            _ => {
+                return Err(match compatibility::flag(option) {
+                    Some(refusal) => CommandError::Unsupported(refusal),
+                    None => CommandError::UnknownOption(option.to_owned()),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn read_image(&mut self, arguments: &[String], index: &mut usize) -> Result<(), CommandError> {
+        if self.images.len() == 4 {
+            return Err(CommandError::UnknownOption(
+                "at most four --image files".into(),
+            ));
+        }
+        self.images.push(path_value(arguments, index, "--image")?);
+        Ok(())
+    }
+
     /// Options only `run` admits.
     fn has_run_only(&self) -> bool {
         !self.message.is_empty()
@@ -263,14 +408,14 @@ impl Parsed {
             || !self.images.is_empty()
             || self.format.is_some()
             || self.title.is_some()
-            || self.thinking
+            || self.has(Flag::Thinking)
             || self.reasoning_effort.is_some()
             || !self.selection.is_empty()
             || self.max_steps.is_some()
-            || self.fork
-            || self.ephemeral
-            || self.background
-            || self.resident
+            || self.has(Flag::Fork)
+            || self.has(Flag::Ephemeral)
+            || self.has(Flag::Background)
+            || self.has(Flag::Resident)
             || self.worktree.is_some()
             || self.preset.is_some()
             || self.auto != AutoReply::Off
@@ -285,7 +430,6 @@ impl Parsed {
 
 /// Parses options. `positional` admits message words and a `--` separator,
 /// which only `run` takes.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn parse_options(arguments: &[String], positional: bool) -> Result<Parsed, CommandError> {
     let mut parsed = Parsed::default();
     let mut index = 0;
@@ -298,122 +442,9 @@ fn parse_options(arguments: &[String], positional: bool) -> Result<Parsed, Comma
                     .extend(arguments[index + 1..].iter().cloned());
                 break;
             }
-            "--service" => assign(
-                &mut parsed.service_root,
-                path_value(arguments, &mut index, "--service")?,
-                "--service",
-            )?,
-            "--product" => assign(
-                &mut parsed.product_binary,
-                path_value(arguments, &mut index, "--product")?,
-                "--product",
-            )?,
-            "--remote" => assign(
-                &mut parsed.remote,
-                string_value(arguments, &mut index, "--remote")?,
-                "--remote",
-            )?,
-            "--credential" => assign(
-                &mut parsed.credential_file,
-                path_value(arguments, &mut index, "--credential")?,
-                "--credential",
-            )?,
-            "--session" | "-s" => {
-                let raw = string_value(arguments, &mut index, "--session")?;
-                assign(
-                    &mut parsed.session,
-                    raw.parse().map_err(|_| CommandError::InvalidSession)?,
-                    "--session",
-                )?;
-            }
-            "--project" => {
-                let raw = string_value(arguments, &mut index, "--project")?;
-                assign(
-                    &mut parsed.project,
-                    ProjectId::new(raw).ok_or(CommandError::InvalidProject)?,
-                    "--project",
-                )?;
-            }
-            "--prompt" => assign(
-                &mut parsed.prompt,
-                string_value(arguments, &mut index, "--prompt")?,
-                "--prompt",
-            )?,
-            "--input-id" => {
-                let raw = string_value(arguments, &mut index, "--input-id")?;
-                assign(
-                    &mut parsed.input_id,
-                    raw.parse().map_err(|_| CommandError::InvalidInputId)?,
-                    "--input-id",
-                )?;
-            }
-            "--image" | "-i" => {
-                if parsed.images.len() == 4 {
-                    return Err(CommandError::UnknownOption(
-                        "at most four --image files".into(),
-                    ));
-                }
-                parsed
-                    .images
-                    .push(path_value(arguments, &mut index, "--image")?);
-            }
-            "--title" => assign(
-                &mut parsed.title,
-                string_value(arguments, &mut index, "--title")?,
-                "--title",
-            )?,
-            "--embedded" => set_flag(&mut parsed.embedded, "--embedded")?,
-            "--ephemeral" => set_flag(&mut parsed.ephemeral, "--ephemeral")?,
-            "--resume" | "--continue" | "-c" => set_flag(&mut parsed.resume, "--resume")?,
-            "--format" => assign(
-                &mut parsed.format,
-                string_value(arguments, &mut index, "--format")?,
-                "--format",
-            )?,
-            "--reasoning-effort" => assign(
-                &mut parsed.reasoning_effort,
-                string_value(arguments, &mut index, "--reasoning-effort")?,
-                "--reasoning-effort",
-            )?,
-            "--model" | "-m" => parsed
-                .selection
-                .set_model(&string_value(arguments, &mut index, "--model")?)?,
-            "--agent" => parsed
-                .selection
-                .set_agent(&string_value(arguments, &mut index, "--agent")?)?,
-            "--max-steps" => {
-                let value = string_value(arguments, &mut index, "--max-steps")?;
-                let maximum = value
-                    .parse::<std::num::NonZeroU32>()
-                    .map_err(|_| CommandError::MaxSteps)?;
-                assign(&mut parsed.max_steps, maximum, "--max-steps")?;
-            }
-            "--thinking" => set_flag(&mut parsed.thinking, "--thinking")?,
-            "--fork" => set_flag(&mut parsed.fork, "--fork")?,
-            "--background" => set_flag(&mut parsed.background, "--background")?,
-            "--worktree" => assign(
-                &mut parsed.worktree,
-                path_value(arguments, &mut index, "--worktree")?,
-                "--worktree",
-            )?,
-            "--inspect" => parsed.choose_preset("inspect"),
-            "--author" => parsed.choose_preset("author"),
-            "--maintainer" => parsed.choose_preset("maintainer"),
-            "--dangerously-bypass-permissions" => parsed.choose_preset("bypass"),
-            "--auto" | "--yolo" => parsed.auto = parsed.auto.max(AutoReply::Auto),
-            "--dangerously-skip-permissions" => parsed.auto = AutoReply::Everything,
-            "--new" => set_flag(&mut parsed.new_session, "--new")?,
-            "--stdin" => set_flag(&mut parsed.stdin, "--stdin")?,
-            "--json" => set_flag(&mut parsed.json, "--json")?,
-            "--jsonl" => set_flag(&mut parsed.jsonl, "--jsonl")?,
-            "--resident" => set_flag(&mut parsed.resident, "--resident")?,
+            _ if parsed.read_flag(option)? => {}
             _ if positional && !option.starts_with('-') => parsed.message.push(option.to_owned()),
-            _ => {
-                return Err(match compatibility::flag(option) {
-                    Some(refusal) => CommandError::Unsupported(refusal),
-                    None => CommandError::UnknownOption(option.to_owned()),
-                });
-            }
+            _ => parsed.read_option(option, arguments, &mut index)?,
         }
         index += 1;
     }
@@ -453,7 +484,7 @@ fn parse_launch(arguments: &[String]) -> Result<CliCommand, CommandError> {
 
 fn parse_attach(arguments: &[String]) -> Result<CliCommand, CommandError> {
     let parsed = parse_options(arguments, false)?;
-    if parsed.prompt.is_some() || parsed.stdin || parsed.has_run_only() {
+    if parsed.prompt.is_some() || parsed.has(Flag::Stdin) || parsed.has_run_only() {
         return Err(CommandError::UnknownOption(
             "attach-only option set".to_owned(),
         ));
@@ -467,18 +498,24 @@ fn parse_attach(arguments: &[String]) -> Result<CliCommand, CommandError> {
 
 fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError> {
     let parsed = parse_options(arguments, true)?;
-    if parsed.input_id.is_some() && (parsed.session.is_none() || parsed.fork) {
+    if parsed.input_id.is_some() && (parsed.session.is_none() || parsed.has(Flag::Fork)) {
         return Err(CommandError::InputIdTarget);
     }
     ephemeral::validate(&parsed)?;
-    if !parsed.selection.is_empty() && (parsed.session.is_some() || parsed.resume || parsed.fork) {
+    if !parsed.selection.is_empty()
+        && (parsed.session.is_some() || parsed.has(Flag::Resume) || parsed.has(Flag::Fork))
+    {
         return Err(CommandError::SelectionTarget);
     }
-    if parsed.max_steps.is_some() && parsed.resident {
+    if parsed.max_steps.is_some() && parsed.has(Flag::Resident) {
         return Err(CommandError::MaxSteps);
     }
     let words = message(&parsed.message);
-    let prompt = match (parsed.prompt.as_ref(), parsed.stdin, words.as_ref()) {
+    let prompt = match (
+        parsed.prompt.as_ref(),
+        parsed.has(Flag::Stdin),
+        words.as_ref(),
+    ) {
         (Some(value), false, None) | (None, false, Some(value)) => {
             check_len("--prompt", value, MAX_STDIN_BYTES)?;
             PromptSource::Argument(value.clone())
@@ -488,19 +525,23 @@ fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError> {
         _ => return Err(CommandError::PromptSource),
     };
     // As the TypeScript `run` did (run.ts): a fork needs a Session to fork.
-    if parsed.fork && parsed.session.is_none() && !parsed.resume {
+    if parsed.has(Flag::Fork) && parsed.session.is_none() && !parsed.has(Flag::Resume) {
         return Err(CommandError::ForkTarget);
     }
     if parsed.worktree.is_some()
-        && (parsed.session.is_some() || parsed.resume || parsed.fork || parsed.remote.is_some())
+        && (parsed.session.is_some()
+            || parsed.has(Flag::Resume)
+            || parsed.has(Flag::Fork)
+            || parsed.remote.is_some())
     {
         return Err(CommandError::WorktreeTarget);
     }
-    if parsed.background && (parsed.embedded || parsed.auto != AutoReply::Off) {
+    if parsed.has(Flag::Background) && (parsed.has(Flag::Embedded) || parsed.auto != AutoReply::Off)
+    {
         return Err(CommandError::BackgroundTarget);
     }
     let output = run_output_mode(&parsed)?;
-    if parsed.resident && (output != OutputMode::Jsonl || parsed.background) {
+    if parsed.has(Flag::Resident) && (output != OutputMode::Jsonl || parsed.has(Flag::Background)) {
         return Err(CommandError::ResidentOutput);
     }
     let title = parsed.title.as_deref().map(validate_title).transpose()?;
@@ -512,14 +553,14 @@ fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError> {
         images: parsed.images.clone(),
         title,
         output,
-        reasoning: parsed.thinking,
+        reasoning: parsed.has(Flag::Thinking),
         reasoning_effort: parsed.reasoning_effort.clone(),
         selection: parsed.selection.clone(),
         max_steps: parsed.max_steps,
-        fork: parsed.fork,
-        ephemeral: parsed.ephemeral,
-        background: parsed.background,
-        resident: parsed.resident,
+        fork: parsed.has(Flag::Fork),
+        ephemeral: parsed.has(Flag::Ephemeral),
+        background: parsed.has(Flag::Background),
+        resident: parsed.has(Flag::Resident),
         worktree: parsed.worktree.clone(),
         preset: parsed.preset,
         auto: parsed.auto,
@@ -545,7 +586,8 @@ fn message(words: &[String]) -> Option<String> {
 
 /// A run with no selector starts a new Session, as the TypeScript `run` did.
 fn run_selector(parsed: &Parsed) -> Result<SessionSelector, CommandError> {
-    let selected = parsed.session.is_some() || parsed.resume || parsed.new_session;
+    let selected =
+        parsed.session.is_some() || parsed.has(Flag::Resume) || parsed.has(Flag::NewSession);
     if selected {
         selector(parsed)
     } else if parsed.project.is_some() {
@@ -558,7 +600,9 @@ fn run_selector(parsed: &Parsed) -> Result<SessionSelector, CommandError> {
 fn run_output_mode(parsed: &Parsed) -> Result<OutputMode, CommandError> {
     match parsed.format.as_deref() {
         None => output_mode(parsed),
-        Some("default") if !parsed.json && !parsed.jsonl => Ok(OutputMode::Text),
+        Some("default") if !parsed.has(Flag::Json) && !parsed.has(Flag::Jsonl) => {
+            Ok(OutputMode::Text)
+        }
         Some("default") => Err(CommandError::Duplicate("output mode")),
         Some("json") => Err(CommandError::Unsupported(compatibility::FORMAT_JSON)),
         Some(other) => Err(CommandError::Format(other.to_owned())),
@@ -599,7 +643,7 @@ fn parse_service(arguments: &[String]) -> Result<CliCommand, CommandError> {
             )
         }
     };
-    if parsed.json || parsed.jsonl {
+    if parsed.has(Flag::Json) || parsed.has(Flag::Jsonl) {
         return Err(CommandError::UnknownOption(
             "service renders its URL as text".to_owned(),
         ));
@@ -614,13 +658,13 @@ fn parse_service(arguments: &[String]) -> Result<CliCommand, CommandError> {
 fn parse_acp(arguments: &[String]) -> Result<CliCommand, CommandError> {
     let parsed = parse_options(arguments, false)?;
     if parsed.session.is_some()
-        || parsed.resume
-        || parsed.new_session
+        || parsed.has(Flag::Resume)
+        || parsed.has(Flag::NewSession)
         || parsed.project.is_some()
         || parsed.prompt.is_some()
-        || parsed.stdin
-        || parsed.json
-        || parsed.jsonl
+        || parsed.has(Flag::Stdin)
+        || parsed.has(Flag::Json)
+        || parsed.has(Flag::Jsonl)
         || parsed.has_run_only()
     {
         return Err(CommandError::UnknownOption(
@@ -633,7 +677,7 @@ fn parse_acp(arguments: &[String]) -> Result<CliCommand, CommandError> {
 }
 
 fn connection(parsed: &Parsed) -> Result<ConnectionChoice, CommandError> {
-    if parsed.embedded {
+    if parsed.has(Flag::Embedded) {
         if parsed.remote.is_some() || parsed.credential_file.is_some() {
             return Err(CommandError::ConnectionMode);
         }
@@ -680,9 +724,9 @@ fn connection(parsed: &Parsed) -> Result<ConnectionChoice, CommandError> {
 
 fn selector(parsed: &Parsed) -> Result<SessionSelector, CommandError> {
     let count = usize::from(parsed.session.is_some())
-        + usize::from(parsed.resume)
-        + usize::from(parsed.new_session);
-    if count != 1 || (parsed.project.is_some() && parsed.new_session) {
+        + usize::from(parsed.has(Flag::Resume))
+        + usize::from(parsed.has(Flag::NewSession));
+    if count != 1 || (parsed.project.is_some() && parsed.has(Flag::NewSession)) {
         return Err(CommandError::SessionSelector);
     }
     if let Some(session) = &parsed.session {
@@ -691,7 +735,7 @@ fn selector(parsed: &Parsed) -> Result<SessionSelector, CommandError> {
             project: parsed.project.clone(),
         });
     }
-    if parsed.resume {
+    if parsed.has(Flag::Resume) {
         return Ok(SessionSelector::ResumeLast {
             project: parsed.project.clone(),
         });
@@ -700,7 +744,7 @@ fn selector(parsed: &Parsed) -> Result<SessionSelector, CommandError> {
 }
 
 fn output_mode(parsed: &Parsed) -> Result<OutputMode, CommandError> {
-    match (parsed.json, parsed.jsonl) {
+    match (parsed.has(Flag::Json), parsed.has(Flag::Jsonl)) {
         (false, false) => Ok(OutputMode::Text),
         (true, false) => Ok(OutputMode::Json),
         (false, true) => Ok(OutputMode::Jsonl),
@@ -715,13 +759,13 @@ fn reject_non_output(parsed: &Parsed, admitted: &[&str]) -> Result<(), CommandEr
         || !product_ok
         || parsed.remote.is_some()
         || parsed.credential_file.is_some()
-        || parsed.embedded
+        || parsed.has(Flag::Embedded)
         || parsed.session.is_some()
-        || parsed.resume
-        || parsed.new_session
+        || parsed.has(Flag::Resume)
+        || parsed.has(Flag::NewSession)
         || parsed.project.is_some()
         || parsed.prompt.is_some()
-        || parsed.stdin
+        || parsed.has(Flag::Stdin)
         || parsed.has_run_only()
     {
         return Err(CommandError::UnknownOption(
@@ -749,14 +793,6 @@ fn path_value(
     option: &'static str,
 ) -> Result<PathBuf, CommandError> {
     string_value(arguments, index, option).map(PathBuf::from)
-}
-
-fn set_flag(flag: &mut bool, name: &'static str) -> Result<(), CommandError> {
-    if *flag {
-        return Err(CommandError::Duplicate(name));
-    }
-    *flag = true;
-    Ok(())
 }
 
 fn assign<T>(slot: &mut Option<T>, value: T, name: &'static str) -> Result<(), CommandError> {

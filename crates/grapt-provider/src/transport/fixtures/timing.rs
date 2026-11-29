@@ -101,7 +101,6 @@ async fn serve_timed(clock: Arc<Clock>, empty: bool) -> Result<TimedFixture, Str
     })
 }
 
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
 async fn witness(empty: bool, cancel: bool) -> Result<(), String> {
     let clock = Arc::new(Clock(AtomicI64::new(1000)));
     let (observer, samples) = crate::DispatchObserver::bounded(clock.clone());
@@ -126,52 +125,7 @@ async fn witness(empty: bool, cancel: bool) -> Result<(), String> {
         drop(fixture.finish);
         None
     } else {
-        fixture.body.try_send(()).map_err(|_| "body gate absent")?;
-        let ProviderOpen::Streaming(mut stream) = open else {
-            return Err("stream absent".into());
-        };
-        assert!(matches!(
-            stream.next_fragment().await,
-            Some(AttemptFragment::AttemptOpened)
-        ));
-        if empty {
-            drop(fixture.finish);
-            assert!(matches!(
-                stream.next_fragment().await,
-                Some(AttemptFragment::ProviderFailure { .. })
-            ));
-        } else {
-            let mut saw_text = false;
-            for _ in 0..4 {
-                if matches!(stream.next_fragment().await, Some(AttemptFragment::TextDelta { text, .. }) if text == "ok")
-                {
-                    saw_text = true;
-                    break;
-                }
-            }
-            assert!(saw_text, "the first chunk must produce text");
-            fixture
-                .finish
-                .try_send(())
-                .map_err(|_| "finish gate absent")?;
-            let mut saw_terminal = false;
-            for _ in 0..4 {
-                if matches!(
-                    stream.next_fragment().await,
-                    Some(AttemptFragment::ProviderTerminal { .. })
-                ) {
-                    saw_terminal = true;
-                    break;
-                }
-            }
-            assert!(saw_terminal, "the final chunk must produce a terminal");
-        }
-        assert!(stream.next_fragment().await.is_none());
-        // Terminal publishes while the stream still exists. Drop cannot
-        // publish again or overwrite the first byte with a later chunk.
-        let sample = samples.try_next().map_err(|e| e.to_string())?;
-        drop(stream);
-        Some(sample)
+        Some(verify_stream(open, fixture.body, fixture.finish, empty, &samples).await?)
     };
     fixture.server.await.map_err(|e| e.to_string())??;
     let sample = match published {
@@ -192,6 +146,66 @@ async fn witness(empty: bool, cancel: bool) -> Result<(), String> {
         Err(std::sync::mpsc::TryRecvError::Empty)
     ));
     assert_eq!(samples.lost_at_least(), 0);
+    Ok(())
+}
+
+async fn verify_stream(
+    open: ProviderOpen,
+    body: SyncSender<()>,
+    finish: SyncSender<()>,
+    empty: bool,
+    samples: &crate::DispatchSamples,
+) -> Result<crate::DispatchSample, String> {
+    body.try_send(()).map_err(|_| "body gate absent")?;
+    let ProviderOpen::Streaming(mut stream) = open else {
+        return Err("stream absent".into());
+    };
+    assert!(matches!(
+        stream.next_fragment().await,
+        Some(AttemptFragment::AttemptOpened)
+    ));
+    if empty {
+        drop(finish);
+        assert!(matches!(
+            stream.next_fragment().await,
+            Some(AttemptFragment::ProviderFailure { .. })
+        ));
+    } else {
+        verify_answer(&mut stream, finish).await?;
+    }
+    assert!(stream.next_fragment().await.is_none());
+    // Terminal publishes while the stream still exists. Drop cannot
+    // publish again or overwrite the first byte with a later chunk.
+    let sample = samples.try_next().map_err(|e| e.to_string())?;
+    drop(stream);
+    Ok(sample)
+}
+
+async fn verify_answer(
+    stream: &mut crate::ProviderStream,
+    finish: SyncSender<()>,
+) -> Result<(), String> {
+    let mut saw_text = false;
+    for _ in 0..4 {
+        if matches!(stream.next_fragment().await, Some(AttemptFragment::TextDelta { text, .. }) if text == "ok")
+        {
+            saw_text = true;
+            break;
+        }
+    }
+    assert!(saw_text, "the first chunk must produce text");
+    finish.try_send(()).map_err(|_| "finish gate absent")?;
+    let mut saw_terminal = false;
+    for _ in 0..4 {
+        if matches!(
+            stream.next_fragment().await,
+            Some(AttemptFragment::ProviderTerminal { .. })
+        ) {
+            saw_terminal = true;
+            break;
+        }
+    }
+    assert!(saw_terminal, "the final chunk must produce a terminal");
     Ok(())
 }
 

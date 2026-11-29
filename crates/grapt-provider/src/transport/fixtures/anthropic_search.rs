@@ -3,7 +3,6 @@ use crate::{CodexInputItem, ProviderReplay, ProviderRequest, ToolExecution};
 use serde_json::json;
 
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn anthropic_search_round_trips_server_blocks_and_citations_without_local_results(
 ) -> Result<(), Box<dyn std::error::Error>> {
     for failed in [false, true] {
@@ -90,55 +89,75 @@ async fn anthropic_search_round_trips_server_blocks_and_citations_without_local_
             2
         );
         assert!(!text_of(&fragments).contains("OPAQUE"));
-        let mut replayed = Vec::new();
-        for fragment in &fragments {
-            let state = match fragment {
-                AttemptFragment::HostedToolResult { state, .. }
-                | AttemptFragment::HostedToolFailed { state, .. }
-                | AttemptFragment::TextClosed { state, .. } => state,
-                _ => continue,
-            };
-            if let Some(bytes) = state.capture_bytes() {
-                replayed.push(CodexInputItem::ProviderReplay(ProviderReplay::restore(
-                    model.provider().clone(),
-                    model.model().clone(),
-                    model.variant().cloned(),
-                    std::str::from_utf8(bytes)?,
-                )?));
-            }
-        }
-        let ProviderRequest::AnthropicMessages(native) = &mut request else {
-            return Err("protocol".into());
-        };
-        native.messages.extend(replayed);
-        native.messages.push(user("continue").into());
-        let second = adapter(1)
-            .open(input(
-                "pat_replay",
-                &fixture.base,
-                ProtocolFamily::AnthropicMessages,
-                request,
-            ))
-            .await?;
-        assert_eq!(finish_of(&drain(second).await), Some(FinishReason::Stop));
-        let body: serde_json::Value =
-            serde_json::from_str(&fixture.body.lock().map_err(|_| "body lock")?)?;
-        let content = body["messages"][1]["content"]
-            .as_array()
-            .ok_or("assistant content")?;
-        assert_eq!(
-            content
-                .iter()
-                .find(|b| b["type"] == "web_search_tool_result"),
-            Some(&result)
-        );
-        assert_eq!(
-            content.iter().find(|b| b["type"] == "text"),
-            Some(&expected_cited)
-        );
-        assert!(!content
-            .iter()
-            .any(|b| b["type"] == "tool_result" || b["type"] == "tool_use"));
+        verify_search_replay(
+            &fixture,
+            request,
+            &model,
+            &fragments,
+            &result,
+            &expected_cited,
+        )
+        .await?;
     }
+    Ok(())
+}
+
+async fn verify_search_replay(
+    fixture: &Fixture,
+    mut request: ProviderRequest,
+    model: &grapt_types::ModelRef,
+    fragments: &[AttemptFragment],
+    result: &serde_json::Value,
+    expected_cited: &serde_json::Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut replayed = Vec::new();
+    for fragment in fragments {
+        let state = match fragment {
+            AttemptFragment::HostedToolResult { state, .. }
+            | AttemptFragment::HostedToolFailed { state, .. }
+            | AttemptFragment::TextClosed { state, .. } => state,
+            _ => continue,
+        };
+        if let Some(bytes) = state.capture_bytes() {
+            replayed.push(CodexInputItem::ProviderReplay(ProviderReplay::restore(
+                model.provider().clone(),
+                model.model().clone(),
+                model.variant().cloned(),
+                std::str::from_utf8(bytes)?,
+            )?));
+        }
+    }
+    let ProviderRequest::AnthropicMessages(native) = &mut request else {
+        return Err("protocol".into());
+    };
+    native.messages.extend(replayed);
+    native.messages.push(user("continue").into());
+    let second = adapter(1)
+        .open(input(
+            "pat_replay",
+            &fixture.base,
+            ProtocolFamily::AnthropicMessages,
+            request,
+        ))
+        .await?;
+    assert_eq!(finish_of(&drain(second).await), Some(FinishReason::Stop));
+    let body: serde_json::Value =
+        serde_json::from_str(&fixture.body.lock().map_err(|_| "body lock")?)?;
+    let content = body["messages"][1]["content"]
+        .as_array()
+        .ok_or("assistant content")?;
+    assert_eq!(
+        content
+            .iter()
+            .find(|b| b["type"] == "web_search_tool_result"),
+        Some(result)
+    );
+    assert_eq!(
+        content.iter().find(|b| b["type"] == "text"),
+        Some(expected_cited)
+    );
+    assert!(!content
+        .iter()
+        .any(|b| b["type"] == "tool_result" || b["type"] == "tool_use"));
     Ok(())
 }

@@ -132,16 +132,16 @@
       "law": "An oversized SSE frame is refused before decode.",
       "file": "crates/grapt-cli/src/events.rs",
       "test": "advisory_sse_refuses_oversized_frames_before_decode",
-      "old": "        if frame.is_empty() || frame.len() > maximum {",
-      "new": "        if frame.is_empty() {"
+      "old": "    if frame.is_empty() || frame.len() > maximum {",
+      "new": "    if frame.is_empty() {"
     },
     {
       "id": "R4CA17",
       "law": "Provider-shaped and unknown event kinds cannot enter the CLI event closure.",
       "file": "crates/grapt-cli/src/events.rs",
       "test": "advisory_sse_is_typed_and_requires_durable_relist",
-      "old": "            _ => return Err(AdvisoryError::EventKind),",
-      "new": "            _ => false,"
+      "old": "        _ => return Err(AdvisoryError::EventKind),",
+      "new": "        _ => false,"
     },
     {
       "id": "R4CA18",
@@ -193,8 +193,8 @@
       "file": "crates/grapt-cli/src/run.rs",
       "test_target": "public_seams",
       "test": "runner_refuses_advisory_conflict_without_emitting_advisory_truth",
-      "old": "                                convergence.admit_advisory(page)?;",
-      "new": "                                let _ignored_convergence = convergence.admit_advisory(page);"
+      "old": "                                watch.convergence.admit_advisory(page)?;",
+      "new": "                                let _ignored_convergence = watch.convergence.admit_advisory(page);"
     },
     {
       "id": "R4CA24",
@@ -202,8 +202,8 @@
       "file": "crates/grapt-cli/src/run.rs",
       "test_target": "public_seams",
       "test": "runner_refuses_advisory_conflict_without_emitting_advisory_truth",
-      "old": "                            // Advisory bytes never become terminal or user-visible\n                            // truth. They only trigger authoritative durable reads.",
-      "new": "                            emit(output, &event, &format!(\"event {}\", event.kind()))?;\n                            // MUTATED: advisory bytes became output."
+      "old": "                            if event.is_terminal() && !self.client.session_active(session).await? {",
+      "new": "                            emit(output, &event, &format!(\"event {}\", event.kind()))?;\n                            if event.is_terminal() && !self.client.session_active(session).await? {"
     },
     {
       "id": "R4CA25",
@@ -273,8 +273,8 @@
       "file": "crates/grapt-cli/src/executor.rs",
       "test_target": "public_seams",
       "test": "binary_run_refuses_invalid_stdin_before_embedded_connection_effects",
-      "old": "                PromptSource::Stdin => match read_stdin(limits).await {\n                    Ok(prompt) => prompt,\n                    Err(message) => return diagnostic_exit(&mut sink, ExitClass::Usage, &message),\n                },",
-      "new": "                PromptSource::Stdin => match read_stdin(limits).await {\n                    Ok(prompt) => prompt,\n                    Err(message) => {\n                        let _eager_connection = connect(connection.clone(), limits).await;\n                        return diagnostic_exit(&mut sink, ExitClass::Usage, &message);\n                    }\n                },"
+      "old": "            PromptSource::Stdin => match read_stdin(limits).await {\n                Ok(prompt) => prompt,\n                Err(message) => return diagnostic_exit(&mut sink, ExitClass::Usage, &message),\n            },",
+      "new": "            PromptSource::Stdin => match read_stdin(limits).await {\n                Ok(prompt) => prompt,\n                Err(message) => {\n                    let _eager_connection = connect(connection.clone(), limits).await;\n                    return diagnostic_exit(&mut sink, ExitClass::Usage, &message);\n                }\n            },"
     },
     {
       "id": "R4CA33",

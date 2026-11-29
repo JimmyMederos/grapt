@@ -1,7 +1,6 @@
 use super::{display, files, graph, roots, ImportSource, Path};
 use grapt_types::profile_names::{choose, Spelling};
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn discover(
     directory: &Path,
     home: &Path,
@@ -9,48 +8,7 @@ pub(super) fn discover(
     plan: &mut files::Plan,
 ) -> Result<(), String> {
     if source == ImportSource::Codex {
-        for name in ["AGENTS.md", "AGENTS.override.md"] {
-            let path = directory.join(name);
-            if files::exists(&path)? {
-                plan.row(format!(
-                    "already used: {} (native instruction discovery)",
-                    display(&path)
-                ))?;
-            }
-        }
-        let source_root = home.join(".codex");
-        for name in ["AGENTS.override.md", "AGENTS.md"] {
-            let path = source_root.join(name);
-            if !files::exists(&path)? {
-                continue;
-            }
-            let config = config_root(home)?;
-            let mirror = project_dir(&config).join("imports/codex");
-            let imported = mirror_global(
-                &path,
-                &source_root,
-                &mirror,
-                plan,
-                &mut Vec::new(),
-                0,
-                &mut (0, 0),
-            )?;
-            let target = if files::exists(&config.join("AGENTS.md"))?
-                || files::exists(&config.join("AGENTS.override.md"))?
-            {
-                plan.row("existing global instructions win; AGENTS.import-codex.md is side by side and requires an explicit include".into())?;
-                config.join("AGENTS.import-codex.md")
-            } else {
-                config.join("AGENTS.md")
-            };
-            plan.add(
-                target.clone(),
-                format!("{}\n", include(&config, &imported)?).into_bytes(),
-            )?;
-            plan.instruction_root(target, config, false)?;
-            break;
-        }
-        return Ok(());
+        return discover_codex(directory, home, plan);
     }
     for (vendor, scope) in roots(directory, home, source) {
         // Global instructions belong in Grapt's configuration directory.
@@ -98,83 +56,7 @@ pub(super) fn discover(
                 }
             }
         }
-        for path in files::scan(&vendor.join("rules"))? {
-            if !super::rules::markdown(&path) {
-                continue;
-            }
-            let bytes = files::read(&path)?.ok_or("rule disappeared")?;
-            if bytes.len() > 65_536 {
-                return Err("instruction source exceeds the native 64 KiB bound".into());
-            }
-            let text = std::str::from_utf8(&bytes).map_err(|_| "rule is not UTF-8")?;
-            let has_paths = super::metadata::scoped(text)?;
-            if has_paths && scope != home {
-                let rule_root = vendor.join("rules");
-                let relative = path
-                    .strip_prefix(&rule_root)
-                    .map_err(|_| "rule escaped its source")?;
-                let name = path.file_name().ok_or("rule filename missing")?;
-                let name = if relative.components().count() == 1 {
-                    name.to_string_lossy().into_owned()
-                } else {
-                    use sha2::{Digest, Sha256};
-                    let digest = Sha256::digest(relative.to_string_lossy().as_bytes());
-                    format!("claude-{:x}-{}", digest, name.to_string_lossy())
-                };
-                let base = relative
-                    .parent()
-                    .ok_or("rule has no parent")?
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                let rebased = rebase_rule_imports(text, &base)?;
-                if rebased.len() > 65_536 {
-                    return Err("rebased rule exceeds the native 64 KiB bound".into());
-                }
-                let target = project_dir(&target_scope).join("rules").join(name);
-                let target = if files::exists(&target)? {
-                    plan.row(format!(
-                        "existing rule wins; {}.import-claude is side by side and is not loaded",
-                        display(&target)
-                    ))?;
-                    target.with_file_name(format!(
-                        "{}.import-claude",
-                        target
-                            .file_name()
-                            .ok_or("rule filename missing")?
-                            .to_string_lossy()
-                    ))
-                } else {
-                    target
-                };
-                plan.add(target.clone(), rebased.into_bytes())?;
-                plan.instruction_root(target, target_scope.clone(), true)?;
-            } else if scope != home {
-                let relative = path
-                    .strip_prefix(&scope)
-                    .map_err(|_| "rule escaped scope")?;
-                ambient.push_str(&format!(
-                    "\n@{}\n",
-                    relative.to_string_lossy().replace('\\', "/")
-                ));
-            } else if !has_paths {
-                let mirror = project_dir(&target_scope).join("imports/claude");
-                let imported = mirror_global(
-                    &path,
-                    &vendor,
-                    &mirror,
-                    plan,
-                    &mut Vec::new(),
-                    0,
-                    &mut (0, 0),
-                )?;
-                ambient.push_str(&format!("\n{}\n", include(&target_scope, &imported)?));
-            } else {
-                plan.row(format!(
-                    "not imported: {} (global path-scoped rules have no native home-directory scope)",
-                    display(&path)
-                ))?;
-            }
-        }
+        discover_rules(&vendor, &scope, &target_scope, home, plan, &mut ambient)?;
         if !ambient.is_empty() {
             let agents = target_scope.join("AGENTS.md");
             let target = if files::exists(&agents)?
@@ -188,6 +70,137 @@ pub(super) fn discover(
             plan.add(target.clone(), ambient.into_bytes())?;
             plan.instruction_root(target, target_scope, false)?;
         }
+    }
+    Ok(())
+}
+
+fn discover_rules(
+    vendor: &Path,
+    scope: &Path,
+    target_scope: &Path,
+    home: &Path,
+    plan: &mut files::Plan,
+    ambient: &mut String,
+) -> Result<(), String> {
+    for path in files::scan(&vendor.join("rules"))? {
+        if !super::rules::markdown(&path) {
+            continue;
+        }
+        let bytes = files::read(&path)?.ok_or("rule disappeared")?;
+        if bytes.len() > 65_536 {
+            return Err("instruction source exceeds the native 64 KiB bound".into());
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|_| "rule is not UTF-8")?;
+        let has_paths = super::metadata::scoped(text)?;
+        if has_paths && scope != home {
+            let rule_root = vendor.join("rules");
+            let relative = path
+                .strip_prefix(&rule_root)
+                .map_err(|_| "rule escaped its source")?;
+            let name = path.file_name().ok_or("rule filename missing")?;
+            let name = if relative.components().count() == 1 {
+                name.to_string_lossy().into_owned()
+            } else {
+                use sha2::{Digest, Sha256};
+                let digest = Sha256::digest(relative.to_string_lossy().as_bytes());
+                format!("claude-{:x}-{}", digest, name.to_string_lossy())
+            };
+            let base = relative
+                .parent()
+                .ok_or("rule has no parent")?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let rebased = rebase_rule_imports(text, &base)?;
+            if rebased.len() > 65_536 {
+                return Err("rebased rule exceeds the native 64 KiB bound".into());
+            }
+            let target = project_dir(target_scope).join("rules").join(name);
+            let target = if files::exists(&target)? {
+                plan.row(format!(
+                    "existing rule wins; {}.import-claude is side by side and is not loaded",
+                    display(&target)
+                ))?;
+                target.with_file_name(format!(
+                    "{}.import-claude",
+                    target
+                        .file_name()
+                        .ok_or("rule filename missing")?
+                        .to_string_lossy()
+                ))
+            } else {
+                target
+            };
+            plan.add(target.clone(), rebased.into_bytes())?;
+            plan.instruction_root(target, target_scope.to_path_buf(), true)?;
+        } else if scope != home {
+            let relative = path.strip_prefix(scope).map_err(|_| "rule escaped scope")?;
+            ambient.push_str(&format!(
+                "\n@{}\n",
+                relative.to_string_lossy().replace('\\', "/")
+            ));
+        } else if !has_paths {
+            let mirror = project_dir(target_scope).join("imports/claude");
+            let imported = mirror_global(
+                &path,
+                vendor,
+                &mirror,
+                plan,
+                &mut Vec::new(),
+                0,
+                &mut (0, 0),
+            )?;
+            ambient.push_str(&format!("\n{}\n", include(target_scope, &imported)?));
+        } else {
+            plan.row(format!(
+                "not imported: {} (global path-scoped rules have no native home-directory scope)",
+                display(&path)
+            ))?;
+        }
+    }
+    Ok(())
+}
+
+fn discover_codex(directory: &Path, home: &Path, plan: &mut files::Plan) -> Result<(), String> {
+    for name in ["AGENTS.md", "AGENTS.override.md"] {
+        let path = directory.join(name);
+        if files::exists(&path)? {
+            plan.row(format!(
+                "already used: {} (native instruction discovery)",
+                display(&path)
+            ))?;
+        }
+    }
+    let source_root = home.join(".codex");
+    for name in ["AGENTS.override.md", "AGENTS.md"] {
+        let path = source_root.join(name);
+        if !files::exists(&path)? {
+            continue;
+        }
+        let config = config_root(home)?;
+        let mirror = project_dir(&config).join("imports/codex");
+        let imported = mirror_global(
+            &path,
+            &source_root,
+            &mirror,
+            plan,
+            &mut Vec::new(),
+            0,
+            &mut (0, 0),
+        )?;
+        let target = if files::exists(&config.join("AGENTS.md"))?
+            || files::exists(&config.join("AGENTS.override.md"))?
+        {
+            plan.row("existing global instructions win; AGENTS.import-codex.md is side by side and requires an explicit include".into())?;
+            config.join("AGENTS.import-codex.md")
+        } else {
+            config.join("AGENTS.md")
+        };
+        plan.add(
+            target.clone(),
+            format!("{}\n", include(&config, &imported)?).into_bytes(),
+        )?;
+        plan.instruction_root(target, config, false)?;
+        break;
     }
     Ok(())
 }

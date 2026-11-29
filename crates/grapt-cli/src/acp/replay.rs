@@ -72,7 +72,6 @@ impl AcpService {
         ))
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     async fn replay_message(
         &self,
         state: &AttachedSession,
@@ -84,62 +83,7 @@ impl AcpService {
                 self.replay_text(state, id, "user_message_chunk", text(message, "text")?)
                     .await?
             }
-            "assistant" => {
-                let parts = message
-                    .get("content")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| RpcFault::internal("assistant replay content is malformed"))?;
-                for part in parts {
-                    match text(part, "type")? {
-                        "text" => {
-                            self.replay_text(state, id, "agent_message_chunk", text(part, "text")?)
-                                .await?
-                        }
-                        "reasoning" => {
-                            self.replay_text(state, id, "agent_thought_chunk", text(part, "text")?)
-                                .await?
-                        }
-                        "tool" => self.replay_tool(state, part).await?,
-                        _ => return Err(RpcFault::internal("unsupported assistant replay part")),
-                    }
-                }
-                if let Some(error) = message.get("error").filter(|value| !value.is_null()) {
-                    self.replay_notice(
-                        state,
-                        id,
-                        &format!("Assistant failed: {}", text(error, "message")?),
-                    )
-                    .await?;
-                }
-                if let Some(finish) = message.get("finish").filter(|value| !value.is_null()) {
-                    let finish = finish
-                        .as_str()
-                        .filter(|finish| {
-                            matches!(
-                                *finish,
-                                "stop"
-                                    | "length"
-                                    | "tool-calls"
-                                    | "content-filter"
-                                    | "error"
-                                    | "unknown"
-                            )
-                        })
-                        .ok_or_else(|| {
-                            RpcFault::internal("history assistant finish is malformed")
-                        })?;
-                    // Preserve Step completion without adding transcript prose
-                    // or interpreting tool-calls as an execution terminal. The
-                    // pre-rename key is sent beside the current one for a release.
-                    self.replay_update(
-                        state,
-                        json!({"sessionUpdate":"agent_message_chunk",
-                        "messageId":id,"content":{"type":"text","text":""},
-                        "_meta":{"grapt/finish":finish, LEGACY_FINISH_META:finish}}),
-                    )
-                    .await?;
-                }
-            }
+            "assistant" => self.replay_assistant(state, id, message).await?,
             "system" | "synthetic" => {
                 self.replay_notice(state, id, text(message, "text")?)
                     .await?
@@ -214,6 +158,62 @@ impl AcpService {
                 }
             }
             _ => return Err(RpcFault::internal("unsupported history message type")),
+        }
+        Ok(())
+    }
+
+    async fn replay_assistant(
+        &self,
+        state: &AttachedSession,
+        id: &str,
+        message: &Value,
+    ) -> Result<(), RpcFault> {
+        let parts = message
+            .get("content")
+            .and_then(Value::as_array)
+            .ok_or_else(|| RpcFault::internal("assistant replay content is malformed"))?;
+        for part in parts {
+            match text(part, "type")? {
+                "text" => {
+                    self.replay_text(state, id, "agent_message_chunk", text(part, "text")?)
+                        .await?
+                }
+                "reasoning" => {
+                    self.replay_text(state, id, "agent_thought_chunk", text(part, "text")?)
+                        .await?
+                }
+                "tool" => self.replay_tool(state, part).await?,
+                _ => return Err(RpcFault::internal("unsupported assistant replay part")),
+            }
+        }
+        if let Some(error) = message.get("error").filter(|value| !value.is_null()) {
+            self.replay_notice(
+                state,
+                id,
+                &format!("Assistant failed: {}", text(error, "message")?),
+            )
+            .await?;
+        }
+        if let Some(finish) = message.get("finish").filter(|value| !value.is_null()) {
+            let finish = finish
+                .as_str()
+                .filter(|finish| {
+                    matches!(
+                        *finish,
+                        "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
+                    )
+                })
+                .ok_or_else(|| RpcFault::internal("history assistant finish is malformed"))?;
+            // Preserve Step completion without adding transcript prose
+            // or interpreting tool-calls as an execution terminal. The
+            // pre-rename key is sent beside the current one for a release.
+            self.replay_update(
+                state,
+                json!({"sessionUpdate":"agent_message_chunk",
+                "messageId":id,"content":{"type":"text","text":""},
+                "_meta":{"grapt/finish":finish, LEGACY_FINISH_META:finish}}),
+            )
+            .await?;
         }
         Ok(())
     }

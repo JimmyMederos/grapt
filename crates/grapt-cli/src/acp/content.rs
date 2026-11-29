@@ -13,7 +13,6 @@ pub(crate) struct PromptContent {
     pub(crate) files: Vec<Value>,
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(crate) fn prompt_content(params: &Value, maximum: usize) -> Result<PromptContent, RpcFault> {
     let prompt = params
         .get("prompt")
@@ -49,60 +48,8 @@ pub(crate) fn prompt_content(params: &Value, maximum: usize) -> Result<PromptCon
                     parts.push(uri.to_owned());
                 }
             }
-            Some("resource") => {
-                let resource = block
-                    .get("resource")
-                    .and_then(Value::as_object)
-                    .ok_or_else(|| RpcFault::invalid_params("embedded resource is malformed"))?;
-                let uri = resource
-                    .get("uri")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| RpcFault::invalid_params("embedded resource uri is absent"))?;
-                if let Some(text) = resource.get("text").and_then(Value::as_str) {
-                    parts.push(format!("[{uri}]\n{text}"));
-                } else {
-                    let blob = resource
-                        .get("blob")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| {
-                            RpcFault::invalid_params("embedded resource content is absent")
-                        })?;
-                    let mime = resource
-                        .get("mimeType")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| {
-                            RpcFault::invalid_params("binary resource mimeType is absent")
-                        })?;
-                    let file_uri = if uri.starts_with("data:") {
-                        uri.to_owned()
-                    } else {
-                        format!("data:{mime};base64,{blob}")
-                    };
-                    push_file(&mut files, &file_uri, name_from_uri(uri, "file"))?;
-                }
-            }
-            Some("image") => {
-                let mime = required_string(block, "mimeType")?;
-                let uri = match block.get("data").and_then(Value::as_str) {
-                    Some(data) if !data.is_empty() => format!("data:{mime};base64,{data}"),
-                    _ => block
-                        .get("uri")
-                        .and_then(Value::as_str)
-                        .filter(|uri| {
-                            uri.starts_with("data:")
-                                || uri.starts_with("http://")
-                                || uri.starts_with("https://")
-                        })
-                        .map(str::to_owned)
-                        .ok_or_else(|| RpcFault::invalid_params("image content is absent"))?,
-                };
-                let name = block
-                    .get("uri")
-                    .and_then(Value::as_str)
-                    .map(|uri| name_from_uri(uri, "image"))
-                    .unwrap_or_else(|| "image".to_owned());
-                push_file(&mut files, &uri, name)?;
-            }
+            Some("resource") => embedded_resource(block, &mut parts, &mut files)?,
+            Some("image") => image_resource(block, &mut files)?,
             Some("audio") => {
                 return Err(RpcFault::invalid_params(
                     "audio content is not an advertised prompt capability",
@@ -121,6 +68,63 @@ pub(crate) fn prompt_content(params: &Value, maximum: usize) -> Result<PromptCon
         )));
     }
     Ok(PromptContent { text, files })
+}
+
+fn embedded_resource(
+    block: &Value,
+    parts: &mut Vec<String>,
+    files: &mut Vec<Value>,
+) -> Result<(), RpcFault> {
+    let resource = block
+        .get("resource")
+        .and_then(Value::as_object)
+        .ok_or_else(|| RpcFault::invalid_params("embedded resource is malformed"))?;
+    let uri = resource
+        .get("uri")
+        .and_then(Value::as_str)
+        .ok_or_else(|| RpcFault::invalid_params("embedded resource uri is absent"))?;
+    if let Some(text) = resource.get("text").and_then(Value::as_str) {
+        parts.push(format!("[{uri}]\n{text}"));
+    } else {
+        let blob = resource
+            .get("blob")
+            .and_then(Value::as_str)
+            .ok_or_else(|| RpcFault::invalid_params("embedded resource content is absent"))?;
+        let mime = resource
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .ok_or_else(|| RpcFault::invalid_params("binary resource mimeType is absent"))?;
+        let file_uri = if uri.starts_with("data:") {
+            uri.to_owned()
+        } else {
+            format!("data:{mime};base64,{blob}")
+        };
+        push_file(files, &file_uri, name_from_uri(uri, "file"))?;
+    }
+    Ok(())
+}
+
+fn image_resource(block: &Value, files: &mut Vec<Value>) -> Result<(), RpcFault> {
+    let mime = required_string(block, "mimeType")?;
+    let uri = match block.get("data").and_then(Value::as_str) {
+        Some(data) if !data.is_empty() => format!("data:{mime};base64,{data}"),
+        _ => block
+            .get("uri")
+            .and_then(Value::as_str)
+            .filter(|uri| {
+                uri.starts_with("data:")
+                    || uri.starts_with("http://")
+                    || uri.starts_with("https://")
+            })
+            .map(str::to_owned)
+            .ok_or_else(|| RpcFault::invalid_params("image content is absent"))?,
+    };
+    let name = block
+        .get("uri")
+        .and_then(Value::as_str)
+        .map(|uri| name_from_uri(uri, "image"))
+        .unwrap_or_else(|| "image".to_owned());
+    push_file(files, &uri, name)
 }
 
 fn push_file(files: &mut Vec<Value>, uri: &str, name: String) -> Result<(), RpcFault> {

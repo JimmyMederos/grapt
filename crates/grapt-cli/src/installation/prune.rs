@@ -208,10 +208,21 @@ fn protected(prefix: &Path, commit: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn remove(prefix: &Path, version: &mut Version) -> Result<(), String> {
     protected(prefix, &version.commit)?;
     version.tree.recheck()?;
+    move_to_quarantine(prefix, version)?;
+    let mut removed = 0;
+    let result = remove_contents(prefix, version, &mut removed);
+    result.map_err(|reason| {
+        format!(
+            "{reason}; {removed} files removed from {}; rerun `grapt update --prune` to resume",
+            super::display_path(&version.path)
+        )
+    })
+}
+
+fn move_to_quarantine(prefix: &Path, version: &mut Version) -> Result<(), String> {
     if !version.quarantine {
         let quarantine = prefix
             .join("versions")
@@ -239,82 +250,71 @@ fn remove(prefix: &Path, version: &mut Version) -> Result<(), String> {
         version.quarantine = true;
         io::sync_directory(&prefix.join("versions"))?;
     }
+    Ok(())
+}
+
+fn remove_contents(prefix: &Path, version: &Version, removed: &mut usize) -> Result<(), String> {
     let bin = version.path.join("bin");
     let manifest = bin.join("release-manifest.json");
-    let mut removed = 0;
-    let result = (|| {
-        for path in version.tree.files.iter().filter(|path| *path != &manifest) {
-            protected(prefix, &version.commit)?;
-            version.tree.recheck_entry(path)?;
-            std::fs::remove_file(path).map_err(|error| {
-                format!(
-                    "prune cannot remove {}: {:?}",
-                    super::display_path(path),
-                    error.kind()
-                )
-            })?;
-            removed += 1;
-        }
-        // Empty payload directories go before the manifest. After the manifest
-        // is removed, recovery accepts only the empty bin/root skeleton.
-        for path in version
-            .tree
-            .directories
-            .iter()
-            .filter(|path| *path != &bin && *path != &version.path)
-        {
-            protected(prefix, &version.commit)?;
-            version.tree.recheck_entry(path)?;
-            io::sync_directory(path)?;
-            std::fs::remove_dir(path).map_err(|error| {
-                format!(
-                    "prune cannot remove directory {}: {:?}",
-                    super::display_path(path),
-                    error.kind()
-                )
-            })?;
-            io::sync_directory(path.parent().ok_or("prune directory has no parent")?)?;
-        }
-        if version.tree.files.contains(&manifest) {
-            protected(prefix, &version.commit)?;
-            version.tree.recheck_entry(&manifest)?;
-            io::sync_directory(&bin)?;
-            std::fs::remove_file(&manifest).map_err(|error| {
-                format!(
-                    "prune cannot remove manifest {}: {:?}",
-                    super::display_path(&manifest),
-                    error.kind()
-                )
-            })?;
-            removed += 1;
-            io::sync_directory(&bin)?;
-        }
-        for path in version
-            .tree
-            .directories
-            .iter()
-            .filter(|path| *path == &bin || *path == &version.path)
-        {
-            protected(prefix, &version.commit)?;
-            version.tree.recheck_entry(path)?;
-            io::sync_directory(path)?;
-            std::fs::remove_dir(path).map_err(|error| {
-                format!(
-                    "prune cannot remove directory {}: {:?}",
-                    super::display_path(path),
-                    error.kind()
-                )
-            })?;
-            io::sync_directory(path.parent().ok_or("prune directory has no parent")?)?;
-        }
-        Ok::<(), String>(())
-    })();
-    result.map_err(|reason| {
+    for path in version.tree.files.iter().filter(|path| *path != &manifest) {
+        protected(prefix, &version.commit)?;
+        version.tree.recheck_entry(path)?;
+        std::fs::remove_file(path).map_err(|error| {
+            format!(
+                "prune cannot remove {}: {:?}",
+                super::display_path(path),
+                error.kind()
+            )
+        })?;
+        *removed += 1;
+    }
+    // Empty payload directories go before the manifest. After the manifest
+    // is removed, recovery accepts only the empty bin/root skeleton.
+    for path in version
+        .tree
+        .directories
+        .iter()
+        .filter(|path| *path != &bin && *path != &version.path)
+    {
+        remove_empty_directory(prefix, version, path)?;
+    }
+    if version.tree.files.contains(&manifest) {
+        protected(prefix, &version.commit)?;
+        version.tree.recheck_entry(&manifest)?;
+        io::sync_directory(&bin)?;
+        std::fs::remove_file(&manifest).map_err(|error| {
+            format!(
+                "prune cannot remove manifest {}: {:?}",
+                super::display_path(&manifest),
+                error.kind()
+            )
+        })?;
+        *removed += 1;
+        io::sync_directory(&bin)?;
+    }
+    for path in version
+        .tree
+        .directories
+        .iter()
+        .filter(|path| *path == &bin || *path == &version.path)
+    {
+        remove_empty_directory(prefix, version, path)?;
+    }
+    Ok::<(), String>(())
+}
+
+fn remove_empty_directory(prefix: &Path, version: &Version, path: &Path) -> Result<(), String> {
+    protected(prefix, &version.commit)?;
+    version.tree.recheck_entry(path)?;
+    io::sync_directory(path)?;
+    std::fs::remove_dir(path).map_err(|error| {
         format!(
-            "{reason}; {removed} files removed from {}; rerun `grapt update --prune` to resume",
-            super::display_path(&version.path)
+            "prune cannot remove directory {}: {:?}",
+            super::display_path(path),
+            error.kind()
         )
-    })
+    })?;
+    io::sync_directory(path.parent().ok_or("prune directory has no parent")?)
 }
 
 pub(super) fn run(prefix: &Path) -> Result<String, String> {

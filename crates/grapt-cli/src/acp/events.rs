@@ -36,6 +36,161 @@ struct ToolState {
     input: Value,
 }
 
+#[derive(Default)]
+struct PromptEvents {
+    started: bool,
+    assistant: Option<String>,
+    tools: BTreeMap<String, ToolState>,
+    asked: BTreeSet<String>,
+    usage: Option<Value>,
+    quiet_rebinds: u8,
+    delivery: Delivery,
+}
+
+impl PromptEvents {
+    async fn rebind(
+        &mut self,
+        service: &AcpService,
+        state: &AttachedSession,
+        input: &str,
+        events: &mut AdvisoryStream,
+    ) -> Result<Option<Value>, RpcFault> {
+        self.quiet_rebinds = self.quiet_rebinds.saturating_add(1);
+        if self.quiet_rebinds > MAX_QUIET_REBINDS {
+            return Err(RpcFault::internal(format!(
+                "event stream ended {MAX_QUIET_REBINDS} times without progress"
+            )));
+        }
+        *events = service.subscribe().await?;
+        self.delivery.gap();
+        service
+            .pending_permissions(state, &self.tools, &mut self.asked)
+            .await?;
+        if !service
+            .client()
+            .session_active(&state.id)
+            .await
+            .map_err(remote)?
+        {
+            return service
+                .settled_response(state, input, self.usage.take(), &mut self.delivery)
+                .await
+                .map(Some);
+        }
+        // The promotion may have been in the dropped frames; the
+        // Session is still running this prompt.
+        self.started = true;
+        Ok(None)
+    }
+
+    async fn project(
+        &mut self,
+        service: &AcpService,
+        state: &AttachedSession,
+        input: &str,
+        event: &crate::AdvisoryEvent,
+    ) -> Result<Option<Value>, RpcFault> {
+        match event.kind() {
+            "session.step.started" => {
+                self.assistant = event
+                    .data()
+                    .get("assistantMessageID")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+            }
+            "session.text.delta" | "session.reasoning.delta" => {
+                if !self.delivery.had_gap() {
+                    let kind = if event.kind() == "session.text.delta" {
+                        "agent_message_chunk"
+                    } else {
+                        "agent_thought_chunk"
+                    };
+                    let key = Delivery::live_key(event.data(), kind)?;
+                    self.delivery
+                        .send_text(
+                            key,
+                            field(event.data(), "delta")?,
+                            service.chunk(state, event.data(), kind),
+                        )
+                        .await?;
+                }
+            }
+            "session.tool.input.started" => {
+                service
+                    .tool_started(state, event.data(), &mut self.tools, &mut self.delivery)
+                    .await?
+            }
+            "session.tool.called" => {
+                service
+                    .tool_called(state, event.data(), &mut self.tools, &mut self.delivery)
+                    .await?
+            }
+            "session.tool.progress" => {}
+            "session.tool.success" => {
+                service
+                    .tool_succeeded(state, event.data(), &mut self.tools, &mut self.delivery)
+                    .await?
+            }
+            "session.tool.failed" => {
+                service
+                    .tool_failed(state, event.data(), &mut self.tools, &mut self.delivery)
+                    .await?
+            }
+            "session.usage.updated" => self.usage = usage_value(event.data()),
+            "session.execution.succeeded" => {
+                service.backfill(state, input, &mut self.delivery).await?;
+                return service
+                    .terminal_response(
+                        state,
+                        self.assistant.as_deref(),
+                        self.usage.take(),
+                        "end_turn",
+                    )
+                    .await
+                    .map(Some);
+            }
+            "session.execution.interrupted" => {
+                service.backfill(state, input, &mut self.delivery).await?;
+                return Ok(Some(json!({"stopReason": "cancelled", "_meta": {}})));
+            }
+            "session.execution.failed" => {
+                return self.failed(service, state, input, event.data()).await
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    async fn failed(
+        &mut self,
+        service: &AcpService,
+        state: &AttachedSession,
+        input: &str,
+        data: &BTreeMap<String, Value>,
+    ) -> Result<Option<Value>, RpcFault> {
+        service.backfill(state, input, &mut self.delivery).await?;
+        let error_type = data
+            .get("error")
+            .and_then(|value| value.get("type"))
+            .and_then(Value::as_str);
+        if let Some(stop) = failure_stop(error_type) {
+            if stop == "cancelled" {
+                return Ok(Some(json!({"stopReason": stop, "_meta": {}})));
+            }
+            return service
+                .terminal_response(state, self.assistant.as_deref(), self.usage.take(), stop)
+                .await
+                .map(Some);
+        }
+        let error = data
+            .get("error")
+            .and_then(|value| value.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("prompt execution failed");
+        Err(RpcFault::internal(error))
+    }
+}
+
 impl AcpService {
     pub(crate) async fn prompt(&self, params: Value) -> Result<Value, RpcFault> {
         let session = session_id(&params)?;
@@ -80,21 +235,13 @@ impl AcpService {
         Ok(events)
     }
 
-    #[expect(clippy::cognitive_complexity, reason = "legacy")]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     async fn stream_prompt(
         &self,
         state: &AttachedSession,
         input: &str,
         events: &mut AdvisoryStream,
     ) -> Result<Value, RpcFault> {
-        let mut started = false;
-        let mut assistant = None;
-        let mut tools = BTreeMap::<String, ToolState>::new();
-        let mut asked = BTreeSet::<String>::new();
-        let mut usage = None;
-        let mut quiet_rebinds = 0_u8;
-        let mut delivery = Delivery::default();
+        let mut prompt = PromptEvents::default();
         loop {
             let event = match events.next().await {
                 Ok(event) => event,
@@ -106,28 +253,9 @@ impl AcpService {
                     | ApiClientError::Transport(_)
                     | ApiClientError::EventPendingBound { .. },
                 ) => {
-                    quiet_rebinds = quiet_rebinds.saturating_add(1);
-                    if quiet_rebinds > MAX_QUIET_REBINDS {
-                        return Err(RpcFault::internal(format!(
-                            "event stream ended {MAX_QUIET_REBINDS} times without progress"
-                        )));
+                    if let Some(result) = prompt.rebind(self, state, input, events).await? {
+                        return Ok(result);
                     }
-                    *events = self.subscribe().await?;
-                    delivery.gap();
-                    self.pending_permissions(state, &tools, &mut asked).await?;
-                    if !self
-                        .client()
-                        .session_active(&state.id)
-                        .await
-                        .map_err(remote)?
-                    {
-                        return self
-                            .settled_response(state, input, usage, &mut delivery)
-                            .await;
-                    }
-                    // The promotion may have been in the dropped frames; the
-                    // Session is still running this prompt.
-                    started = true;
                     continue;
                 }
                 Err(error) => return Err(remote(error)),
@@ -135,11 +263,11 @@ impl AcpService {
             if event.session_id() != Some(&state.id) {
                 continue;
             }
-            quiet_rebinds = 0;
+            prompt.quiet_rebinds = 0;
             match event.kind() {
                 "permission.asked" => {
-                    if asked.insert(field(event.data(), "id")?.to_owned()) {
-                        self.permission(state, event.data(), &tools).await?;
+                    if prompt.asked.insert(field(event.data(), "id")?.to_owned()) {
+                        self.permission(state, event.data(), &prompt.tools).await?;
                     }
                     continue;
                 }
@@ -150,192 +278,157 @@ impl AcpService {
                 "session.input.promoted"
                     if event.data().get("inputID").and_then(Value::as_str) == Some(input) =>
                 {
-                    if !started {
+                    if !prompt.started {
                         self.mcp_notices(state, input).await?;
                     }
-                    started = true;
+                    prompt.started = true;
                     continue;
                 }
-                _ if !started => continue,
-                "session.step.started" => {
-                    assistant = event
-                        .data()
-                        .get("assistantMessageID")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
-                }
-                "session.text.delta" => {
-                    if !delivery.had_gap() {
-                        let key = Delivery::live_key(event.data(), "agent_message_chunk")?;
-                        delivery
-                            .send_text(
-                                key,
-                                field(event.data(), "delta")?,
-                                self.chunk(state, event.data(), "agent_message_chunk"),
-                            )
-                            .await?;
+                _ if !prompt.started => continue,
+                _ => {
+                    if let Some(result) = prompt.project(self, state, input, &event).await? {
+                        return Ok(result);
                     }
                 }
-                "session.reasoning.delta" => {
-                    if !delivery.had_gap() {
-                        let key = Delivery::live_key(event.data(), "agent_thought_chunk")?;
-                        delivery
-                            .send_text(
-                                key,
-                                field(event.data(), "delta")?,
-                                self.chunk(state, event.data(), "agent_thought_chunk"),
-                            )
-                            .await?;
-                    }
-                }
-                "session.tool.input.started" => {
-                    let call = field(event.data(), "callID")?.to_owned();
-                    let name = field(event.data(), "name")?.to_owned();
-                    tools.insert(
-                        call.clone(),
-                        ToolState {
-                            name: name.clone(),
-                            input: json!({}),
-                        },
-                    );
-                    if delivery.had_gap() || delivery.terminal_sent(&call) {
-                        continue;
-                    }
-                    self.update(
-                        state,
-                        json!({
-                            "sessionUpdate": "tool_call",
-                            "toolCallId": call.clone(),
-                            "title": name,
-                            "kind": tool_kind(&name),
-                            "status": "pending",
-                            "rawInput": {},
-                        }),
-                    )
-                    .await?;
-                    delivery.record_call(&call)?;
-                }
-                "session.tool.called" => {
-                    let call = field(event.data(), "callID")?.to_owned();
-                    let input = event
-                        .data()
-                        .get("input")
-                        .cloned()
-                        .unwrap_or_else(|| json!({}));
-                    let tool = tools.entry(call.clone()).or_insert_with(|| ToolState {
-                        name: "tool".to_owned(),
-                        input: json!({}),
-                    });
-                    tool.input = input.clone();
-                    let name = tool.name.clone();
-                    if delivery.had_gap() || delivery.terminal_sent(&call) {
-                        continue;
-                    }
-                    self.update(
-                        state,
-                        json!({
-                            "sessionUpdate": "tool_call_update",
-                            "toolCallId": call,
-                            "title": name,
-                            "kind": tool_kind(&name),
-                            "status": "in_progress",
-                            "rawInput": input,
-                        }),
-                    )
-                    .await?;
-                }
-                "session.tool.progress" => {}
-                "session.tool.success" => {
-                    let call = field(event.data(), "callID")?.to_owned();
-                    let tool = tools.remove(&call).unwrap_or_default();
-
-                    if delivery.had_gap() || delivery.terminal_sent(&call) {
-                        continue;
-                    }
-                    if delivery.claim_sync(&call)? {
-                        self.sync_edited_files(state, event.data()).await?;
-                    }
-                    self.update(
-                        state,
-                        json!({
-                            "sessionUpdate": "tool_call_update",
-                            "toolCallId": call.clone(),
-                            "title": tool.name,
-                            "kind": tool_kind(&tool.name),
-                            "status": "completed",
-                            "content": tool_content(event.data().get("content")),
-                            "rawInput": tool.input,
-                            "rawOutput": {"metadata": event.data().get("metadata").cloned().unwrap_or_else(|| json!({}))},
-                        }),
-                    )
-                    .await?;
-                    delivery.record_terminal(&call)?;
-                }
-                "session.tool.failed" => {
-                    let call = field(event.data(), "callID")?.to_owned();
-                    let tool = tools.remove(&call).unwrap_or_default();
-                    let message = event
-                        .data()
-                        .get("error")
-                        .and_then(|value| value.get("message"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("Tool failed");
-                    if delivery.had_gap() || delivery.terminal_sent(&call) {
-                        continue;
-                    }
-                    self.update(
-                        state,
-                        json!({
-                            "sessionUpdate": "tool_call_update",
-                            "toolCallId": call.clone(),
-                            "title": tool.name,
-                            "kind": tool_kind(&tool.name),
-                            "status": "failed",
-                            "content": [{"type":"content","content":{"type":"text","text":message}}],
-                            "rawInput": tool.input,
-                            "rawOutput": {"error": message},
-                        }),
-                    )
-                    .await?;
-                    delivery.record_terminal(&call)?;
-                }
-                "session.usage.updated" => usage = usage_value(event.data()),
-                "session.execution.succeeded" => {
-                    self.backfill(state, input, &mut delivery).await?;
-                    return self
-                        .terminal_response(state, assistant.as_deref(), usage, "end_turn")
-                        .await;
-                }
-                "session.execution.interrupted" => {
-                    self.backfill(state, input, &mut delivery).await?;
-                    return Ok(json!({"stopReason": "cancelled", "_meta": {}}));
-                }
-                "session.execution.failed" => {
-                    self.backfill(state, input, &mut delivery).await?;
-                    let error_type = event
-                        .data()
-                        .get("error")
-                        .and_then(|value| value.get("type"))
-                        .and_then(Value::as_str);
-                    if let Some(stop) = failure_stop(error_type) {
-                        if stop == "cancelled" {
-                            return Ok(json!({"stopReason": stop, "_meta": {}}));
-                        }
-                        return self
-                            .terminal_response(state, assistant.as_deref(), usage, stop)
-                            .await;
-                    }
-                    let error = event
-                        .data()
-                        .get("error")
-                        .and_then(|value| value.get("message"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("prompt execution failed");
-                    return Err(RpcFault::internal(error));
-                }
-                _ => {}
             }
         }
+    }
+
+    async fn tool_started(
+        &self,
+        state: &AttachedSession,
+        data: &BTreeMap<String, Value>,
+        tools: &mut BTreeMap<String, ToolState>,
+        delivery: &mut Delivery,
+    ) -> Result<(), RpcFault> {
+        let call = field(data, "callID")?.to_owned();
+        let name = field(data, "name")?.to_owned();
+        tools.insert(
+            call.clone(),
+            ToolState {
+                name: name.clone(),
+                input: json!({}),
+            },
+        );
+        if delivery.had_gap() || delivery.terminal_sent(&call) {
+            return Ok(());
+        }
+        self.update(
+            state,
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": call.clone(),
+                "title": name,
+                "kind": tool_kind(&name),
+                "status": "pending",
+                "rawInput": {},
+            }),
+        )
+        .await?;
+        delivery.record_call(&call)?;
+        Ok(())
+    }
+
+    async fn tool_called(
+        &self,
+        state: &AttachedSession,
+        data: &BTreeMap<String, Value>,
+        tools: &mut BTreeMap<String, ToolState>,
+        delivery: &mut Delivery,
+    ) -> Result<(), RpcFault> {
+        let call = field(data, "callID")?.to_owned();
+        let input = data.get("input").cloned().unwrap_or_else(|| json!({}));
+        let tool = tools.entry(call.clone()).or_insert_with(|| ToolState {
+            name: "tool".to_owned(),
+            input: json!({}),
+        });
+        tool.input = input.clone();
+        let name = tool.name.clone();
+        if delivery.had_gap() || delivery.terminal_sent(&call) {
+            return Ok(());
+        }
+        self.update(
+            state,
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": call,
+                "title": name,
+                "kind": tool_kind(&name),
+                "status": "in_progress",
+                "rawInput": input,
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn tool_succeeded(
+        &self,
+        state: &AttachedSession,
+        data: &BTreeMap<String, Value>,
+        tools: &mut BTreeMap<String, ToolState>,
+        delivery: &mut Delivery,
+    ) -> Result<(), RpcFault> {
+        let call = field(data, "callID")?.to_owned();
+        let tool = tools.remove(&call).unwrap_or_default();
+
+        if delivery.had_gap() || delivery.terminal_sent(&call) {
+            return Ok(());
+        }
+        if delivery.claim_sync(&call)? {
+            self.sync_edited_files(state, data).await?;
+        }
+        self.update(
+            state,
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": call.clone(),
+                "title": tool.name,
+                "kind": tool_kind(&tool.name),
+                "status": "completed",
+                "content": tool_content(data.get("content")),
+                "rawInput": tool.input,
+                "rawOutput": {"metadata": data.get("metadata").cloned().unwrap_or_else(|| json!({}))},
+            }),
+        )
+        .await?;
+        delivery.record_terminal(&call)?;
+        Ok(())
+    }
+
+    async fn tool_failed(
+        &self,
+        state: &AttachedSession,
+        data: &BTreeMap<String, Value>,
+        tools: &mut BTreeMap<String, ToolState>,
+        delivery: &mut Delivery,
+    ) -> Result<(), RpcFault> {
+        let call = field(data, "callID")?.to_owned();
+        let tool = tools.remove(&call).unwrap_or_default();
+        let message = data
+            .get("error")
+            .and_then(|value| value.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("Tool failed");
+        if delivery.had_gap() || delivery.terminal_sent(&call) {
+            return Ok(());
+        }
+        self.update(
+            state,
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": call.clone(),
+                "title": tool.name,
+                "kind": tool_kind(&tool.name),
+                "status": "failed",
+                "content": [{"type":"content","content":{"type":"text","text":message}}],
+                "rawInput": tool.input,
+                "rawOutput": {"error": message},
+            }),
+        )
+        .await?;
+        delivery.record_terminal(&call)?;
+        Ok(())
     }
 
     /// Asks the client about pending permissions a dropped stream never
