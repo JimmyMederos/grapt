@@ -24,7 +24,7 @@ impl Catalog {
                 .iter()
                 .map(|r| {
                     (
-                        crate::actions::command_name(r),
+                        crate::action_spec::command_name(r),
                         r.unavailable.as_ref().map_or_else(
                             || r.description.clone(),
                             |reason| format!("unavailable: {reason}"),
@@ -40,11 +40,11 @@ impl Catalog {
 pub struct Completion {
     catalog: Catalog,
     query: Option<String>,
-    dismissed: Option<String>,
+    pub(crate) dismissed: Option<String>,
     matches: Vec<(String, String)>,
     selected: usize,
     enabled: bool,
-    requested: bool,
+    pub(crate) requested: bool,
 }
 pub(crate) const BUILTINS: &[(&str, &str)] = &[
     ("palette", "Search native actions and commands"),
@@ -98,7 +98,7 @@ pub(crate) const BUILTINS: &[(&str, &str)] = &[
 pub fn builtin(name: &str) -> bool {
     name == "mcps"
         || BUILTINS.iter().any(|(known, _)| name == *known)
-        || crate::actions::ALIASES
+        || crate::action_spec::ALIASES
             .iter()
             .any(|(alias, _)| name == *alias)
 }
@@ -109,28 +109,6 @@ impl Completion {
             .iter()
             .map(|(name, description)| (name.as_str(), description.as_str()))
     }
-    /// Ordinary drafts do not need the workspace command catalog. Request it
-    /// once each time slash input opens, including paste and recall. This
-    /// also rescans files when native filesystem watching is unavailable.
-    pub fn request_catalog(
-        &mut self,
-        text: &str,
-        backend: &crate::backend::Backend,
-    ) -> Result<(), String> {
-        let text = text.trim_start();
-        let opening = text.starts_with('/')
-            && !text.starts_with("//")
-            && self.dismissed.as_deref() != text.strip_prefix('/');
-        if !opening {
-            self.requested = false;
-        }
-        if !self.requested && opening {
-            crate::send(backend, crate::backend::Command::Commands)?;
-            self.requested = true;
-        }
-        Ok(())
-    }
-
     pub fn catalog(&mut self, catalog: Catalog) -> bool {
         if self.catalog == catalog {
             return false;
@@ -165,7 +143,7 @@ impl Completion {
             .iter()
             .copied()
             .chain(
-                crate::actions::ALIASES
+                crate::action_spec::ALIASES
                     .iter()
                     .map(|(alias, target)| (*alias, *target)),
             )
@@ -180,7 +158,7 @@ impl Completion {
                 && !self.matches.iter().any(|(n, _)| n == name)
                 && self.matches.len() < 64
             {
-                let description = crate::actions::ALIASES
+                let description = crate::action_spec::ALIASES
                     .iter()
                     .find(|(alias, _)| *alias == name)
                     .map(|(_, target)| format!("Alias for /{target}"))
@@ -332,28 +310,28 @@ mod routing_tests {
         };
         let mut popup = Completion::default();
         for text in ["", "ordinary draft", "//literal", "  //literal"] {
-            popup.request_catalog(text, &backend)?;
+            crate::ui_ops::slash::request_catalog(&mut popup, text, &backend)?;
             assert!(receiver.try_recv().is_err());
         }
         crate::burst(&backend)?;
-        popup.request_catalog("/", &backend)?;
+        crate::ui_ops::slash::request_catalog(&mut popup, "/", &backend)?;
         let rest = crate::after_burst(&receiver)?;
         assert!(matches!(rest[..], [crate::backend::Command::Commands]));
-        popup.request_catalog("", &backend)?;
-        popup.request_catalog("  /review changes", &backend)?;
+        crate::ui_ops::slash::request_catalog(&mut popup, "", &backend)?;
+        crate::ui_ops::slash::request_catalog(&mut popup, "  /review changes", &backend)?;
         assert!(matches!(
             receiver.try_recv(),
             Ok(crate::backend::Command::Commands)
         ));
         for text in ["/review", "/commands", "/other"] {
-            popup.request_catalog(text, &backend)?;
+            crate::ui_ops::slash::request_catalog(&mut popup, text, &backend)?;
             assert!(
                 receiver.try_recv().is_err(),
                 "request once while completion stays open"
             );
         }
-        popup.request_catalog("", &backend)?;
-        popup.request_catalog("/", &backend)?;
+        crate::ui_ops::slash::request_catalog(&mut popup, "", &backend)?;
+        crate::ui_ops::slash::request_catalog(&mut popup, "/", &backend)?;
         assert!(matches!(
             receiver.try_recv(),
             Ok(crate::backend::Command::Commands)
@@ -362,9 +340,9 @@ mod routing_tests {
         assert!(popup
             .key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
             .is_some());
-        popup.request_catalog("/", &backend)?;
+        crate::ui_ops::slash::request_catalog(&mut popup, "/", &backend)?;
         assert!(receiver.try_recv().is_err());
-        popup.request_catalog("/h", &backend)?;
+        crate::ui_ops::slash::request_catalog(&mut popup, "/h", &backend)?;
         assert!(matches!(
             receiver.try_recv(),
             Ok(crate::backend::Command::Commands)

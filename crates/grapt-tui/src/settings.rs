@@ -2,9 +2,7 @@
 // at bb64b894fd67158be0f874872e6d7bfe717e7368. Modified for typed native
 // settings, bounded search and immediate effects only after a successful save.
 mod preferences;
-use crate::ui::Ui;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use grapt_tui_transcript::palette::Palette;
+pub(crate) use grapt_tui_transcript::palette::Palette;
 pub use preferences::{Preferences, Values};
 use ratatui::{
     layout::Rect,
@@ -13,14 +11,14 @@ use ratatui::{
     Frame,
 };
 #[derive(Clone, Copy)]
-enum Setting {
+pub(crate) enum Setting {
     Theme,
     Notifications,
     Copy,
     Wheel,
 }
 impl Setting {
-    fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Theme => "Color mode",
             Self::Notifications => "Notifications",
@@ -44,7 +42,7 @@ impl Setting {
             Self::Wheel => format!("{} rows", v.wheel_rows),
         }
     }
-    fn change(self, v: &mut Values, backwards: bool) {
+    pub(crate) fn change(self, v: &mut Values, backwards: bool) {
         match self {
             Self::Theme => v.light = !v.light,
             Self::Notifications => v.notifications = !v.notifications,
@@ -66,18 +64,18 @@ fn on_off(on: bool) -> &'static str {
         "Off"
     }
 }
-enum Notice {
+pub(crate) enum Notice {
     Saved(&'static str),
     Failed(String),
 }
 #[derive(Default)]
 pub struct Picker {
-    query: String,
-    cursor: usize,
-    notice: Option<Notice>,
+    pub(crate) query: String,
+    pub(crate) cursor: usize,
+    pub(crate) notice: Option<Notice>,
 }
 impl Picker {
-    fn entries(&self) -> Vec<Setting> {
+    pub(crate) fn entries(&self) -> Vec<Setting> {
         let query = self.query.to_lowercase();
         [
             Setting::Theme,
@@ -161,59 +159,6 @@ impl Picker {
             },
         );
     }
-}
-pub fn key(key: KeyEvent, ui: &mut Ui) {
-    let Some(mut picker) = ui.settings.take() else {
-        return;
-    };
-    match key.code {
-        KeyCode::Esc => return,
-        KeyCode::Up => picker.cursor = picker.cursor.saturating_sub(1),
-        KeyCode::Down => {
-            picker.cursor = (picker.cursor + 1).min(picker.entries().len().saturating_sub(1))
-        }
-        KeyCode::Home => picker.cursor = 0,
-        KeyCode::End => picker.cursor = picker.entries().len().saturating_sub(1),
-        KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
-            picker.query.clear();
-            picker.cursor = 0;
-        }
-        KeyCode::Enter | KeyCode::Left | KeyCode::Right if key.modifiers.is_empty() => {
-            if let Some(setting) = picker.entries().get(picker.cursor) {
-                let mut values = ui.preferences.values;
-                if matches!(setting, Setting::Theme) {
-                    values.light = ui.palette.light;
-                }
-                setting.change(&mut values, key.code == KeyCode::Left);
-                match ui.preferences.save(values) {
-                    Ok(()) => {
-                        if matches!(setting, Setting::Theme) {
-                            ui.palette = Palette::new(values.light);
-                        }
-                        picker.notice = Some(Notice::Saved(setting.title()));
-                    }
-                    Err(error) => {
-                        picker.notice = Some(Notice::Failed(
-                            grapt_tui_transcript::markdown::literal(&error),
-                        ))
-                    }
-                }
-            }
-        }
-        KeyCode::Backspace => {
-            picker.query.pop();
-            picker.cursor = 0;
-        }
-        KeyCode::Char(ch)
-            if !key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-        {
-            picker.paste(&ch.to_string())
-        }
-        _ => {}
-    }
-    ui.settings = Some(picker);
 }
 #[cfg(test)]
 mod tests;

@@ -1,5 +1,5 @@
 //! Coalesce scroll intent once per frame; one page request may be outstanding.
-use crate::backend::CommandId;
+use crate::ids::CommandId;
 use grapt_client::client::HistoryMove;
 use grapt_tui_transcript::transcript::Transcript;
 

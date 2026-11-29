@@ -396,7 +396,7 @@ fn permission_footer_preserves_quit_confirmation_and_stop_feedback() -> Result {
     for (millis, confirmed) in [(0, false), (1, true)] {
         let now = std::time::Duration::from_millis(millis);
         assert_eq!(
-            crate::quit::key(
+            crate::ui_ops::quit::key(
                 KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
                 &mut ui,
                 &backend,
@@ -405,7 +405,7 @@ fn permission_footer_preserves_quit_confirmation_and_stop_feedback() -> Result {
             Some(confirmed)
         );
         let reply = if confirmed {
-            ui.quit.request(&backend, now)?;
+            crate::ui_ops::quit::request(&mut ui.quit, &backend, now)?;
             let Some(reply) = backend.updates.take_quits().pop() else {
                 panic!("session stop request absent")
             };
@@ -417,9 +417,12 @@ fn permission_footer_preserves_quit_confirmation_and_stop_feedback() -> Result {
         assert!(crate::chrome::footer(&ui, 80)[0].starts_with(hint));
         assert!(ui.permission.is_some());
         if let Some(reply) = reply {
-            assert!(ui.quit.poll(&backend, now).is_none());
+            assert!(crate::ui_ops::quit::poll(&mut ui.quit, &backend, now).is_none());
             reply.send(Ok(()))?;
-            assert!(matches!(ui.quit.poll(&backend, now), Some(Ok(()))));
+            assert!(matches!(
+                crate::ui_ops::quit::poll(&mut ui.quit, &backend, now),
+                Some(Ok(()))
+            ));
         }
     }
     assert!(!ui.quit.waiting());

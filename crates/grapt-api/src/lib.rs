@@ -59,6 +59,7 @@ mod event_stream;
 pub mod host;
 pub mod http1;
 pub mod limits;
+mod principal;
 pub mod product_health;
 pub mod router;
 mod stream;

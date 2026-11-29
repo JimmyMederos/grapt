@@ -345,7 +345,7 @@ fn review_ledger_send_second_producer_and_panic_quit_mint_one_identity_sequence(
         updates: Handoff::default(),
         wake,
     };
-    crate::send(&backend, Command::Models)?;
+    crate::backend::send(&backend, Command::Models)?;
     let other = backend
         .updates
         .envelope(Command::SessionSearch("other producer".into()));

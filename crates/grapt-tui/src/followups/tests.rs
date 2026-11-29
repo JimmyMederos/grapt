@@ -1,4 +1,11 @@
 use super::*;
+use crate::{
+    backend::{Backend, Command},
+    keys,
+    ui::Ui,
+    ui_ops::followups::advance,
+};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::sync::mpsc;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -266,7 +273,7 @@ fn review_ids_followup_custody_only_matches_its_send_identity() -> TestResult {
     let (owner, Command::Followup(_)) = received.try_envelope()? else {
         return Err("expected follow-up".into());
     };
-    let other = crate::send_tracked(&backend, Command::Submit("/status".into()))?;
+    let other = crate::backend::send_tracked(&backend, Command::Submit("/status".into()))?;
     assert_ne!(owner, other);
     let revision = ui.followups.revision();
     assert!(!ui.followups.acknowledge(other, Custody::Accepted));

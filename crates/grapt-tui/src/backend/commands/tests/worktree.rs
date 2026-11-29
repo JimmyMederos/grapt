@@ -570,7 +570,7 @@ fn worktree_failures_and_navigation_never_replay_mutations() -> TestResult {
     ui.session_update(client.selected().cloned(), false);
     // The result is already published when input requests a newer selection.
     let mut published = Some(done);
-    ui.select_view(&backend, next_session.clone())?;
+    crate::ui_ops::views::select_view(&mut ui, &backend, next_session.clone())?;
     let (selection, crate::backend::Command::Select(_)) = received.try_envelope()? else {
         return Err("selection request".into());
     };

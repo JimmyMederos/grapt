@@ -4,7 +4,7 @@ error[E0624]: associated function `mint` is private
 11 |     let _forged = VerifiedSubject::mint(todo!(), todo!());
    |                                    ^^^^ private associated function
    |
-  ::: src/auth.rs
+  ::: src/principal.rs
    |
    |     fn mint(subject: SubjectId, policy: AuthenticationPolicyVersion) -> Self {
    |     ------------------------------------------------------------------------ private associated function defined here

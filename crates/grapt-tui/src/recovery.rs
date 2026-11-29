@@ -1,12 +1,11 @@
 //! Apache-2.0, Copyright 2025 OpenAI.
 //! Modified by Grapt: normalized retry/failure banner with no replay policy.
+pub use crate::failed_draft::FailedDraft;
 use crate::ui::Ui;
 use grapt_client::cells::ellipsize_words as ellipsize;
 #[cfg(test)]
 use grapt_client::{cells, projection::feedback::Feedback};
 use grapt_tui_transcript::markdown::literal;
-mod draft;
-pub use draft::FailedDraft;
 
 fn routine_status(status: &str) -> bool {
     matches!(
@@ -18,11 +17,11 @@ fn routine_status(status: &str) -> bool {
 pub fn rows(ui: &Ui, width: usize) -> Vec<String> {
     let (title, message, action) = match &ui.feedback {
         Some(feedback) => feedback.banner(
-            !crate::keys::draft(ui).is_empty(),
+            !crate::ui::draft(ui).is_empty(),
             ui.transcript.latest_is_automated(),
         ),
         None if !routine_status(&ui.status) => (
-            if crate::keys::draft(ui).is_empty() {
+            if crate::ui::draft(ui).is_empty() {
                 "Service notice"
             } else {
                 "Service notice · draft kept"

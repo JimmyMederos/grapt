@@ -1,13 +1,6 @@
 //! Local follow-ups restore pending input.
 // Copyright 2025 OpenAI. Modified for bounded Session ownership and explicit custody.
-use crate::{
-    backend::{Command, CommandId},
-    images::Settlement,
-    keys, send_tracked,
-    ui::Ui,
-    Backend,
-};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crate::ids::CommandId;
 use grapt_api::u3a::PromptInputFileAttachmentDto;
 use grapt_client::{
     wire::{MessageWireId, SessionWireId},
@@ -33,7 +26,7 @@ pub enum Custody {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum State {
+pub(crate) enum State {
     Ready,
     Sending,
     Unconfirmed,
@@ -45,14 +38,14 @@ enum State {
 /// from nothing, so it cannot correlate a result: a sent draft is matched only
 /// by the `CommandId` its send returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DraftKey(u64);
+pub(crate) struct DraftKey(u64);
 
-struct Draft {
-    key: DraftKey,
+pub(crate) struct Draft {
+    pub(crate) key: DraftKey,
     /// The command that carried this draft, once it was sent.
     sent: Option<CommandId>,
-    request: Request,
-    state: State,
+    pub(crate) request: Request,
+    pub(crate) state: State,
     after: Option<MessageWireId>,
 }
 
@@ -137,7 +130,7 @@ impl Queue {
         }
     }
 
-    fn enqueue(
+    pub(crate) fn enqueue(
         &mut self,
         text: String,
         files: Vec<PromptInputFileAttachmentDto>,
@@ -188,27 +181,27 @@ impl Queue {
         Ok(())
     }
 
-    fn latest(&self) -> Option<&Draft> {
+    pub(crate) fn latest(&self) -> Option<&Draft> {
         self.entries
             .iter()
             .rev()
             .find(|draft| Some(&draft.request.session) == self.selected.as_ref())
     }
 
-    fn remove(&mut self, key: DraftKey) {
+    pub(crate) fn remove(&mut self, key: DraftKey) {
         self.entries.retain(|draft| draft.key != key);
         self.revision = self.revision.wrapping_add(1);
     }
 
     /// The draft `key` went out as command `id`.
-    fn sent(&mut self, key: DraftKey, id: CommandId) {
+    pub(crate) fn sent(&mut self, key: DraftKey, id: CommandId) {
         if let Some(draft) = self.entries.iter_mut().find(|draft| draft.key == key) {
             draft.sent = Some(id);
         }
     }
 
     /// The draft `key` could not be handed to the backend: hold it paused.
-    fn refuse(&mut self, key: DraftKey) {
+    pub(crate) fn refuse(&mut self, key: DraftKey) {
         if let Some(draft) = self.entries.iter_mut().find(|draft| draft.key == key) {
             draft.state = State::Paused;
             self.revision = self.revision.wrapping_add(1);
@@ -235,7 +228,7 @@ impl Queue {
         true
     }
 
-    fn next(&mut self) -> Option<(DraftKey, Request)> {
+    pub(crate) fn next(&mut self) -> Option<(DraftKey, Request)> {
         if !self.connected
             || self
                 .entries
@@ -307,84 +300,6 @@ impl Queue {
             .map(|line| grapt_client::cells::cut(&line, width))
             .collect()
     }
-}
-
-pub fn key(key: KeyEvent, ui: &mut Ui) -> bool {
-    if key.code == KeyCode::Tab && key.modifiers.is_empty() {
-        if !ui.running() {
-            return false;
-        }
-        let text = keys::draft(ui);
-        if !ui.prompt_ready || ui.pending.is_some() || ui.views.loading() {
-            ui.status = "Wait for the current submission; draft kept".into();
-        } else if text.trim_start().starts_with('/') {
-            ui.status = "Enter runs slash commands; Tab queues a plain prompt".into();
-        } else if !text.is_empty() && !grapt_tui_transcript::prompt::valid_prompt(&text) {
-            ui.status =
-                "Prompt is empty, too large or contains unsupported controls; draft kept".into();
-        } else if !text.trim().is_empty() || ui.images.len() > 0 {
-            match ui.images.submission(text.clone()) {
-                Ok(prompt) => match ui.followups.enqueue(text.clone(), prompt.files) {
-                    Ok(()) => {
-                        ui.images.settle_local(Settlement::Accepted);
-                        ui.recall.replace_if_unchanged(&text, "", &mut ui.composer);
-                        ui.status = "Follow-up queued; current work continues".into();
-                    }
-                    Err(error) => {
-                        ui.images.settle_local(Settlement::Rejected);
-                        ui.status = error.into();
-                    }
-                },
-                Err(error) => ui.status = error.into(),
-            }
-        }
-        return true;
-    }
-    if key.modifiers != KeyModifiers::ALT || !matches!(key.code, KeyCode::Up | KeyCode::Delete) {
-        return false;
-    }
-    let Some(draft) = ui.followups.latest() else {
-        return false;
-    };
-    if matches!(draft.state, State::Sending | State::Unconfirmed) {
-        ui.status = "Submission started; use Alt+R to resolve an unconfirmed follow-up".into();
-        return true;
-    }
-    let (draft_key, request) = (draft.key, draft.request.clone());
-    if key.code == KeyCode::Up {
-        if !keys::draft(ui).is_empty() || ui.images.len() > 0 || ui.pending.is_some() {
-            ui.status = "Keep or clear the current draft before editing a queued follow-up".into();
-            return true;
-        }
-        if let Err(error) = ui.images.restore(request.files) {
-            ui.status = error.into();
-            return true;
-        }
-        ui.composer.insert_str(request.text);
-        ui.recall.edited();
-        ui.status = "Follow-up returned to the draft; Tab queues it again".into();
-    } else {
-        ui.status = "Queued follow-up cancelled".into();
-    }
-    ui.followups.remove(draft_key);
-    true
-}
-
-pub fn advance(ui: &mut Ui, backend: &Backend) -> bool {
-    if !ui.prompt_ready || ui.pending.is_some() || ui.views.loading() || ui.quit.waiting() {
-        return false;
-    }
-    let Some((key, request)) = ui.followups.next() else {
-        return false;
-    };
-    match send_tracked(backend, Command::Followup(request)) {
-        Ok(id) => ui.followups.sent(key, id),
-        Err(error) => {
-            ui.followups.refuse(key);
-            ui.status = error;
-        }
-    }
-    true
 }
 
 #[cfg(test)]

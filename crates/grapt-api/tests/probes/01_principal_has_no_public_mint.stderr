@@ -4,7 +4,7 @@ error[E0624]: associated function `mint` is private
 15 |       let _forged = AuthenticatedSeatPrincipal::mint(todo!(), todo!(), todo!(), todo!());
    |                                                 ^^^^ private associated function
    |
-  ::: src/auth.rs
+  ::: src/principal.rs
    |
    | /     pub(crate) fn mint(
    | |         subject: VerifiedSubject,

@@ -1,7 +1,7 @@
 use crate::{bridge::Bridge, config::Config};
 use grapt_client::{
     wire::{PermissionReplyChoice, SessionWireId, Spelled},
-    Bounds, Client, PermissionAsk, SessionSummary, Slice,
+    Bounds, Client, PermissionAsk, SessionSummary,
 };
 use std::sync::{
     atomic::Ordering,
@@ -75,14 +75,7 @@ pub struct Selection {
     pub id: SessionWireId,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Agent {
-    pub display_name: Option<String>,
-    pub context: Context,
-    pub row: SessionSummary,
-    pub status: String,
-    pub current: bool,
-}
+pub use crate::ids::Agent;
 
 pub struct Backend {
     /// Unbounded: only human-originated commands queue here. The one command
@@ -90,6 +83,34 @@ pub struct Backend {
     pub commands: Sender<(CommandId, Command)>,
     pub updates: Handoff,
     pub wake: SyncSender<()>,
+}
+
+/// Hand a human-originated command to the backend. It never waits and never
+/// drops: the intake is unbounded, and its depth shows with the footer's lag.
+pub fn send(backend: &Backend, command: Command) -> Result<(), String> {
+    send_tracked(backend, command).map(|_| ())
+}
+
+/// Ask the backend to quit. Quit never queues behind other commands.
+pub fn request_quit(backend: &Backend, reply: QuitReply) -> Result<(), String> {
+    backend.updates.request_quit(reply)?;
+    if let Err(mpsc::TrySendError::Disconnected(())) = backend.wake.try_send(()) {
+        return Err("Service worker stopped; draft kept".to_owned());
+    }
+    Ok(())
+}
+
+/// As `send`, returning the identity minted for the command, by which its
+/// results are matched when they come back.
+pub fn send_tracked(backend: &Backend, command: Command) -> Result<CommandId, String> {
+    backend.updates.handed();
+    let (id, command) = backend.updates.envelope(command);
+    if backend.commands.send((id, command)).is_err() {
+        backend.updates.received();
+        return Err("Service worker stopped; draft kept".to_owned());
+    }
+    let _ = backend.wake.try_send(());
+    Ok(id)
 }
 
 impl Backend {

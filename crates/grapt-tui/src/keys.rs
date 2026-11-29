@@ -1,7 +1,7 @@
 //! Input routing keeps overlays separate from draft edits and service commands.
 use crate::{
     backend::{Backend, Command},
-    send, subagents,
+    send,
     ui::Ui,
     MAX_DRAFT,
 };
@@ -29,9 +29,8 @@ pub(super) fn edits_composer(key: event::KeyEvent) -> bool {
     }
 }
 
-pub(super) fn draft(ui: &Ui) -> String {
-    ui.composer.lines().join("\n")
-}
+pub(super) use crate::ui::draft;
+pub(super) use crate::ui_ops::paste::paste;
 
 #[cfg(test)]
 pub(super) fn handle_key(
@@ -142,7 +141,7 @@ pub(super) fn handle_at(
         }
         return Ok(false);
     }
-    let context = crate::keybindings::context(ui);
+    let context = crate::ui_ops::keybindings::context(ui);
     if context == crate::keybindings::Context::Questions
         && key.code == KeyCode::F(6)
         && key.modifiers.is_empty()
@@ -170,7 +169,7 @@ pub(super) fn handle_at(
         return Ok(false);
     }
     if ui.settings.is_some() {
-        crate::settings::key(key, ui);
+        crate::ui_ops::settings::key(key, ui);
         return Ok(false);
     }
     if !ui.forms.focused {
@@ -256,7 +255,7 @@ pub(super) fn handle_at(
         return Ok(false);
     }
     if ui.picker.is_some() {
-        return crate::sessions::handle(key, ui, backend, now);
+        return crate::ui_ops::sessions::handle(key, ui, backend, now);
     }
     if action == Some(crate::actions::Action::Questions) {
         return crate::actions::run(crate::actions::Action::Questions, ui, backend);
@@ -285,7 +284,7 @@ pub(super) fn handle_at(
     if ui.mentions_enabled() && ui.images.key(key, ui.composer.cursor() == (0, 0)) {
         return Ok(false);
     }
-    if subagents::key(key, ui, backend) {
+    if crate::ui_ops::subagents::key(key, ui, backend) {
         return Ok(false);
     }
     if !ui.recall.searching()
@@ -330,7 +329,7 @@ pub(super) fn handle_at(
     {
         return crate::actions::run(crate::actions::Action::Help, ui, backend);
     }
-    if crate::sending::key(key, ui) || crate::followups::key(key, ui) {
+    if crate::ui_ops::sending::key(key, ui) || crate::ui_ops::followups::key(key, ui) {
         return Ok(false);
     }
     let control = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -429,7 +428,7 @@ pub(super) fn handle_at(
                     "Restoring saved choices; draft kept".into()
                 };
             } else if ui.images.len() == 0 {
-                crate::sending::enter(ui, backend, text);
+                crate::ui_ops::sending::enter(ui, backend, text);
             } else if ui.pending.is_some() || ui.sending.busy() {
                 // Images stay with their draft until earlier submissions settle.
                 ui.status = "Wait for the current submission to send images; draft kept".into();
@@ -441,7 +440,7 @@ pub(super) fn handle_at(
                         return Ok(false);
                     }
                 };
-                match crate::send_tracked(backend, command) {
+                match crate::backend::send_tracked(backend, command) {
                     Ok(id) => {
                         ui.images.sent(id);
                         if crate::backend::commands::submits_prompt(&text) {
@@ -475,79 +474,11 @@ pub(super) fn history_request(
     backend: &Backend,
     movement: grapt_client::client::HistoryMove,
 ) {
-    match crate::send_tracked(backend, Command::Browse(movement)) {
+    match crate::backend::send_tracked(backend, Command::Browse(movement)) {
         Ok(id) => ui.navigation.sent(id),
         Err(error) => {
             ui.navigation.failed();
             ui.status = error;
         }
-    }
-}
-
-pub(super) fn paste(text: &str, ui: &mut Ui) -> bool {
-    if ui.permission.is_none() && !ui.connect.visible() {
-        if let Some(picker) = &mut ui.settings {
-            picker.paste(text);
-            return false;
-        }
-    }
-    if let Some(picker) = &mut ui.command_palette {
-        picker.paste(text);
-        return false;
-    }
-    if ui.connect.visible() && ui.permission.is_none() {
-        ui.connect.paste(text);
-        return false;
-    }
-    ui.transcript.clear_tool_focus();
-    ui.launch.cancel();
-    ui.command_notice = None;
-    if ui.permission.is_some()
-        || ui.usage_pane.is_some()
-        || ui.command_pane.is_some()
-        || ui.grants_pane.is_some()
-        || ui.agent_picker.is_some()
-    {
-        return false;
-    }
-    if let Some(picker) = &mut ui.models {
-        if !picker.pending && !picker.insert(text) {
-            ui.status = "Model search is too long".into();
-        }
-        return false;
-    }
-    if let Some(picker) = &mut ui.picker {
-        if !picker.insert(text, &ui.agents, &ui.session_pins) {
-            ui.status = "Session search is too long".into();
-        }
-        return false;
-    }
-    if ui.forms.focused {
-        ui.forms.paste(text);
-        return false;
-    }
-    if ui.recall.searching() {
-        ui.recall.paste(text, &mut ui.composer);
-        return false;
-    }
-    if let Some(path) = crate::images::pasted_path(text) {
-        ui.clipboard.request(crate::clipboard::Action::PastedPath {
-            path,
-            text: text.into(),
-        });
-        ui.status = "Reading image…".into();
-        return true;
-    }
-    insert_paste(text, ui)
-}
-
-pub(super) fn insert_paste(text: &str, ui: &mut Ui) -> bool {
-    if draft(ui).len().saturating_add(text.len()) <= MAX_DRAFT {
-        ui.composer.insert_str(text);
-        ui.recall.edited();
-        true
-    } else {
-        ui.status = "Draft exceeds 64 KiB; paste refused".into();
-        false
     }
 }

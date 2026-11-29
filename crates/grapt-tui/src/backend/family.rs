@@ -2,18 +2,7 @@
 use super::*;
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Context {
-    pub used: Option<u64>,
-    pub capacity: Option<u64>,
-    pub error: Option<String>,
-}
-
-#[derive(Debug)]
-pub struct Preview {
-    pub session: SessionWireId,
-    pub rows: Vec<Slice>,
-}
+pub use crate::ids::{Context, Preview};
 
 struct Entry {
     aggregate: Option<u64>,

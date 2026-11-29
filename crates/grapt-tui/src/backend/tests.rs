@@ -192,7 +192,7 @@ fn selected_activity_derivation_routes_escape_without_touching_a_hidden_session_
         assert_eq!(ui.pending.as_deref(), Some("uncertain original"));
     }
     assert_eq!(
-        crate::quit::key(
+        crate::ui_ops::quit::key(
             KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
             &mut ui,
             &backend,

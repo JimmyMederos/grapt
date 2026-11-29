@@ -387,7 +387,7 @@ impl Fixture {
     }
     pub fn barrier(&self) -> Result {
         let (reply, received) = mpsc::sync_channel(1);
-        crate::request_quit(&self.backend, reply)?;
+        crate::backend::request_quit(&self.backend, reply)?;
         received.recv_timeout(Duration::from_secs(2))??;
         Ok(())
     }

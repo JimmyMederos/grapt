@@ -1,4 +1,5 @@
 //! Candidate R: an isolated frontend; never an alternate engine or authority.
+mod action_spec;
 mod actions;
 mod activity;
 mod agents;
@@ -14,9 +15,11 @@ mod config;
 mod connect;
 mod console;
 mod editor;
+mod failed_draft;
 mod followups;
 mod gap_notice;
 mod grants;
+mod ids;
 mod images;
 mod input_bytes;
 mod keybindings;
@@ -54,12 +57,15 @@ mod tests;
 #[cfg(test)]
 mod transcript_tests;
 mod ui;
+mod ui_ops;
 mod usage;
 mod views;
 #[cfg(windows)]
 mod windows_input;
 
-use backend::{Backend, Command};
+#[cfg(test)]
+use backend::Command;
+use backend::{send, Backend};
 use config::Config;
 #[cfg(not(windows))]
 use crossterm::event::EnableMouseCapture;
@@ -148,7 +154,7 @@ fn terminal_lost(
     // The terminal is gone: restoration would only try to write to it, so the
     // close marks it unavailable before asking for the stop.
     access.close();
-    ui.quit.close_console(backend, elapsed);
+    crate::ui_ops::quit::close_console(&mut ui.quit, backend, elapsed);
 }
 
 /// Asks for the deliberate stop if the loop unwinds without one.
@@ -187,35 +193,6 @@ impl Drop for PanicClose {
     }
 }
 
-/// Ask the backend to quit. Quit never queues behind other commands.
-fn request_quit(backend: &Backend, reply: backend::QuitReply) -> Result<(), String> {
-    backend.updates.request_quit(reply)?;
-    // A stopped loop dropped its wake; nothing will read the request.
-    if let Err(mpsc::TrySendError::Disconnected(())) = backend.wake.try_send(()) {
-        return Err("Service worker stopped; draft kept".to_owned());
-    }
-    Ok(())
-}
-
-/// Hand a human-originated command to the backend. It never waits and never
-/// drops: the intake is unbounded, and its depth shows with the footer's lag.
-fn send(backend: &Backend, command: Command) -> Result<(), String> {
-    send_tracked(backend, command).map(|_| ())
-}
-
-/// As `send`, returning the identity minted for the command, by which its
-/// results are matched when they come back.
-fn send_tracked(backend: &Backend, command: Command) -> Result<backend::CommandId, String> {
-    backend.updates.handed();
-    let (id, command) = backend.updates.envelope(command);
-    if backend.commands.send((id, command)).is_err() {
-        backend.updates.received();
-        return Err("Service worker stopped; draft kept".to_owned());
-    }
-    let _ = backend.wake.try_send(());
-    Ok(id)
-}
-
 /// Apply one view's results in the order they settled. For a session the UI
 /// no longer shows, only what always applied there still does: submissions
 /// settle, a safety notice is deferred, and session messages land.
@@ -225,7 +202,7 @@ fn deliver(ui: &mut Ui, settled: Vec<backend::Settled>, current: bool) -> bool {
     for backend::Settled { outcome, .. } in settled {
         dirty |= match outcome {
             Outcome::Submission(text, accepted, human) => {
-                sending::submission(ui, (text, accepted, human), current)
+                crate::ui_ops::sending::submission(ui, (text, accepted, human), current)
             }
             Outcome::Command(done) if current => ui.publish_command_result(Some(done)),
             Outcome::Command(done) => ui.defer_safety(done),
@@ -234,7 +211,7 @@ fn deliver(ui: &mut Ui, settled: Vec<backend::Settled>, current: bool) -> bool {
             }
             Outcome::Form(reply) if current => ui.forms.reply(reply),
             Outcome::Session(message) => {
-                ui.session_message(message);
+                crate::ui_ops::sessions::session_message(ui, message);
                 true
             }
             Outcome::Model(_) | Outcome::Form(_) | Outcome::Followup(..) | Outcome::Image(..) => {
@@ -351,12 +328,20 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), String> {
         if let Some(event) = console.poll() {
             match event.intent() {
                 crate::console::Intent::Interrupt => {
-                    quit::console_interrupt(&mut ui, &backend, input_started.elapsed());
+                    crate::ui_ops::quit::console_interrupt(
+                        &mut ui,
+                        &backend,
+                        input_started.elapsed(),
+                    );
                 }
                 crate::console::Intent::Close => {
                     access.close();
                     ui.launch.cancel();
-                    ui.quit.close_console(&backend, input_started.elapsed());
+                    crate::ui_ops::quit::close_console(
+                        &mut ui.quit,
+                        &backend,
+                        input_started.elapsed(),
+                    );
                 }
             }
             dirty = true;
@@ -406,10 +391,16 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), String> {
                         ui.selection.clear();
                         other_input = true;
                     }
-                    if let Some(exit) = quit::key(key, &mut ui, &backend, input_started.elapsed()) {
+                    if let Some(exit) =
+                        crate::ui_ops::quit::key(key, &mut ui, &backend, input_started.elapsed())
+                    {
                         ui.chords.cancel();
                         if exit {
-                            if let Err(error) = ui.quit.request(&backend, input_started.elapsed()) {
+                            if let Err(error) = crate::ui_ops::quit::request(
+                                &mut ui.quit,
+                                &backend,
+                                input_started.elapsed(),
+                            ) {
                                 ui.status = error;
                             }
                         }
@@ -435,7 +426,11 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), String> {
                     other_input |= !composer_key;
                     if keys::handle_at(key, &mut ui, &backend, input_started.elapsed())? {
                         ui.launch.cancel();
-                        if let Err(error) = ui.quit.request(&backend, input_started.elapsed()) {
+                        if let Err(error) = crate::ui_ops::quit::request(
+                            &mut ui.quit,
+                            &backend,
+                            input_started.elapsed(),
+                        ) {
                             ui.status = error;
                         }
                     }
@@ -503,20 +498,23 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), String> {
                     }
                     presenter.capture_selection(&mut ui);
                     if let Some(action) = ui.switcher.action.take() {
-                        subagents::perform(&mut ui, &backend, action);
+                        crate::ui_ops::subagents::perform(&mut ui, &backend, action);
                     }
                 }
                 _ => {}
             }
-            dirty |= clipboard.poll(&mut ui, input_started.elapsed());
+            dirty |=
+                crate::ui_ops::clipboard::poll(&mut clipboard, &mut ui, input_started.elapsed());
         }
-        dirty |= clipboard.poll(&mut ui, input_started.elapsed());
+        dirty |= crate::ui_ops::clipboard::poll(&mut clipboard, &mut ui, input_started.elapsed());
         dirty |= ui.transcript.tick_compactions(input_started.elapsed());
-        dirty |= sessions::poll_search(&mut ui, &backend, input_started.elapsed());
+        dirty |= crate::ui_ops::sessions::poll_search(&mut ui, &backend, input_started.elapsed());
         let mention_enabled = ui.mentions_enabled();
         if !ui.quit.closing() && ui.launch.readiness.attached() {
             let draft = keys::draft(&ui);
-            if let Err(error) = ui.slash.request_catalog(&draft, &backend) {
+            if let Err(error) =
+                crate::ui_ops::slash::request_catalog(&mut ui.slash, &draft, &backend)
+            {
                 ui.status = error;
                 dirty = true;
             }
@@ -544,7 +542,7 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), String> {
                 dirty = true;
             }
             if input_drained && input.drained() {
-                dirty |= launch::finish(&mut ui, &backend);
+                dirty |= crate::ui_ops::launch::finish(&mut ui, &backend);
             }
         }
         if !ui.launch.has_intent() {
@@ -698,9 +696,9 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), String> {
         );
         dirty |= ui.heartbeat != heartbeat;
         ui.heartbeat = heartbeat;
-        dirty |= sending::advance(&mut ui, &backend);
-        dirty |= followups::advance(&mut ui, &backend);
-        dirty |= clipboard.poll(&mut ui, input_started.elapsed());
+        dirty |= crate::ui_ops::sending::advance(&mut ui, &backend);
+        dirty |= crate::ui_ops::followups::advance(&mut ui, &backend);
+        dirty |= crate::ui_ops::clipboard::poll(&mut clipboard, &mut ui, input_started.elapsed());
         match ui.transcript.refresh_highlights() {
             Ok(changed) => dirty |= changed,
             Err(error) => {
@@ -709,14 +707,16 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), String> {
             }
         }
         let now = tokio::time::Instant::now();
-        let binding_context = keybindings::context(&ui);
+        let binding_context = crate::ui_ops::keybindings::context(&ui);
         dirty |= ui.chords.expire(
             binding_context,
             now.duration_since(input_started),
             &ui.bindings,
         );
         dirty |= ui.quit.tick(now.duration_since(input_started));
-        if let Some(stopped) = ui.quit.poll(&backend, now.duration_since(input_started)) {
+        if let Some(stopped) =
+            crate::ui_ops::quit::poll(&mut ui.quit, &backend, now.duration_since(input_started))
+        {
             if ui.quit.closing() {
                 // The close is over whichever way it went. A timeout is reported
                 // and the process exits anyway: the service's own close grace

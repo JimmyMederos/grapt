@@ -1,10 +1,6 @@
 //! One startup intent.
 // Copyright 2025 OpenAI. Modified for Grapt's exact-session client and R editor.
-use crate::{
-    backend::{Backend, Command},
-    keys::draft,
-    ui::Ui,
-};
+
 use grapt_client::{wire::SessionWireId, Client, ClientError, Connection};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -34,8 +30,8 @@ impl Readiness {
 #[derive(Default)]
 pub struct Launch {
     pub readiness: Readiness,
-    intent: Option<String>,
-    painted: bool,
+    pub(crate) intent: Option<String>,
+    pub(crate) painted: bool,
 }
 
 impl Launch {
@@ -148,38 +144,6 @@ fn submit_with_origin<C: Connection>(
     } else {
         client.submit_prompt_with_files(text, files)
     }
-}
-
-/// Input is drained before this call. Consume intent before enqueueing the
-/// existing submission command, including when the bounded command queue refuses.
-pub fn finish(ui: &mut Ui, backend: &Backend) -> bool {
-    if !ui.launch.painted || ui.launch.readiness != Readiness::Ready || ui.launch.intent.is_none() {
-        return false;
-    }
-    let Some(text) = ui.launch.intent.take() else {
-        return false;
-    };
-    if ui.permission.is_some()
-        || ui.picker.is_some()
-        || ui.models.is_some()
-        || ui.usage_pane.is_some()
-        || ui.command_pane.is_some()
-        || ui.recall.searching()
-        || ui.pending.is_some()
-        || ui.browsing
-        || !draft(ui).is_empty()
-    {
-        return false;
-    }
-    // Prepared input never occupies the human editor; take() prevents every replay.
-    match crate::send(backend, Command::StartupPrompt(text.clone())) {
-        Ok(()) => {
-            ui.pending = Some(text);
-            ui.status = "Submitting seat startup prompt".into();
-        }
-        Err(error) => ui.status = error,
-    }
-    true
 }
 
 #[cfg(test)]

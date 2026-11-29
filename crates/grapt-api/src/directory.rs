@@ -41,41 +41,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use grapt_types::{AuthenticatedClientId, DeterministicAuthorities, SeatRecipientId};
 
-use crate::auth::{AuthenticatedSeatPrincipal, SubjectId, VerifiedSubject};
 use crate::error::{ApiRefusal, Redacted};
-
-/// Which revision of the mapping is live.
-///
-/// `Copy` and totally ordered so a stale principal can be *described* as older,
-/// but note that ordering is not what authorizes: [`SeatPrincipalDirectory::is_current`]
-/// compares with `==`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct DirectoryGeneration(u64);
-
-impl DirectoryGeneration {
-    /// The generation a freshly configured directory is live at.
-    pub const FIRST: DirectoryGeneration = DirectoryGeneration(1);
-
-    pub fn value(self) -> u64 {
-        self.0
-    }
-
-    /// The next generation. Saturating rather than wrapping: a wrap would make
-    /// an ancient principal current again, which is the exact failure the
-    /// generation exists to prevent.
-    ///
-    /// R1 observation O1 corrects what this note used to claim. Saturation is
-    /// strictly better than wrapping, but it is NOT simply "the safe
-    /// direction": at the `u64` ceiling [`SeatPrincipalDirectory::revoke`] still
-    /// removes the mapping and returns `Ok` while the generation stops
-    /// advancing, so principals already minted stay current — the in-flight
-    /// failure the module note describes. The `resolve` path remains safe
-    /// because the mapping is gone. Reaching it needs 2^64 revocations, so this
-    /// is recorded precisely rather than defended against.
-    fn next(self) -> Self {
-        DirectoryGeneration(self.0.saturating_add(1))
-    }
-}
+pub use crate::principal::DirectoryGeneration;
+use crate::principal::{AuthenticatedSeatPrincipal, SubjectId, VerifiedSubject};
 
 /// A checked positive capacity. There is no `Default`: a bound that can be
 /// omitted is a bound nobody chose.

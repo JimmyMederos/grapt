@@ -1,17 +1,40 @@
 //! Typed selection survives refresh; navigation and engine effects have separate owners.
 // Copyright 2025 OpenAI. Apache-2.0.
 // Modified for server title search, profile pins and acknowledged row management.
-mod manage;
 mod pins;
 mod render;
-use crate::backend::Agent;
+use crate::ids::Agent;
 use crossterm::event::KeyCode;
 use grapt_client::wire::SessionWireId;
 use grapt_client::CatalogReach;
-pub use manage::{handle, poll_search, Message, Request, Search};
 pub use pins::Pins;
 use ratatui_textarea::TextArea;
 use std::time::Duration;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    Rename { id: SessionWireId, title: String },
+    Delete { id: SessionWireId },
+}
+#[derive(Debug)]
+pub struct Search {
+    pub query: String,
+    pub result: Result<Vec<Agent>, String>,
+    /// Whether the server stopped before it could list any match.
+    pub reach: grapt_client::CatalogReach,
+}
+#[derive(Debug)]
+pub enum Message {
+    Search(Search),
+    Unavailable {
+        id: SessionWireId,
+    },
+    Managed {
+        request: Request,
+        result: Result<(), String>,
+        refresh_error: Option<String>,
+    },
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Group {
@@ -157,6 +180,130 @@ impl Picker {
         self.query.clear();
         self.filtered(agents, pins);
     }
+    pub(crate) fn query(&self) -> &str {
+        &self.query
+    }
+    pub(crate) fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub(crate) fn begin_pending(&mut self, request: Request) {
+        self.pending = Some(request);
+    }
+    pub(crate) fn has_edit(&self) -> bool {
+        self.edit.is_some()
+    }
+    pub(crate) fn cancel_edit(&mut self) -> bool {
+        self.edit.take().is_some()
+    }
+    pub(crate) fn confirm_edit(&self) -> Option<Request> {
+        match &self.edit {
+            Some(Edit::Rename { id, input }) if !input.lines()[0].trim().is_empty() => {
+                Some(Request::Rename {
+                    id: id.clone(),
+                    title: input.lines()[0].trim().to_owned(),
+                })
+            }
+            Some(Edit::Delete { id }) => Some(Request::Delete { id: id.clone() }),
+            _ => None,
+        }
+    }
+    pub(crate) fn edit_key(&mut self, key: crossterm::event::KeyEvent) {
+        if let Some(Edit::Rename { input, .. }) = &mut self.edit {
+            if key.code != KeyCode::Enter {
+                let mut edited = input.clone();
+                edited.input(key);
+                if edited.lines().len() == 1
+                    && edited.lines()[0].chars().count() <= 100
+                    && !edited.lines()[0].chars().any(char::is_control)
+                {
+                    *input = edited;
+                }
+            }
+        }
+    }
+    pub(crate) fn toggle_group(&mut self) {
+        self.group = match self.group {
+            Group::Date => Group::Directory,
+            Group::Directory => Group::Date,
+        };
+        self.offset = 0;
+    }
+    pub(crate) fn begin_rename(&mut self, id: SessionWireId, agents: &[Agent], pins: &Pins) {
+        if let Some(row) = self
+            .entries(agents, pins)
+            .into_iter()
+            .find(|a| a.row.id == id)
+        {
+            let mut input = TextArea::new(vec![row.row.title.clone()]);
+            input.select_all();
+            self.edit = Some(Edit::Rename {
+                id,
+                input: Box::new(input),
+            });
+        }
+    }
+    pub(crate) fn begin_delete(&mut self, id: SessionWireId) {
+        self.edit = Some(Edit::Delete { id });
+    }
+    pub(crate) fn poll_search_with(
+        &mut self,
+        now: Duration,
+        send_search: impl FnOnce(String) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let Some(query) = self.search_due(now) else {
+            return Ok(());
+        };
+        match send_search(query.clone()) {
+            Ok(()) => {
+                self.requested = Some(query);
+                Ok(())
+            }
+            Err(error) => {
+                self.changed = now;
+                Err(error)
+            }
+        }
+    }
+    pub(crate) fn remove_unavailable(&mut self, id: &SessionWireId, agents: &[Agent], pins: &Pins) {
+        if let Some(Search {
+            result: Ok(rows), ..
+        }) = &mut self.search
+        {
+            rows.retain(|row| &row.row.id != id);
+        }
+        self.filtered(agents, pins);
+    }
+    pub(crate) fn settle_managed(
+        &mut self,
+        request: &Request,
+        ok: bool,
+        agents: &[Agent],
+        pins: &Pins,
+    ) {
+        if self.pending.as_ref() == Some(request) {
+            self.pending = None;
+            if ok {
+                self.edit = None;
+            }
+        }
+        // A successful deletion cannot remain in a retained search page.
+        if ok {
+            if let Some(Search {
+                result: Ok(rows), ..
+            }) = &mut self.search
+            {
+                match request {
+                    Request::Delete { id } => rows.retain(|a| &a.row.id != id),
+                    Request::Rename { .. } => {}
+                }
+            }
+            if matches!(request, Request::Rename { .. }) {
+                self.search = None;
+                self.requested = None;
+            }
+            self.filtered(agents, pins);
+        }
+    }
     fn filtered(&mut self, agents: &[Agent], pins: &Pins) {
         let selected = self
             .entries(agents, pins)
@@ -180,7 +327,7 @@ impl Picker {
             && now.saturating_sub(self.changed) >= Duration::from_millis(150))
         .then(|| self.query.clone())
     }
-    fn accept_search(&mut self, search: Search, agents: &[Agent], pins: &Pins) {
+    pub(crate) fn accept_search(&mut self, search: Search, agents: &[Agent], pins: &Pins) {
         if search.query == self.query {
             self.search = Some(search);
             self.filtered(agents, pins);

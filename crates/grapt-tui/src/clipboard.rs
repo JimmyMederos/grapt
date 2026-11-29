@@ -46,7 +46,7 @@ impl State {
     pub fn hint(&self) -> Option<&str> {
         self.hint.as_ref().map(|(text, _)| text.as_str())
     }
-    fn notice(&mut self, text: &str, now: Duration) {
+    pub(crate) fn notice(&mut self, text: &str, now: Duration) {
         self.hint = Some((text.into(), now.saturating_add(Duration::from_secs(2))));
     }
     pub fn tick(&mut self, now: Duration) -> bool {
@@ -63,7 +63,7 @@ struct Request {
     epoch: u64,
     action: Action,
 }
-enum Content {
+pub(crate) enum Content {
     Text(String),
     Literal(String),
     Image(crate::images::Attachment, Option<String>),
@@ -111,17 +111,18 @@ impl Worker {
         })
     }
 
-    pub fn poll(&mut self, ui: &mut crate::ui::Ui, now: Duration) -> bool {
-        let mut changed = ui.clipboard.tick(now);
-        if self.pasting
-            && ((!ui.mentions_enabled()
-                && !(ui.connect.accepts_input() && ui.permission.is_none()))
-                || ui.quit.waiting())
-        {
+    pub(crate) fn poll_with(
+        &mut self,
+        state: &mut State,
+        can_paste: bool,
+        now: Duration,
+        mut apply: impl FnMut(&mut State, Content),
+    ) -> bool {
+        let mut changed = state.tick(now);
+        if self.pasting && !can_paste {
             self.pasting = false;
-            ui.clipboard.epoch = ui.clipboard.epoch.saturating_add(1);
-            ui.clipboard
-                .notice("Paste cancelled: composer is not active", now);
+            state.epoch = state.epoch.saturating_add(1);
+            state.notice("Paste cancelled: composer is not active", now);
             changed = true;
         }
         let reply = match self.replies.try_recv() {
@@ -129,7 +130,7 @@ impl Worker {
             Err(mpsc::TryRecvError::Disconnected) if self.busy => {
                 self.busy = false;
                 self.pasting = false;
-                ui.clipboard.notice("Clipboard unavailable", now);
+                state.notice("Clipboard unavailable", now);
                 changed = true;
                 None
             }
@@ -138,55 +139,19 @@ impl Worker {
         if let Some(reply) = reply {
             self.busy = false;
             self.pasting = false;
-            if reply.epoch == ui.clipboard.epoch {
+            if reply.epoch == state.epoch {
                 match reply.result {
-                    Ok(None) => ui.clipboard.notice("Copied", now),
-                    Ok(Some(content))
-                        if (ui.mentions_enabled()
-                            || (ui.connect.accepts_input() && ui.permission.is_none()))
-                            && !ui.quit.waiting() =>
-                    {
-                        match content {
-                            Content::Text(text) => {
-                                crate::keys::paste(&text, ui);
-                            }
-                            Content::Literal(text) => {
-                                if ui.connect.visible() {
-                                    ui.connect.paste(&text);
-                                } else {
-                                    crate::keys::insert_paste(&text, ui);
-                                }
-                            }
-                            Content::Image(_, _) if ui.connect.visible() => {
-                                ui.clipboard.notice("Paste a text credential here", now)
-                            }
-                            Content::Image(image, draft) => match ui.images.add(image) {
-                                Ok(()) => {
-                                    if let Some(draft) = draft {
-                                        ui.recall.replace_if_unchanged(
-                                            &draft,
-                                            "",
-                                            &mut ui.composer,
-                                        );
-                                    }
-                                    ui.clipboard
-                                        .notice("Image attached; Up at start selects it", now);
-                                }
-                                Err(error) => ui.clipboard.notice(error, now),
-                            },
-                        }
-                    }
-                    Ok(Some(_)) => ui
-                        .clipboard
-                        .notice("Paste cancelled: composer is not active", now),
-                    Err(error) => ui.clipboard.notice(&error, now),
+                    Ok(None) => state.notice("Copied", now),
+                    Ok(Some(content)) if can_paste => apply(state, content),
+                    Ok(Some(_)) => state.notice("Paste cancelled: composer is not active", now),
+                    Err(error) => state.notice(&error, now),
                 }
                 changed = true;
             }
         }
-        if let Some(action) = ui.clipboard.take_request() {
+        if let Some(action) = state.take_request() {
             if self.busy {
-                ui.clipboard.notice("Clipboard busy; try again", now);
+                state.notice("Clipboard busy; try again", now);
             } else {
                 self.pasting = matches!(
                     &action,
@@ -195,7 +160,7 @@ impl Worker {
                 if self
                     .requests
                     .try_send(Request {
-                        epoch: ui.clipboard.epoch,
+                        epoch: state.epoch,
                         action,
                     })
                     .is_ok()
@@ -203,7 +168,7 @@ impl Worker {
                     self.busy = true;
                 } else {
                     self.pasting = false;
-                    ui.clipboard.notice("Clipboard unavailable", now);
+                    state.notice("Clipboard unavailable", now);
                 }
             }
             changed = true;
@@ -344,7 +309,7 @@ mod tests {
         let Some(Content::Literal(text)) = platform.perform(action)? else {
             return Err("failed path lost original paste".into());
         };
-        assert!(crate::keys::insert_paste(&text, &mut ui));
+        assert!(crate::ui_ops::paste::insert_paste(&text, &mut ui));
         assert_eq!(crate::keys::draft(&ui), format!("{prose}{missing}"));
         assert!(platform
             .perform(Action::Attach {

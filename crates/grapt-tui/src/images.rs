@@ -79,8 +79,8 @@ pub struct Images {
     serial: u64,
     revision: u64,
     /// The submitted images, and the command that carried them once sent.
-    submitted: Option<(Option<crate::backend::CommandId>, Vec<u64>)>,
-    uncertain: Option<(crate::backend::CommandId, Vec<u64>)>,
+    submitted: Option<(Option<crate::ids::CommandId>, Vec<u64>)>,
+    uncertain: Option<(crate::ids::CommandId, Vec<u64>)>,
     focus: Option<usize>,
     area: Rect,
 }
@@ -129,13 +129,13 @@ impl Images {
         })
     }
     /// The current submission went out as command `id`.
-    pub fn sent(&mut self, id: crate::backend::CommandId) {
+    pub fn sent(&mut self, id: crate::ids::CommandId) {
         if let Some((owner @ None, _)) = &mut self.submitted {
             *owner = Some(id);
         }
     }
     /// Settle the images sent as command `id`; nothing else can match.
-    pub fn settle(&mut self, id: crate::backend::CommandId, result: Settlement) -> bool {
+    pub fn settle(&mut self, id: crate::ids::CommandId, result: Settlement) -> bool {
         let snapshot = if self
             .submitted
             .as_ref()
@@ -167,12 +167,7 @@ impl Images {
             }
         }
     }
-    fn finish(
-        &mut self,
-        id: crate::backend::CommandId,
-        items: Vec<u64>,
-        result: Settlement,
-    ) -> bool {
+    fn finish(&mut self, id: crate::ids::CommandId, items: Vec<u64>, result: Settlement) -> bool {
         match result {
             Settlement::Unconfirmed => {
                 self.uncertain = Some((id, items));

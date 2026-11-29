@@ -1,4 +1,6 @@
 use super::*;
+use crate::{backend::Command, ui_ops::subagents::key};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_client::{wire::session_id, SessionSummary};
 use ratatui::{backend::TestBackend, Terminal};
 

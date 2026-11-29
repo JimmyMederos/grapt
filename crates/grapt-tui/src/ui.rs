@@ -1,5 +1,5 @@
-use crate::backend::Agent;
 use crate::editor::Editor as TextArea;
+use crate::ids::Agent;
 use grapt_client::PermissionAsk;
 use grapt_tui_transcript::{markdown::literal, palette::Palette, transcript::Transcript};
 use ratatui::{
@@ -51,7 +51,7 @@ pub struct Ui {
     /// the notice without waiting for another update.
     pub stream_gap: bool,
     /// The connection from the last backend update, for the heartbeat.
-    pub link: crate::backend::Link,
+    pub link: crate::ids::Link,
     /// The footer's heartbeat, re-read every UI pass from the backend's own
     /// liveness and the connection; empty of any session activity.
     pub heartbeat: String,
@@ -61,7 +61,7 @@ pub struct Ui {
     pub command_notice: Option<String>,
     pub feedback: Option<grapt_client::projection::feedback::Feedback>,
     pub failed_execution: Option<grapt_client::wire::ExecutionWireId>,
-    failed_draft: crate::recovery::FailedDraft,
+    failed_draft: crate::failed_draft::FailedDraft,
     pub usage: grapt_client::view::status::Snapshot,
     pub usage_pane: Option<crate::usage::Pane>,
     pub command_pane: Option<crate::command_pane::Pane>,
@@ -125,7 +125,7 @@ impl Ui {
     pub fn settle_navigation(
         &mut self,
         moves: &[crate::navigation::Move],
-        dropped: &[crate::backend::CommandId],
+        dropped: &[crate::ids::CommandId],
     ) -> bool {
         for movement in moves {
             self.navigation.complete(*movement, &mut self.transcript);
@@ -175,7 +175,7 @@ impl Ui {
             mail_recovery: Default::default(),
             gap_notice: Default::default(),
             stream_gap: false,
-            link: crate::backend::Link::default(),
+            link: crate::ids::Link::default(),
             heartbeat: String::new(),
             status: "Connecting…".into(),
             directory: None,
@@ -286,7 +286,7 @@ impl Ui {
     /// Selection fencing must discard stale state, not a prior effect warning.
     pub fn accept_selection_update(
         &mut self,
-        ticket: Option<crate::backend::CommandId>,
+        ticket: Option<crate::ids::CommandId>,
         commands: &mut [Option<crate::backend::commands::Completion>],
     ) -> bool {
         let current = self.views.accept(ticket);
@@ -838,6 +838,20 @@ fn center(area: Rect, width: u16, height: u16) -> Rect {
         y: area.y + (area.height - h) / 2,
         width: w,
         height: h,
+    }
+}
+
+pub(crate) fn draft(ui: &Ui) -> String {
+    ui.composer.lines().join("\n")
+}
+
+impl Ui {
+    /// Keep scroll intent until the authoritative history replaces the cached tail.
+    pub fn advance_history(&mut self) -> Option<grapt_client::client::HistoryMove> {
+        if self.views.loading() {
+            return None;
+        }
+        self.navigation.advance(&mut self.transcript)
     }
 }
 

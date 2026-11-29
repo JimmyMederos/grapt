@@ -1373,9 +1373,6 @@
     "crates/grapt-tui/src/present/tests.rs": {
       "fn cached_stream_frames_match_full_frames_through_metadata_and_overlay_changes :: clippy::too_many_lines": 1
     },
-    "crates/grapt-tui/src/sessions/manage.rs": {
-      "fn handle :: clippy::too_many_lines": 1
-    },
     "crates/grapt-tui/src/sessions/render.rs": {
       "impl Picker::fn draw :: clippy::too_many_lines": 1
     },

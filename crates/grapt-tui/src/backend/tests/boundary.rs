@@ -158,7 +158,7 @@ fn review_boundary_accepts_and_accounts_for_commands_without_a_draining_backend(
         wake,
     };
     for index in 0..100 {
-        crate::send(&backend, Command::SessionSearch(format!("query-{index}")))?;
+        crate::backend::send(&backend, Command::SessionSearch(format!("query-{index}")))?;
     }
     assert_eq!(backend.updates.intake(), 100);
     for index in 0..100 {
@@ -171,7 +171,7 @@ fn review_boundary_accepts_and_accounts_for_commands_without_a_draining_backend(
     assert_eq!(backend.updates.intake(), 0);
     assert!(received.try_recv().is_err());
     drop(received);
-    assert!(crate::send(&backend, Command::Models).is_err());
+    assert!(crate::backend::send(&backend, Command::Models).is_err());
     assert_eq!(backend.updates.intake(), 0);
     Ok(())
 }
@@ -305,7 +305,7 @@ fn review_boundary_starting_a_long_pass_wakes_a_ui_which_saw_the_loop_waiting() 
     // The UI chose its untimed receive from this same liveness observation.
     assert_eq!(fixture.backend.updates.pass_age(), None);
     let held = fixture.source.lock().map_err(|_| "source lock")?;
-    crate::send(&fixture.backend, Command::SessionSearch("held read".into()))?;
+    crate::backend::send(&fixture.backend, Command::SessionSearch("held read".into()))?;
     until(|| fixture.backend.updates.pass_age().is_some())?;
     let notified = fixture
         .ui_ready

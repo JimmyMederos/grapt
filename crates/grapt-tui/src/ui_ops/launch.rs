@@ -1,0 +1,35 @@
+use crate::backend::{send, Backend, Command};
+use crate::launch::Readiness;
+use crate::ui::{draft, Ui};
+
+/// Input is drained before this call. Consume intent before enqueueing the
+/// existing submission command, including when the bounded command queue refuses.
+pub fn finish(ui: &mut Ui, backend: &Backend) -> bool {
+    if !ui.launch.painted || ui.launch.readiness != Readiness::Ready || ui.launch.intent.is_none() {
+        return false;
+    }
+    let Some(text) = ui.launch.intent.take() else {
+        return false;
+    };
+    if ui.permission.is_some()
+        || ui.picker.is_some()
+        || ui.models.is_some()
+        || ui.usage_pane.is_some()
+        || ui.command_pane.is_some()
+        || ui.recall.searching()
+        || ui.pending.is_some()
+        || ui.browsing
+        || !draft(ui).is_empty()
+    {
+        return false;
+    }
+    // Prepared input never occupies the human editor; take() prevents every replay.
+    match send(backend, Command::StartupPrompt(text.clone())) {
+        Ok(()) => {
+            ui.pending = Some(text);
+            ui.status = "Submitting seat startup prompt".into();
+        }
+        Err(error) => ui.status = error,
+    }
+    true
+}

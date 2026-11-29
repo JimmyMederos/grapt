@@ -68,7 +68,7 @@ pub(super) fn load(root: &Path) -> Result<Bindings, String> {
 pub(super) fn parse(text: &str) -> Result<Bindings, String> {
     let settings: Settings = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let raw = settings.keybindings;
-    if raw.bindings.len() > crate::actions::SPECS.len() {
+    if raw.bindings.len() > crate::action_spec::SPECS.len() {
         return Err("Too many action overrides".into());
     }
     let mut bindings = Bindings::default();
@@ -103,7 +103,7 @@ pub(super) fn parse(text: &str) -> Result<Bindings, String> {
     }
     let explicit: BTreeSet<_> = raw.bindings.keys().cloned().collect();
     for (name, value) in raw.bindings {
-        let action = crate::actions::SPECS
+        let action = crate::action_spec::SPECS
             .iter()
             .find(|spec| spec.action.id() == name)
             .map(|spec| spec.action)

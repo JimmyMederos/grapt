@@ -3,7 +3,7 @@
 // action owners, modal precedence and caller-supplied elapsed time.
 mod config;
 mod stroke;
-use crate::{actions::Action, ui::Ui};
+use crate::action_spec::Action;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::{path::Path, time::Duration};
 use stroke::Stroke;
@@ -32,7 +32,7 @@ pub struct Bindings {
 }
 impl Default for Bindings {
     fn default() -> Self {
-        let mut rows: Vec<_> = crate::actions::SPECS
+        let mut rows: Vec<_> = crate::action_spec::SPECS
             .iter()
             .filter_map(|spec| {
                 Some(Binding {
@@ -147,32 +147,6 @@ impl Context {
         }
     }
 }
-pub fn context(ui: &Ui) -> Context {
-    if ui.permission.is_some() || ui.connect.visible() || ui.settings.is_some() {
-        Context::Exclusive
-    } else if ui.command_palette.is_some() {
-        Context::Palette
-    } else if ui.grants_pane.is_some() {
-        Context::Grants
-    } else if ui.models.is_some() {
-        Context::Models
-    } else if let Some(picker) = &ui.picker {
-        if picker.editing() {
-            Context::Exclusive
-        } else {
-            Context::Sessions
-        }
-    } else if ui.command_pane.is_some() || ui.usage_pane.is_some() || ui.agent_picker.is_some() {
-        Context::Overlay
-    } else if ui.forms.focused {
-        Context::Questions
-    } else if ui.recall.searching() {
-        Context::Recall
-    } else {
-        Context::Main
-    }
-}
-
 #[derive(Default)]
 pub struct Matcher {
     pending: Option<(Stroke, Context, Duration)>,

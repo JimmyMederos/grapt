@@ -97,28 +97,34 @@ fn saved_pins_quick_slots_and_delayed_server_search_preserve_the_composer(
     );
     ui.picker = Some(Picker::new(&ui.agents));
     crate::keys::paste("Remote", &mut ui);
-    poll_search(&mut ui, &backend, std::time::Duration::from_millis(149));
+    crate::ui_ops::sessions::poll_search(&mut ui, &backend, std::time::Duration::from_millis(149));
     assert!(commands.try_recv().is_err());
-    poll_search(&mut ui, &backend, std::time::Duration::from_millis(150));
+    crate::ui_ops::sessions::poll_search(&mut ui, &backend, std::time::Duration::from_millis(150));
     assert!(matches!(commands.try_recv()?, Command::SessionSearch(query) if query == "Remote"));
     let mut remote = ui.agents[0].clone();
     remote.row.id = session_id("ses_remote_search")?;
     remote.row.title = "Remote match".into();
-    ui.session_message(Message::Search(Search {
-        query: "Old".into(),
-        result: Ok(vec![remote.clone()]),
-        reach: grapt_client::CatalogReach::Read,
-    }));
+    crate::ui_ops::sessions::session_message(
+        &mut ui,
+        Message::Search(Search {
+            query: "Old".into(),
+            result: Ok(vec![remote.clone()]),
+            reach: grapt_client::CatalogReach::Read,
+        }),
+    );
     assert!(ui
         .picker
         .as_ref()
         .and_then(|p| p.selected(&ui.agents, &ui.session_pins))
         .is_none());
-    ui.session_message(Message::Search(Search {
-        query: "Remote".into(),
-        result: Ok(vec![remote.clone()]),
-        reach: grapt_client::CatalogReach::Read,
-    }));
+    crate::ui_ops::sessions::session_message(
+        &mut ui,
+        Message::Search(Search {
+            query: "Remote".into(),
+            result: Ok(vec![remote.clone()]),
+            reach: grapt_client::CatalogReach::Read,
+        }),
+    );
     handle_key(
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         &mut ui,
@@ -176,11 +182,14 @@ fn kss_picker_management_requires_confirmation_and_keeps_the_draft_on_refusal(
     assert!(
         matches!(&request, Request::Rename { id: target, title } if target == &id && title == "Renamed")
     );
-    ui.session_message(Message::Managed {
-        request,
-        result: Err("refused".into()),
-        refresh_error: None,
-    });
+    crate::ui_ops::sessions::session_message(
+        &mut ui,
+        Message::Managed {
+            request,
+            result: Err("refused".into()),
+            refresh_error: None,
+        },
+    );
     assert!(ui.session_pins.contains(&id) && ui.agents.iter().any(|row| row.row.id == id));
     handle_key(plain(KeyCode::Esc), &mut ui, &backend)?;
     handle_key(ctrl('d'), &mut ui, &backend)?;
@@ -194,30 +203,40 @@ fn kss_picker_management_requires_confirmation_and_keeps_the_draft_on_refusal(
         commands.try_recv().is_err(),
         "pending confirmation cannot duplicate deletion"
     );
-    ui.select_view(&backend, ui.agents[1].row.id.clone())?;
+    let second_id = ui.agents[1].row.id.clone();
+    crate::ui_ops::views::select_view(&mut ui, &backend, second_id)?;
     let Command::Select(_) = commands.try_recv()? else {
         return Err("newer view missing".into());
     };
     assert!(!ui.accept_selection_update(Some(crate::backend::CommandId::TEST), &mut []));
-    ui.session_message(Message::Managed {
-        request,
-        result: Ok(()),
-        refresh_error: None,
-    });
+    crate::ui_ops::sessions::session_message(
+        &mut ui,
+        Message::Managed {
+            request,
+            result: Ok(()),
+            refresh_error: None,
+        },
+    );
     assert!(!ui.session_pins.contains(&id));
     assert!(ui.agents.iter().all(|row| row.row.id != id));
     let missing = ui.agents[0].clone();
     ui.session_pins.toggle(missing.row.id.clone())?;
     ui.picker = Some(Picker::new(&ui.agents));
     crate::keys::paste(&missing.row.title, &mut ui);
-    ui.session_message(Message::Search(Search {
-        query: missing.row.title.clone(),
-        result: Ok(vec![missing.clone()]),
-        reach: grapt_client::CatalogReach::Read,
-    }));
-    ui.session_message(Message::Unavailable {
-        id: missing.row.id.clone(),
-    });
+    crate::ui_ops::sessions::session_message(
+        &mut ui,
+        Message::Search(Search {
+            query: missing.row.title.clone(),
+            result: Ok(vec![missing.clone()]),
+            reach: grapt_client::CatalogReach::Read,
+        }),
+    );
+    crate::ui_ops::sessions::session_message(
+        &mut ui,
+        Message::Unavailable {
+            id: missing.row.id.clone(),
+        },
+    );
     assert!(!ui.session_pins.contains(&missing.row.id));
     assert!(ui
         .picker

@@ -1,5 +1,8 @@
 use super::*;
-use crate::backend::{Backend, Command};
+use crate::{
+    backend::{Backend, Command},
+    ui::Ui,
+};
 use std::{
     fs,
     path::PathBuf,
@@ -275,7 +278,7 @@ fn fixed_interrupt_and_escape_cancellation_cannot_be_configured_as_actions() -> 
         ui.composer.insert_str("draft");
         let key = KeyEvent::new(KeyCode::Char('c'), modifiers);
         assert_eq!(
-            crate::quit::key(key, &mut ui, &backend, Duration::ZERO),
+            crate::ui_ops::quit::key(key, &mut ui, &backend, Duration::ZERO),
             Some(false)
         );
         assert!(crate::keys::draft(&ui).is_empty());
@@ -313,7 +316,7 @@ fn fixed_interrupt_and_escape_cancellation_cannot_be_configured_as_actions() -> 
         KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT,
     );
     assert_eq!(
-        crate::quit::key(key, &mut ui, &backend, Duration::from_millis(20)),
+        crate::ui_ops::quit::key(key, &mut ui, &backend, Duration::from_millis(20)),
         None
     );
     crate::keys::handle_at(key, &mut ui, &backend, Duration::from_millis(20))?;

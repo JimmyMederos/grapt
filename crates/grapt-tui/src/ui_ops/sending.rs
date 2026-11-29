@@ -1,0 +1,145 @@
+use crate::backend::{send_tracked, Backend, Command};
+use crate::sending::Waiting;
+use crate::ui::{self, Ui};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+/// Enter on a plain-text draft: send it now, or queue it behind the one in flight.
+pub fn enter(ui: &mut Ui, backend: &Backend, text: String) {
+    if text.trim().is_empty() {
+        if ui.sending.resume() {
+            ui.status = "Sending held drafts in order".into();
+        } else if ui.sending.held_elsewhere() {
+            ui.status = "The held draft belongs to another Session; switch back to send it, \
+                         or Alt+Delete discards it"
+                .into();
+        }
+        return;
+    }
+    // Composer commands complete into their own draft, so they keep it in
+    // place until the command settles; only prompts leave the composer.
+    let prompt =
+        !text.trim_start().starts_with('/') && crate::backend::commands::submits_prompt(&text);
+    // Anything in flight or waiting goes first: new text never overtakes it,
+    // or a refused earlier prompt could be resent after a later one.
+    if ui.pending.is_some() || ui.sending.busy() {
+        if !prompt {
+            ui.status = "Wait for the current submission to run a command; draft kept".into();
+            return;
+        }
+        match ui.sending.queue(text.clone()) {
+            Ok(()) => {
+                ui.recall.replace_if_unchanged(&text, "", &mut ui.composer);
+                ui.status = if ui.sending.held {
+                    "Queued behind a held draft; Enter on an empty draft sends them in order"
+                } else {
+                    "Queued; sends after the current submission is confirmed"
+                }
+                .into();
+            }
+            Err(error) => ui.status = error.into(),
+        }
+        return;
+    }
+    match send_tracked(backend, Command::Submit(text.clone())) {
+        Ok(id) if prompt => {
+            ui.navigation
+                .jumped(grapt_client::client::HistoryMove::Latest, id);
+            ui.recall.replace_if_unchanged(&text, "", &mut ui.composer);
+            ui.sending.start(text.clone());
+            ui.pending = Some(text);
+            ui.status = "Submitting".into();
+        }
+        Ok(_) => {
+            ui.pending = Some(text);
+            ui.status = "Running command; draft kept until it completes".into();
+        }
+        Err(error) => ui.status = error,
+    }
+}
+
+/// Alt+Delete discards the held head entry; Alt+Up returns it to an empty
+/// composer for editing. True when the key acted on the held queue.
+pub fn key(key: KeyEvent, ui: &mut Ui) -> bool {
+    if key.modifiers != KeyModifiers::ALT
+        || !matches!(key.code, KeyCode::Up | KeyCode::Delete)
+        || !ui.sending.held
+    {
+        return false;
+    }
+    if key.code == KeyCode::Up && ui.sending.held_elsewhere() {
+        ui.status = "The held draft belongs to another Session; switch back to edit it".into();
+        return true;
+    }
+    if key.code == KeyCode::Up && (!ui::draft(ui).is_empty() || ui.images.len() > 0) {
+        ui.status = "Keep or clear the current draft before editing a held one".into();
+        return true;
+    }
+    let Some(text) = ui.sending.take_held() else {
+        return false;
+    };
+    if key.code == KeyCode::Up {
+        ui.composer.insert_str(text);
+        ui.recall.edited();
+        ui.status = "Held draft returned to the composer; Enter sends it".into();
+    } else {
+        ui.status = match ui.sending.waiting_count() {
+            0 => "Held draft discarded".into(),
+            more => format!(
+                "Held draft discarded; {more} more held · Enter on an empty draft sends them"
+            ),
+        };
+    }
+    true
+}
+
+/// A submission outcome reached the UI, delivered once. Accepted text leaves
+/// recall's draft; refused text waits, held, at the head of the queue. It
+/// never returns into the composer, where new typing would extend it into a
+/// different message. `current` is false when the view has moved on, which
+/// must still settle the outcome or Enter would wait on it forever. True when
+/// the screen changed.
+pub fn submission(
+    ui: &mut Ui,
+    (text, accepted, human): (String, bool, bool),
+    current: bool,
+) -> bool {
+    ui.pending = None;
+    let dirty = accepted
+        && human
+        && if current {
+            ui.submission_accepted(&text)
+        } else {
+            ui.recall.submitted(&text, &mut ui.composer)
+        };
+    if let Some(refused) = ui.sending.settle(&text, accepted) {
+        ui.sending.requeue(refused);
+    }
+    dirty
+}
+
+/// Sends the next queued text once the previous submission is confirmed.
+/// None is sent while a quit waits: it resumes only if the quit is refused.
+pub fn advance(ui: &mut Ui, backend: &Backend) -> bool {
+    if ui.pending.is_some() || !ui.launch.readiness.can_submit() || ui.quit.waiting() {
+        return false;
+    }
+    let Some(text) = ui.sending.next() else {
+        return false;
+    };
+    // Only prompts are queued, and each moves the view to the newest page.
+    match send_tracked(backend, Command::Submit(text.clone())) {
+        Ok(id) => {
+            ui.navigation
+                .jumped(grapt_client::client::HistoryMove::Latest, id);
+            ui.sending.start(text.clone());
+            ui.pending = Some(text);
+            ui.status = "Submitting queued draft".into();
+        }
+        Err(error) => {
+            let session = ui.sending.selected.clone();
+            ui.sending.requeue(Waiting { session, text });
+            ui.status = error;
+        }
+    }
+    true
+}

@@ -1,5 +1,9 @@
 use super::*;
-use crate::keys::{handle_key, paste};
+use crate::{
+    keys::{handle_key, paste},
+    ui::Ui,
+};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::{path::PathBuf, sync::mpsc};
 struct Profile(PathBuf);
 impl Profile {
@@ -48,7 +52,7 @@ fn settings_search_persists_actual_values_and_preserves_the_composer_on_failed_s
         "settings feedback is not service failure"
     );
     assert_eq!(
-        crate::quit::key(
+        crate::ui_ops::quit::key(
             KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
             &mut ui,
             &backend,

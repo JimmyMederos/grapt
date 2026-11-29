@@ -1,0 +1,14 @@
+//! UI/Backend controller operations layered strictly above `ui` and `backend`.
+
+pub mod clipboard;
+pub mod followups;
+pub mod keybindings;
+pub mod launch;
+pub mod paste;
+pub mod quit;
+pub mod sending;
+pub mod sessions;
+pub mod settings;
+pub mod slash;
+pub mod subagents;
+pub mod views;

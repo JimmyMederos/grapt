@@ -28,16 +28,7 @@ pub type QuitReply = SyncSender<Result<(), String>>;
 /// Commands waiting at the backend above this depth are shown with the lag.
 pub const SHOWN_DEPTH: usize = 8;
 
-/// The identity a command carries from the UI's send to its result. Minted
-/// once, by `Handoff::envelope`, and travelling with the command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct CommandId(u64);
-
-#[cfg(test)]
-impl CommandId {
-    /// A fixed identity for tests that drive one owner directly.
-    pub(crate) const TEST: Self = Self(0);
-}
+pub use crate::ids::{CommandId, Link};
 
 #[derive(Clone)]
 pub struct Handoff {
@@ -65,15 +56,6 @@ struct Liveness {
     /// behind it.
     quits: Mutex<Vec<QuitReply>>,
     next_command: AtomicU64,
-}
-
-/// The connection as the footer names it, from the client's own state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Link {
-    #[default]
-    Connected,
-    Reconnecting(Option<u32>),
-    Offline,
 }
 
 impl Default for Handoff {
