@@ -21,9 +21,8 @@
 //! | `10_running_host_not_clone` | one owner stops a host once; asserted through a `T: Clone` bound, not a `.clone()` call |
 //! | `11_raw_router_cannot_start_host` | a bare `axum::Router` — even one unsealed from A's own `ApiRouter` — cannot become the authenticated service |
 //!
-//! H inherits A's principal-forging and non-Serde probes, and L's non-clone
-//! listener probe, by accepted dependency receipt rather than by copying them
-//! into new source.
+//! The location probes check that a fixed port is nonzero and that a bound
+//! listener and an accepted connection each have one owner.
 //!
 //! Probes are split one **error phase** per file, following
 //! `grapt-types/tests/compile_fail.rs`. rustc stops after a name-resolution or
@@ -63,4 +62,5 @@
 fn transport_boundary_seals_are_rejected_by_the_compiler() {
     let t = trybuild::TestCases::new();
     t.compile_fail("tests/probes/*.rs");
+    t.compile_fail("tests/location_probes/*.rs");
 }

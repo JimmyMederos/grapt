@@ -113,8 +113,8 @@ add an edge.
   named use exists". No named use exists. This crate is synchronous domain law
   and `RecipientConnectionRegistry` is owned behind a single `&mut`, so no
   synchronization primitive is reached for.
-* **`grapt-location`** — A opens no socket and names no address. The host lane
-  that consumes a location type adds the edge.
+* **Location** — The authentication code opens no socket and names no
+  address. The location module acquires the listener used by the HTTP host.
 
 `tests/dependency_direction.rs` therefore carries the exact current allowlist
 `["grapt-types"]` rather than L247's permitted superset, so widening is a

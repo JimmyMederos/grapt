@@ -3,6 +3,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use grapt_api::auth_basic::BasicAuthVerifier;
+use grapt_api::location::{
+    BindHost, BindLimits, BindPort, ListenerBindPlan, ListenerBinder, LiteralAddressResolver,
+    MaxBindAttempts, MaxResolvedAddresses,
+};
 use grapt_api::{
     register_dogfood_event_route, register_product_health, register_product_health_with_reconciles,
     ApiHostLimits, ApiRouterBuilder, AuthenticatedApiService, AuthenticationPolicyVersion,
@@ -11,10 +15,6 @@ use grapt_api::{
     MaxRouterModules, ProductHealth, RunningApiHost, SeatDirectoryEntry, SeatPrincipalDirectory,
     SeatTrustBoundary, ShutdownDrainAllowance, StreamWriteAllowance, SubjectId,
     DOGFOOD_NON_SSE_ROUTE_COUNT,
-};
-use grapt_location::{
-    BindHost, BindLimits, BindPort, ListenerBindPlan, ListenerBinder, LiteralAddressResolver,
-    MaxBindAttempts, MaxResolvedAddresses,
 };
 use grapt_service::StopOutcome;
 use grapt_store::{OsRandomIds, SystemClock};
@@ -37,7 +37,7 @@ pub(crate) async fn stop_and_refuse<T>(
     Err(refusal)
 }
 
-pub(crate) async fn bind_loopback() -> Result<grapt_location::BoundListener, ProductRefusal> {
+pub(crate) async fn bind_loopback() -> Result<grapt_api::location::BoundListener, ProductRefusal> {
     let addresses =
         MaxResolvedAddresses::new(1).map_err(|error| ProductRefusal::Bind(error.to_string()))?;
     let attempts =

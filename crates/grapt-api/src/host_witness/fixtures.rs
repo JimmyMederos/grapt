@@ -7,14 +7,14 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::location::{
+    BindHost, BindLimits, BindPort, BoundListener, ListenerBindPlan, ListenerBinder,
+    LiteralAddressResolver, MaxBindAttempts, MaxResolvedAddresses,
+};
 use axum::body::{Body, Bytes};
 use axum::extract::Request as AxumRequest;
 use axum::http::StatusCode;
 use axum::response::Response;
-use grapt_location::{
-    BindHost, BindLimits, BindPort, BoundListener, ListenerBindPlan, ListenerBinder,
-    LiteralAddressResolver, MaxBindAttempts, MaxResolvedAddresses,
-};
 use grapt_types::{
     ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, SeatRecipientId, Timestamp,
 };

@@ -3,7 +3,7 @@
   "run": "python crates/grapt-service/mutations/run.py",
   "prefix": "QD",
   "isolation": "Every mutation is applied inside its own disposable git worktree checked out at the exact candidate commit. No mutant is ever written into the calling worktree, so there is no restore step that could leave a stale build behind.",
-  "scope_note": "`QD` is exclusive to this crate. Four live tokens share the letter Q — `Q` in grapt-runtime, `QA` in grapt-api, `QL` in grapt-location and `QD` here — so the runner selects on a whole-token `re.fullmatch` and `--self-test` proves all four separations. A `str.startswith('Q')` selector would sweep every one of them into a single lane's evidence.",
+  "scope_note": "`QD` is exclusive to this crate. Four live tokens share the letter Q — `Q` in grapt-runtime, `QA` in grapt-api, `QL` in the grapt-api location module and `QD` here — so the runner selects on a whole-token `re.fullmatch` and `--self-test` proves all four separations. A `str.startswith('Q')` selector would sweep every one of them into a single lane's evidence.",
   "mutations": [
     {
       "id": "QD01",

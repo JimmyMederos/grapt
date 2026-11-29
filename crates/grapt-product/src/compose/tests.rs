@@ -55,7 +55,7 @@ struct ListenerWitness {
 }
 
 impl ListenerWitness {
-    fn of(listener: &grapt_location::BoundListener) -> Self {
+    fn of(listener: &grapt_api::location::BoundListener) -> Self {
         let address = listener.receipt().observed();
         Self {
             #[cfg(not(target_os = "linux"))]

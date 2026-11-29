@@ -10,13 +10,14 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU16;
 use std::sync::Arc;
 
-use grapt_location::{
+use grapt_api::location::{
     AdapterUnavailableReason, BindError, BindHost, BindHostName, BindLimits, BindPort,
     BoundListener, DeterministicNameResolver, ListenerBindPlan, ListenerBinder,
     LiteralAddressResolver, MaxBindAttempts, MaxResolvedAddresses, ResolveError,
 };
 use tokio::net::TcpStream;
 
+#[path = "location_support/mod.rs"]
 mod support;
 
 const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -49,7 +50,7 @@ const _CORPUS_OWNERS_EXIST_IN_THIS_TARGET: [fn(); support::OWNED_SCENARIO_COUNT]
 /// carries a test attribute, so a scenario can never be owned by a helper.
 #[test]
 fn the_corpus_owners_are_real_tests_in_this_target() {
-    let source = include_str!("listener_contract.rs");
+    let source = include_str!("location_listener_contract.rs");
     let tests = support::test_function_names(source);
     assert!(
         tests.len() >= support::OWNED_SCENARIO_COUNT,
@@ -192,7 +193,7 @@ async fn a_held_port_is_refused_as_address_in_use_and_its_owner_is_undamaged() {
     // "Undamaged" is proved against the socket, not against the cached receipt:
     // a live listener still completes a TCP connection from its backlog, which
     // it could not do if the refused attempt had disturbed it. Accepting the
-    // connection is the API host's job, not this crate's.
+    // connection is unnecessary to prove the listener is still live.
     match TcpStream::connect(address).await {
         Ok(stream) => drop(stream),
         Err(error) => panic!("the first listener must survive a conflicting bind, got {error}"),
@@ -334,7 +335,7 @@ async fn an_unassignable_address_is_classified_by_kind_not_by_message() {
 
 #[test]
 fn every_classified_kind_is_a_distinct_error() {
-    // The classification is a total function over the kinds this crate names;
+    // The classification is a total function over the kinds the binder names;
     // anything it does not name lands in `Io` carrying its kind rather than
     // being flattened into a nearby variant.
     let address = SocketAddr::new(LOOPBACK, 1);

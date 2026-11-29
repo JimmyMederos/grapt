@@ -42,7 +42,7 @@ use std::sync::Arc;
 use thiserror::Error;
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::config::{
+use super::config::{
     BindHost, BindPort, ListenerBindPlan, NameResolver, ResolveError, ResolvedAddresses,
 };
 
@@ -220,9 +220,7 @@ impl AcceptedConnection {
 
     /// Hands the stream to whatever will serve it.
     ///
-    /// Consumes the connection: the caller that serves the bytes is the owner,
-    /// and this crate keeps no second handle to it. What protocol is spoken
-    /// afterwards is not this crate's concern.
+    /// Consuming the connection gives the caller sole ownership of the stream.
     pub fn into_stream(self) -> TcpStream {
         self.stream
     }
@@ -270,10 +268,7 @@ impl BoundListener {
     /// accepting owner. Nothing here clones, retries, spawns, reads a clock, or
     /// knows what protocol the connection will speak.
     ///
-    /// Exactly one connection, exactly one await. A caller that wants a serving
-    /// loop writes the loop; a loop hidden in here would own a scheduling policy
-    /// this crate has no business holding, and would decide on the caller's
-    /// behalf which failures are worth retrying.
+    /// The caller owns the serving loop and decides which errors to retry.
     pub async fn accept(&self) -> Result<AcceptedConnection, AcceptError> {
         let local = self.receipt.observed();
         let Some(listener) = self.listener.as_ref() else {

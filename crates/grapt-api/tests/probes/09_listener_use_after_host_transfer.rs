@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use grapt_api::{ApiHostLimits, AuthenticatedApiService, DeadlineDriver, PreparedApiHost};
-use grapt_location::BoundListener;
+use grapt_api::location::BoundListener;
 
 fn listener() -> BoundListener {
     unimplemented!("the probe never runs; only its types are checked")

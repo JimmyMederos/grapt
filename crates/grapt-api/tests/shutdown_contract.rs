@@ -8,11 +8,11 @@ mod host_support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use grapt_api::{ApiHostExit, PreparedApiHost, TokioDeadlineDriver};
-use grapt_location::{
+use grapt_api::location::{
     BindHost, BindLimits, BindPort, ListenerBindPlan, ListenerBinder, LiteralAddressResolver,
     MaxBindAttempts, MaxResolvedAddresses,
 };
+use grapt_api::{ApiHostExit, PreparedApiHost, TokioDeadlineDriver};
 use host_support::{limits_with, loopback_listener, production_service, start, RawConnection};
 
 #[tokio::test]

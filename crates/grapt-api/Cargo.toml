@@ -49,10 +49,6 @@ serde_json = { version = "1", features = ["raw_value"] }
 # every name is already present, which is exactly the case here.
 # ---------------------------------------------------------------------------
 
-# The accepted R4H-L listener owner. H consumes `BoundListener` by value and
-# `BoundListener::accept` is the whole seam it needs; H adds no bind intent, DNS,
-# port search or retry policy, and does not edit that crate.
-grapt-location = { path = "../grapt-location" }
 # `server` + `http1` and nothing else. No `http2` and no `client`: H drives one
 # HTTP/1 connection future per admitted socket and is not a client. This is the
 # positive architecture requirement of the preflight, not a size preference —

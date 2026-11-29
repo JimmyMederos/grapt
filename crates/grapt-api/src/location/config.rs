@@ -423,13 +423,7 @@ pub enum ResolveError {
     },
 }
 
-/// The crate's boxed-future seam.
-///
-/// Mirrors the shape already landed at `grapt-runtime::supervisor::BoxFuture`
-/// rather than adding an `async-trait` dependency for one trait. It is
-/// re-declared instead of imported because this foundation must not depend on
-/// `grapt-runtime`: the accepted direction is `grapt-types <- grapt-location
-/// <- grapt-api`, and location-to-runtime is a forbidden back-edge here.
+/// Boxed future returned by the name resolution adapter.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Injected, bounded name resolution.

@@ -19,14 +19,14 @@
 //! while its claim required success.
 //!
 //! Each of those is now a refusal, and each has its own resurrection row in
-//! `mutations/manifest.json` (QL10-QL15) so the refusal is shown to fail rather
+//! `mutations/location/manifest.json` (QL10-QL15) so the refusal is shown to fail rather
 //! than asserted.
 //!
 //! ## How the binding is structural
 //!
-//! `tests/support/mod.rs` is compiled into both this target and
-//! `listener_contract`. This file checks the manifest against that inventory;
-//! `listener_contract` proves the inventory's owners are real functions in
+//! `tests/location_support/mod.rs` is compiled into both this target and
+//! `location_listener_contract`. This file checks the manifest against that inventory;
+//! `location_listener_contract` proves the inventory's owners are real functions in
 //! itself with a `[fn(); N]` array, so renaming one breaks compilation. The
 //! target source is embedded here with `include_str!`, so it cannot vanish, and
 //! owners are recognised by walking test attributes rather than by substring.
@@ -46,21 +46,22 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+#[path = "location_support/mod.rs"]
 mod support;
 
 /// The declared target's source, embedded at compile time. If the file is
 /// deleted or renamed, this target stops compiling.
-const TARGET_SOURCE: &str = include_str!("listener_contract.rs");
+const TARGET_SOURCE: &str = include_str!("location_listener_contract.rs");
 
-#[path = "acceptance_corpus/authoritative_and_basic_negatives.rs"]
+#[path = "location_acceptance_corpus/authoritative_and_basic_negatives.rs"]
 mod authoritative_and_basic_negatives;
-#[path = "acceptance_corpus/fixtures_and_controls.rs"]
+#[path = "location_acceptance_corpus/fixtures_and_controls.rs"]
 mod fixtures_and_controls;
-#[path = "acceptance_corpus/manifest_owner_actions.rs"]
+#[path = "location_acceptance_corpus/manifest_owner_actions.rs"]
 mod manifest_owner_actions;
-#[path = "acceptance_corpus/placeholder_identity_and_hostile_negatives.rs"]
+#[path = "location_acceptance_corpus/placeholder_identity_and_hostile_negatives.rs"]
 mod placeholder_identity_and_hostile_negatives;
-#[path = "acceptance_corpus/typed_nested_semantics.rs"]
+#[path = "location_acceptance_corpus/typed_nested_semantics.rs"]
 mod typed_nested_semantics;
 
 fn require_str(object: &Value, key: &str, context: &str) -> Result<String, String> {

@@ -1,6 +1,6 @@
 //! Session-scoped durable reads and tool formatting for context history pages.
 use super::*;
-use grapt_context::history::{CallRow, ListMetadata, Outcome, Source};
+use crate::context::history::{CallRow, ListMetadata, Outcome, Source};
 use grapt_types::EventSeq;
 
 pub(in crate::dogfood) fn history(
@@ -16,7 +16,7 @@ pub(in crate::dogfood) fn history(
         artifacts,
         session,
     };
-    grapt_context::history::page(&source, call, cursor, offset)
+    crate::context::history::page(&source, call, cursor, offset)
 }
 
 struct SessionHistory<'a> {

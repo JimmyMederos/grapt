@@ -88,14 +88,12 @@ tempfile = { workspace = true }
 grapt-api = { path = "../grapt-api" }
 grapt-artifact = { path = "../grapt-artifact" }
 grapt-config = { path = "../grapt-config" }
-grapt-context = { path = "../grapt-context" }
 grapt-codemode = { path = "../grapt-codemode" }
 grapt-checkpoint = { path = "../grapt-checkpoint" }
 grapt-event = { path = "../grapt-event" }
 grapt-form = { path = "../grapt-form" }
 grapt-inbox = { path = "../grapt-inbox" }
 grapt-instruction = { path = "../grapt-instruction" }
-grapt-location = { path = "../grapt-location" }
 grapt-mail-transport = { path = "../grapt-mail-transport" }
 grapt-mcp = { path = "../grapt-mcp" }
 grapt-web = { path = "../grapt-web" }

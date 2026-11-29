@@ -27,8 +27,8 @@
 //!
 //! # What this crate is not
 //!
-//! Bind intent and listener acquisition remain owned by `grapt-location`; this
-//! crate consumes the transferred listener and owns the bounded HTTP/1 host.
+//! The [`location`] module owns bind intent and listener acquisition. The
+//! bounded HTTP/1 host takes ownership of the acquired listener.
 //! IA0-1R adds exactly one product route, authenticated `GET /api/health`, with
 //! no `/global/health` alias and no second product module. It writes no durable
 //! row, emits no event, and touches no store, mailbox, permission or capability
@@ -60,6 +60,7 @@ mod event_stream;
 pub mod host;
 pub mod http1;
 pub mod limits;
+pub mod location;
 mod principal;
 pub mod product_health;
 pub mod router;

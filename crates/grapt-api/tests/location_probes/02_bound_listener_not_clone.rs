@@ -10,7 +10,7 @@
 // needs no listener value, and deliberately constructs none, so nothing here
 // can fail for an incidental reason such as an unavailable port.
 
-use grapt_location::BoundListener;
+use grapt_api::location::BoundListener;
 
 fn requires_clone<T: Clone>() {}
 

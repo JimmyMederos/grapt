@@ -23,6 +23,7 @@ mod command;
 mod commit_executor;
 mod compose;
 mod compose_host;
+mod context;
 mod diagnostics;
 mod dogfood;
 mod dogfood_application_port;

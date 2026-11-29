@@ -16,7 +16,7 @@ pub(super) struct Scenario {
 
 pub(super) fn repo_root() -> PathBuf {
     let mut root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    // crates/grapt-location -> crates -> repository root
+    // crates/grapt-api -> crates -> repository root
     root.pop();
     root.pop();
     root

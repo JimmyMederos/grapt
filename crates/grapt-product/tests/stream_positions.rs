@@ -4,6 +4,10 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
 
+use grapt_api::location::{
+    BindHost, BindLimits, BindPort, ListenerBindPlan, ListenerBinder, LiteralAddressResolver,
+    MaxBindAttempts, MaxResolvedAddresses,
+};
 use grapt_api::u3a::{
     AggregateIdDto, DogfoodEvent, DtoString, DurableEvent, DurableEventRef, FiniteF64, LiveEvent,
     ServerConnectedEvent, SliceDeltaData, SliceEndedData, SliceStartedData,
@@ -18,10 +22,6 @@ use grapt_api::{
     StreamWriteAllowance, TokioDeadlineDriver, WireId,
 };
 use grapt_client::{Bounds, EventEnvelope, SessionView, SseReader};
-use grapt_location::{
-    BindHost, BindLimits, BindPort, ListenerBindPlan, ListenerBinder, LiteralAddressResolver,
-    MaxBindAttempts, MaxResolvedAddresses,
-};
 use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;

@@ -202,7 +202,7 @@ fn a_fabricated_owner_or_target_is_refused() {
     let elsewhere = corrupt(
         &base,
         support::CORPUS_TEST_TARGET_PATH,
-        "crates/grapt-location/tests/acceptance_corpus.rs",
+        "crates/grapt-api/tests/location_acceptance_corpus.rs",
     );
     assert!(
         check_owners(&parse_or_panic(&elsewhere), TARGET_SOURCE).is_err(),
@@ -214,7 +214,7 @@ fn a_fabricated_owner_or_target_is_refused() {
 fn an_owner_absent_from_the_compiled_target_is_refused() {
     // The manifest and the inventory agree, but the target no longer defines
     // the test. This is the rename case that the compile-time array in
-    // `listener_contract` turns into a build failure; here it is a refusal.
+    // `location_listener_contract` turns into a build failure; here it is a refusal.
     let scenarios = parse_or_panic(&manifest_fixture());
     let hollow_target = "#[tokio::test]\nasync fn something_else() {}\n";
     match check_owners(&scenarios, hollow_target) {

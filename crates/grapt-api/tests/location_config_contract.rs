@@ -6,7 +6,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::num::NonZeroU16;
 
-use grapt_location::{
+use grapt_api::location::{
     AdapterUnavailableReason, BindHost, BindHostName, BindLimits, BindPort,
     DeterministicNameResolver, HostNameError, LimitError, LimitField, ListenerBindPlan,
     LiteralAddressResolver, MaxBindAttempts, MaxResolvedAddresses, NameResolver, ResolveError,

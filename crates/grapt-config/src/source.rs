@@ -372,9 +372,8 @@ impl SourceProbe {
 
 /// Every way a read of one path can fail, classified.
 ///
-/// Classified from [`io::ErrorKind`] and never from operating-system error text,
-/// on `grapt_location`'s precedent: error text is a locale-dependent string
-/// that no caller can match on and that may quote the path.
+/// Classified from [`io::ErrorKind`]. OS error text varies by locale and may
+/// include the path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SourceIoError {
     /// The path does not exist.
@@ -748,8 +747,7 @@ fn capture(
 
 /// The production reader: `std::fs`, bounded.
 ///
-/// Reading a file the CALLER named is not ambient input, which is why this
-/// adapter exists at all where `grapt_location` declined to ship a DNS one.
+/// The caller supplies the file path.
 /// What would be ambient — deriving the start directory from the process's
 /// working directory, or the global slot from an environment variable — is not
 /// here and is not reachable from here.

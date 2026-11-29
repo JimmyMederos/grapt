@@ -147,7 +147,7 @@ impl AcceptSource for CountingAcceptSource {
         &self,
     ) -> Pin<
         Box<
-            dyn Future<Output = Result<grapt_location::AcceptedConnection, AcceptFailure>>
+            dyn Future<Output = Result<crate::location::AcceptedConnection, AcceptFailure>>
                 + Send
                 + '_,
         >,

@@ -16,15 +16,8 @@
 //! `default-features = false` and the minimum resolved feature set, plus the
 //! workspace-idiomatic `thiserror`. Test-only names keep their own list.
 //!
-//! Two names the preflight proposed are deliberately ABSENT from the production
-//! list, because permission to depend is not an instruction to add an edge:
-//!
-//! * `tokio` — §12 admitted it for "bounded synchronization only, no `net`, no
-//!   `rt`, no `macros`, no `time` unless a named use exists". No named use
-//!   exists: this crate is synchronous domain law and its registry is owned
-//!   behind a single `&mut`, so no synchronization primitive is reached for.
-//! * `grapt-location` — A opens no socket and names no address, so it takes no
-//!   location edge. That belongs to the host lane that consumes one.
+//! Tokio supports listener acquisition and the HTTP host. The location
+//! module's socket types stay separate from authentication and routing.
 //!
 //! The ALLOWED sets below are the ruling transcribed. **A dependency added
 //! without amending them turns this gate red**, which is the entire point.
@@ -239,7 +232,6 @@ fn the_ruled_names_themselves_pass_in_their_own_tables() {
                socket2 = { version = \"=0.6.5\", default-features = false, features = [\"all\"] }\n\
                thiserror = \"2\"\n\
                grapt-types = { path = \"../grapt-types\" }\n\
-               grapt-location = { path = \"../grapt-location\" }\n\n\
                [dev-dependencies]\nserde_json = \"1\"\ntoml = \"0.8\"\ntrybuild = \"1.0.120\"\n\
                tokio = \"1\"\n\
                grapt-types = { path = \"../grapt-types\" }\n";

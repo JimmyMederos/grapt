@@ -163,7 +163,7 @@ async fn run_ready_on_listener(
     config: ServiceConfig,
     credential: Credential,
     probe_secret: String,
-    listener: grapt_location::BoundListener,
+    listener: grapt_api::location::BoundListener,
 ) -> Result<LaunchReceipt, ProductRefusal> {
     run_ready_on_listener_inner(
         service_root,
@@ -183,7 +183,7 @@ async fn run_ready_on_listener_inner(
     mut config: ServiceConfig,
     credential: Credential,
     probe_secret: String,
-    listener: grapt_location::BoundListener,
+    listener: grapt_api::location::BoundListener,
     mut dogfood: Option<ServerComposition>,
     (handover, lifetime): (Admission, Lifetime),
 ) -> Result<LaunchReceipt, ProductRefusal> {

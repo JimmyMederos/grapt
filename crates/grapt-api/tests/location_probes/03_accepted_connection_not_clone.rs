@@ -16,7 +16,7 @@
 // fail for an incidental reason such as an unavailable port or a peer that never
 // connects.
 
-use grapt_location::AcceptedConnection;
+use grapt_api::location::AcceptedConnection;
 
 fn requires_clone<T: Clone>() {}
 

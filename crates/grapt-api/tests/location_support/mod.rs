@@ -2,7 +2,7 @@
 //! the code that actually proves it.
 //!
 //! This module is compiled into BOTH `acceptance_corpus` and
-//! `listener_contract`, which is the whole point. The corpus validator checks
+//! `location_listener_contract`, which is the whole point. The corpus validator checks
 //! the manifest against these constants; the declared target proves the named
 //! owners are real functions in itself. Neither binary can drift from the other
 //! without one of them failing, and renaming an owner test breaks compilation
@@ -21,14 +21,14 @@ pub const CORPUS_CONTRACT: &str = "grapt-location-acceptance-corpus/v1";
 pub const CORPUS_SCHEMA_VERSION: u64 = 1;
 pub const CORPUS_ID: &str = "r4-host-auth-foundation";
 pub const CORPUS_LANE: &str = "R4H-L";
-pub const CORPUS_OWNING_CRATE: &str = "grapt-location";
+pub const CORPUS_OWNING_CRATE: &str = "grapt-api";
 pub const CORPUS_ACTIONS_PATH: &str = "actions.jsonl";
 
 /// The one integration-test target allowed to own a scenario in this corpus.
-pub const CORPUS_TEST_TARGET: &str = "listener_contract";
+pub const CORPUS_TEST_TARGET: &str = "location_listener_contract";
 /// The source file that target is compiled from. `tests/NAME.rs` is a cargo
 /// integration-test target named NAME, so these two constants must agree.
-pub const CORPUS_TEST_TARGET_PATH: &str = "crates/grapt-location/tests/listener_contract.rs";
+pub const CORPUS_TEST_TARGET_PATH: &str = "crates/grapt-api/tests/location_listener_contract.rs";
 
 /// Exactly the keys a v1 manifest may carry. Closed: an unknown key is a
 /// refusal, so a later hand can neither smuggle a field past this owner nor

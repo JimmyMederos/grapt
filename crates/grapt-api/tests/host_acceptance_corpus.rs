@@ -486,7 +486,7 @@ fn a_fabricated_contract_identity_is_refused() {
             "another owning crate",
             serde_json::json!({
                 "contract": CONTRACT, "schema_version": 1,
-                "lane": LANE, "owning_crate": "grapt-location"
+                "lane": LANE, "owning_crate": "grapt-product"
             }),
         ),
         (

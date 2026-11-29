@@ -436,8 +436,8 @@ fn the_declared_evidence_files_are_the_lanes_own_tests() {
         assert!(
             scenario
                 .evidence_path
-                .starts_with("crates/grapt-location/tests/"),
-            "scenario {:?} names evidence outside this crate's tests: {:?}",
+                .starts_with("crates/grapt-api/tests/location_"),
+            "scenario {:?} names evidence outside the location tests: {:?}",
             scenario.id,
             scenario.evidence_path
         );

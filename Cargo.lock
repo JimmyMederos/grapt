@@ -1944,7 +1944,6 @@ name = "grapt-api"
 version = "0.1.0"
 dependencies = [
  "axum",
- "grapt-location",
  "grapt-schema",
  "grapt-types",
  "hyper",
@@ -2087,18 +2086,6 @@ name = "grapt-connections-catalog"
 version = "0.1.0"
 
 [[package]]
-name = "grapt-context"
-version = "0.1.0"
-dependencies = [
- "grapt-event",
- "grapt-provider",
- "grapt-session",
- "grapt-types",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "grapt-diagnostics"
 version = "0.1.0"
 dependencies = [
@@ -2164,16 +2151,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.20",
-]
-
-[[package]]
-name = "grapt-location"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "thiserror 2.0.20",
- "tokio",
- "trybuild",
 ]
 
 [[package]]
@@ -2342,14 +2319,12 @@ dependencies = [
  "grapt-codemode",
  "grapt-config",
  "grapt-connections",
- "grapt-context",
  "grapt-diagnostics",
  "grapt-event",
  "grapt-form",
  "grapt-image",
  "grapt-inbox",
  "grapt-instruction",
- "grapt-location",
  "grapt-login",
  "grapt-mail-transport",
  "grapt-mcp",

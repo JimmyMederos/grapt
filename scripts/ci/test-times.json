@@ -1,7 +1,7 @@
 {
   "binaries": {
     "grapt-api": {
-      "total": 11.733000000000004
+      "total": 11.737
     },
     "grapt-api::acceptance_corpus": {
       "total": 0.051
@@ -19,7 +19,7 @@
       "total": 0.027
     },
     "grapt-api::compile_fail": {
-      "total": 49.917
+      "total": 74.276
     },
     "grapt-api::dto_error_contract": {
       "total": 0.056
@@ -32,6 +32,15 @@
     },
     "grapt-api::http1_hostile": {
       "total": 0.07300000000000001
+    },
+    "grapt-api::location_acceptance_corpus": {
+      "total": 0.13600000000000004
+    },
+    "grapt-api::location_config_contract": {
+      "total": 0.05399999999999999
+    },
+    "grapt-api::location_listener_contract": {
+      "total": 0.09700000000000002
     },
     "grapt-api::loss_window": {
       "total": 0.013
@@ -194,21 +203,6 @@
     },
     "grapt-instruction::instruction_service": {
       "total": 0.284
-    },
-    "grapt-location": {
-      "total": 0.004
-    },
-    "grapt-location::acceptance_corpus": {
-      "total": 0.13600000000000004
-    },
-    "grapt-location::compile_fail": {
-      "total": 24.359
-    },
-    "grapt-location::config_contract": {
-      "total": 0.05399999999999999
-    },
-    "grapt-location::listener_contract": {
-      "total": 0.09700000000000002
     },
     "grapt-login": {
       "total": 4.445999999999998

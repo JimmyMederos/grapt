@@ -4,12 +4,12 @@
   "id": "r4-host-auth-foundation",
   "title": "Listener acquisition: fixed bind, ephemeral bind, bind conflict and resolution bound",
   "lane": "R4H-L",
-  "owning_crate": "grapt-location",
+  "owning_crate": "grapt-api",
   "contract_note": "This corpus is NOT one of the two frozen TypeScript-corpus manifest classes. `manifest.schema.json` (full replay) requires initial-state plus api/events/durable/projection/waivers surfaces, and `oracle-receipt-manifest.schema.json` requires a captured durable log, receipt state and waivers. This lane captured none of those, because there is no oracle run to capture: the behaviour is a Rust-only socket boundary. Declaring either schema would name paths that do not exist, which the corpus law forbids. This manifest therefore declares its own bounded contract and is validated by an executable owner inside the crate, not by the TypeScript manifest gate.",
   "law_conformance": {
     "basis": "ratified-law-pack",
     "oracle_status": "not-implemented-in-frozen-typescript-engine",
-    "note": "The frozen TypeScript engine has no listener-acquisition boundary: it owns no typed bind intent, no bind receipt distinguishing requested from observed address, and no resolution bound. Every scenario below is therefore law-conformance evidence for the ratified crate graph row `grapt-location`, not a parity claim against an oracle capture. No oracle commit is named because naming one would assert a comparison that was never run."
+    "note": "The frozen TypeScript engine has no listener-acquisition boundary: it owns no typed bind intent, no bind receipt distinguishing requested from observed address, and no resolution bound. Every scenario below is therefore law-conformance evidence for the `grapt-api::location`, not a parity claim against an oracle capture. No oracle commit is named because naming one would assert a comparison that was never run."
   },
   "law_pack_note": "No `law_pack` receipt is recorded. The nine ordered law sources and the supersession matrix are not present in this repository, so a hash receipt written here could not be verified by this tree's own executable owner. An unverifiable hash block would be exactly the fabricated receipt the frozen-corpus law forbids. Whether this corpus should later carry a law-pack receipt validated from the Grapt tree remains an open decision.",
   "scope": {
@@ -47,8 +47,8 @@
       "title": "A fixed bind receives exactly the port it asked for",
       "claim": "When a plan names a fixed port, the acquired listener is bound to that exact port and the receipt reports the requested host, the requested port and the observed address together. A receipt that reported only one of the two would be useless at the moment it is consulted.",
       "evidence": {
-        "path": "crates/grapt-location/tests/listener_contract.rs",
-        "test_target": "listener_contract",
+        "path": "crates/grapt-api/tests/location_listener_contract.rs",
+        "test_target": "location_listener_contract",
         "test": "a_fixed_loopback_bind_receives_exactly_the_port_it_asked_for"
       }
     },
@@ -57,8 +57,8 @@
       "title": "An ephemeral bind observes a real port and keeps the ephemeral intent",
       "claim": "An ephemeral plan asks the operating system for port zero and the receipt records the non-zero port the system assigned, while the requested port remains ephemeral. The requested and observed fields are separate facts and the receipt never echoes the request in place of the observation.",
       "evidence": {
-        "path": "crates/grapt-location/tests/listener_contract.rs",
-        "test_target": "listener_contract",
+        "path": "crates/grapt-api/tests/location_listener_contract.rs",
+        "test_target": "location_listener_contract",
         "test": "an_ephemeral_bind_observes_a_real_port_and_keeps_the_ephemeral_intent"
       }
     },
@@ -67,8 +67,8 @@
       "title": "A held port is refused as address-in-use and its owner is undamaged",
       "claim": "Binding an address that another listener already holds is refused as a typed address-in-use classification naming that exact address, derived from the error kind rather than from operating-system message text. The holding listener survives the refused attempt, proved by completing a TCP connection to it rather than by re-reading its cached receipt.",
       "evidence": {
-        "path": "crates/grapt-location/tests/listener_contract.rs",
-        "test_target": "listener_contract",
+        "path": "crates/grapt-api/tests/location_listener_contract.rs",
+        "test_target": "location_listener_contract",
         "test": "a_held_port_is_refused_as_address_in_use_and_its_owner_is_undamaged"
       }
     },
@@ -77,8 +77,8 @@
       "title": "A resolution over its bound is refused before any bind is attempted",
       "claim": "When resolution produces more addresses than the plan's declared resolution bound allows, the attempt is refused with a typed too-many-addresses outcome carrying the produced count and the limit. The refusal names the resolution bound rather than any bind outcome, which is what proves nothing was attempted: every candidate in this scenario is loopback, so a single attempted bind would have succeeded and returned a listener instead.",
       "evidence": {
-        "path": "crates/grapt-location/tests/listener_contract.rs",
-        "test_target": "listener_contract",
+        "path": "crates/grapt-api/tests/location_listener_contract.rs",
+        "test_target": "location_listener_contract",
         "test": "a_resolution_over_its_bound_is_refused_before_any_bind_is_attempted"
       }
     }

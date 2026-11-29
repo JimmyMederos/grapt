@@ -8,9 +8,9 @@
 // This probe carries exactly one error phase. The port literal is otherwise
 // perfectly ordinary; the only fault is that zero has no `NonZeroU16`.
 
-use grapt_location::BindPort;
+use grapt_api::location::BindPort;
 
 fn main() {
-    // Asking for "the fixed port zero" — the sentinel this crate refuses to own.
+    // A fixed bind cannot request port zero.
     let _ = BindPort::Fixed(0);
 }

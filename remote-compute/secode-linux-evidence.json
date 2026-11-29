@@ -238,8 +238,6 @@
             "-p",
             "grapt-store",
             "-p",
-            "grapt-location",
-            "-p",
             "grapt-platform",
             "-p",
             "grapt-product",
@@ -596,7 +594,7 @@
     },
     "full-gate": {
       "steps": [
-        {"id": "scoped-fmt", "argv": ["cargo", "+1.97.1", "fmt", "-p", "grapt-provider", "-p", "grapt-runtime", "-p", "grapt-store", "-p", "grapt-location", "-p", "grapt-platform", "-p", "grapt-product", "-p", "grapt-api", "-p", "grapt-service", "-p", "grapt-release", "-p", "grapt-client", "-p", "grapt-cli", "--check"], "timeout_ms": 600000},
+        {"id": "scoped-fmt", "argv": ["cargo", "+1.97.1", "fmt", "-p", "grapt-provider", "-p", "grapt-runtime", "-p", "grapt-store", "-p", "grapt-platform", "-p", "grapt-product", "-p", "grapt-api", "-p", "grapt-service", "-p", "grapt-release", "-p", "grapt-client", "-p", "grapt-cli", "--check"], "timeout_ms": 600000},
         {"id": "workspace-clippy", "argv": ["cargo", "+1.97.1", "clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"], "timeout_ms": 7200000},
         {"id": "workspace-rustdoc", "argv": ["cargo", "+1.97.1", "doc", "--workspace", "--all-features", "--no-deps"], "timeout_ms": 7200000},
         {"id": "workspace-test", "argv": ["cargo", "+1.97.1", "test", "--workspace", "--all-features", "--no-fail-fast"], "timeout_ms": 7200000},
@@ -622,7 +620,7 @@
     },
     "final-composition-battery": {
       "steps": [
-        {"id": "scoped-fmt", "argv": ["cargo", "+1.97.1", "fmt", "-p", "grapt-provider", "-p", "grapt-runtime", "-p", "grapt-store", "-p", "grapt-location", "-p", "grapt-platform", "-p", "grapt-product", "-p", "grapt-api", "-p", "grapt-service", "-p", "grapt-release", "-p", "grapt-client", "-p", "grapt-cli", "--check"], "timeout_ms": 600000},
+        {"id": "scoped-fmt", "argv": ["cargo", "+1.97.1", "fmt", "-p", "grapt-provider", "-p", "grapt-runtime", "-p", "grapt-store", "-p", "grapt-platform", "-p", "grapt-product", "-p", "grapt-api", "-p", "grapt-service", "-p", "grapt-release", "-p", "grapt-client", "-p", "grapt-cli", "--check"], "timeout_ms": 600000},
         {"id": "workspace-clippy", "argv": ["cargo", "+1.97.1", "clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"], "timeout_ms": 7200000},
         {"id": "workspace-rustdoc", "argv": ["cargo", "+1.97.1", "doc", "--workspace", "--all-features", "--no-deps"], "timeout_ms": 7200000},
         {"id": "workspace-test", "argv": ["cargo", "+1.97.1", "test", "--workspace", "--all-features", "--no-fail-fast"], "timeout_ms": 7200000},

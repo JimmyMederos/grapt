@@ -47,7 +47,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use grapt_location::{AcceptError, AcceptedConnection, BoundListener};
+use crate::location::{AcceptError, AcceptedConnection, BoundListener};
 use thiserror::Error;
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
@@ -320,7 +320,7 @@ pub enum ApiHostExit {
 
 /// Where a host's sockets come from.
 ///
-/// Production is the accepted `grapt-location` listener. The trait exists so a
+/// Production uses the owned location listener. The trait exists so a
 /// witness can present one deterministically classified accept failure without
 /// making the operating system produce it — an accept-error policy that could
 /// only be tested by exhausting a real machine's descriptors is a policy nobody
