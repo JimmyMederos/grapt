@@ -104,7 +104,6 @@
  "configs": [
   "grapt-api",
   "grapt-artifact",
-  "grapt-auth-basic",
   "grapt-checkpoint",
   "grapt-cli",
   "grapt-cli:grapt",
@@ -120,7 +119,6 @@
   "grapt-context",
   "grapt-diagnostics",
   "grapt-event",
-  "grapt-fault-harness",
   "grapt-form",
   "grapt-image",
   "grapt-inbox",

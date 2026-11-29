@@ -87,7 +87,6 @@ same-file = { workspace = true }
 tempfile = { workspace = true }
 grapt-api = { path = "../grapt-api" }
 grapt-artifact = { path = "../grapt-artifact" }
-grapt-auth-basic = { path = "../grapt-auth-basic" }
 grapt-config = { path = "../grapt-config" }
 grapt-context = { path = "../grapt-context" }
 grapt-codemode = { path = "../grapt-codemode" }

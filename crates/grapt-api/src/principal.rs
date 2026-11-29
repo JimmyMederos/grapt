@@ -42,7 +42,7 @@ use core::fmt;
 
 use grapt_types::{AuthenticatedClientId, SeatRecipientId};
 
-use grapt_auth_basic::BasicAuthVerifier;
+use crate::auth_basic::BasicAuthVerifier;
 
 use crate::error::{ApiRefusal, Redacted};
 

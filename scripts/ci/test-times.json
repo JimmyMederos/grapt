@@ -66,9 +66,6 @@
     "grapt-artifact::integration": {
       "total": 1.304
     },
-    "grapt-auth-basic": {
-      "total": 0.078
-    },
     "grapt-checkpoint": {
       "total": 0.6760000000000002
     },

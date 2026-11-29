@@ -2,12 +2,10 @@
 resolver = "2"
 members = [
     "crates/grapt-diagnostics",
-    "crates/grapt-fault-harness",
     "crates/grapt-login",
     "crates/grapt-connections",
     "crates/grapt-connections-catalog",
     "crates/grapt-image",
-    "crates/grapt-auth-basic",
     "crates/grapt-types",
     "crates/grapt-codemode",
     "crates/grapt-schema",

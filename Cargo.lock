@@ -1944,7 +1944,6 @@ name = "grapt-api"
 version = "0.1.0"
 dependencies = [
  "axum",
- "grapt-auth-basic",
  "grapt-location",
  "grapt-schema",
  "grapt-types",
@@ -1967,10 +1966,6 @@ dependencies = [
  "grapt-types",
  "sha2 0.10.9",
 ]
-
-[[package]]
-name = "grapt-auth-basic"
-version = "0.1.0"
 
 [[package]]
 name = "grapt-checkpoint"
@@ -2119,16 +2114,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "trybuild",
-]
-
-[[package]]
-name = "grapt-fault-harness"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 2.0.20",
- "tokio",
 ]
 
 [[package]]
@@ -2352,7 +2337,6 @@ dependencies = [
  "globset",
  "grapt-api",
  "grapt-artifact",
- "grapt-auth-basic",
  "grapt-checkpoint",
  "grapt-client",
  "grapt-codemode",

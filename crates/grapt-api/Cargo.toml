@@ -10,7 +10,6 @@ description = "Owns the authenticated HTTP boundary: sealed seat principals, bou
 # gate over this exact set: the dependency-direction gates filter on `grapt-`, so they
 # say nothing about a crates.io name and an author could otherwise admit their own.
 [dependencies]
-grapt-auth-basic = { path = "../grapt-auth-basic" }
 grapt-schema = { path = "../grapt-schema" }
 grapt-types = { path = "../grapt-types" }
 thiserror = "2"

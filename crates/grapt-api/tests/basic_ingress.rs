@@ -9,19 +9,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use grapt_api::auth::AuthenticationPolicyVersion;
+use grapt_api::auth_basic::{BasicAuthError, BasicAuthVerifier, MAX_HEADER_BYTES};
 use grapt_api::directory::{MaxPrincipalMappings, SeatDirectoryEntry, SeatPrincipalDirectory};
 use grapt_api::router::{ApiRouterBuilder, MaxRouterModules, RouteMethod, RoutePath};
 use grapt_api::{
     ApiHostLimits, AuthenticatedApiService, PreparedApiHost, RunningApiHost, SeatTrustBoundary,
     TokioDeadlineDriver,
 };
-use grapt_auth_basic::{BasicAuthError, BasicAuthVerifier, MAX_HEADER_BYTES};
 use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
 use host_support::{limits_with, loopback_listener, RawConnection};
 
 const VALID_AUTHORIZATION: &[u8] = b"Basic YWxwaGE6emVwaHly";
 
-const _: () = assert!(grapt_api::MAX_SUBJECT_ID_BYTES >= grapt_auth_basic::MAX_USERNAME_BYTES);
+const _: () = assert!(grapt_api::MAX_SUBJECT_ID_BYTES >= grapt_api::auth_basic::MAX_USERNAME_BYTES);
 
 #[derive(Debug)]
 struct FixedClock;

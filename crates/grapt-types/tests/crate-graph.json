@@ -11,7 +11,6 @@
   },
   "grapt-api": {
    "deps": [
-    "grapt-auth-basic",
     "grapt-location",
     "grapt-schema",
     "grapt-types"
@@ -22,10 +21,6 @@
    "deps": [
     "grapt-types"
    ],
-   "dev": []
-  },
-  "grapt-auth-basic": {
-   "deps": [],
    "dev": []
   },
   "grapt-checkpoint": {
@@ -98,10 +93,6 @@
    "deps": [
     "grapt-types"
    ],
-   "dev": []
-  },
-  "grapt-fault-harness": {
-   "deps": [],
    "dev": []
   },
   "grapt-form": {
@@ -201,7 +192,6 @@
    "deps": [
     "grapt-api",
     "grapt-artifact",
-    "grapt-auth-basic",
     "grapt-checkpoint",
     "grapt-codemode",
     "grapt-config",

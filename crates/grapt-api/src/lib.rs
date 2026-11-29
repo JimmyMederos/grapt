@@ -50,6 +50,7 @@
 
 pub mod admission;
 pub mod auth;
+pub mod auth_basic;
 pub mod authorization;
 pub mod deadline;
 pub mod directory;

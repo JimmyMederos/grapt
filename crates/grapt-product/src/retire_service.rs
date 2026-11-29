@@ -4,7 +4,7 @@ use std::io::{IsTerminal, Read};
 use std::path::Path;
 
 use base64::Engine;
-use grapt_auth_basic::BasicAuthVerifier;
+use grapt_api::auth_basic::BasicAuthVerifier;
 use grapt_service::{RegistrationRecord, ServiceController, StopOutcome};
 use grapt_store::SystemClock;
 

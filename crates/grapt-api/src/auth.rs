@@ -4,7 +4,7 @@
 //! re-exported here alongside [`SeatTrustBoundary`], which composes credential
 //! verification with [`SeatPrincipalDirectory`] resolution.
 
-use grapt_auth_basic::BasicAuthVerifier;
+use crate::auth_basic::BasicAuthVerifier;
 
 use crate::directory::SeatPrincipalDirectory;
 use crate::error::ApiRefusal;

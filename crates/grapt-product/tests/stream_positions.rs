@@ -64,7 +64,7 @@ async fn host(hub: Arc<DogfoodEventHub>) -> TestResult<RunningApiHost> {
     let boundary = SeatTrustBoundary::with_injected_basic_verifier(
         AuthenticationPolicyVersion::try_new("positions-fixture")?,
         directory,
-        grapt_auth_basic::BasicAuthVerifier::new("alpha", "zephyr")
+        grapt_api::auth_basic::BasicAuthVerifier::new("alpha", "zephyr")
             .map_err(|error| format!("fixture credential: {error:?}"))?,
     );
     let limits = ApiHostLimits {

@@ -2,6 +2,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use grapt_api::auth_basic::BasicAuthVerifier;
 use grapt_api::{
     register_dogfood_event_route, register_product_health, register_product_health_with_reconciles,
     ApiHostLimits, ApiRouterBuilder, AuthenticatedApiService, AuthenticationPolicyVersion,
@@ -11,7 +12,6 @@ use grapt_api::{
     SeatTrustBoundary, ShutdownDrainAllowance, StreamWriteAllowance, SubjectId,
     DOGFOOD_NON_SSE_ROUTE_COUNT,
 };
-use grapt_auth_basic::BasicAuthVerifier;
 use grapt_location::{
     BindHost, BindLimits, BindPort, ListenerBindPlan, ListenerBinder, LiteralAddressResolver,
     MaxBindAttempts, MaxResolvedAddresses,
