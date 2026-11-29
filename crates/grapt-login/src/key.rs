@@ -113,7 +113,6 @@ impl VerifiedKey {
     /// against the selected model before publishing a compatible connection.
     /// The key is kept whatever the outcome, so a connect can try the
     /// endpoint's next listed model after a refusal.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub async fn check_model(
         &self,
         api_base: &str,
@@ -208,31 +207,38 @@ impl VerifiedKey {
         }
         let value: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|_| KeyError::Completion)?;
-        let completed = match protocol {
-            KeyProtocol::Chat | KeyProtocol::GroqChat | KeyProtocol::CompletionChat => {
-                value["choices"][0]["message"].is_object()
-                    && matches!(
-                        value["choices"][0]["finish_reason"].as_str(),
-                        Some("stop" | "length")
-                    )
-            }
-            KeyProtocol::Responses => {
-                value["output"].is_array()
-                    && matches!(value["status"].as_str(), Some("completed" | "incomplete"))
-            }
-            KeyProtocol::Messages | KeyProtocol::BearerMessages => {
-                value["content"].is_array()
-                    && matches!(
-                        value["stop_reason"].as_str(),
-                        Some("end_turn" | "max_tokens" | "stop_sequence")
-                    )
-            }
-        };
-        if value["error"].is_null() && completed {
-            Ok(())
-        } else {
-            Err(KeyError::Completion)
+        validate_completion_reply(protocol, &value)
+    }
+}
+
+fn validate_completion_reply(
+    protocol: KeyProtocol,
+    value: &serde_json::Value,
+) -> Result<(), KeyError> {
+    let completed = match protocol {
+        KeyProtocol::Chat | KeyProtocol::GroqChat | KeyProtocol::CompletionChat => {
+            value["choices"][0]["message"].is_object()
+                && matches!(
+                    value["choices"][0]["finish_reason"].as_str(),
+                    Some("stop" | "length")
+                )
         }
+        KeyProtocol::Responses => {
+            value["output"].is_array()
+                && matches!(value["status"].as_str(), Some("completed" | "incomplete"))
+        }
+        KeyProtocol::Messages | KeyProtocol::BearerMessages => {
+            value["content"].is_array()
+                && matches!(
+                    value["stop_reason"].as_str(),
+                    Some("end_turn" | "max_tokens" | "stop_sequence")
+                )
+        }
+    };
+    if value["error"].is_null() && completed {
+        Ok(())
+    } else {
+        Err(KeyError::Completion)
     }
 }
 

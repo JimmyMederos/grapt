@@ -478,7 +478,6 @@ impl EventStore {
         Self::append_event_within(tx, input, &mut [])
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn append_event_within(
         tx: &GovernedTransaction<'_>,
         input: AppendInput<'_>,
@@ -503,33 +502,81 @@ impl EventStore {
         tx.require_event_policy(input.kind_name)?;
 
         let versioned_type = format!("{}.{}", input.kind_name, input.version.value());
-        if matches!(input.aggregate, AggregateId::Form(_)) {
-            crate::form_fact::bound_input(input.data)?;
-        }
-        if input.kind_name == "session.mail.presented" {
-            if input.version.value() != 1 {
-                return Err(WriteError::RemoteMailbox {
-                    reason: "unsupported mail presentation version".into(),
-                });
-            }
-            grapt_event::mail_presented::MailPresented::decode(input.data)
-                .map_err(|reason| WriteError::RemoteMailbox { reason })?;
-        }
-        if matches!(input.aggregate, AggregateId::Mail(_)) {
-            crate::mailbox::remote::progress::bound_input(input.data)?;
-        }
-        if input.kind_name == "session.subagent-mail.presented" {
-            if input.version.value() != 1 {
-                return Err(WriteError::OperationMail {
-                    reason: "unsupported operation mail version".into(),
-                });
-            }
-            grapt_event::operation_mail_presented::OperationMailPresented::decode(input.data)
-                .map_err(|reason| WriteError::OperationMail { reason })?;
-        }
+        validate_append_payload(&input)?;
         let data_text = grapt_event::canonical_string(input.data);
         let incoming_hash = grapt_event::canonical_hash_hex(input.data);
 
+        if let Some(replay) = Self::reconcile_append(tx, &input, &versioned_type, &incoming_hash)? {
+            return Ok(replay);
+        }
+
+        let next_seq = allocate_sequence(tx, family, identity)?;
+        let next_seq_db = i64::try_from(next_seq).map_err(|_| WriteError::SequenceExhausted {
+            aggregate: identity.to_owned(),
+        })?;
+
+        // Projectors run INSIDE the transaction, before the event insert —
+        // the bus.ts ordering law. A projector failure rolls back everything.
+        //
+        // They run with the governed denial ON. The cursor lift above was
+        // released by the time `execute` returned, and the event lift below is
+        // not taken until after this loop, so a projector is foreign code
+        // holding no governed-write capability: it can project into its own
+        // tables and cannot touch the fact log or the election row.
+        let event = decode_fact(
+            input.id.as_str(),
+            family,
+            identity,
+            next_seq_db,
+            input.created_ms,
+            &versioned_type,
+            &data_text,
+        )?;
+        project_append(tx, &event, &input.aggregate, next_seq, projectors)?;
+
+        tx.gate().execute(
+            tx,
+            GovernedTable::Event,
+            "INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![
+                input.id.as_str(),
+                family,
+                identity,
+                next_seq_db,
+                input.created_ms,
+                versioned_type,
+                data_text,
+                epoch_db
+            ],
+        )?;
+
+        // The fact, every authoritative projection row and every watermark are
+        // now written in this transaction. Only NOW is a notice minted, and it
+        // is minted into the transaction — nothing is published here, and the
+        // carrier that could publish it is released only by a successful commit.
+        //
+        // The `Idempotent` arm returned long before this point, which is what
+        // keeps an exact retry from minting a second notice for one fact.
+        tx.push_notice(DurableNotice::new(
+            input.id.clone(),
+            input.aggregate.clone(),
+            next_seq,
+            event.kind(),
+            input.writer.epoch,
+        ));
+        Ok(Appended::Committed { seq: next_seq })
+    }
+
+    fn reconcile_append(
+        tx: &GovernedTransaction<'_>,
+        input: &AppendInput<'_>,
+        versioned_type: &str,
+        incoming_hash: &str,
+    ) -> Result<Option<Appended>, WriteError> {
+        let family = crate::election::family_of(&input.aggregate);
+        let identity = crate::election::identity_of(&input.aggregate);
+        let epoch_db = i64::from(input.writer.epoch.value());
         // Idempotent replay-conflict check by event id. Oracle law
         // (bus.ts:255-266): an exact retry compares the FULL identity —
         // aggregate, type (name+version), created, and data — not data alone
@@ -597,91 +644,74 @@ impl EventStore {
                 && stored_epoch == Some(epoch_db)
                 && grapt_event::canonical_hash_hex(stored.data()) == incoming_hash
             {
-                return Ok(Appended::Idempotent { seq });
+                return Ok(Some(Appended::Idempotent { seq }));
             }
             return Err(WriteError::Divergence {
                 id: input.id.as_str().to_owned(),
             });
         }
 
-        let next_seq = allocate_sequence(tx, family, identity)?;
-        let next_seq_db = i64::try_from(next_seq).map_err(|_| WriteError::SequenceExhausted {
-            aggregate: identity.to_owned(),
-        })?;
-
-        // Projectors run INSIDE the transaction, before the event insert —
-        // the bus.ts ordering law. A projector failure rolls back everything.
-        //
-        // They run with the governed denial ON. The cursor lift above was
-        // released by the time `execute` returned, and the event lift below is
-        // not taken until after this loop, so a projector is foreign code
-        // holding no governed-write capability: it can project into its own
-        // tables and cannot touch the fact log or the election row.
-        let event = decode_fact(
-            input.id.as_str(),
-            family,
-            identity,
-            next_seq_db,
-            input.created_ms,
-            &versioned_type,
-            &data_text,
-        )?;
-        for projector in projectors.iter_mut() {
-            let projection = projector.projection();
-            event.project(*projector, tx).map_err(|error| {
-                let name = projection.as_str().to_owned();
-                match error {
-                    ProjectorError::Refused(message) => WriteError::Projector { name, message },
-                    ProjectorError::Storage(source) => {
-                        WriteError::ProjectorStorage { name, source }
-                    }
-                }
-            })?;
-            // The watermark advances HERE — in the same transaction as the rows
-            // that projector just wrote and as the event row below. Every
-            // projector's position moves with the fact or with neither, which is
-            // what makes "may lag but never lead" structural rather than a
-            // convention the projectors are trusted to keep.
-            //
-            // A failing projector never reaches this line, but that is not what
-            // rolls its watermark back: transaction atomicity is. See
-            // `F3B2_RESIDUALS.md` — no mutation is claimed for the ordering
-            // WITHIN the loop, because moving this line above the `project` call
-            // is unobservable when the whole transaction is discarded either way.
-            crate::projection::advance(tx, projection, &input.aggregate, next_seq)?;
-        }
-
-        tx.gate().execute(
-            tx,
-            GovernedTable::Event,
-            "INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            rusqlite::params![
-                input.id.as_str(),
-                family,
-                identity,
-                next_seq_db,
-                input.created_ms,
-                versioned_type,
-                data_text,
-                epoch_db
-            ],
-        )?;
-
-        // The fact, every authoritative projection row and every watermark are
-        // now written in this transaction. Only NOW is a notice minted, and it
-        // is minted into the transaction — nothing is published here, and the
-        // carrier that could publish it is released only by a successful commit.
-        //
-        // The `Idempotent` arm returned long before this point, which is what
-        // keeps an exact retry from minting a second notice for one fact.
-        tx.push_notice(DurableNotice::new(
-            input.id.clone(),
-            input.aggregate.clone(),
-            next_seq,
-            event.kind(),
-            input.writer.epoch,
-        ));
-        Ok(Appended::Committed { seq: next_seq })
+        Ok(None)
     }
+}
+
+fn validate_append_payload(input: &AppendInput<'_>) -> Result<(), WriteError> {
+    if matches!(input.aggregate, AggregateId::Form(_)) {
+        crate::form_fact::bound_input(input.data)?;
+    }
+    if input.kind_name == "session.mail.presented" {
+        if input.version.value() != 1 {
+            return Err(WriteError::RemoteMailbox {
+                reason: "unsupported mail presentation version".into(),
+            });
+        }
+        grapt_event::mail_presented::MailPresented::decode(input.data)
+            .map_err(|reason| WriteError::RemoteMailbox { reason })?;
+    }
+    if matches!(input.aggregate, AggregateId::Mail(_)) {
+        crate::mailbox::remote::progress::bound_input(input.data)?;
+    }
+    if input.kind_name == "session.subagent-mail.presented" {
+        if input.version.value() != 1 {
+            return Err(WriteError::OperationMail {
+                reason: "unsupported operation mail version".into(),
+            });
+        }
+        grapt_event::operation_mail_presented::OperationMailPresented::decode(input.data)
+            .map_err(|reason| WriteError::OperationMail { reason })?;
+    }
+    Ok(())
+}
+
+fn project_append(
+    tx: &GovernedTransaction<'_>,
+    event: &ProjectionFact,
+    aggregate: &AggregateId,
+    next_seq: u64,
+    projectors: &mut [&mut dyn Projector],
+) -> Result<(), WriteError> {
+    for projector in projectors.iter_mut() {
+        let projection = projector.projection();
+        event.project(*projector, tx).map_err(|error| {
+            let name = projection.as_str().to_owned();
+            match error {
+                ProjectorError::Refused(message) => WriteError::Projector { name, message },
+                ProjectorError::Storage(source) => WriteError::ProjectorStorage { name, source },
+            }
+        })?;
+        // The watermark advances HERE — in the same transaction as the rows
+        // that projector just wrote and as the event row below. Every
+        // projector's position moves with the fact or with neither, which is
+        // what makes "may lag but never lead" structural rather than a
+        // convention the projectors are trusted to keep.
+        //
+        // A failing projector never reaches this line, but that is not what
+        // rolls its watermark back: transaction atomicity is. See
+        // `F3B2_RESIDUALS.md` — no mutation is claimed for the ordering
+        // WITHIN the loop, because moving this line above the `project` call
+        // is unobservable when the whole transaction is discarded either way.
+        crate::projection::advance(tx, projection, aggregate, next_seq)?;
+    }
+
+    Ok(())
 }

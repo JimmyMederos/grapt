@@ -2,7 +2,6 @@
 use serde_json::{json, Value};
 
 /// Accept bounded primitive fields, refusing unsupported schema semantics.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub fn fields(params: &Value) -> Result<Value, String> {
     if params.get("mode").is_some_and(|mode| mode != "form") {
         return Err("this elicitation requires an unsupported mode".into());
@@ -47,112 +46,11 @@ pub fn fields(params: &Value) -> Result<Value, String> {
     };
     let mut fields = Vec::with_capacity(properties.len());
     for (key, property) in properties {
-        if key.is_empty() || key.len() > 256 {
-            return Err("elicitation field identity".into());
-        }
-        let kind = property["type"]
-            .as_str()
-            .filter(|kind| matches!(*kind, "string" | "boolean" | "number" | "integer" | "array"))
-            .ok_or("unsupported elicitation field type")?;
-        let mut field = json!({"key":key,"type":kind});
-        if required.contains(&key.as_str()) {
-            field["required"] = json!(true);
-        }
-        for name in [
-            "title",
-            "description",
-            "default",
-            "minimum",
-            "maximum",
-            "minLength",
-            "maxLength",
-            "format",
-            "minItems",
-            "maxItems",
-        ] {
-            if let Some(value) = property.get(name) {
-                field[name] = value.clone();
-            }
-        }
-        // Unknown validation keywords cannot silently become weaker validation.
-        for name in property.as_object().ok_or("elicitation property")?.keys() {
-            if ![
-                "type",
-                "title",
-                "description",
-                "default",
-                "minimum",
-                "maximum",
-                "minLength",
-                "maxLength",
-                "format",
-                "enum",
-                "enumNames",
-                "oneOf",
-                "items",
-                "minItems",
-                "maxItems",
-            ]
-            .contains(&name.as_str())
-            {
-                return Err(format!("unsupported elicitation field keyword: {name}"));
-            }
-        }
-        if kind == "array" {
-            let items = property["items"]
-                .as_object()
-                .ok_or("elicitation array items")?;
-            if items.get("type").is_some_and(|kind| kind != "string")
-                || items
-                    .keys()
-                    .any(|key| !["type", "enum", "anyOf"].contains(&key.as_str()))
-            {
-                return Err("unsupported elicitation array item semantics".into());
-            }
-            field["type"] = json!("multiselect");
-            field["options"] = selection_options(&property["items"], "anyOf")?;
-            field["custom"] = json!(false);
-            fields.push(field);
-            continue;
-        }
-        if property.get("oneOf").is_some() {
-            if kind != "string" {
-                return Err("elicitation selection must contain strings".into());
-            }
-            field["options"] = selection_options(property, "oneOf")?;
-            field["custom"] = json!(false);
-        } else if let Some(options) = property.get("enum") {
-            if kind != "string" {
-                return Err("elicitation enum must contain strings".into());
-            }
-            let options = options
-                .as_array()
-                .filter(|options| !options.is_empty() && options.len() <= 128)
-                .ok_or("elicitation enum bound")?;
-            let names = property
-                .get("enumNames")
-                .map(|value| {
-                    value
-                        .as_array()
-                        .filter(|names| names.len() == options.len())
-                        .ok_or("elicitation enum labels")
-                })
-                .transpose()?;
-            let mut mapped = Vec::with_capacity(options.len());
-            for (index, option) in options.iter().enumerate() {
-                let option = option.as_str().ok_or("elicitation enum value")?;
-                let label = match names {
-                    None => option,
-                    Some(names) => names[index].as_str().ok_or("elicitation enum label")?,
-                };
-                mapped.push(json!({"value":option,"label":label}));
-            }
-            field["options"] = json!(mapped);
-            field["custom"] = json!(false);
-        } else if property.get("enumNames").is_some() {
-            return Err("elicitation labels without enum".into());
-        }
-        fields.push(field);
+        fields.push(project_field(
+            key,
+            property,
+            required.contains(&key.as_str()),
+        )?);
     }
     let value = json!(fields);
     if !properties.is_empty() {
@@ -161,6 +59,119 @@ pub fn fields(params: &Value) -> Result<Value, String> {
         }
     }
     Ok(value)
+}
+
+fn project_field(key: &str, property: &Value, required: bool) -> Result<Value, String> {
+    if key.is_empty() || key.len() > 256 {
+        return Err("elicitation field identity".into());
+    }
+    let kind = property["type"]
+        .as_str()
+        .filter(|kind| matches!(*kind, "string" | "boolean" | "number" | "integer" | "array"))
+        .ok_or("unsupported elicitation field type")?;
+    let mut field = json!({"key":key,"type":kind});
+    if required {
+        field["required"] = json!(true);
+    }
+    for name in [
+        "title",
+        "description",
+        "default",
+        "minimum",
+        "maximum",
+        "minLength",
+        "maxLength",
+        "format",
+        "minItems",
+        "maxItems",
+    ] {
+        if let Some(value) = property.get(name) {
+            field[name] = value.clone();
+        }
+    }
+    // Unknown validation keywords cannot silently become weaker validation.
+    for name in property.as_object().ok_or("elicitation property")?.keys() {
+        if ![
+            "type",
+            "title",
+            "description",
+            "default",
+            "minimum",
+            "maximum",
+            "minLength",
+            "maxLength",
+            "format",
+            "enum",
+            "enumNames",
+            "oneOf",
+            "items",
+            "minItems",
+            "maxItems",
+        ]
+        .contains(&name.as_str())
+        {
+            return Err(format!("unsupported elicitation field keyword: {name}"));
+        }
+    }
+    if kind == "array" {
+        let items = property["items"]
+            .as_object()
+            .ok_or("elicitation array items")?;
+        if items.get("type").is_some_and(|kind| kind != "string")
+            || items
+                .keys()
+                .any(|key| !["type", "enum", "anyOf"].contains(&key.as_str()))
+        {
+            return Err("unsupported elicitation array item semantics".into());
+        }
+        field["type"] = json!("multiselect");
+        field["options"] = selection_options(&property["items"], "anyOf")?;
+        field["custom"] = json!(false);
+        return Ok(field);
+    }
+    if property.get("oneOf").is_some() {
+        if kind != "string" {
+            return Err("elicitation selection must contain strings".into());
+        }
+        field["options"] = selection_options(property, "oneOf")?;
+        field["custom"] = json!(false);
+    } else if let Some(options) = property.get("enum") {
+        if kind != "string" {
+            return Err("elicitation enum must contain strings".into());
+        }
+        let mapped = named_enum_options(property, options)?;
+        field["options"] = json!(mapped);
+        field["custom"] = json!(false);
+    } else if property.get("enumNames").is_some() {
+        return Err("elicitation labels without enum".into());
+    }
+    Ok(field)
+}
+
+fn named_enum_options(property: &Value, options: &Value) -> Result<Vec<Value>, String> {
+    let options = options
+        .as_array()
+        .filter(|options| !options.is_empty() && options.len() <= 128)
+        .ok_or("elicitation enum bound")?;
+    let names = property
+        .get("enumNames")
+        .map(|value| {
+            value
+                .as_array()
+                .filter(|names| names.len() == options.len())
+                .ok_or("elicitation enum labels")
+        })
+        .transpose()?;
+    let mut mapped = Vec::with_capacity(options.len());
+    for (index, option) in options.iter().enumerate() {
+        let option = option.as_str().ok_or("elicitation enum value")?;
+        let label = match names {
+            None => option,
+            Some(names) => names[index].as_str().ok_or("elicitation enum label")?,
+        };
+        mapped.push(json!({"value":option,"label":label}));
+    }
+    Ok(mapped)
 }
 
 fn selection_options(schema: &Value, alternatives: &str) -> Result<Value, String> {

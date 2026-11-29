@@ -240,7 +240,6 @@ fn verify_coordinates(
 /// The page refuses a zero limit, a coordinate the store no longer holds,
 /// and any row it cannot decode; a missing projection table under a location
 /// interest is absent, and answers with an empty page.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(crate) fn read_capture_page(
     conn: &Connection,
     interest: &CaptureInterest,
@@ -250,14 +249,7 @@ pub(crate) fn read_capture_page(
     if limit == 0 {
         return Err(CaptureReadError::PageLimitZero);
     }
-    let (directory, workspace) = match interest {
-        CaptureInterest::All => (None, None),
-        CaptureInterest::Location {
-            directory,
-            workspace,
-        } => (Some(directory.clone()), workspace.clone()),
-    };
-    if directory.is_some() && !projection_table_available(conn)? {
+    if matches!(interest, CaptureInterest::Location { .. }) && !projection_table_available(conn)? {
         // Absent, not unreadable: the projection table is missing, so this
         // location interest matches nothing at all.
         return Ok(CapturePage {
@@ -272,45 +264,7 @@ pub(crate) fn read_capture_page(
         Some(count) => i64::try_from(count).unwrap_or(i64::MAX),
         None => i64::MAX,
     };
-    let fetched: Vec<StoredRow> = match &directory {
-        None => {
-            let sql = format!("{ALL_SQL_HEAD}{CURSOR_EXCLUSION}{ALL_SQL_TAIL}");
-            let mut stmt =
-                conn.prepare(&sql)
-                    .map_err(|error| CaptureReadError::UnreadableStore {
-                        detail: error.to_string(),
-                    })?;
-            let rows = stmt
-                .query_map(params![fetch], stored_row)
-                .map_err(|error| CaptureReadError::UnreadableStore {
-                    detail: error.to_string(),
-                })?;
-            rows.collect::<Result<Vec<StoredRow>, _>>()
-                .map_err(|error| CaptureReadError::UnreadableStore {
-                    detail: error.to_string(),
-                })?
-        }
-        Some(directory) => {
-            let sql = format!("{LOCATION_SQL_HEAD}{CURSOR_EXCLUSION}{LOCATION_SQL_TAIL}");
-            let mut stmt =
-                conn.prepare(&sql)
-                    .map_err(|error| CaptureReadError::UnreadableStore {
-                        detail: error.to_string(),
-                    })?;
-            let rows = stmt
-                .query_map(
-                    params![directory.as_str(), workspace.clone(), workspace, fetch],
-                    stored_row,
-                )
-                .map_err(|error| CaptureReadError::UnreadableStore {
-                    detail: error.to_string(),
-                })?;
-            rows.collect::<Result<Vec<StoredRow>, _>>()
-                .map_err(|error| CaptureReadError::UnreadableStore {
-                    detail: error.to_string(),
-                })?
-        }
-    };
+    let fetched = read_capture_candidates(conn, interest, fetch)?;
     let mut rows: Vec<CaptureRow> = Vec::new();
     let mut served: Vec<CaptureCoordinate> = Vec::new();
     let mut page_bytes = 0usize;
@@ -338,41 +292,7 @@ pub(crate) fn read_capture_page(
             more = true;
             break;
         }
-        let aggregate = match stored.aggregate_id.parse::<SessionId>() {
-            Ok(aggregate) => aggregate,
-            Err(_) => {
-                return Err(corrupt_row(
-                    stored.id,
-                    "aggregate id is not a session identity".to_owned(),
-                ))
-            }
-        };
-        let seq = match u64::try_from(stored.seq) {
-            Ok(value) => EventSeq::new(value),
-            Err(_) => {
-                return Err(corrupt_row(
-                    stored.id,
-                    "durable sequence is negative".to_owned(),
-                ))
-            }
-        };
-        let fencing = match stored.writer_epoch {
-            None => EventFencing::LegacyUnfenced,
-            Some(raw) => match u32::try_from(raw).ok().and_then(WriterEpoch::new) {
-                Some(epoch) => EventFencing::Fenced { epoch },
-                None => {
-                    return Err(corrupt_row(
-                        stored.id,
-                        "writer epoch is not a valid elected epoch".to_owned(),
-                    ))
-                }
-            },
-        };
-        let coordinate = CaptureCoordinate {
-            aggregate,
-            seq,
-            fencing,
-        };
+        let coordinate = capture_coordinate(&stored)?;
         served.push(coordinate.clone());
         page_bytes += data_bytes;
         rows.push(match (event, skip) {
@@ -401,6 +321,94 @@ pub(crate) fn read_capture_page(
         rows,
         continuation,
         page_bytes,
+    })
+}
+
+fn read_capture_candidates(
+    conn: &Connection,
+    interest: &CaptureInterest,
+    fetch: i64,
+) -> Result<Vec<StoredRow>, CaptureReadError> {
+    let fetched = match interest {
+        CaptureInterest::All => {
+            let sql = format!("{ALL_SQL_HEAD}{CURSOR_EXCLUSION}{ALL_SQL_TAIL}");
+            let mut stmt =
+                conn.prepare(&sql)
+                    .map_err(|error| CaptureReadError::UnreadableStore {
+                        detail: error.to_string(),
+                    })?;
+            let rows = stmt
+                .query_map(params![fetch], stored_row)
+                .map_err(|error| CaptureReadError::UnreadableStore {
+                    detail: error.to_string(),
+                })?;
+            rows.collect::<Result<Vec<StoredRow>, _>>()
+                .map_err(|error| CaptureReadError::UnreadableStore {
+                    detail: error.to_string(),
+                })?
+        }
+        CaptureInterest::Location {
+            directory,
+            workspace,
+        } => {
+            let sql = format!("{LOCATION_SQL_HEAD}{CURSOR_EXCLUSION}{LOCATION_SQL_TAIL}");
+            let mut stmt =
+                conn.prepare(&sql)
+                    .map_err(|error| CaptureReadError::UnreadableStore {
+                        detail: error.to_string(),
+                    })?;
+            let rows = stmt
+                .query_map(
+                    params![directory.as_str(), workspace.clone(), workspace, fetch],
+                    stored_row,
+                )
+                .map_err(|error| CaptureReadError::UnreadableStore {
+                    detail: error.to_string(),
+                })?;
+            rows.collect::<Result<Vec<StoredRow>, _>>()
+                .map_err(|error| CaptureReadError::UnreadableStore {
+                    detail: error.to_string(),
+                })?
+        }
+    };
+    Ok(fetched)
+}
+
+fn capture_coordinate(stored: &StoredRow) -> Result<CaptureCoordinate, CaptureReadError> {
+    let aggregate = match stored.aggregate_id.parse::<SessionId>() {
+        Ok(aggregate) => aggregate,
+        Err(_) => {
+            return Err(corrupt_row(
+                stored.id.clone(),
+                "aggregate id is not a session identity".to_owned(),
+            ))
+        }
+    };
+    let seq = match u64::try_from(stored.seq) {
+        Ok(value) => EventSeq::new(value),
+        Err(_) => {
+            return Err(corrupt_row(
+                stored.id.clone(),
+                "durable sequence is negative".to_owned(),
+            ))
+        }
+    };
+    let fencing = match stored.writer_epoch {
+        None => EventFencing::LegacyUnfenced,
+        Some(raw) => match u32::try_from(raw).ok().and_then(WriterEpoch::new) {
+            Some(epoch) => EventFencing::Fenced { epoch },
+            None => {
+                return Err(corrupt_row(
+                    stored.id.clone(),
+                    "writer epoch is not a valid elected epoch".to_owned(),
+                ))
+            }
+        },
+    };
+    Ok(CaptureCoordinate {
+        aggregate,
+        seq,
+        fencing,
     })
 }
 

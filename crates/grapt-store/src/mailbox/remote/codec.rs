@@ -149,7 +149,6 @@ pub(in crate::mailbox) enum Check {
     Scan,
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn decode_checked(
     bytes: &[u8],
     check: Check,
@@ -169,6 +168,33 @@ pub(super) fn decode_checked(
     if message.protocol().as_str() != "remote-seat-mail-transport/v1" {
         return Err("unsupported stored remote protocol".into());
     }
+    let metadata = read_metadata(reader, &message)?;
+    let full = check == Check::Full;
+    if metadata.scope.recipient != *message.recipient()
+        || message.source().as_str() != metadata.ack.source_cursor().as_str()
+        || (full && hashed_addresses_disagree(&message, &metadata)?)
+    {
+        return Err("remote scope or original cursor disagrees with local record".into());
+    }
+    if full
+        && (local_id(&metadata.scope, metadata.ack.source_message()).map_err(|e| e.to_string())?
+            != *message.id()
+            || digest(&message, &metadata).map_err(|e| e.to_string())?
+                != *metadata.ack.canonical_message_digest())
+    {
+        return Err("remote identity or immutable digest disagrees with its record".into());
+    }
+    if metadata.ack.ack_id().as_str() != format!("delivery:{}", message.id().as_str()) {
+        return Err("remote ACK identity disagrees with local admission".into());
+    }
+    if !metadata.primary_witnessed && metadata.projection.is_some() {
+        return Err("secondary projection lacks primary delivery proof".into());
+    }
+    validate_edges(&metadata)?;
+    Ok((message, metadata))
+}
+
+fn read_metadata(mut reader: Reader<'_>, message: &SeatMailboxMessage) -> Result<Metadata, String> {
     let scope = RemoteMailboxScope {
         projects: ProjectPair::new(
             SourceProjectId::try_new(reader.field("source project")?).map_err(|e| e.to_string())?,
@@ -199,22 +225,7 @@ pub(super) fn decode_checked(
     }
     let local_admission =
         MailboxAdmissionSeq::new(u64::from_be_bytes(seq)).ok_or("zero remote admission")?;
-    let mut count = [0; 4];
-    for byte in &mut count {
-        *byte = reader.byte("reference count")?;
-    }
-    let count = u32::from_be_bytes(count) as usize;
-    if count > bytes.len().saturating_sub(reader.at) / 5 {
-        return Err("remote reference count exceeds its record".into());
-    }
-    let mut refs = Vec::new();
-    for _ in 0..count {
-        let value = reader.field("reference")?;
-        if value.is_empty() {
-            return Err("empty remote reference".into());
-        }
-        refs.push(value);
-    }
+    let refs = read_references(&mut reader)?;
     let supersedes = edge(&mut reader)?;
     let superseded_by = edge(&mut reader)?;
     let archive = match reader.field("archive")?.as_str() {
@@ -255,7 +266,7 @@ pub(super) fn decode_checked(
         canonical_message_digest,
         protocol: message.protocol().clone(),
     });
-    let metadata = Metadata {
+    Ok(Metadata {
         scope,
         ack,
         source_created,
@@ -267,30 +278,27 @@ pub(super) fn decode_checked(
         attention,
         primary_witnessed,
         projection,
-    };
-    let full = check == Check::Full;
-    if metadata.scope.recipient != *message.recipient()
-        || message.source().as_str() != metadata.ack.source_cursor().as_str()
-        || (full && hashed_addresses_disagree(&message, &metadata)?)
-    {
-        return Err("remote scope or original cursor disagrees with local record".into());
+    })
+}
+
+fn read_references(reader: &mut Reader<'_>) -> Result<Vec<String>, String> {
+    let mut count = [0; 4];
+    for byte in &mut count {
+        *byte = reader.byte("reference count")?;
     }
-    if full
-        && (local_id(&metadata.scope, metadata.ack.source_message()).map_err(|e| e.to_string())?
-            != *message.id()
-            || digest(&message, &metadata).map_err(|e| e.to_string())?
-                != *metadata.ack.canonical_message_digest())
-    {
-        return Err("remote identity or immutable digest disagrees with its record".into());
+    let count = u32::from_be_bytes(count) as usize;
+    if count > reader.bytes.len().saturating_sub(reader.at) / 5 {
+        return Err("remote reference count exceeds its record".into());
     }
-    if metadata.ack.ack_id().as_str() != format!("delivery:{}", message.id().as_str()) {
-        return Err("remote ACK identity disagrees with local admission".into());
+    let mut refs = Vec::new();
+    for _ in 0..count {
+        let value = reader.field("reference")?;
+        if value.is_empty() {
+            return Err("empty remote reference".into());
+        }
+        refs.push(value);
     }
-    if !metadata.primary_witnessed && metadata.projection.is_some() {
-        return Err("secondary projection lacks primary delivery proof".into());
-    }
-    validate_edges(&metadata)?;
-    Ok((message, metadata))
+    Ok(refs)
 }
 
 /// The hashed sender address and superseded local identity, re-derived and

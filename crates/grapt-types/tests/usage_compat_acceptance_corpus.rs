@@ -87,8 +87,6 @@ const ANNOTATIONS: [&str; 4] = ["$schema", "$id", "title", "description"];
 /// One way of breaking the manifest, used by the gate's own negative cases.
 type ManifestMutation<'a> = &'a dyn Fn(&mut Map<String, Value>);
 
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn validate(schema: &Value, instance: &Value, at: &str, errors: &mut Vec<String>) {
     if schema == &Value::Bool(false) {
         errors.push(format!("{at}: schema `false` admits nothing"));
@@ -106,66 +104,15 @@ fn validate(schema: &Value, instance: &Value, at: &str, errors: &mut Vec<String>
             continue;
         }
         match keyword.as_str() {
-            "type" => {
-                let expected = argument.as_str().unwrap_or_default();
-                let actual = match instance {
-                    Value::Null => "null",
-                    Value::Bool(_) => "boolean",
-                    Value::Number(_) => "number",
-                    Value::String(_) => "string",
-                    Value::Array(_) => "array",
-                    Value::Object(_) => "object",
-                };
-                let ok =
-                    expected == actual || (expected == "integer" && instance.as_i64().is_some());
-                if !ok {
-                    errors.push(format!("{at}: expected type {expected}, found {actual}"));
-                }
-            }
+            "type" => validate_type(argument, instance, at, errors),
             "const" => {
                 if instance != argument {
                     errors.push(format!("{at}: expected const {argument}, found {instance}"));
                 }
             }
-            "required" => {
-                if let (Some(names), Some(map)) = (argument.as_array(), instance.as_object()) {
-                    for name in names {
-                        let name = name.as_str().unwrap_or_default();
-                        if !map.contains_key(name) {
-                            errors.push(format!("{at}: required property `{name}` is missing"));
-                        }
-                    }
-                }
-            }
-            "properties" => {
-                if let (Some(schemas), Some(map)) = (argument.as_object(), instance.as_object()) {
-                    for (name, subschema) in schemas {
-                        if let Some(value) = map.get(name) {
-                            validate(subschema, value, &format!("{at}/{name}"), errors);
-                        }
-                    }
-                }
-            }
-            "additionalProperties" => {
-                if argument == &Value::Bool(false) {
-                    if let Some(map) = instance.as_object() {
-                        let declared = object
-                            .get("properties")
-                            .and_then(Value::as_object)
-                            .map(|properties| properties.keys().cloned().collect::<Vec<_>>())
-                            .unwrap_or_default();
-                        for name in map.keys() {
-                            if !declared.contains(name) {
-                                errors.push(format!("{at}: `{name}` is not a declared property"));
-                            }
-                        }
-                    }
-                } else {
-                    errors.push(format!(
-                        "{at}: only `additionalProperties: false` is implemented"
-                    ));
-                }
-            }
+            "required" => validate_required(argument, instance, at, errors),
+            "properties" => validate_properties(argument, instance, at, errors),
+            "additionalProperties" => validate_additional(object, argument, instance, at, errors),
             "minLength" => {
                 if let (Some(minimum), Some(text)) = (argument.as_u64(), instance.as_str()) {
                     if (text.chars().count() as u64) < minimum {
@@ -173,21 +120,7 @@ fn validate(schema: &Value, instance: &Value, at: &str, errors: &mut Vec<String>
                     }
                 }
             }
-            "pattern" => {
-                let source = argument.as_str().unwrap_or_default();
-                match Regex::new(source) {
-                    Ok(regex) => {
-                        if let Some(text) = instance.as_str() {
-                            if !regex.is_match(text) {
-                                errors.push(format!("{at}: `{text}` does not match /{source}/"));
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        errors.push(format!("{at}: pattern /{source}/ is invalid: {error}"));
-                    }
-                }
-            }
+            "pattern" => validate_pattern(argument, instance, at, errors),
             "minItems" => {
                 if let (Some(minimum), Some(items)) = (argument.as_u64(), instance.as_array()) {
                     if (items.len() as u64) < minimum {
@@ -202,27 +135,8 @@ fn validate(schema: &Value, instance: &Value, at: &str, errors: &mut Vec<String>
                     }
                 }
             }
-            "prefixItems" => {
-                if let (Some(schemas), Some(items)) = (argument.as_array(), instance.as_array()) {
-                    for (index, subschema) in schemas.iter().enumerate() {
-                        if let Some(value) = items.get(index) {
-                            validate(subschema, value, &format!("{at}/{index}"), errors);
-                        }
-                    }
-                }
-            }
-            "items" => {
-                if let Some(items) = instance.as_array() {
-                    let offset = object
-                        .get("prefixItems")
-                        .and_then(Value::as_array)
-                        .map(Vec::len)
-                        .unwrap_or(0);
-                    for (index, value) in items.iter().enumerate().skip(offset) {
-                        validate(argument, value, &format!("{at}/{index}"), errors);
-                    }
-                }
-            }
+            "prefixItems" => validate_prefix_items(argument, instance, at, errors),
+            "items" => validate_items(object, argument, instance, at, errors),
             "not" => {
                 let mut inner = Vec::new();
                 validate(argument, instance, at, &mut inner);
@@ -251,6 +165,115 @@ fn validate(schema: &Value, instance: &Value, at: &str, errors: &mut Vec<String>
                 "{at}: unimplemented schema keyword `{other}` — this validator refuses \
                  rather than silently admitting a constraint it cannot check"
             )),
+        }
+    }
+}
+
+fn validate_type(argument: &Value, instance: &Value, at: &str, errors: &mut Vec<String>) {
+    let expected = argument.as_str().unwrap_or_default();
+    let actual = match instance {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    };
+    let ok = expected == actual || (expected == "integer" && instance.as_i64().is_some());
+    if !ok {
+        errors.push(format!("{at}: expected type {expected}, found {actual}"));
+    }
+}
+
+fn validate_required(argument: &Value, instance: &Value, at: &str, errors: &mut Vec<String>) {
+    if let (Some(names), Some(map)) = (argument.as_array(), instance.as_object()) {
+        for name in names {
+            let name = name.as_str().unwrap_or_default();
+            if !map.contains_key(name) {
+                errors.push(format!("{at}: required property `{name}` is missing"));
+            }
+        }
+    }
+}
+
+fn validate_properties(argument: &Value, instance: &Value, at: &str, errors: &mut Vec<String>) {
+    if let (Some(schemas), Some(map)) = (argument.as_object(), instance.as_object()) {
+        for (name, subschema) in schemas {
+            if let Some(value) = map.get(name) {
+                validate(subschema, value, &format!("{at}/{name}"), errors);
+            }
+        }
+    }
+}
+
+fn validate_additional(
+    object: &Map<String, Value>,
+    argument: &Value,
+    instance: &Value,
+    at: &str,
+    errors: &mut Vec<String>,
+) {
+    if argument == &Value::Bool(false) {
+        if let Some(map) = instance.as_object() {
+            let declared = object
+                .get("properties")
+                .and_then(Value::as_object)
+                .map(|properties| properties.keys().cloned().collect::<Vec<_>>())
+                .unwrap_or_default();
+            for name in map.keys() {
+                if !declared.contains(name) {
+                    errors.push(format!("{at}: `{name}` is not a declared property"));
+                }
+            }
+        }
+    } else {
+        errors.push(format!(
+            "{at}: only `additionalProperties: false` is implemented"
+        ));
+    }
+}
+
+fn validate_pattern(argument: &Value, instance: &Value, at: &str, errors: &mut Vec<String>) {
+    let source = argument.as_str().unwrap_or_default();
+    match Regex::new(source) {
+        Ok(regex) => {
+            if let Some(text) = instance.as_str() {
+                if !regex.is_match(text) {
+                    errors.push(format!("{at}: `{text}` does not match /{source}/"));
+                }
+            }
+        }
+        Err(error) => {
+            errors.push(format!("{at}: pattern /{source}/ is invalid: {error}"));
+        }
+    }
+}
+
+fn validate_prefix_items(argument: &Value, instance: &Value, at: &str, errors: &mut Vec<String>) {
+    if let (Some(schemas), Some(items)) = (argument.as_array(), instance.as_array()) {
+        for (index, subschema) in schemas.iter().enumerate() {
+            if let Some(value) = items.get(index) {
+                validate(subschema, value, &format!("{at}/{index}"), errors);
+            }
+        }
+    }
+}
+
+fn validate_items(
+    object: &Map<String, Value>,
+    argument: &Value,
+    instance: &Value,
+    at: &str,
+    errors: &mut Vec<String>,
+) {
+    if let Some(items) = instance.as_array() {
+        let offset = object
+            .get("prefixItems")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        for (index, value) in items.iter().enumerate().skip(offset) {
+            validate(argument, value, &format!("{at}/{index}"), errors);
         }
     }
 }

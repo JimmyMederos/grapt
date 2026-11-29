@@ -77,7 +77,6 @@ impl Board {
     pub fn count(&self) -> usize {
         self.drafts.len() + self.omitted
     }
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn update(
         &mut self,
         session: Option<SessionWireId>,
@@ -113,51 +112,7 @@ impl Board {
         {
             return false;
         }
-        let previous = std::mem::take(&mut self.drafts);
-        for mut draft in previous {
-            let current = rows.iter().find(|row| row.id == draft.row.id);
-            let unresolved = draft.pending || draft.decision.is_some();
-            match current {
-                Some(row) if row == &draft.row => draft.listed = true,
-                Some(row) if defaults::only_defaults_changed(&draft.row, row) => {
-                    draft.row = row.clone();
-                    draft.listed = true;
-                }
-                Some(_) if unresolved => {
-                    draft.listed = false;
-                    draft.note =
-                        "Question fields changed; original decision kept. Ctrl+O checks state"
-                            .into();
-                }
-                Some(row) => {
-                    draft = Draft::new(
-                        Target::for_row(row, self.session.as_ref(), self.location.as_ref()),
-                        row.clone(),
-                    );
-                    draft.note = "Question fields changed; review them before answering".into();
-                }
-                None => {
-                    if is_ask(&draft.row) && !unresolved {
-                        continue;
-                    }
-                    let selected_here = selected
-                        .as_ref()
-                        .is_some_and(|(id, target)| *id == draft.row.id && *target == draft.target);
-                    let open = draft.state.as_ref().is_none_or(FormState::is_open);
-                    if !(open && (unresolved || !draft.values.is_empty() || selected_here)
-                        || selected_here && self.focused && rows.is_empty())
-                    {
-                        continue;
-                    }
-                    draft.listed = false;
-                    if open {
-                        draft.note =
-                            "No longer outstanding; Ctrl+O checks its state. Draft kept".into();
-                    }
-                }
-            }
-            self.drafts.push(draft);
-        }
+        self.reconcile_drafts(&rows, selected.as_ref());
         // Existing answer drafts own their bounded slots. Newly discovered
         // questions never evict an edited or unconfirmed question off-screen.
         let mut discovered = None;
@@ -204,6 +159,57 @@ impl Board {
         }
         true
     }
+    fn reconcile_drafts(
+        &mut self,
+        rows: &[FormRow],
+        selected: Option<&(grapt_client::wire::FormWireId, Option<Target>)>,
+    ) {
+        let previous = std::mem::take(&mut self.drafts);
+        for mut draft in previous {
+            let current = rows.iter().find(|row| row.id == draft.row.id);
+            let unresolved = draft.pending || draft.decision.is_some();
+            match current {
+                Some(row) if row == &draft.row => draft.listed = true,
+                Some(row) if defaults::only_defaults_changed(&draft.row, row) => {
+                    draft.row = row.clone();
+                    draft.listed = true;
+                }
+                Some(_) if unresolved => {
+                    draft.listed = false;
+                    draft.note =
+                        "Question fields changed; original decision kept. Ctrl+O checks state"
+                            .into();
+                }
+                Some(row) => {
+                    draft = Draft::new(
+                        Target::for_row(row, self.session.as_ref(), self.location.as_ref()),
+                        row.clone(),
+                    );
+                    draft.note = "Question fields changed; review them before answering".into();
+                }
+                None => {
+                    if is_ask(&draft.row) && !unresolved {
+                        continue;
+                    }
+                    let selected_here = selected
+                        .is_some_and(|(id, target)| *id == draft.row.id && *target == draft.target);
+                    let open = draft.state.as_ref().is_none_or(FormState::is_open);
+                    if !(open && (unresolved || !draft.values.is_empty() || selected_here)
+                        || selected_here && self.focused && rows.is_empty())
+                    {
+                        continue;
+                    }
+                    draft.listed = false;
+                    if open {
+                        draft.note =
+                            "No longer outstanding; Ctrl+O checks its state. Draft kept".into();
+                    }
+                }
+            }
+            self.drafts.push(draft);
+        }
+    }
+
     pub fn key(&mut self, key: crossterm::event::KeyEvent) -> Option<Request> {
         use crossterm::event::{KeyCode, KeyModifiers};
         if key.code == KeyCode::Esc {

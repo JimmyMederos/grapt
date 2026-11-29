@@ -454,13 +454,18 @@ fn a_late_or_forged_reply_cannot_answer_a_different_request() -> TestResult {
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn a_hostile_or_confused_server_is_refused_at_every_declared_bound() -> TestResult {
     let mut sequence = RequestSequence::new();
     let request = tools_list_request(&mut sequence, bounds())?;
     let id = request.id();
 
+    assert_refused_envelopes(id);
+    assert_refused_handshakes();
+    assert_refused_catalogs();
+    Ok(())
+}
+
+fn assert_refused_envelopes(id: RequestId) {
     // Framing and envelope.
     let oversized = vec![b'x'; bounds().max_frame_bytes() + 1];
     assert!(matches!(
@@ -503,7 +508,9 @@ fn a_hostile_or_confused_server_is_refused_at_every_declared_bound() -> TestResu
         ),
         Err(McpProtocolError::ServerError { code: -32000, .. })
     ));
+}
 
+fn assert_refused_handshakes() {
     // Handshake.
     for instructions in [json!(null), json!(4), json!("x".repeat(65_537))] {
         assert!(matches!(
@@ -530,7 +537,9 @@ fn a_hostile_or_confused_server_is_refused_at_every_declared_bound() -> TestResu
         ),
         "an empty name is not an identity"
     );
+}
 
+fn assert_refused_catalogs() {
     // Catalog.
     let many: Vec<Value> = (0..bounds().max_tools() + 1)
         .map(|index| tool(&format!("tool_{index}")))
@@ -572,7 +581,6 @@ fn a_hostile_or_confused_server_is_refused_at_every_declared_bound() -> TestResu
         ),
         "a repeated tool name would make one advertised tool unreachable"
     );
-    Ok(())
 }
 
 #[test]

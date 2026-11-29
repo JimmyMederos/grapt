@@ -118,7 +118,6 @@ fn a_read_only_source_stays_read_only_while_its_disposable_copy_becomes_writable
 
 #[test]
 #[ignore = "evidence-bearing: needs the frozen clone; run `cargo test -p grapt-store -- --include-ignored` on the evidence machine"]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn copies_the_frozen_clone_migrates_the_copy_and_opens_it() -> TestResult {
     let path = evidence::frozen_clone();
 
@@ -161,6 +160,45 @@ fn copies_the_frozen_clone_migrates_the_copy_and_opens_it() -> TestResult {
     let store = EventStore::open(&copy, "0.0.1")?;
     let conn = store.connection();
 
+    let (migrated_events, migrated_aggregates) =
+        assert_migrated_event_rows(conn, (events, aggregates, max_seq))?;
+
+    // Gaps: the real corpus is monotonic-with-gaps, and a migration that
+    // renumbered would be undetectable from counts alone.
+    let gapped: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM (
+             SELECT aggregate_id FROM event GROUP BY aggregate_id
+             HAVING MAX(seq) + 1 <> COUNT(*))",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(
+        gapped > 0,
+        "the corpus is expected to carry gaps; a run where none survive is not evidence"
+    );
+
+    // The audit path agrees with the migrated file, so the rebuild preserved
+    // what the strict decoder reads, not merely what COUNT(*) sees.
+    let report = grapt_store::audit(&copy)?;
+    assert_eq!(report.events, 69_740);
+    assert_eq!(report.explicit_null_events, 0);
+    assert!(report.replay_preconditions_hold());
+
+    eprintln!(
+        "migrated copy: {migrated_events} events / {migrated_aggregates} aggregates, \
+         {gapped} gap-carrying aggregates, backup {} bytes",
+        backup.bytes
+    );
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+fn assert_migrated_event_rows(
+    conn: &Connection,
+    counts: (i64, i64, i64),
+) -> Result<(i64, i64), Box<dyn std::error::Error>> {
+    let (events, aggregates, max_seq) = counts;
     let migrated_events: i64 = conn.query_row("SELECT COUNT(*) FROM event", [], |r| r.get(0))?;
     let migrated_aggregates: i64 =
         conn.query_row("SELECT COUNT(*) FROM event_sequence", [], |r| r.get(0))?;
@@ -226,33 +264,5 @@ fn copies_the_frozen_clone_migrates_the_copy_and_opens_it() -> TestResult {
         "the family-blind UNIQUE index did not survive the rebuild"
     );
 
-    // Gaps: the real corpus is monotonic-with-gaps, and a migration that
-    // renumbered would be undetectable from counts alone.
-    let gapped: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM (
-             SELECT aggregate_id FROM event GROUP BY aggregate_id
-             HAVING MAX(seq) + 1 <> COUNT(*))",
-        [],
-        |r| r.get(0),
-    )?;
-    assert!(
-        gapped > 0,
-        "the corpus is expected to carry gaps; a run where none survive is not evidence"
-    );
-
-    // The audit path agrees with the migrated file, so the rebuild preserved
-    // what the strict decoder reads, not merely what COUNT(*) sees.
-    let report = grapt_store::audit(&copy)?;
-    assert_eq!(report.events, 69_740);
-    assert_eq!(report.explicit_null_events, 0);
-    assert!(report.replay_preconditions_hold());
-
-    eprintln!(
-        "migrated copy: {migrated_events} events / {migrated_aggregates} aggregates, \
-         {gapped} gap-carrying aggregates, backup {} bytes",
-        backup.bytes
-    );
-    drop(store);
-    let _ = std::fs::remove_dir_all(&dir);
-    Ok(())
+    Ok((migrated_events, migrated_aggregates))
 }

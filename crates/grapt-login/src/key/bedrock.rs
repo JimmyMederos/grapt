@@ -2,7 +2,6 @@
 use super::{KeyError, VerifiedKey};
 use crate::vault::{ApiDestination, CredentialView, DestinationBinding, VaultSecret};
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub async fn verify(
     base: &str,
     model: &str,
@@ -73,6 +72,27 @@ pub async fn verify(
     }
     let result: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|_| KeyError::Listing)?;
+    validate_converse_reply(&result)?;
+    let rows: serde_json::Value =
+        serde_json::from_slice(&listing).map_err(|_| KeyError::Listing)?;
+    if listing.len() > 4 * 1024 * 1024
+        || !rows["data"]
+            .as_array()
+            .is_some_and(|rows| rows.len() == 1 && rows[0]["id"].as_str() == Some(model))
+    {
+        return Err(KeyError::Listing);
+    }
+    Ok(VerifiedKey {
+        watsonx_project: None,
+        base: base.to_owned(),
+        secret,
+        binding,
+        listing,
+        cloudflare: None,
+    })
+}
+
+fn validate_converse_reply(result: &serde_json::Value) -> Result<(), KeyError> {
     if result["output"]["message"]["role"] != "assistant"
         || !result["output"]["message"]["content"]
             .as_array()
@@ -94,21 +114,5 @@ pub async fn verify(
     {
         return Err(KeyError::Listing);
     }
-    let rows: serde_json::Value =
-        serde_json::from_slice(&listing).map_err(|_| KeyError::Listing)?;
-    if listing.len() > 4 * 1024 * 1024
-        || !rows["data"]
-            .as_array()
-            .is_some_and(|rows| rows.len() == 1 && rows[0]["id"].as_str() == Some(model))
-    {
-        return Err(KeyError::Listing);
-    }
-    Ok(VerifiedKey {
-        watsonx_project: None,
-        base: base.to_owned(),
-        secret,
-        binding,
-        listing,
-        cloudflare: None,
-    })
+    Ok(())
 }

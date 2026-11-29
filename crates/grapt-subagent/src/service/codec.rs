@@ -54,7 +54,6 @@ impl SubagentService {
     /// parent / target input — is decoded to its validated newtype here, so a
     /// malformed persisted value is `Corruption` and callers never act on a raw
     /// string. Accepts any `&Connection` (a `Transaction` derefs to one).
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(super) fn decode_row(
         conn: &rusqlite::Connection,
         operation: &SubagentOperationId,
@@ -65,77 +64,17 @@ impl SubagentService {
         };
         let id_corrupt =
             |field: &'static str| move |e: grapt_types::IdError| corrupt(format!("{field}: {e}"));
-        let raw = conn
-            .query_row(
-                "SELECT family_operation_id, child_session_id, agent, parent_session_id,
-                        description, mode, status, generation, run_generation, output,
-                        artifact_id, artifact_length, artifact_digest, artifact_disposition,
-                        error, reason, evidence, delivery, delivery_settlement,
-                        claim_id, claim_generation,
-                        claim_route, target_parent, target_input, time_acknowledged, time_cleaned
-                 FROM subagent_operation WHERE operation_id = ?1",
-                [operation.as_str()],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, String>(4)?,
-                        r.get::<_, String>(5)?,
-                        r.get::<_, String>(6)?,
-                        r.get::<_, Option<i64>>(7)?,
-                        r.get::<_, Option<i64>>(8)?,
-                        r.get::<_, Option<String>>(9)?,
-                        r.get::<_, Option<String>>(10)?,
-                        r.get::<_, Option<i64>>(11)?,
-                        r.get::<_, Option<String>>(12)?,
-                        r.get::<_, Option<String>>(13)?,
-                        r.get::<_, Option<String>>(14)?,
-                        r.get::<_, Option<String>>(15)?,
-                        r.get::<_, Option<String>>(16)?,
-                        r.get::<_, String>(17)?,
-                        r.get::<_, Option<String>>(18)?,
-                        r.get::<_, Option<String>>(19)?,
-                        r.get::<_, Option<i64>>(20)?,
-                        r.get::<_, Option<String>>(21)?,
-                        r.get::<_, Option<String>>(22)?,
-                        r.get::<_, Option<String>>(23)?,
-                        r.get::<_, Option<i64>>(24)?,
-                        r.get::<_, Option<i64>>(25)?,
-                    ))
-                },
-            )
-            .map(Some)
-            .or_else(none_if_absent)?;
-        let Some((
+        let Some(StoredOperation {
             family_operation,
             child,
             agent,
             parent,
             description,
             mode,
-            status_raw,
-            generation,
             run_generation,
-            output,
-            artifact_id,
-            artifact_length,
-            artifact_digest,
-            artifact_disposition,
-            error,
-            reason,
-            evidence,
-            delivery_raw,
-            delivery_settlement_raw,
-            claim_id,
-            claim_generation,
-            claim_route,
-            target_parent,
-            target_input,
-            time_acknowledged,
-            time_cleaned,
-        )) = raw
+            lifecycle,
+            delivery,
+        }) = StoredOperation::read(conn, operation)?
         else {
             return Ok(None);
         };
@@ -162,17 +101,150 @@ impl SubagentService {
             })
             .transpose()?;
 
-        let (status, terminal) = match status_raw.as_str() {
-            "admitted" => (OperationStatus::Admitted, None),
+        let status = lifecycle.decode(operation)?;
+        let delivery = delivery.decode(operation, &status, &parent)?;
+
+        Ok(Some(DecodedRow {
+            subagent: operation.clone(),
+            child,
+            parent,
+            mode,
+            run_generation,
+            status,
+            delivery,
+        }))
+    }
+
+    pub(super) fn exactly_one(
+        operation: &SubagentOperationId,
+        affected: usize,
+    ) -> Result<(), SubagentError> {
+        if affected == 1 {
+            Ok(())
+        } else {
+            Err(SubagentError::Corruption {
+                operation: operation.clone(),
+                reason: format!("transition affected {affected} rows (expected exactly 1)"),
+            })
+        }
+    }
+}
+
+struct StoredOperation {
+    family_operation: String,
+    child: String,
+    agent: String,
+    parent: String,
+    description: String,
+    mode: String,
+    run_generation: Option<i64>,
+    lifecycle: StoredLifecycle,
+    delivery: StoredDelivery,
+}
+
+struct StoredLifecycle {
+    status_raw: String,
+    generation: Option<i64>,
+    output: Option<String>,
+    artifact_id: Option<String>,
+    artifact_length: Option<i64>,
+    artifact_digest: Option<String>,
+    artifact_disposition: Option<String>,
+    error: Option<String>,
+    reason: Option<String>,
+    evidence: Option<String>,
+}
+
+struct StoredDelivery {
+    delivery_raw: String,
+    delivery_settlement_raw: Option<String>,
+    claim_id: Option<String>,
+    claim_generation: Option<i64>,
+    claim_route: Option<String>,
+    target_parent: Option<String>,
+    target_input: Option<String>,
+    time_acknowledged: Option<i64>,
+    time_cleaned: Option<i64>,
+}
+
+impl StoredOperation {
+    fn read(
+        conn: &rusqlite::Connection,
+        operation: &SubagentOperationId,
+    ) -> Result<Option<Self>, SubagentError> {
+        conn.query_row(
+            "SELECT family_operation_id, child_session_id, agent, parent_session_id,
+                        description, mode, status, generation, run_generation, output,
+                        artifact_id, artifact_length, artifact_digest, artifact_disposition,
+                        error, reason, evidence, delivery, delivery_settlement,
+                        claim_id, claim_generation,
+                        claim_route, target_parent, target_input, time_acknowledged, time_cleaned
+                 FROM subagent_operation WHERE operation_id = ?1",
+            [operation.as_str()],
+            |r| {
+                Ok(StoredOperation {
+                    family_operation: r.get(0)?,
+                    child: r.get(1)?,
+                    agent: r.get(2)?,
+                    parent: r.get(3)?,
+                    description: r.get(4)?,
+                    mode: r.get(5)?,
+                    run_generation: r.get(8)?,
+                    lifecycle: StoredLifecycle {
+                        status_raw: r.get(6)?,
+                        generation: r.get(7)?,
+                        output: r.get(9)?,
+                        artifact_id: r.get(10)?,
+                        artifact_length: r.get(11)?,
+                        artifact_digest: r.get(12)?,
+                        artifact_disposition: r.get(13)?,
+                        error: r.get(14)?,
+                        reason: r.get(15)?,
+                        evidence: r.get(16)?,
+                    },
+                    delivery: StoredDelivery {
+                        delivery_raw: r.get(17)?,
+                        delivery_settlement_raw: r.get(18)?,
+                        claim_id: r.get(19)?,
+                        claim_generation: r.get(20)?,
+                        claim_route: r.get(21)?,
+                        target_parent: r.get(22)?,
+                        target_input: r.get(23)?,
+                        time_acknowledged: r.get(24)?,
+                        time_cleaned: r.get(25)?,
+                    },
+                })
+            },
+        )
+        .map(Some)
+        .or_else(none_if_absent)
+        .map_err(SubagentError::from)
+    }
+}
+
+impl StoredLifecycle {
+    fn decode(self, operation: &SubagentOperationId) -> Result<OperationStatus, SubagentError> {
+        let corrupt = |reason| row_corruption(operation, reason);
+        let Self {
+            status_raw,
+            generation,
+            output,
+            artifact_id,
+            artifact_length,
+            artifact_digest,
+            artifact_disposition,
+            error,
+            reason,
+            evidence,
+        } = self;
+        let status = match status_raw.as_str() {
+            "admitted" => OperationStatus::Admitted,
             "running" => {
                 let raw =
                     generation.ok_or_else(|| corrupt("running without a generation".into()))?;
                 let generation = u64::try_from(raw)
                     .map_err(|_| corrupt(format!("generation {raw} is negative")))?;
-                (
-                    OperationStatus::Running(RuntimeGeneration::new(generation)),
-                    None,
-                )
+                OperationStatus::Running(RuntimeGeneration::new(generation))
             }
             "completed" => {
                 let artifact_id = ArtifactId::new(
@@ -201,13 +273,13 @@ impl SubagentService {
                         output.ok_or_else(|| corrupt("completed without projection".into()))?,
                     ),
                 };
-                (OperationStatus::Terminal(t.clone()), Some(t))
+                OperationStatus::Terminal(t)
             }
             "failed" => {
                 let t = SubagentTerminal::Failed {
                     error: error.ok_or_else(|| corrupt("failed without error".into()))?,
                 };
-                (OperationStatus::Terminal(t.clone()), Some(t))
+                OperationStatus::Terminal(t)
             }
             "cancelled" => {
                 let reason = reason.ok_or_else(|| corrupt("cancelled without a reason".into()))?;
@@ -215,20 +287,42 @@ impl SubagentService {
                     SubagentCancelReason::from_label(&reason)
                         .ok_or_else(|| corrupt(format!("cancel reason {reason:?} invalid")))?,
                 );
-                (OperationStatus::Terminal(t.clone()), Some(t))
+                OperationStatus::Terminal(t)
             }
-            "ambiguous" => (
-                OperationStatus::ExternallyAmbiguous(
-                    AmbiguityEvidence::new(
-                        evidence.ok_or_else(|| corrupt("ambiguous without evidence".into()))?,
-                    )
-                    .ok_or_else(|| corrupt("ambiguous with blank evidence".into()))?,
-                ),
-                None,
+            "ambiguous" => OperationStatus::ExternallyAmbiguous(
+                AmbiguityEvidence::new(
+                    evidence.ok_or_else(|| corrupt("ambiguous without evidence".into()))?,
+                )
+                .ok_or_else(|| corrupt("ambiguous with blank evidence".into()))?,
             ),
             other => return Err(corrupt(format!("status {other:?} invalid"))),
         };
 
+        Ok(status)
+    }
+}
+
+impl StoredDelivery {
+    fn decode(
+        self,
+        operation: &SubagentOperationId,
+        status: &OperationStatus,
+        parent: &SessionId,
+    ) -> Result<DecodedDelivery, SubagentError> {
+        let corrupt = |reason| row_corruption(operation, reason);
+        let id_corrupt =
+            |field: &'static str| move |e: grapt_types::IdError| corrupt(format!("{field}: {e}"));
+        let Self {
+            delivery_raw,
+            delivery_settlement_raw,
+            claim_id,
+            claim_generation,
+            claim_route,
+            target_parent,
+            target_input,
+            time_acknowledged,
+            time_cleaned,
+        } = self;
         let delivery = match delivery_raw.as_str() {
             "unclaimed" => {
                 if claim_id.is_some()
@@ -264,13 +358,15 @@ impl SubagentService {
                     .map_err(id_corrupt("target input"))?;
                 // Only a domain terminal or explicit external ambiguity may
                 // carry a claim. The latter is delivered as quarantine debt.
-                if terminal.is_none() && !matches!(status, OperationStatus::ExternallyAmbiguous(_))
-                {
+                if !matches!(
+                    status,
+                    OperationStatus::Terminal(_) | OperationStatus::ExternallyAmbiguous(_)
+                ) {
                     return Err(corrupt(
                         "a claimed operation is neither terminal nor ambiguous".into(),
                     ));
                 }
-                if claim_parent != parent {
+                if &claim_parent != parent {
                     return Err(corrupt(
                         "claim target parent is not the operation's immutable parent route".into(),
                     ));
@@ -281,44 +377,12 @@ impl SubagentService {
                 if time_acknowledged.is_some() && delivery_raw != "delivered" {
                     return Err(corrupt("acknowledged delivery is not delivered".into()));
                 }
-                let settlement = match (delivery_raw.as_str(), delivery_settlement_raw.as_deref()) {
-                    ("delivering", None) => None,
-                    ("delivering", Some(_)) => {
-                        return Err(corrupt("delivering row already carries settlement".into()));
-                    }
-                    ("delivered", Some("completed"))
-                        if matches!(
-                            status,
-                            OperationStatus::Terminal(SubagentTerminal::Completed { .. })
-                        ) =>
-                    {
-                        Some(DeliverySettlement::Completed)
-                    }
-                    ("delivered", Some("failed"))
-                        if matches!(
-                            status,
-                            OperationStatus::Terminal(
-                                SubagentTerminal::Failed { .. } | SubagentTerminal::Cancelled(_)
-                            )
-                        ) =>
-                    {
-                        Some(DeliverySettlement::Failed)
-                    }
-                    ("delivered", Some("quarantined"))
-                        if matches!(status, OperationStatus::ExternallyAmbiguous(_)) =>
-                    {
-                        Some(DeliverySettlement::Quarantined)
-                    }
-                    ("delivered", Some(other)) => {
-                        return Err(corrupt(format!(
-                            "delivery settlement {other:?} contradicts operation status"
-                        )));
-                    }
-                    ("delivered", None) => {
-                        return Err(corrupt("delivered row has no settlement".into()));
-                    }
-                    _ => return Err(corrupt("invalid delivery settlement state".into())),
-                };
+                let settlement = delivery_settlement(
+                    operation,
+                    &delivery_raw,
+                    delivery_settlement_raw.as_deref(),
+                    status,
+                )?;
                 DecodedDelivery::Claimed {
                     id,
                     route,
@@ -334,29 +398,62 @@ impl SubagentService {
             other => return Err(corrupt(format!("delivery {other:?} invalid"))),
         };
 
-        Ok(Some(DecodedRow {
-            subagent: operation.clone(),
-            child,
-            parent,
-            mode,
-            run_generation,
-            status,
-            delivery,
-        }))
+        Ok(delivery)
     }
+}
 
-    pub(super) fn exactly_one(
-        operation: &SubagentOperationId,
-        affected: usize,
-    ) -> Result<(), SubagentError> {
-        if affected == 1 {
-            Ok(())
-        } else {
-            Err(SubagentError::Corruption {
-                operation: operation.clone(),
-                reason: format!("transition affected {affected} rows (expected exactly 1)"),
-            })
+fn delivery_settlement(
+    operation: &SubagentOperationId,
+    delivery: &str,
+    stored: Option<&str>,
+    status: &OperationStatus,
+) -> Result<Option<DeliverySettlement>, SubagentError> {
+    let corrupt = |reason| row_corruption(operation, reason);
+    let settlement = match (delivery, stored) {
+        ("delivering", None) => None,
+        ("delivering", Some(_)) => {
+            return Err(corrupt("delivering row already carries settlement".into()));
         }
+        ("delivered", Some("completed"))
+            if matches!(
+                status,
+                OperationStatus::Terminal(SubagentTerminal::Completed { .. })
+            ) =>
+        {
+            Some(DeliverySettlement::Completed)
+        }
+        ("delivered", Some("failed"))
+            if matches!(
+                status,
+                OperationStatus::Terminal(
+                    SubagentTerminal::Failed { .. } | SubagentTerminal::Cancelled(_)
+                )
+            ) =>
+        {
+            Some(DeliverySettlement::Failed)
+        }
+        ("delivered", Some("quarantined"))
+            if matches!(status, OperationStatus::ExternallyAmbiguous(_)) =>
+        {
+            Some(DeliverySettlement::Quarantined)
+        }
+        ("delivered", Some(other)) => {
+            return Err(corrupt(format!(
+                "delivery settlement {other:?} contradicts operation status"
+            )));
+        }
+        ("delivered", None) => {
+            return Err(corrupt("delivered row has no settlement".into()));
+        }
+        _ => return Err(corrupt("invalid delivery settlement state".into())),
+    };
+    Ok(settlement)
+}
+
+fn row_corruption(operation: &SubagentOperationId, reason: String) -> SubagentError {
+    SubagentError::Corruption {
+        operation: operation.clone(),
+        reason,
     }
 }
 

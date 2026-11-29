@@ -81,7 +81,6 @@ impl Incremental {
         self.append_inner(renderer, source, width, palette, rows, highlight)
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn append_inner(
         &mut self,
         renderer: &Markdown,
@@ -128,27 +127,10 @@ impl Incremental {
             }
         }
         if !self.global {
-            if let Some(mut list) = self.open_list.take() {
-                if list.pending_blank(source) {
-                    rows.truncate(self.rendered_rows);
-                    self.open_list = Some(list);
-                    return self.rendered_rows;
-                }
-                if let Some(start) = list.following_paragraph(source) {
-                    self.stable_source = start;
-                    self.stable_rows = self.rendered_rows.saturating_sub(1);
-                }
-                if let Some(delta) = list.append(source) {
-                    let parsed = renderer.parse_blocks(delta, width, palette, highlight, false);
-                    if !parsed.global {
-                        let retained = self.rendered_rows;
-                        rows.truncate(retained);
-                        rows.extend(parsed.lines);
-                        self.rendered_rows = rows.len();
-                        self.open_list = Some(list);
-                        return retained;
-                    }
-                }
+            if let Some(retained) =
+                self.append_open_list(renderer, source, width, palette, rows, highlight)
+            {
+                return retained;
             }
             if let Some(mut fence) = self.open_fence.take() {
                 if let Some(delta) = fence.append(source) {
@@ -199,6 +181,40 @@ impl Incremental {
             .then(|| super::fence::OpenFence::detect(&source[self.stable_source..], source.len()))
             .flatten();
         prefix
+    }
+
+    fn append_open_list(
+        &mut self,
+        renderer: &Markdown,
+        source: &str,
+        width: u16,
+        palette: Palette,
+        rows: &mut Vec<Line<'static>>,
+        highlight: bool,
+    ) -> Option<usize> {
+        if let Some(mut list) = self.open_list.take() {
+            if list.pending_blank(source) {
+                rows.truncate(self.rendered_rows);
+                self.open_list = Some(list);
+                return Some(self.rendered_rows);
+            }
+            if let Some(start) = list.following_paragraph(source) {
+                self.stable_source = start;
+                self.stable_rows = self.rendered_rows.saturating_sub(1);
+            }
+            if let Some(delta) = list.append(source) {
+                let parsed = renderer.parse_blocks(delta, width, palette, highlight, false);
+                if !parsed.global {
+                    let retained = self.rendered_rows;
+                    rows.truncate(retained);
+                    rows.extend(parsed.lines);
+                    self.rendered_rows = rows.len();
+                    self.open_list = Some(list);
+                    return Some(retained);
+                }
+            }
+        }
+        None
     }
 }
 

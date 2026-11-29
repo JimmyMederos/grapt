@@ -210,8 +210,6 @@ impl Draft {
             decision,
         })
     }
-    #[expect(clippy::cognitive_complexity, reason = "legacy")]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn key(&mut self, key: KeyEvent) -> Option<Request> {
         if matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
             self.scroll = if key.code == KeyCode::PageUp {
@@ -226,66 +224,7 @@ impl Draft {
             return self.request(None);
         }
         if control && matches!(key.code, KeyCode::Char('s' | 'r')) {
-            if self.state.as_ref().is_some_and(|state| !state.is_open()) {
-                self.note = "Question already settled; no reply sent".into();
-                return None;
-            }
-            if !self.listed && self.decision.is_none() {
-                self.note = "Question left the list; Ctrl+O checks its state".into();
-                return None;
-            }
-            let decision = if let Some(previous) = &self.decision {
-                if matches!(
-                    (key.code, previous),
-                    (KeyCode::Char('s'), Decision::Answer(_))
-                        | (KeyCode::Char('r'), Decision::Cancel)
-                ) {
-                    previous.clone()
-                } else {
-                    self.note = "Original decision unconfirmed; Ctrl+O checks it before changing the answer".into();
-                    return None;
-                }
-            } else if key.code == KeyCode::Char('r') {
-                Decision::Cancel
-            } else {
-                if self.custom_edit {
-                    self.note = "Enter chooses custom text; Ctrl+E returns to options".into();
-                    return None;
-                }
-                self.save();
-                let (visible, values) = match conditions::project(&self.row, &self.values) {
-                    Ok(projected) => projected,
-                    Err(error) => {
-                        self.note = error;
-                        return None;
-                    }
-                };
-                for field in visible
-                    .iter()
-                    .filter_map(|index| self.row.fields.get(*index))
-                {
-                    if field.kind == "number" || field.kind == "integer" {
-                        if let Some(text) =
-                            self.inputs.get(&field.key).filter(|text| !text.is_empty())
-                        {
-                            if let Err(error) = fields::parse_number(text) {
-                                self.note = format!(
-                                    "{error}: {}",
-                                    grapt_tui_transcript::markdown::literal(&field.key)
-                                );
-                                return None;
-                            }
-                        }
-                    }
-                }
-                if let Err(error) = validate(&self.row, &values) {
-                    self.note = error;
-                    return None;
-                }
-                Decision::Answer(values)
-            };
-            self.decision = Some(decision.clone());
-            return self.request(Some(decision));
+            return self.decision_key(key.code);
         }
         if !self.editable() {
             self.note =
@@ -311,6 +250,76 @@ impl Draft {
             self.scroll = 0;
             return None;
         }
+        self.edit_field(key, control)
+    }
+
+    fn decision_key(&mut self, code: KeyCode) -> Option<Request> {
+        if self.state.as_ref().is_some_and(|state| !state.is_open()) {
+            self.note = "Question already settled; no reply sent".into();
+            return None;
+        }
+        if !self.listed && self.decision.is_none() {
+            self.note = "Question left the list; Ctrl+O checks its state".into();
+            return None;
+        }
+        let decision = if let Some(previous) = &self.decision {
+            if matches!(
+                (code, previous),
+                (KeyCode::Char('s'), Decision::Answer(_)) | (KeyCode::Char('r'), Decision::Cancel)
+            ) {
+                previous.clone()
+            } else {
+                self.note =
+                    "Original decision unconfirmed; Ctrl+O checks it before changing the answer"
+                        .into();
+                return None;
+            }
+        } else if code == KeyCode::Char('r') {
+            Decision::Cancel
+        } else {
+            self.answer_decision()?
+        };
+        self.decision = Some(decision.clone());
+        self.request(Some(decision))
+    }
+
+    fn answer_decision(&mut self) -> Option<Decision> {
+        if self.custom_edit {
+            self.note = "Enter chooses custom text; Ctrl+E returns to options".into();
+            return None;
+        }
+        self.save();
+        let (visible, values) = match conditions::project(&self.row, &self.values) {
+            Ok(projected) => projected,
+            Err(error) => {
+                self.note = error;
+                return None;
+            }
+        };
+        for field in visible
+            .iter()
+            .filter_map(|index| self.row.fields.get(*index))
+        {
+            if field.kind == "number" || field.kind == "integer" {
+                if let Some(text) = self.inputs.get(&field.key).filter(|text| !text.is_empty()) {
+                    if let Err(error) = fields::parse_number(text) {
+                        self.note = format!(
+                            "{error}: {}",
+                            grapt_tui_transcript::markdown::literal(&field.key)
+                        );
+                        return None;
+                    }
+                }
+            }
+        }
+        if let Err(error) = validate(&self.row, &values) {
+            self.note = error;
+            return None;
+        }
+        Some(Decision::Answer(values))
+    }
+
+    fn edit_field(&mut self, key: KeyEvent, control: bool) -> Option<Request> {
         let field = self.row.fields.get(self.field)?;
         if control
             && key.code == KeyCode::Char('e')

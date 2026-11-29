@@ -161,7 +161,6 @@ pub(super) struct PlaceholderControl {
     pub(super) connect_target: String,
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn placeholder_control() -> PlaceholderControl {
     let mut lines = Vec::new();
     let mut ordinal = 0;
@@ -171,26 +170,10 @@ pub(super) fn placeholder_control() -> PlaceholderControl {
     let mut refusal_address = String::new();
     let mut connect_target = String::new();
     for row in support::OWNED_SCENARIOS.iter() {
-        if let support::ExpectedHost::Name(name) = row.host {
-            ordinal += 1;
-            lines.push(format!(
-                r#"{{"ordinal":{ordinal},"scenario":"{}","actor":"harness","kind":"resolver.configure","answers":[{{"name":"{name}","addresses":["{}"]}}]}}"#,
-                row.id,
-                support::LOOPBACK
-            ));
-        }
+        record_placeholder_resolver(row, &mut lines, &mut ordinal);
         let token = match row.terminal_port {
             support::ExpectedPort::Fixed => {
-                let mut borrowed = Vec::new();
-                for _ in 0..2 {
-                    ordinal += 1;
-                    lines.push(format!(
-                        r#"{{"ordinal":{ordinal},"scenario":"{}","actor":"harness","kind":"listener.bind","plan":{{"host":{},"port":"ephemeral","resolution_bound":4,"attempt_bound":4}}}}"#,
-                        row.id,
-                        fixture_host(row)
-                    ));
-                    borrowed.push(format!("{PLACEHOLDER_PREFIX}{ordinal}>"));
-                }
+                let borrowed = record_port_producers(row, &mut lines, &mut ordinal);
                 if terminal.is_empty() {
                     other = borrowed[0].clone();
                     terminal = borrowed[1].clone();
@@ -199,17 +182,7 @@ pub(super) fn placeholder_control() -> PlaceholderControl {
             }
             support::ExpectedPort::Ephemeral => None,
         };
-        let plan_port = match &token {
-            Some(token) => format!(r#"{{"fixed":"{token}"}}"#),
-            None => r#""ephemeral""#.to_owned(),
-        };
-        ordinal += 1;
-        lines.push(format!(
-            r#"{{"ordinal":{ordinal},"scenario":"{}","actor":"harness","kind":"listener.bind","plan":{{"host":{},"port":{plan_port},"resolution_bound":4,"attempt_bound":4}},"expect":{{"acquired":{}}}}}"#,
-            row.id,
-            fixture_host(row),
-            row.terminal_bind_acquired
-        ));
+        record_terminal_bind(row, token.as_deref(), &mut lines, &mut ordinal);
         if !row.observation_keys.is_empty() {
             let pairs: Vec<(String, String)> = row
                 .observation_keys
@@ -288,6 +261,56 @@ pub(super) fn placeholder_control() -> PlaceholderControl {
         refusal_address,
         connect_target,
     }
+}
+
+fn record_placeholder_resolver(
+    row: &support::OwnedScenario,
+    lines: &mut Vec<String>,
+    ordinal: &mut u64,
+) {
+    if let support::ExpectedHost::Name(name) = row.host {
+        *ordinal += 1;
+        lines.push(format!(
+            r#"{{"ordinal":{ordinal},"scenario":"{}","actor":"harness","kind":"resolver.configure","answers":[{{"name":"{name}","addresses":["{}"]}}]}}"#,
+            row.id,
+            support::LOOPBACK
+        ));
+    }
+}
+
+fn record_terminal_bind(
+    row: &support::OwnedScenario,
+    token: Option<&str>,
+    lines: &mut Vec<String>,
+    ordinal: &mut u64,
+) {
+    let plan_port = match token {
+        Some(token) => format!(r#"{{"fixed":"{token}"}}"#),
+        None => r#""ephemeral""#.to_owned(),
+    };
+    *ordinal += 1;
+    lines.push(format!(
+        r#"{{"ordinal":{ordinal},"scenario":"{}","actor":"harness","kind":"listener.bind","plan":{{"host":{},"port":{plan_port},"resolution_bound":4,"attempt_bound":4}},"expect":{{"acquired":{}}}}}"#,
+        row.id,
+        fixture_host(row),
+        row.terminal_bind_acquired
+    ));
+}
+
+fn record_port_producers(
+    row: &support::OwnedScenario,
+    lines: &mut Vec<String>,
+    ordinal: &mut u64,
+) -> [String; 2] {
+    std::array::from_fn(|_| {
+        *ordinal += 1;
+        lines.push(format!(
+            r#"{{"ordinal":{ordinal},"scenario":"{}","actor":"harness","kind":"listener.bind","plan":{{"host":{},"port":"ephemeral","resolution_bound":4,"attempt_bound":4}}}}"#,
+            row.id,
+            fixture_host(row)
+        ));
+        format!("{PLACEHOLDER_PREFIX}{ordinal}>")
+    })
 }
 
 fn placeholder_observation_value(

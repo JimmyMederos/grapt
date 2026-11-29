@@ -411,7 +411,6 @@ fn scope_policy(
     Ok(policy)
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn files(
     root: &Path,
     scope: &Path,
@@ -425,6 +424,14 @@ fn files(
         .iter()
         .map(|pattern| Glob::new(pattern))
         .collect::<Result<Vec<_>, _>>()?;
+    let walk = SearchWalk {
+        root,
+        scope,
+        glob,
+        exclusions,
+        tolerant,
+        include_ignored,
+    };
     let mut visited = 0;
     let mut scan = Scan::default();
     let mut ignore_files = 0_usize;
@@ -477,111 +484,167 @@ fn files(
             if visited > ENTRIES {
                 return Err(format!("search traversal entry bound exceeded in {}; narrow path or exclude build output", display_path(root, &directory)));
             }
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) if tolerant => {
-                    scan.skip(&display_path(root, &directory), io_reason(&error))?;
-                    continue;
-                }
-                Err(error) => {
-                    return Err(format!(
-                        "search entry unreadable in {}: {error}",
-                        display_path(root, &directory)
-                    ))
-                }
-            };
-            let path = entry.path();
-            let display = display_path(root, &path);
-            let name = match entry.file_name().into_string() {
-                Ok(name) => name,
-                Err(_) if tolerant => {
-                    scan.skip(&display, "filename-not-utf8")?;
-                    continue;
-                }
-                Err(_) => return Err(format!("search filename is not UTF-8: {display}")),
-            };
-            if excluded(&name) {
-                continue;
-            }
-            if name.contains(['\\', ':']) {
-                return Err(format!(
-                    "search filename cannot be represented as a portable tool path: {display}"
-                ));
-            }
-            let relative = path
-                .strip_prefix(scope)
-                .map_err(|_| format!("search entry escaped scope: {display}"))?
-                .to_str()
-                .ok_or_else(|| format!("search path is not UTF-8: {display}"))?
-                .replace('\\', "/");
-            if relative.len() > PATH_BYTES {
-                return Err(format!("search path byte bound exceeded: {display}"));
-            }
-            if exclusions
-                .iter()
-                .any(|exclusion| exclusion.matches(&relative))
-            {
-                scan.skip(&display, "excluded")?;
-                continue;
-            }
-            let metadata = match std::fs::symlink_metadata(&path) {
-                Ok(metadata) => metadata,
-                Err(error) if tolerant => {
-                    scan.skip(&display, io_reason(&error))?;
-                    continue;
-                }
-                Err(error) => {
-                    return Err(format!(
-                        "search metadata {} ({display}): {error}",
-                        io_reason(&error)
-                    ))
-                }
-            };
-            if (metadata.is_dir() && ignore_rules::build_directory(&name))
-                || (!include_ignored && ignored(&rules, &path, &name, metadata.is_dir()))
-            {
-                scan.ignored += 1;
-                continue;
-            }
-            if is_link(&metadata) {
-                if tolerant {
-                    scan.skip(&display, "symlink-or-reparse-point")?;
-                    continue;
-                }
-                return Err(format!(
-                    "search refuses symlinks and reparse points: {display}"
-                ));
-            }
-            if metadata.is_dir() {
-                if !glob.may_descend(&relative) {
-                    continue;
-                }
-                if depth >= DEPTH {
-                    return Err(format!("search traversal depth bound exceeded: {display}"));
-                }
+            if let Some(path) = walk.visit_entry(entry, &directory, depth, &rules, &mut scan)? {
                 pending.push((path, depth + 1, rules.clone()));
-            } else if metadata.is_file() && glob.matches(&relative) {
-                let workspace_path = path
-                    .strip_prefix(root)
-                    .map_err(|_| format!("search file escaped workspace: {display}"))?
-                    .to_str()
-                    .ok_or_else(|| format!("search path is not UTF-8: {display}"))?
-                    .replace('\\', "/");
-                if workspace_path.len() > PATH_BYTES {
-                    return Err(format!("search path byte bound exceeded: {display}"));
-                }
-                scan.files.push((path, workspace_path));
-            } else if !metadata.is_file() {
-                if tolerant {
-                    scan.skip(&display, "non-regular")?;
-                    continue;
-                }
-                return Err(format!("search encountered a non-regular file: {display}"));
             }
         }
     }
     scan.files.sort_by(|left, right| left.1.cmp(&right.1));
     Ok(scan)
+}
+
+struct SearchWalk<'a> {
+    root: &'a Path,
+    scope: &'a Path,
+    glob: Glob,
+    exclusions: Vec<Glob>,
+    tolerant: bool,
+    include_ignored: bool,
+}
+
+impl SearchWalk<'_> {
+    fn visit_entry(
+        &self,
+        entry: std::io::Result<std::fs::DirEntry>,
+        directory: &Path,
+        depth: usize,
+        rules: &[Arc<Rules>],
+        scan: &mut Scan,
+    ) -> Result<Option<PathBuf>, String> {
+        let Some(entry) = self.entry_path(entry, directory, scan)? else {
+            return Ok(None);
+        };
+        let SearchEntry {
+            path,
+            name,
+            display,
+            relative,
+        } = entry;
+        if self
+            .exclusions
+            .iter()
+            .any(|exclusion| exclusion.matches(&relative))
+        {
+            scan.skip(&display, "excluded")?;
+            return Ok(None);
+        }
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if self.tolerant => {
+                scan.skip(&display, io_reason(&error))?;
+                return Ok(None);
+            }
+            Err(error) => {
+                return Err(format!(
+                    "search metadata {} ({display}): {error}",
+                    io_reason(&error)
+                ))
+            }
+        };
+        if (metadata.is_dir() && ignore_rules::build_directory(&name))
+            || (!self.include_ignored && ignored(rules, &path, &name, metadata.is_dir()))
+        {
+            scan.ignored += 1;
+            return Ok(None);
+        }
+        if is_link(&metadata) {
+            if self.tolerant {
+                scan.skip(&display, "symlink-or-reparse-point")?;
+                return Ok(None);
+            }
+            return Err(format!(
+                "search refuses symlinks and reparse points: {display}"
+            ));
+        }
+        if metadata.is_dir() {
+            if !self.glob.may_descend(&relative) {
+                return Ok(None);
+            }
+            if depth >= DEPTH {
+                return Err(format!("search traversal depth bound exceeded: {display}"));
+            }
+            return Ok(Some(path));
+        } else if metadata.is_file() && self.glob.matches(&relative) {
+            let workspace_path = path
+                .strip_prefix(self.root)
+                .map_err(|_| format!("search file escaped workspace: {display}"))?
+                .to_str()
+                .ok_or_else(|| format!("search path is not UTF-8: {display}"))?
+                .replace('\\', "/");
+            if workspace_path.len() > PATH_BYTES {
+                return Err(format!("search path byte bound exceeded: {display}"));
+            }
+            scan.files.push((path, workspace_path));
+        } else if !metadata.is_file() {
+            if self.tolerant {
+                scan.skip(&display, "non-regular")?;
+                return Ok(None);
+            }
+            return Err(format!("search encountered a non-regular file: {display}"));
+        }
+        Ok(None)
+    }
+
+    fn entry_path(
+        &self,
+        entry: std::io::Result<std::fs::DirEntry>,
+        directory: &Path,
+        scan: &mut Scan,
+    ) -> Result<Option<SearchEntry>, String> {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if self.tolerant => {
+                scan.skip(&display_path(self.root, directory), io_reason(&error))?;
+                return Ok(None);
+            }
+            Err(error) => {
+                return Err(format!(
+                    "search entry unreadable in {}: {error}",
+                    display_path(self.root, directory)
+                ))
+            }
+        };
+        let path = entry.path();
+        let display = display_path(self.root, &path);
+        let name = match entry.file_name().into_string() {
+            Ok(name) => name,
+            Err(_) if self.tolerant => {
+                scan.skip(&display, "filename-not-utf8")?;
+                return Ok(None);
+            }
+            Err(_) => return Err(format!("search filename is not UTF-8: {display}")),
+        };
+        if excluded(&name) {
+            return Ok(None);
+        }
+        if name.contains(['\\', ':']) {
+            return Err(format!(
+                "search filename cannot be represented as a portable tool path: {display}"
+            ));
+        }
+        let relative = path
+            .strip_prefix(self.scope)
+            .map_err(|_| format!("search entry escaped scope: {display}"))?
+            .to_str()
+            .ok_or_else(|| format!("search path is not UTF-8: {display}"))?
+            .replace('\\', "/");
+        if relative.len() > PATH_BYTES {
+            return Err(format!("search path byte bound exceeded: {display}"));
+        }
+        Ok(Some(SearchEntry {
+            path,
+            name,
+            display,
+            relative,
+        }))
+    }
+}
+
+struct SearchEntry {
+    path: PathBuf,
+    name: String,
+    display: String,
+    relative: String,
 }
 
 pub fn glob(

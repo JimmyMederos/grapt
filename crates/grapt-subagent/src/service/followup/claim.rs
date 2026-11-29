@@ -42,8 +42,6 @@ impl SubagentService {
     /// The product must hold the child's existing Session wake custody before
     /// this call: operation terminality alone does not prove an executor stopped.
     /// No unclaimed successor is visible to ordinary prompt callers.
-    #[expect(clippy::cognitive_complexity, reason = "legacy")]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn claim_followup_on(
         store: &mut EventStore,
         request: &FollowupStart<'_>,
@@ -87,35 +85,7 @@ impl SubagentService {
             OperationStatus::Terminal(_) => {}
         }
         let admission = request.admission;
-        if admission.child != stored.child || admission.parent != chain.current.parent {
-            return Err(refused(
-                "followup run changed its child or original parent route",
-            ));
-        }
-        let count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM subagent_operation WHERE child_session_id=?1",
-            [stored.child.as_str()],
-            |row| row.get(0),
-        )?;
-        if !(1..i64::try_from(MAX_RUNS).map_err(|_| refused("run bound overflow"))?)
-            .contains(&count)
-        {
-            return Err(refused(
-                "child exceeds its retained run bound; start a new agent",
-            ));
-        }
-        let reused_execution: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM event WHERE aggregate_family='session' AND aggregate_id=?1
-             AND type LIKE 'session.execution.%'
-             AND CASE WHEN json_valid(data) THEN json_extract(data,'$.executionID')=?2 ELSE 1 END)",
-            (stored.child.as_str(), request.execution.as_str()),
-            |row| row.get(0),
-        )?;
-        if reused_execution {
-            return Err(refused(
-                "followup cannot reuse a previous execution identity",
-            ));
-        }
+        validate_run_identity(&tx, request, &stored.child, &chain.current.parent)?;
         let pending = Inbox::pending_inputs_within(&tx, &stored.child)?
             .into_iter()
             .min_by_key(|input| {
@@ -158,7 +128,25 @@ impl SubagentService {
                 (request.input.clone(), seq, text, true)
             }
         };
-        Self::open_within(&tx, admission, request.created_ms)?;
+        Self::bind_followup_run(&tx, request, &chain.current.operation, &input, seq)?;
+        let binding = intent::run(&tx, &admission.subagent)?
+            .ok_or_else(|| refused("fresh run binding is missing"))?;
+        tx.commit()?.discard();
+        Ok(FollowupDecision::Started {
+            run: binding.run,
+            prompt,
+            new_input,
+        })
+    }
+    fn bind_followup_run(
+        tx: &grapt_store::GovernedTransaction<'_>,
+        request: &FollowupStart<'_>,
+        predecessor: &SubagentOperationId,
+        input: &MessageId,
+        seq: u64,
+    ) -> Result<(), SubagentError> {
+        let admission = request.admission;
+        Self::open_within(tx, admission, request.created_ms)?;
         if tx.execute(
             START_OPERATION_SQL,
             rusqlite::params![
@@ -175,8 +163,8 @@ impl SubagentService {
              execution_id,input_id,admitted_seq,cause_message_id) VALUES(?1,?2,?3,?4,?5,?6,?7)",
             rusqlite::params![
                 admission.subagent.as_str(),
-                chain.current.operation.as_str(),
-                stored.child.as_str(),
+                predecessor.as_str(),
+                admission.child.as_str(),
                 request.execution.as_str(),
                 input.as_str(),
                 i64::try_from(seq).map_err(|_| refused("input position overflow"))?,
@@ -195,13 +183,43 @@ impl SubagentService {
         {
             return Err(refused("followup wake changed before its run was bound"));
         }
-        let binding = intent::run(&tx, &admission.subagent)?
-            .ok_or_else(|| refused("fresh run binding is missing"))?;
-        tx.commit()?.discard();
-        Ok(FollowupDecision::Started {
-            run: binding.run,
-            prompt,
-            new_input,
-        })
+        Ok(())
     }
+}
+
+fn validate_run_identity(
+    conn: &rusqlite::Connection,
+    request: &FollowupStart<'_>,
+    child: &SessionId,
+    parent: &SessionId,
+) -> Result<(), SubagentError> {
+    let admission = request.admission;
+    if admission.child != *child || admission.parent != *parent {
+        return Err(refused(
+            "followup run changed its child or original parent route",
+        ));
+    }
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM subagent_operation WHERE child_session_id=?1",
+        [child.as_str()],
+        |row| row.get(0),
+    )?;
+    if !(1..i64::try_from(MAX_RUNS).map_err(|_| refused("run bound overflow"))?).contains(&count) {
+        return Err(refused(
+            "child exceeds its retained run bound; start a new agent",
+        ));
+    }
+    let reused_execution: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM event WHERE aggregate_family='session' AND aggregate_id=?1
+         AND type LIKE 'session.execution.%'
+         AND CASE WHEN json_valid(data) THEN json_extract(data,'$.executionID')=?2 ELSE 1 END)",
+        (child.as_str(), request.execution.as_str()),
+        |row| row.get(0),
+    )?;
+    if reused_execution {
+        return Err(refused(
+            "followup cannot reuse a previous execution identity",
+        ));
+    }
+    Ok(())
 }

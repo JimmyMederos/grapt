@@ -110,7 +110,6 @@ impl ContainedShellSpawner for Bwrap {
         self.spawn_with_write_targets(request, &[])
     }
 
-    #[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
     fn spawn_with_write_targets(
         &self,
         request: &ShellRequest,
@@ -146,6 +145,65 @@ impl ContainedShellSpawner for Bwrap {
                 )
             })?;
         let mut startup_write = std::fs::File::from(startup_write);
+        let command = self.launch_command(&request, &mounts, &info_write, &startup_read);
+        let (mut process, mut pipe) = spawn::start(
+            &command,
+            targets,
+            &[info_write.as_fd(), startup_read.as_fd()],
+        )
+        .map_err(|e| refused(format!("bubblewrap could not start: {e}"), false))?;
+        drop(info_write);
+        drop(startup_read);
+        let started = (|| {
+            let namespace = interrupt::namespace_process(&mut info, &process, request.timeout_ms)
+                .map_err(|e| {
+                refused(format!("Linux sandbox identity unavailable: {e}"), true)
+            })?;
+            // PID 1 remains blocked before it can execute untrusted source
+            // until its kernel process handle has been authenticated.
+            startup_write.write_all(&[1]).map_err(|e| {
+                refused(format!("Linux sandbox startup release failed: {e}"), false)
+            })?;
+            drop(startup_write);
+            let pending = ready(&mut pipe, request.timeout_ms)?;
+            std::thread::Builder::new()
+                .name("grapt-sandbox-stderr".into())
+                .spawn(move || {
+                    let mut destination = std::io::stderr();
+                    destination.write_all(&pending)?;
+                    std::io::copy(&mut pipe, &mut destination)?;
+                    Ok(())
+                })
+                .map(|forwarder| (forwarder, namespace))
+                .map_err(|e| refused(format!("Linux sandbox stderr forwarding failed: {e}"), true))
+        })();
+        match started {
+            Ok((forwarder, namespace)) => Ok(ContainedShell::new(
+                Box::new(Child {
+                    process,
+                    namespace,
+                    forwarder: Some(forwarder),
+                    mounts: Some(mounts),
+                }),
+                targets.to_vec(),
+            )),
+            Err(error) => {
+                let _kill = process.kill();
+                let _wait = process.wait();
+                Err(error)
+            }
+        }
+    }
+}
+
+impl Bwrap {
+    fn launch_command(
+        &self,
+        request: &ShellRequest,
+        mounts: &mounts::Mounts,
+        info_write: &std::os::fd::OwnedFd,
+        startup_read: &std::os::fd::OwnedFd,
+    ) -> Command {
         let mut command = Command::new(&self.executable);
         command.args([
             "--die-with-parent",
@@ -194,53 +252,7 @@ impl ContainedShellSpawner for Bwrap {
                             )
                     }),
             );
-        let (mut process, mut pipe) = spawn::start(
-            &command,
-            targets,
-            &[info_write.as_fd(), startup_read.as_fd()],
-        )
-        .map_err(|e| refused(format!("bubblewrap could not start: {e}"), false))?;
-        drop(info_write);
-        drop(startup_read);
-        let started = (|| {
-            let namespace = interrupt::namespace_process(&mut info, &process, request.timeout_ms)
-                .map_err(|e| {
-                refused(format!("Linux sandbox identity unavailable: {e}"), true)
-            })?;
-            // PID 1 remains blocked before it can execute untrusted source
-            // until its kernel process handle has been authenticated.
-            startup_write.write_all(&[1]).map_err(|e| {
-                refused(format!("Linux sandbox startup release failed: {e}"), false)
-            })?;
-            drop(startup_write);
-            let pending = ready(&mut pipe, request.timeout_ms)?;
-            std::thread::Builder::new()
-                .name("grapt-sandbox-stderr".into())
-                .spawn(move || {
-                    let mut destination = std::io::stderr();
-                    destination.write_all(&pending)?;
-                    std::io::copy(&mut pipe, &mut destination)?;
-                    Ok(())
-                })
-                .map(|forwarder| (forwarder, namespace))
-                .map_err(|e| refused(format!("Linux sandbox stderr forwarding failed: {e}"), true))
-        })();
-        match started {
-            Ok((forwarder, namespace)) => Ok(ContainedShell::new(
-                Box::new(Child {
-                    process,
-                    namespace,
-                    forwarder: Some(forwarder),
-                    mounts: Some(mounts),
-                }),
-                targets.to_vec(),
-            )),
-            Err(error) => {
-                let _kill = process.kill();
-                let _wait = process.wait();
-                Err(error)
-            }
-        }
+        command
     }
 }
 

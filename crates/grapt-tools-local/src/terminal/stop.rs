@@ -147,17 +147,30 @@ impl Stop {
 mod tests {
     use super::*;
 
+    #[derive(Default)]
+    enum RequestDelivery {
+        #[default]
+        Unavailable,
+        Ignored,
+        Honoured,
+    }
+
+    #[derive(Clone, Copy, Default, PartialEq, Eq)]
+    enum KillEffect {
+        #[default]
+        Ineffective,
+        Denied,
+        Exits,
+    }
+
     /// A root with injectable faults. It exits when a delivered request is
     /// honoured, when a kill is effective, or on its own at `exits_at`.
     #[derive(Default)]
-    #[expect(clippy::struct_excessive_bools, reason = "legacy")]
     struct FakeRoot {
         exit_errors: usize,
         exited: Option<u32>,
-        deliver: bool,
-        honour: bool,
-        kill_fails: bool,
-        kill_effective: bool,
+        delivery: RequestDelivery,
+        kill_effect: KillEffect,
         requests: Vec<StopKind>,
         kills: usize,
     }
@@ -172,21 +185,20 @@ mod tests {
         }
         fn request(&mut self, kind: StopKind) -> Result<bool, String> {
             self.requests.push(kind);
-            if self.deliver && self.honour {
+            if matches!(self.delivery, RequestDelivery::Honoured) {
                 self.exited = Some(match kind {
                     StopKind::Terminate => 1,
                     StopKind::Interrupt => 0xC000_013A,
                 });
             }
-            Ok(self.deliver)
+            Ok(!matches!(self.delivery, RequestDelivery::Unavailable))
         }
         fn kill(&mut self) -> Result<(), String> {
             self.kills += 1;
-            if self.kill_fails {
-                return Err("access denied".into());
-            }
-            if self.kill_effective {
-                self.exited = Some(1);
+            match self.kill_effect {
+                KillEffect::Denied => return Err("access denied".into()),
+                KillEffect::Exits => self.exited = Some(1),
+                KillEffect::Ineffective => {}
             }
             Ok(())
         }
@@ -194,9 +206,8 @@ mod tests {
 
     fn working() -> FakeRoot {
         FakeRoot {
-            deliver: true,
-            honour: true,
-            kill_effective: true,
+            delivery: RequestDelivery::Honoured,
+            kill_effect: KillEffect::Exits,
             ..FakeRoot::default()
         }
     }
@@ -216,8 +227,8 @@ mod tests {
         // (a)
         let now = Instant::now();
         let mut root = FakeRoot {
-            deliver: false,
-            kill_effective: true,
+            delivery: RequestDelivery::Unavailable,
+            kill_effect: KillEffect::Exits,
             ..FakeRoot::default()
         };
         let mut stop = Stop::default();
@@ -231,9 +242,8 @@ mod tests {
         // (b) and (c): delivered but not consumed, or consumed without effect.
         let now = Instant::now();
         let mut root = FakeRoot {
-            deliver: true,
-            honour: false,
-            kill_effective: true,
+            delivery: RequestDelivery::Ignored,
+            kill_effect: KillEffect::Exits,
             ..FakeRoot::default()
         };
         let mut stop = Stop::default();
@@ -248,13 +258,11 @@ mod tests {
     #[test]
     fn a_failed_or_ineffective_kill_settles_as_a_failure_at_the_reap_bound() {
         // (c): termination fails, or reports success and changes nothing.
-        for kill_fails in [true, false] {
+        for kill_effect in [KillEffect::Denied, KillEffect::Ineffective] {
             let now = Instant::now();
             let mut root = FakeRoot {
-                deliver: true,
-                honour: false,
-                kill_fails,
-                kill_effective: false,
+                delivery: RequestDelivery::Ignored,
+                kill_effect,
                 ..FakeRoot::default()
             };
             let mut stop = Stop::default();
@@ -269,7 +277,11 @@ mod tests {
                 panic!("an unconfirmed kill did not settle");
             };
             assert!(reason.contains("could not be confirmed"), "{reason}");
-            assert_eq!(reason.contains("access denied"), kill_fails, "{reason}");
+            assert_eq!(
+                reason.contains("access denied"),
+                kill_effect == KillEffect::Denied,
+                "{reason}"
+            );
             assert_eq!(root.kills, 1, "the kill was repeated");
         }
     }
@@ -287,9 +299,8 @@ mod tests {
         assert!(root.requests.is_empty());
         // (d): exits on its own after an unconsumed request, before the bound.
         let mut root = FakeRoot {
-            deliver: true,
-            honour: false,
-            kill_effective: true,
+            delivery: RequestDelivery::Ignored,
+            kill_effect: KillEffect::Exits,
             ..FakeRoot::default()
         };
         let mut stop = Stop::default();
@@ -304,9 +315,8 @@ mod tests {
         let now = Instant::now();
         let mut root = FakeRoot {
             exit_errors: 1,
-            deliver: true,
-            honour: false,
-            kill_effective: true,
+            delivery: RequestDelivery::Ignored,
+            kill_effect: KillEffect::Exits,
             ..FakeRoot::default()
         };
         let mut stop = Stop::default();
@@ -324,9 +334,8 @@ mod tests {
         // allowance, for it to empty; it then reports and exits.
         let now = Instant::now();
         let mut root = FakeRoot {
-            deliver: true,
-            honour: false,
-            kill_effective: true,
+            delivery: RequestDelivery::Ignored,
+            kill_effect: KillEffect::Exits,
             ..FakeRoot::default()
         };
         let mut stop = Stop::default();
@@ -354,9 +363,8 @@ mod tests {
         // (e)
         let now = Instant::now();
         let mut root = FakeRoot {
-            deliver: true,
-            honour: false,
-            kill_effective: true,
+            delivery: RequestDelivery::Ignored,
+            kill_effect: KillEffect::Exits,
             ..FakeRoot::default()
         };
         let mut stop = Stop::default();

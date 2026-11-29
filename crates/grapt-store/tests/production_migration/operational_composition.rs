@@ -102,7 +102,6 @@ fn f5_artifact(id: &str) -> Option<ArtifactRef> {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn a_migrated_database_still_serves_operational_rows_and_compaction_cache() -> TestResult {
     let dir = scratch("f5-composition")?;
     let db = dir.join("scratch.db");
@@ -111,101 +110,7 @@ fn a_migrated_database_still_serves_operational_rows_and_compaction_cache() -> T
     const MAIL: &str = "msg-r2b2-migration";
     let recipient = SeatRecipientId::new("seat-r2b2").ok_or("recipient")?;
 
-    // 1. Both F4-side facts, written through the REAL public APIs.
-    {
-        let mut store = EventStore::open(&db, "0.0.1")?;
-
-        let descriptor = CompactionDescriptor::new(CompactionDescriptorParts {
-            id: CompactionId::new("cmp-f5").ok_or("compaction id")?,
-            source_session: session.clone(),
-            source_epoch: ContextEpoch::new(1),
-            target_window: ContextWindowId::new("cwn-f5").ok_or("window")?,
-            target_epoch: ContextEpoch::new(2),
-            trigger: CompactionTrigger::ContextOverflow,
-            retention_policy: RetentionPolicyVersion::new("ret-1").ok_or("retention")?,
-            summary: CompactionSummary::ClientReadable {
-                artifact: f5_artifact("sum-f5").ok_or("summary artifact")?,
-            },
-            retained: RetainedHistory::References {
-                artifacts: vec![f5_artifact("hist-f5").ok_or("history artifact")?],
-            },
-            baseline: f5_artifact("base-f5").ok_or("baseline artifact")?,
-            next_request: NextRequestRef::new(
-                StepNumber::new(1).ok_or("step")?,
-                f5_artifact("req-f5").ok_or("request artifact")?,
-            ),
-        })
-        .ok()
-        .ok_or("descriptor")?;
-
-        store.elect_writer(&aggregate)?;
-        let writer = store.fencing_token(&aggregate)?;
-        let event: EventId = "evt_0336f5c0mpac".parse()?;
-        let tx = store.governed_transaction()?;
-        grapt_store::compaction::record(
-            &tx,
-            &event,
-            writer,
-            1_786_147_200_000,
-            CompactionAttempt::Settled(&descriptor),
-            &mut [] as &mut [&mut dyn Projector],
-        )?;
-        tx.commit()?.discard();
-
-        let tx = store.governed_transaction()?;
-        let rebuilt = grapt_store::compaction::rebuild_cache(&tx, &aggregate)?;
-        tx.commit()?.discard();
-        assert_eq!(
-            rebuilt.folded, 1,
-            "the descriptor must fold into the cache before the rebuild"
-        );
-
-        let message = SeatMailboxMessage::new(
-            ProtocolVersion::new("mailbox-1").ok_or("protocol")?,
-            MailboxMessageId::new(MAIL).ok_or("mail id")?,
-            SeatRecipientId::new("seat-alpha").ok_or("sender")?,
-            recipient.clone(),
-            SeatMessageKind::TaskPointer,
-            MailboxBody::new("survive the event-table rebuild")?,
-            None,
-            MailboxSourceCursor::new("source-r2b2-migration").ok_or("source cursor")?,
-        )?;
-        store.admit_mailbox_message(&recipient, &message)?;
-
-        // R2C5A1's operational row, staged through the REAL public API and
-        // carried into the ambiguity window, so a surviving row proves both its
-        // canonical bytes and its indexed MARKER columns came through.
-        let attempt = PhysicalAttemptId::new(ATTEMPT).ok_or("attempt id")?;
-        let receipt = DurableAttemptReceipt::reserved(
-            BoundedAttemptId::new(attempt.clone(), attempt_bound())
-                .ok()
-                .ok_or("attempt id fits")?,
-            BoundedSessionId::new(session.clone(), attempt_bound())
-                .ok()
-                .ok_or("session id fits")?,
-            StepNumber::new(5).ok_or("step")?,
-            AttemptOrdinal::new(1).ok_or("ordinal")?,
-            ReservedMarker::new(Timestamp::from_millis(1_786_147_200_002)),
-        );
-        let terminal = TerminalCoordinates::new("evt_0336f5c0term1".parse()?, 1_786_147_200_004);
-        let writer = store.fencing_token(&aggregate)?;
-        store.reserve_attempt_receipt(&ReserveInput {
-            receipt: &receipt,
-            writer,
-            terminal: &terminal,
-            ceiling: AttemptRecordCeiling::new(attempt_bound()),
-        })?;
-        let writer = store.fencing_token(&aggregate)?;
-        let tx = store.governed_transaction()?;
-        EventStore::permit_attempt_send_within(
-            &tx,
-            &attempt,
-            writer,
-            AttemptRecordCeiling::new(attempt_bound()),
-            RequestSentMarker::new(Timestamp::from_millis(1_786_147_200_003)),
-        )?;
-        tx.commit()?.discard();
-    }
+    seed_operational_rows(&db, &session, &aggregate, MAIL, &recipient)?;
 
     // 2. THE PRECONDITION, asserted numerically: both rows really are present
     //    before the rebuild, so a green result cannot come from an empty table.
@@ -280,6 +185,115 @@ fn a_migrated_database_still_serves_operational_rows_and_compaction_cache() -> T
         rows => panic!("the surviving mailbox must be exactly the admitted message: {rows:?}"),
     }
 
+    assert_attempt_receipt_survived(&store);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+fn seed_operational_rows(
+    db: &std::path::Path,
+    session: &SessionId,
+    aggregate: &AggregateId,
+    mail: &str,
+    recipient: &SeatRecipientId,
+) -> TestResult {
+    let mut store = EventStore::open(db, "0.0.1")?;
+
+    let descriptor = CompactionDescriptor::new(CompactionDescriptorParts {
+        id: CompactionId::new("cmp-f5").ok_or("compaction id")?,
+        source_session: session.clone(),
+        source_epoch: ContextEpoch::new(1),
+        target_window: ContextWindowId::new("cwn-f5").ok_or("window")?,
+        target_epoch: ContextEpoch::new(2),
+        trigger: CompactionTrigger::ContextOverflow,
+        retention_policy: RetentionPolicyVersion::new("ret-1").ok_or("retention")?,
+        summary: CompactionSummary::ClientReadable {
+            artifact: f5_artifact("sum-f5").ok_or("summary artifact")?,
+        },
+        retained: RetainedHistory::References {
+            artifacts: vec![f5_artifact("hist-f5").ok_or("history artifact")?],
+        },
+        baseline: f5_artifact("base-f5").ok_or("baseline artifact")?,
+        next_request: NextRequestRef::new(
+            StepNumber::new(1).ok_or("step")?,
+            f5_artifact("req-f5").ok_or("request artifact")?,
+        ),
+    })
+    .ok()
+    .ok_or("descriptor")?;
+
+    store.elect_writer(aggregate)?;
+    let writer = store.fencing_token(aggregate)?;
+    let event: EventId = "evt_0336f5c0mpac".parse()?;
+    let tx = store.governed_transaction()?;
+    grapt_store::compaction::record(
+        &tx,
+        &event,
+        writer,
+        1_786_147_200_000,
+        CompactionAttempt::Settled(&descriptor),
+        &mut [] as &mut [&mut dyn Projector],
+    )?;
+    tx.commit()?.discard();
+
+    let tx = store.governed_transaction()?;
+    let rebuilt = grapt_store::compaction::rebuild_cache(&tx, aggregate)?;
+    tx.commit()?.discard();
+    assert_eq!(
+        rebuilt.folded, 1,
+        "the descriptor must fold into the cache before the rebuild"
+    );
+
+    let message = SeatMailboxMessage::new(
+        ProtocolVersion::new("mailbox-1").ok_or("protocol")?,
+        MailboxMessageId::new(mail).ok_or("mail id")?,
+        SeatRecipientId::new("seat-alpha").ok_or("sender")?,
+        recipient.clone(),
+        SeatMessageKind::TaskPointer,
+        MailboxBody::new("survive the event-table rebuild")?,
+        None,
+        MailboxSourceCursor::new("source-r2b2-migration").ok_or("source cursor")?,
+    )?;
+    store.admit_mailbox_message(recipient, &message)?;
+
+    // R2C5A1's operational row, staged through the REAL public API and
+    // carried into the ambiguity window, so a surviving row proves both its
+    // canonical bytes and its indexed MARKER columns came through.
+    let attempt = PhysicalAttemptId::new(ATTEMPT).ok_or("attempt id")?;
+    let receipt = DurableAttemptReceipt::reserved(
+        BoundedAttemptId::new(attempt.clone(), attempt_bound())
+            .ok()
+            .ok_or("attempt id fits")?,
+        BoundedSessionId::new(session.clone(), attempt_bound())
+            .ok()
+            .ok_or("session id fits")?,
+        StepNumber::new(5).ok_or("step")?,
+        AttemptOrdinal::new(1).ok_or("ordinal")?,
+        ReservedMarker::new(Timestamp::from_millis(1_786_147_200_002)),
+    );
+    let terminal = TerminalCoordinates::new("evt_0336f5c0term1".parse()?, 1_786_147_200_004);
+    let writer = store.fencing_token(aggregate)?;
+    store.reserve_attempt_receipt(&ReserveInput {
+        receipt: &receipt,
+        writer,
+        terminal: &terminal,
+        ceiling: AttemptRecordCeiling::new(attempt_bound()),
+    })?;
+    let writer = store.fencing_token(aggregate)?;
+    let tx = store.governed_transaction()?;
+    EventStore::permit_attempt_send_within(
+        &tx,
+        &attempt,
+        writer,
+        AttemptRecordCeiling::new(attempt_bound()),
+        RequestSentMarker::new(Timestamp::from_millis(1_786_147_200_003)),
+    )?;
+    tx.commit()?.discard();
+    Ok(())
+}
+
+fn assert_attempt_receipt_survived(store: &EventStore) {
     // R2C5A1: the attempt receipt carries no FOREIGN KEY into
     // event/event_sequence either, so the forced rebuild must not reach it.
     // "Cannot" was an argument; this is the measurement. Read through the REAL
@@ -322,7 +336,4 @@ fn a_migrated_database_still_serves_operational_rows_and_compaction_cache() -> T
          into a replayable one, which is the exact misclassification this lane \
          exists to prevent"
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
-    Ok(())
 }

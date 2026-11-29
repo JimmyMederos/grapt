@@ -96,7 +96,6 @@ fn insert(
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn br_h_bounded_batch_preserves_exact_target_rows_and_query_refusals() -> Result<(), String> {
     let fixture = fixture()?;
     let (store, session) = (&fixture.store, &fixture.session);
@@ -104,71 +103,7 @@ fn br_h_bounded_batch_preserves_exact_target_rows_and_query_refusals() -> Result
         .into_iter()
         .map(|raw| ToolCallId::new(raw).ok_or("target"))
         .collect::<Result<Vec<_>, _>>()?;
-    for (index, data) in [
-        r#"{"call":"call_a","attempt":"pat_a"}"#,
-        r#"{"call":"call_b","attempt":"pat_b"}"#,
-        r#"{"call":"call_other","attempt":"pat_a"}"#,
-        r#"{"call":42,"attempt":"pat_a"}"#,
-        r#"{"call":"call_a","attempt":"pat_nested"}"#,
-        r#"{"call":"call_a","attempt":"pat_a","future":"vocabulary"}"#,
-        r#"{"attempt":"pat_a"}"#,
-        "{not JSON",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        insert(
-            &fixture.raw,
-            session,
-            index as i64 + 1,
-            "session.tool.terminal.1",
-            data,
-        )?;
-    }
-    insert(
-        &fixture.raw,
-        session,
-        20,
-        "session.tool.nested.started.1",
-        r#"{"call":"call_a","attempt":"pat_nested","parent":"call_other"}"#,
-    )?;
-    fixture.raw.execute("INSERT INTO event_sequence (aggregate_family, aggregate_id, seq) VALUES ('operation', ?1, 0), ('session', 'ses_foreign_batch', 0)", [session.as_str()]).map_err(|error| error.to_string())?;
-    for (id, family, owner, seq, kind, data) in [
-        (
-            "evt_foreign_family",
-            "operation",
-            session.as_str(),
-            30,
-            "session.tool.terminal.1",
-            "{bad",
-        ),
-        (
-            "evt_foreign_session",
-            "session",
-            "ses_foreign_batch",
-            30,
-            "session.tool.terminal.1",
-            "{bad",
-        ),
-        (
-            "evt_foreign_nested_family",
-            "operation",
-            session.as_str(),
-            31,
-            "session.tool.nested.started.1",
-            r#"{"call":"call_b","attempt":"pat_b","parent":"foreign"}"#,
-        ),
-        (
-            "evt_foreign_nested_session",
-            "session",
-            "ses_foreign_batch",
-            31,
-            "session.tool.nested.started.1",
-            r#"{"call":"call_a","attempt":"pat_a","parent":"foreign"}"#,
-        ),
-    ] {
-        fixture.raw.execute("INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, 1)", (id, family, owner, seq, kind, data)).map_err(|error| error.to_string())?;
-    }
+    seed_batch_targets(&fixture)?;
     for selection in [Selection::Call("$.call"), Selection::Model] {
         let Probe {
             pages: full,
@@ -247,6 +182,76 @@ fn br_h_bounded_batch_preserves_exact_target_rows_and_query_refusals() -> Result
                 );
             }
         }
+    }
+    Ok(())
+}
+
+fn seed_batch_targets(fixture: &Fixture) -> Result<(), String> {
+    let session = &fixture.session;
+    for (index, data) in [
+        r#"{"call":"call_a","attempt":"pat_a"}"#,
+        r#"{"call":"call_b","attempt":"pat_b"}"#,
+        r#"{"call":"call_other","attempt":"pat_a"}"#,
+        r#"{"call":42,"attempt":"pat_a"}"#,
+        r#"{"call":"call_a","attempt":"pat_nested"}"#,
+        r#"{"call":"call_a","attempt":"pat_a","future":"vocabulary"}"#,
+        r#"{"attempt":"pat_a"}"#,
+        "{not JSON",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        insert(
+            &fixture.raw,
+            session,
+            index as i64 + 1,
+            "session.tool.terminal.1",
+            data,
+        )?;
+    }
+    insert(
+        &fixture.raw,
+        session,
+        20,
+        "session.tool.nested.started.1",
+        r#"{"call":"call_a","attempt":"pat_nested","parent":"call_other"}"#,
+    )?;
+    fixture.raw.execute("INSERT INTO event_sequence (aggregate_family, aggregate_id, seq) VALUES ('operation', ?1, 0), ('session', 'ses_foreign_batch', 0)", [session.as_str()]).map_err(|error| error.to_string())?;
+    for (id, family, owner, seq, kind, data) in [
+        (
+            "evt_foreign_family",
+            "operation",
+            session.as_str(),
+            30,
+            "session.tool.terminal.1",
+            "{bad",
+        ),
+        (
+            "evt_foreign_session",
+            "session",
+            "ses_foreign_batch",
+            30,
+            "session.tool.terminal.1",
+            "{bad",
+        ),
+        (
+            "evt_foreign_nested_family",
+            "operation",
+            session.as_str(),
+            31,
+            "session.tool.nested.started.1",
+            r#"{"call":"call_b","attempt":"pat_b","parent":"foreign"}"#,
+        ),
+        (
+            "evt_foreign_nested_session",
+            "session",
+            "ses_foreign_batch",
+            31,
+            "session.tool.nested.started.1",
+            r#"{"call":"call_a","attempt":"pat_a","parent":"foreign"}"#,
+        ),
+    ] {
+        fixture.raw.execute("INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, 1)", (id, family, owner, seq, kind, data)).map_err(|error| error.to_string())?;
     }
     Ok(())
 }

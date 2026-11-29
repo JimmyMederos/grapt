@@ -419,7 +419,6 @@ fn metadata_update_prepares_before_commit_and_retains_a_visible_uncertain_commit
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn removal_recovers_both_sides_of_commit_without_restoring_slots_or_staging(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _protection = profile_security::ProtectionBatch::begin()?;
@@ -480,18 +479,7 @@ fn removal_recovers_both_sides_of_commit_without_restoring_slots_or_staging(
     for key in &keys {
         assert!(vault.get(key, &binding)?.is_some());
     }
-    let name = ".connect-removal-fixture-a.credential.new";
-    let stored = std::fs::read(profile.0.join("connect-removal-fixture-a.credential"))?;
-    let staged = profile.0.join(name);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&staged)?;
-    profile_security::protect_new_private_file(&staged, &file)?;
-    file.write_all(&stored)?;
-    file.sync_all()?;
-    drop(file);
+    let name = stage_removed_credential(&profile.0)?;
     drop(store);
     let recovered = Store::open(&profile.0)?;
     assert_eq!(recovered.load()?, Some(after.clone()));
@@ -532,6 +520,22 @@ fn removal_recovers_both_sides_of_commit_without_restoring_slots_or_staging(
         );
     }
     Ok(())
+}
+
+fn stage_removed_credential(profile: &std::path::Path) -> io::Result<&'static str> {
+    let name = ".connect-removal-fixture-a.credential.new";
+    let stored = std::fs::read(profile.join("connect-removal-fixture-a.credential"))?;
+    let staged = profile.join(name);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&staged)?;
+    profile_security::protect_new_private_file(&staged, &file)?;
+    file.write_all(&stored)?;
+    file.sync_all()?;
+    drop(file);
+    Ok(name)
 }
 
 #[test]

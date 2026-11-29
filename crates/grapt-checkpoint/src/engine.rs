@@ -329,7 +329,6 @@ impl CheckpointEngine {
             .ok_or(CheckpointError::InvalidRestorePlan)
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn apply_restore(
         &mut self,
         plan: SettledRestorePlan,
@@ -354,50 +353,12 @@ impl CheckpointEngine {
 
         let contract = self.current_contract()?;
         self.require_active_contract(plan.checkpoint(), &contract)?;
-        let rescue = match contract.rescue_support() {
-            RescueSupport::Supported => {
-                let operation = CheckpointOperationId::new(self.authorities().mint().as_str())
-                    .ok_or(CheckpointError::ProviderResultOverBound)?;
-                let receipt =
-                    self.capture(operation, plan.root().root().clone(), plan.lanes().to_vec())?;
-                let rescue = match receipt.outcome() {
-                    CheckpointCaptureOutcome::Captured { anchor, .. }
-                        if anchor.fidelity().is_exact() =>
-                    {
-                        RestoreRescue::captured_at_provider_boundary(&plan, anchor)
-                    }
-                    _ => None,
-                };
-                match rescue {
-                    Some(rescue) => rescue,
-                    None => {
-                        return Ok(RestoreApplyOutcome::Refused(
-                            RestoreApplicationRefusal::RescueUnavailable(Box::new(receipt)),
-                        ));
-                    }
-                }
-            }
-            RescueSupport::Unsupported => return Err(CheckpointError::RescueUnsupported),
+        let rescue = match self.capture_restore_rescue(&plan, contract.rescue_support())? {
+            Ok(rescue) => rescue,
+            Err(refusal) => return Ok(RestoreApplyOutcome::Refused(refusal)),
         };
 
-        let mut satisfied = self
-            .provider
-            .observe_preconditions(&plan)
-            .map_err(CheckpointError::Provider)?
-            .into_satisfied();
-        satisfied.retain(|precondition| {
-            !matches!(precondition, RestorePrecondition::VcsBaseline { .. })
-        });
-        let current = self.observer.observe(plan.root().root());
-        if current.worktree() == plan.root() {
-            for required in plan.preconditions() {
-                if let RestorePrecondition::VcsBaseline { baseline } = required {
-                    if current.baseline() == baseline {
-                        push_unique(&mut satisfied, required.clone());
-                    }
-                }
-            }
-        }
+        let satisfied = self.satisfied_restore_preconditions(&plan)?;
         let observation = grapt_types::PlanPreconditionObservation::observe_at_provider_boundary(
             &plan,
             satisfied,
@@ -461,6 +422,61 @@ impl CheckpointEngine {
                 operation: expected_operation,
             }),
         }
+    }
+
+    fn capture_restore_rescue(
+        &mut self,
+        plan: &SettledRestorePlan,
+        support: RescueSupport,
+    ) -> Result<Result<RestoreRescue, RestoreApplicationRefusal>, CheckpointError> {
+        match support {
+            RescueSupport::Supported => {
+                let operation = CheckpointOperationId::new(self.authorities().mint().as_str())
+                    .ok_or(CheckpointError::ProviderResultOverBound)?;
+                let receipt =
+                    self.capture(operation, plan.root().root().clone(), plan.lanes().to_vec())?;
+                let rescue = match receipt.outcome() {
+                    CheckpointCaptureOutcome::Captured { anchor, .. }
+                        if anchor.fidelity().is_exact() =>
+                    {
+                        RestoreRescue::captured_at_provider_boundary(plan, anchor)
+                    }
+                    _ => None,
+                };
+                match rescue {
+                    Some(rescue) => Ok(Ok(rescue)),
+                    None => Ok(Err(RestoreApplicationRefusal::RescueUnavailable(Box::new(
+                        receipt,
+                    )))),
+                }
+            }
+            RescueSupport::Unsupported => Err(CheckpointError::RescueUnsupported),
+        }
+    }
+
+    fn satisfied_restore_preconditions(
+        &mut self,
+        plan: &SettledRestorePlan,
+    ) -> Result<Vec<RestorePrecondition>, CheckpointError> {
+        let mut satisfied = self
+            .provider
+            .observe_preconditions(plan)
+            .map_err(CheckpointError::Provider)?
+            .into_satisfied();
+        satisfied.retain(|precondition| {
+            !matches!(precondition, RestorePrecondition::VcsBaseline { .. })
+        });
+        let current = self.observer.observe(plan.root().root());
+        if current.worktree() == plan.root() {
+            for required in plan.preconditions() {
+                if let RestorePrecondition::VcsBaseline { baseline } = required {
+                    if current.baseline() == baseline {
+                        push_unique(&mut satisfied, required.clone());
+                    }
+                }
+            }
+        }
+        Ok(satisfied)
     }
 
     pub fn recover(

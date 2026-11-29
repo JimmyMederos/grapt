@@ -70,7 +70,6 @@ pub(crate) fn validate_legacy_source(conn: &Connection) -> Result<(), String> {
     scan_legacy(conn, |_| Ok(())).map(|_| ())
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(crate) fn import_legacy(tx: &Transaction<'_>) -> Result<(), String> {
     if table_exists(tx, "session_list_projection").map_err(|error| error.to_string())? {
         return verify_schema(tx).map_err(|error| error.to_string());
@@ -88,6 +87,34 @@ pub(crate) fn import_legacy(tx: &Transaction<'_>) -> Result<(), String> {
     }
 
     let (rows, digest) = scan_legacy(tx, |_| Ok(()))?;
+    copy_legacy_batches(tx, &digest)?;
+    // Bounded import postcondition. The batch loop is the only writer, but a
+    // successful loop is NOT evidence that the domain arrived: a continuation
+    // predicate that disagrees with its ordering, a batch bound that stops
+    // early, or a filtered read all terminate normally having written fewer
+    // rows than the source holds. Recomputing the projected count and domain
+    // digest and comparing them against the values recorded by the read-only
+    // preflight is what turns a partial import into an honest atomic failure
+    // instead of a successful migration over missing data. This runs BEFORE
+    // the provenance row is written, so a database can never carry an import
+    // receipt describing a domain it does not contain; returning `Err` here
+    // aborts the migration transaction and the whole import rolls back.
+    verify_import_postcondition(tx, rows, &digest)?;
+    tx.execute(
+        "INSERT INTO session_list_import_meta
+            (singleton, source_domain, source_rows, domain_digest)
+         VALUES (1, ?1, ?2, ?3)",
+        rusqlite::params![
+            LEGACY_SOURCE,
+            i64::try_from(rows).map_err(|_| "legacy row count overflow".to_owned())?,
+            digest
+        ],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn copy_legacy_batches(tx: &Transaction<'_>, digest: &str) -> Result<(), String> {
     let mut last: Option<String> = None;
     loop {
         // The continuation predicate and the batch ORDER BY must be the SAME
@@ -179,29 +206,6 @@ pub(crate) fn import_legacy(tx: &Transaction<'_>) -> Result<(), String> {
         }
         last = batch.last().map(|row| row.id.clone());
     }
-    // Bounded import postcondition. The batch loop is the only writer, but a
-    // successful loop is NOT evidence that the domain arrived: a continuation
-    // predicate that disagrees with its ordering, a batch bound that stops
-    // early, or a filtered read all terminate normally having written fewer
-    // rows than the source holds. Recomputing the projected count and domain
-    // digest and comparing them against the values recorded by the read-only
-    // preflight is what turns a partial import into an honest atomic failure
-    // instead of a successful migration over missing data. This runs BEFORE
-    // the provenance row is written, so a database can never carry an import
-    // receipt describing a domain it does not contain; returning `Err` here
-    // aborts the migration transaction and the whole import rolls back.
-    verify_import_postcondition(tx, rows, &digest)?;
-    tx.execute(
-        "INSERT INTO session_list_import_meta
-            (singleton, source_domain, source_rows, domain_digest)
-         VALUES (1, ?1, ?2, ?3)",
-        rusqlite::params![
-            LEGACY_SOURCE,
-            i64::try_from(rows).map_err(|_| "legacy row count overflow".to_owned())?,
-            digest
-        ],
-    )
-    .map_err(|error| error.to_string())?;
     Ok(())
 }
 

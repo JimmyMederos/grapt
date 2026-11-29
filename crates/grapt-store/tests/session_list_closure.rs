@@ -94,7 +94,6 @@ fn insert_boundary_rows(conn: &mut Connection) -> TestResult {
 /// collation differs from the batch order preserves every row, field for
 /// field, and survives a restart.
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn a_bounded_import_preserves_every_row_when_source_collation_is_nocase() -> TestResult {
     let (root, db) = scratch("nocase")?;
     legacy_source(&db, "COLLATE NOCASE")?;
@@ -149,6 +148,23 @@ fn a_bounded_import_preserves_every_row_when_source_collation_is_nocase() -> Tes
         "recorded source domain must equal the projected domain"
     );
 
+    assert_migrated_source_rows(&conn)?;
+    drop(conn);
+
+    // Restart verification: the projection reopens without repair.
+    let store = EventStore::open(&db, "closure")?;
+    drop(store);
+    let conn = Connection::open(&db)?;
+    let after_restart: i64 =
+        conn.query_row("SELECT COUNT(*) FROM session_list_projection", [], |row| {
+            row.get(0)
+        })?;
+    assert_eq!(after_restart, source_rows, "restart lost projected rows");
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+fn assert_migrated_source_rows(conn: &Connection) -> TestResult {
     // Exact field preservation for the straddling row: it is the one a
     // collation disagreement loses, so it carries distinct values in every
     // column rather than repeating the bulk run.
@@ -206,18 +222,6 @@ fn a_bounded_import_preserves_every_row_when_source_collation_is_nocase() -> Tes
         |row| row.get(0),
     )?;
     assert_eq!(mismatched, 0, "a source row changed or vanished on import");
-    drop(conn);
-
-    // Restart verification: the projection reopens without repair.
-    let store = EventStore::open(&db, "closure")?;
-    drop(store);
-    let conn = Connection::open(&db)?;
-    let after_restart: i64 =
-        conn.query_row("SELECT COUNT(*) FROM session_list_projection", [], |row| {
-            row.get(0)
-        })?;
-    assert_eq!(after_restart, source_rows, "restart lost projected rows");
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 

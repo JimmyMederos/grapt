@@ -1,5 +1,6 @@
 //! Assistant questions share canonical form editing and occupy the composer band.
-use crate::{fields, Board};
+use crate::{draft::Draft, fields, Board};
+use grapt_client::wire::FormField;
 use grapt_tui_transcript::{markdown::literal, palette::Palette};
 use ratatui::{
     layout::Rect,
@@ -9,7 +10,6 @@ use ratatui::{
 };
 
 impl Board {
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn draw_ask(&self, frame: &mut Frame<'_>, area: Rect, p: Palette) {
         let Some(draft) = self.drafts.get(self.selected) else {
             return;
@@ -98,32 +98,45 @@ impl Board {
                 ..body
             },
         );
-        let hint = if draft.pending {
-            "Sending answer…"
-        } else if draft.custom_edit {
-            "Other: type your answer · Enter chooses · Ctrl+E options"
-        } else if field.kind == "multiselect" {
-            "↑/↓ move · Space toggles · Ctrl+E Other (write an answer)"
-        } else {
-            "↑/↓ move · Space/Enter chooses · Ctrl+E Other (write an answer)"
-        };
-        let lines = vec![
-            Line::styled(
-                grapt_client::cells::cut(&literal(&draft.note), usize::from(inner.width)),
-                p.normal().fg(p.accent),
-            ),
-            Line::raw(hint),
-            Line::raw("Tab/Shift+Tab question · Ctrl+S send all answers · Esc decline"),
-        ];
-        frame.render_widget(
-            Paragraph::new(lines).style(p.normal()),
+        draw_ask_footer(
+            frame,
             Rect {
                 y: inner.bottom().saturating_sub(footer),
                 height: footer,
                 ..inner
             },
+            p,
+            draft,
+            field,
         );
     }
+}
+
+fn draw_ask_footer(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    p: Palette,
+    draft: &Draft,
+    field: &FormField,
+) {
+    let hint = if draft.pending {
+        "Sending answer…"
+    } else if draft.custom_edit {
+        "Other: type your answer · Enter chooses · Ctrl+E options"
+    } else if field.kind == "multiselect" {
+        "↑/↓ move · Space toggles · Ctrl+E Other (write an answer)"
+    } else {
+        "↑/↓ move · Space/Enter chooses · Ctrl+E Other (write an answer)"
+    };
+    let lines = vec![
+        Line::styled(
+            grapt_client::cells::cut(&literal(&draft.note), usize::from(area.width)),
+            p.normal().fg(p.accent),
+        ),
+        Line::raw(hint),
+        Line::raw("Tab/Shift+Tab question · Ctrl+S send all answers · Esc decline"),
+    ];
+    frame.render_widget(Paragraph::new(lines).style(p.normal()), area);
 }
 
 #[cfg(test)]

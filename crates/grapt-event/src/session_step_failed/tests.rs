@@ -50,9 +50,8 @@ fn fact(reason: StepTerminalReason) -> StepFailedFact {
 /// constructed nowhere in this crate; without it the principal level had no
 /// executable presence at all, so neither its tag spelling nor its `agent`
 /// coordinate was pinned by anything.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn every_failure_reason() -> Vec<(&'static str, StepTerminalReason)> {
-    vec![
+    let mut reasons = vec![
         (
             "model-asserted-complete",
             StepTerminalReason::ModelAssertedComplete,
@@ -105,6 +104,14 @@ fn every_failure_reason() -> Vec<(&'static str, StepTerminalReason)> {
                 failure: ContextFailure::CompactionNoProgress,
             },
         ),
+    ];
+    reasons.extend(authority_failure_reasons());
+    reasons.extend(process_and_durability_failures());
+    reasons
+}
+
+fn authority_failure_reasons() -> [(&'static str, StepTerminalReason); 5] {
+    [
         (
             "authority-refused-human",
             StepTerminalReason::AuthorityRefused {
@@ -155,6 +162,11 @@ fn every_failure_reason() -> Vec<(&'static str, StepTerminalReason)> {
                 },
             },
         ),
+    ]
+}
+
+fn process_and_durability_failures() -> [(&'static str, StepTerminalReason); 4] {
+    [
         ("durability-failure", StepTerminalReason::DurabilityFailure),
         (
             "process-loss-none-initiated",

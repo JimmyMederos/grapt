@@ -49,7 +49,6 @@ impl Mounts {
     /// Platform aliases point at canonical read roots already in the policy.
     /// Create them before writable mounts and carveouts, so a library alias
     /// cannot restore access beneath a protected or denied path.
-    #[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
     pub fn prepare_with_aliases(
         policy: &Policy,
         grants: &[crate::WriteTarget],
@@ -110,30 +109,7 @@ impl Mounts {
             "--dev".into(),
             "/dev".into(),
         ]);
-        // System device nodes are mounted by the launcher after these binds.
-        // A grant must never expose host /proc, /sys or device trees writable.
-        for path in &writable {
-            if ["/proc", "/sys", "/dev"]
-                .iter()
-                .any(|system| Path::new(system).starts_with(path) || path.starts_with(system))
-            {
-                return Err(format!(
-                    "sandbox writable root overlaps a kernel filesystem: {}",
-                    path.display()
-                ));
-            }
-            match grants.iter().find(|grant| grant.path() == path) {
-                Some(grant) => {
-                    use std::os::fd::AsRawFd;
-                    mounts.arguments.extend([
-                        "--bind-fd".into(),
-                        grant.native_descriptor().as_raw_fd().to_string().into(),
-                        path.as_os_str().into(),
-                    ]);
-                }
-                None => mounts.bind("--bind", path, path),
-            }
-        }
+        mounts.bind_writable(&writable, grants)?;
         let mut protected = policy
             .protected_paths
             .iter()
@@ -162,6 +138,38 @@ impl Mounts {
         let registry = mounts.registry.clone();
         mounts.bind("--ro-bind", &registry, &registry);
         Ok(mounts)
+    }
+
+    fn bind_writable(
+        &mut self,
+        writable: &[PathBuf],
+        grants: &[crate::WriteTarget],
+    ) -> Result<(), String> {
+        // System device nodes are mounted by the launcher after these binds.
+        // A grant must never expose host /proc, /sys or device trees writable.
+        for path in writable {
+            if ["/proc", "/sys", "/dev"]
+                .iter()
+                .any(|system| Path::new(system).starts_with(path) || path.starts_with(system))
+            {
+                return Err(format!(
+                    "sandbox writable root overlaps a kernel filesystem: {}",
+                    path.display()
+                ));
+            }
+            match grants.iter().find(|grant| grant.path() == path) {
+                Some(grant) => {
+                    use std::os::fd::AsRawFd;
+                    self.arguments.extend([
+                        "--bind-fd".into(),
+                        grant.native_descriptor().as_raw_fd().to_string().into(),
+                        path.as_os_str().into(),
+                    ]);
+                }
+                None => self.bind("--bind", path, path),
+            }
+        }
+        Ok(())
     }
 
     fn bind(&mut self, flag: &str, source: &Path, target: &Path) {

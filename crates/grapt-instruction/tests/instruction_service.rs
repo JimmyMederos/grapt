@@ -159,7 +159,6 @@ fn count(store: &EventStore, table: &str) -> Result<i64, rusqlite::Error> {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn initial_unavailable_blocks_then_updates_retain_unavailable_sources() -> TestResult {
     let mut store = EventStore::open_in_memory()?;
     InstructionService::ensure_tables(&mut store)?;
@@ -246,19 +245,27 @@ fn initial_unavailable_blocks_then_updates_retain_unavailable_sources() -> TestR
     );
     assert_eq!(count(&store, "event")?, 2, "no-op emits no durable delta");
 
-    let history = InstructionService::history(&store, &session)?.ok_or("history")?;
+    assert_unavailable_source_retained(&store, &session, &global)
+}
+
+fn assert_unavailable_source_retained(
+    store: &EventStore,
+    session: &SessionId,
+    global: &InstructionKey,
+) -> TestResult {
+    let history = InstructionService::history(store, session)?.ok_or("history")?;
     assert_eq!(history.initial.len(), 2);
     assert!(history
         .initial
         .iter()
-        .any(|instruction| instruction.key == global && instruction.value == "global-v1"));
+        .any(|instruction| &instruction.key == global && instruction.value == "global-v1"));
     assert_eq!(history.updates.len(), 1);
     assert_eq!(history.updates[0].changes.len(), 2);
     assert!(history.updates[0]
         .changes
         .iter()
         .all(|change| match change {
-            InstructionChange::Value(instruction) => instruction.key != global,
+            InstructionChange::Value(instruction) => &instruction.key != global,
             InstructionChange::Removed { .. } => false,
         }));
     let delta: String = store.connection().query_row(
@@ -519,7 +526,6 @@ fn entries_are_session_owned_and_strictly_decoded_before_mutation() -> TestResul
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn fork_history_is_capped_at_parent_sequence_then_owned_by_the_child() -> TestResult {
     // File-backed because this fixture must rewind the child's cursor, and
     // `event_sequence` is a GOVERNED table: the store's own connection carries
@@ -540,27 +546,7 @@ fn fork_history_is_capped_at_parent_sequence_then_owned_by_the_child() -> TestRe
     elect(&mut store, &child)?;
     let source = key("project/agents")?;
 
-    refresh(
-        &mut store,
-        "evt_parent_initial",
-        &parent,
-        vec![source.clone()],
-        vec![available(&source, "parent-v1")],
-    )?;
-    refresh(
-        &mut store,
-        "evt_parent_second",
-        &parent,
-        vec![],
-        vec![available(&source, "parent-v2")],
-    )?;
-    refresh(
-        &mut store,
-        "evt_parent_after_fork_boundary",
-        &parent,
-        vec![],
-        vec![available(&source, "parent-v3")],
-    )?;
+    seed_parent_instruction_history(&mut store, &parent, &source)?;
 
     append_versioned(
         &mut store,
@@ -635,6 +621,36 @@ fn fork_history_is_capped_at_parent_sequence_then_owned_by_the_child() -> TestRe
     );
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+fn seed_parent_instruction_history(
+    store: &mut EventStore,
+    parent: &SessionId,
+    source: &InstructionKey,
+) -> TestResult {
+    refresh(
+        store,
+        "evt_parent_initial",
+        parent,
+        vec![source.clone()],
+        vec![available(source, "parent-v1")],
+    )?;
+    refresh(
+        store,
+        "evt_parent_second",
+        parent,
+        vec![],
+        vec![available(source, "parent-v2")],
+    )?;
+    refresh(
+        store,
+        "evt_parent_after_fork_boundary",
+        parent,
+        vec![],
+        vec![available(source, "parent-v3")],
+    )?;
+
     Ok(())
 }
 

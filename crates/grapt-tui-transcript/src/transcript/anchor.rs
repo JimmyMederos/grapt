@@ -30,7 +30,6 @@ impl Transcript {
 
     /// Durable reconciliation rebuilds this same page; selection and paging
     /// continue to use update(reset), which intentionally starts a new view.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn reconcile(&mut self, rows: Vec<Slice>) -> bool {
         let Some(rows) = self.defer_drag_update(true, 0, rows) else {
             return true;
@@ -85,59 +84,63 @@ impl Transcript {
             }
         }
         if let Some(reading) = reading.filter(|_| !self.cells.is_empty()) {
-            let matches = |index: usize| {
-                let slice = &self.cells[index].slice;
-                if let Some(footer) = &reading.source.footer {
-                    slice
-                        .footer
-                        .as_ref()
-                        .is_some_and(|candidate| candidate.message == footer.message)
-                } else if let Some(info) = &reading.source.compaction {
-                    slice
-                        .compaction
-                        .as_ref()
-                        .is_some_and(|candidate| candidate.id == info.id)
-                } else if reading.source.tool_id.is_some() {
-                    slice.tool_id == reading.source.tool_id
-                } else {
-                    slice.kind == reading.source.kind && slice.text == reading.source.text
-                }
-            };
-            let index = if reading.index < self.cells.len() && matches(reading.index) {
-                reading.index
-            } else {
-                (0..self.cells.len())
-                    .find(|index| matches(*index))
-                    .unwrap_or_else(|| reading.index.min(self.cells.len() - 1))
-            };
-            self.cells[index].expanded = reading.expanded;
-            self.from_top = reading.from_top;
-            if reading.seek {
-                self.scroll = self
-                    .estimated_prefix(index, reading.width)
-                    .saturating_add(reading.row);
-                self.from_top = true;
-                self.seek = Some(super::window::Seek {
-                    index,
-                    row: reading.row,
-                    position: self.scroll,
-                });
-                return changed;
-            }
-            let height = self.height(index, reading.width);
-            self.scroll = if reading.from_top {
-                (0..index)
-                    .map(|i| self.height(i, reading.width))
-                    .sum::<usize>()
-                    .saturating_add(reading.row.min(height.saturating_sub(1)))
-            } else {
-                (index + 1..self.cells.len())
-                    .map(|i| self.height(i, reading.width))
-                    .sum::<usize>()
-                    .saturating_add(height.saturating_sub(reading.row))
-            };
+            self.restore_reading_anchor(reading);
         }
         changed
+    }
+
+    fn restore_reading_anchor(&mut self, reading: Reading) {
+        let matches = |index: usize| {
+            let slice = &self.cells[index].slice;
+            if let Some(footer) = &reading.source.footer {
+                slice
+                    .footer
+                    .as_ref()
+                    .is_some_and(|candidate| candidate.message == footer.message)
+            } else if let Some(info) = &reading.source.compaction {
+                slice
+                    .compaction
+                    .as_ref()
+                    .is_some_and(|candidate| candidate.id == info.id)
+            } else if reading.source.tool_id.is_some() {
+                slice.tool_id == reading.source.tool_id
+            } else {
+                slice.kind == reading.source.kind && slice.text == reading.source.text
+            }
+        };
+        let index = if reading.index < self.cells.len() && matches(reading.index) {
+            reading.index
+        } else {
+            (0..self.cells.len())
+                .find(|index| matches(*index))
+                .unwrap_or_else(|| reading.index.min(self.cells.len() - 1))
+        };
+        self.cells[index].expanded = reading.expanded;
+        self.from_top = reading.from_top;
+        if reading.seek {
+            self.scroll = self
+                .estimated_prefix(index, reading.width)
+                .saturating_add(reading.row);
+            self.from_top = true;
+            self.seek = Some(super::window::Seek {
+                index,
+                row: reading.row,
+                position: self.scroll,
+            });
+            return;
+        }
+        let height = self.height(index, reading.width);
+        self.scroll = if reading.from_top {
+            (0..index)
+                .map(|i| self.height(i, reading.width))
+                .sum::<usize>()
+                .saturating_add(reading.row.min(height.saturating_sub(1)))
+        } else {
+            (index + 1..self.cells.len())
+                .map(|i| self.height(i, reading.width))
+                .sum::<usize>()
+                .saturating_add(height.saturating_sub(reading.row))
+        };
     }
 
     fn reading_anchor(&self) -> Option<Reading> {

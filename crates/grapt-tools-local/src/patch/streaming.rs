@@ -175,7 +175,6 @@ impl StreamingPatchParser {
         Ok(self.state.hunks.clone())
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn process_line(&mut self, line: &str) -> Result<(), ParseError> {
         let trimmed = line.trim();
         match self.state.mode {
@@ -229,145 +228,7 @@ impl StreamingPatchParser {
                 })
             }
             StreamingParserMode::Update { hunk_line_number } => {
-                let update_line = line.trim_end();
-                if self.handle_hunk_headers_and_end_patch(update_line)? {
-                    return Ok(());
-                }
-
-                if let Some(Update {
-                    move_path, chunks, ..
-                }) = self.state.hunks.last_mut()
-                {
-                    if chunks.last().is_some_and(|chunk| chunk.is_end_of_file) {
-                        if update_line.is_empty() {
-                            return Ok(());
-                        }
-                        if update_line != EMPTY_CHANGE_CONTEXT_MARKER
-                            && !update_line.starts_with(CHANGE_CONTEXT_MARKER)
-                        {
-                            return Err(InvalidHunkError {
-                                message: format!(
-                                    "Expected update hunk to start with a @@ context marker, got: '{line}'"
-                                ),
-                                line_number: self.line_number,
-                            });
-                        }
-                    }
-
-                    if chunks.is_empty() && move_path.is_none() {
-                        if let Some(move_to_path) = update_line.strip_prefix(MOVE_TO_MARKER) {
-                            *move_path = Some(PathBuf::from(move_to_path));
-                            self.state.mode = StreamingParserMode::Update { hunk_line_number };
-                            return Ok(());
-                        }
-                    }
-
-                    if (update_line == EMPTY_CHANGE_CONTEXT_MARKER
-                        || update_line.starts_with(CHANGE_CONTEXT_MARKER))
-                        && chunks.last().is_some_and(|chunk| {
-                            chunk.old_lines.is_empty() && chunk.new_lines.is_empty()
-                        })
-                    {
-                        return Err(InvalidHunkError {
-                            message: format!(
-                                "Unexpected line found in update hunk: '{line}'. Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)"
-                            ),
-                            line_number: self.line_number,
-                        });
-                    }
-
-                    if update_line == EMPTY_CHANGE_CONTEXT_MARKER {
-                        chunks.push(Chunk::default());
-                        self.state.mode = StreamingParserMode::Update { hunk_line_number };
-                        return Ok(());
-                    }
-
-                    if let Some(change_context) = update_line.strip_prefix(CHANGE_CONTEXT_MARKER) {
-                        chunks.push(Chunk {
-                            change_context: Some(change_context.to_string()),
-                            ..Chunk::default()
-                        });
-                        self.state.mode = StreamingParserMode::Update { hunk_line_number };
-                        return Ok(());
-                    }
-
-                    if update_line == EOF_MARKER {
-                        if chunks.last().is_some_and(|chunk| {
-                            chunk.old_lines.is_empty() && chunk.new_lines.is_empty()
-                        }) {
-                            return Err(InvalidHunkError {
-                                message: "Update hunk does not contain any lines".to_string(),
-                                line_number: self.line_number,
-                            });
-                        }
-                        if let Some(chunk) = chunks.last_mut() {
-                            chunk.is_end_of_file = true;
-                        }
-                        self.state.mode = StreamingParserMode::Update { hunk_line_number };
-                        return Ok(());
-                    }
-
-                    if line.is_empty() {
-                        if chunks.is_empty() {
-                            chunks.push(Chunk::default());
-                        }
-                        if let Some(chunk) = chunks.last_mut() {
-                            chunk.push_context_line(String::new());
-                        }
-                        self.state.mode = StreamingParserMode::Update { hunk_line_number };
-                        return Ok(());
-                    }
-
-                    if let Some(line_to_add) = line.strip_prefix(' ') {
-                        if chunks.is_empty() {
-                            chunks.push(Chunk::default());
-                        }
-                        if let Some(chunk) = chunks.last_mut() {
-                            chunk.push_context_line(line_to_add.to_string());
-                        }
-                        self.state.mode = StreamingParserMode::Update { hunk_line_number };
-                        return Ok(());
-                    }
-
-                    if let Some(line_to_add) = line.strip_prefix('+') {
-                        if chunks.is_empty() {
-                            chunks.push(Chunk::default());
-                        }
-                        if let Some(chunk) = chunks.last_mut() {
-                            chunk.new_lines.push(line_to_add.to_string());
-                        }
-                        self.state.mode = StreamingParserMode::Update { hunk_line_number };
-                        return Ok(());
-                    }
-
-                    if let Some(line_to_remove) = line.strip_prefix('-') {
-                        if chunks.is_empty() {
-                            chunks.push(Chunk::default());
-                        }
-                        if let Some(chunk) = chunks.last_mut() {
-                            chunk.old_lines.push(line_to_remove.to_string());
-                        }
-                        self.state.mode = StreamingParserMode::Update { hunk_line_number };
-                        return Ok(());
-                    }
-
-                    if chunks.last().is_some_and(|chunk| {
-                        !chunk.old_lines.is_empty() || !chunk.new_lines.is_empty()
-                    }) {
-                        return Err(InvalidHunkError {
-                            message: format!(
-                                "Expected update hunk to start with a @@ context marker, got: '{line}'"
-                            ),
-                            line_number: self.line_number,
-                        });
-                    }
-                }
-                Err(InvalidHunkError {
-                    message: format!(
-                        "Unexpected line found in update hunk: '{line}'. Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)"
-                    ),
-                    line_number: self.line_number,
-                })
+                self.process_update(line, hunk_line_number)
             }
             StreamingParserMode::EndedPatch => {
                 if trimmed.is_empty() {
@@ -380,4 +241,133 @@ impl StreamingPatchParser {
             }
         }
     }
+    fn process_update(&mut self, line: &str, hunk_line_number: usize) -> Result<(), ParseError> {
+        let update_line = line.trim_end();
+        if self.handle_hunk_headers_and_end_patch(update_line)? {
+            return Ok(());
+        }
+
+        if let Some(Update {
+            move_path, chunks, ..
+        }) = self.state.hunks.last_mut()
+        {
+            if chunks.last().is_some_and(|chunk| chunk.is_end_of_file) {
+                if update_line.is_empty() {
+                    return Ok(());
+                }
+                if update_line != EMPTY_CHANGE_CONTEXT_MARKER
+                    && !update_line.starts_with(CHANGE_CONTEXT_MARKER)
+                {
+                    return Err(InvalidHunkError {
+                        message: format!(
+                            "Expected update hunk to start with a @@ context marker, got: '{line}'"
+                        ),
+                        line_number: self.line_number,
+                    });
+                }
+            }
+
+            if chunks.is_empty() && move_path.is_none() {
+                if let Some(move_to_path) = update_line.strip_prefix(MOVE_TO_MARKER) {
+                    *move_path = Some(PathBuf::from(move_to_path));
+                    self.state.mode = StreamingParserMode::Update { hunk_line_number };
+                    return Ok(());
+                }
+            }
+
+            if (update_line == EMPTY_CHANGE_CONTEXT_MARKER
+                || update_line.starts_with(CHANGE_CONTEXT_MARKER))
+                && chunks
+                    .last()
+                    .is_some_and(|chunk| chunk.old_lines.is_empty() && chunk.new_lines.is_empty())
+            {
+                return Err(InvalidHunkError {
+                    message: format!(
+                        "Unexpected line found in update hunk: '{line}'. Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)"
+                    ),
+                    line_number: self.line_number,
+                });
+            }
+
+            if update_line == EMPTY_CHANGE_CONTEXT_MARKER {
+                chunks.push(Chunk::default());
+                self.state.mode = StreamingParserMode::Update { hunk_line_number };
+                return Ok(());
+            }
+
+            if let Some(change_context) = update_line.strip_prefix(CHANGE_CONTEXT_MARKER) {
+                chunks.push(Chunk {
+                    change_context: Some(change_context.to_string()),
+                    ..Chunk::default()
+                });
+                self.state.mode = StreamingParserMode::Update { hunk_line_number };
+                return Ok(());
+            }
+
+            if update_line == EOF_MARKER {
+                if chunks
+                    .last()
+                    .is_some_and(|chunk| chunk.old_lines.is_empty() && chunk.new_lines.is_empty())
+                {
+                    return Err(InvalidHunkError {
+                        message: "Update hunk does not contain any lines".to_string(),
+                        line_number: self.line_number,
+                    });
+                }
+                if let Some(chunk) = chunks.last_mut() {
+                    chunk.is_end_of_file = true;
+                }
+                self.state.mode = StreamingParserMode::Update { hunk_line_number };
+                return Ok(());
+            }
+
+            if append_update_line(chunks, line) {
+                self.state.mode = StreamingParserMode::Update { hunk_line_number };
+                return Ok(());
+            }
+
+            if chunks
+                .last()
+                .is_some_and(|chunk| !chunk.old_lines.is_empty() || !chunk.new_lines.is_empty())
+            {
+                return Err(InvalidHunkError {
+                    message: format!(
+                        "Expected update hunk to start with a @@ context marker, got: '{line}'"
+                    ),
+                    line_number: self.line_number,
+                });
+            }
+        }
+        Err(InvalidHunkError {
+            message: format!(
+                "Unexpected line found in update hunk: '{line}'. Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)"
+            ),
+            line_number: self.line_number,
+        })
+    }
+}
+
+fn append_update_line(chunks: &mut Vec<Chunk>, line: &str) -> bool {
+    let (kind, text) = if line.is_empty() {
+        (' ', "")
+    } else if let Some(text) = line.strip_prefix(' ') {
+        (' ', text)
+    } else if let Some(text) = line.strip_prefix('+') {
+        ('+', text)
+    } else if let Some(text) = line.strip_prefix('-') {
+        ('-', text)
+    } else {
+        return false;
+    };
+    if chunks.is_empty() {
+        chunks.push(Chunk::default());
+    }
+    if let Some(chunk) = chunks.last_mut() {
+        match kind {
+            '+' => chunk.new_lines.push(text.to_owned()),
+            '-' => chunk.old_lines.push(text.to_owned()),
+            _ => chunk.push_context_line(text.to_owned()),
+        }
+    }
+    true
 }

@@ -63,7 +63,6 @@ impl Phase {
 
 #[test]
 #[ignore = "evidence-bearing: needs the frozen clone; run `cargo test -p grapt-store -- --include-ignored` on the evidence machine"]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn the_clone_commits_every_compaction_parent_before_its_child() {
     let path = evidence::frozen_clone();
     let conn = match rusqlite::Connection::open_with_flags(
@@ -74,45 +73,7 @@ fn the_clone_commits_every_compaction_parent_before_its_child() {
         Err(error) => panic!("open the frozen clone read-only: {error}"),
     };
 
-    let mut statement = match conn.prepare(
-        "SELECT aggregate_id, seq, created, type FROM event
-         WHERE type LIKE 'session.compaction.%'
-         ORDER BY aggregate_id, seq",
-    ) {
-        Ok(statement) => statement,
-        Err(error) => panic!("prepare: {error}"),
-    };
-    let rows = match statement.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, i64>(1)?,
-            row.get::<_, i64>(2)?,
-            row.get::<_, String>(3)?,
-        ))
-    }) {
-        Ok(rows) => rows,
-        Err(error) => panic!("query: {error}"),
-    };
-
-    // BTreeMap so the aggregate order is deterministic and a failure names the
-    // same session on every run.
-    let mut by_session: BTreeMap<String, Vec<(i64, i64, Phase)>> = BTreeMap::new();
-    for row in rows {
-        let (aggregate, seq, created, stored) = match row {
-            Ok(row) => row,
-            Err(error) => panic!("row: {error}"),
-        };
-        let phase = match Phase::parse(&stored) {
-            Some(phase) => phase,
-            // A new member of the family would silently escape every count
-            // below, so it fails here instead.
-            None => panic!("unrecognised compaction kind in the frozen clone: {stored}"),
-        };
-        by_session
-            .entry(aggregate)
-            .or_default()
-            .push((seq, created, phase));
-    }
+    let by_session = read_compaction_rows(&conn);
 
     assert_eq!(
         by_session.len(),
@@ -182,4 +143,48 @@ fn the_clone_commits_every_compaction_parent_before_its_child() {
          ended {ended}, failed {failed}, zero children before parents",
         by_session.len()
     );
+}
+
+fn read_compaction_rows(conn: &rusqlite::Connection) -> BTreeMap<String, Vec<(i64, i64, Phase)>> {
+    let mut statement = match conn.prepare(
+        "SELECT aggregate_id, seq, created, type FROM event
+         WHERE type LIKE 'session.compaction.%'
+         ORDER BY aggregate_id, seq",
+    ) {
+        Ok(statement) => statement,
+        Err(error) => panic!("prepare: {error}"),
+    };
+    let rows = match statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    }) {
+        Ok(rows) => rows,
+        Err(error) => panic!("query: {error}"),
+    };
+
+    // BTreeMap so the aggregate order is deterministic and a failure names the
+    // same session on every run.
+    let mut by_session: BTreeMap<String, Vec<(i64, i64, Phase)>> = BTreeMap::new();
+    for row in rows {
+        let (aggregate, seq, created, stored) = match row {
+            Ok(row) => row,
+            Err(error) => panic!("row: {error}"),
+        };
+        let phase = match Phase::parse(&stored) {
+            Some(phase) => phase,
+            // A new member of the family would silently escape every count
+            // below, so it fails here instead.
+            None => panic!("unrecognised compaction kind in the frozen clone: {stored}"),
+        };
+        by_session
+            .entry(aggregate)
+            .or_default()
+            .push((seq, created, phase));
+    }
+
+    by_session
 }

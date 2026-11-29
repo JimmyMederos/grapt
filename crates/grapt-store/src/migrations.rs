@@ -192,42 +192,33 @@ fn identity(literal: &'static str) -> Result<MigrationId, MigrationError> {
 /// shape, or a law-conformance database carrying campaign history — has its
 /// families PRESERVED, because overwriting them would refile campaign rows as
 /// sessions and then fail the family CHECK on the migration's own output.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
-struct SourceColumns {
-    family: bool,
-    writer_epoch: bool,
-    envelope_bytes: bool,
-    campaign_transition_id: bool,
-}
+#[derive(Debug, PartialEq, Eq)]
+struct SourceColumns(Vec<String>);
 
 impl SourceColumns {
     fn read(tx: &rusqlite::Transaction<'_>, table: &str) -> Result<Self, String> {
-        let present = columns_of(tx, table)?;
-        let has = |name: &str| present.iter().any(|c| c == name);
-        Ok(Self {
-            family: has("aggregate_family"),
-            writer_epoch: has("writer_epoch"),
-            envelope_bytes: has("envelope_bytes"),
-            campaign_transition_id: has("campaign_transition_id"),
-        })
+        columns_of(tx, table).map(Self)
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.0.iter().any(|column| column == name)
     }
 
     /// The `aggregate_family` expression for a copy out of this source.
-    fn family_expr(self) -> String {
-        if self.family {
+    fn family_expr(&self) -> String {
+        if self.has("aggregate_family") {
             "aggregate_family".to_owned()
         } else {
             format!("'{LEGACY_FAMILY}'")
         }
     }
-}
 
-fn column_or_null(present: bool, name: &str) -> &str {
-    if present {
-        name
-    } else {
-        "NULL"
+    fn column_or_null(&self, name: &'static str) -> &'static str {
+        if self.has(name) {
+            name
+        } else {
+            "NULL"
+        }
     }
 }
 
@@ -295,9 +286,9 @@ impl Migration for RebuildEventTablesForFamilyTaggedRows {
                     data, {}, {}, {}
              FROM event",
             source.family_expr(),
-            column_or_null(source.writer_epoch, "writer_epoch"),
-            column_or_null(source.envelope_bytes, "envelope_bytes"),
-            column_or_null(source.campaign_transition_id, "campaign_transition_id"),
+            source.column_or_null("writer_epoch"),
+            source.column_or_null("envelope_bytes"),
+            source.column_or_null("campaign_transition_id"),
         ))
         .map_err(|e| e.to_string())?;
 

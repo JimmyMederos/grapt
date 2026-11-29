@@ -329,8 +329,8 @@
       "test": "a_projector_runs_with_the_denial_on",
       "test_target": "governed_writes",
       "mutation_note": "This is the exact regression the per-statement lift exists to prevent - one lift held across the projector loop, which reads like a harmless hoist.",
-      "old": "        for projector in projectors.iter_mut() {",
-      "new": "        let _leaked = tx.gate().lift(GovernedTable::Event);\n        for projector in projectors.iter_mut() {"
+      "old": "    for projector in projectors.iter_mut() {",
+      "new": "    let _leaked = tx.gate().lift(GovernedTable::Event);\n    for projector in projectors.iter_mut() {"
     },
     {
       "id": "C17",
@@ -394,8 +394,8 @@
       "file": "crates/grapt-store/src/write/event_log.rs",
       "test": "every_projector_advances_its_own_watermark_with_the_fact",
       "test_target": "projection_watermark",
-      "old": "            crate::projection::advance(tx, projection, &input.aggregate, next_seq)?;",
-      "new": "            let _unadvanced = (projection, next_seq);"
+      "old": "        crate::projection::advance(tx, projection, aggregate, next_seq)?;",
+      "new": "        let _unadvanced = (projection, next_seq);"
     },
     {
       "id": "P02",
@@ -467,8 +467,8 @@
       "file": "crates/grapt-store/src/write/event_log.rs",
       "test": "an_exact_retry_advances_no_watermark_and_names_no_second_notice",
       "test_target": "projection_watermark",
-      "old": "                return Ok(Appended::Idempotent { seq });",
-      "new": "                tx.push_notice(DurableNotice::new(\n                    input.id.clone(),\n                    input.aggregate.clone(),\n                    seq,\n                    stored.kind,\n                    input.writer.epoch,\n                ));\n                return Ok(Appended::Idempotent { seq });"
+      "old": "                return Ok(Some(Appended::Idempotent { seq }));",
+      "new": "                tx.push_notice(DurableNotice::new(\n                    input.id.clone(),\n                    input.aggregate.clone(),\n                    seq,\n                    stored.kind(),\n                    input.writer.epoch,\n                ));\n                return Ok(Some(Appended::Idempotent { seq }));"
     },
     {
       "id": "P11",
@@ -781,8 +781,8 @@
       "file": "crates/grapt-store/src/migrations.rs",
       "test": "every_row_leaves_the_old_table_before_the_old_parent_is_dropped",
       "test_target": "production_migration",
-      "old": "        // 3. CHILD, BEFORE THE OLD PARENT IS DROPPED. Payload columns are\n        //    copied verbatim: no re-encode, no re-hash, no normalisation.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_rebuilt\n                 (id, aggregate_family, aggregate_id, seq, created, type,\n                  data, writer_epoch, envelope_bytes, campaign_transition_id)\n             SELECT id, {}, aggregate_id, seq, created, type,\n                    data, {}, {}, {}\n             FROM event\",\n            source.family_expr(),\n            column_or_null(source.writer_epoch, \"writer_epoch\"),\n            column_or_null(source.envelope_bytes, \"envelope_bytes\"),\n            column_or_null(source.campaign_transition_id, \"campaign_transition_id\"),\n        ))\n        .map_err(|e| e.to_string())?;\n\n        interrupt_between_rebuild_steps()?;\n\n        // 4. Only now may the old tables go.\n        tx.execute_batch(\n            \"DROP TABLE event;\n             DROP TABLE event_sequence;\n             ALTER TABLE event_sequence_rebuilt RENAME TO event_sequence;\n             ALTER TABLE event_rebuilt RENAME TO event;\",\n        )\n        .map_err(|e| e.to_string())?;\n\n",
-      "new": "        // M01: the old parent is dropped BEFORE the child is copied out.\n        tx.execute_batch(\"DROP TABLE event_sequence\")\n            .map_err(|e| e.to_string())?;\n        // 3. CHILD, BEFORE THE OLD PARENT IS DROPPED. Payload columns are\n        //    copied verbatim: no re-encode, no re-hash, no normalisation.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_rebuilt\n                 (id, aggregate_family, aggregate_id, seq, created, type,\n                  data, writer_epoch, envelope_bytes, campaign_transition_id)\n             SELECT id, {}, aggregate_id, seq, created, type,\n                    data, {}, {}, {}\n             FROM event\",\n            source.family_expr(),\n            column_or_null(source.writer_epoch, \"writer_epoch\"),\n            column_or_null(source.envelope_bytes, \"envelope_bytes\"),\n            column_or_null(source.campaign_transition_id, \"campaign_transition_id\"),\n        ))\n        .map_err(|e| e.to_string())?;\n\n        interrupt_between_rebuild_steps()?;\n\n        tx.execute_batch(\n            \"DROP TABLE event;\n             ALTER TABLE event_sequence_rebuilt RENAME TO event_sequence;\n             ALTER TABLE event_rebuilt RENAME TO event;\",\n        )\n        .map_err(|e| e.to_string())?;\n\n",
+      "old": "        // 3. CHILD, BEFORE THE OLD PARENT IS DROPPED. Payload columns are\n        //    copied verbatim: no re-encode, no re-hash, no normalisation.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_rebuilt\n                 (id, aggregate_family, aggregate_id, seq, created, type,\n                  data, writer_epoch, envelope_bytes, campaign_transition_id)\n             SELECT id, {}, aggregate_id, seq, created, type,\n                    data, {}, {}, {}\n             FROM event\",\n            source.family_expr(),\n            source.column_or_null(\"writer_epoch\"),\n            source.column_or_null(\"envelope_bytes\"),\n            source.column_or_null(\"campaign_transition_id\"),\n        ))\n        .map_err(|e| e.to_string())?;\n\n        interrupt_between_rebuild_steps()?;\n\n        // 4. Only now may the old tables go.\n        tx.execute_batch(\n            \"DROP TABLE event;\n             DROP TABLE event_sequence;\n             ALTER TABLE event_sequence_rebuilt RENAME TO event_sequence;\n             ALTER TABLE event_rebuilt RENAME TO event;\",\n        )\n        .map_err(|e| e.to_string())?;\n\n",
+      "new": "        // M01: the old parent is dropped BEFORE the child is copied out.\n        tx.execute_batch(\"DROP TABLE event_sequence\")\n            .map_err(|e| e.to_string())?;\n        // 3. CHILD, BEFORE THE OLD PARENT IS DROPPED. Payload columns are\n        //    copied verbatim: no re-encode, no re-hash, no normalisation.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_rebuilt\n                 (id, aggregate_family, aggregate_id, seq, created, type,\n                  data, writer_epoch, envelope_bytes, campaign_transition_id)\n             SELECT id, {}, aggregate_id, seq, created, type,\n                    data, {}, {}, {}\n             FROM event\",\n            source.family_expr(),\n            source.column_or_null(\"writer_epoch\"),\n            source.column_or_null(\"envelope_bytes\"),\n            source.column_or_null(\"campaign_transition_id\"),\n        ))\n        .map_err(|e| e.to_string())?;\n\n        interrupt_between_rebuild_steps()?;\n\n        tx.execute_batch(\n            \"DROP TABLE event;\n             ALTER TABLE event_sequence_rebuilt RENAME TO event_sequence;\n             ALTER TABLE event_rebuilt RENAME TO event;\",\n        )\n        .map_err(|e| e.to_string())?;\n\n",
       "attribution_note": "The silent-loss class, and the ONLY ordering here whose violation raises no error. Measured on a real SQLite before the code was written: two rows in, zero rows out, COMMITTED, no diagnostic. SCOPE INVERSION, also measured: with PRAGMA foreign_keys=OFF the identical statement order preserves both rows, so the loss is attributable to the CASCADE and not to the ordering as such. REJECTED ALTERNATIVE: swapping the two DROP statements in step 4 (parent before child) is NOT a loss in a copy-first rebuild, because the rows are already in event_rebuilt by then - it reds nothing, and a row claiming it would have been a witness that passes for the wrong reason. EVIDENCE SEPARATION: M01 is witnessed by a COUNT and M05 by a byte comparison. Pointed at one shared witness they reddened the same assertion with the same message, and the runner's duplicate-evidence guard scored them as one law witnessed twice - measured, not anticipated."
     },
     {
@@ -801,8 +801,8 @@
       "file": "crates/grapt-store/src/migrations.rs",
       "test": "migrates_a_typescript_era_database_and_a_real_store_opens_it",
       "test_target": "production_migration",
-      "old": "        // 2. PARENT FIRST. The rebuilt child's composite foreign key resolves\n        //    against these rows, so copying the child first fails loudly.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_sequence_rebuilt (aggregate_family, aggregate_id, seq, owner_id)\n             SELECT {}, aggregate_id, seq, owner_id FROM event_sequence\",\n            parent.family_expr()\n        ))\n        .map_err(|e| e.to_string())?;\n\n        // 3. CHILD, BEFORE THE OLD PARENT IS DROPPED. Payload columns are\n        //    copied verbatim: no re-encode, no re-hash, no normalisation.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_rebuilt\n                 (id, aggregate_family, aggregate_id, seq, created, type,\n                  data, writer_epoch, envelope_bytes, campaign_transition_id)\n             SELECT id, {}, aggregate_id, seq, created, type,\n                    data, {}, {}, {}\n             FROM event\",\n            source.family_expr(),\n            column_or_null(source.writer_epoch, \"writer_epoch\"),\n            column_or_null(source.envelope_bytes, \"envelope_bytes\"),\n            column_or_null(source.campaign_transition_id, \"campaign_transition_id\"),\n        ))\n        .map_err(|e| e.to_string())?;\n\n",
-      "new": "        // 3. CHILD, BEFORE THE OLD PARENT IS DROPPED. Payload columns are\n        //    copied verbatim: no re-encode, no re-hash, no normalisation.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_rebuilt\n                 (id, aggregate_family, aggregate_id, seq, created, type,\n                  data, writer_epoch, envelope_bytes, campaign_transition_id)\n             SELECT id, {}, aggregate_id, seq, created, type,\n                    data, {}, {}, {}\n             FROM event\",\n            source.family_expr(),\n            column_or_null(source.writer_epoch, \"writer_epoch\"),\n            column_or_null(source.envelope_bytes, \"envelope_bytes\"),\n            column_or_null(source.campaign_transition_id, \"campaign_transition_id\"),\n        ))\n        .map_err(|e| e.to_string())?;\n\n        // 2. PARENT FIRST. The rebuilt child's composite foreign key resolves\n        //    against these rows, so copying the child first fails loudly.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_sequence_rebuilt (aggregate_family, aggregate_id, seq, owner_id)\n             SELECT {}, aggregate_id, seq, owner_id FROM event_sequence\",\n            parent.family_expr()\n        ))\n        .map_err(|e| e.to_string())?;\n\n",
+      "old": "        // 2. PARENT FIRST. The rebuilt child's composite foreign key resolves\n        //    against these rows, so copying the child first fails loudly.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_sequence_rebuilt (aggregate_family, aggregate_id, seq, owner_id)\n             SELECT {}, aggregate_id, seq, owner_id FROM event_sequence\",\n            parent.family_expr()\n        ))\n        .map_err(|e| e.to_string())?;\n\n        // 3. CHILD, BEFORE THE OLD PARENT IS DROPPED. Payload columns are\n        //    copied verbatim: no re-encode, no re-hash, no normalisation.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_rebuilt\n                 (id, aggregate_family, aggregate_id, seq, created, type,\n                  data, writer_epoch, envelope_bytes, campaign_transition_id)\n             SELECT id, {}, aggregate_id, seq, created, type,\n                    data, {}, {}, {}\n             FROM event\",\n            source.family_expr(),\n            source.column_or_null(\"writer_epoch\"),\n            source.column_or_null(\"envelope_bytes\"),\n            source.column_or_null(\"campaign_transition_id\"),\n        ))\n        .map_err(|e| e.to_string())?;\n\n",
+      "new": "        // 3. CHILD, BEFORE THE OLD PARENT IS DROPPED. Payload columns are\n        //    copied verbatim: no re-encode, no re-hash, no normalisation.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_rebuilt\n                 (id, aggregate_family, aggregate_id, seq, created, type,\n                  data, writer_epoch, envelope_bytes, campaign_transition_id)\n             SELECT id, {}, aggregate_id, seq, created, type,\n                    data, {}, {}, {}\n             FROM event\",\n            source.family_expr(),\n            source.column_or_null(\"writer_epoch\"),\n            source.column_or_null(\"envelope_bytes\"),\n            source.column_or_null(\"campaign_transition_id\"),\n        ))\n        .map_err(|e| e.to_string())?;\n\n        // 2. PARENT FIRST. The rebuilt child's composite foreign key resolves\n        //    against these rows, so copying the child first fails loudly.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_sequence_rebuilt (aggregate_family, aggregate_id, seq, owner_id)\n             SELECT {}, aggregate_id, seq, owner_id FROM event_sequence\",\n            parent.family_expr()\n        ))\n        .map_err(|e| e.to_string())?;\n\n",
       "attribution_note": "Unlike M01 this ordering fails LOUDLY - FOREIGN KEY constraint failed - which is exactly why the two are separate rows rather than one 'statement order matters' claim: one is caught by the database and one is caught only by counting rows afterwards."
     },
     {
@@ -811,7 +811,7 @@
       "file": "crates/grapt-store/src/migrations.rs",
       "test": "migrates_a_typescript_era_database_and_a_real_store_opens_it",
       "test_target": "production_migration",
-      "old": "            column_or_null(source.writer_epoch, \"writer_epoch\"),",
+      "old": "            source.column_or_null(\"writer_epoch\"),",
       "new": "            \"1\",",
       "attribution_note": "A migrated row carrying an epoch would claim a Rust writer had fenced history that predates Rust ownership, and would make the no-new-v1 trigger's law retroactively false for rows it never guarded."
     },
@@ -921,8 +921,8 @@
       "file": "crates/grapt-store/src/migrations.rs",
       "test": "the_rebuild_preserves_a_family_it_finds_rather_than_refiling_it",
       "test_target": "production_migration",
-      "old": "    fn family_expr(self) -> String {\n        if self.family {\n            \"aggregate_family\".to_owned()\n        } else {\n            format!(\"'{LEGACY_FAMILY}'\")\n        }\n    }",
-      "new": "    fn family_expr(self) -> String {\n        format!(\"'{LEGACY_FAMILY}'\")\n    }",
+      "old": "    fn family_expr(&self) -> String {\n        if self.has(\"aggregate_family\") {\n            \"aggregate_family\".to_owned()\n        } else {\n            format!(\"'{LEGACY_FAMILY}'\")\n        }\n    }",
+      "new": "    fn family_expr(&self) -> String {\n        format!(\"'{LEGACY_FAMILY}'\")\n    }",
       "attribution_note": "The complement of M02: M02 proves the back-fill happens when there is no family to keep, this proves it does NOT happen when there is. Refiling a campaign row as a session violates event_family_shape on the migration's own output, so the failure is loud - but it is a different law at a different arm of the same branch."
     },
     {
@@ -1497,8 +1497,8 @@
       "file": "crates/grapt-store/src/write/schema.rs",
       "test": "the_fact_log_column_check_refuses_before_the_session_list_guard_on_a_paired_source",
       "test_target": "session_list_closure",
-      "old": "        Self::verify_columns(\n            conn,\n            \"event_sequence\",\n            &[\"aggregate_family\", \"aggregate_id\", \"seq\"],\n        )?;",
-      "new": "        crate::session_list::ensure_schema(conn)?;\n        Self::verify_columns(\n            conn,\n            \"event_sequence\",\n            &[\"aggregate_family\", \"aggregate_id\", \"seq\"],\n        )?;",
+      "old": "        Self::verify_fact_log_columns(conn)?;",
+      "new": "        crate::session_list::ensure_schema(conn, budget)?;\n        Self::verify_fact_log_columns(conn)?;",
       "attribution_note": "The mutation places the session-list guard ahead of the fact-log column checks - the exact ordering the H2 correction moved it out of. It ADDS the earlier call rather than relocating it, because the earlier call refuses first and the later one is then unreachable, which is precisely the defect: every fact-log column check is recorded as enforced while never being reached. Only a PAIRED source can see this. The two inherited open-refusal witnesses build a one-column zero-row `session` stub, which the narrow H2 guard admits at BOTH boundaries, so they stay GREEN under this mutant - measured 4 passed / 0 failed. The closure review found exactly this and the row exists because of it.",
       "observed_red": "0 passed / 1 failed: 'the fact-log COLUMN check must be what refuses, got sqlite: session-list projection is absent beside a legacy session source'"
     },
@@ -1794,8 +1794,8 @@
       "law": "A CONFLICTING quarantine record refuses loudly rather than overwriting the first durable report of a corruption",
       "file": "crates/grapt-store/src/attempt_receipt.rs",
       "test": "attempt_receipt::tests::quarantine_is_idempotent_and_a_conflict_refuses",
-      "old": "        if identical == 0 {",
-      "new": "        if false {"
+      "old": "    if identical == 0 {",
+      "new": "    if false {"
     },
     {
       "id": "PS41",
@@ -1818,8 +1818,8 @@
       "law": "H1: a quarantine retry compares the reason even once the source row is gone",
       "file": "crates/grapt-store/src/attempt_receipt.rs",
       "test": "attempt_receipt::tests::a_retry_after_the_source_is_absent_still_compares_the_reason",
-      "old": "                if held != reason.as_str() {",
-      "new": "                if false {",
+      "old": "            if held != reason.as_str() {",
+      "new": "            if false {",
       "note": "Restores the fault review found: with the live row gone -- the state a COMPLETED move leaves -- the branch returned AlreadyQuarantined for any offered reason. PS40 could not see it because that test re-stages a live row before every retry."
     },
     {

@@ -2,7 +2,6 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn read(
     conn: &rusqlite::Connection,
     child: &SessionId,
@@ -26,35 +25,7 @@ pub(super) fn read(
             return Err(refused("child has an orphaned run or followup binding"));
         }
     }
-    let mut query = conn.prepare(
-        "SELECT CASE WHEN length(CAST(operation_id AS BLOB))<=512 THEN operation_id END
-         FROM subagent_operation WHERE child_session_id=?1 ORDER BY operation_id LIMIT ?2",
-    )?;
-    let mut cursor = query.query(rusqlite::params![
-        child.as_str(),
-        i64::try_from(MAX_RUNS + 1).map_err(|_| refused("run bound overflow"))?
-    ])?;
-    let mut rows = BTreeMap::new();
-    while let Some(row) = cursor.next()? {
-        if rows.len() == MAX_RUNS {
-            return Err(refused(
-                "child exceeds 1024 retained runs; start a new agent",
-            ));
-        }
-        let raw: Option<String> = row.get(0)?;
-        let raw = raw.ok_or_else(|| refused("operation identity exceeds its read bound"))?;
-        let operation = SubagentOperationId::new(raw.clone()).ok_or_else(|| {
-            SubagentError::CorruptOperationId {
-                raw,
-                reason: "invalid child operation identity".into(),
-            }
-        })?;
-        let stored = SubagentService::decode_bounded_row(conn, &operation)?;
-        if stored.child != *child {
-            return Err(refused("operation changed its child binding"));
-        }
-        rows.insert(operation, stored);
-    }
+    let mut rows = read_child_rows(conn, child)?;
     if rows.is_empty() {
         return Ok(None);
     }
@@ -118,4 +89,40 @@ pub(super) fn read(
             status: row.status,
         },
     }))
+}
+
+fn read_child_rows(
+    conn: &rusqlite::Connection,
+    child: &SessionId,
+) -> Result<BTreeMap<SubagentOperationId, DecodedRow>, SubagentError> {
+    let mut query = conn.prepare(
+        "SELECT CASE WHEN length(CAST(operation_id AS BLOB))<=512 THEN operation_id END
+         FROM subagent_operation WHERE child_session_id=?1 ORDER BY operation_id LIMIT ?2",
+    )?;
+    let mut cursor = query.query(rusqlite::params![
+        child.as_str(),
+        i64::try_from(MAX_RUNS + 1).map_err(|_| refused("run bound overflow"))?
+    ])?;
+    let mut rows = BTreeMap::new();
+    while let Some(row) = cursor.next()? {
+        if rows.len() == MAX_RUNS {
+            return Err(refused(
+                "child exceeds 1024 retained runs; start a new agent",
+            ));
+        }
+        let raw: Option<String> = row.get(0)?;
+        let raw = raw.ok_or_else(|| refused("operation identity exceeds its read bound"))?;
+        let operation = SubagentOperationId::new(raw.clone()).ok_or_else(|| {
+            SubagentError::CorruptOperationId {
+                raw,
+                reason: "invalid child operation identity".into(),
+            }
+        })?;
+        let stored = SubagentService::decode_bounded_row(conn, &operation)?;
+        if stored.child != *child {
+            return Err(refused("operation changed its child binding"));
+        }
+        rows.insert(operation, stored);
+    }
+    Ok(rows)
 }

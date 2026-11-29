@@ -152,7 +152,6 @@ impl PrefixIdentityAuthority {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn compare_committed_prefix(
         &self,
         receipt: &ContextPrefixReceipt,
@@ -240,6 +239,16 @@ impl PrefixIdentityAuthority {
             });
         }
 
+        Ok(invalidated(
+            receipt,
+            Self::compare_receipt_components(receipt, &offered),
+        ))
+    }
+
+    fn compare_receipt_components(
+        receipt: &ContextPrefixReceipt,
+        offered: &ContextPrefixReceipt,
+    ) -> PrefixInvalidation {
         for (before, after) in receipt.components().iter().zip(offered.components()) {
             if before.identity() == after.identity() {
                 continue;
@@ -250,34 +259,22 @@ impl PrefixIdentityAuthority {
                     .iter()
                     .any(|candidate| candidate.contribution() == after.contribution())
             {
-                return Ok(invalidated(
-                    receipt,
-                    PrefixInvalidation::OrderChanged {
-                        ordinal: before.ordinal(),
-                    },
-                ));
+                return PrefixInvalidation::OrderChanged {
+                    ordinal: before.ordinal(),
+                };
             }
             if before.contribution() == after.contribution()
                 && before.source_bytes() == after.source_bytes()
             {
-                return Ok(invalidated(
-                    receipt,
-                    PrefixInvalidation::ReceiptIdentityMismatch,
-                ));
+                return PrefixInvalidation::ReceiptIdentityMismatch;
             }
-            return Ok(invalidated(
-                receipt,
-                PrefixInvalidation::ContributionChanged(PrefixComponentDiagnostic::new(
-                    before.ordinal(),
-                    before.source_bytes(),
-                    after.source_bytes(),
-                )),
+            return PrefixInvalidation::ContributionChanged(PrefixComponentDiagnostic::new(
+                before.ordinal(),
+                before.source_bytes(),
+                after.source_bytes(),
             ));
         }
-        Ok(invalidated(
-            receipt,
-            PrefixInvalidation::ReceiptIdentityMismatch,
-        ))
+        PrefixInvalidation::ReceiptIdentityMismatch
     }
 
     fn validate(
@@ -522,7 +519,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn order_content_and_each_version_invalidate_with_the_exact_reason() -> TestResult {
         let owner = authority(b"key", "v1")?;
         let (namespace, adapter, protocol, policy, bounds) = coordinates()?;
@@ -586,16 +582,24 @@ mod tests {
                 .invalidation(),
             Some(PrefixInvalidation::ContributionChanged(_))
         ));
+        assert_version_invalidations(&owner, &receipt, &original)
+    }
+
+    fn assert_version_invalidations(
+        owner: &PrefixIdentityAuthority,
+        receipt: &ContextPrefixReceipt,
+        original: &[PreparedPrefixPart<'_>],
+    ) -> TestResult {
         assert_eq!(
             owner
                 .compare_committed_prefix(
-                    &receipt,
-                    &namespace,
-                    ContextEpoch::new(1),
+                    receipt,
+                    receipt.namespace(),
+                    receipt.context_epoch(),
                     &AdapterVersion::new("adapter-2").ok_or("adapter")?,
-                    &protocol,
-                    &policy,
-                    &original,
+                    receipt.protocol(),
+                    receipt.policy(),
+                    original,
                 )?
                 .invalidation(),
             Some(&PrefixInvalidation::AdapterVersionChanged),
@@ -604,13 +608,13 @@ mod tests {
         assert_eq!(
             owner
                 .compare_committed_prefix(
-                    &receipt,
-                    &namespace,
-                    ContextEpoch::new(1),
-                    &adapter,
+                    receipt,
+                    receipt.namespace(),
+                    receipt.context_epoch(),
+                    receipt.adapter(),
                     &ProtocolVersion::new("protocol-2").ok_or("protocol")?,
-                    &policy,
-                    &original,
+                    receipt.policy(),
+                    original,
                 )?
                 .invalidation(),
             Some(&PrefixInvalidation::ProtocolVersionChanged)
@@ -618,13 +622,13 @@ mod tests {
         assert_eq!(
             owner
                 .compare_committed_prefix(
-                    &receipt,
-                    &namespace,
-                    ContextEpoch::new(1),
-                    &adapter,
-                    &protocol,
+                    receipt,
+                    receipt.namespace(),
+                    receipt.context_epoch(),
+                    receipt.adapter(),
+                    receipt.protocol(),
                     &PolicyVersion::new("policy-2").ok_or("policy")?,
-                    &original,
+                    original,
                 )?
                 .invalidation(),
             Some(&PrefixInvalidation::PolicyVersionChanged)

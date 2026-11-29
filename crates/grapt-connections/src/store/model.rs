@@ -291,7 +291,6 @@ pub(super) fn encode(current: &Connections) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn validate(current: &Connections) -> io::Result<()> {
     if current.connections.len() > CONNECTION_CAP {
         return Err(invalid("too many connections"));
@@ -305,28 +304,7 @@ pub(super) fn validate(current: &Connections) -> io::Result<()> {
         {
             return Err(invalid("invalid or duplicate connection id"));
         }
-        for text in [
-            &connection.label,
-            connection.account.as_str(),
-            connection.route.as_str(),
-            connection.credential_version.as_str(),
-            connection.policy_version.as_str(),
-        ] {
-            if !textual(text, 256) {
-                return Err(invalid("invalid connection metadata"));
-            }
-        }
-        if let Some(endpoint) = &connection.endpoint {
-            // The provider adapter validates origins before credential use.
-            // Never allow userinfo or control bytes into this non-secret file.
-            if !textual(endpoint, 2048)
-                || endpoint.contains('@')
-                || endpoint.contains(['?', '#'])
-                || !(endpoint.starts_with("https://") || endpoint.starts_with("http://"))
-            {
-                return Err(invalid("invalid connection endpoint"));
-            }
-        }
+        validate_connection_metadata(connection)?;
         for (name, suffix) in [
             (&connection.credential_file, ".credential"),
             (&connection.discovery_file, ".json"),
@@ -335,48 +313,7 @@ pub(super) fn validate(current: &Connections) -> io::Result<()> {
                 return Err(invalid("invalid or shared connection file"));
             }
         }
-        if matches!(
-            connection.credential_format,
-            CredentialFormat::GoogleAdc { .. }
-        ) != (connection.method == AuthMethod::GoogleAdc)
-            || (connection.method == AuthMethod::GoogleAdc
-                && (!connection.family.is_vertex()
-                    || connection.endpoint.is_none()
-                    || connection.oauth_file.is_some()))
-        {
-            return Err(invalid(
-                "Google application-default credentials require a bound Vertex connection",
-            ));
-        }
-        if matches!(
-            connection.credential_format,
-            CredentialFormat::AwsChain { .. }
-        ) != (connection.method == AuthMethod::AwsChain)
-            || (connection.method == AuthMethod::AwsChain
-                && (connection.family != Family::BedrockConverse
-                    || connection.endpoint.is_none()
-                    || connection.oauth_file.is_some()))
-        {
-            return Err(invalid(
-                "AWS chain credentials require a bound Bedrock connection",
-            ));
-        }
-        if matches!(
-            connection.credential_format,
-            CredentialFormat::AzureCli { .. }
-        ) != (connection.method == AuthMethod::AzureCli)
-            || (connection.method == AuthMethod::AzureCli
-                && (!matches!(
-                    connection.catalog_provider.as_str(),
-                    "azure" | "azure-cognitive-services"
-                ) || connection.family != Family::OpenaiResponses
-                    || connection.endpoint.is_none()
-                    || connection.oauth_file.is_some()))
-        {
-            return Err(invalid(
-                "Azure CLI credentials require a bound Azure connection",
-            ));
-        }
+        validate_cloud_auth(connection)?;
         if matches!(
             connection.discovery_file.as_str(),
             "connections.json" | "grapt.json" | "secode.json" // grapt-rename: keep
@@ -396,60 +333,7 @@ pub(super) fn validate(current: &Connections) -> io::Result<()> {
                 "environment connections cannot name a vault payload",
             ));
         }
-        if let CredentialFormat::MessagesBearer {
-            binding,
-            destination,
-        } = &connection.credential_format
-        {
-            if connection.family != Family::AnthropicMessages
-                || connection.method != AuthMethod::Key
-                || connection.oauth_file.is_some()
-                || connection.endpoint.as_deref() != Some(destination.as_str())
-                || *binding
-                    != grapt_login::vault::DestinationBinding::key(
-                        grapt_login::vault::ApiDestination::parse(destination.as_str())
-                            .map_err(|_| invalid("invalid Messages destination"))?,
-                    )
-            {
-                return Err(invalid(
-                    "bearer Messages credentials do not match the connection destination",
-                ));
-            }
-        }
-        if connection.catalog_provider.as_str() == "cloudflare-ai-gateway"
-            && connection.credential_format.cloudflare().is_none()
-        {
-            return Err(invalid("Cloudflare requires typed gateway credentials"));
-        }
-        if let CredentialFormat::CloudflareGateway { binding, scope } =
-            &connection.credential_format
-        {
-            let family = match scope.wire() {
-                grapt_types::cloudflare::CloudflareWire::Responses => Family::OpenaiResponses,
-                grapt_types::cloudflare::CloudflareWire::Messages => Family::AnthropicMessages,
-                grapt_types::cloudflare::CloudflareWire::Chat => Family::OpenaiCompatible,
-            };
-            let endpoint = connection
-                .endpoint
-                .as_deref()
-                .ok_or_else(|| invalid("Cloudflare endpoint is absent"))?;
-            if connection.catalog_provider.as_str() != "cloudflare-ai-gateway"
-                || connection.method != AuthMethod::Key
-                || connection.family != family
-                || connection.oauth_file.is_some()
-                || grapt_login::key::cloudflare::check_base(scope, endpoint).is_err()
-                || binding.check_api(endpoint).is_err()
-                || *binding
-                    != grapt_login::vault::DestinationBinding::key(
-                        grapt_login::vault::ApiDestination::parse(endpoint)
-                            .map_err(|_| invalid("invalid Cloudflare API binding"))?,
-                    )
-            {
-                return Err(invalid(
-                    "Cloudflare credential scope does not match its connection",
-                ));
-            }
-        }
+        validate_bound_key(connection)?;
         if matches!(
             connection.credential_format,
             CredentialFormat::VaultedOAuth { .. }
@@ -499,6 +383,134 @@ pub(super) fn validate(current: &Connections) -> io::Result<()> {
         {
             return Err(invalid(
                 "default model names no connection or has an invalid id",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_connection_metadata(connection: &Connection) -> io::Result<()> {
+    for text in [
+        &connection.label,
+        connection.account.as_str(),
+        connection.route.as_str(),
+        connection.credential_version.as_str(),
+        connection.policy_version.as_str(),
+    ] {
+        if !textual(text, 256) {
+            return Err(invalid("invalid connection metadata"));
+        }
+    }
+    if let Some(endpoint) = &connection.endpoint {
+        // The provider adapter validates origins before credential use.
+        // Never allow userinfo or control bytes into this non-secret file.
+        if !textual(endpoint, 2048)
+            || endpoint.contains('@')
+            || endpoint.contains(['?', '#'])
+            || !(endpoint.starts_with("https://") || endpoint.starts_with("http://"))
+        {
+            return Err(invalid("invalid connection endpoint"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_cloud_auth(connection: &Connection) -> io::Result<()> {
+    if matches!(
+        connection.credential_format,
+        CredentialFormat::GoogleAdc { .. }
+    ) != (connection.method == AuthMethod::GoogleAdc)
+        || (connection.method == AuthMethod::GoogleAdc
+            && (!connection.family.is_vertex()
+                || connection.endpoint.is_none()
+                || connection.oauth_file.is_some()))
+    {
+        return Err(invalid(
+            "Google application-default credentials require a bound Vertex connection",
+        ));
+    }
+    if matches!(
+        connection.credential_format,
+        CredentialFormat::AwsChain { .. }
+    ) != (connection.method == AuthMethod::AwsChain)
+        || (connection.method == AuthMethod::AwsChain
+            && (connection.family != Family::BedrockConverse
+                || connection.endpoint.is_none()
+                || connection.oauth_file.is_some()))
+    {
+        return Err(invalid(
+            "AWS chain credentials require a bound Bedrock connection",
+        ));
+    }
+    if matches!(
+        connection.credential_format,
+        CredentialFormat::AzureCli { .. }
+    ) != (connection.method == AuthMethod::AzureCli)
+        || (connection.method == AuthMethod::AzureCli
+            && (!matches!(
+                connection.catalog_provider.as_str(),
+                "azure" | "azure-cognitive-services"
+            ) || connection.family != Family::OpenaiResponses
+                || connection.endpoint.is_none()
+                || connection.oauth_file.is_some()))
+    {
+        return Err(invalid(
+            "Azure CLI credentials require a bound Azure connection",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_bound_key(connection: &Connection) -> io::Result<()> {
+    if let CredentialFormat::MessagesBearer {
+        binding,
+        destination,
+    } = &connection.credential_format
+    {
+        if connection.family != Family::AnthropicMessages
+            || connection.method != AuthMethod::Key
+            || connection.oauth_file.is_some()
+            || connection.endpoint.as_deref() != Some(destination.as_str())
+            || *binding
+                != grapt_login::vault::DestinationBinding::key(
+                    grapt_login::vault::ApiDestination::parse(destination.as_str())
+                        .map_err(|_| invalid("invalid Messages destination"))?,
+                )
+        {
+            return Err(invalid(
+                "bearer Messages credentials do not match the connection destination",
+            ));
+        }
+    }
+    if connection.catalog_provider.as_str() == "cloudflare-ai-gateway"
+        && connection.credential_format.cloudflare().is_none()
+    {
+        return Err(invalid("Cloudflare requires typed gateway credentials"));
+    }
+    if let CredentialFormat::CloudflareGateway { binding, scope } = &connection.credential_format {
+        let family = match scope.wire() {
+            grapt_types::cloudflare::CloudflareWire::Responses => Family::OpenaiResponses,
+            grapt_types::cloudflare::CloudflareWire::Messages => Family::AnthropicMessages,
+            grapt_types::cloudflare::CloudflareWire::Chat => Family::OpenaiCompatible,
+        };
+        let endpoint = connection
+            .endpoint
+            .as_deref()
+            .ok_or_else(|| invalid("Cloudflare endpoint is absent"))?;
+        if connection.catalog_provider.as_str() != "cloudflare-ai-gateway"
+            || connection.method != AuthMethod::Key
+            || connection.family != family
+            || connection.oauth_file.is_some()
+            || grapt_login::key::cloudflare::check_base(scope, endpoint).is_err()
+            || binding.check_api(endpoint).is_err()
+            || *binding
+                != grapt_login::vault::DestinationBinding::key(
+                    grapt_login::vault::ApiDestination::parse(endpoint)
+                        .map_err(|_| invalid("invalid Cloudflare API binding"))?,
+                )
+        {
+            return Err(invalid(
+                "Cloudflare credential scope does not match its connection",
             ));
         }
     }

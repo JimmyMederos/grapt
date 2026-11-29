@@ -135,190 +135,204 @@ struct Normalized {
 ///
 /// String and char literals are preserved verbatim (whitespace included) because
 /// they carry the payloads class B judges.
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn normalize(source: &str) -> Normalized {
     let chars: Vec<char> = source.chars().collect();
-    let mut text = String::new();
-    let mut line_of = Vec::new();
-    let mut in_literal = Vec::new();
-    let mut line = 1usize;
-    let mut i = 0usize;
+    let mut scan = Normalizer {
+        chars: &chars,
+        cursor: 0,
+        line: 1,
+        output: Normalized {
+            text: String::new(),
+            line: Vec::new(),
+            in_literal: Vec::new(),
+        },
+    };
+    while let Some(&c) = scan.chars.get(scan.cursor) {
+        let next = scan.chars.get(scan.cursor + 1).copied();
+        match (c, next) {
+            ('\n', _) => {
+                scan.line += 1;
+                scan.cursor += 1;
+            }
+            ('/', Some('/')) => scan.skip_line_comment(),
+            ('/', Some('*')) => scan.skip_block_comment(),
+            ('r', _) | ('b', Some('r')) if scan.read_raw(c) => {}
+            ('"', _) | ('b', Some('"')) => scan.read_string(c),
+            ('\'', _) if scan.read_char(next) => {}
+            _ => {
+                if !c.is_whitespace() {
+                    scan.emit(c, false);
+                }
+                scan.cursor += 1;
+            }
+        }
+    }
+    scan.output
+}
 
-    // Emit one character, recording its line and literal-ness.
-    macro_rules! emit {
-        ($ch:expr, $lit:expr) => {{
-            text.push($ch);
-            line_of.push(line);
-            in_literal.push($lit);
-        }};
+struct Normalizer<'a> {
+    chars: &'a [char],
+    cursor: usize,
+    line: usize,
+    output: Normalized,
+}
+
+impl Normalizer<'_> {
+    fn emit(&mut self, ch: char, literal: bool) {
+        self.output.text.push(ch);
+        self.output.line.push(self.line);
+        self.output.in_literal.push(literal);
     }
 
-    while i < chars.len() {
-        let c = chars[i];
-        let next = chars.get(i + 1).copied();
-
-        if c == '\n' {
-            line += 1;
-            i += 1;
-            continue;
+    fn skip_line_comment(&mut self) {
+        while self.cursor < self.chars.len() && self.chars[self.cursor] != '\n' {
+            self.cursor += 1;
         }
+    }
 
-        // Line comment.
-        if c == '/' && next == Some('/') {
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-            continue;
-        }
-
-        // Block comment, which nests in Rust.
-        if c == '/' && next == Some('*') {
-            let mut depth = 1usize;
-            i += 2;
-            while i < chars.len() && depth > 0 {
-                if chars[i] == '\n' {
-                    line += 1;
-                    i += 1;
-                } else if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
-                    depth += 1;
-                    i += 2;
-                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                    depth -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-            }
-            continue;
-        }
-
-        // Raw string: r"...", r#"..."#, and the byte forms br"..." / br#"..."#.
-        if c == 'r' || (c == 'b' && next == Some('r')) {
-            let start = if c == 'b' { i + 1 } else { i };
-            let mut j = start + 1;
-            let mut hashes = 0usize;
-            while chars.get(j) == Some(&'#') {
-                hashes += 1;
-                j += 1;
-            }
-            if chars.get(j) == Some(&'"') {
-                // Confirmed a raw string; consume through its terminator.
-                j += 1;
-                loop {
-                    match chars.get(j) {
-                        None => break,
-                        Some('\n') => {
-                            line += 1;
-                            emit!(' ', true);
-                            j += 1;
-                        }
-                        Some('"') => {
-                            let closed = (1..=hashes).all(|k| chars.get(j + k) == Some(&'#'));
-                            if closed {
-                                j += hashes + 1;
-                                break;
-                            }
-                            emit!('"', true);
-                            j += 1;
-                        }
-                        Some(&ch) => {
-                            if !ch.is_whitespace() {
-                                emit!(ch, true);
-                            }
-                            j += 1;
-                        }
-                    }
-                }
-                i = j;
-                continue;
+    fn skip_block_comment(&mut self) {
+        let mut depth = 1usize;
+        self.cursor += 2;
+        while self.cursor < self.chars.len() && depth > 0 {
+            if self.chars[self.cursor] == '\n' {
+                self.line += 1;
+                self.cursor += 1;
+            } else if self.chars[self.cursor] == '/'
+                && self.chars.get(self.cursor + 1) == Some(&'*')
+            {
+                depth += 1;
+                self.cursor += 2;
+            } else if self.chars[self.cursor] == '*'
+                && self.chars.get(self.cursor + 1) == Some(&'/')
+            {
+                depth -= 1;
+                self.cursor += 2;
+            } else {
+                self.cursor += 1;
             }
         }
+    }
 
-        // Ordinary string, including the byte form b"...".
-        if c == '"' || (c == 'b' && next == Some('"')) {
-            let mut j = if c == 'b' { i + 2 } else { i + 1 };
+    fn read_raw(&mut self, c: char) -> bool {
+        let start = if c == 'b' {
+            self.cursor + 1
+        } else {
+            self.cursor
+        };
+        let mut j = start + 1;
+        let mut hashes = 0usize;
+        while self.chars.get(j) == Some(&'#') {
+            hashes += 1;
+            j += 1;
+        }
+        if self.chars.get(j) == Some(&'"') {
+            // Confirmed a raw string; consume through its terminator.
+            j += 1;
             loop {
-                match chars.get(j) {
+                match self.chars.get(j) {
                     None => break,
-                    Some('\\') => {
-                        // An escape consumes the next character whatever it is,
-                        // so a `\"` cannot end the literal early.
-                        if chars.get(j + 1) == Some(&'\n') {
-                            line += 1;
-                        }
-                        if let Some(&escaped) = chars.get(j + 1) {
-                            if !escaped.is_whitespace() {
-                                emit!(escaped, true);
-                            }
-                        }
-                        j += 2;
+                    Some('\n') => {
+                        self.line += 1;
+                        self.emit(' ', true);
+                        j += 1;
                     }
                     Some('"') => {
-                        j += 1;
-                        break;
-                    }
-                    Some('\n') => {
-                        line += 1;
+                        let closed = (1..=hashes).all(|k| self.chars.get(j + k) == Some(&'#'));
+                        if closed {
+                            j += hashes + 1;
+                            break;
+                        }
+                        self.emit('"', true);
                         j += 1;
                     }
                     Some(&ch) => {
                         if !ch.is_whitespace() {
-                            emit!(ch, true);
+                            self.emit(ch, true);
                         }
                         j += 1;
                     }
                 }
             }
-            i = j;
-            continue;
+            self.cursor = j;
+            return true;
         }
-
-        // Char literal, distinguished from a lifetime. `'a'` and `'\u{e9}'` are
-        // literals; `'a` in `&'a str` is a lifetime and stays code.
-        if c == '\'' {
-            let is_escape = next == Some('\\');
-            let is_simple = chars.get(i + 2) == Some(&'\'');
-            if is_escape || is_simple {
-                let mut j = i + 1;
-                loop {
-                    match chars.get(j) {
-                        None => break,
-                        Some('\\') => {
-                            if let Some(&escaped) = chars.get(j + 1) {
-                                if !escaped.is_whitespace() {
-                                    emit!(escaped, true);
-                                }
-                            }
-                            j += 2;
-                        }
-                        Some('\'') => {
-                            j += 1;
-                            break;
-                        }
-                        Some(&ch) => {
-                            if !ch.is_whitespace() {
-                                emit!(ch, true);
-                            }
-                            j += 1;
-                        }
-                    }
-                }
-                i = j;
-                continue;
-            }
-        }
-
-        if !c.is_whitespace() {
-            emit!(c, false);
-        }
-        i += 1;
+        false
     }
 
-    Normalized {
-        text,
-        line: line_of,
-        in_literal,
+    fn read_string(&mut self, c: char) {
+        let mut j = if c == 'b' {
+            self.cursor + 2
+        } else {
+            self.cursor + 1
+        };
+        loop {
+            match self.chars.get(j) {
+                None => break,
+                Some('\\') => {
+                    // An escape consumes the next character whatever it is,
+                    // so a `\"` cannot end the literal early.
+                    if self.chars.get(j + 1) == Some(&'\n') {
+                        self.line += 1;
+                    }
+                    if let Some(&escaped) = self.chars.get(j + 1) {
+                        if !escaped.is_whitespace() {
+                            self.emit(escaped, true);
+                        }
+                    }
+                    j += 2;
+                }
+                Some('"') => {
+                    j += 1;
+                    break;
+                }
+                Some('\n') => {
+                    self.line += 1;
+                    j += 1;
+                }
+                Some(&ch) => {
+                    if !ch.is_whitespace() {
+                        self.emit(ch, true);
+                    }
+                    j += 1;
+                }
+            }
+        }
+        self.cursor = j;
+    }
+
+    // A lifetime stays outside the literal payload.
+    fn read_char(&mut self, next: Option<char>) -> bool {
+        let is_escape = next == Some('\\');
+        let is_simple = self.chars.get(self.cursor + 2) == Some(&'\'');
+        if is_escape || is_simple {
+            let mut j = self.cursor + 1;
+            loop {
+                match self.chars.get(j) {
+                    None => break,
+                    Some('\\') => {
+                        if let Some(&escaped) = self.chars.get(j + 1) {
+                            if !escaped.is_whitespace() {
+                                self.emit(escaped, true);
+                            }
+                        }
+                        j += 2;
+                    }
+                    Some('\'') => {
+                        j += 1;
+                        break;
+                    }
+                    Some(&ch) => {
+                        if !ch.is_whitespace() {
+                            self.emit(ch, true);
+                        }
+                        j += 1;
+                    }
+                }
+            }
+            self.cursor = j;
+            return true;
+        }
+        false
     }
 }
 

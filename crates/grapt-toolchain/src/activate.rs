@@ -17,7 +17,7 @@ use grapt_types::ClockAuthority;
 
 use crate::archive::{decode_tar, BINARY_MAX_BYTES};
 use crate::identity::{InstalledIdentity, IDENTITY_MAX_BYTES};
-use crate::pin::{attribute, PinTable, PIN_MAX_BYTES};
+use crate::pin::{attribute, Pin, PinTable, PIN_MAX_BYTES};
 use crate::refusal::{Refusal, RefusalReason};
 use crate::source::ArchiveSource;
 use crate::value::{Sha256, TargetTriple};
@@ -267,72 +267,11 @@ fn read_identity(path: &Path) -> Option<InstalledIdentity> {
 /// Activate the pinned tool for the requested target through the full law:
 /// root, pin data, pin source, pin decode, target, lock, reuse check,
 /// fetch, digest, staging, decode, publish, identity.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub fn activate(request: &ActivationRequest) -> Result<ActivationReceipt, Refusal> {
     let layout = LAYOUT;
     let root = request.root.as_path();
 
-    // 1. The root: a missing root and an unreadable tree are distinct facts.
-    let root_is_dir = std::fs::metadata(root)
-        .map(|metadata| metadata.is_dir())
-        .unwrap_or(false);
-    if !root_is_dir {
-        return Err(Refusal::new(
-            RefusalReason::RootMissing,
-            "the activation root does not exist or is not a directory",
-        ));
-    }
-
-    // 2. The pin file: the path shape first, then missing, unreadable and
-    //    oversized stay apart.
-    for component in request.pin.components() {
-        if !matches!(component, Component::Normal(_)) {
-            return Err(Refusal::new(
-                RefusalReason::PinUnreadable,
-                "the pin path must be a relative path under the activation root",
-            ));
-        }
-    }
-    let pin_path = root.join(&request.pin);
-    let pin_bytes = match std::fs::metadata(&pin_path) {
-        Ok(metadata) if metadata.is_file() => {
-            if metadata.len() > PIN_MAX_BYTES as u64 {
-                return Err(Refusal::new(
-                    RefusalReason::PinOversized,
-                    "the pin file exceeds the 64 KiB bound",
-                ));
-            }
-            match read_bounded(&pin_path, PIN_MAX_BYTES) {
-                Some(bytes) => bytes,
-                None => {
-                    return Err(Refusal::new(
-                        RefusalReason::PinUnreadable,
-                        "the pin file cannot be read",
-                    ))
-                }
-            }
-        }
-        Ok(_) => {
-            return Err(Refusal::new(
-                RefusalReason::PinUnreadable,
-                "the pin file exists but is not a regular file",
-            ))
-        }
-        Err(_) => {
-            let missing = !std::fs::symlink_metadata(&pin_path).is_ok();
-            return if missing {
-                Err(Refusal::new(
-                    RefusalReason::PinMissing,
-                    "the pin file does not exist",
-                ))
-            } else {
-                Err(Refusal::new(
-                    RefusalReason::PinUnreadable,
-                    "the pin file exists but is not a regular file",
-                ))
-            };
-        }
-    };
+    let pin_bytes = read_activation_pin(root, &request.pin)?;
 
     // 3. The pin's SOURCE, before its contents: an unattributable pin is a
     //    workspace-state problem and is never silently read.
@@ -376,41 +315,7 @@ pub fn activate(request: &ActivationRequest) -> Result<ActivationReceipt, Refusa
     let mut guard = AttemptGuard::new();
     guard.lock = Some(lock_path);
 
-    // 6. The working tree: bin and the private bounded staging root.
-    //    Staging left by a crashed attempt is UNTRUSTED and is cleared.
-    if std::fs::create_dir_all(layout.bin_dir(root, tool)).is_err() {
-        return Err(context(Refusal::new(
-            RefusalReason::RootUnreadable,
-            "the tool directory tree cannot be created",
-        )));
-    }
-    let staging_dir = layout.staging_dir(root, tool);
-    match std::fs::symlink_metadata(&staging_dir) {
-        Ok(metadata) if metadata.is_dir() => {
-            if std::fs::remove_dir_all(&staging_dir).is_err() {
-                return Err(context(Refusal::new(
-                    RefusalReason::RootUnreadable,
-                    "the private staging root cannot be cleared",
-                )));
-            }
-        }
-        Ok(_) => {
-            if std::fs::remove_file(&staging_dir).is_err() {
-                return Err(context(Refusal::new(
-                    RefusalReason::RootUnreadable,
-                    "the private staging root cannot be cleared",
-                )));
-            }
-        }
-        Err(_) => {}
-    }
-    if std::fs::create_dir_all(&staging_dir).is_err() {
-        return Err(context(Refusal::new(
-            RefusalReason::RootUnreadable,
-            "the private staging root cannot be created",
-        )));
-    }
-    guard.staging = Some(staging_dir.clone());
+    let staging_dir = prepare_staging(root, tool, &mut guard).map_err(context)?;
     let staged_binary = layout.staged(root, tool, executable);
     let _ = std::fs::remove_file(&staged_binary); // untrusted staging residue
 
@@ -419,77 +324,19 @@ pub fn activate(request: &ActivationRequest) -> Result<ActivationReceipt, Refusa
     //    bytes still hash to the record's binary digest.
     let canonical = layout.canonical(root, tool, executable);
     let identity_path = layout.identity(root, tool);
-    if let Some(identity) = read_identity(&identity_path) {
-        if identity.matches(pin_entry, &request.platform, &request.arch) {
-            if let Some(bytes) = read_bounded(&canonical, BINARY_MAX_BYTES) {
-                if Sha256::of(&bytes) == identity.binary_sha256 {
-                    return Ok(ActivationReceipt {
-                        outcome: "reused",
-                        tool: tool.to_owned(),
-                        version: table.version().as_str().to_owned(),
-                        target: request.target.as_str().to_owned(),
-                        source: pin_entry.source.as_str().to_owned(),
-                        archive_sha256: pin_entry.archive_sha256.hex(),
-                        binary_sha256: identity.binary_sha256.hex(),
-                        installed_at_ms: identity.installed_at_ms,
-                        executable: layout.canonical_relative(tool, executable),
-                        commit: attribution.commit.clone(),
-                    });
-                }
-            }
-        }
-    }
-
-    // 8. Acquire: the deterministic adapter, then the archive digest.
-    let archive_bytes = request.source.fetch(&pin_entry.source).map_err(context)?;
-    let actual_archive = Sha256::of(&archive_bytes);
-    if actual_archive != pin_entry.archive_sha256 {
-        return Err(context(
-            Refusal::new(
-                RefusalReason::ArchiveDigestMismatch,
-                "the delivered archive does not hash to the pinned archive digest",
-            )
-            .with_digests(&pin_entry.archive_sha256.hex(), &actual_archive.hex()),
+    if let Some(identity) = reusable_identity(request, pin_entry, &canonical, &identity_path) {
+        return Ok(activation_receipt(
+            "reused",
+            request,
+            &table,
+            pin_entry,
+            &identity,
+            attribution.commit,
         ));
     }
-    // 9. Decode the verified archive under the bounds, in memory, then the
-    //    entry: the archive itself never stands as a file.
-    let decoded = decode_tar(&archive_bytes).map_err(context)?;
-    let binary_bytes = match decoded.entry(&pin_entry.entry) {
-        Some(bytes) => bytes,
-        None => {
-            return Err(context(Refusal::new(
-                RefusalReason::ArchiveMissingBinary,
-                "the verified archive does not contain the pinned entry",
-            )))
-        }
-    };
-    if binary_bytes.len() > BINARY_MAX_BYTES {
-        return Err(context(Refusal::new(
-            RefusalReason::ArchiveUnsafeEntry,
-            "the pinned binary exceeds the 8 MiB bound",
-        )));
-    }
-    let expected_binary = Sha256::of(binary_bytes);
 
-    // 10. Stage the binary beside the canonical name, then prove the staged
-    //     bytes ARE the verified bytes before anything may execute them.
-    if std::fs::write(&staged_binary, binary_bytes).is_err() {
-        return Err(context(Refusal::new(
-            RefusalReason::ActivationFailed,
-            "the verified binary could not be staged",
-        )));
-    }
-    if let Err(refusal) = verify_staged_copy(&staged_binary, expected_binary) {
-        return Err(context(refusal));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // The executable bit is a unix fact; best-effort, like the oracle's
-        // observable behavior — the digest law is the binding one.
-        let _ = std::fs::set_permissions(&staged_binary, std::fs::Permissions::from_mode(0o755));
-    }
+    let expected_binary =
+        acquire_staged_binary(request.source, pin_entry, &staged_binary).map_err(context)?;
 
     // 11. Retain the previous executable as last-known-good, then publish.
     //     The publish is ONE rename; a crash anywhere in the window leaves
@@ -538,8 +385,202 @@ pub fn activate(request: &ActivationRequest) -> Result<ActivationReceipt, Refusa
     }
 
     // 13. Success: the guard's drop releases the lock and clears staging.
-    Ok(ActivationReceipt {
-        outcome: "activated",
+    Ok(activation_receipt(
+        "activated",
+        request,
+        &table,
+        pin_entry,
+        &identity,
+        attribution.commit,
+    ))
+}
+
+fn read_activation_pin(root: &Path, pin: &Path) -> Result<Vec<u8>, Refusal> {
+    // 1. The root: a missing root and an unreadable tree are distinct facts.
+    let root_is_dir = std::fs::metadata(root)
+        .map(|metadata| metadata.is_dir())
+        .unwrap_or(false);
+    if !root_is_dir {
+        return Err(Refusal::new(
+            RefusalReason::RootMissing,
+            "the activation root does not exist or is not a directory",
+        ));
+    }
+
+    // 2. The pin file: the path shape first, then missing, unreadable and
+    //    oversized stay apart.
+    for component in pin.components() {
+        if !matches!(component, Component::Normal(_)) {
+            return Err(Refusal::new(
+                RefusalReason::PinUnreadable,
+                "the pin path must be a relative path under the activation root",
+            ));
+        }
+    }
+    let pin_path = root.join(pin);
+    let pin_bytes = match std::fs::metadata(&pin_path) {
+        Ok(metadata) if metadata.is_file() => {
+            if metadata.len() > PIN_MAX_BYTES as u64 {
+                return Err(Refusal::new(
+                    RefusalReason::PinOversized,
+                    "the pin file exceeds the 64 KiB bound",
+                ));
+            }
+            match read_bounded(&pin_path, PIN_MAX_BYTES) {
+                Some(bytes) => bytes,
+                None => {
+                    return Err(Refusal::new(
+                        RefusalReason::PinUnreadable,
+                        "the pin file cannot be read",
+                    ))
+                }
+            }
+        }
+        Ok(_) => {
+            return Err(Refusal::new(
+                RefusalReason::PinUnreadable,
+                "the pin file exists but is not a regular file",
+            ))
+        }
+        Err(_) => {
+            let missing = std::fs::symlink_metadata(&pin_path).is_err();
+            return if missing {
+                Err(Refusal::new(
+                    RefusalReason::PinMissing,
+                    "the pin file does not exist",
+                ))
+            } else {
+                Err(Refusal::new(
+                    RefusalReason::PinUnreadable,
+                    "the pin file exists but is not a regular file",
+                ))
+            };
+        }
+    };
+
+    Ok(pin_bytes)
+}
+
+fn prepare_staging(root: &Path, tool: &str, guard: &mut AttemptGuard) -> Result<PathBuf, Refusal> {
+    let layout = LAYOUT;
+    // 6. The working tree: bin and the private bounded staging root.
+    //    Staging left by a crashed attempt is UNTRUSTED and is cleared.
+    if std::fs::create_dir_all(layout.bin_dir(root, tool)).is_err() {
+        return Err(Refusal::new(
+            RefusalReason::RootUnreadable,
+            "the tool directory tree cannot be created",
+        ));
+    }
+    let staging_dir = layout.staging_dir(root, tool);
+    match std::fs::symlink_metadata(&staging_dir) {
+        Ok(metadata) if metadata.is_dir() => {
+            if std::fs::remove_dir_all(&staging_dir).is_err() {
+                return Err(Refusal::new(
+                    RefusalReason::RootUnreadable,
+                    "the private staging root cannot be cleared",
+                ));
+            }
+        }
+        Ok(_) => {
+            if std::fs::remove_file(&staging_dir).is_err() {
+                return Err(Refusal::new(
+                    RefusalReason::RootUnreadable,
+                    "the private staging root cannot be cleared",
+                ));
+            }
+        }
+        Err(_) => {}
+    }
+    if std::fs::create_dir_all(&staging_dir).is_err() {
+        return Err(Refusal::new(
+            RefusalReason::RootUnreadable,
+            "the private staging root cannot be created",
+        ));
+    }
+    guard.staging = Some(staging_dir.clone());
+    Ok(staging_dir)
+}
+
+fn reusable_identity(
+    request: &ActivationRequest,
+    pin: &Pin,
+    canonical: &Path,
+    identity_path: &Path,
+) -> Option<InstalledIdentity> {
+    let identity = read_identity(identity_path)?;
+    if !identity.matches(pin, &request.platform, &request.arch) {
+        return None;
+    }
+    let bytes = read_bounded(canonical, BINARY_MAX_BYTES)?;
+    (Sha256::of(&bytes) == identity.binary_sha256).then_some(identity)
+}
+
+fn acquire_staged_binary(
+    source: &dyn ArchiveSource,
+    pin_entry: &Pin,
+    staged_binary: &Path,
+) -> Result<Sha256, Refusal> {
+    // 8. Acquire: the deterministic adapter, then the archive digest.
+    let archive_bytes = source.fetch(&pin_entry.source)?;
+    let actual_archive = Sha256::of(&archive_bytes);
+    if actual_archive != pin_entry.archive_sha256 {
+        return Err(Refusal::new(
+            RefusalReason::ArchiveDigestMismatch,
+            "the delivered archive does not hash to the pinned archive digest",
+        )
+        .with_digests(&pin_entry.archive_sha256.hex(), &actual_archive.hex()));
+    }
+    // 9. Decode the verified archive under the bounds, in memory, then the
+    //    entry: the archive itself never stands as a file.
+    let decoded = decode_tar(&archive_bytes)?;
+    let binary_bytes = match decoded.entry(&pin_entry.entry) {
+        Some(bytes) => bytes,
+        None => {
+            return Err(Refusal::new(
+                RefusalReason::ArchiveMissingBinary,
+                "the verified archive does not contain the pinned entry",
+            ))
+        }
+    };
+    if binary_bytes.len() > BINARY_MAX_BYTES {
+        return Err(Refusal::new(
+            RefusalReason::ArchiveUnsafeEntry,
+            "the pinned binary exceeds the 8 MiB bound",
+        ));
+    }
+    let expected_binary = Sha256::of(binary_bytes);
+
+    // 10. Stage the binary beside the canonical name, then prove the staged
+    //     bytes ARE the verified bytes before anything may execute them.
+    if std::fs::write(staged_binary, binary_bytes).is_err() {
+        return Err(Refusal::new(
+            RefusalReason::ActivationFailed,
+            "the verified binary could not be staged",
+        ));
+    }
+    verify_staged_copy(staged_binary, expected_binary)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // The executable bit is a unix fact; best-effort, like the oracle's
+        // observable behavior — the digest law is the binding one.
+        let _ = std::fs::set_permissions(staged_binary, std::fs::Permissions::from_mode(0o755));
+    }
+
+    Ok(expected_binary)
+}
+
+fn activation_receipt(
+    outcome: &'static str,
+    request: &ActivationRequest,
+    table: &PinTable,
+    pin_entry: &Pin,
+    identity: &InstalledIdentity,
+    commit: String,
+) -> ActivationReceipt {
+    let tool = table.tool().as_str();
+    ActivationReceipt {
+        outcome,
         tool: tool.to_owned(),
         version: table.version().as_str().to_owned(),
         target: request.target.as_str().to_owned(),
@@ -547,9 +588,9 @@ pub fn activate(request: &ActivationRequest) -> Result<ActivationReceipt, Refusa
         archive_sha256: pin_entry.archive_sha256.hex(),
         binary_sha256: identity.binary_sha256.hex(),
         installed_at_ms: identity.installed_at_ms,
-        executable: layout.canonical_relative(tool, executable),
-        commit: attribution.commit,
-    })
+        executable: LAYOUT.canonical_relative(tool, pin_entry.entry.file_name()),
+        commit,
+    }
 }
 
 /// The publish: retain the previous executable as a hard link to

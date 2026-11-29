@@ -465,17 +465,22 @@ pub fn tools_list_page_request(
     encode(sequence, bounds, "tools/list", params)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResourceCapability {
+    Absent,
+    Listed,
+    Subscribable,
+}
+
 /// What a server said it is. Identity is required: an anonymous server cannot
 /// be attributed in a receipt or told apart from another after a restart.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
 pub struct ServerIdentity {
     name: String,
     instructions: Option<String>,
     version: Option<String>,
     negotiated_protocol: &'static str,
-    advertises_resources: bool,
-    subscribes_resources: bool,
+    resources: ResourceCapability,
     advertises_prompts: bool,
     advertises_tools: bool,
 }
@@ -517,11 +522,11 @@ impl ServerIdentity {
     }
 
     pub fn subscribes_resources(&self) -> bool {
-        self.subscribes_resources
+        self.resources == ResourceCapability::Subscribable
     }
 
     pub fn advertises_resources(&self) -> bool {
-        self.advertises_resources
+        self.resources != ResourceCapability::Absent
     }
 }
 
@@ -552,10 +557,11 @@ pub fn accept_initialize(result: &Value) -> Result<ServerIdentity, McpProtocolEr
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
-    let advertises_resources = result
-        .get("capabilities")
-        .and_then(|capabilities| capabilities.get("resources"))
-        .is_some();
+    let resources = match result["capabilities"].get("resources") {
+        None => ResourceCapability::Absent,
+        Some(resources) if resources["subscribe"] == true => ResourceCapability::Subscribable,
+        Some(_) => ResourceCapability::Listed,
+    };
     let instructions = result
         .get("instructions")
         .map(|value| {
@@ -571,8 +577,7 @@ pub fn accept_initialize(result: &Value) -> Result<ServerIdentity, McpProtocolEr
         instructions,
         version,
         negotiated_protocol: negotiated,
-        advertises_resources,
-        subscribes_resources: result["capabilities"]["resources"]["subscribe"] == true,
+        resources,
         advertises_prompts: result["capabilities"].get("prompts").is_some(),
         advertises_tools: result["capabilities"].get("tools").is_some(),
     })

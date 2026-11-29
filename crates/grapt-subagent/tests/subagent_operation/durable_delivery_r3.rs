@@ -173,21 +173,7 @@ fn acknowledgment_and_cleanup_are_separate_durable_transitions() -> TestResult {
     Ok(())
 }
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn predecessor_active_schema_is_transactionally_rebuilt_and_restart_safe() -> TestResult {
-    let dir = std::env::temp_dir().join(format!(
-        "grapt-subagent-predecessor-migration-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
-    let db = dir.join("sub.db");
-    {
-        let mut store = EventStore::open(&db, "0.0.1")?;
-        store.elect_writer(&AggregateId::Session(ses("ses_parent")))?;
-        store.connection().execute_batch(
-            "CREATE TABLE subagent_operation (
+const PREDECESSOR_OPERATIONS: &str = "CREATE TABLE subagent_operation (
                 operation_id TEXT PRIMARY KEY,
                 family_operation_id TEXT NOT NULL UNIQUE,
                 child_session_id TEXT NOT NULL,
@@ -285,8 +271,21 @@ fn predecessor_active_schema_is_transactionally_rebuilt_and_restart_safe() -> Te
              VALUES
                ('sub_pred_ambiguous', 'op_pred_ambiguous', 'ses_child_ambiguous', 'ses_parent',
                 'test', 'ambiguous', 'background', 'efg_test', 'ambiguous', 1,
-                'effect may have committed', 'unclaimed', 10, 23);",
-        )?;
+                'effect may have committed', 'unclaimed', 10, 23);";
+
+#[test]
+fn predecessor_active_schema_is_transactionally_rebuilt_and_restart_safe() -> TestResult {
+    let dir = std::env::temp_dir().join(format!(
+        "grapt-subagent-predecessor-migration-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    let db = dir.join("sub.db");
+    {
+        let mut store = EventStore::open(&db, "0.0.1")?;
+        store.elect_writer(&AggregateId::Session(ses("ses_parent")))?;
+        store.connection().execute_batch(PREDECESSOR_OPERATIONS)?;
         let limits = DeliveryLimits::new(8, 4096).ok_or("delivery limits")?;
         let mut svc = SubagentService::new(store, limits)?;
         let settlements: (
@@ -405,7 +404,6 @@ fn legacy_subagent_table_is_preserved_as_inert_audit() -> TestResult {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn failed_process_loss_and_quarantine_are_durable_parent_debts() -> TestResult {
     let dir = std::env::temp_dir().join(format!(
         "grapt-subagent-settlement-restart-{}",
@@ -417,85 +415,7 @@ fn failed_process_loss_and_quarantine_are_durable_parent_debts() -> TestResult {
     let failed = op("sub_failed_debt");
     let lost = op("sub_process_loss_debt");
     let ambiguous = op("sub_quarantine_debt");
-    {
-        let mut store = EventStore::open(&db, "0.0.1")?;
-        store.elect_writer(&AggregateId::Session(ses("ses_parent")))?;
-        let limits = DeliveryLimits::new(8, 4096).ok_or("delivery limits")?;
-        let mut svc = SubagentService::new(store, limits)?;
-
-        open_running(
-            &mut svc,
-            "sub_failed_debt",
-            "ses_child_failed",
-            "ses_parent",
-        )?;
-        svc.settle(
-            &failed,
-            &SubagentTerminal::Failed {
-                error: "provider refused".to_owned(),
-            },
-            20,
-        )?;
-
-        open_running(
-            &mut svc,
-            "sub_process_loss_debt",
-            "ses_child_lost",
-            "ses_parent",
-        )?;
-        assert_eq!(
-            svc.settle_dead_generation(RuntimeGeneration::new(2), 21)?,
-            vec![lost.clone()]
-        );
-
-        open_running(
-            &mut svc,
-            "sub_quarantine_debt",
-            "ses_child_ambiguous",
-            "ses_parent",
-        )?;
-        let evidence = AmbiguityEvidence::new("provider effect may have committed")
-            .ok_or("ambiguity evidence")?;
-        assert_eq!(
-            svc.mark_ambiguous(&ambiguous, &evidence, 22)?,
-            CasOutcome::Applied
-        );
-
-        for (id, claim, input, event) in [
-            (&failed, "dcl_failed", "msg_failed", "evt_failed"),
-            (&lost, "dcl_lost", "msg_lost", "evt_lost"),
-            (
-                &ambiguous,
-                "dcl_quarantined",
-                "msg_quarantined",
-                "evt_quarantined",
-            ),
-        ] {
-            assert_eq!(
-                svc.claim(id, &synthetic_claim(claim, "ses_parent", input), 23)?,
-                ClaimOutcome::Won
-            );
-            assert_eq!(
-                svc.deliver(
-                    id,
-                    &claim_id(claim),
-                    RuntimeGeneration::new(1),
-                    &ev(event),
-                    24,
-                )?,
-                CasOutcome::Applied
-            );
-        }
-        assert_eq!(parent_admissions(&svc, "ses_parent")?, 3);
-        let speech: i64 = svc.store().connection().query_row(
-            "SELECT COUNT(*) FROM event
-             WHERE type = 'session.input.admitted.1'
-               AND json_extract(data, '$.input.type') IN ('user', 'synthetic')",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(speech, 0, "settlement debt is never synthetic speech");
-    }
+    seed_parent_debts(&db, &failed, &lost, &ambiguous)?;
 
     let limits = DeliveryLimits::new(8, 4096).ok_or("delivery limits")?;
     let mut reopened = SubagentService::new(EventStore::open(&db, "0.0.1")?, limits)?;
@@ -541,5 +461,91 @@ fn failed_process_loss_and_quarantine_are_durable_parent_debts() -> TestResult {
         DeliveryStatus::Cleaned(_, ClaimRoute::OperationDelivery, DeliverySettlement::Failed)
     ));
     let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+fn seed_parent_debts(
+    db: &std::path::Path,
+    failed: &SubagentOperationId,
+    lost: &SubagentOperationId,
+    ambiguous: &SubagentOperationId,
+) -> TestResult {
+    let mut store = EventStore::open(db, "0.0.1")?;
+    store.elect_writer(&AggregateId::Session(ses("ses_parent")))?;
+    let limits = DeliveryLimits::new(8, 4096).ok_or("delivery limits")?;
+    let mut svc = SubagentService::new(store, limits)?;
+
+    open_running(
+        &mut svc,
+        "sub_failed_debt",
+        "ses_child_failed",
+        "ses_parent",
+    )?;
+    svc.settle(
+        failed,
+        &SubagentTerminal::Failed {
+            error: "provider refused".to_owned(),
+        },
+        20,
+    )?;
+
+    open_running(
+        &mut svc,
+        "sub_process_loss_debt",
+        "ses_child_lost",
+        "ses_parent",
+    )?;
+    assert_eq!(
+        svc.settle_dead_generation(RuntimeGeneration::new(2), 21)?,
+        vec![lost.clone()]
+    );
+
+    open_running(
+        &mut svc,
+        "sub_quarantine_debt",
+        "ses_child_ambiguous",
+        "ses_parent",
+    )?;
+    let evidence =
+        AmbiguityEvidence::new("provider effect may have committed").ok_or("ambiguity evidence")?;
+    assert_eq!(
+        svc.mark_ambiguous(ambiguous, &evidence, 22)?,
+        CasOutcome::Applied
+    );
+
+    for (id, claim, input, event) in [
+        (failed, "dcl_failed", "msg_failed", "evt_failed"),
+        (lost, "dcl_lost", "msg_lost", "evt_lost"),
+        (
+            ambiguous,
+            "dcl_quarantined",
+            "msg_quarantined",
+            "evt_quarantined",
+        ),
+    ] {
+        assert_eq!(
+            svc.claim(id, &synthetic_claim(claim, "ses_parent", input), 23)?,
+            ClaimOutcome::Won
+        );
+        assert_eq!(
+            svc.deliver(
+                id,
+                &claim_id(claim),
+                RuntimeGeneration::new(1),
+                &ev(event),
+                24,
+            )?,
+            CasOutcome::Applied
+        );
+    }
+    assert_eq!(parent_admissions(&svc, "ses_parent")?, 3);
+    let speech: i64 = svc.store().connection().query_row(
+        "SELECT COUNT(*) FROM event
+         WHERE type = 'session.input.admitted.1'
+           AND json_extract(data, '$.input.type') IN ('user', 'synthetic')",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(speech, 0, "settlement debt is never synthetic speech");
     Ok(())
 }

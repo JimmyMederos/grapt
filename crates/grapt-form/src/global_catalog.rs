@@ -16,7 +16,6 @@ pub struct GlobalFormRecord {
     pub state: FormState,
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub fn global_form(store: &EventStore, id: &FormId) -> Result<Option<GlobalFormRecord>, FormError> {
     let mut stmt = store.connection().prepare(
         "SELECT CASE WHEN length(status) <= 16 THEN status END,
@@ -74,6 +73,28 @@ pub fn global_form(store: &EventStore, id: &FormId) -> Result<Option<GlobalFormR
         "cancelled" if answer.is_none() => FormState::Cancelled,
         _ => return Err(FormError::Global("invalid state/answer pair".into())),
     };
+    let info = read_creation_info(store, id, &binding)?;
+    if let FormState::Answered(answer) = &state {
+        if !answer.is_object() {
+            return Err(FormError::Global("global answer must be an object".into()));
+        }
+        if let Some(error) = crate::answer::validate_answer(&info["fields"], answer) {
+            return Err(FormError::Global(error));
+        }
+    }
+    Ok(Some(GlobalFormRecord {
+        id: id.clone(),
+        binding,
+        info,
+        state,
+    }))
+}
+
+fn read_creation_info(
+    store: &EventStore,
+    id: &FormId,
+    binding: &GlobalFormBinding,
+) -> Result<Value, FormError> {
     let mut events = store.connection().prepare(
         "SELECT CASE WHEN octet_length(data) <= 262144 THEN data END
          FROM event WHERE aggregate_family='form' AND aggregate_id=?1 AND type='form.created.2' ORDER BY seq LIMIT 2")?;
@@ -91,7 +112,7 @@ pub fn global_form(store: &EventStore, id: &FormId) -> Result<Option<GlobalFormR
         || data["form"]["id"].as_str() != Some(id.as_str())
         || !GlobalFormBinding::decode(&data["owner"])
             .map_err(FormError::Global)?
-            .compatible_with(&binding)
+            .compatible_with(binding)
     {
         return Err(FormError::Global(
             "creation fact disagrees with projection".into(),
@@ -107,20 +128,7 @@ pub fn global_form(store: &EventStore, id: &FormId) -> Result<Option<GlobalFormR
     if let Some(error) = crate::answer::validate_fields(&info["fields"]) {
         return Err(FormError::Global(error));
     }
-    if let FormState::Answered(answer) = &state {
-        if !answer.is_object() {
-            return Err(FormError::Global("global answer must be an object".into()));
-        }
-        if let Some(error) = crate::answer::validate_answer(&info["fields"], answer) {
-            return Err(FormError::Global(error));
-        }
-    }
-    Ok(Some(GlobalFormRecord {
-        id: id.clone(),
-        binding,
-        info,
-        state,
-    }))
+    Ok(info)
 }
 
 pub fn pending_global_forms(store: &EventStore) -> Result<Vec<GlobalFormRecord>, FormError> {

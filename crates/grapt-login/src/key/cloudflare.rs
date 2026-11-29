@@ -46,7 +46,6 @@ pub fn fixture_base(scope: &CloudflareGatewayScope, origin: &str) -> Result<Stri
     Ok(base)
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub async fn verify(
     base: &str,
     secret: VaultSecret,
@@ -117,12 +116,24 @@ pub async fn verify(
     }
     let reply: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|_| KeyError::Completion)?;
+    validate_gateway_reply(scope.wire(), &reply)?;
+    Ok(VerifiedKey {
+        watsonx_project: None,
+        base: base.to_owned(),
+        secret,
+        binding,
+        listing,
+        cloudflare: Some(scope),
+    })
+}
+
+fn validate_gateway_reply(wire: CloudflareWire, reply: &serde_json::Value) -> Result<(), KeyError> {
     if !reply.is_object() || reply.get("error").is_some_and(|error| !error.is_null()) {
         return Err(KeyError::Completion);
     }
     let nonempty =
         |text: &serde_json::Value| text.as_str().is_some_and(|text| !text.trim().is_empty());
-    let completed = match scope.wire() {
+    let completed = match wire {
         CloudflareWire::Responses => {
             reply["status"] == "completed"
                 && reply["output"].as_array().is_some_and(|items| {
@@ -157,12 +168,5 @@ pub async fn verify(
     if !completed {
         return Err(KeyError::Completion);
     }
-    Ok(VerifiedKey {
-        watsonx_project: None,
-        base: base.to_owned(),
-        secret,
-        binding,
-        listing,
-        cloudflare: Some(scope),
-    })
+    Ok(())
 }

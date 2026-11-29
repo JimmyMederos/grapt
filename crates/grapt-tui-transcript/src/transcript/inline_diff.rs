@@ -121,7 +121,6 @@ impl Diff {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn rows(
         &self,
         source: &str,
@@ -179,34 +178,13 @@ impl Diff {
                 .take(Self::count(file))
                 .enumerate()
             {
-                let (background, foreground) = match (mark, palette.light) {
-                    (Mark::Insert, true) => (Color::Rgb(185, 238, 201), palette.text),
-                    (Mark::Insert, false) => (Color::Rgb(28, 78, 49), palette.text),
-                    (Mark::Delete, true) => (Color::Rgb(255, 210, 210), palette.text),
-                    (Mark::Delete, false) => (Color::Rgb(100, 40, 40), palette.text),
-                    (Mark::Gap | Mark::Plain, _) => (palette.background, palette.muted),
-                    _ => (palette.background, palette.text),
-                };
-                // Clip instead of wrapping: a single minified line must never
-                // create thousands of frame rows or invalidate fold hit geometry.
-                let mut line = syntax
-                    .as_ref()
-                    .and_then(|lines| lines.get(row))
-                    .cloned()
-                    .filter(|_| matches!(mark, Mark::Insert | Mark::Delete | Mark::Context))
-                    .unwrap_or_else(|| Line::from(tool_groups::fit(&source[range.clone()], width)));
-                line.style = palette.normal().fg(foreground).bg(background);
-                for span in &mut line.spans {
-                    span.style = span
-                        .style
-                        .fg(contrast::foreground(
-                            span.style.fg.unwrap_or(foreground),
-                            background,
-                        ))
-                        .bg(background)
-                        .remove_modifier(Modifier::DIM);
-                }
-                rows.push(line);
+                rows.push(diff_line(
+                    &source[range.clone()],
+                    width,
+                    palette,
+                    mark,
+                    syntax.as_ref().and_then(|lines| lines.get(row)),
+                ));
             }
             if Self::fold(file) {
                 let text = if file.expanded {
@@ -244,6 +222,41 @@ impl Diff {
         rows.push(Line::default());
         rows
     }
+}
+
+fn diff_line(
+    source: &str,
+    width: u16,
+    palette: Palette,
+    mark: &Mark,
+    highlight: Option<&Line<'static>>,
+) -> Line<'static> {
+    let (background, foreground) = match (mark, palette.light) {
+        (Mark::Insert, true) => (Color::Rgb(185, 238, 201), palette.text),
+        (Mark::Insert, false) => (Color::Rgb(28, 78, 49), palette.text),
+        (Mark::Delete, true) => (Color::Rgb(255, 210, 210), palette.text),
+        (Mark::Delete, false) => (Color::Rgb(100, 40, 40), palette.text),
+        (Mark::Gap | Mark::Plain, _) => (palette.background, palette.muted),
+        _ => (palette.background, palette.text),
+    };
+    // Clip instead of wrapping: a single minified line must never
+    // create thousands of frame rows or invalidate fold hit geometry.
+    let mut line = highlight
+        .cloned()
+        .filter(|_| matches!(mark, Mark::Insert | Mark::Delete | Mark::Context))
+        .unwrap_or_else(|| Line::from(tool_groups::fit(source, width)));
+    line.style = palette.normal().fg(foreground).bg(background);
+    for span in &mut line.spans {
+        span.style = span
+            .style
+            .fg(contrast::foreground(
+                span.style.fg.unwrap_or(foreground),
+                background,
+            ))
+            .bg(background)
+            .remove_modifier(Modifier::DIM);
+    }
+    line
 }
 
 impl Transcript {

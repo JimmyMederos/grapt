@@ -262,111 +262,15 @@ fn check_plan_port(
 
 /// Types every nested payload of every scenario, and relates the observation to
 /// the bind plan it claims to be observing.
-#[expect(clippy::too_many_lines, reason = "legacy")]
-pub(super) fn check_nested_semantics(collected: &[(String, String, Value)]) -> Result<(), String> {
+pub(super) fn check_nested_semantics(collected: &[ActionRow]) -> Result<(), String> {
     for admitted in support::OWNED_SCENARIOS.iter() {
-        let rows: Vec<&(String, String, Value)> = collected
+        let rows: Vec<&ActionRow> = collected
             .iter()
             .filter(|(scenario, _, _)| scenario == admitted.id)
             .collect();
 
-        // Which records actually observe a port, and what the terminal fixed
-        // bind carries. Both must be known before any token can be judged: a
-        // placeholder is a port only if it names one of these.
-        let mut producers: Vec<u64> = Vec::new();
-        let mut terminal_identity: Option<PortIdentity> = None;
-        for (_, kind, row) in rows.iter().copied() {
-            if kind != "listener.bind" {
-                continue;
-            }
-            let ordinal = ordinal_of(row, admitted.id)?;
-            let port = row.get("plan").and_then(|plan| plan.get("port"));
-            let acquired = row
-                .get("expect")
-                .and_then(|expect| expect.get("acquired"))
-                .and_then(Value::as_bool);
-            if matches!(port, Some(Value::String(value)) if value == "ephemeral")
-                && acquired != Some(false)
-            {
-                producers.push(ordinal);
-            }
-            // The terminal identity is taken from BOTH spellings. A malformed
-            // token yields None here rather than a guess; the same bind is
-            // validated in the pass below and reports its own exact refusal.
-            terminal_identity = match port {
-                Some(Value::Object(map)) => match map.get("fixed") {
-                    Some(Value::String(token)) => parse_port_identity(token, "").ok(),
-                    Some(Value::Number(value)) => value
-                        .as_u64()
-                        .filter(|seen| *seen > 0 && *seen <= u64::from(u16::MAX))
-                        .map(|seen| PortIdentity::Concrete { port: seen as u16 }),
-                    _ => None,
-                },
-                _ => None,
-            };
-        }
-
-        // Every plan in the scenario, typed and pinned to the admitted host.
-        let mut plans: Vec<(&Value, support::ExpectedPort)> = Vec::new();
-        for (index, (_, kind, row)) in rows.iter().enumerate() {
-            if kind != "listener.bind" {
-                continue;
-            }
-            let context = format!("scenario {:?} bind {index}", admitted.id);
-            let law = PortLaw {
-                producers: &producers,
-                at: ordinal_of(row, admitted.id)?,
-                terminal: terminal_identity,
-            };
-            let Some(plan) = row.get("plan") else {
-                return Err(format!("{context}: `plan` is missing"));
-            };
-            let Some(host) = plan.get("host") else {
-                return Err(format!("{context}: `plan.host` is missing"));
-            };
-            check_plan_host(host, admitted, &context)?;
-            let Some(port) = plan.get("port") else {
-                return Err(format!("{context}: `plan.port` is missing"));
-            };
-            let kind_of_port = check_plan_port(port, &law, &context)?;
-            for bound in ["resolution_bound", "attempt_bound"] {
-                match plan.get(bound).and_then(Value::as_u64) {
-                    Some(0) | None => {
-                        return Err(format!(
-                            "{context}: `plan.{bound}` must be a positive integer"
-                        ))
-                    }
-                    Some(_) => {}
-                }
-            }
-            plans.push((port, kind_of_port));
-        }
-
-        let Some((terminal_port_value, terminal_port_kind)) = plans.last() else {
-            return Err(format!(
-                "scenario {:?} carries no `listener.bind` record",
-                admitted.id
-            ));
-        };
-        if *terminal_port_kind != admitted.terminal_port {
-            return Err(format!(
-                "scenario {:?}: its terminal bind requests a {} port, but the scenario claims a {} one",
-                admitted.id,
-                match terminal_port_kind {
-                    support::ExpectedPort::Ephemeral => "ephemeral",
-                    support::ExpectedPort::Fixed => "fixed",
-                },
-                match admitted.terminal_port {
-                    support::ExpectedPort::Ephemeral => "ephemeral",
-                    support::ExpectedPort::Fixed => "fixed",
-                }
-            ));
-        }
-        let terminal_host = rows
-            .iter()
-            .rfind(|(_, kind, _)| kind == "listener.bind")
-            .and_then(|(_, _, row)| row.get("plan"))
-            .and_then(|plan| plan.get("host"));
+        let (producers, terminal_identity) = port_producers(&rows, admitted)?;
+        let terminal = check_terminal_bind(&rows, admitted, &producers, terminal_identity)?;
 
         // The observation, typed against that terminal plan.
         let observations: Vec<(&Value, &Value)> = rows
@@ -394,8 +298,8 @@ pub(super) fn check_nested_semantics(collected: &[(String, String, Value)]) -> R
             check_observation(
                 observation,
                 admitted,
-                terminal_host,
-                terminal_port_value,
+                Some(terminal.host),
+                terminal.port,
                 &law,
                 &context,
             )?;
@@ -439,23 +343,146 @@ pub(super) fn check_nested_semantics(collected: &[(String, String, Value)]) -> R
             check_address(&target, host, &law, &context)?;
         }
 
-        // A configured resolver may only answer this scenario's own name.
-        for (_, kind, row) in rows.iter() {
-            if kind != "resolver.configure" {
-                continue;
-            }
-            let context = format!("scenario {:?} resolver", admitted.id);
-            let Some(Value::Array(answers)) = row.get("answers") else {
-                return Err(format!("{context}: `answers` must be an array"));
-            };
-            for answer in answers {
-                let name = require_str(answer, "name", &context)?;
-                if name != admitted.host.value() {
+        check_resolver_answers(&rows, admitted)?;
+    }
+    Ok(())
+}
+
+type ActionRow = (String, String, Value);
+
+struct TerminalBind<'a> {
+    host: &'a Value,
+    port: &'a Value,
+}
+
+fn port_producers(
+    rows: &[&ActionRow],
+    admitted: &support::OwnedScenario,
+) -> Result<(Vec<u64>, Option<PortIdentity>), String> {
+    // Which records actually observe a port, and what the terminal fixed
+    // bind carries. Both must be known before any token can be judged: a
+    // placeholder is a port only if it names one of these.
+    let mut producers: Vec<u64> = Vec::new();
+    let mut terminal_identity: Option<PortIdentity> = None;
+    for (_, kind, row) in rows.iter().copied() {
+        if kind != "listener.bind" {
+            continue;
+        }
+        let ordinal = ordinal_of(row, admitted.id)?;
+        let port = row.get("plan").and_then(|plan| plan.get("port"));
+        let acquired = row
+            .get("expect")
+            .and_then(|expect| expect.get("acquired"))
+            .and_then(Value::as_bool);
+        if matches!(port, Some(Value::String(value)) if value == "ephemeral")
+            && acquired != Some(false)
+        {
+            producers.push(ordinal);
+        }
+        // The terminal identity is taken from BOTH spellings. A malformed
+        // token yields None here rather than a guess; the same bind is
+        // validated in the pass below and reports its own exact refusal.
+        terminal_identity = match port {
+            Some(Value::Object(map)) => match map.get("fixed") {
+                Some(Value::String(token)) => parse_port_identity(token, "").ok(),
+                Some(Value::Number(value)) => value
+                    .as_u64()
+                    .filter(|seen| *seen > 0 && *seen <= u64::from(u16::MAX))
+                    .map(|seen| PortIdentity::Concrete { port: seen as u16 }),
+                _ => None,
+            },
+            _ => None,
+        };
+    }
+
+    Ok((producers, terminal_identity))
+}
+
+fn check_terminal_bind<'a>(
+    rows: &[&'a ActionRow],
+    admitted: &support::OwnedScenario,
+    producers: &[u64],
+    terminal_identity: Option<PortIdentity>,
+) -> Result<TerminalBind<'a>, String> {
+    // Every plan in the scenario, typed and pinned to the admitted host.
+    let mut terminal = None;
+    for (index, (_, kind, row)) in rows.iter().enumerate() {
+        if kind != "listener.bind" {
+            continue;
+        }
+        let context = format!("scenario {:?} bind {index}", admitted.id);
+        let law = PortLaw {
+            producers,
+            at: ordinal_of(row, admitted.id)?,
+            terminal: terminal_identity,
+        };
+        let Some(plan) = row.get("plan") else {
+            return Err(format!("{context}: `plan` is missing"));
+        };
+        let Some(host) = plan.get("host") else {
+            return Err(format!("{context}: `plan.host` is missing"));
+        };
+        check_plan_host(host, admitted, &context)?;
+        let Some(port) = plan.get("port") else {
+            return Err(format!("{context}: `plan.port` is missing"));
+        };
+        let kind_of_port = check_plan_port(port, &law, &context)?;
+        for bound in ["resolution_bound", "attempt_bound"] {
+            match plan.get(bound).and_then(Value::as_u64) {
+                Some(0) | None => {
                     return Err(format!(
-                        "{context}: answers for {name:?}, but this scenario resolves {:?}",
-                        admitted.host.value()
-                    ));
+                        "{context}: `plan.{bound}` must be a positive integer"
+                    ))
                 }
+                Some(_) => {}
+            }
+        }
+        terminal = Some((TerminalBind { host, port }, kind_of_port));
+    }
+
+    let Some((bind, terminal_port_kind)) = terminal else {
+        return Err(format!(
+            "scenario {:?} carries no `listener.bind` record",
+            admitted.id
+        ));
+    };
+    if terminal_port_kind != admitted.terminal_port {
+        return Err(format!(
+            "scenario {:?}: its terminal bind requests a {} port, but the scenario claims a {} one",
+            admitted.id,
+            match terminal_port_kind {
+                support::ExpectedPort::Ephemeral => "ephemeral",
+                support::ExpectedPort::Fixed => "fixed",
+            },
+            match admitted.terminal_port {
+                support::ExpectedPort::Ephemeral => "ephemeral",
+                support::ExpectedPort::Fixed => "fixed",
+            }
+        ));
+    }
+    Ok(bind)
+}
+
+fn check_resolver_answers(
+    rows: &[&ActionRow],
+    admitted: &support::OwnedScenario,
+) -> Result<(), String> {
+    // A configured resolver may only answer this scenario's own name.
+    for (_, kind, row) in rows.iter() {
+        if kind != "resolver.configure" {
+            continue;
+        }
+        let context = format!("scenario {:?} resolver", admitted.id);
+        let Some(Value::Array(answers)) = row.get("answers") else {
+            return Err(format!("{context}: `answers` must be an array"));
+        };
+        for answer in answers {
+            let name = require_str(answer, "name", &context)?;
+            if name != admitted.host.value() {
+                return Err(format!(
+                    "{context}: answers for {name:?}, but this scenario resolves {:?}",
+                    admitted.host.value()
+                ));
             }
         }
     }

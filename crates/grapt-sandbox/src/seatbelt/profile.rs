@@ -112,7 +112,6 @@ fn roots(paths: &[PathBuf]) -> Result<BTreeMap<PathBuf, bool>, String> {
         .collect()
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn prepare(policy: &Policy) -> Result<Profile, String> {
     let writable = roots(&policy.writable_roots)?;
     let carveouts = policy
@@ -123,41 +122,7 @@ pub(super) fn prepare(policy: &Policy) -> Result<Profile, String> {
         .collect::<Vec<_>>();
     #[cfg(unix)]
     crate::aliases::check(&carveouts, &writable.keys().cloned().collect::<Vec<_>>())?;
-    let mut protected = BTreeSet::new();
-    for path in &carveouts {
-        protected.insert(path.clone());
-        protected.insert(resolved(path)?);
-        // Missing config parents must remain absent, and existing mutable
-        // symlinks must not be retargetable after their target was resolved.
-        for ancestor in ancestors(path)?.into_iter().rev() {
-            match std::fs::symlink_metadata(ancestor) {
-                Ok(metadata) if metadata.is_symlink() => {
-                    // Resolve the parent, not the link: `..` and immutable
-                    // aliases can hide the writable entry's lexical prefix.
-                    let parent = ancestor.parent().ok_or("Seatbelt link has no parent")?;
-                    let entry = std::fs::canonicalize(parent)
-                        .map_err(|error| format!("Seatbelt link parent is unavailable: {error}"))?
-                        .join(ancestor.file_name().ok_or("Seatbelt link has no name")?);
-                    if writable
-                        .keys()
-                        .chain(&policy.writable_roots)
-                        .any(|root| ancestor.starts_with(root) || entry.starts_with(root))
-                    {
-                        return Err("Seatbelt protected path crosses a writable symlink".into());
-                    }
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    protected.insert(ancestor.to_path_buf());
-                    protected.insert(resolved(ancestor)?);
-                    break;
-                }
-                Err(error) => {
-                    return Err(format!("Seatbelt protected path is unavailable: {error}"))
-                }
-            }
-        }
-    }
+    let protected = protected_paths(&carveouts, &writable, &policy.writable_roots)?;
     let mut result = Profile {
         text: BASE.into(),
         parameters: Vec::new(),
@@ -225,4 +190,47 @@ pub(super) fn prepare(policy: &Policy) -> Result<Profile, String> {
     }
     result.check_bound()?;
     Ok(result)
+}
+
+fn protected_paths(
+    carveouts: &[PathBuf],
+    writable: &BTreeMap<PathBuf, bool>,
+    requested_writable: &[PathBuf],
+) -> Result<BTreeSet<PathBuf>, String> {
+    let mut protected = BTreeSet::new();
+    for path in carveouts {
+        protected.insert(path.clone());
+        protected.insert(resolved(path)?);
+        // Missing config parents must remain absent, and existing mutable
+        // symlinks must not be retargetable after their target was resolved.
+        for ancestor in ancestors(path)?.into_iter().rev() {
+            match std::fs::symlink_metadata(ancestor) {
+                Ok(metadata) if metadata.is_symlink() => {
+                    // Resolve the parent, not the link: `..` and immutable
+                    // aliases can hide the writable entry's lexical prefix.
+                    let parent = ancestor.parent().ok_or("Seatbelt link has no parent")?;
+                    let entry = std::fs::canonicalize(parent)
+                        .map_err(|error| format!("Seatbelt link parent is unavailable: {error}"))?
+                        .join(ancestor.file_name().ok_or("Seatbelt link has no name")?);
+                    if writable
+                        .keys()
+                        .chain(requested_writable)
+                        .any(|root| ancestor.starts_with(root) || entry.starts_with(root))
+                    {
+                        return Err("Seatbelt protected path crosses a writable symlink".into());
+                    }
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    protected.insert(ancestor.to_path_buf());
+                    protected.insert(resolved(ancestor)?);
+                    break;
+                }
+                Err(error) => {
+                    return Err(format!("Seatbelt protected path is unavailable: {error}"))
+                }
+            }
+        }
+    }
+    Ok(protected)
 }

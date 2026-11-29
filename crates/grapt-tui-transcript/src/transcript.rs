@@ -224,7 +224,6 @@ impl Transcript {
         Ok(true)
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn update(&mut self, reset: bool, start: usize, rows: Vec<Slice>) -> bool {
         let Some(rows) = self.defer_drag_update(reset, start, rows) else {
             return true;
@@ -286,29 +285,7 @@ impl Transcript {
                     continue;
                 }
                 if slice.kind == SliceKind::Text {
-                    let replacement = !slice.text.starts_with(&old.slice.text);
-                    let terminal = old.slice.closed != slice.closed;
-                    let unchanged_source = old.slice.text == slice.text
-                        && old.slice.truncated_bytes == slice.truncated_bytes;
-                    if replacement {
-                        old.shown = 0;
-                        old.provisional = 0;
-                        old.hidden_since = None;
-                        old.committed.clear();
-                        old.cache = None;
-                        old.height = None;
-                    }
-                    old.slice = slice;
-                    changed |= replacement || terminal;
-                    if terminal {
-                        // Closing the same source does not change its Markdown.
-                        // A pending final line changes source_end when drained;
-                        // highlight results invalidate through their own owner.
-                        if !unchanged_source {
-                            old.cache = None;
-                        }
-                        old.height = None;
-                    }
+                    changed |= update_text_cell(old, slice);
                     if ready_line(old) && !self.pending.contains(&index) {
                         self.pending.push_back(index);
                     }
@@ -325,35 +302,7 @@ impl Transcript {
                     changed = true;
                 }
             } else if index == self.cells.len() {
-                let shown = match slice.kind {
-                    SliceKind::Reasoning => 0,
-                    SliceKind::Text if !slice.closed => 0,
-                    _ => slice.text.len(),
-                };
-                let committed = if slice.kind == SliceKind::Text {
-                    line_cells(&slice.text[..shown])
-                } else {
-                    Vec::new()
-                };
-                let cell = Cell {
-                    observed_at: self.clock,
-                    diff: inline_diff::Diff::new(&slice, None),
-                    slice,
-                    expanded: false,
-                    shown,
-                    cache: None,
-                    height: None,
-                    committed,
-                    provisional: 0,
-                    hidden_since: None,
-                };
-                if ready_line(&cell) {
-                    self.pending.push_back(index);
-                }
-                self.cells.push(cell);
-                // A new cell may carry a running compaction, or may be the
-                // first cell of a turn that makes an existing one current.
-                self.compaction_cell.set(None);
+                self.append_cell(slice);
                 changed = true;
             }
             if affects_group {
@@ -433,7 +382,39 @@ impl Transcript {
         changed
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
+    fn append_cell(&mut self, slice: Slice) {
+        let index = self.cells.len();
+        let shown = match slice.kind {
+            SliceKind::Reasoning => 0,
+            SliceKind::Text if !slice.closed => 0,
+            _ => slice.text.len(),
+        };
+        let committed = if slice.kind == SliceKind::Text {
+            line_cells(&slice.text[..shown])
+        } else {
+            Vec::new()
+        };
+        let cell = Cell {
+            observed_at: self.clock,
+            diff: inline_diff::Diff::new(&slice, None),
+            slice,
+            expanded: false,
+            shown,
+            cache: None,
+            height: None,
+            committed,
+            provisional: 0,
+            hidden_since: None,
+        };
+        if ready_line(&cell) {
+            self.pending.push_back(index);
+        }
+        self.cells.push(cell);
+        // A new cell may carry a running compaction, or may be the
+        // first cell of a turn that makes an existing one current.
+        self.compaction_cell.set(None);
+    }
+
     fn layout(&mut self, index: usize, width: u16, palette: Palette) -> &[Line<'static>] {
         // Reasoning has no transcript rows; folded children retain their sources.
         if self.cells[index].slice.kind == SliceKind::Reasoning || self.hidden_tool(index) {
@@ -483,39 +464,7 @@ impl Transcript {
             }
             let (text, mark_offset) = tools::detail(&cell.slice, &cell.slice.text[..end]);
             let kind = cell.slice.kind;
-            let heading = match kind {
-                SliceKind::AssistantFooter => "",
-                SliceKind::User => "You",
-                SliceKind::Automated => "Automated prompt · F8 collapse",
-                SliceKind::SeatStartup => "Seat startup prompt · F8 collapse",
-                SliceKind::Text => "",
-                SliceKind::Reasoning => {
-                    if cell.slice.closed {
-                        "Reasoning · complete"
-                    } else {
-                        "Thinking…"
-                    }
-                }
-                SliceKind::Tool => "Tool",
-                SliceKind::System => "Session",
-                SliceKind::Unsupported => "Unsupported",
-            };
-            let mut rows = vec![Line::from(Span::styled(
-                heading,
-                palette
-                    .normal()
-                    .fg(palette.accent)
-                    .add_modifier(Modifier::BOLD),
-            ))];
-            if kind == SliceKind::Tool {
-                rows = self.tool_heading(
-                    index,
-                    true,
-                    width,
-                    palette,
-                    self.tool_focus == Some(disclosure::Focus::Tool(index)),
-                );
-            }
+            let mut rows = self.layout_heading(index, width, palette);
             let mut incremental = None;
             let mut row_epochs = Vec::new();
             if input_blocks::is_prompt(kind) {
@@ -541,32 +490,7 @@ impl Transcript {
                 row_epochs.truncate(retained);
                 incremental = (!provisional).then_some(state);
             } else {
-                let mut literal = Vec::new();
-                for (i, line) in text.split('\n').enumerate() {
-                    let color = match cell.slice.marks.get(i + mark_offset) {
-                        Some(Mark::Insert) => palette.good,
-                        Some(Mark::Delete) => palette.bad,
-                        Some(Mark::Header) => palette.accent,
-                        _ => palette.text,
-                    };
-                    literal.push(Line::styled(
-                        markdown::literal(line),
-                        palette.normal().fg(color),
-                    ));
-                }
-                let detail_width = if kind == SliceKind::Tool {
-                    width.saturating_sub(3)
-                } else {
-                    width
-                };
-                let mut body = markdown::wrap(literal, detail_width);
-                if kind == SliceKind::Tool {
-                    for line in &mut body {
-                        line.spans
-                            .insert(0, Span::styled("  │", palette.normal().fg(palette.muted)));
-                    }
-                }
-                rows.extend(body);
+                rows.extend(literal_body(cell, text, mark_offset, width, palette));
             }
             if cell.slice.truncated_bytes > 0 {
                 rows.push(Line::styled(
@@ -596,7 +520,45 @@ impl Transcript {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
+    fn layout_heading(&self, index: usize, width: u16, palette: Palette) -> Vec<Line<'static>> {
+        let cell = &self.cells[index];
+        let kind = cell.slice.kind;
+        let heading = match kind {
+            SliceKind::AssistantFooter => "",
+            SliceKind::User => "You",
+            SliceKind::Automated => "Automated prompt · F8 collapse",
+            SliceKind::SeatStartup => "Seat startup prompt · F8 collapse",
+            SliceKind::Text => "",
+            SliceKind::Reasoning => {
+                if cell.slice.closed {
+                    "Reasoning · complete"
+                } else {
+                    "Thinking…"
+                }
+            }
+            SliceKind::Tool => "Tool",
+            SliceKind::System => "Session",
+            SliceKind::Unsupported => "Unsupported",
+        };
+        let mut rows = vec![Line::from(Span::styled(
+            heading,
+            palette
+                .normal()
+                .fg(palette.accent)
+                .add_modifier(Modifier::BOLD),
+        ))];
+        if kind == SliceKind::Tool {
+            rows = self.tool_heading(
+                index,
+                true,
+                width,
+                palette,
+                self.tool_focus == Some(disclosure::Focus::Tool(index)),
+            );
+        }
+        rows
+    }
+
     fn height(&mut self, index: usize, width: u16) -> usize {
         if self.hidden_tool(index) {
             return 0;
@@ -670,19 +632,24 @@ impl Transcript {
         }
         let end = cell.committed.last().map_or(cell.shown, |line| line.end);
         let text = &cell.slice.text[..end];
+        let height = self.visible_text_height(index, width, text);
+        self.cells[index].height = Some((width, height));
+        height
+    }
+
+    fn visible_text_height(&self, index: usize, width: u16, text: &str) -> usize {
+        let cell = &self.cells[index];
         if input_blocks::is_prompt(cell.slice.kind) {
             let height = input_blocks::rows(cell.slice.kind, text, width, Palette::new(false))
                 .len()
                 + 1
                 + usize::from(cell.slice.truncated_bytes > 0);
-            self.cells[index].height = Some((width, height));
             return height;
         }
         if cell.slice.kind == SliceKind::System {
             let height = notices::rows(text, width, Palette::new(false)).len()
                 + 1
                 + usize::from(cell.slice.truncated_bytes > 0);
-            self.cells[index].height = Some((width, height));
             return height;
         }
         let (text, _) = tools::detail(&cell.slice, text);
@@ -710,10 +677,7 @@ impl Transcript {
             1
         };
         let separator = cell.slice.kind != SliceKind::Tool || self.tool_separator(index);
-        let height =
-            body + heading + usize::from(separator) + usize::from(cell.slice.truncated_bytes > 0);
-        self.cells[index].height = Some((width, height));
-        height
+        body + heading + usize::from(separator) + usize::from(cell.slice.truncated_bytes > 0)
     }
 
     /// Full UI frames start with a cleared buffer; stream frames retain the canvas.
@@ -731,15 +695,7 @@ impl Transcript {
         self.paint_rows(frame, area, palette, true, previous);
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
-    fn paint_rows(
-        &mut self,
-        frame: &mut Frame<'_>,
-        area: Rect,
-        palette: Palette,
-        retained: bool,
-        canvas: Option<&ratatui::buffer::Buffer>,
-    ) {
+    fn paint_live_compaction(&self, frame: &mut Frame<'_>, area: Rect, palette: Palette) -> Rect {
         // A live advisory phase has no durable message identity. Reserve one
         // row without inserting a synthetic history record or disclosure hit.
         let live = self.live_compaction.filter(|_| {
@@ -750,7 +706,7 @@ impl Transcript {
                     .is_some_and(|c| c.phase == grapt_client::wire::CompactionPhase::Running)
             })
         });
-        let area = if let Some(observed) = live.filter(|_| area.height > 0) {
+        if let Some(observed) = live.filter(|_| area.height > 0) {
             let row = Rect {
                 y: area.bottom().saturating_sub(1),
                 height: 1,
@@ -775,7 +731,18 @@ impl Transcript {
             }
         } else {
             area
-        };
+        }
+    }
+
+    fn paint_rows(
+        &mut self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        palette: Palette,
+        retained: bool,
+        canvas: Option<&ratatui::buffer::Buffer>,
+    ) {
+        let area = self.paint_live_compaction(frame, area, palette);
         self.window(area.width, area.height, palette);
         self.raster.begin(area, palette);
         let damage = retained && self.painted_area == Some(area);
@@ -903,6 +870,68 @@ impl Transcript {
             .filter(|cell| cell.cache.is_some())
             .count()
     }
+}
+
+fn update_text_cell(old: &mut Cell, slice: Slice) -> bool {
+    let replacement = !slice.text.starts_with(&old.slice.text);
+    let terminal = old.slice.closed != slice.closed;
+    let unchanged_source =
+        old.slice.text == slice.text && old.slice.truncated_bytes == slice.truncated_bytes;
+    if replacement {
+        old.shown = 0;
+        old.provisional = 0;
+        old.hidden_since = None;
+        old.committed.clear();
+        old.cache = None;
+        old.height = None;
+    }
+    old.slice = slice;
+    if terminal {
+        // Closing the same source does not change its Markdown.
+        // A pending final line changes source_end when drained;
+        // highlight results invalidate through their own owner.
+        if !unchanged_source {
+            old.cache = None;
+        }
+        old.height = None;
+    }
+    replacement || terminal
+}
+
+fn literal_body(
+    cell: &Cell,
+    text: &str,
+    mark_offset: usize,
+    width: u16,
+    palette: Palette,
+) -> Vec<Line<'static>> {
+    let kind = cell.slice.kind;
+    let mut literal = Vec::new();
+    for (i, line) in text.split('\n').enumerate() {
+        let color = match cell.slice.marks.get(i + mark_offset) {
+            Some(Mark::Insert) => palette.good,
+            Some(Mark::Delete) => palette.bad,
+            Some(Mark::Header) => palette.accent,
+            _ => palette.text,
+        };
+        literal.push(Line::styled(
+            markdown::literal(line),
+            palette.normal().fg(color),
+        ));
+    }
+    let detail_width = if kind == SliceKind::Tool {
+        width.saturating_sub(3)
+    } else {
+        width
+    };
+    let mut body = markdown::wrap(literal, detail_width);
+    if kind == SliceKind::Tool {
+        for line in &mut body {
+            line.spans
+                .insert(0, Span::styled("  │", palette.normal().fg(palette.muted)));
+        }
+    }
+    body
 }
 
 fn ready_line(cell: &Cell) -> bool {

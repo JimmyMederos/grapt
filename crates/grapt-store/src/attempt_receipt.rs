@@ -672,7 +672,6 @@ const QUARANTINE_CARRIED: &str = "attempt_id, session_id, step, ordinal, writer_
 /// Neither state returns idempotent success without comparing something. That
 /// is not a refinement — an earlier revision compared NOTHING once the source
 /// was absent, so a different-reason retry passed.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(crate) fn quarantine_within(
     tx: &GovernedTransaction<'_>,
     attempt: &PhysicalAttemptId,
@@ -712,55 +711,7 @@ pub(crate) fn quarantine_within(
         })?;
 
     let Some(session_id) = live else {
-        // Nothing live. Either a previous pass already moved it — idempotent —
-        // or there was never a row to quarantine.
-        //
-        // This branch is the one a completed move actually lands in, because the
-        // move REMOVED the live row. An earlier revision returned
-        // AlreadyQuarantined here for any held row, comparing nothing, so a
-        // retry offering a DIFFERENT reason succeeded and read as idempotent —
-        // silently disagreeing with the durable report it claimed to match.
-        return match already {
-            Some(held) => {
-                if held != reason.as_str() {
-                    return Err(WriteError::ReceiptQuarantineConflict {
-                        attempt: attempt.as_str().to_owned(),
-                        held,
-                        offered: reason.as_str().to_owned(),
-                    });
-                }
-                // The byte half of "same reason and bytes". With the source row
-                // gone there is no offered blob left to compare against, so the
-                // available check is that the HELD row is internally whole: its
-                // stored blob is exactly the length its own declared_bytes
-                // records. A truncated or partially written quarantine row is
-                // therefore never reported as a satisfied exact retry.
-                //
-                // Stated plainly because it is weaker than the live-row case
-                // below, which compares the two blobs directly: once the source
-                // is removed, an offered-versus-held byte comparison has no
-                // second operand and cannot be performed by anyone.
-                let whole: i64 = tx.query_row(
-                    "SELECT COUNT(*) FROM attempt_receipt_quarantine
-                      WHERE attempt_id = ?1 AND declared_bytes = length(record_bytes)",
-                    [attempt.as_str()],
-                    |r| r.get(0),
-                )?;
-                if whole == 0 {
-                    return Err(WriteError::ReceiptQuarantineConflict {
-                        attempt: attempt.as_str().to_owned(),
-                        held: format!(
-                            "{held} (held record length disagrees with its declared_bytes)"
-                        ),
-                        offered: reason.as_str().to_owned(),
-                    });
-                }
-                Ok(ReceiptQuarantined::AlreadyQuarantined)
-            }
-            None => Err(WriteError::ReceiptNotReserved {
-                attempt: attempt.as_str().to_owned(),
-            }),
-        };
+        return retry_completed_quarantine(tx, attempt, reason, already);
     };
 
     let session: SessionId = session_id
@@ -772,30 +723,7 @@ pub(crate) fn quarantine_within(
     fence_against_election(tx, &session, current)?;
 
     if let Some(existing) = already {
-        // SQL-side identity comparison: same reason AND byte-identical record,
-        // decided by SQLite without either blob crossing into this process.
-        let identical: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM attempt_receipt_quarantine q
-               JOIN attempt_receipt r ON r.attempt_id = q.attempt_id
-              WHERE q.attempt_id = ?1 AND q.reason = ?2 AND q.record_bytes = r.record_bytes",
-            rusqlite::params![attempt.as_str(), reason.as_str()],
-            |r| r.get(0),
-        )?;
-        if identical == 0 {
-            return Err(WriteError::ReceiptQuarantineConflict {
-                attempt: attempt.as_str().to_owned(),
-                held: existing,
-                offered: reason.as_str().to_owned(),
-            });
-        }
-        // Identical: finish the interrupted move rather than writing again.
-        tx.gate().execute(
-            tx,
-            GovernedTable::AttemptReceipt,
-            "DELETE FROM attempt_receipt WHERE attempt_id = ?1",
-            [attempt.as_str()],
-        )?;
-        return Ok(ReceiptQuarantined::AlreadyQuarantined);
+        return finish_interrupted_quarantine(tx, attempt, reason, existing);
     }
 
     let moved = tx.gate().execute(
@@ -843,6 +771,93 @@ pub(crate) fn quarantine_within(
         [attempt.as_str()],
     )?;
     Ok(ReceiptQuarantined::Quarantined)
+}
+
+fn retry_completed_quarantine(
+    tx: &GovernedTransaction<'_>,
+    attempt: &PhysicalAttemptId,
+    reason: QuarantineReason,
+    already: Option<String>,
+) -> Result<ReceiptQuarantined, WriteError> {
+    // Nothing live. Either a previous pass already moved it — idempotent —
+    // or there was never a row to quarantine.
+    //
+    // This branch is the one a completed move actually lands in, because the
+    // move REMOVED the live row. An earlier revision returned
+    // AlreadyQuarantined here for any held row, comparing nothing, so a
+    // retry offering a DIFFERENT reason succeeded and read as idempotent —
+    // silently disagreeing with the durable report it claimed to match.
+    match already {
+        Some(held) => {
+            if held != reason.as_str() {
+                return Err(WriteError::ReceiptQuarantineConflict {
+                    attempt: attempt.as_str().to_owned(),
+                    held,
+                    offered: reason.as_str().to_owned(),
+                });
+            }
+            // The byte half of "same reason and bytes". With the source row
+            // gone there is no offered blob left to compare against, so the
+            // available check is that the HELD row is internally whole: its
+            // stored blob is exactly the length its own declared_bytes
+            // records. A truncated or partially written quarantine row is
+            // therefore never reported as a satisfied exact retry.
+            //
+            // Stated plainly because it is weaker than the live-row case
+            // below, which compares the two blobs directly: once the source
+            // is removed, an offered-versus-held byte comparison has no
+            // second operand and cannot be performed by anyone.
+            let whole: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM attempt_receipt_quarantine
+                  WHERE attempt_id = ?1 AND declared_bytes = length(record_bytes)",
+                [attempt.as_str()],
+                |r| r.get(0),
+            )?;
+            if whole == 0 {
+                return Err(WriteError::ReceiptQuarantineConflict {
+                    attempt: attempt.as_str().to_owned(),
+                    held: format!("{held} (held record length disagrees with its declared_bytes)"),
+                    offered: reason.as_str().to_owned(),
+                });
+            }
+            Ok(ReceiptQuarantined::AlreadyQuarantined)
+        }
+        None => Err(WriteError::ReceiptNotReserved {
+            attempt: attempt.as_str().to_owned(),
+        }),
+    }
+}
+
+fn finish_interrupted_quarantine(
+    tx: &GovernedTransaction<'_>,
+    attempt: &PhysicalAttemptId,
+    reason: QuarantineReason,
+    existing: String,
+) -> Result<ReceiptQuarantined, WriteError> {
+    // SQL-side identity comparison: same reason AND byte-identical record,
+    // decided by SQLite without either blob crossing into this process.
+    let identical: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM attempt_receipt_quarantine q
+           JOIN attempt_receipt r ON r.attempt_id = q.attempt_id
+          WHERE q.attempt_id = ?1 AND q.reason = ?2 AND q.record_bytes = r.record_bytes",
+        rusqlite::params![attempt.as_str(), reason.as_str()],
+        |r| r.get(0),
+    )?;
+    if identical == 0 {
+        return Err(WriteError::ReceiptQuarantineConflict {
+            attempt: attempt.as_str().to_owned(),
+            held: existing,
+            offered: reason.as_str().to_owned(),
+        });
+    }
+    // Identical: finish the interrupted move rather than writing again.
+    tx.gate().execute(
+        tx,
+        GovernedTable::AttemptReceipt,
+        "DELETE FROM attempt_receipt WHERE attempt_id = ?1",
+        [attempt.as_str()],
+    )?;
+    Ok(ReceiptQuarantined::AlreadyQuarantined)
 }
 
 #[cfg(test)]

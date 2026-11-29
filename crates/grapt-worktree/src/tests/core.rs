@@ -64,7 +64,6 @@ async fn commit(root: &Path) -> TestResult {
 
 #[tokio::test]
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn remove_prunes_empty_scaffold_but_preserves_retained_files() -> TestResult {
     let scratch = Scratch::new()?;
     let source = repository(&scratch.0).await?;
@@ -155,53 +154,58 @@ async fn remove_prunes_empty_scaffold_but_preserves_retained_files() -> TestResu
         std::fs::remove_file(metadata.join("keep"))?;
     }
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileTypeExt as _;
-        for (name, category, tracked) in [
-            ("target/fifo", "retained ignored files", false),
-            ("nested dir/file.txt", "uncommitted changes", true),
-        ] {
-            let fifo = retained.join(name);
-            if tracked {
-                std::fs::remove_file(&fifo)?;
-            }
-            assert!(
-                fifo.is_absolute(),
-                "mkfifo requires an absolute fixture path"
-            );
-            let status = std::process::Command::new("mkfifo")
-                .arg(&fifo)
-                .status()
-                .map_err(|error| {
-                    format!("mkfifo is required for the special-file fixture: {error}")
-                })?;
-            assert!(
-                status.success(),
-                "mkfifo failed for {}: {status}",
-                fifo.display()
-            );
-            assert!(std::fs::symlink_metadata(&fifo)?.file_type().is_fifo());
-            let error = remove(&source, &retained)
-                .await
-                .err()
-                .ok_or("expected special-file refusal")?;
-            assert_eq!(error.effect(), WorktreeEffect::NotStarted);
-            assert!(error.message().contains(category), "{error}");
-            assert!(error.message().contains(name), "{error}");
-            assert!(std::fs::symlink_metadata(&fifo)?.file_type().is_fifo());
-            assert!(retained.join("target/empty/nested").is_dir());
-            std::fs::remove_file(&fifo)?;
-            if tracked {
-                std::fs::write(&fifo, "committed\n")?;
-            }
-        }
-    }
+    assert_special_files_retained(&source, &retained).await?;
     remove(&source, &retained).await?;
     assert!(!retained.exists());
     assert_eq!(
         std::fs::read_to_string(source.join("target/copied"))?,
         "setup content\n"
     );
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn assert_special_files_retained(
+    source: &std::path::Path,
+    retained: &std::path::Path,
+) -> TestResult {
+    use std::os::unix::fs::FileTypeExt as _;
+    for (name, category, tracked) in [
+        ("target/fifo", "retained ignored files", false),
+        ("nested dir/file.txt", "uncommitted changes", true),
+    ] {
+        let fifo = retained.join(name);
+        if tracked {
+            std::fs::remove_file(&fifo)?;
+        }
+        assert!(
+            fifo.is_absolute(),
+            "mkfifo requires an absolute fixture path"
+        );
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .map_err(|error| format!("mkfifo is required for the special-file fixture: {error}"))?;
+        assert!(
+            status.success(),
+            "mkfifo failed for {}: {status}",
+            fifo.display()
+        );
+        assert!(std::fs::symlink_metadata(&fifo)?.file_type().is_fifo());
+        let error = remove(source, retained)
+            .await
+            .err()
+            .ok_or("expected special-file refusal")?;
+        assert_eq!(error.effect(), WorktreeEffect::NotStarted);
+        assert!(error.message().contains(category), "{error}");
+        assert!(error.message().contains(name), "{error}");
+        assert!(std::fs::symlink_metadata(&fifo)?.file_type().is_fifo());
+        assert!(retained.join("target/empty/nested").is_dir());
+        std::fs::remove_file(&fifo)?;
+        if tracked {
+            std::fs::write(&fifo, "committed\n")?;
+        }
+    }
     Ok(())
 }
 
@@ -282,7 +286,6 @@ async fn setup_copies_explicit_root_relative_files_and_refuses_unsafe_allowlists
 }
 
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn merge_and_remove_preserve_local_and_unmerged_work_before_fast_forward() -> TestResult {
     let scratch = Scratch::new()?;
     let source = repository(&scratch.0).await?;
@@ -338,31 +341,7 @@ async fn merge_and_remove_preserve_local_and_unmerged_work_before_fast_forward()
         "do not delete\n"
     );
     std::fs::remove_file(checkout.join("ignored"))?;
-    for (flag, clear) in [
-        ("--assume-unchanged", "--no-assume-unchanged"),
-        ("--skip-worktree", "--no-skip-worktree"),
-    ] {
-        git_output(
-            &checkout,
-            &["update-index", flag, "--", "nested dir/file.txt"],
-            false,
-        )
-        .await?;
-        std::fs::write(checkout.join("nested dir/file.txt"), "hidden local edits\n")?;
-        assert!(remove(&source, &checkout).await.is_err(), "{flag}");
-        assert!(merge_back(&source, &checkout).await.is_err(), "{flag}");
-        assert_eq!(
-            std::fs::read_to_string(checkout.join("nested dir/file.txt"))?,
-            "hidden local edits\n"
-        );
-        git_output(
-            &checkout,
-            &["update-index", clear, "--", "nested dir/file.txt"],
-            false,
-        )
-        .await?;
-        std::fs::write(checkout.join("nested dir/file.txt"), "committed work\n")?;
-    }
+    assert_flagged_edits_retained(&source, &checkout).await?;
     assert!(remove(&checkout, &source).await.is_err());
     assert!(remove(&source, &source).await.is_err());
     git_output(
@@ -396,17 +375,55 @@ async fn merge_and_remove_preserve_local_and_unmerged_work_before_fast_forward()
     remove(&source.join("nested dir"), &checkout).await?;
     assert!(!checkout.exists());
 
-    let divergent = scratch.0.join("divergent");
-    create(&source, &divergent).await?;
+    assert_divergent_checkout_retained(&source, &scratch.0.join("divergent")).await
+}
+
+async fn assert_flagged_edits_retained(
+    source: &std::path::Path,
+    checkout: &std::path::Path,
+) -> TestResult {
+    for (flag, clear) in [
+        ("--assume-unchanged", "--no-assume-unchanged"),
+        ("--skip-worktree", "--no-skip-worktree"),
+    ] {
+        git_output(
+            checkout,
+            &["update-index", flag, "--", "nested dir/file.txt"],
+            false,
+        )
+        .await?;
+        std::fs::write(checkout.join("nested dir/file.txt"), "hidden local edits\n")?;
+        assert!(remove(source, checkout).await.is_err(), "{flag}");
+        assert!(merge_back(source, checkout).await.is_err(), "{flag}");
+        assert_eq!(
+            std::fs::read_to_string(checkout.join("nested dir/file.txt"))?,
+            "hidden local edits\n"
+        );
+        git_output(
+            checkout,
+            &["update-index", clear, "--", "nested dir/file.txt"],
+            false,
+        )
+        .await?;
+        std::fs::write(checkout.join("nested dir/file.txt"), "committed work\n")?;
+    }
+    Ok(())
+}
+
+async fn assert_divergent_checkout_retained(
+    source: &std::path::Path,
+    divergent: &std::path::Path,
+) -> TestResult {
+    create(source, divergent).await?;
     std::fs::write(source.join("source-only"), "source branch\n")?;
-    commit(&source).await?;
+    commit(source).await?;
     std::fs::write(divergent.join("checkout-only"), "unmerged branch\n")?;
-    commit(&divergent).await?;
-    let source_head = git_output(&source, &["rev-parse", "HEAD"], false).await?;
-    assert!(merge_back(&source, &divergent).await.is_err());
-    assert!(remove(&source, &divergent).await.is_err());
+    commit(divergent).await?;
+    let source_head = git_output(source, &["rev-parse", "HEAD"], false).await?;
+    assert!(merge_back(source, divergent).await.is_err());
+    assert!(remove(source, divergent).await.is_err());
     assert_eq!(
-        git_output(&source, &["rev-parse", "HEAD"], false).await?,
+        git_output(source, &["rev-parse", "HEAD"], false).await?,
         source_head
     );
     assert!(divergent.join("checkout-only").is_file());

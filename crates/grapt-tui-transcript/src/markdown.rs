@@ -26,6 +26,166 @@ struct Parsed {
     global: bool,
 }
 
+#[derive(Default)]
+struct BlockBoundary {
+    depth: usize,
+    source: usize,
+    row: usize,
+    global: bool,
+}
+
+impl BlockBoundary {
+    fn observe(&mut self, event: &Event<'_>, text: &str, start: usize, output: &EventRows) {
+        match event {
+            Event::Start(_) => {
+                if self.depth == 0 {
+                    // Pending output (for example a header-only table)
+                    // cannot be assigned to a retained row prefix yet.
+                    self.global |= !output.current.is_empty();
+                    // Content ranges can omit indentation. Restart at the
+                    // lexical line boundary so its block syntax survives.
+                    self.source = text[..start].rfind('\n').map_or(0, |newline| newline + 1);
+                    self.row = output.rows.len();
+                }
+                self.depth += 1;
+            }
+            Event::End(_) => self.depth = self.depth.saturating_sub(1),
+            Event::Rule if self.depth == 0 => {
+                self.global |= !output.current.is_empty();
+                self.source = text[..start].rfind('\n').map_or(0, |newline| newline + 1);
+                self.row = output.rows.len();
+            }
+            Event::Html(_) | Event::InlineHtml(_) => self.global = true,
+            _ => {}
+        }
+    }
+}
+
+struct EventRows {
+    rows: Vec<Line<'static>>,
+    current: Vec<Span<'static>>,
+    styles: Vec<ratatui::style::Style>,
+    code: Option<(String, String, bool)>,
+    width: u16,
+    palette: Palette,
+    highlight: bool,
+    leading_gap: bool,
+}
+
+impl EventRows {
+    fn push(
+        &mut self,
+        renderer: &Markdown,
+        event: Event<'_>,
+        text: &str,
+        range: std::ops::Range<usize>,
+    ) {
+        let style = self.styles.last().copied().unwrap_or_default();
+        match event {
+            Event::Start(Tag::CodeBlock(kind)) => {
+                flush(&mut self.current, &mut self.rows, self.width);
+                let complete = !matches!(&kind, CodeBlockKind::Fenced(_))
+                    || fence::OpenFence::detect(&text[range.clone()], range.end).is_none();
+                let language = match kind {
+                    CodeBlockKind::Fenced(s) => {
+                        s.split_whitespace().next().unwrap_or("").to_owned()
+                    }
+                    CodeBlockKind::Indented => String::new(),
+                };
+                self.code = Some((language, String::new(), complete));
+            }
+            Event::End(TagEnd::CodeBlock) => self.finish_code(renderer),
+            Event::Text(s) if self.code.is_some() => {
+                if let Some((_, source, _)) = &mut self.code {
+                    source.push_str(&s);
+                }
+            }
+            // A new paragraph starts after a
+            // pending block separator. Keep that row in the mutable tail,
+            // so suffix reparsing and height measurement see the same gap.
+            Event::Start(Tag::Paragraph) => {
+                let gap = self
+                    .rows
+                    .last()
+                    .map_or(self.leading_gap, |row| row.width() > 0);
+                if gap {
+                    self.rows.push(Line::default());
+                }
+            }
+            Event::Start(Tag::Heading { .. }) => {
+                flush(&mut self.current, &mut self.rows, self.width);
+                self.styles
+                    .push(style.fg(self.palette.accent).add_modifier(Modifier::BOLD));
+            }
+            Event::Start(Tag::Strong) => self.styles.push(style.add_modifier(Modifier::BOLD)),
+            Event::Start(Tag::Emphasis) => self.styles.push(style.add_modifier(Modifier::ITALIC)),
+            Event::Start(Tag::Strikethrough) => {
+                self.styles.push(style.add_modifier(Modifier::CROSSED_OUT))
+            }
+            Event::End(TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough) => {
+                self.styles.pop();
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                flush(&mut self.current, &mut self.rows, self.width);
+                self.styles.pop();
+            }
+            Event::Start(Tag::Item) => {
+                flush(&mut self.current, &mut self.rows, self.width);
+                self.current
+                    .push(Span::styled("  • ", style.fg(self.palette.accent)));
+            }
+            Event::End(TagEnd::Paragraph | TagEnd::Item) => {
+                flush(&mut self.current, &mut self.rows, self.width)
+            }
+            Event::End(TagEnd::TableRow) => {
+                if !self.current.is_empty() {
+                    self.rows.extend(wrap(
+                        vec![Line::from(std::mem::take(&mut self.current))],
+                        self.width,
+                    ));
+                }
+            }
+            Event::End(TagEnd::TableCell) => self
+                .current
+                .push(Span::styled(" │ ", style.fg(self.palette.muted))),
+            Event::Text(s) | Event::Html(s) | Event::InlineHtml(s) => {
+                self.current.push(Span::styled(s.into_string(), style))
+            }
+            Event::Code(s) => self.current.push(Span::styled(
+                s.into_string(),
+                style.fg(self.palette.accent).bg(self.palette.panel),
+            )),
+            Event::SoftBreak => self.current.push(Span::raw(" ")),
+            Event::HardBreak => flush(&mut self.current, &mut self.rows, self.width),
+            Event::Rule => {
+                flush(&mut self.current, &mut self.rows, self.width);
+                self.rows.push(Line::styled(
+                    "─".repeat(usize::from(self.width)),
+                    style.fg(self.palette.muted),
+                ));
+            }
+            Event::TaskListMarker(done) => {
+                self.current
+                    .push(Span::raw(if done { "[x] " } else { "[ ] " }))
+            }
+            _ => {}
+        }
+    }
+
+    fn finish_code(&mut self, renderer: &Markdown) {
+        if let Some((language, source, complete)) = self.code.take() {
+            renderer.code(
+                &language,
+                &source,
+                self.width,
+                self.palette,
+                &mut self.rows,
+                self.highlight && complete,
+            );
+        }
+    }
+}
+
 pub struct Markdown {
     highlighter: RefCell<crate::highlight::Highlighter>,
 }
@@ -100,7 +260,6 @@ impl Markdown {
         Incremental::height(self, text, width)
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn parse_blocks(
         &self,
         text: &str,
@@ -111,152 +270,35 @@ impl Markdown {
     ) -> Parsed {
         crate::profile::markdown(text.len(), highlight);
         let text = literal(text);
-        let mut rows = Vec::new();
-        let mut current = Vec::new();
-        let mut styles = vec![palette.normal()];
-        let mut code: Option<(String, String, bool)> = None;
         let parser = Parser::new_ext(
             &text,
             Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
         );
-        let mut global = parser.reference_definitions().iter().next().is_some();
-        let (mut depth, mut stable_source, mut stable_row) = (0usize, 0usize, 0usize);
+        let mut boundary = BlockBoundary {
+            global: parser.reference_definitions().iter().next().is_some(),
+            ..BlockBoundary::default()
+        };
+        let mut output = EventRows {
+            rows: Vec::new(),
+            current: Vec::new(),
+            styles: vec![palette.normal()],
+            code: None,
+            width,
+            palette,
+            highlight,
+            leading_gap,
+        };
         for (event, range) in parser.into_offset_iter() {
-            match &event {
-                Event::Start(_) => {
-                    if depth == 0 {
-                        // Pending output (for example a header-only table)
-                        // cannot be assigned to a retained row prefix yet.
-                        global |= !current.is_empty();
-                        // Content ranges can omit indentation. Restart at the
-                        // lexical line boundary so its block syntax survives.
-                        stable_source = text[..range.start]
-                            .rfind('\n')
-                            .map_or(0, |newline| newline + 1);
-                        stable_row = rows.len();
-                    }
-                    depth += 1;
-                }
-                Event::End(_) => depth = depth.saturating_sub(1),
-                Event::Rule if depth == 0 => {
-                    global |= !current.is_empty();
-                    stable_source = text[..range.start]
-                        .rfind('\n')
-                        .map_or(0, |newline| newline + 1);
-                    stable_row = rows.len();
-                }
-                Event::Html(_) | Event::InlineHtml(_) => global = true,
-                _ => {}
-            }
-            let style = styles.last().copied().unwrap_or_default();
-            match event {
-                Event::Start(Tag::CodeBlock(kind)) => {
-                    flush(&mut current, &mut rows, width);
-                    let complete = !matches!(&kind, CodeBlockKind::Fenced(_))
-                        || fence::OpenFence::detect(&text[range.clone()], range.end).is_none();
-                    let language = match kind {
-                        CodeBlockKind::Fenced(s) => {
-                            s.split_whitespace().next().unwrap_or("").to_owned()
-                        }
-                        CodeBlockKind::Indented => String::new(),
-                    };
-                    code = Some((language, String::new(), complete));
-                }
-                Event::End(TagEnd::CodeBlock) => {
-                    if let Some((language, source, complete)) = code.take() {
-                        self.code(
-                            &language,
-                            &source,
-                            width,
-                            palette,
-                            &mut rows,
-                            highlight && complete,
-                        );
-                    }
-                }
-                Event::Text(s) if code.is_some() => {
-                    if let Some((_, source, _)) = &mut code {
-                        source.push_str(&s);
-                    }
-                }
-                // A new paragraph starts after a
-                // pending block separator. Keep that row in the mutable tail,
-                // so suffix reparsing and height measurement see the same gap.
-                Event::Start(Tag::Paragraph) => {
-                    let gap = rows.last().map_or(leading_gap, |row| row.width() > 0);
-                    if gap {
-                        rows.push(Line::default());
-                    }
-                }
-                Event::Start(Tag::Heading { .. }) => {
-                    flush(&mut current, &mut rows, width);
-                    styles.push(style.fg(palette.accent).add_modifier(Modifier::BOLD));
-                }
-                Event::Start(Tag::Strong) => styles.push(style.add_modifier(Modifier::BOLD)),
-                Event::Start(Tag::Emphasis) => styles.push(style.add_modifier(Modifier::ITALIC)),
-                Event::Start(Tag::Strikethrough) => {
-                    styles.push(style.add_modifier(Modifier::CROSSED_OUT))
-                }
-                Event::End(TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough) => {
-                    styles.pop();
-                }
-                Event::End(TagEnd::Heading(_)) => {
-                    flush(&mut current, &mut rows, width);
-                    styles.pop();
-                }
-                Event::Start(Tag::Item) => {
-                    flush(&mut current, &mut rows, width);
-                    current.push(Span::styled("  • ", style.fg(palette.accent)));
-                }
-                Event::End(TagEnd::Paragraph | TagEnd::Item) => {
-                    flush(&mut current, &mut rows, width)
-                }
-                Event::End(TagEnd::TableRow) => {
-                    if !current.is_empty() {
-                        rows.extend(wrap(vec![Line::from(std::mem::take(&mut current))], width));
-                    }
-                }
-                Event::End(TagEnd::TableCell) => {
-                    current.push(Span::styled(" │ ", style.fg(palette.muted)))
-                }
-                Event::Text(s) | Event::Html(s) | Event::InlineHtml(s) => {
-                    current.push(Span::styled(s.into_string(), style))
-                }
-                Event::Code(s) => current.push(Span::styled(
-                    s.into_string(),
-                    style.fg(palette.accent).bg(palette.panel),
-                )),
-                Event::SoftBreak => current.push(Span::raw(" ")),
-                Event::HardBreak => flush(&mut current, &mut rows, width),
-                Event::Rule => {
-                    flush(&mut current, &mut rows, width);
-                    rows.push(Line::styled(
-                        "─".repeat(usize::from(width)),
-                        style.fg(palette.muted),
-                    ));
-                }
-                Event::TaskListMarker(done) => {
-                    current.push(Span::raw(if done { "[x] " } else { "[ ] " }))
-                }
-                _ => {}
-            }
+            boundary.observe(&event, &text, range.start, &output);
+            output.push(self, event, &text, range);
         }
-        if let Some((language, source, complete)) = code {
-            self.code(
-                &language,
-                &source,
-                width,
-                palette,
-                &mut rows,
-                highlight && complete,
-            );
-        }
-        flush(&mut current, &mut rows, width);
+        output.finish_code(self);
+        flush(&mut output.current, &mut output.rows, width);
         Parsed {
-            lines: rows,
-            stable_source,
-            stable_rows: stable_row,
-            global,
+            lines: output.rows,
+            stable_source: boundary.source,
+            stable_rows: boundary.row,
+            global: boundary.global,
         }
     }
 

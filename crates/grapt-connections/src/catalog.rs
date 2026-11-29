@@ -137,7 +137,6 @@ impl KeyProvider {
         Ok(Self::from_row(id, row))
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn from_row(id: &'static str, row: &'static Value) -> Option<Self> {
         if id == "amazon-bedrock" {
             return Some(Self {
@@ -204,6 +203,10 @@ impl KeyProvider {
                 },
             });
         }
+        Self::compatible_catalog_entry(id, row)
+    }
+
+    fn compatible_catalog_entry(id: &'static str, row: &'static Value) -> Option<Self> {
         let sdk = row["npm"].as_str()?;
         let compatible_base = match (id, sdk) {
             ("mistral", "@ai-sdk/mistral") => Some("https://api.mistral.ai/v1"),

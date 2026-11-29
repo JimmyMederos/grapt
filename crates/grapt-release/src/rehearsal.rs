@@ -218,7 +218,6 @@ pub fn rehearse(
     rehearse_with_write_hook(source, root, run_id, engine_version, clock, || Ok(()))
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn rehearse_with_write_hook(
     source: &Path,
     root: &Path,
@@ -287,151 +286,271 @@ fn rehearse_with_write_hook(
         journal.record(RehearsalPhase::SourceAudited, evidence.clone(), clock)?;
     }
 
-    let clone_snapshot = ensure_snapshot(
-        &source,
-        &clone_path,
-        &source_export,
-        "initial disposable clone",
-        !journal.has(RehearsalPhase::CloneCreated),
-        !resumed_after_source_audit || !clone_path.exists(),
-    );
-    let (clone_file_fingerprint, clone_export, clone_identity) = match clone_snapshot {
-        Ok(snapshot) => snapshot,
-        Err(RehearsalError::DomainMismatch { .. }) if journal.has(RehearsalPhase::CloneCreated) => {
-            return Err(RehearsalError::CandidateChanged);
-        }
-        Err(error) => return Err(error),
-    };
-    if !journal.has(RehearsalPhase::CloneCreated) {
-        evidence.clone_file_fingerprint = Some(clone_file_fingerprint.as_str().to_owned());
-        evidence.clone_domain_digest = Some(clone_export.digest_hex.clone());
-        journal.record(RehearsalPhase::CloneCreated, evidence.clone(), clock)?;
-    }
-
-    let (backup_file_fingerprint, backup_export, backup_identity) = ensure_snapshot(
-        &clone_path,
-        &backup_path,
-        &source_export,
-        "pre-mutation rollback backup",
-        !journal.has(RehearsalPhase::BackupVerified),
-        true,
-    )?;
-    if let Some(recorded) = &evidence.backup_file_fingerprint {
-        if recorded != backup_file_fingerprint.as_str() {
-            return Err(RehearsalError::SourceChanged);
-        }
-    }
-    if !journal.has(RehearsalPhase::BackupVerified) {
-        evidence.backup_file_fingerprint = Some(backup_file_fingerprint.as_str().to_owned());
-        evidence.backup_domain_digest = Some(backup_export.digest_hex.clone());
-        journal.record(RehearsalPhase::BackupVerified, evidence.clone(), clock)?;
-    }
-
-    revalidate_distinct_physical_files(&[&source_identity, &clone_identity, &backup_identity])?;
-    let candidate_authority =
-        BoundDatabaseFile::from_file(&clone_path, clone_identity.try_clone_file()?)?;
-    before_candidate_write()?;
-    migrate_or_reconcile(
-        &candidate_authority,
-        &clone_path,
-        &root,
-        engine_version,
+    let mut rehearsal = Rehearsal {
+        root,
+        source,
+        clone_path,
+        backup_path,
+        rollback_path,
+        source_identity,
+        source_file_fingerprint,
+        source_export,
+        journal,
+        evidence,
         clock,
-    )?;
-    if !journal.has(RehearsalPhase::Migrated) {
-        revalidate_distinct_physical_files(&[&source_identity, &clone_identity, &backup_identity])?;
-        before_candidate_write()?;
-        rebuild_permission_projections(
-            &candidate_authority,
-            &clone_path,
-            &backup_path,
-            engine_version,
-        )?;
-    }
-    let (_, observed_source_file_fingerprint) = fingerprint_file(&source)?;
-    let observed_source_connection = open_read_only(&source)?;
-    let observed_source_export = export_domain(&observed_source_connection)?;
-    drop(observed_source_connection);
-    if observed_source_file_fingerprint != source_file_fingerprint
-        || observed_source_export != source_export
-    {
-        return Err(RehearsalError::SourceChanged);
-    }
-    let (_, candidate_file_fingerprint) = fingerprint_file(&clone_path)?;
-    let candidate_connection = open_read_only(&clone_path)?;
-    let candidate_export = export_domain(&candidate_connection)?;
-    let applied_migrations = read_applied_migrations(&candidate_connection)?;
-    drop(candidate_connection);
-    if journal.has(RehearsalPhase::Migrated)
-        && (evidence.clone_file_fingerprint.as_deref() != Some(candidate_file_fingerprint.as_str())
-            || evidence.clone_domain_digest.as_deref()
-                != Some(candidate_export.digest_hex.as_str()))
-    {
-        return Err(RehearsalError::CandidateChanged);
-    }
-    if !journal.has(RehearsalPhase::Migrated) {
-        evidence.clone_file_fingerprint = Some(candidate_file_fingerprint.as_str().to_owned());
-        evidence.clone_domain_digest = Some(candidate_export.digest_hex.clone());
-        evidence.applied_migrations = applied_migrations
-            .iter()
-            .map(|migration| migration.as_str().to_owned())
-            .collect();
-        journal.record(RehearsalPhase::Migrated, evidence.clone(), clock)?;
-    }
-    compare_migrated_domain(&source_export, &candidate_export)?;
-    if !journal.has(RehearsalPhase::MigrationCompared) {
-        journal.record(RehearsalPhase::MigrationCompared, evidence.clone(), clock)?;
-    }
-
-    revalidate_distinct_physical_files(&[&source_identity, &clone_identity, &backup_identity])?;
-    let (rollback_file_fingerprint, rollback_export, rollback_identity) = ensure_snapshot(
-        &backup_path,
-        &rollback_path,
-        &source_export,
-        "rollback restore",
-        !journal.has(RehearsalPhase::RollbackRestored),
-        true,
-    )?;
-    revalidate_distinct_physical_files(&[
-        &source_identity,
-        &clone_identity,
-        &backup_identity,
-        &rollback_identity,
-    ])?;
-    if let Some(recorded) = &evidence.rollback_file_fingerprint {
-        if recorded != rollback_file_fingerprint.as_str() {
-            return Err(RehearsalError::SourceChanged);
-        }
-    }
-    if !journal.has(RehearsalPhase::RollbackRestored) {
-        evidence.rollback_file_fingerprint = Some(rollback_file_fingerprint.as_str().to_owned());
-        evidence.rollback_domain_digest = Some(rollback_export.digest_hex.clone());
-        journal.record(RehearsalPhase::RollbackRestored, evidence.clone(), clock)?;
-    }
-    compare_domain("rollback", &source_export, &rollback_export)?;
-    if !journal.has(RehearsalPhase::RollbackCompared) {
-        journal.record(RehearsalPhase::RollbackCompared, evidence.clone(), clock)?;
-    }
-    if !journal.has(RehearsalPhase::ReadyForHandoff) {
-        journal.record(RehearsalPhase::ReadyForHandoff, evidence.clone(), clock)?;
-    }
+    };
+    let copies = rehearsal.prepare_copies(resumed_after_source_audit)?;
+    let candidate =
+        rehearsal.migrate_candidate(&copies, engine_version, &mut before_candidate_write)?;
+    let (rollback_file_fingerprint, rollback_export) = rehearsal.restore_rollback(&copies)?;
 
     Ok(RehearsalReceipt {
-        root,
+        root: rehearsal.root,
         run_id,
-        source,
-        candidate: clone_path,
-        source_file_fingerprint,
+        source: rehearsal.source,
+        candidate: rehearsal.clone_path,
+        source_file_fingerprint: rehearsal.source_file_fingerprint,
         source_domain_fingerprint,
-        candidate_file_fingerprint,
-        candidate_domain_fingerprint: candidate_export.fingerprint()?,
+        candidate_file_fingerprint: candidate.file_fingerprint,
+        candidate_domain_fingerprint: candidate.export.fingerprint()?,
         rollback: RollbackReceipt {
-            path: rollback_path,
+            path: rehearsal.rollback_path,
             file_fingerprint: rollback_file_fingerprint,
             domain_fingerprint: rollback_export.fingerprint()?,
         },
-        applied_migrations,
+        applied_migrations: candidate.applied_migrations,
     })
+}
+
+struct Rehearsal<'a> {
+    root: PathBuf,
+    source: PathBuf,
+    clone_path: PathBuf,
+    backup_path: PathBuf,
+    rollback_path: PathBuf,
+    source_identity: PhysicalFileIdentity,
+    source_file_fingerprint: DatabaseFingerprint,
+    source_export: DomainExport,
+    journal: Journal,
+    evidence: CheckpointEvidence,
+    clock: &'a dyn ClockAuthority,
+}
+
+struct PreparedCopies {
+    clone_identity: PhysicalFileIdentity,
+    backup_identity: PhysicalFileIdentity,
+}
+
+struct CandidateObservation {
+    file_fingerprint: DatabaseFingerprint,
+    export: DomainExport,
+    applied_migrations: Vec<MigrationId>,
+}
+
+impl Rehearsal<'_> {
+    fn prepare_copies(
+        &mut self,
+        resumed_after_source_audit: bool,
+    ) -> Result<PreparedCopies, RehearsalError> {
+        let clone_snapshot = ensure_snapshot(
+            &self.source,
+            &self.clone_path,
+            &self.source_export,
+            "initial disposable clone",
+            !self.journal.has(RehearsalPhase::CloneCreated),
+            !resumed_after_source_audit || !self.clone_path.exists(),
+        );
+        let (clone_file_fingerprint, clone_export, clone_identity) = match clone_snapshot {
+            Ok(snapshot) => snapshot,
+            Err(RehearsalError::DomainMismatch { .. })
+                if self.journal.has(RehearsalPhase::CloneCreated) =>
+            {
+                return Err(RehearsalError::CandidateChanged);
+            }
+            Err(error) => return Err(error),
+        };
+        if !self.journal.has(RehearsalPhase::CloneCreated) {
+            self.evidence.clone_file_fingerprint = Some(clone_file_fingerprint.as_str().to_owned());
+            self.evidence.clone_domain_digest = Some(clone_export.digest_hex.clone());
+            self.journal.record(
+                RehearsalPhase::CloneCreated,
+                self.evidence.clone(),
+                self.clock,
+            )?;
+        }
+
+        let (backup_file_fingerprint, backup_export, backup_identity) = ensure_snapshot(
+            &self.clone_path,
+            &self.backup_path,
+            &self.source_export,
+            "pre-mutation rollback backup",
+            !self.journal.has(RehearsalPhase::BackupVerified),
+            true,
+        )?;
+        if let Some(recorded) = &self.evidence.backup_file_fingerprint {
+            if recorded != backup_file_fingerprint.as_str() {
+                return Err(RehearsalError::SourceChanged);
+            }
+        }
+        if !self.journal.has(RehearsalPhase::BackupVerified) {
+            self.evidence.backup_file_fingerprint =
+                Some(backup_file_fingerprint.as_str().to_owned());
+            self.evidence.backup_domain_digest = Some(backup_export.digest_hex.clone());
+            self.journal.record(
+                RehearsalPhase::BackupVerified,
+                self.evidence.clone(),
+                self.clock,
+            )?;
+        }
+
+        Ok(PreparedCopies {
+            clone_identity,
+            backup_identity,
+        })
+    }
+
+    fn migrate_candidate(
+        &mut self,
+        copies: &PreparedCopies,
+        engine_version: &str,
+        before_candidate_write: &mut impl FnMut() -> Result<(), RehearsalError>,
+    ) -> Result<CandidateObservation, RehearsalError> {
+        revalidate_distinct_physical_files(&[
+            &self.source_identity,
+            &copies.clone_identity,
+            &copies.backup_identity,
+        ])?;
+        let candidate_authority = BoundDatabaseFile::from_file(
+            &self.clone_path,
+            copies.clone_identity.try_clone_file()?,
+        )?;
+        before_candidate_write()?;
+        migrate_or_reconcile(
+            &candidate_authority,
+            &self.clone_path,
+            &self.root,
+            engine_version,
+            self.clock,
+        )?;
+        if !self.journal.has(RehearsalPhase::Migrated) {
+            revalidate_distinct_physical_files(&[
+                &self.source_identity,
+                &copies.clone_identity,
+                &copies.backup_identity,
+            ])?;
+            before_candidate_write()?;
+            rebuild_permission_projections(
+                &candidate_authority,
+                &self.clone_path,
+                &self.backup_path,
+                engine_version,
+            )?;
+        }
+        let (_, observed_source_file_fingerprint) = fingerprint_file(&self.source)?;
+        let observed_source_connection = open_read_only(&self.source)?;
+        let observed_source_export = export_domain(&observed_source_connection)?;
+        drop(observed_source_connection);
+        if observed_source_file_fingerprint != self.source_file_fingerprint
+            || observed_source_export != self.source_export
+        {
+            return Err(RehearsalError::SourceChanged);
+        }
+        let (_, candidate_file_fingerprint) = fingerprint_file(&self.clone_path)?;
+        let candidate_connection = open_read_only(&self.clone_path)?;
+        let candidate_export = export_domain(&candidate_connection)?;
+        let applied_migrations = read_applied_migrations(&candidate_connection)?;
+        drop(candidate_connection);
+        if self.journal.has(RehearsalPhase::Migrated)
+            && (self.evidence.clone_file_fingerprint.as_deref()
+                != Some(candidate_file_fingerprint.as_str())
+                || self.evidence.clone_domain_digest.as_deref()
+                    != Some(candidate_export.digest_hex.as_str()))
+        {
+            return Err(RehearsalError::CandidateChanged);
+        }
+        if !self.journal.has(RehearsalPhase::Migrated) {
+            self.evidence.clone_file_fingerprint =
+                Some(candidate_file_fingerprint.as_str().to_owned());
+            self.evidence.clone_domain_digest = Some(candidate_export.digest_hex.clone());
+            self.evidence.applied_migrations = applied_migrations
+                .iter()
+                .map(|migration| migration.as_str().to_owned())
+                .collect();
+            self.journal
+                .record(RehearsalPhase::Migrated, self.evidence.clone(), self.clock)?;
+        }
+        compare_migrated_domain(&self.source_export, &candidate_export)?;
+        if !self.journal.has(RehearsalPhase::MigrationCompared) {
+            self.journal.record(
+                RehearsalPhase::MigrationCompared,
+                self.evidence.clone(),
+                self.clock,
+            )?;
+        }
+
+        Ok(CandidateObservation {
+            file_fingerprint: candidate_file_fingerprint,
+            export: candidate_export,
+            applied_migrations,
+        })
+    }
+
+    fn restore_rollback(
+        &mut self,
+        copies: &PreparedCopies,
+    ) -> Result<(DatabaseFingerprint, DomainExport), RehearsalError> {
+        revalidate_distinct_physical_files(&[
+            &self.source_identity,
+            &copies.clone_identity,
+            &copies.backup_identity,
+        ])?;
+        let (rollback_file_fingerprint, rollback_export, rollback_identity) = ensure_snapshot(
+            &self.backup_path,
+            &self.rollback_path,
+            &self.source_export,
+            "rollback restore",
+            !self.journal.has(RehearsalPhase::RollbackRestored),
+            true,
+        )?;
+        revalidate_distinct_physical_files(&[
+            &self.source_identity,
+            &copies.clone_identity,
+            &copies.backup_identity,
+            &rollback_identity,
+        ])?;
+        if let Some(recorded) = &self.evidence.rollback_file_fingerprint {
+            if recorded != rollback_file_fingerprint.as_str() {
+                return Err(RehearsalError::SourceChanged);
+            }
+        }
+        if !self.journal.has(RehearsalPhase::RollbackRestored) {
+            self.evidence.rollback_file_fingerprint =
+                Some(rollback_file_fingerprint.as_str().to_owned());
+            self.evidence.rollback_domain_digest = Some(rollback_export.digest_hex.clone());
+            self.journal.record(
+                RehearsalPhase::RollbackRestored,
+                self.evidence.clone(),
+                self.clock,
+            )?;
+        }
+        compare_domain("rollback", &self.source_export, &rollback_export)?;
+        if !self.journal.has(RehearsalPhase::RollbackCompared) {
+            self.journal.record(
+                RehearsalPhase::RollbackCompared,
+                self.evidence.clone(),
+                self.clock,
+            )?;
+        }
+        if !self.journal.has(RehearsalPhase::ReadyForHandoff) {
+            self.journal.record(
+                RehearsalPhase::ReadyForHandoff,
+                self.evidence.clone(),
+                self.clock,
+            )?;
+        }
+
+        Ok((rollback_file_fingerprint, rollback_export))
+    }
 }
 
 fn normalized_destination(path: &Path) -> Result<PathBuf, RehearsalError> {

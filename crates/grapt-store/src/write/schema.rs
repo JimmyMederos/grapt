@@ -284,11 +284,78 @@ impl EventStore {
     /// schema probe's rows, written inside savepoints that are always rolled
     /// back. `stamp_and_prepare` needs that count to tell a preparation that
     /// changed nothing durable from one that did.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(super) fn ensure_schema(
         conn: &rusqlite::Transaction<'_>,
         budget: &crate::session_list::DeferredVmBudget,
     ) -> Result<u64, rusqlite::Error> {
+        Self::create_fact_and_operational_tables(conn)?;
+        // CREATE IF NOT EXISTS silently accepts a preexisting INCOMPATIBLE
+        // table; verify the shape so an alien schema refuses the open inside
+        // the same transaction (review round 2, item E). The fencing columns
+        // are required here too, so a database written under the pre-fencing
+        // shape refuses to open rather than silently appending unfenced rows.
+        //
+        // The ORDER here is load-bearing. Two later statements also name the
+        // fencing columns — the unique index over
+        // `(aggregate_family, aggregate_id, seq)` and the trigger's
+        // `NEW.writer_epoch` — so on a pre-fencing table SQLite would refuse
+        // one of those first and the refusal would describe an index or a
+        // trigger rather than the missing column. Three mechanisms reaching
+        // the same verdict for different reasons is exactly how a witness ends
+        // up passing for the wrong reason, so the shape is verified before
+        // anything is built on top of it, and the witness asserts its message.
+        Self::verify_fact_log_columns(conn)?;
+        Self::verify_operational_columns(conn)?;
+        // Coverage seeding reads receipt columns only after their shape is proven.
+        crate::provider_attempt_accounting::ensure_schema(conn)?;
+        Self::verify_columns(
+            conn,
+            "provider_attempt_accounting",
+            &["attempt_id", "session_id", "record_bytes"],
+        )?;
+        Self::verify_columns(
+            conn,
+            "provider_attempt_coverage",
+            &["session_id", "complete"],
+        )?;
+        // Only now may the page-read index name those columns; on an alien
+        // namesake the check above got first refusal.
+        crate::retired_campaign::ensure_indexes(conn)?;
+        crate::mailbox::ensure_indexes(conn)?;
+        crate::attempt_receipt::ensure_index(conn)?;
+        crate::provider_attempt_accounting::ensure_index(conn)?;
+        // Column PRESENCE is all the check above can see. `PRAGMA table_info`
+        // reports names, declared types, notnull and pk — it cannot report a
+        // CHECK constraint at all, and it must NOT be used to pre-refuse the
+        // tagged union's payload nullability either, or the arm that is
+        // supposed to attribute an old `data TEXT NOT NULL` table would never
+        // be reached and the refusal would be recorded against the wrong
+        // mechanism. The semantic probe below is the SOLE carrier for
+        // data-nullability and family-shape CHECK behaviour.
+        let probe_start = conn.total_changes();
+        Self::probe_target_shape(conn)?;
+        let rolled_back = conn.total_changes() - probe_start;
+        // Session-list persistence is raw store schema only; `grapt-session`
+        // remains the semantic owner. A legacy `session` table without this
+        // projection is refused here and must pass through ProductionMigrations
+        // rather than open an `empty-rust-store` projection over legacy rows.
+        //
+        // It runs AFTER the fact-log shape checks above, and the order is
+        // load-bearing for the same reason theirs is. A pre-fencing or alien
+        // event/watermark table is very often accompanied by a legacy `session`
+        // table — that pairing IS what an oracle-era database looks like —
+        // so a session-list refusal placed earlier would answer first and every
+        // one of those column checks would be recorded as enforced while never
+        // being reached. The fact log proves its own shape first; only then is
+        // the projection built on top of it judged.
+        crate::session_list::ensure_schema(conn, budget)?;
+        Self::install_fact_guards_and_auxiliary_tables(conn)?;
+        Ok(rolled_back)
+    }
+
+    fn create_fact_and_operational_tables(
+        conn: &rusqlite::Transaction<'_>,
+    ) -> Result<(), rusqlite::Error> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS event_sequence (
                 aggregate_family TEXT NOT NULL,
@@ -370,21 +437,10 @@ impl EventStore {
         // to skip the row or to keep the debt in memory, and both are exactly
         // what R2C5I ruling 5 forbids.
         crate::attempt_receipt::ensure_quarantine_schema(conn)?;
-        // CREATE IF NOT EXISTS silently accepts a preexisting INCOMPATIBLE
-        // table; verify the shape so an alien schema refuses the open inside
-        // the same transaction (review round 2, item E). The fencing columns
-        // are required here too, so a database written under the pre-fencing
-        // shape refuses to open rather than silently appending unfenced rows.
-        //
-        // The ORDER here is load-bearing. Two later statements also name the
-        // fencing columns — the unique index over
-        // `(aggregate_family, aggregate_id, seq)` and the trigger's
-        // `NEW.writer_epoch` — so on a pre-fencing table SQLite would refuse
-        // one of those first and the refusal would describe an index or a
-        // trigger rather than the missing column. Three mechanisms reaching
-        // the same verdict for different reasons is exactly how a witness ends
-        // up passing for the wrong reason, so the shape is verified before
-        // anything is built on top of it, and the witness asserts its message.
+        Ok(())
+    }
+
+    fn verify_fact_log_columns(conn: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
         Self::verify_columns(
             conn,
             "event_sequence",
@@ -416,6 +472,10 @@ impl EventStore {
                 "campaign_transition_id",
             ],
         )?;
+        Ok(())
+    }
+
+    fn verify_operational_columns(conn: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
         // CREATE IF NOT EXISTS honours a wrong-shaped namesake silently, and
         // the graph records a live hazard of exactly that class for the legacy
         // event indexes — so the new table's shape is asserted rather than
@@ -495,49 +555,12 @@ impl EventStore {
                 "detected_epoch",
             ],
         )?;
-        // Coverage seeding reads receipt columns only after their shape is proven.
-        crate::provider_attempt_accounting::ensure_schema(conn)?;
-        Self::verify_columns(
-            conn,
-            "provider_attempt_accounting",
-            &["attempt_id", "session_id", "record_bytes"],
-        )?;
-        Self::verify_columns(
-            conn,
-            "provider_attempt_coverage",
-            &["session_id", "complete"],
-        )?;
-        // Only now may the page-read index name those columns; on an alien
-        // namesake the check above got first refusal.
-        crate::retired_campaign::ensure_indexes(conn)?;
-        crate::mailbox::ensure_indexes(conn)?;
-        crate::attempt_receipt::ensure_index(conn)?;
-        crate::provider_attempt_accounting::ensure_index(conn)?;
-        // Column PRESENCE is all the check above can see. `PRAGMA table_info`
-        // reports names, declared types, notnull and pk — it cannot report a
-        // CHECK constraint at all, and it must NOT be used to pre-refuse the
-        // tagged union's payload nullability either, or the arm that is
-        // supposed to attribute an old `data TEXT NOT NULL` table would never
-        // be reached and the refusal would be recorded against the wrong
-        // mechanism. The semantic probe below is the SOLE carrier for
-        // data-nullability and family-shape CHECK behaviour.
-        let probe_start = conn.total_changes();
-        Self::probe_target_shape(conn)?;
-        let rolled_back = conn.total_changes() - probe_start;
-        // Session-list persistence is raw store schema only; `grapt-session`
-        // remains the semantic owner. A legacy `session` table without this
-        // projection is refused here and must pass through ProductionMigrations
-        // rather than open an `empty-rust-store` projection over legacy rows.
-        //
-        // It runs AFTER the fact-log shape checks above, and the order is
-        // load-bearing for the same reason theirs is. A pre-fencing or alien
-        // event/watermark table is very often accompanied by a legacy `session`
-        // table — that pairing IS what an oracle-era database looks like —
-        // so a session-list refusal placed earlier would answer first and every
-        // one of those column checks would be recorded as enforced while never
-        // being reached. The fact log proves its own shape first; only then is
-        // the projection built on top of it judged.
-        crate::session_list::ensure_schema(conn, budget)?;
+        Ok(())
+    }
+
+    fn install_fact_guards_and_auxiliary_tables(
+        conn: &rusqlite::Transaction<'_>,
+    ) -> Result<(), rusqlite::Error> {
         // The no-new-v1 gate, enforced by SQLite rather than by convention.
         //
         // `writer_epoch IS NULL` is exactly `EventFencing::LegacyUnfenced`, and
@@ -585,7 +608,7 @@ impl EventStore {
         crate::permission_revocation::ensure_schema(conn)?;
         crate::plugin_compatibility::ensure_schema(conn)?;
         crate::mcp_credential::ensure_schema(conn)?;
-        Ok(rolled_back)
+        Ok(())
     }
 
     /// The reserved identity every schema-probe row is written under.

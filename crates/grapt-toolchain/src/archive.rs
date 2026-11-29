@@ -61,7 +61,6 @@ impl DecodedArchive {
 }
 
 /// Decode an uncompressed ustar stream under the declared bounds.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub fn decode_tar(bytes: &[u8]) -> Result<DecodedArchive, Refusal> {
     let truncated = |what: &'static str| Refusal::new(RefusalReason::ArchiveTruncated, what);
     let malformed = |what: &'static str| Refusal::new(RefusalReason::ArchiveMalformed, what);
@@ -97,44 +96,11 @@ pub fn decode_tar(bytes: &[u8]) -> Result<DecodedArchive, Refusal> {
             terminated = true;
             break;
         }
-        let name = c_string(header, 0, 100)
-            .ok_or_else(|| malformed("the entry name is not NUL-terminated"))?;
-        let prefix = c_string(header, 345, 155).unwrap_or_default();
-        let size =
-            octal_field(header, 124, 8).ok_or_else(|| malformed("the entry size is not octal"))?;
-        let size = usize::try_from(size)
-            .map_err(|_| malformed("the entry size overflows the address space"))?;
-        let declared_checksum = octal_field(header, 140, 8)
-            .ok_or_else(|| malformed("the header checksum is not octal"))?;
-        let mut sum = 0u64;
-        for (index, byte) in header.iter().enumerate() {
-            // The declared checksum is spelled with the field read as spaces.
-            sum += if (140..148).contains(&index) {
-                0x20
-            } else {
-                u64::from(*byte)
-            };
-        }
-        if declared_checksum != sum {
-            return Err(malformed("the header checksum does not verify"));
-        }
-        if &header[257..263] != b"ustar\0" {
-            return Err(malformed("the header is not ustar"));
-        }
-        if &header[263..265] != b"00" {
-            return Err(malformed("the ustar version is not 00"));
-        }
-        let typeflag = header[148];
-        let full_name = if prefix.is_empty() {
-            name.to_owned()
-        } else if name.is_empty() {
-            return Err(malformed("an entry carries a prefix but no name"));
-        } else {
-            format!("{prefix}/{name}")
-        };
-        let validated = validate_name(&full_name).ok_or_else(|| {
-            unsafe_entry("the entry path is absolute, carries a dot segment, or exceeds a bound")
-        })?;
+        let TarHeader {
+            name: validated,
+            size,
+            typeflag,
+        } = decode_header(header)?;
         if !names.insert(validated.clone()) {
             return Err(unsafe_entry("the archive carries a duplicate entry path"));
         }
@@ -181,6 +147,60 @@ pub fn decode_tar(bytes: &[u8]) -> Result<DecodedArchive, Refusal> {
         ));
     }
     Ok(DecodedArchive { entries })
+}
+
+struct TarHeader {
+    name: String,
+    size: usize,
+    typeflag: u8,
+}
+
+fn decode_header(header: &[u8]) -> Result<TarHeader, Refusal> {
+    let malformed = |what: &'static str| Refusal::new(RefusalReason::ArchiveMalformed, what);
+    let unsafe_entry = |what: &'static str| Refusal::new(RefusalReason::ArchiveUnsafeEntry, what);
+    let name = c_string(header, 0, 100)
+        .ok_or_else(|| malformed("the entry name is not NUL-terminated"))?;
+    let prefix = c_string(header, 345, 155).unwrap_or_default();
+    let size =
+        octal_field(header, 124, 8).ok_or_else(|| malformed("the entry size is not octal"))?;
+    let size = usize::try_from(size)
+        .map_err(|_| malformed("the entry size overflows the address space"))?;
+    let declared_checksum =
+        octal_field(header, 140, 8).ok_or_else(|| malformed("the header checksum is not octal"))?;
+    let mut sum = 0u64;
+    for (index, byte) in header.iter().enumerate() {
+        // The declared checksum is spelled with the field read as spaces.
+        sum += if (140..148).contains(&index) {
+            0x20
+        } else {
+            u64::from(*byte)
+        };
+    }
+    if declared_checksum != sum {
+        return Err(malformed("the header checksum does not verify"));
+    }
+    if &header[257..263] != b"ustar\0" {
+        return Err(malformed("the header is not ustar"));
+    }
+    if &header[263..265] != b"00" {
+        return Err(malformed("the ustar version is not 00"));
+    }
+    let typeflag = header[148];
+    let full_name = if prefix.is_empty() {
+        name.to_owned()
+    } else if name.is_empty() {
+        return Err(malformed("an entry carries a prefix but no name"));
+    } else {
+        format!("{prefix}/{name}")
+    };
+    let validated = validate_name(&full_name).ok_or_else(|| {
+        unsafe_entry("the entry path is absolute, carries a dot segment, or exceeds a bound")
+    })?;
+    Ok(TarHeader {
+        name: validated,
+        size,
+        typeflag,
+    })
 }
 
 /// The admitted entry path shape: relative, '/'-separated, no dot segments,

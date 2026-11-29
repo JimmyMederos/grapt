@@ -270,55 +270,11 @@ fn a_literal_port_is_refused_at_every_related_position() {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn a_hostile_bind_plan_or_nested_value_is_refused() {
     let scenarios = parse_or_panic(&manifest_fixture());
     let good = actions_fixture();
 
-    let cases = [
-        (
-            "a plan host the scenario never binds",
-            corrupt(
-                &good,
-                &format!(r#""host":{{"literal":"{}"}}"#, support::LOOPBACK),
-                r#""host":{"literal":"203.0.113.9"}"#,
-            ),
-        ),
-        (
-            "a plan host carrying both shapes at once",
-            corrupt(
-                &good,
-                &format!(r#""host":{{"literal":"{}"}}"#, support::LOOPBACK),
-                &format!(
-                    r#""host":{{"literal":"{}","name":"wide.test"}}"#,
-                    support::LOOPBACK
-                ),
-            ),
-        ),
-        (
-            "a plan host resolved by name where a literal is admitted",
-            corrupt(
-                &good,
-                &format!(r#""host":{{"literal":"{}"}}"#, support::LOOPBACK),
-                r#""host":{"name":"wide.test"}"#,
-            ),
-        ),
-        (
-            "a fixed port of zero",
-            corrupt(
-                &good,
-                &format!(r#""port":{{"fixed":"{FIXTURE_PORT}"}}"#),
-                r#""port":{"fixed":0}"#,
-            ),
-        ),
-        (
-            "an invented bare port intent",
-            corrupt(&good, r#""port":"ephemeral""#, r#""port":"whatever""#),
-        ),
-        (
-            "a resolution bound of zero",
-            corrupt(&good, r#""resolution_bound":4"#, r#""resolution_bound":0"#),
-        ),
+    let cases = hostile_bind_plans(&good).into_iter().chain([
         (
             "an observation claiming a zero observed port",
             corrupt(
@@ -398,7 +354,7 @@ fn a_hostile_bind_plan_or_nested_value_is_refused() {
                 support::OWNED_SCENARIOS[2].id
             ),
         ),
-    ];
+    ]);
 
     for (label, src) in cases {
         assert!(
@@ -406,6 +362,54 @@ fn a_hostile_bind_plan_or_nested_value_is_refused() {
             "an action log with {label} must be refused"
         );
     }
+}
+
+fn hostile_bind_plans(good: &str) -> [(&'static str, String); 6] {
+    [
+        (
+            "a plan host the scenario never binds",
+            corrupt(
+                good,
+                &format!(r#""host":{{"literal":"{}"}}"#, support::LOOPBACK),
+                r#""host":{"literal":"203.0.113.9"}"#,
+            ),
+        ),
+        (
+            "a plan host carrying both shapes at once",
+            corrupt(
+                good,
+                &format!(r#""host":{{"literal":"{}"}}"#, support::LOOPBACK),
+                &format!(
+                    r#""host":{{"literal":"{}","name":"wide.test"}}"#,
+                    support::LOOPBACK
+                ),
+            ),
+        ),
+        (
+            "a plan host resolved by name where a literal is admitted",
+            corrupt(
+                good,
+                &format!(r#""host":{{"literal":"{}"}}"#, support::LOOPBACK),
+                r#""host":{"name":"wide.test"}"#,
+            ),
+        ),
+        (
+            "a fixed port of zero",
+            corrupt(
+                good,
+                &format!(r#""port":{{"fixed":"{FIXTURE_PORT}"}}"#),
+                r#""port":{"fixed":0}"#,
+            ),
+        ),
+        (
+            "an invented bare port intent",
+            corrupt(good, r#""port":"ephemeral""#, r#""port":"whatever""#),
+        ),
+        (
+            "a resolution bound of zero",
+            corrupt(good, r#""resolution_bound":4"#, r#""resolution_bound":0"#),
+        ),
+    ]
 }
 
 #[test]

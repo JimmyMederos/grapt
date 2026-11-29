@@ -116,7 +116,6 @@ impl MailPageRecorded {
         }
         value
     }
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn decode(value: &Value) -> Result<Self, String> {
         exact(
             value,
@@ -178,28 +177,7 @@ impl MailPageRecorded {
                     .map_err(|e| e.to_string())?,
             });
         }
-        let mut gaps = Vec::new();
-        for v in array(value, "integrity_gaps")? {
-            exact(v, &["indexed_label", "byte_range", "cause", "position"])?;
-            let id = if v["indexed_label"].is_null() {
-                None
-            } else {
-                Some(
-                    RefusedIndexId::new(text(v, "indexed_label")?.to_owned())
-                        .map_err(|e| e.to_string())?,
-                )
-            };
-            let range = v["byte_range"]
-                .as_array()
-                .filter(|a| a.len() == 2)
-                .ok_or("gap range")?;
-            let start = range[0].as_u64().ok_or("gap start")?;
-            let end = range[1].as_u64().ok_or("gap end")?;
-            let reason = RefusedRowReason::parse(text(v, "cause")?).ok_or("gap cause")?;
-            let cursor =
-                ExclusiveSourceCursor::try_new(text(v, "position")?).map_err(|e| e.to_string())?;
-            gaps.push(RefusedMailRow::new(id, start, end, reason, cursor).ok_or("gap bounds")?);
-        }
+        let gaps = decode_integrity_gaps(value)?;
         let mut failures = Vec::new();
         if value.get("decode_failures").is_some() {
             let rows = array(value, "decode_failures")?;
@@ -222,6 +200,31 @@ impl MailPageRecorded {
         }
         Self::new_with_decode_failures(stream, previous, checkpoint, messages, gaps, failures)
     }
+}
+fn decode_integrity_gaps(value: &Value) -> Result<Vec<RefusedMailRow>, String> {
+    let mut gaps = Vec::new();
+    for v in array(value, "integrity_gaps")? {
+        exact(v, &["indexed_label", "byte_range", "cause", "position"])?;
+        let id = if v["indexed_label"].is_null() {
+            None
+        } else {
+            Some(
+                RefusedIndexId::new(text(v, "indexed_label")?.to_owned())
+                    .map_err(|e| e.to_string())?,
+            )
+        };
+        let range = v["byte_range"]
+            .as_array()
+            .filter(|a| a.len() == 2)
+            .ok_or("gap range")?;
+        let start = range[0].as_u64().ok_or("gap start")?;
+        let end = range[1].as_u64().ok_or("gap end")?;
+        let reason = RefusedRowReason::parse(text(v, "cause")?).ok_or("gap cause")?;
+        let cursor =
+            ExclusiveSourceCursor::try_new(text(v, "position")?).map_err(|e| e.to_string())?;
+        gaps.push(RefusedMailRow::new(id, start, end, reason, cursor).ok_or("gap bounds")?);
+    }
+    Ok(gaps)
 }
 fn exact(value: &Value, fields: &[&str]) -> Result<(), String> {
     let object = value.as_object().ok_or("mail progress object")?;

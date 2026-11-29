@@ -78,96 +78,12 @@ fn require_nonempty_string_array(object: &Value, key: &str, context: &str) -> Re
 
 /// Validates the manifest as a closed `grapt-location-acceptance-corpus/v1`
 /// document and returns its scenarios in declared order.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn parse_manifest(src: &str) -> Result<Vec<Scenario>, String> {
     let root: Value = match serde_json::from_str(src) {
         Ok(value) => value,
         Err(error) => return Err(format!("manifest is not valid JSON: {error}")),
     };
-    if !root.is_object() {
-        return Err("manifest is not a JSON object".to_owned());
-    }
-
-    // The closed key set. `scenarios` is checked separately so the shared helper
-    // can also serve the nested objects.
-    let mut allowed: Vec<&str> = support::MANIFEST_KEYS.to_vec();
-    allowed.push("scenarios");
-    require_closed_keys(
-        &root,
-        &allowed,
-        &support::MANIFEST_FORBIDDEN_KEYS,
-        "manifest",
-    )?;
-
-    // The identity pins. These are exact values, not shapes: R1's first
-    // counterexample renamed the contract to `fabricated-corpus-contract/v999`
-    // and stayed green because only nonemptiness was required.
-    require_exact(&root, "contract", support::CORPUS_CONTRACT, "manifest")?;
-    require_exact(&root, "id", support::CORPUS_ID, "manifest")?;
-    require_exact(&root, "lane", support::CORPUS_LANE, "manifest")?;
-    require_exact(
-        &root,
-        "owning_crate",
-        support::CORPUS_OWNING_CRATE,
-        "manifest",
-    )?;
-    require_str(&root, "title", "manifest")?;
-    require_str(&root, "contract_note", "manifest")?;
-    require_str(&root, "law_pack_note", "manifest")?;
-
-    // `schema_version` must be the exact number, not a string that looks like it.
-    match root.get("schema_version") {
-        Some(Value::Number(value)) if value.as_u64() == Some(support::CORPUS_SCHEMA_VERSION) => {}
-        Some(Value::Number(value)) => {
-            return Err(format!(
-                "manifest: `schema_version` is {value}, but this corpus is version {}",
-                support::CORPUS_SCHEMA_VERSION
-            ))
-        }
-        Some(_) => return Err("manifest: `schema_version` is not a number".to_owned()),
-        None => return Err("manifest: `schema_version` is missing".to_owned()),
-    }
-
-    let law = require_object(&root, "law_conformance", "manifest")?;
-    require_closed_keys(
-        law,
-        &support::LAW_CONFORMANCE_KEYS,
-        &["oracle_commit", "parity", "captured_at"],
-        "manifest law_conformance",
-    )?;
-    for key in support::LAW_CONFORMANCE_KEYS {
-        require_str(law, key, "manifest law_conformance")?;
-    }
-
-    let scope = require_object(&root, "scope", "manifest")?;
-    require_closed_keys(scope, &support::SCOPE_KEYS, &[], "manifest scope")?;
-    for key in support::SCOPE_KEYS {
-        require_nonempty_string_array(scope, key, "manifest scope")?;
-    }
-
-    let determinism = require_object(&root, "determinism", "manifest")?;
-    require_closed_keys(
-        determinism,
-        &support::DETERMINISM_KEYS,
-        &[],
-        "manifest determinism",
-    )?;
-    for key in support::DETERMINISM_KEYS {
-        require_str(determinism, key, "manifest determinism")?;
-    }
-
-    let contracts = require_object(&root, "record_contracts", "manifest")?;
-    require_closed_keys(contracts, &["actions"], &[], "manifest record_contracts")?;
-    require_str(contracts, "actions", "manifest record_contracts")?;
-
-    let paths = require_object(&root, "paths", "manifest")?;
-    require_closed_keys(paths, &["actions"], &[], "manifest paths")?;
-    require_exact(
-        paths,
-        "actions",
-        support::CORPUS_ACTIONS_PATH,
-        "manifest paths",
-    )?;
+    validate_manifest_header(&root)?;
 
     let rows = match root.get("scenarios") {
         Some(Value::Array(rows)) if !rows.is_empty() => rows,
@@ -198,6 +114,95 @@ pub(super) fn parse_manifest(src: &str) -> Result<Vec<Scenario>, String> {
         });
     }
     Ok(scenarios)
+}
+
+fn validate_manifest_header(root: &Value) -> Result<(), String> {
+    if !root.is_object() {
+        return Err("manifest is not a JSON object".to_owned());
+    }
+
+    // The closed key set. `scenarios` is checked separately so the shared helper
+    // can also serve the nested objects.
+    let mut allowed: Vec<&str> = support::MANIFEST_KEYS.to_vec();
+    allowed.push("scenarios");
+    require_closed_keys(
+        root,
+        &allowed,
+        &support::MANIFEST_FORBIDDEN_KEYS,
+        "manifest",
+    )?;
+
+    // The identity pins. These are exact values, not shapes: R1's first
+    // counterexample renamed the contract to `fabricated-corpus-contract/v999`
+    // and stayed green because only nonemptiness was required.
+    require_exact(root, "contract", support::CORPUS_CONTRACT, "manifest")?;
+    require_exact(root, "id", support::CORPUS_ID, "manifest")?;
+    require_exact(root, "lane", support::CORPUS_LANE, "manifest")?;
+    require_exact(
+        root,
+        "owning_crate",
+        support::CORPUS_OWNING_CRATE,
+        "manifest",
+    )?;
+    require_str(root, "title", "manifest")?;
+    require_str(root, "contract_note", "manifest")?;
+    require_str(root, "law_pack_note", "manifest")?;
+
+    // `schema_version` must be the exact number, not a string that looks like it.
+    match root.get("schema_version") {
+        Some(Value::Number(value)) if value.as_u64() == Some(support::CORPUS_SCHEMA_VERSION) => {}
+        Some(Value::Number(value)) => {
+            return Err(format!(
+                "manifest: `schema_version` is {value}, but this corpus is version {}",
+                support::CORPUS_SCHEMA_VERSION
+            ))
+        }
+        Some(_) => return Err("manifest: `schema_version` is not a number".to_owned()),
+        None => return Err("manifest: `schema_version` is missing".to_owned()),
+    }
+
+    let law = require_object(root, "law_conformance", "manifest")?;
+    require_closed_keys(
+        law,
+        &support::LAW_CONFORMANCE_KEYS,
+        &["oracle_commit", "parity", "captured_at"],
+        "manifest law_conformance",
+    )?;
+    for key in support::LAW_CONFORMANCE_KEYS {
+        require_str(law, key, "manifest law_conformance")?;
+    }
+
+    let scope = require_object(root, "scope", "manifest")?;
+    require_closed_keys(scope, &support::SCOPE_KEYS, &[], "manifest scope")?;
+    for key in support::SCOPE_KEYS {
+        require_nonempty_string_array(scope, key, "manifest scope")?;
+    }
+
+    let determinism = require_object(root, "determinism", "manifest")?;
+    require_closed_keys(
+        determinism,
+        &support::DETERMINISM_KEYS,
+        &[],
+        "manifest determinism",
+    )?;
+    for key in support::DETERMINISM_KEYS {
+        require_str(determinism, key, "manifest determinism")?;
+    }
+
+    let contracts = require_object(root, "record_contracts", "manifest")?;
+    require_closed_keys(contracts, &["actions"], &[], "manifest record_contracts")?;
+    require_str(contracts, "actions", "manifest record_contracts")?;
+
+    let paths = require_object(root, "paths", "manifest")?;
+    require_closed_keys(paths, &["actions"], &[], "manifest paths")?;
+    require_exact(
+        paths,
+        "actions",
+        support::CORPUS_ACTIONS_PATH,
+        "manifest paths",
+    )?;
+
+    Ok(())
 }
 
 /// Binds every scenario to the compiled integration-test target and the exact

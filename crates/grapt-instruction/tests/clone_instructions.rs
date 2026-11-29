@@ -15,43 +15,12 @@ mod evidence;
 
 #[test]
 #[ignore = "evidence-bearing: needs the frozen clone; run with --include-ignored on the evidence machine"]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn blob_addressing_and_delta_fold_hold_on_real_data() -> Result<(), Box<dyn std::error::Error>> {
     let path = evidence::frozen_clone();
     let conn =
         rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
 
-    // 1. Three-way content-address classification.
-    let mut raw = 0u64;
-    let mut canonical = 0u64;
-    let mut violations = 0u64;
-    let mut blob_hashes: HashSet<InstructionHash> = HashSet::new();
-    {
-        let mut stmt = conn.prepare("SELECT hash, value FROM instruction_blob")?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            let hash: String = row.get(0)?;
-            let value: String = row.get(1)?;
-            let hash: InstructionHash = hash.parse()?;
-            match classify_blob(hash, &value) {
-                BlobAddressing::RawUtf8 => raw += 1,
-                BlobAddressing::CanonicalJson => canonical += 1,
-                BlobAddressing::Violation => violations += 1,
-            }
-            blob_hashes.insert(hash);
-        }
-    }
-    eprintln!("BLOBS: raw={raw} canonical={canonical} violations={violations}");
-    assert_eq!(raw + canonical + violations, 309);
-    assert_eq!(raw, 283);
-    assert_eq!(
-        canonical, 26,
-        "ALL structured values hash over canonical bytes"
-    );
-    assert_eq!(
-        violations, 0,
-        "the content-address law is clean on real data"
-    );
+    let blob_hashes = assert_blob_addresses(&conn)?;
 
     // 2. delta referential integrity + fold vs instruction_state.
     let log = grapt_store::EventLog::open_read_only(&path)?;
@@ -143,4 +112,42 @@ fn blob_addressing_and_delta_fold_hold_on_real_data() -> Result<(), Box<dyn std:
         "all frozen instruction entries satisfy the strict Rust union"
     );
     Ok(())
+}
+
+fn assert_blob_addresses(
+    conn: &rusqlite::Connection,
+) -> Result<HashSet<InstructionHash>, Box<dyn std::error::Error>> {
+    // 1. Three-way content-address classification.
+    let mut raw = 0u64;
+    let mut canonical = 0u64;
+    let mut violations = 0u64;
+    let mut blob_hashes: HashSet<InstructionHash> = HashSet::new();
+    {
+        let mut stmt = conn.prepare("SELECT hash, value FROM instruction_blob")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let hash: String = row.get(0)?;
+            let value: String = row.get(1)?;
+            let hash: InstructionHash = hash.parse()?;
+            match classify_blob(hash, &value) {
+                BlobAddressing::RawUtf8 => raw += 1,
+                BlobAddressing::CanonicalJson => canonical += 1,
+                BlobAddressing::Violation => violations += 1,
+            }
+            blob_hashes.insert(hash);
+        }
+    }
+    eprintln!("BLOBS: raw={raw} canonical={canonical} violations={violations}");
+    assert_eq!(raw + canonical + violations, 309);
+    assert_eq!(raw, 283);
+    assert_eq!(
+        canonical, 26,
+        "ALL structured values hash over canonical bytes"
+    );
+    assert_eq!(
+        violations, 0,
+        "the content-address law is clean on real data"
+    );
+
+    Ok(blob_hashes)
 }
