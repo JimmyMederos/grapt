@@ -15,20 +15,14 @@ pub(super) struct Script {
     open_sse_chunks: Option<Vec<String>>,
     deferred_sse: Option<(std::sync::Arc<tokio::sync::Notify>, String)>,
     require_live_sse: bool,
+    required_header: Option<String>,
 }
 
 impl Script {
     pub(super) fn status(method: impl Into<String>, path: impl Into<String>, status: u16) -> Self {
         Self {
-            method: method.into(),
-            path: path.into(),
-            status,
             content_type: "text/plain",
-            body: String::new(),
-            expected_json: None,
-            open_sse_chunks: None,
-            deferred_sse: None,
-            require_live_sse: false,
+            ..Self::json(method, path, status, "")
         }
     }
 
@@ -48,20 +42,14 @@ impl Script {
             open_sse_chunks: None,
             deferred_sse: None,
             require_live_sse: false,
+            required_header: None,
         }
     }
 
     pub(super) fn sse(method: impl Into<String>, path: impl Into<String>, body: &str) -> Self {
         Self {
-            method: method.into(),
-            path: path.into(),
-            status: 200,
             content_type: "text/event-stream",
-            body: body.to_owned(),
-            expected_json: None,
-            open_sse_chunks: None,
-            deferred_sse: None,
-            require_live_sse: false,
+            ..Self::json(method, path, 200, body)
         }
     }
 
@@ -90,6 +78,12 @@ impl Script {
 
     pub(super) fn require_live_sse(mut self) -> Self {
         self.require_live_sse = true;
+        self
+    }
+
+    /// Answer only a request carrying this exact `name: value` header line.
+    pub(super) fn require_header(mut self, line: &str) -> Self {
+        self.required_header = Some(line.to_owned());
         self
     }
 }
@@ -142,6 +136,14 @@ pub(super) async fn spawn_server(
                 .is_ok()
                 {
                     return Err("approver stream closed before later permission".into());
+                }
+            }
+            if let Some(header) = &script.required_header {
+                if !request
+                    .lines()
+                    .any(|line| line.eq_ignore_ascii_case(header))
+                {
+                    return Err(format!("{method} {path} lacks {header}").into());
                 }
             }
             if let Some(expected) = &script.expected_json {

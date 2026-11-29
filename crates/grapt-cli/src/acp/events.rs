@@ -61,7 +61,7 @@ impl PromptEvents {
                 "event stream ended {MAX_QUIET_REBINDS} times without progress"
             )));
         }
-        *events = service.subscribe().await?;
+        *events = service.subscribe(state).await?;
         self.delivery.gap();
         service
             .pending_permissions(state, &self.tools, &mut self.asked)
@@ -201,7 +201,7 @@ impl AcpService {
         if is_compact(&content.text) {
             return self.compact(&state, &content.text).await;
         }
-        let mut events = self.subscribe().await?;
+        let mut events = self.subscribe(&state).await?;
         let mut body = json!({"text": content.text, "delivery": "steer"});
         if !content.files.is_empty() {
             body["files"] = Value::Array(content.files);
@@ -226,8 +226,14 @@ impl AcpService {
         self.stream_prompt(&state, input, &mut events).await
     }
 
-    async fn subscribe(&self) -> Result<AdvisoryStream, RpcFault> {
-        let mut events = self.client().events().await.map_err(remote)?;
+    /// Subscribe as `state`'s approver: its permission requests reach this
+    /// client as `session/request_permission` instead of failing unattended.
+    async fn subscribe(&self, state: &AttachedSession) -> Result<AdvisoryStream, RpcFault> {
+        let mut events = self
+            .client()
+            .events_with_approver(Some(&state.id))
+            .await
+            .map_err(remote)?;
         let connected = events.next().await.map_err(remote)?;
         if connected.kind() != "server.connected" {
             return Err(RpcFault::internal("event stream did not establish"));

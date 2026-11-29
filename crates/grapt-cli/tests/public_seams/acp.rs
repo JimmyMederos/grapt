@@ -793,7 +793,7 @@ fn duplex_script(cwd: &str, first: &std::path::Path, second: &std::path::Path) -
             200,
             r#"{"data":[]}"#,
         ),
-        Script::sse("GET", "/api/event", &sse),
+        Script::sse("GET", "/api/event", &sse).require_header("x-grapt-approver: ses_1"),
         Script::json(
             "POST",
             "/api/session/ses_1/prompt",
