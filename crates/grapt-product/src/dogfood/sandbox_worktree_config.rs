@@ -2,8 +2,20 @@
 //! user-consent route may create the missing file, outside process containment.
 //! Git probes reuse the bounded discovery adapter.
 //! Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/
-use super::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use grapt_api::u3a::{ApplicationFuture, SessionLookupApplicationError};
+use grapt_api::DogfoodEventHub;
+use grapt_inbox::Inbox;
+use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, SessionId};
+use serde_json::json;
+
+use super::{
+    context, locations, tools,
+    wire_dto::{decode, invalid},
+    ServerApplication,
+};
 
 pub(crate) const WARNING: &str = "Windows sandbox Git worktree config warning: extensions.worktreeConfig=true needs a config.worktree file, but it is missing. The sandbox will not create it and Git may fail with Permission denied. Create an empty config.worktree outside the sandbox yourself (find its path with git rev-parse --git-path config.worktree), or preview /sandbox worktree-config and explicitly consent with /sandbox worktree-config create confirm. The deny policy is unchanged.";
 

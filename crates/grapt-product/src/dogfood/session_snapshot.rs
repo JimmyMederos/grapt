@@ -10,14 +10,25 @@
 //!
 //! Without a read pool (an in-memory store) no lease can pin the read, so the
 //! route answers unavailable and the client keeps its legacy reads.
-use super::*;
+use std::sync::Arc;
+
 use grapt_api::u3a::{
-    FormInfoDto, MessageListQueryDto, MessageListView, PermissionListResponseDto,
-    SessionFormListResponseDto, SessionMessageInfoDto, SessionMessagesApplicationError as Error,
-    SessionMessagesResponseDtoCursor, SessionSnapshotExecutionDto, SessionSnapshotProvisionalDto,
-    SessionSnapshotProvisionalKindDto, SessionSnapshotResponseDto, SessionSnapshotRevisionDto,
+    ApplicationFuture, FormInfoDto, MessageListQueryDto, MessageListView,
+    PermissionListResponseDto, SessionFormListResponseDto, SessionMessageInfoDto,
+    SessionMessagesApplicationError as Error, SessionMessagesResponseDtoCursor,
+    SessionSnapshotExecutionDto, SessionSnapshotProvisionalDto, SessionSnapshotProvisionalKindDto,
+    SessionSnapshotResponseDto, SessionSnapshotRevisionDto, WireId,
 };
+use grapt_api::SealedPrincipal;
 use grapt_schema::Required;
+use grapt_types::SessionId;
+use serde_json::{json, Value};
+
+use super::{
+    history, permission,
+    wire_dto::{decode, not_found, ready, unknown},
+    ServerApplication,
+};
 
 /// The window a client installs on attach: the newest page, newest first.
 const WINDOW: &str = r#"{"limit":"200","order":"desc"}"#;

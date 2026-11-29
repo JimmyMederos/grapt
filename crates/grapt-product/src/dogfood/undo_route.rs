@@ -1,13 +1,23 @@
 //! Native file undo requires the exact reviewed immutable target and idle root.
-use super::tools::coding::checkpoints;
-use super::*;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
 use grapt_api::u3a::{
-    SessionUndoApplicationError as Error, SessionUndoPreviewRequestDto,
-    SessionUndoPreviewResponseDto, SessionUndoRequestDto, SessionUndoResponseDto,
+    ApplicationFuture, SessionLookupApplicationError, SessionUndoApplicationError as Error,
+    SessionUndoPreviewRequestDto, SessionUndoPreviewResponseDto, SessionUndoRequestDto,
+    SessionUndoResponseDto, WireId,
 };
+use grapt_api::SealedPrincipal;
 use grapt_checkpoint::RestoreApplyOutcome;
-use grapt_types::WorkspaceCheckpointId;
-use std::path::PathBuf;
+use grapt_types::{MessageId, PermissionId, SessionId, WorkspaceCheckpointId};
+use serde_json::{json, Value};
+
+use super::{
+    context, continuation, execution,
+    tools::coding::checkpoints,
+    wire_dto::{conflict, decode, invalid, ready, unknown},
+    ServerApplication,
+};
 
 /// Only this native command boundary can mint a file restore approval.
 pub(crate) struct ApprovedUndo {

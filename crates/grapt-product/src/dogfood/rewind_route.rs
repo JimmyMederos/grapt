@@ -1,11 +1,19 @@
 //! Conversation editing retains the event ledger and performs no file effects.
 
-use super::*;
 use grapt_api::u3a::{
-    SessionRewindApplicationError as Error, SessionRewindPreviewRequestDto,
-    SessionRewindPreviewResponseDto, SessionRewindRequestDto, SessionRewindResponseDto,
+    SessionLookupApplicationError, SessionRewindApplicationError as Error,
+    SessionRewindPreviewRequestDto, SessionRewindPreviewResponseDto, SessionRewindRequestDto,
+    SessionRewindResponseDto, WireId,
 };
 use grapt_session::rewind::{self, RewindError};
+use grapt_types::{DeterministicAuthorities, MessageId, SessionId};
+use serde_json::{json, Value};
+
+use super::{
+    context, continuation,
+    wire_dto::{conflict, decode, invalid, unknown},
+    ServerApplication,
+};
 
 fn lookup(application: &ServerApplication, session: &SessionId) -> Result<(), Error> {
     context::require_session(application, session).map_err(|error| match error {

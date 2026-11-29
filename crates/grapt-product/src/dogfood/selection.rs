@@ -1,8 +1,20 @@
-use super::*;
+use std::path::Path;
+use std::sync::Arc;
+
+use grapt_api::u3a::{NoContent, SessionLookupApplicationError};
+use grapt_runtime::SessionPorts;
 use grapt_session::selection::{
     select_agent_committed, select_model_committed, select_preset_committed, SelectionError,
 };
 use grapt_session::{SessionListProjector, SessionStoreError};
+use grapt_types::{DeterministicAuthorities, SessionId};
+use serde_json::{json, Value};
+
+use super::{
+    input_events, model_inventory, permission_preset,
+    wire_dto::{decode, invalid, not_found},
+    CatalogProjection, ServerApplication,
+};
 
 /// Composed identities accepted by explicit ID, not the default selection.
 pub(crate) const PRODUCTION_AGENT_IDS: &[&str] = &["agt_live_headless1"];
@@ -254,7 +266,7 @@ fn fixture_agents(_catalog: &CatalogProjection) -> Vec<Value> {
 
 #[cfg(test)]
 mod agent_inventory_tests {
-    use super::*;
+    use super::{composed_agent_ids, PRODUCTION_AGENT_IDS};
 
     #[test]
     fn shipped_inventory_omits_the_permission_witness_and_the_test_kit_injects_it() {

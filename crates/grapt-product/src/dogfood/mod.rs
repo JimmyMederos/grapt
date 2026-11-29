@@ -131,8 +131,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 #[cfg(test)]
 use grapt_api::u3a::SessionListQueryDto;
 use grapt_api::u3a::{
-    ApplicationFuture, InterruptRequestDto, InvalidRequestErrorDto, NoContent,
-    ServerConnectedEvent, SessionLookupApplicationError, SessionPromptApplicationError,
+    InvalidRequestErrorDto, ServerConnectedEvent, SessionLookupApplicationError,
     SessionResponseDto, SseLimits, WireId,
 };
 use grapt_api::{DogfoodEventHub, SealedPrincipal};
@@ -147,7 +146,7 @@ use grapt_store::{AggregateId, OsRandomIds, SystemClock, WriteError};
 use grapt_types::ResolvedModelTarget;
 use grapt_types::{
     ClockAuthority, DeliveryMode, DeterministicAuthorities, EventId, ExecutionId, IdAuthority,
-    MessageId, PermissionId, ProjectId, SessionId,
+    MessageId, ProjectId, SessionId,
 };
 use serde_json::{json, Value};
 use tokio::sync::watch;
@@ -155,10 +154,9 @@ use tokio::sync::watch;
 pub(crate) use self::execution::LiveEndpoint;
 use self::execution::{LiveDependencies, LiveExecutor};
 use self::production::ProductionProviderLimits;
-use self::public_content::{public_content, PUBLIC_CONTENT_BYTES};
-pub(crate) use self::public_terminal::{public_terminal, terminal_fragments};
+use self::public_content::PUBLIC_CONTENT_BYTES;
 use self::usage::CompleteUsage;
-use self::wire_dto::{conflict, decode, invalid, not_found, ready, static_dto, unknown};
+use self::wire_dto::{decode, invalid, not_found, ready, static_dto, unknown};
 
 const MAX_ACTIVE_EXECUTIONS: usize = 64;
 const ATTEMPT_RECEIPT_BYTES: u32 = 2_048;

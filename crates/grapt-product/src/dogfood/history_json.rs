@@ -1,4 +1,14 @@
-use super::*;
+use grapt_session::AssistantMessage;
+use grapt_types::SessionId;
+use serde_json::{json, Value};
+
+use super::{
+    continuation,
+    public_content::{public_content, PUBLIC_CONTENT_BYTES},
+    public_terminal::{public_terminal, terminal_fragments},
+    tools, usage, ServerApplication,
+};
+
 mod image_failure;
 
 #[cfg(test)]
@@ -440,7 +450,11 @@ fn borrowed_public_failure_detail<'a>(
 
 #[cfg(test)]
 mod recovery_tests {
-    use super::*;
+    use grapt_artifact::ArtifactStore;
+    use serde_json::{json, Value};
+
+    use super::{eligible_public_failure_detail, tool_state_json};
+    use crate::dogfood::{continuation, tools};
 
     fn projection(
         name: &str,
@@ -715,7 +729,10 @@ mod recovery_tests {
 /// the fields that explain it.
 #[cfg(test)]
 mod metadata_bound_tests {
-    use super::*;
+    use serde_json::{json, Value};
+
+    use super::tool_state_json;
+    use crate::dogfood::{continuation, tools};
 
     fn artifact_store(
         name: &str,
