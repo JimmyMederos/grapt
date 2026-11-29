@@ -1,8 +1,12 @@
 //! Native cutoff behavior for the encoded contract double.
-use super::*;
+use super::{ContractDouble, DoubleMessage, DoubleSession};
+use crate::{
+    contract::Operation,
+    transport::{TransportError, WireRequest, WireResponse},
+    wire::{SessionWireId, Spelled},
+};
 
 impl ContractDouble {
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(super) fn rewind_route(
         &mut self,
         request: &WireRequest,
@@ -38,33 +42,7 @@ impl ContractDouble {
             return error(400);
         };
         if request.operation() == Operation::SessionRewindPreview {
-            let Some(prompts) = input
-                .get("prompts")
-                .and_then(serde_json::Value::as_u64)
-                .filter(|count| (1..=200).contains(count))
-            else {
-                return error(400);
-            };
-            let selected = entry
-                .messages
-                .iter()
-                .enumerate()
-                .rev()
-                .filter_map(|(index, message)| match message {
-                    DoubleMessage::User(text, id) => Some((index, text, id)),
-                    _ => None,
-                })
-                .nth(prompts as usize - 1);
-            let Some((index, text, id)) = selected else {
-                return error(400);
-            };
-            let before = id
-                .clone()
-                .unwrap_or_else(|| format!("msg_{:012x}", index + 1));
-            return Self::ok(serde_json::json!({"data":{
-                "sessionID":session.spelled(), "messageID":before,
-                "tip":entry.next_seq, "prompt":text,
-            }}));
+            return Self::rewind_preview(entry, &session, &input);
         }
         let Some(before) = input.get("messageID").and_then(serde_json::Value::as_str) else {
             return error(400);
@@ -118,5 +96,45 @@ impl ContractDouble {
         self.pending.clear();
         self.closed = true;
         Self::ok(response)
+    }
+
+    fn rewind_preview(
+        entry: &DoubleSession,
+        session: &SessionWireId,
+        input: &serde_json::Value,
+    ) -> Result<WireResponse, TransportError> {
+        let Some(prompts) = input
+            .get("prompts")
+            .and_then(serde_json::Value::as_u64)
+            .filter(|count| (1..=200).contains(count))
+        else {
+            return Ok(WireResponse {
+                status: 400,
+                body: Vec::new(),
+            });
+        };
+        let selected = entry
+            .messages
+            .iter()
+            .enumerate()
+            .rev()
+            .filter_map(|(index, message)| match message {
+                DoubleMessage::User(text, id) => Some((index, text, id)),
+                _ => None,
+            })
+            .nth(prompts as usize - 1);
+        let Some((index, text, id)) = selected else {
+            return Ok(WireResponse {
+                status: 400,
+                body: Vec::new(),
+            });
+        };
+        let before = id
+            .clone()
+            .unwrap_or_else(|| format!("msg_{:012x}", index + 1));
+        Self::ok(serde_json::json!({"data":{
+            "sessionID":session.spelled(), "messageID":before,
+            "tip":entry.next_seq, "prompt":text,
+        }}))
     }
 }

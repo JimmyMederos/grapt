@@ -1,7 +1,8 @@
 //! Picker requests use the existing client; a successful acknowledgement owns removal.
 use super::step::Turn;
-use super::*;
+use crate::ids::Agent;
 use crate::sessions::{Message, Request, Search};
+use grapt_client::{wire::SessionWireId, Client};
 
 pub(super) fn status<C: grapt_client::Connection>(
     client: &Client<C>,

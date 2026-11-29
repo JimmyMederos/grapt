@@ -6,14 +6,28 @@ use crate::Operation;
 const QUESTION: &str = "How does the TUI feel?";
 
 #[derive(Debug)]
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
+
 struct Peer {
     inner: ContractDouble,
-    pending: bool,
-    steering: bool,
+    pending: Option<PendingDelivery>,
     fail_pending: bool,
     promoted: bool,
     frames: std::collections::VecDeque<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PendingDelivery {
+    Queue,
+    Steer,
+}
+
+impl PendingDelivery {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Queue => "queue",
+            Self::Steer => "steer",
+        }
+    }
 }
 
 impl Transport for Peer {
@@ -30,11 +44,11 @@ impl Transport for Peer {
                 .split('/')
                 .nth(3)
                 .ok_or(TransportError::NotConnected)?;
-            let rows = if self.pending {
+            let rows = if let Some(delivery) = self.pending {
                 let user =
                     serde_json::from_value(serde_json::json!({"type":"user","admittedSeq":1,
                     "id":"msg_saved_question","sessionID":session,"timeCreated":1,
-                    "data":{"text":QUESTION},"delivery":if self.steering { "steer" } else { "queue" }}))
+                    "data":{"text":QUESTION},"delivery":delivery.word()}))
                     .map_err(|_| TransportError::NotConnected)?;
                 vec![grapt_api::u3a::SessionPendingInfoDto::User(Box::new(user))]
             } else {
@@ -97,14 +111,13 @@ impl Connection for Peer {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
+
 fn a_saved_question_stays_visible_until_it_enters_the_transcript(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut client = Client::new(
         Peer {
             inner: ContractDouble::new(),
-            pending: false,
-            steering: false,
+            pending: None,
             fail_pending: false,
             promoted: false,
             frames: std::collections::VecDeque::new(),
@@ -116,7 +129,7 @@ fn a_saved_question_stays_visible_until_it_enters_the_transcript(
     for _ in 0..4 {
         client.pump()?;
     }
-    client.peer_mut().pending = true;
+    client.peer_mut().pending = Some(PendingDelivery::Queue);
     for (kind, data) in [
         (
             "session.text.started",
@@ -155,18 +168,9 @@ fn a_saved_question_stays_visible_until_it_enters_the_transcript(
         .slices
         .iter()
         .any(|slice| slice.text.contains("still arriving")));
-    client.peer_mut().fail_pending = true;
-    client.reconcile(&session)?;
-    for _ in 0..4 {
-        client.pump()?;
-    }
-    let unreadable =
-        super::super::queued_input_lines(&client.view().ok_or("view")?.queued, 72).join("\n");
-    assert!(unreadable.contains(QUESTION));
-    assert!(client.view().ok_or("view")?.queued.unavailable.is_some());
-    assert!(client.stream_state().is_live());
+    assert_unreadable_pending_keeps_question(&mut client, &session)?;
     client.peer_mut().fail_pending = false;
-    client.peer_mut().pending = false;
+    client.peer_mut().pending = None;
     client.peer_mut().promoted = true;
     let reconciliations = client.diagnostics().reconciliations;
     for frame in [
@@ -209,14 +213,30 @@ fn a_saved_question_stays_visible_until_it_enters_the_transcript(
     Ok(())
 }
 
+fn assert_unreadable_pending_keeps_question(
+    client: &mut Client<Peer>,
+    session: &crate::wire::SessionWireId,
+) -> Result<(), Box<dyn std::error::Error>> {
+    client.peer_mut().fail_pending = true;
+    client.reconcile(session)?;
+    for _ in 0..4 {
+        client.pump()?;
+    }
+    let unreadable =
+        super::super::queued_input_lines(&client.view().ok_or("view")?.queued, 72).join("\n");
+    assert!(unreadable.contains(QUESTION));
+    assert!(client.view().ok_or("view")?.queued.unavailable.is_some());
+    assert!(client.stream_state().is_live());
+    Ok(())
+}
+
 #[test]
 fn a_composer_steer_is_not_classified_as_a_queued_followup(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut client = Client::new(
         Peer {
             inner: ContractDouble::new(),
-            pending: true,
-            steering: true,
+            pending: Some(PendingDelivery::Steer),
             fail_pending: false,
             promoted: false,
             frames: std::collections::VecDeque::new(),
@@ -231,7 +251,7 @@ fn a_composer_steer_is_not_classified_as_a_queued_followup(
     let pending = &client.view().ok_or("view")?.queued;
     assert_eq!(pending.total, 0, "plain Enter was classified as queued");
     assert!(pending.messages.is_empty());
-    client.peer_mut().steering = false;
+    client.peer_mut().pending = Some(PendingDelivery::Queue);
     client.reconcile(&session)?;
     for _ in 0..4 {
         client.pump()?;

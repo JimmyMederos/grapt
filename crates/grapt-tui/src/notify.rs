@@ -121,11 +121,9 @@ impl TurnEdge {
 /// A failed write disables later notifications instead of spilling errors
 /// into the session.
 #[derive(Debug)]
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
+
 pub struct Notifier {
-    allowed: bool,
-    enabled: bool,
-    configured: bool,
+    availability: Availability,
     method: Method,
     tmux: bool,
     focused: bool,
@@ -135,12 +133,22 @@ pub struct Notifier {
     questions: Vec<(FormOwner, FormWireId)>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Availability {
+    DisabledByLaunch,
+    Disabled,
+    Enabled,
+    OutputFailed,
+}
+
 impl Notifier {
     pub fn new(enabled: bool) -> Self {
         Self {
-            allowed: enabled,
-            enabled,
-            configured: enabled,
+            availability: if enabled {
+                Availability::Enabled
+            } else {
+                Availability::DisabledByLaunch
+            },
             method: Self::auto_method(),
             tmux: std::env::var_os("TMUX").is_some() || std::env::var_os("TMUX_PANE").is_some(),
             focused: true,
@@ -152,10 +160,16 @@ impl Notifier {
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
-        let enabled = self.allowed && enabled;
-        if self.configured != enabled {
-            self.configured = enabled;
-            self.enabled = enabled;
+        let configured = matches!(
+            self.availability,
+            Availability::Enabled | Availability::OutputFailed
+        );
+        if self.availability != Availability::DisabledByLaunch && configured != enabled {
+            self.availability = if enabled {
+                Availability::Enabled
+            } else {
+                Availability::Disabled
+            };
             self.turn = TurnEdge::default();
             self.approval = None;
             self.questions.clear();
@@ -176,13 +190,13 @@ impl Notifier {
     }
 
     pub fn update(&mut self, update: &crate::backend::Update, now: Duration) {
-        if !self.enabled || !update.connected {
+        if self.availability != Availability::Enabled || !update.connection.connected {
             return;
         }
         for line in self
             .lines(
                 update.selected.as_ref(),
-                update.observed_running,
+                update.activity.observed_running,
                 update.permission.as_ref(),
                 &update.forms,
                 now,
@@ -270,7 +284,7 @@ impl Notifier {
     }
 
     pub(crate) fn emit_to(&mut self, line: &str, output: &mut impl Write) -> std::io::Result<()> {
-        if !self.enabled {
+        if self.availability != Availability::Enabled {
             return Ok(());
         }
         let mut payload = bytes(self.method, line);
@@ -279,7 +293,7 @@ impl Notifier {
         }
         let result = output.write_all(&payload).and_then(|_| output.flush());
         if result.is_err() {
-            self.enabled = false;
+            self.availability = Availability::OutputFailed;
         }
         result
     }

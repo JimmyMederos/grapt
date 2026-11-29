@@ -5,7 +5,14 @@
 //! session, run a turn, raise an ask, raise a form. Split by subject when the
 //! file passed this workspace's module ceiling.
 
-use super::*;
+use super::{
+    positions, ContractDouble, DoubleForm, DoubleMessage, DoubleSession, DurableEntry, Fault,
+    PendingPermission,
+};
+use crate::{
+    contract::EventMember,
+    wire::{SessionWireId, Spelled},
+};
 
 impl ContractDouble {
     /// Raise one pending form on a session, as the product does mid-run.

@@ -145,7 +145,6 @@ impl ArtifactStore for CaptureFault {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn composed(fail_capture: bool, replay_terminal: bool) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new(if fail_capture {
         "composition-fault"
@@ -233,6 +232,44 @@ fn composed(fail_capture: bool, replay_terminal: bool) -> Result<(), Box<dyn std
         "capture guard never fired"
     );
     let inbox = inbox.lock().map_err(|_| "inbox poisoned")?;
+    assert_composed_history(&inbox, steps, fail_capture)?;
+    if !fail_capture {
+        let terminal_notices = inner
+            .sink
+            .offered
+            .iter()
+            .filter(|fact| {
+                matches!(
+                    fact,
+                    DurableFact::StepEnded { .. } | DurableFact::StepFailed { .. }
+                )
+            })
+            .count();
+        assert_eq!(terminal_notices, if replay_terminal { 1 } else { 2 });
+    }
+    assert_terminal_count(&inbox, steps)?;
+    Ok(())
+}
+
+fn assert_terminal_count(inbox: &Inbox, steps: u32) -> Result<(), Box<dyn std::error::Error>> {
+    let count: i64 = inbox.store().connection().query_row(
+        "SELECT COUNT(*) FROM event WHERE type IN ('session.step.failed.3','session.step.ended.3')",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        count,
+        i64::from(steps),
+        "a Step terminal resurrected or disappeared"
+    );
+    Ok(())
+}
+
+fn assert_composed_history(
+    inbox: &Inbox,
+    steps: u32,
+    fail_capture: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let history = grapt_session::SessionHistoryStore::over(inbox.store()).fold(&session())?;
     let messages = history.messages()?;
     assert_eq!(messages.len(), steps as usize);
@@ -269,29 +306,7 @@ fn composed(fail_capture: bool, replay_terminal: bool) -> Result<(), Box<dyn std
     }
     if !fail_capture {
         assert_ne!(messages[0].message, messages[1].message);
-        let terminal_notices = inner
-            .sink
-            .offered
-            .iter()
-            .filter(|fact| {
-                matches!(
-                    fact,
-                    DurableFact::StepEnded { .. } | DurableFact::StepFailed { .. }
-                )
-            })
-            .count();
-        assert_eq!(terminal_notices, if replay_terminal { 1 } else { 2 });
     }
-    let count: i64 = inbox.store().connection().query_row(
-        "SELECT COUNT(*) FROM event WHERE type IN ('session.step.failed.3','session.step.ended.3')",
-        [],
-        |row| row.get(0),
-    )?;
-    assert_eq!(
-        count,
-        i64::from(steps),
-        "a Step terminal resurrected or disappeared"
-    );
     Ok(())
 }
 

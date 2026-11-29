@@ -77,7 +77,7 @@ impl Picker {
                 .unwrap_or_else(|| "Directory unavailable".into()),
         }
     }
-    #[expect(clippy::too_many_lines, reason = "legacy")]
+
     pub fn draw(
         &mut self,
         frame: &mut Frame<'_>,
@@ -110,6 +110,36 @@ impl Picker {
             height: inner.height.saturating_sub(3),
             ..inner
         };
+        let count = self.draw_sessions(frame, list, agents, pins, catalog, p);
+        frame.render_widget(
+            Paragraph::new(self.search_hint(catalog)).style(p.normal().fg(p.muted)),
+            Rect {
+                y: inner.bottom().saturating_sub(2),
+                height: 1,
+                ..inner
+            },
+        );
+        frame.render_widget(
+            Paragraph::new(format!("{} matches · ↑↓ PgUp/PgDn · Esc close", count))
+                .style(p.normal().fg(p.muted)),
+            Rect {
+                y: inner.bottom().saturating_sub(1),
+                height: 1,
+                ..inner
+            },
+        );
+        self.draw_edit(frame, inner, agents, p);
+    }
+
+    fn draw_sessions(
+        &mut self,
+        frame: &mut Frame<'_>,
+        list: Rect,
+        agents: &[Agent],
+        pins: &Pins,
+        catalog: CatalogReach,
+        p: Palette,
+    ) -> usize {
         self.page = usize::from(list.height).max(1);
         let entries = self.entries(agents, pins);
         let mut rows = Vec::new();
@@ -190,23 +220,10 @@ impl Picker {
             &mut state,
         );
         self.offset = state.offset();
-        frame.render_widget(
-            Paragraph::new(self.search_hint(catalog)).style(p.normal().fg(p.muted)),
-            Rect {
-                y: inner.bottom().saturating_sub(2),
-                height: 1,
-                ..inner
-            },
-        );
-        frame.render_widget(
-            Paragraph::new(format!("{} matches · ↑↓ PgUp/PgDn · Esc close", count))
-                .style(p.normal().fg(p.muted)),
-            Rect {
-                y: inner.bottom().saturating_sub(1),
-                height: 1,
-                ..inner
-            },
-        );
+        count
+    }
+
+    fn draw_edit(&mut self, frame: &mut Frame<'_>, inner: Rect, agents: &[Agent], p: Palette) {
         if let Some(edit) = &mut self.edit {
             let popup = Rect {
                 x: inner.x,

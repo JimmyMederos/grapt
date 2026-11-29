@@ -86,8 +86,6 @@ fn read_records(
     }
 }
 
-#[cfg_attr(windows, expect(clippy::cognitive_complexity, reason = "legacy"))]
-#[cfg_attr(windows, expect(clippy::too_many_lines, reason = "legacy"))]
 pub fn start(
     wake: SyncSender<()>,
     activity: std::sync::Arc<crate::startup_input::State>,
@@ -108,177 +106,207 @@ pub fn start(
         .map_err(|e| e.to_string())?;
     let _decoder = std::thread::Builder::new()
         .name("tui-r-console-decode".into())
-        .spawn(move || {
-            let mut parser = Parser::new();
-            let started = tokio::time::Instant::now();
-            let mut high = None;
-            loop {
-                let generation = activity.generation();
-                let polled = if activity.observing() {
-                    crate::record_input::poll_for(
-                        &mut parser,
-                        &input,
-                        || started.elapsed(),
-                        std::time::Duration::from_millis(5),
-                    )
-                } else {
-                    crate::record_input::poll(&mut parser, &input, || started.elapsed())
-                };
-                let (record, events) = match polled {
-                    Ok(value) => value,
+        .spawn(move || decode_console(input, output, wake, activity))
+        .map_err(|e| e.to_string())?;
+    Ok(receiver)
+}
+
+fn decode_console(
+    input: Receiver<Vec<NativeRecord>>,
+    output: SyncSender<crate::startup_input::batch::Packet>,
+    wake: SyncSender<()>,
+    activity: std::sync::Arc<crate::startup_input::State>,
+) {
+    let mut decoder = Decoder {
+        parser: Parser::new(),
+        started: tokio::time::Instant::now(),
+        high: None,
+    };
+    loop {
+        let generation = activity.generation();
+        let polled = if activity.observing() {
+            crate::record_input::poll_for(
+                &mut decoder.parser,
+                &input,
+                || decoder.started.elapsed(),
+                std::time::Duration::from_millis(5),
+            )
+        } else {
+            crate::record_input::poll(&mut decoder.parser, &input, || decoder.started.elapsed())
+        };
+        let (record, events) = match polled {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = output.send(vec![Err(error)]);
+                let _ = wake.try_send(());
+                return;
+            }
+        };
+        let mut expired = crate::startup_input::batch::Batch::new(&output, &wake);
+        for event in events {
+            if !expired.push(event) {
+                return;
+            }
+        }
+        if !expired.flush() {
+            return;
+        }
+        let Some(records) = record else {
+            if activity.observing() && activity.requested() {
+                let empty = match Handle::new(HandleType::InputHandle)
+                    .and_then(|handle| Console::from(handle).number_of_console_input_events())
+                {
+                    Ok(count) => count == 0,
                     Err(error) => {
-                        let _ = output.send(vec![Err(error)]);
+                        let _ = output.send(vec![Err(error.to_string())]);
                         let _ = wake.try_send(());
                         return;
                     }
                 };
-                let mut expired = crate::startup_input::batch::Batch::new(&output, &wake);
-                for event in events {
-                    if !expired.push(event) {
-                        return;
+                activity.acknowledge(
+                    decoder.parser.idle() && decoder.high.is_none() && empty,
+                    generation,
+                    &wake,
+                );
+            }
+            continue;
+        };
+        if !decoder.decode_records(records, &output, &wake) {
+            return;
+        }
+    }
+}
+
+struct Decoder {
+    parser: Parser,
+    started: tokio::time::Instant,
+    high: Option<u16>,
+}
+
+impl Decoder {
+    fn decode_records(
+        &mut self,
+        records: Vec<NativeRecord>,
+        output: &SyncSender<crate::startup_input::batch::Packet>,
+        wake: &SyncSender<()>,
+    ) -> bool {
+        let mut batch = crate::startup_input::batch::Batch::new(output, wake);
+        for record in records {
+            let mut events = Vec::new();
+            match record {
+                Err(error) => {
+                    let _ = batch.push(Err(error.to_string()));
+                    let _ = batch.flush();
+                    return false;
+                }
+                Ok(InputRecord::MouseEvent(mouse)) => {
+                    let modifiers = console_modifiers(mouse.control_key_state);
+                    if let Some(event) = crate::mouse::native(
+                        mouse.event_flags,
+                        mouse.button_state,
+                        mouse.mouse_position,
+                        modifiers,
+                    ) {
+                        events.push(event);
                     }
                 }
-                if !expired.flush() {
-                    return;
+                Ok(InputRecord::FocusEvent(record)) => {
+                    events.push(crate::record_input::focus(record.set_focus));
                 }
-                let Some(records) = record else {
-                    if activity.observing() && activity.requested() {
-                        let empty = match Handle::new(HandleType::InputHandle).and_then(|handle| {
-                            Console::from(handle).number_of_console_input_events()
-                        }) {
-                            Ok(count) => count == 0,
-                            Err(error) => {
-                                let _ = output.send(vec![Err(error.to_string())]);
-                                let _ = wake.try_send(());
-                                return;
-                            }
-                        };
-                        activity.acknowledge(
-                            parser.idle() && high.is_none() && empty,
-                            generation,
-                            &wake,
-                        );
-                    }
-                    continue;
-                };
-                let mut batch = crate::startup_input::batch::Batch::new(&output, &wake);
-                for record in records {
-                    let mut events = Vec::new();
-                    match record {
-                        Err(error) => {
-                            let _ = batch.push(Err(error.to_string()));
-                            let _ = batch.flush();
-                            return;
-                        }
-                        Ok(InputRecord::MouseEvent(mouse)) => {
-                            let mut modifiers = KeyModifiers::NONE;
-                            if mouse.control_key_state.has_state(0x0010) {
-                                modifiers |= KeyModifiers::SHIFT;
-                            }
-                            if mouse.control_key_state.has_state(0x0003) {
-                                modifiers |= KeyModifiers::ALT;
-                            }
-                            if mouse.control_key_state.has_state(0x000c) {
-                                modifiers |= KeyModifiers::CONTROL;
-                            }
-                            if let Some(event) = crate::mouse::native(
-                                mouse.event_flags,
-                                mouse.button_state,
-                                mouse.mouse_position,
-                                modifiers,
-                            ) {
-                                events.push(event);
-                            }
-                        }
-                        Ok(InputRecord::FocusEvent(record)) => {
-                            events.push(crate::record_input::focus(record.set_focus));
-                        }
-                        Ok(InputRecord::WindowBufferSizeEvent(_)) => {
-                            if let Ok((width, height)) = crossterm::terminal::size() {
-                                events.push(Event::Resize(width, height));
-                            }
-                        }
-                        Ok(InputRecord::KeyEvent(key)) if key.key_down => {
-                            let mut modifiers = KeyModifiers::NONE;
-                            if key.control_key_state.has_state(0x0010) {
-                                modifiers |= KeyModifiers::SHIFT;
-                            }
-                            if key.control_key_state.has_state(0x000c) {
-                                modifiers |= KeyModifiers::CONTROL;
-                            }
-                            if key.control_key_state.has_state(0x0003) {
-                                modifiers |= KeyModifiers::ALT;
-                            }
-                            let special = match key.virtual_key_code {
-                                13 if modifiers.contains(KeyModifiers::SHIFT) => {
-                                    Some(KeyCode::Enter)
-                                }
-                                33 => Some(KeyCode::PageUp),
-                                34 => Some(KeyCode::PageDown),
-                                35 => Some(KeyCode::End),
-                                36 => Some(KeyCode::Home),
-                                37 => Some(KeyCode::Left),
-                                38 => Some(KeyCode::Up),
-                                39 => Some(KeyCode::Right),
-                                40 => Some(KeyCode::Down),
-                                46 => Some(KeyCode::Delete),
-                                code => crate::record_input::function_key(code),
-                            };
-                            for _ in 0..key.repeat_count.max(1) {
-                                if let Some(code) = special {
-                                    events.push(Event::Key(KeyEvent::new(code, modifiers)));
-                                    continue;
-                                }
-                                let unit = key.u_char;
-                                if unit == 0 {
-                                    continue;
-                                }
-                                if (0xd800..=0xdbff).contains(&unit) {
-                                    high = Some(unit);
-                                    continue;
-                                }
-                                let ch = if let Some(first) = high.take() {
-                                    char::decode_utf16([first, unit])
-                                        .next()
-                                        .and_then(Result::ok)
-                                } else {
-                                    char::from_u32(u32::from(unit))
-                                };
-                                let Some(ch) = ch else {
-                                    if !batch.push(Err(
-                                        "Invalid UTF-16 console input; draft kept".into()
-                                    )) {
-                                        return;
-                                    }
-                                    continue;
-                                };
-                                let mut buffer = [0; 4];
-                                let vt = parser.feed(
-                                    ch.encode_utf8(&mut buffer).as_bytes(),
-                                    started.elapsed(),
-                                );
-                                for event in vt {
-                                    if !batch.push(event) {
-                                        return;
-                                    }
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                    for event in events {
-                        if !batch.push(Ok(event)) {
-                            return;
-                        }
+                Ok(InputRecord::WindowBufferSizeEvent(_)) => {
+                    if let Ok((width, height)) = crossterm::terminal::size() {
+                        events.push(Event::Resize(width, height));
                     }
                 }
-                if !batch.flush() {
-                    return;
+                Ok(InputRecord::KeyEvent(key)) if key.key_down => {
+                    if !self.decode_key(key, &mut events, &mut batch) {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+            for event in events {
+                if !batch.push(Ok(event)) {
+                    return false;
                 }
             }
-        })
-        .map_err(|e| e.to_string())?;
-    Ok(receiver)
+        }
+        batch.flush()
+    }
+
+    fn decode_key(
+        &mut self,
+        key: crossterm_winapi::KeyEventRecord,
+        events: &mut Vec<Event>,
+        batch: &mut crate::startup_input::batch::Batch<'_>,
+    ) -> bool {
+        let modifiers = console_modifiers(key.control_key_state);
+        let special = match key.virtual_key_code {
+            13 if modifiers.contains(KeyModifiers::SHIFT) => Some(KeyCode::Enter),
+            33 => Some(KeyCode::PageUp),
+            34 => Some(KeyCode::PageDown),
+            35 => Some(KeyCode::End),
+            36 => Some(KeyCode::Home),
+            37 => Some(KeyCode::Left),
+            38 => Some(KeyCode::Up),
+            39 => Some(KeyCode::Right),
+            40 => Some(KeyCode::Down),
+            46 => Some(KeyCode::Delete),
+            code => crate::record_input::function_key(code),
+        };
+        for _ in 0..key.repeat_count.max(1) {
+            if let Some(code) = special {
+                events.push(Event::Key(KeyEvent::new(code, modifiers)));
+                continue;
+            }
+            let unit = key.u_char;
+            if unit == 0 {
+                continue;
+            }
+            if (0xd800..=0xdbff).contains(&unit) {
+                self.high = Some(unit);
+                continue;
+            }
+            let ch = if let Some(first) = self.high.take() {
+                char::decode_utf16([first, unit])
+                    .next()
+                    .and_then(Result::ok)
+            } else {
+                char::from_u32(u32::from(unit))
+            };
+            let Some(ch) = ch else {
+                if !batch.push(Err("Invalid UTF-16 console input; draft kept".into())) {
+                    return false;
+                }
+                continue;
+            };
+            let mut buffer = [0; 4];
+            let vt = self.parser.feed(
+                ch.encode_utf8(&mut buffer).as_bytes(),
+                self.started.elapsed(),
+            );
+            for event in vt {
+                if !batch.push(event) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+fn console_modifiers(state: crossterm_winapi::ControlKeyState) -> KeyModifiers {
+    let mut modifiers = KeyModifiers::NONE;
+    if state.has_state(0x0010) {
+        modifiers |= KeyModifiers::SHIFT;
+    }
+    if state.has_state(0x0003) {
+        modifiers |= KeyModifiers::ALT;
+    }
+    if state.has_state(0x000c) {
+        modifiers |= KeyModifiers::CONTROL;
+    }
+    modifiers
 }
 
 #[cfg(test)]

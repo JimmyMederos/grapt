@@ -50,8 +50,8 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
             Err(error) => return Err(error.into()),
         };
         let Some(page) = page else {
-            self.recovery_done = true;
-            self.checkpoint_done = true;
+            self.recovery.done = true;
+            self.recovery.checkpoint_done = true;
             result.pages += 1;
             return Ok(());
         };
@@ -68,7 +68,7 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
             result.pages = self.limits().max_pages_per_runtime_slice().get();
             return Ok(());
         }
-        if fact.previous.as_ref() != self.checkpoint_candidate.as_ref() {
+        if fact.previous.as_ref() != self.recovery.checkpoint_candidate.as_ref() {
             return Err(RemoteMailboxError::RecoveryUnavailable);
         }
         for record in page.recovery {
@@ -103,11 +103,11 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
                 .iter()
                 .map(|failure| failure.cursor().clone()),
         );
-        self.checkpoint_candidate = Some(fact.checkpoint.clone());
+        self.recovery.checkpoint_candidate = Some(fact.checkpoint.clone());
         self.progress_after = Some(page.recorded.seq);
         if !page.has_more {
-            self.recovery_done = true;
-            self.checkpoint_done = true;
+            self.recovery.done = true;
+            self.recovery.checkpoint_done = true;
         }
         result.rows += u32::try_from(count).map_err(|_| RemoteMailboxError::SliceTooSmall)?;
         result.pages += 1;

@@ -1,0 +1,206 @@
+//! Applies ordered backend results and projects the current Session on screen.
+use super::TerminalLoop;
+use crate::{backend, ui::Ui};
+
+impl TerminalLoop<'_> {
+    pub(super) fn poll_update(&mut self) {
+        if let Some(update) = self.backend.take_update() {
+            let _ = self.wake.try_send(());
+            match update {
+                Ok(update) => self.install_update(update),
+                Err(error) => {
+                    self.ui.followups.disconnected();
+                    self.ui.quit.backend_failed(error.unattached);
+                    self.ui.status = error.message;
+                    self.dirty = true;
+                }
+            }
+        }
+    }
+
+    fn install_update(&mut self, mut update: backend::Update) {
+        // Follow-up custody and image settlement write only their own
+        // drafts, which no other result reads, and land first as before.
+        let (early, settled): (Vec<_>, Vec<_>) = std::mem::take(&mut update.outcomes)
+            .into_iter()
+            .partition(|settled| {
+                matches!(
+                    settled.outcome,
+                    backend::Outcome::Followup(..) | backend::Outcome::Image(..)
+                )
+            });
+        for settled in early {
+            self.dirty |= match settled.outcome {
+                backend::Outcome::Followup(custody) => {
+                    self.ui.followups.acknowledge(settled.id, custody)
+                }
+                backend::Outcome::Image(accepted) => self.ui.images.settle(settled.id, accepted),
+                _ => false,
+            };
+        }
+        self.notifier
+            .set_enabled(self.ui.preferences.values.notifications);
+        self.access
+            .with_output(|| self.notifier.update(&update, self.input_started.elapsed()));
+        for preview in std::mem::take(&mut update.previews) {
+            self.ui.views.warm(preview);
+        }
+        let current = self.ui.accept_selection_update(update.selection, &mut []);
+        if current {
+            self.install_current_view(update, settled);
+        } else {
+            self.dirty |= deliver(&mut self.ui, settled, false);
+        }
+    }
+
+    fn install_current_view(
+        &mut self,
+        mut update: backend::Update,
+        settled: Vec<backend::Settled>,
+    ) {
+        self.ui.sending.observe(update.selected.clone());
+        self.ui.followups.observe(
+            update.selected.clone(),
+            update.completion.take(),
+            update.connection.connected,
+            update.activity.observed_running,
+        );
+        self.ui.link = update.connection.link;
+        self.ui.launch.update(update.startup);
+        self.dirty |= self.ui.prompt_ready != update.prompt_ready;
+        self.ui.prompt_ready = update.prompt_ready;
+        self.dirty |= self.ui.workspace_update(
+            update
+                .form_location
+                .as_ref()
+                .map(|location| location.directory.as_str()),
+        );
+        self.dirty |= self
+            .ui
+            .mentions
+            .workspace(update.form_location.as_ref().map(|l| l.directory.as_str()));
+        self.dirty |= self.ui.slash.catalog(std::mem::take(&mut update.slash));
+        if let Some(roster) = update.roster.take() {
+            self.ui.agent_picker = Some(crate::agents::Picker::new(roster));
+        }
+        self.dirty |= self
+            .ui
+            .session_update(update.selected.clone(), update.activity.running);
+        self.ui.live_execution = update.activity.execution.clone();
+        self.dirty |= self.ui.queued != update.queued;
+        self.ui.queued = std::mem::take(&mut update.queued);
+        let (changed, obsolete_history) = self.ui.transcript_update(
+            (
+                update.transcript.reset,
+                update.start,
+                std::mem::take(&mut update.rows),
+                update.transcript.reconcile,
+            ),
+            &update.navigation,
+        );
+        self.dirty |= changed;
+        if !obsolete_history {
+            for (index, row) in std::mem::take(&mut update.patches) {
+                self.dirty |= self.ui.transcript.update(false, index, vec![row]);
+            }
+        }
+        self.dirty |= self.ui.transcript.observe_running(update.activity.running);
+        self.dirty |= self
+            .ui
+            .transcript
+            .observe_compacting(update.activity.compacting);
+        self.install_status(&mut update);
+        // Update form state before observing activity so clearing a
+        // question form restores Thinking on the very first resumed update.
+        self.dirty |= self.ui.apply_forms_and_activity(
+            update.selected,
+            update.form_location,
+            update.forms,
+            update.activity.running,
+            update.streamed_tokens,
+            tokio::time::Instant::now(),
+        );
+        // The other results apply in the order they settled, once
+        // the view's session state is installed; then any safety
+        // notice deferred from another session's view.
+        self.dirty |= deliver(&mut self.ui, settled, true);
+        self.dirty |= self.ui.publish_command_result(None);
+        // A completion opens the pane or picker these then fill.
+        self.dirty |= self.ui.mcp_update(update.mcp_summary, update.mcp_detail);
+        self.dirty |= self.ui.model_update(update.model, update.models, None);
+        self.ui.title = update.title;
+        if !obsolete_history {
+            self.ui.history.browsing = update.transcript.browsing;
+        }
+        self.dirty |= self.ui.restore_failed_input();
+        if !obsolete_history {
+            self.ui.navigation.edges = update.history_edges;
+        }
+        self.dirty |= self
+            .ui
+            .settle_navigation(&update.navigation, &update.navigation_dropped);
+    }
+
+    fn install_status(&mut self, update: &mut backend::Update) {
+        self.dirty |= self.ui.permission_update(update.permission.take());
+        self.dirty |= self.ui.policy != update.policy;
+        self.ui.policy = update.policy.take();
+        self.dirty |= self.ui.bypass_permissions != update.bypass_permissions;
+        self.ui.bypass_permissions = update.bypass_permissions;
+        self.dirty |= self.ui.mail_attention != update.mail_attention;
+        self.ui.mail_attention = update.mail_attention;
+        self.dirty |= self.ui.continuity_attention != update.continuity_attention;
+        self.ui.continuity_attention = update.continuity_attention;
+        self.dirty |= self.ui.history.stream_gap != update.connection.stream_gap;
+        self.ui.history.stream_gap = update.connection.stream_gap;
+        self.dirty |= self.ui.feedback != update.feedback;
+        self.ui.feedback = update.feedback.take();
+        self.ui.failed_execution = update.failed_execution.take();
+        self.dirty |= self.ui.usage != update.usage;
+        self.ui.usage = std::mem::take(&mut update.usage);
+        self.dirty |= self.ui.status != update.status
+            || self.ui.repository_status != update.repository_status
+            || self.ui.history.browsing != update.transcript.browsing
+            || self.ui.agents != update.agents
+            || self.ui.title != update.title
+            || self.ui.model != update.model;
+        self.ui.agents = std::mem::take(&mut update.agents);
+        self.dirty |= self.ui.catalog != update.catalog;
+        self.ui.catalog = update.catalog;
+        self.dirty |= self
+            .ui
+            .switcher
+            .observe(&self.ui.agents, tokio::time::Instant::now());
+        self.ui.status = std::mem::take(&mut update.status);
+        self.ui.repository_status = update.repository_status.take();
+    }
+}
+
+/// Apply one view's results in the order they settled. For a session the UI
+/// no longer shows, only what always applied there still does: submissions
+/// settle, a safety notice is deferred, and session messages land.
+pub(crate) fn deliver(ui: &mut Ui, settled: Vec<backend::Settled>, current: bool) -> bool {
+    use backend::Outcome;
+    let mut dirty = false;
+    for backend::Settled { outcome, .. } in settled {
+        dirty |= match outcome {
+            Outcome::Submission(text, accepted, human) => {
+                crate::ui_ops::sending::submission(ui, (text, accepted, human), current)
+            }
+            Outcome::Command(done) if current => ui.publish_command_result(Some(done)),
+            Outcome::Command(done) => ui.defer_safety(done),
+            Outcome::Model(accepted) if current => {
+                ui.model_update(ui.model.clone(), None, Some(accepted))
+            }
+            Outcome::Form(reply) if current => ui.forms.reply(reply),
+            Outcome::Session(message) => {
+                crate::ui_ops::sessions::session_message(ui, message);
+                true
+            }
+            Outcome::Model(_) | Outcome::Form(_) | Outcome::Followup(..) | Outcome::Image(..) => {
+                false
+            }
+        };
+    }
+    dirty
+}

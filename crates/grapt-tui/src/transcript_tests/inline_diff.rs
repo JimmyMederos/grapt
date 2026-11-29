@@ -151,109 +151,118 @@ fn consecutive_diff_blocks_keep_one_blank_row_between_them() -> Result {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn live_and_relisted_diff_folds_keep_file_state_and_the_unsent_draft() -> Result {
     for light in [false, true] {
-        let tool = DurableTool {
-            duration_ms: None, id: tool_call_id("call_inline_0001")?, name: "patch".into(),
-            state: DurableToolState::Completed {
-                input: serde_json::json!({"operations":[
-                    {"op":"update","path":"one.rs","old_text":"old\n".repeat(18),"new_text":"new\n".repeat(18)},
-                    {"op":"create","path":"two.rs","content":"new\n".repeat(24)}
-                ]}).to_string(), output: serde_json::json!({"files":[
-                    {"relativePath":"one.rs","countsAvailable":true,"additions":18,"deletions":18,
-                     "diff":{"firstLine":1,"oldText":"old\n".repeat(18),"newText":"new\n".repeat(18),"omittedOldLines":0,"omittedNewLines":0}},
-                    {"relativePath":"two.rs","countsAvailable":true,"additions":24,"deletions":0,
-                     "diff":{"firstLine":1,"oldText":"","newText":"new\n".repeat(24),"omittedOldLines":0,"omittedNewLines":0}}
-                ]}).to_string(),
-            }, progress: Vec::new(),
-        };
-        let mut view = SessionView::new(&session_id("ses_000000000001")?);
-        view.apply_durable(
-            &DurableMessage::Assistant {
-                items: vec![MessageItem::Tool(tool.clone())],
-                finish: None,
-                error: None,
-                usage: None,
-                cache: Box::default(),
-                footer: None,
-            },
-            Bounds::default(),
-        )?;
-        let mut ui = Ui::new(light);
-        ui.composer.insert_str("keep this draft");
-        let rows = view.slices.clone();
-        ui.transcript.update(true, 0, rows.clone());
-        let mut terminal = Terminal::new(TestBackend::new(120, 45))?;
-        terminal.draw(|f| ui.draw(f))?;
-        let hit = ui
-            .transcript
-            .painted_rows()
-            .enumerate()
-            .find_map(|(y, row)| {
-                (ui.transcript.diff_target(row.cell, row.row) == Some(0))
-                    .then_some((ui.transcript_area.x, ui.transcript_area.y + y as u16))
-            })
-            .ok_or("diff click target missing")?;
-        assert!(ui.transcript.click_tool(hit.0, hit.1));
-        assert_eq!(
-            ui.transcript.diff_expanded(0).ok_or("diff missing")?,
-            ["patch one.rs"]
-        );
-        let mut tool = tool;
-        if let DurableToolState::Completed { output, .. } = &mut tool.state {
-            let mut value: serde_json::Value = serde_json::from_str(output)?;
-            value["files"]
-                .as_array_mut()
-                .ok_or("file receipts absent")?
-                .reverse();
-            *output = value.to_string();
-        }
-        view.apply_durable(
-            &DurableMessage::Assistant {
-                items: vec![MessageItem::Tool(tool)],
-                finish: None,
-                error: None,
-                usage: None,
-                cache: Box::default(),
-                footer: None,
-            },
-            Bounds::default(),
-        )?;
-        ui.transcript.update(false, 0, view.slices.clone());
-        ui.transcript.reconcile(view.slices.clone());
-        assert_eq!(
-            ui.transcript
-                .diff_expanded(0)
-                .ok_or("relisted diff missing")?,
-            ["patch one.rs"]
-        );
-        terminal.draw(|f| ui.draw(f))?;
-        let (commands, _receiver) = crate::command_channel();
-        let updates = crate::backend::Handoff::default();
-        let (wake, _) = mpsc::sync_channel(1);
-        let backend = Backend {
-            commands,
-            updates,
-            wake,
-        };
-        // Ctrl+O toggles a visible file after receipt reordering.
-        let before = ui.transcript.diff_expanded(0).ok_or("diff missing")?;
-        keys::handle_key(
-            KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
-            &mut ui,
-            &backend,
-        )?;
-        assert_ne!(
-            ui.transcript.diff_expanded(0).ok_or("diff missing")?,
-            before
-        );
-        assert_eq!(ui.composer.lines(), ["keep this draft"]);
-        terminal.draw(|f| ui.draw(f))?;
-        assert!(ui
-            .transcript
-            .cache_theme(0)
-            .is_some_and(|theme| theme == light));
+        assert_relisted_diff(light)?;
     }
+    Ok(())
+}
+
+fn assert_relisted_diff(light: bool) -> Result {
+    let tool = DurableTool {
+        duration_ms: None, id: tool_call_id("call_inline_0001")?, name: "patch".into(),
+        state: DurableToolState::Completed {
+            input: serde_json::json!({"operations":[
+                {"op":"update","path":"one.rs","old_text":"old\n".repeat(18),"new_text":"new\n".repeat(18)},
+                {"op":"create","path":"two.rs","content":"new\n".repeat(24)}
+            ]}).to_string(), output: serde_json::json!({"files":[
+                {"relativePath":"one.rs","countsAvailable":true,"additions":18,"deletions":18,
+                 "diff":{"firstLine":1,"oldText":"old\n".repeat(18),"newText":"new\n".repeat(18),"omittedOldLines":0,"omittedNewLines":0}},
+                {"relativePath":"two.rs","countsAvailable":true,"additions":24,"deletions":0,
+                 "diff":{"firstLine":1,"oldText":"","newText":"new\n".repeat(24),"omittedOldLines":0,"omittedNewLines":0}}
+            ]}).to_string(),
+        }, progress: Vec::new(),
+    };
+    let mut view = SessionView::new(&session_id("ses_000000000001")?);
+    view.apply_durable(
+        &DurableMessage::Assistant {
+            items: vec![MessageItem::Tool(tool.clone())],
+            finish: None,
+            error: None,
+            usage: None,
+            cache: Box::default(),
+            footer: None,
+        },
+        Bounds::default(),
+    )?;
+    let mut ui = Ui::new(light);
+    ui.composer.insert_str("keep this draft");
+    let rows = view.slices.clone();
+    ui.transcript.update(true, 0, rows.clone());
+    let mut terminal = Terminal::new(TestBackend::new(120, 45))?;
+    terminal.draw(|f| ui.draw(f))?;
+    let hit = ui
+        .transcript
+        .painted_rows()
+        .enumerate()
+        .find_map(|(y, row)| {
+            (ui.transcript.diff_target(row.cell, row.row) == Some(0))
+                .then_some((ui.transcript_area.x, ui.transcript_area.y + y as u16))
+        })
+        .ok_or("diff click target missing")?;
+    assert!(ui.transcript.click_tool(hit.0, hit.1));
+    assert_eq!(
+        ui.transcript.diff_expanded(0).ok_or("diff missing")?,
+        ["patch one.rs"]
+    );
+    let mut tool = tool;
+    if let DurableToolState::Completed { output, .. } = &mut tool.state {
+        let mut value: serde_json::Value = serde_json::from_str(output)?;
+        value["files"]
+            .as_array_mut()
+            .ok_or("file receipts absent")?
+            .reverse();
+        *output = value.to_string();
+    }
+    view.apply_durable(
+        &DurableMessage::Assistant {
+            items: vec![MessageItem::Tool(tool)],
+            finish: None,
+            error: None,
+            usage: None,
+            cache: Box::default(),
+            footer: None,
+        },
+        Bounds::default(),
+    )?;
+    ui.transcript.update(false, 0, view.slices.clone());
+    ui.transcript.reconcile(view.slices.clone());
+    assert_eq!(
+        ui.transcript
+            .diff_expanded(0)
+            .ok_or("relisted diff missing")?,
+        ["patch one.rs"]
+    );
+    terminal.draw(|f| ui.draw(f))?;
+    assert_diff_key_preserves_draft(&mut ui, &mut terminal)?;
+    assert!(ui
+        .transcript
+        .cache_theme(0)
+        .is_some_and(|theme| theme == light));
+    Ok(())
+}
+
+fn assert_diff_key_preserves_draft(ui: &mut Ui, terminal: &mut Terminal<TestBackend>) -> Result {
+    let (commands, _receiver) = crate::command_channel();
+    let updates = crate::backend::Handoff::default();
+    let (wake, _) = mpsc::sync_channel(1);
+    let backend = Backend {
+        commands,
+        updates,
+        wake,
+    };
+    // Ctrl+O toggles a visible file after receipt reordering.
+    let before = ui.transcript.diff_expanded(0).ok_or("diff missing")?;
+    keys::handle_key(
+        KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
+        ui,
+        &backend,
+    )?;
+    assert_ne!(
+        ui.transcript.diff_expanded(0).ok_or("diff missing")?,
+        before
+    );
+    assert_eq!(ui.composer.lines(), ["keep this draft"]);
+    terminal.draw(|f| ui.draw(f))?;
     Ok(())
 }

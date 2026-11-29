@@ -410,7 +410,6 @@ impl<A: SessionApplication> SessionCoordinator<A> {
     /// this drain's slot active. The drain then ends as an ordinary
     /// interrupt, its promoted input settled like any other. A drain this
     /// caller only joins is not interrupted by it, and `claimed` is not run.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub async fn wake_with(
         &self,
         session: SessionId,
@@ -433,56 +432,7 @@ impl<A: SessionApplication> SessionCoordinator<A> {
         // caller may have claimed the Session while this one waited, and it
         // must then join rather than claim.
         let joiner = loop {
-            let claim = {
-                let mut slots = self.lock_slots();
-                let slot = slots.entry(session.clone()).or_insert_with(|| {
-                    let (cancel, cancel_keepalive) = watch::channel(None);
-                    let (state, _) = watch::channel(DrainState::Active);
-                    Slot {
-                        active: false,
-                        capacity_acquired: false,
-                        wake_pending: false,
-                        cancel,
-                        cancel_keepalive,
-                        state,
-                        residency: DrainResidency::new(),
-                        cancelling: None,
-                    }
-                });
-                if slot.active {
-                    slot.wake_pending = true;
-                    Claim::Joiner(slot.state.subscribe())
-                } else if let Some(cancelling) =
-                    slot.cancelling.as_ref().filter(|it| !it.is_closed())
-                {
-                    // An abandoned drain's tasks are still being destroyed.
-                    Claim::AwaitCleanup(Arc::clone(cancelling))
-                } else {
-                    slot.cancelling = None;
-                    slot.active = true;
-                    slot.capacity_acquired = false;
-                    slot.wake_pending = false;
-                    // A fresh cancellation channel per drain: interrupting a
-                    // previous drain must not cancel this one. The receiver is
-                    // retained so sends are never discarded.
-                    let interrupted = claimed.take().and_then(|claimed| claimed());
-                    let (cancel, cancel_keepalive) = watch::channel(interrupted);
-                    slot.cancel = cancel;
-                    slot.cancel_keepalive = cancel_keepalive;
-                    // A FRESH completion channel per drain. Reusing one lets a
-                    // later claim publish Active over the previous drain's
-                    // terminal value before its joiner has polled, so that joiner
-                    // would miss owner-1's truth and observe drain-2 instead.
-                    // Old joiners keep the old receiver, which retains the value
-                    // they are entitled to.
-                    let (state, _) = watch::channel(DrainState::Active);
-                    slot.state = state;
-                    // And a fresh residency: this drain's spawned work is its
-                    // own, and must never be measured against the last one's.
-                    slot.residency = DrainResidency::new();
-                    Claim::Owner
-                }
-            };
+            let claim = self.claim_drain(&session, &mut claimed);
             match claim {
                 Claim::Owner => break None,
                 Claim::Joiner(state) => break Some(state),
@@ -553,6 +503,59 @@ impl<A: SessionApplication> SessionCoordinator<A> {
         // which `/active` can truthfully observe 65 acquired drains.
         drop(permit);
         outcome
+    }
+
+    fn claim_drain(
+        &self,
+        session: &SessionId,
+        claimed: &mut Option<impl FnOnce() -> Option<InterruptionSource>>,
+    ) -> Claim {
+        let mut slots = self.lock_slots();
+        let slot = slots.entry(session.clone()).or_insert_with(|| {
+            let (cancel, cancel_keepalive) = watch::channel(None);
+            let (state, _) = watch::channel(DrainState::Active);
+            Slot {
+                active: false,
+                capacity_acquired: false,
+                wake_pending: false,
+                cancel,
+                cancel_keepalive,
+                state,
+                residency: DrainResidency::new(),
+                cancelling: None,
+            }
+        });
+        if slot.active {
+            slot.wake_pending = true;
+            Claim::Joiner(slot.state.subscribe())
+        } else if let Some(cancelling) = slot.cancelling.as_ref().filter(|it| !it.is_closed()) {
+            // An abandoned drain's tasks are still being destroyed.
+            Claim::AwaitCleanup(Arc::clone(cancelling))
+        } else {
+            slot.cancelling = None;
+            slot.active = true;
+            slot.capacity_acquired = false;
+            slot.wake_pending = false;
+            // A fresh cancellation channel per drain: interrupting a
+            // previous drain must not cancel this one. The receiver is
+            // retained so sends are never discarded.
+            let interrupted = claimed.take().and_then(|claimed| claimed());
+            let (cancel, cancel_keepalive) = watch::channel(interrupted);
+            slot.cancel = cancel;
+            slot.cancel_keepalive = cancel_keepalive;
+            // A FRESH completion channel per drain. Reusing one lets a
+            // later claim publish Active over the previous drain's
+            // terminal value before its joiner has polled, so that joiner
+            // would miss owner-1's truth and observe drain-2 instead.
+            // Old joiners keep the old receiver, which retains the value
+            // they are entitled to.
+            let (state, _) = watch::channel(DrainState::Active);
+            slot.state = state;
+            // And a fresh residency: this drain's spawned work is its
+            // own, and must never be measured against the last one's.
+            slot.residency = DrainResidency::new();
+            Claim::Owner
+        }
     }
 
     /// Interrupt a Session's active local ownership chain.

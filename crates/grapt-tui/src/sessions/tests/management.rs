@@ -20,36 +20,11 @@ impl Drop for Profile {
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn saved_pins_quick_slots_and_delayed_server_search_preserve_the_composer(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let profile = Profile::new()?;
-    let mut pins = Pins::load(&profile.0)?;
     let rows = agents()?;
-    for row in rows.iter().take(10) {
-        pins.toggle(row.row.id.clone())?;
-    }
-    let mut pins = Pins::load(&profile.0)?;
-    assert_eq!(pins.slot(9), Some(&rows[8].row.id));
-    assert!(pins.slot(10).is_none());
-    pins.toggle(rows[0].row.id.clone())?;
-    assert_eq!(Pins::load(&profile.0)?.slot(1), Some(&rows[1].row.id));
-    let path = profile.0.join("session-pins.json");
-    std::fs::rename(&path, profile.0.join("saved-pins.json"))?;
-    std::fs::create_dir(&path)?;
-    assert!(
-        Pins::load(&profile.0).is_err(),
-        "unreadable preferences cannot become absent preferences"
-    );
-    assert!(pins.toggle(rows[1].row.id.clone()).is_err());
-    assert_eq!(
-        pins.slot(1),
-        Some(&rows[1].row.id),
-        "failed saves retain the previous pins"
-    );
-    std::fs::remove_dir(&path)?;
-    std::fs::rename(profile.0.join("saved-pins.json"), &path)?;
+    let pins = assert_pin_persistence(&profile, &rows)?;
     let (backend, commands) = backend();
     let mut ui = Ui::new(false);
     ui.agents = rows.into_iter().take(3).collect();
@@ -95,45 +70,7 @@ fn saved_pins_quick_slots_and_delayed_server_search_preserve_the_composer(
     assert!(
         matches!(commands.try_recv()?, Command::Select(request) if request.id == ui.agents[1].row.id)
     );
-    ui.picker = Some(Picker::new(&ui.agents));
-    crate::keys::paste("Remote", &mut ui);
-    crate::ui_ops::sessions::poll_search(&mut ui, &backend, std::time::Duration::from_millis(149));
-    assert!(commands.try_recv().is_err());
-    crate::ui_ops::sessions::poll_search(&mut ui, &backend, std::time::Duration::from_millis(150));
-    assert!(matches!(commands.try_recv()?, Command::SessionSearch(query) if query == "Remote"));
-    let mut remote = ui.agents[0].clone();
-    remote.row.id = session_id("ses_remote_search")?;
-    remote.row.title = "Remote match".into();
-    crate::ui_ops::sessions::session_message(
-        &mut ui,
-        Message::Search(Search {
-            query: "Old".into(),
-            result: Ok(vec![remote.clone()]),
-            reach: grapt_client::CatalogReach::Read,
-        }),
-    );
-    assert!(ui
-        .picker
-        .as_ref()
-        .and_then(|p| p.selected(&ui.agents, &ui.session_pins))
-        .is_none());
-    crate::ui_ops::sessions::session_message(
-        &mut ui,
-        Message::Search(Search {
-            query: "Remote".into(),
-            result: Ok(vec![remote.clone()]),
-            reach: grapt_client::CatalogReach::Read,
-        }),
-    );
-    handle_key(
-        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-        &mut ui,
-        &backend,
-    )?;
-    assert!(
-        matches!(commands.try_recv()?, Command::Select(request) if request.id == remote.row.id)
-    );
-    assert_eq!(crate::draft(&ui), "unchanged draft");
+    assert_delayed_session_search(&mut ui, &backend, &commands)?;
     std::fs::write(
         profile.0.join("tui.json"),
         r#"{"keybindings":{"bindings":{"models":"leader 1"}}}"#,
@@ -153,6 +90,84 @@ fn saved_pins_quick_slots_and_delayed_server_search_preserve_the_composer(
     assert!(matches!(commands.try_recv()?, Command::Models));
     assert!(ui.models.is_some());
     assert_eq!(crate::draft(&ui), "unchanged draft");
+    Ok(())
+}
+
+fn assert_pin_persistence(
+    profile: &Profile,
+    rows: &[Agent],
+) -> Result<Pins, Box<dyn std::error::Error>> {
+    let mut pins = Pins::load(&profile.0)?;
+    for row in rows.iter().take(10) {
+        pins.toggle(row.row.id.clone())?;
+    }
+    let mut pins = Pins::load(&profile.0)?;
+    assert_eq!(pins.slot(9), Some(&rows[8].row.id));
+    assert!(pins.slot(10).is_none());
+    pins.toggle(rows[0].row.id.clone())?;
+    assert_eq!(Pins::load(&profile.0)?.slot(1), Some(&rows[1].row.id));
+    let path = profile.0.join("session-pins.json");
+    std::fs::rename(&path, profile.0.join("saved-pins.json"))?;
+    std::fs::create_dir(&path)?;
+    assert!(
+        Pins::load(&profile.0).is_err(),
+        "unreadable preferences cannot become absent preferences"
+    );
+    assert!(pins.toggle(rows[1].row.id.clone()).is_err());
+    assert_eq!(
+        pins.slot(1),
+        Some(&rows[1].row.id),
+        "failed saves retain the previous pins"
+    );
+    std::fs::remove_dir(&path)?;
+    std::fs::rename(profile.0.join("saved-pins.json"), &path)?;
+    Ok(pins)
+}
+
+fn assert_delayed_session_search(
+    ui: &mut Ui,
+    backend: &crate::backend::Backend,
+    commands: &crate::Commands,
+) -> Result<(), Box<dyn std::error::Error>> {
+    ui.picker = Some(Picker::new(&ui.agents));
+    crate::keys::paste("Remote", ui);
+    crate::ui_ops::sessions::poll_search(ui, backend, std::time::Duration::from_millis(149));
+    assert!(commands.try_recv().is_err());
+    crate::ui_ops::sessions::poll_search(ui, backend, std::time::Duration::from_millis(150));
+    assert!(matches!(commands.try_recv()?, Command::SessionSearch(query) if query == "Remote"));
+    let mut remote = ui.agents[0].clone();
+    remote.row.id = session_id("ses_remote_search")?;
+    remote.row.title = "Remote match".into();
+    crate::ui_ops::sessions::session_message(
+        ui,
+        Message::Search(Search {
+            query: "Old".into(),
+            result: Ok(vec![remote.clone()]),
+            reach: grapt_client::CatalogReach::Read,
+        }),
+    );
+    assert!(ui
+        .picker
+        .as_ref()
+        .and_then(|p| p.selected(&ui.agents, &ui.session_pins))
+        .is_none());
+    crate::ui_ops::sessions::session_message(
+        ui,
+        Message::Search(Search {
+            query: "Remote".into(),
+            result: Ok(vec![remote.clone()]),
+            reach: grapt_client::CatalogReach::Read,
+        }),
+    );
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        ui,
+        backend,
+    )?;
+    assert!(
+        matches!(commands.try_recv()?, Command::Select(request) if request.id == remote.row.id)
+    );
+    assert_eq!(crate::draft(ui), "unchanged draft");
     Ok(())
 }
 

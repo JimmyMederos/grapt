@@ -151,7 +151,6 @@ fn zero_effect_refusal(
     result.map(|_| ())
 }
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn supervisor_handoff_reserves_permits_opens_once_and_ends_once() {
     let session = session("ses_owner_success");
     let mut owner_store = store(&session);
@@ -199,66 +198,7 @@ async fn supervisor_handoff_reserves_permits_opens_once_and_ends_once() {
         Err(error) => panic!("retry physical attempt must permit: {error}"),
     };
     assert!(opened != retry.attempt().clone() && ids.0.get() == 2);
-    let mut conflict_store = store(&session);
-    reserve(
-        &mut conflict_store,
-        &attempt("attempt-1"),
-        &session,
-        &terminal("evt_conflict"),
-    );
-    let recovery = classify_recovery(&conflict_store, &attempt("attempt-1"), ceiling(128));
-    assert!(recovery.is_ok_and(|value| value == PhysicalAttemptRecovery::NoneInitiated));
-    let conflict_opens = Arc::new(AtomicUsize::new(0));
-    let conflict = reserve_permit_handoff(
-        &mut conflict_store,
-        input(
-            &CountingIds(Cell::new(0), "attempt-"),
-            ceiling(128),
-            &session,
-            &owner_terminal,
-            10,
-            11,
-            test_opener(test_stopped_adapter(), Arc::clone(&conflict_opens)),
-        ),
-    );
-    if let Err(error) = &conflict {
-        assert!(matches!(
-            error,
-            PhysicalAttemptOwnerError::Store(WriteError::ReceiptConflict { .. })
-        ));
-    }
-    if let Ok(permitted) = conflict {
-        let _ = drive_test_attempt(permitted).await;
-    }
-    assert_eq!(conflict_opens.load(Ordering::SeqCst), 0);
-    let mut marker_store = store(&session);
-    let marker_opens = Arc::new(AtomicUsize::new(0));
-    let marker = reserve_permit_handoff(
-        &mut marker_store,
-        input(
-            &CountingIds(Cell::new(0), "attempt-"),
-            ceiling(128),
-            &session,
-            &owner_terminal,
-            10,
-            9,
-            test_opener(test_stopped_adapter(), Arc::clone(&marker_opens)),
-        ),
-    );
-    let marker_opened = match marker {
-        Err(PhysicalAttemptOwnerError::Store(WriteError::ReceiptMarkerOrder { .. })) => false,
-        Ok(permitted) => {
-            let _ = drive_test_attempt(permitted).await;
-            true
-        }
-        Err(error) => panic!("marker refusal must retain its reason: {error}"),
-    };
-    assert!(!marker_opened && marker_opens.load(Ordering::SeqCst) == 0);
-    assert!(marker_store
-        .attempt_receipt(&attempt("attempt-1"), ceiling(128))
-        .is_ok_and(
-            |receipt| receipt.is_some_and(|value| value.receipt().request_sent_at().is_none())
-        ));
+    assert_invalid_handoffs_open_no_reader(&session, &owner_terminal).await;
     let receipt = match owner_store.attempt_receipt(&opened, ceiling(128)) {
         Ok(Some(value)) => value,
         Ok(None) => panic!("permitted attempt must retain its receipt"),
@@ -284,6 +224,72 @@ async fn supervisor_handoff_reserves_permits_opens_once_and_ends_once() {
         Ok(PhysicalAttemptRecovery::AlreadySettled)
     ));
 }
+async fn assert_invalid_handoffs_open_no_reader(
+    session: &SessionId,
+    owner_terminal: &TerminalCoordinates,
+) {
+    let mut conflict_store = store(session);
+    reserve(
+        &mut conflict_store,
+        &attempt("attempt-1"),
+        session,
+        &terminal("evt_conflict"),
+    );
+    let recovery = classify_recovery(&conflict_store, &attempt("attempt-1"), ceiling(128));
+    assert!(recovery.is_ok_and(|value| value == PhysicalAttemptRecovery::NoneInitiated));
+    let conflict_opens = Arc::new(AtomicUsize::new(0));
+    let conflict = reserve_permit_handoff(
+        &mut conflict_store,
+        input(
+            &CountingIds(Cell::new(0), "attempt-"),
+            ceiling(128),
+            session,
+            owner_terminal,
+            10,
+            11,
+            test_opener(test_stopped_adapter(), Arc::clone(&conflict_opens)),
+        ),
+    );
+    if let Err(error) = &conflict {
+        assert!(matches!(
+            error,
+            PhysicalAttemptOwnerError::Store(WriteError::ReceiptConflict { .. })
+        ));
+    }
+    if let Ok(permitted) = conflict {
+        let _ = drive_test_attempt(permitted).await;
+    }
+    assert_eq!(conflict_opens.load(Ordering::SeqCst), 0);
+    let mut marker_store = store(session);
+    let marker_opens = Arc::new(AtomicUsize::new(0));
+    let marker = reserve_permit_handoff(
+        &mut marker_store,
+        input(
+            &CountingIds(Cell::new(0), "attempt-"),
+            ceiling(128),
+            session,
+            owner_terminal,
+            10,
+            9,
+            test_opener(test_stopped_adapter(), Arc::clone(&marker_opens)),
+        ),
+    );
+    let marker_opened = match marker {
+        Err(PhysicalAttemptOwnerError::Store(WriteError::ReceiptMarkerOrder { .. })) => false,
+        Ok(permitted) => {
+            let _ = drive_test_attempt(permitted).await;
+            true
+        }
+        Err(error) => panic!("marker refusal must retain its reason: {error}"),
+    };
+    assert!(!marker_opened && marker_opens.load(Ordering::SeqCst) == 0);
+    assert!(marker_store
+        .attempt_receipt(&attempt("attempt-1"), ceiling(128))
+        .is_ok_and(
+            |receipt| receipt.is_some_and(|value| value.receipt().request_sent_at().is_none())
+        ));
+}
+
 #[tokio::test]
 async fn one_ceiling_refuses_attempt_session_and_whole_record_before_effects() {
     let limit = ceiling(70);

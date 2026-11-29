@@ -18,7 +18,7 @@ pub fn finish(ui: &mut Ui, backend: &Backend) -> bool {
         || ui.command_pane.is_some()
         || ui.recall.searching()
         || ui.pending.is_some()
-        || ui.browsing
+        || ui.history.browsing
         || !draft(ui).is_empty()
     {
         return false;

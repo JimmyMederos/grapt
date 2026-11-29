@@ -255,7 +255,6 @@ impl<C: Connection> Client<C> {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(super) fn advance_catalog(&mut self) -> bool {
         let Some(mut job) = self.catalog_refresh.job.take() else {
             return self.advance_repository();
@@ -302,62 +301,66 @@ impl<C: Connection> Client<C> {
                     self.catalog_refresh.job = Some(job);
                     return true;
                 }
-                if let Err(error) = self.install_catalog(&job.parts) {
-                    self.catalog_refresh.note = Some(format!("Catalog refresh failed: {error}"));
-                    return true;
-                }
-                self.catalog_refresh.validated = true;
-                let wanted = self.catalog_refresh.wanted.take();
-                let agent = self
-                    .agent
-                    .clone()
-                    .or_else(|| wanted.as_ref().and_then(|w| w.0.clone()));
-                let model = self.model.clone().or_else(|| wanted.and_then(|w| w.1));
-                let bound_session = self.catalog_refresh.binding.as_ref().is_some_and(|bound| {
-                    bound.project == job.project
-                        && self.selected.as_ref() == Some(&bound.session)
-                        && job.session.as_ref() == Some(&bound.session)
-                });
-                self.agent = agent.filter(|id| {
-                    self.agents.iter().any(|row| &row.id == id)
-                        || (bound_session && self.saved_agent_offered(id))
-                });
-                self.model = model.and_then(|selected| {
-                    self.models
-                        .iter()
-                        .find(|row| same_model(row, &selected) && row.enabled)
-                        .cloned()
-                });
-                self.catalog_refresh.note = None;
-                if self
-                    .launch_effort
-                    .as_ref()
-                    .is_some_and(|effort| effort.session.is_some())
-                {
-                    if let Err(error) = self.apply_launch_effort() {
-                        self.model = None;
-                        self.catalog_refresh.note =
-                            Some(format!("Launch --reasoning-effort refused: {error}"));
-                        return true;
-                    }
-                }
-                job.parts.choice = Choice::current(self);
-                if let Some(root) = &self.catalog_refresh.root {
-                    if let Err(error) = disk::save(
-                        root,
-                        &job.project,
-                        &job.parts,
-                        self.bounds.max_response_bytes,
-                    ) {
-                        self.catalog_refresh.note = Some(format!("Catalog refreshed; {error}"));
-                    }
-                }
+                self.finish_catalog(job);
                 true
             }
             Err(error) => {
                 self.connection.cancel_catalog();
                 self.catalog_refresh.note = Some(format!("Catalog refresh failed: {error}"));
                 true
+            }
+        }
+    }
+
+    fn finish_catalog(&mut self, mut job: Job) {
+        if let Err(error) = self.install_catalog(&job.parts) {
+            self.catalog_refresh.note = Some(format!("Catalog refresh failed: {error}"));
+            return;
+        }
+        self.catalog_refresh.validated = true;
+        let wanted = self.catalog_refresh.wanted.take();
+        let agent = self
+            .agent
+            .clone()
+            .or_else(|| wanted.as_ref().and_then(|w| w.0.clone()));
+        let model = self.model.clone().or_else(|| wanted.and_then(|w| w.1));
+        let bound_session = self.catalog_refresh.binding.as_ref().is_some_and(|bound| {
+            bound.project == job.project
+                && self.selected.as_ref() == Some(&bound.session)
+                && job.session.as_ref() == Some(&bound.session)
+        });
+        self.agent = agent.filter(|id| {
+            self.agents.iter().any(|row| &row.id == id)
+                || (bound_session && self.saved_agent_offered(id))
+        });
+        self.model = model.and_then(|selected| {
+            self.models
+                .iter()
+                .find(|row| same_model(row, &selected) && row.enabled)
+                .cloned()
+        });
+        self.catalog_refresh.note = None;
+        if self
+            .launch_effort
+            .as_ref()
+            .is_some_and(|effort| effort.session.is_some())
+        {
+            if let Err(error) = self.apply_launch_effort() {
+                self.model = None;
+                self.catalog_refresh.note =
+                    Some(format!("Launch --reasoning-effort refused: {error}"));
+                return;
+            }
+        }
+        job.parts.choice = Choice::current(self);
+        if let Some(root) = &self.catalog_refresh.root {
+            if let Err(error) = disk::save(
+                root,
+                &job.project,
+                &job.parts,
+                self.bounds.max_response_bytes,
+            ) {
+                self.catalog_refresh.note = Some(format!("Catalog refreshed; {error}"));
             }
         }
     }

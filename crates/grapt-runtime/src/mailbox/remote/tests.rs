@@ -555,7 +555,7 @@ async fn current_signal_rescans_but_stale_generation_does_not() -> ResultTest {
         SubscriptionGeneration::new(2).ok_or("generation")?
     )));
     assert!(!owner.is_live());
-    assert_eq!(owner.recovery_after, MailboxCursor::START);
+    assert_eq!(owner.recovery.after, MailboxCursor::START);
     Ok(())
 }
 
@@ -644,7 +644,7 @@ async fn checkpoint_candidate_remains_private_until_all_prefix_pages_validate() 
     }
     // Newest candidate is found first, but two older pages remain unread.
     assert!(!owner.advance_slice(&signal).await?.live);
-    assert!(owner.checkpoint_candidate.is_some());
+    assert!(owner.recovery.checkpoint_candidate.is_some());
     assert!(owner.validated_checkpoint().is_err());
     assert!(!owner.advance_slice(&signal).await?.live);
     assert!(owner.validated_checkpoint().is_err());

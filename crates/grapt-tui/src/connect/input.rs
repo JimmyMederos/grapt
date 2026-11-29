@@ -2,45 +2,9 @@ use super::*;
 use grapt_schema::Optional;
 
 impl Connect {
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn key(&mut self, key: KeyEvent) {
         if key.code == KeyCode::Esc {
-            if self.cancel_failed && !self.busy {
-                self.unconfirmed = self.pane.as_ref().and_then(|p| match &p.screen {
-                    Screen::Attempt(attempt) => Some(attempt.clone()),
-                    _ => None,
-                });
-                self.pane = None;
-                self.cancel_failed = false;
-                self.notice = Some("Sign-in cancellation was not confirmed; the attempt may remain pending until it expires. Ctrl+A retries.".into());
-                return;
-            }
-            if self.busy {
-                self.dismiss = true;
-                if let Some(p) = &mut self.pane {
-                    p.notice = "Cancelling…".into();
-                }
-            } else if self
-                .pane
-                .as_ref()
-                .is_some_and(|p| matches!(p.screen, Screen::Attempt(_)))
-            {
-                self.dismiss = true;
-                self.request(Request::Cancel);
-            } else if let Some(pane) = &mut self.pane {
-                match pane.screen {
-                    Screen::Providers => self.pane = None,
-                    Screen::Choices => {
-                        pane.screen = Screen::Providers;
-                        pane.provider = None;
-                        pane.reset_input();
-                    }
-                    _ => {
-                        pane.screen = Screen::Choices;
-                        pane.reset_input();
-                    }
-                }
-            }
+            self.escape();
             return;
         }
         if self.busy {
@@ -69,32 +33,7 @@ impl Connect {
                 return;
             }
             Screen::Key if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) => {
-                let count = if pane.endpoint_inputs()
-                    || pane.bedrock()
-                    || pane.databricks()
-                    || pane.azure()
-                    || pane.is_cloud()
-                {
-                    5
-                } else {
-                    2
-                };
-                pane.key_field = if key.code == KeyCode::BackTab
-                    || key.modifiers.contains(KeyModifiers::SHIFT)
-                {
-                    (pane.key_field + count - 1) % count
-                } else {
-                    (pane.key_field + 1) % count
-                };
-                if (pane.azure_cli || pane.google_adc) && pane.key_field == 0 {
-                    pane.key_field = if key.code == KeyCode::BackTab
-                        || key.modifiers.contains(KeyModifiers::SHIFT)
-                    {
-                        4
-                    } else {
-                        1
-                    };
-                }
+                cycle_key_field(pane, key);
                 return;
             }
             _ => {}
@@ -137,6 +76,45 @@ impl Connect {
             _ => {}
         }
     }
+    fn escape(&mut self) {
+        if self.cancellation.failed && !self.busy {
+            self.unconfirmed = self.pane.as_ref().and_then(|p| match &p.screen {
+                Screen::Attempt(attempt) => Some(attempt.clone()),
+                _ => None,
+            });
+            self.pane = None;
+            self.cancellation.failed = false;
+            self.notice = Some("Sign-in cancellation was not confirmed; the attempt may remain pending until it expires. Ctrl+A retries.".into());
+            return;
+        }
+        if self.busy {
+            self.cancellation.dismiss = true;
+            if let Some(p) = &mut self.pane {
+                p.notice = "Cancelling…".into();
+            }
+        } else if self
+            .pane
+            .as_ref()
+            .is_some_and(|p| matches!(p.screen, Screen::Attempt(_)))
+        {
+            self.cancellation.dismiss = true;
+            self.request(Request::Cancel);
+        } else if let Some(pane) = &mut self.pane {
+            match pane.screen {
+                Screen::Providers => self.pane = None,
+                Screen::Choices => {
+                    pane.screen = Screen::Providers;
+                    pane.provider = None;
+                    pane.reset_input();
+                }
+                _ => {
+                    pane.screen = Screen::Choices;
+                    pane.reset_input();
+                }
+            }
+        }
+    }
+
     pub fn paste(&mut self, text: &str) {
         if self.busy {
             return;
@@ -201,7 +179,6 @@ impl Connect {
             self.error(error);
         }
     }
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn submit(&mut self) -> Result<(), String> {
         let entries = self.entries();
         let Some(pane) = &mut self.pane else {
@@ -224,210 +201,8 @@ impl Connect {
                 }
                 return Ok(());
             }
-            Screen::Choices => {
-                let choice = pane.choices().into_iter().nth(pane.selected);
-                pane.reset_input();
-                match choice {
-                    Some(Choice::AzureCli) => {
-                        pane.azure_cli = true;
-                        pane.key_field = 1;
-                        pane.screen = Screen::Key;
-                        return Ok(());
-                    }
-                    Some(Choice::GoogleAdc) => {
-                        pane.google_adc = true;
-                        pane.key_field = 1;
-                        pane.screen = Screen::Key;
-                        return Ok(());
-                    }
-                    Some(Choice::AwsChain) => {
-                        pane.aws_chain = true;
-                        pane.screen = Screen::Key;
-                        return Ok(());
-                    }
-                    Some(Choice::Key(_)) => {
-                        pane.screen = if pane.provider.as_ref().is_some_and(|provider| {
-                            provider.id().get().as_str() == "cloudflare-ai-gateway"
-                        }) {
-                            Screen::Gateway(cloudflare::Draft::default())
-                        } else {
-                            Screen::Key
-                        };
-                        return Ok(());
-                    }
-                    Some(Choice::OAuth(method)) => {
-                        pane.screen = Screen::Prompt {
-                            method,
-                            index: 0,
-                            inputs: BTreeMap::new(),
-                        };
-                        return self.advance_prompt(false);
-                    }
-                    Some(Choice::Rename(id, label)) => {
-                        pane.input = label;
-                        pane.screen = Screen::Rename(id);
-                        return Ok(());
-                    }
-                    Some(Choice::Remove(id, _)) => {
-                        pane.screen = Screen::Remove(id);
-                        return Ok(());
-                    }
-                    None => return Ok(()),
-                }
-            }
-            Screen::Key => {
-                let id = pane
-                    .provider
-                    .as_ref()
-                    .ok_or("No provider selected")?
-                    .id()
-                    .get()
-                    .clone();
-                if pane.input.trim().is_empty()
-                    && !pane.google_adc
-                    && !pane.aws_chain
-                    && !pane.azure_cli
-                    && !pane.custom()
-                    && !pane.endpoint_provider().is_some_and(|row| {
-                        row.permits_empty_local_key && pane.endpoint_base().starts_with("http://")
-                    })
-                {
-                    return Err(if pane.is_vertex() {
-                        "Paste the service-account JSON key."
-                    } else {
-                        "Enter an API key."
-                    }
-                    .into());
-                }
-                let key = dto_string(if pane.aws_chain || pane.azure_cli || pane.google_adc {
-                    ""
-                } else {
-                    pane.input.trim()
-                })?;
-                let bedrock = if pane.bedrock() {
-                    if pane.region.trim().is_empty() || pane.model.trim().is_empty() {
-                        return Err("Enter a region and model ID.".into());
-                    }
-                    Optional::present(BedrockProviderRequestDto {
-                        auth: if pane.aws_chain {
-                            Optional::present(grapt_api::u3a::BedrockAuthRequestDto::AwsChain {
-                                profile: if pane.input.trim().is_empty() {
-                                    Optional::absent()
-                                } else {
-                                    Optional::present(dto_string(pane.input.trim())?)
-                                },
-                            })
-                        } else {
-                            Optional::absent()
-                        },
-                        region: dto_string(pane.region.trim())?,
-                        model: dto_string(pane.model.trim())?,
-                        endpoint: if pane.endpoint.trim().is_empty() {
-                            Optional::absent()
-                        } else {
-                            Optional::present(dto_string(pane.endpoint.trim())?)
-                        },
-                    })
-                } else {
-                    Optional::absent()
-                };
-                let (custom, databricks) = if pane.databricks() {
-                    let context_window = pane
-                        .context
-                        .trim()
-                        .parse::<u32>()
-                        .ok()
-                        .filter(|context| (512..=16_777_216).contains(context))
-                        .ok_or("Enter the model's context window in tokens (512 to 16777216).")?;
-                    if pane.endpoint.trim().is_empty() || pane.model.trim().is_empty() {
-                        return Err("Enter the workspace URL and model ID.".into());
-                    }
-                    (
-                        Optional::absent(),
-                        Optional::present(DatabricksProviderRequestDto {
-                            workspace: dto_string(pane.endpoint.trim())?,
-                            model: dto_string(pane.model.trim())?,
-                            context_window,
-                        }),
-                    )
-                } else if pane.endpoint_inputs() {
-                    (
-                        Optional::present(pane.endpoint_request()?),
-                        Optional::absent(),
-                    )
-                } else {
-                    (Optional::absent(), Optional::absent())
-                };
-                let azure = if pane.azure() {
-                    if pane.endpoint.trim().is_empty()
-                        || pane.model.trim().is_empty()
-                        || pane.deployment.trim().is_empty()
-                    {
-                        return Err(
-                            "Enter an Azure endpoint, catalog model and deployment name.".into(),
-                        );
-                    }
-                    Optional::present(AzureProviderRequestDto {
-                        auth: Optional::present(if pane.azure_cli {
-                            grapt_api::u3a::AzureAuthRequestDto::AzureCli
-                        } else {
-                            grapt_api::u3a::AzureAuthRequestDto::ApiKey
-                        }),
-                        endpoint: dto_string(pane.endpoint.trim())?,
-                        model: dto_string(pane.model.trim())?,
-                        deployment: dto_string(pane.deployment.trim())?,
-                    })
-                } else {
-                    Optional::absent()
-                };
-                let label = if pane.label.trim().is_empty() {
-                    Optional::absent()
-                } else {
-                    Optional::present(dto_string(pane.label.trim())?)
-                };
-                let vertex = if pane.is_vertex() {
-                    Optional::present(grapt_api::u3a::VertexProviderRequestDto {
-                        auth: if pane.google_adc {
-                            Optional::present(
-                                grapt_api::u3a::VertexAuthRequestDto::ApplicationDefault,
-                            )
-                        } else {
-                            Optional::absent()
-                        },
-                        project: dto_string(pane.project.trim())?,
-                        location: dto_string(pane.location.trim())?,
-                        model: dto_string(pane.model.trim())?,
-                    })
-                } else {
-                    Optional::absent()
-                };
-                let watsonx = if pane.is_watsonx() {
-                    Optional::present(grapt_api::u3a::WatsonxProviderRequestDto {
-                        project: dto_string(pane.project.trim())?,
-                        region: dto_string(pane.location.trim())?,
-                        model: dto_string(pane.model.trim())?,
-                    })
-                } else {
-                    Optional::absent()
-                };
-                if !pane.aws_chain {
-                    pane.input.clear();
-                }
-                Request::Key(
-                    id,
-                    Box::new(IntegrationKeyConnectRequestDto {
-                        key,
-                        label,
-                        vertex,
-                        watsonx,
-                        cloudflare: Optional::absent(),
-                        custom,
-                        bedrock,
-                        databricks,
-                        azure,
-                    }),
-                )
-            }
+            Screen::Choices => return self.submit_choice(),
+            Screen::Key => key_request(pane)?,
             Screen::Gateway(draft) => {
                 let id = pane
                     .provider
@@ -468,6 +243,62 @@ impl Connect {
         self.request(request);
         Ok(())
     }
+    fn submit_choice(&mut self) -> Result<(), String> {
+        let Some(pane) = &mut self.pane else {
+            return Ok(());
+        };
+        let choice = pane.choices().into_iter().nth(pane.selected);
+        pane.reset_input();
+        match choice {
+            Some(Choice::AzureCli) => {
+                pane.azure_cli = true;
+                pane.key_field = 1;
+                pane.screen = Screen::Key;
+                Ok(())
+            }
+            Some(Choice::GoogleAdc) => {
+                pane.google_adc = true;
+                pane.key_field = 1;
+                pane.screen = Screen::Key;
+                Ok(())
+            }
+            Some(Choice::AwsChain) => {
+                pane.aws_chain = true;
+                pane.screen = Screen::Key;
+                Ok(())
+            }
+            Some(Choice::Key(_)) => {
+                pane.screen =
+                    if pane.provider.as_ref().is_some_and(|provider| {
+                        provider.id().get().as_str() == "cloudflare-ai-gateway"
+                    }) {
+                        Screen::Gateway(cloudflare::Draft::default())
+                    } else {
+                        Screen::Key
+                    };
+                Ok(())
+            }
+            Some(Choice::OAuth(method)) => {
+                pane.screen = Screen::Prompt {
+                    method,
+                    index: 0,
+                    inputs: BTreeMap::new(),
+                };
+                self.advance_prompt(false)
+            }
+            Some(Choice::Rename(id, label)) => {
+                pane.input = label;
+                pane.screen = Screen::Rename(id);
+                Ok(())
+            }
+            Some(Choice::Remove(id, _)) => {
+                pane.screen = Screen::Remove(id);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
     fn advance_prompt(&mut self, answered: bool) -> Result<(), String> {
         let pane = self.pane.as_mut().ok_or("Connection dialog closed")?;
         let Screen::Prompt {
@@ -568,4 +399,204 @@ impl Pane {
 fn dto_string(value: &str) -> Result<grapt_api::u3a::DtoString, String> {
     serde_json::from_value(serde_json::Value::String(value.into()))
         .map_err(|_| "Invalid connection input".into())
+}
+
+fn cycle_key_field(pane: &mut Pane, key: KeyEvent) {
+    let count = if pane.endpoint_inputs()
+        || pane.bedrock()
+        || pane.databricks()
+        || pane.azure()
+        || pane.is_cloud()
+    {
+        5
+    } else {
+        2
+    };
+    pane.key_field = if key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT)
+    {
+        (pane.key_field + count - 1) % count
+    } else {
+        (pane.key_field + 1) % count
+    };
+    if (pane.azure_cli || pane.google_adc) && pane.key_field == 0 {
+        pane.key_field =
+            if key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT) {
+                4
+            } else {
+                1
+            };
+    }
+}
+
+fn key_request(pane: &mut Pane) -> Result<Request, String> {
+    let id = pane
+        .provider
+        .as_ref()
+        .ok_or("No provider selected")?
+        .id()
+        .get()
+        .clone();
+    if pane.input.trim().is_empty()
+        && !pane.google_adc
+        && !pane.aws_chain
+        && !pane.azure_cli
+        && !pane.custom()
+        && !pane.endpoint_provider().is_some_and(|row| {
+            row.permits_empty_local_key && pane.endpoint_base().starts_with("http://")
+        })
+    {
+        return Err(if pane.is_vertex() {
+            "Paste the service-account JSON key."
+        } else {
+            "Enter an API key."
+        }
+        .into());
+    }
+    let key = dto_string(if pane.aws_chain || pane.azure_cli || pane.google_adc {
+        ""
+    } else {
+        pane.input.trim()
+    })?;
+    let bedrock = bedrock_request(pane)?;
+    let (custom, databricks) = endpoint_request(pane)?;
+    let azure = azure_request(pane)?;
+    let label = if pane.label.trim().is_empty() {
+        Optional::absent()
+    } else {
+        Optional::present(dto_string(pane.label.trim())?)
+    };
+    let vertex = if pane.is_vertex() {
+        Optional::present(grapt_api::u3a::VertexProviderRequestDto {
+            auth: if pane.google_adc {
+                Optional::present(grapt_api::u3a::VertexAuthRequestDto::ApplicationDefault)
+            } else {
+                Optional::absent()
+            },
+            project: dto_string(pane.project.trim())?,
+            location: dto_string(pane.location.trim())?,
+            model: dto_string(pane.model.trim())?,
+        })
+    } else {
+        Optional::absent()
+    };
+    let watsonx = if pane.is_watsonx() {
+        Optional::present(grapt_api::u3a::WatsonxProviderRequestDto {
+            project: dto_string(pane.project.trim())?,
+            region: dto_string(pane.location.trim())?,
+            model: dto_string(pane.model.trim())?,
+        })
+    } else {
+        Optional::absent()
+    };
+    if !pane.aws_chain {
+        pane.input.clear();
+    }
+    Ok(Request::Key(
+        id,
+        Box::new(IntegrationKeyConnectRequestDto {
+            key,
+            label,
+            vertex,
+            watsonx,
+            cloudflare: Optional::absent(),
+            custom,
+            bedrock,
+            databricks,
+            azure,
+        }),
+    ))
+}
+
+fn bedrock_request(pane: &Pane) -> Result<Optional<BedrockProviderRequestDto>, String> {
+    let bedrock = if pane.bedrock() {
+        if pane.region.trim().is_empty() || pane.model.trim().is_empty() {
+            return Err("Enter a region and model ID.".into());
+        }
+        Optional::present(BedrockProviderRequestDto {
+            auth: if pane.aws_chain {
+                Optional::present(grapt_api::u3a::BedrockAuthRequestDto::AwsChain {
+                    profile: if pane.input.trim().is_empty() {
+                        Optional::absent()
+                    } else {
+                        Optional::present(dto_string(pane.input.trim())?)
+                    },
+                })
+            } else {
+                Optional::absent()
+            },
+            region: dto_string(pane.region.trim())?,
+            model: dto_string(pane.model.trim())?,
+            endpoint: if pane.endpoint.trim().is_empty() {
+                Optional::absent()
+            } else {
+                Optional::present(dto_string(pane.endpoint.trim())?)
+            },
+        })
+    } else {
+        Optional::absent()
+    };
+    Ok(bedrock)
+}
+
+fn endpoint_request(
+    pane: &Pane,
+) -> Result<
+    (
+        Optional<CustomProviderRequestDto>,
+        Optional<DatabricksProviderRequestDto>,
+    ),
+    String,
+> {
+    let (custom, databricks) = if pane.databricks() {
+        let context_window = pane
+            .context
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|context| (512..=16_777_216).contains(context))
+            .ok_or("Enter the model's context window in tokens (512 to 16777216).")?;
+        if pane.endpoint.trim().is_empty() || pane.model.trim().is_empty() {
+            return Err("Enter the workspace URL and model ID.".into());
+        }
+        (
+            Optional::absent(),
+            Optional::present(DatabricksProviderRequestDto {
+                workspace: dto_string(pane.endpoint.trim())?,
+                model: dto_string(pane.model.trim())?,
+                context_window,
+            }),
+        )
+    } else if pane.endpoint_inputs() {
+        (
+            Optional::present(pane.endpoint_request()?),
+            Optional::absent(),
+        )
+    } else {
+        (Optional::absent(), Optional::absent())
+    };
+    Ok((custom, databricks))
+}
+
+fn azure_request(pane: &Pane) -> Result<Optional<AzureProviderRequestDto>, String> {
+    let azure = if pane.azure() {
+        if pane.endpoint.trim().is_empty()
+            || pane.model.trim().is_empty()
+            || pane.deployment.trim().is_empty()
+        {
+            return Err("Enter an Azure endpoint, catalog model and deployment name.".into());
+        }
+        Optional::present(AzureProviderRequestDto {
+            auth: Optional::present(if pane.azure_cli {
+                grapt_api::u3a::AzureAuthRequestDto::AzureCli
+            } else {
+                grapt_api::u3a::AzureAuthRequestDto::ApiKey
+            }),
+            endpoint: dto_string(pane.endpoint.trim())?,
+            model: dto_string(pane.model.trim())?,
+            deployment: dto_string(pane.deployment.trim())?,
+        })
+    } else {
+        Optional::absent()
+    };
+    Ok(azure)
 }

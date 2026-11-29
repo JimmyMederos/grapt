@@ -1,0 +1,578 @@
+//! Drives the client connection, command lane and bounded update handoff.
+mod commands;
+mod projection;
+use super::{
+    catalog::CatalogRefresh,
+    closing, command_lane, diff_labels, family, first_prompt, followups, forms, idle, import,
+    interrupt, pages, reads,
+    rows::RowSync,
+    setup,
+    view::{Failure, Ledger},
+    Backend, Command, CommandId, Handoff,
+};
+use crate::{bridge::Bridge, config::Config, launch::Readiness};
+use grapt_client::{
+    client::ConnectionStatus,
+    wire::{AgentRow, ModelRow, SessionWireId},
+    Bounds, Client,
+};
+use std::sync::{
+    atomic::Ordering,
+    mpsc::{self, Receiver, SyncSender},
+};
+use tokio::time::Instant;
+
+impl Backend {
+    pub fn start(config: Config, ui_wake: SyncSender<()>) -> Result<Self, String> {
+        let (commands, rx) = mpsc::channel();
+        let updates = Handoff::default();
+        let (wake, ready) = mpsc::sync_channel(1);
+        let worker_wake = wake.clone();
+        let handoff = updates.clone();
+        let _worker = std::thread::Builder::new()
+            .name("tui-r-protocol".into())
+            .spawn(move || {
+                if let Err(error) = run(config, rx, &handoff, ready, worker_wake, &ui_wake) {
+                    handoff.fail(error);
+                    let _ = ui_wake.try_send(());
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            commands,
+            updates,
+            wake,
+        })
+    }
+}
+
+fn run(
+    config: Config,
+    commands: Receiver<(CommandId, Command)>,
+    updates: &Handoff,
+    ready: Receiver<()>,
+    wake: SyncSender<()>,
+    ui_wake: &SyncSender<()>,
+) -> Result<(), Failure> {
+    let bounds = Bounds {
+        max_retained_slices: 50_000,
+        max_slice_bytes: 65_536,
+        max_message_pages: 2_000,
+        max_pending_events: 32,
+        ..Bounds::PRODUCTION
+    };
+    let peer = Bridge::open(config.clone(), bounds, wake.clone()).map_err(|message| Failure {
+        message,
+        unattached: true,
+    })?;
+    serve(
+        config,
+        commands,
+        updates,
+        ready,
+        wake,
+        ui_wake,
+        Client::new(peer, bounds),
+    )
+    .map_err(|message| Failure {
+        message,
+        unattached: false,
+    })
+}
+
+pub(super) fn serve(
+    config: Config,
+    commands: Receiver<(CommandId, Command)>,
+    updates: &Handoff,
+    ready: Receiver<()>,
+    wake: SyncSender<()>,
+    ui_wake: &SyncSender<()>,
+    mut client: Client<Bridge>,
+) -> Result<(), String> {
+    client.enable_paged_history();
+    client.set_catalog_profile(&config.root);
+    client.set_launch_preset(config.preset);
+    client.set_launch_effort(config.reasoning_effort.clone());
+    let directory = config
+        .directory
+        .clone()
+        .filter(|_| config.session.is_none())
+        .map(setup::Directory::new);
+    let attached = if directory.is_some() {
+        Ok(crate::launch::Readiness::Unresolved)
+    } else {
+        (|| {
+            if config.session.is_some() {
+                // The saved-Session attachment reads permissions after this
+                // fence. Events arriving during that read retain their hint.
+                client
+                    .peer_mut()
+                    .authority_dirty
+                    .swap(false, Ordering::AcqRel);
+            }
+            if let (Some(session), Some(directory)) = (&config.session, &config.directory) {
+                client.offer_saved_directory(session, directory)?;
+            }
+            setup::attach(&mut client, config.session.as_ref())
+        })()
+    };
+    let startup_retry = attached
+        .as_ref()
+        .err()
+        .filter(|error| client.peer_mut().read_health.transient(error))
+        .map(|_| tokio::time::Instant::now() + setup::RETRY_DELAY);
+    let (startup, status) = match attached {
+        Ok(crate::launch::Readiness::Manual) if config.prompt.is_some() => (
+            crate::launch::Readiness::Manual,
+            "Seat startup paused; resolve saved choices or requests, then relaunch".to_owned(),
+        ),
+        Ok(crate::launch::Readiness::Loading) => (
+            crate::launch::Readiness::Loading,
+            setup::loading_status(config.session.is_some()).to_owned(),
+        ),
+        Ok(readiness) => (readiness, "Connected".to_owned()),
+        Err(error) => (
+            crate::launch::Readiness::Paused,
+            setup::paused(&error, startup_retry.is_some()),
+        ),
+    };
+    let roster = setup::roster(&client);
+    let form_poll = forms::Poll::new(Instant::now());
+    let reads = reads::Reads::start(wake.clone())?;
+    let published = Instant::now() - crate::FRAME_INTERVAL;
+    let _ = wake.try_send(());
+    Driver {
+        config,
+        commands,
+        updates,
+        ready,
+        wake,
+        ui_wake,
+        client,
+        directory,
+        startup_retry,
+        startup,
+        roster,
+        status,
+        reads,
+        published,
+        form_poll,
+        ledger: Ledger::default(),
+        previous: None,
+        selection: None,
+        row_sync: RowSync::default(),
+        reconciliations: (0, 0),
+        read_revision: 0,
+        permissions: reads::PermissionPoll::default(),
+        connection_status: ConnectionStatus::Live,
+        submissions: first_prompt::Submissions::default(),
+        followups: followups::Submissions::default(),
+        imports: import::Import::default(),
+        stops: interrupt::Stops::default(),
+        pages: pages::Pages::default(),
+        models: None,
+        catalog_needs: CatalogNeeds::default(),
+        model_result: None,
+        publish: true,
+        catalog: CatalogRefresh::default(),
+        lane: command_lane::Lane::default(),
+        family: family::Family::default(),
+        backlog: false,
+    }
+    .run()
+}
+
+#[derive(Default)]
+struct CatalogNeeds {
+    models: bool,
+    connections: bool,
+}
+
+struct Driver<'a> {
+    config: Config,
+    commands: Receiver<(CommandId, Command)>,
+    updates: &'a Handoff,
+    ready: Receiver<()>,
+    wake: SyncSender<()>,
+    ui_wake: &'a SyncSender<()>,
+    client: Client<Bridge>,
+    directory: Option<setup::Directory>,
+    startup_retry: Option<Instant>,
+    startup: Readiness,
+    roster: Option<Vec<AgentRow>>,
+    form_poll: forms::Poll,
+    ledger: Ledger,
+    previous: Option<SessionWireId>,
+    selection: Option<CommandId>,
+    row_sync: RowSync,
+    reconciliations: (usize, u64),
+    status: String,
+    read_revision: u64,
+    permissions: reads::PermissionPoll,
+    connection_status: ConnectionStatus,
+    submissions: first_prompt::Submissions,
+    followups: followups::Submissions,
+    imports: import::Import,
+    stops: interrupt::Stops,
+    pages: pages::Pages,
+    models: Option<Vec<ModelRow>>,
+    catalog_needs: CatalogNeeds,
+    model_result: Option<(CommandId, bool)>,
+    publish: bool,
+    catalog: CatalogRefresh,
+    reads: reads::Reads,
+    lane: command_lane::Lane,
+    family: family::Family,
+    published: Instant,
+    backlog: bool,
+}
+
+impl Driver<'_> {
+    fn run(mut self) -> Result<(), String> {
+        loop {
+            self.publish |= self.followups.reconcile(&self.client);
+            self.collect_results();
+            self.publish_update()?;
+            self.pause()?;
+            self.read_commands();
+            self.advance_startup();
+            self.settle_lane();
+            if self.startup.attached() {
+                self.pump_session();
+                self.settle_session_work();
+                self.observe_connection();
+                self.refresh_reads();
+            }
+        }
+    }
+
+    fn collect_results(&mut self) {
+        self.ledger.collect(
+            &mut self.submissions,
+            &mut self.followups,
+            &mut self.model_result,
+        );
+    }
+
+    fn publish_update(&mut self) -> Result<(), String> {
+        // Token/child events still pass the common validator. A protocol wake
+        // alone does not request a UI frame when its projection did not change.
+        // A view is built only into a vacant slot, so none is ever dropped;
+        // the UI's take wakes this loop to build the next one.
+        if self.publish
+            && self.published.elapsed() >= crate::FRAME_INTERVAL
+            && self.updates.vacant()
+        {
+            let generation = (
+                if self.client.browsing_history() {
+                    0
+                } else {
+                    self.client.diagnostics().reconciliations
+                },
+                self.client.history_revision(),
+            );
+            let selected = self.client.selected().cloned();
+            for done in self.ledger.completions() {
+                if !done.keep_for(selected.as_ref()) {
+                    self.models = None;
+                    self.status = done.notice.clone();
+                }
+            }
+            let reconcile = self.selection.is_none()
+                && self.previous == selected
+                && generation.1 == self.reconciliations.1
+                && generation.0 != self.reconciliations.0;
+            let reset = self.selection.is_some()
+                || self.previous != selected
+                || generation != self.reconciliations;
+            let rows = self
+                .client
+                .display_view()
+                .map(|v| v.slices.as_slice())
+                .unwrap_or_default();
+            let mut delta = self.row_sync.diff(rows, reset);
+            diff_labels::relative(
+                delta
+                    .rows
+                    .iter_mut()
+                    .chain(delta.patches.iter_mut().map(|(_, row)| row)),
+                self.client.project(),
+                self.client.form_location().as_ref(),
+            );
+            self.previous = selected.clone();
+            self.reconciliations = generation;
+            let context_pending = self.family.refresh(&mut self.client);
+            let update = self.snapshot(selected, reconcile, delta);
+            self.updates.put(update)?;
+            let _ = self.ui_wake.try_send(());
+            self.published = tokio::time::Instant::now();
+            self.publish = context_pending;
+        }
+        Ok(())
+    }
+
+    fn pause(&self) -> Result<(), String> {
+        let paint = (self.publish && self.updates.vacant())
+            .then(|| crate::FRAME_INTERVAL.saturating_sub(self.published.elapsed()));
+        // Refreshes held behind a pending resume keep their due times but must
+        // not wake the loop; the resume's own deadline and the socket still do.
+        let held = self.client.resume_pending();
+        idle::pause(
+            (self.updates, self.ui_wake, &self.ready),
+            self.backlog || self.lane.ready(),
+            [
+                self.startup
+                    .attached()
+                    .then(|| self.client.recovery_wait())
+                    .flatten(),
+                (self.startup.attached() && !held)
+                    .then(|| self.catalog.wait(tokio::time::Instant::now()))
+                    .flatten(),
+                paint,
+                self.permissions
+                    .wait(tokio::time::Instant::now())
+                    .filter(|_| !held),
+                self.startup_retry
+                    .map(|at| at.saturating_duration_since(tokio::time::Instant::now())),
+                self.directory.as_ref().and_then(setup::Directory::wait),
+                (self.startup.attached() && !self.client.catalog_pending() && !held)
+                    .then(|| self.form_poll.wait(tokio::time::Instant::now()))
+                    .flatten(),
+            ],
+        )
+    }
+
+    fn advance_startup(&mut self) {
+        self.collect_results();
+        if let Some(notice) = self.stops.advance() {
+            self.status = notice;
+            self.publish = true;
+            let _ = self.ui_wake.try_send(());
+            let _ = self.wake.try_send(());
+        }
+        if let Some(next) = self
+            .directory
+            .as_mut()
+            .and_then(|directory| directory.advance(&mut self.client))
+        {
+            self.startup = next;
+            self.status = if next == crate::launch::Readiness::Unresolved {
+                "Connected; repository unresolved"
+            } else if self.config.session.is_none() {
+                "Loading models…; draft editable"
+            } else {
+                "Restoring saved choices; draft editable"
+            }
+            .to_owned();
+            self.publish = true;
+        }
+        if self.startup != crate::launch::Readiness::Paused {
+            self.startup_retry = None;
+        }
+        // A launch with nobody at the terminal must not wait for Ctrl+O when
+        // the service was only slow to answer a read.
+        if self
+            .startup_retry
+            .is_some_and(|at| at <= tokio::time::Instant::now())
+        {
+            self.startup_retry = None;
+            self.publish = true;
+            match setup::retry(
+                &mut self.client,
+                &mut self.directory,
+                &mut self.startup,
+                self.config.session.as_ref(),
+                self.config.directory.as_deref(),
+            ) {
+                Ok(()) => {
+                    self.roster = setup::roster(&self.client);
+                    self.status = "Connected".into();
+                }
+                Err(e) => {
+                    if self.client.peer_mut().read_health.transient(&e) {
+                        self.startup_retry = Some(tokio::time::Instant::now() + setup::RETRY_DELAY);
+                    }
+                    self.status = setup::paused(&e, self.startup_retry.is_some());
+                }
+            }
+        }
+    }
+
+    fn settle_lane(&mut self) {
+        // Commands settle in every startup state: a paused startup still
+        // searches Sessions, and its retry waits behind what runs on the lane.
+        self.lane.settle(&mut self.client, &mut self.reads);
+        self.publish |= self.lane.apply(closing::Holders {
+            ledger: &mut self.ledger,
+            selection: &mut self.selection,
+            pages: &mut self.pages,
+            roster: &mut self.roster,
+            models: &mut self.models,
+            status: &mut self.status,
+        });
+        if self.lane.left_unselected() {
+            self.startup = crate::launch::Readiness::Manual;
+        }
+    }
+
+    fn pump_session(&mut self) {
+        match if self.client.catalog_pending() {
+            Ok(false)
+        } else {
+            self.reads.begin_forms(
+                &mut self.client,
+                &mut self.form_poll,
+                tokio::time::Instant::now(),
+            )
+        } {
+            Ok(changed) => self.publish |= changed,
+            Err(error) => {
+                self.publish = true;
+                if !self.client.peer_mut().read_health.transient(&error) {
+                    self.status = format!("Questions unavailable; last drafts kept: {error}");
+                }
+            }
+        }
+        let decoded_before = self.client.diagnostics().frames_decoded;
+        let pumped = self.client.pump();
+        grapt_tui_transcript::profile::decoded(
+            self.client
+                .diagnostics()
+                .frames_decoded
+                .saturating_sub(decoded_before),
+        );
+        match pumped {
+            Ok(true) => {
+                self.publish = true;
+                let _ = self.wake.try_send(());
+            }
+            Ok(false) => {}
+            Err(e) => {
+                self.publish = true;
+                if !self.client.peer_mut().read_health.transient(&e) {
+                    self.status = e.to_string();
+                }
+            }
+        }
+    }
+
+    fn settle_session_work(&mut self) {
+        // Periodic reads answered on their own connection apply here, between
+        // pumps; the loop never waits for one.
+        let polls = (
+            &mut self.permissions,
+            &mut self.catalog,
+            &mut self.form_poll,
+        );
+        let (settled, notice) = self.reads.settle(
+            &mut self.client,
+            polls,
+            tokio::time::Instant::now(),
+            &self.wake,
+        );
+        self.publish |= settled;
+        if let Some(notice) = notice {
+            self.status = notice;
+        }
+        if !self.client.catalog_pending() {
+            if self.catalog_needs.models {
+                self.models = Some(self.client.models().to_vec());
+                self.catalog_needs.models = false;
+                self.publish = true;
+            }
+            if self.catalog_needs.connections {
+                self.roster = setup::roster(&self.client);
+                self.catalog_needs.connections = false;
+                self.publish = true;
+            }
+        }
+        if !self.submissions.preparing() || !self.stops.pending_for(self.client.selected()) {
+            if let Some(notice) = self.submissions.advance(&mut self.client) {
+                self.status = notice;
+                self.publish = true;
+            }
+        }
+        if let Some(notice) = self.imports.advance(&mut self.submissions) {
+            self.status = notice;
+            self.publish = true;
+        }
+        if self.imports.busy() && self.submissions.command.is_some() {
+            let _ = self.wake.try_send(());
+        }
+    }
+
+    fn observe_connection(&mut self) {
+        let resolved = (self.startup == crate::launch::Readiness::Loading)
+            .then(|| crate::launch::readiness(&self.client))
+            .filter(|readiness| *readiness != crate::launch::Readiness::Loading);
+        if let Some(readiness) = resolved {
+            self.startup = readiness;
+            self.roster = setup::roster(&self.client);
+            if self.status == setup::loading_status(self.config.session.is_some()) {
+                self.status = if self.startup == crate::launch::Readiness::Ready {
+                    "Connected".to_owned()
+                } else {
+                    self.client
+                        .catalog_status()
+                        .unwrap_or(if self.config.session.is_none() {
+                            "Connected; choose agent and model"
+                        } else {
+                            "Saved choices unavailable; choose agent/model; draft kept"
+                        })
+                        .to_owned()
+                };
+            }
+            self.publish = true;
+        }
+        let next_connection = self.client.connection_status();
+        if next_connection != self.connection_status {
+            self.connection_status = next_connection;
+            self.publish = true;
+            self.status = match self.connection_status {
+                // A startup still loading keeps saying so until it resolves.
+                grapt_client::client::ConnectionStatus::Live
+                    if self.startup == crate::launch::Readiness::Loading =>
+                {
+                    setup::loading_status(self.config.session.is_some()).into()
+                }
+                grapt_client::client::ConnectionStatus::Live => "Connected".into(),
+                _ => "Service reconnecting; draft kept".into(),
+            };
+        }
+    }
+
+    fn refresh_reads(&mut self) {
+        // A pending resume starts no read: the refresh stays queued until
+        // the first frame answers it.
+        match self.permissions.refresh(
+            &mut self.client,
+            &mut self.reads,
+            tokio::time::Instant::now(),
+        ) {
+            Ok(started) => self.publish |= started,
+            Err(e) => {
+                self.publish = true;
+                self.status = e.to_string();
+            }
+        }
+        match self.catalog.refresh(
+            &mut self.client,
+            &mut self.reads,
+            tokio::time::Instant::now(),
+        ) {
+            Ok(true) => self.publish = true,
+            Ok(false) => {}
+            Err(e) => {
+                self.publish = true;
+                if !self.client.peer_mut().read_health.transient(&e) {
+                    self.status = e.to_string();
+                }
+            }
+        }
+        let revision = self.client.peer_mut().read_health.revision();
+        if revision != self.read_revision {
+            self.read_revision = revision;
+            self.publish = true;
+        }
+    }
+}

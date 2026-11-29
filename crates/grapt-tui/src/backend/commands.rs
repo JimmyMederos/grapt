@@ -13,6 +13,7 @@ mod permissions;
 mod plugin;
 mod sandbox;
 mod selection;
+mod session;
 mod worktree;
 
 #[derive(Debug)]
@@ -268,8 +269,6 @@ fn dispatch<C: Connection>(
     Some(done)
 }
 
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn dispatch_normalized<C: Connection>(
     client: &mut Client<C>,
     text: &str,
@@ -330,24 +329,7 @@ fn dispatch_normalized<C: Connection>(
                 &mut done,
             );
         }
-        Parsed::New => {
-            if matches!(command, "/new" | "/clear") {
-                done.finish(client.create_session().map(|_| ()));
-                if done.consume {
-                    done.notice =
-                        "New session started with the selected agent, model and effort.".into();
-                }
-            } else {
-                let name = if argument(text, "/clear").is_some() {
-                    "/clear"
-                } else {
-                    "/new"
-                };
-                done.notice = format!(
-                    "Use {name} to start a session with the selected agent, model and effort."
-                );
-            }
-        }
+        Parsed::New => session::create(client, text, &mut done),
         Parsed::Resume => {
             resume(
                 client,
@@ -355,40 +337,9 @@ fn dispatch_normalized<C: Connection>(
                 &mut done,
             );
         }
-        Parsed::Diff => {
-            if command == "/diff" {
-                client.refresh_workspace_diff();
-                done.view = Some(View::Text(view::workspace_diff_lines(client, 120)));
-                done.consume = true;
-            } else {
-                done.notice = "Use /diff to inspect the current workspace.".into();
-            }
-        }
-        Parsed::Context => {
-            if command != "/context" {
-                done.notice =
-                    "Use /context to inspect last-captured instructions; no disk refresh.".into();
-            } else {
-                match client.instruction_context() {
-                    Ok(lines) => {
-                        done.view = Some(View::Text(lines));
-                        done.consume = true;
-                    }
-                    Err(error) => done.notice = error.to_string(),
-                }
-            }
-        }
-        Parsed::Init => {
-            if command != "/init" {
-                done.notice = "Use /init to create repository guidance without replacing an existing AGENTS.md.".into();
-            } else {
-                let prompt = INIT_PROMPT.trim_end();
-                submit(client, prompt, &mut done, defer_prompt);
-                if !done.consume {
-                    done.replacement = Some(prompt.into());
-                }
-            }
-        }
+        Parsed::Diff => inspect_diff(client, command, &mut done),
+        Parsed::Context => inspect_context(client, command, &mut done),
+        Parsed::Init => prepare_init(client, command, defer_prompt, &mut done),
         Parsed::Plugin => {
             plugin::run(client, text, &mut done);
         }
@@ -398,62 +349,10 @@ fn dispatch_normalized<C: Connection>(
         Parsed::Mcp => {
             mcp(client, command, &mut done, defer_prompt);
         }
-        Parsed::Compact => {
-            let instructions = argument(text, "/compact").unwrap_or_default().trim();
-            done.finish(
-                client
-                    .compact_with_instructions((!instructions.is_empty()).then_some(instructions)),
-            );
-            if done.consume {
-                done.notice = grapt_client::composer_commands::COMPACT_NOTICE.into();
-            }
-        }
-        Parsed::Rename => {
-            let title = argument(text, "/rename").unwrap_or_default().trim();
-            if title.is_empty() {
-                done.notice = "Use /rename <session title>.".into();
-            } else {
-                done.finish(client.rename(title));
-                if done.consume {
-                    done.notice = match client.refresh_sessions() {
-                        Ok(()) => "Session renamed.",
-                        Err(_) => "Session renamed; picker refresh failed. Titles may be stale.",
-                    }
-                    .into();
-                }
-            }
-        }
-        Parsed::Undo => {
-            let result = match command {
-                "/undo" => client.preview_file_undo(),
-                "/undo apply" => client.apply_file_undo().map(|receipt| receipt.message),
-                _ => Err(grapt_client::ClientError::NotOffered {
-                    what:
-                        "Use /undo to review files, then /undo apply; conversation stays unchanged",
-                }),
-            };
-            match result {
-                Ok(message) => {
-                    done.consume = true;
-                    done.view = Some(View::Text(vec!["FILE UNDO".into(), message.clone()]));
-                    done.notice = message;
-                }
-                Err(error) => done.notice = error.to_string(),
-            }
-        }
-        Parsed::Side => {
-            let question = argument(text, "/side").unwrap_or_default().trim();
-            match client.begin_side_question(question) {
-                Ok(Some(answer)) => {
-                    done.consume = true;
-                    done.view = Some(View::Text(side_answer(question, answer)));
-                    done.notice =
-                        "Side answer opened; close the pane to return to the conversation.".into();
-                }
-                Ok(None) => done.notice = "Asking side question… draft kept.".into(),
-                Err(error) => done.notice = format!("Side question failed: {error}. Draft kept."),
-            }
-        }
+        Parsed::Compact => session::compact(client, text, &mut done),
+        Parsed::Rename => session::rename(client, text, &mut done),
+        Parsed::Undo => file_undo(client, command, &mut done),
+        Parsed::Side => side_question(client, text, &mut done),
         Parsed::Worktree => worktree::execute(
             client,
             argument(text, "/worktree").unwrap_or_default(),
@@ -464,88 +363,90 @@ fn dispatch_normalized<C: Connection>(
             argument(text, "/sandbox").unwrap_or_default(),
             &mut done,
         ),
-        Parsed::Fork => {
-            let args = argument(text, "/fork").unwrap_or_default().trim();
-            let prompts = if args.is_empty() {
-                Some(None)
-            } else {
-                args.parse::<u64>()
-                    .ok()
-                    .filter(|n| (1..=200).contains(n))
-                    .map(Some)
-            };
-            if let Some(prompts) = prompts {
-                match client.fork_session(prompts) {
-                    Ok(fork) => {
-                        done.consume = true;
-                        done.replacement = if fork.attachment_error.is_none() { fork.prompt } else { None };
-                        done.notice = match fork.attachment_error {
-                            Some(error) => format!("Fork {} created; reopen it from Sessions: {error}", grapt_client::wire::Spelled::spelled(&fork.session)),
-                            None => "Fork opened; parent and files unchanged. Edit the draft or send a new prompt.".into(),
-                        };
-                    }
-                    Err(error) => done.notice = format!("Fork could not be confirmed: {error}. Draft kept; check Sessions before retrying."),
-                }
-            } else {
-                done.notice = "Use /fork or /fork <1–200 earlier prompts>.".into();
-            }
-        }
-        Parsed::Rewind => {
-            let value = argument(text, "/rewind").unwrap_or_default().trim();
-            let prompts = if value.is_empty() {
-                Some(1)
-            } else {
-                value.parse::<u64>().ok()
-            };
-            if let Some(prompts) = prompts.filter(|count| (1..=200).contains(count)) {
-                match client.rewind(prompts) {
-                    Ok(edit) => {
-                        done.replacement = Some(edit.prompt);
-                        done.notice = match edit.history {
-                            grapt_client::client::RewindHistory::Refreshed =>
-                                "Conversation rewound; files unchanged. Edit the reopened prompt and send it when ready.".into(),
-                            grapt_client::client::RewindHistory::Recovering =>
-                                "Conversation rewound; files unchanged. Earlier messages reload automatically; keep editing.".into(),
-                            grapt_client::client::RewindHistory::Failed(reason) =>
-                                format!("Conversation rewound; files unchanged. History refresh failed: {reason}. Reopen the session."),
-                        };
-                        done.view = Some(View::Notice(done.notice.clone()));
-                    }
-                    Err(error) => done.notice = error.to_string(),
-                }
-            } else {
-                done.notice =
-                    "Use /rewind or /rewind <1–200 earlier prompts>. Files stay unchanged.".into();
-            }
-        }
-        Parsed::Reconcile => {
-            match client.reconcile_effects() {
-                Ok(count) => {
-                    done.consume = true;
-                    done.notice = match count {
-                        0 => "no lost tool runs to reconcile".into(),
-                        1 => "recorded 1 lost tool run as unknown; check its effect before continuing"
-                            .into(),
-                        count => format!(
-                            "recorded {count} lost tool runs as unknown; check their effects before continuing"
-                        ),
-                    };
-                }
-                Err(error) => done.notice = error.to_string(),
-            }
-            // Reconnection can replace the footer status. Keep this recovery
-            // outcome readable until the user explicitly dismisses it.
-            done.view = Some(View::Text(vec![
-                "LOST TOOL RECOVERY".into(),
-                done.notice.clone(),
-            ]));
-        }
+        Parsed::Fork => session::fork(client, text, &mut done),
+        Parsed::Rewind => session::rewind(client, text, &mut done),
+        Parsed::Reconcile => session::reconcile(client, &mut done),
     }
     if !done.consume && done.view.is_none() && done.notice != "Connected" {
         done.view = Some(View::Notice(done.notice.clone()));
     }
     done.session = client.selected().cloned();
     Some(done)
+}
+
+fn inspect_diff<C: Connection>(client: &mut Client<C>, command: &str, done: &mut Completion) {
+    if command == "/diff" {
+        client.refresh_workspace_diff();
+        done.view = Some(View::Text(view::workspace_diff_lines(client, 120)));
+        done.consume = true;
+    } else {
+        done.notice = "Use /diff to inspect the current workspace.".into();
+    }
+}
+
+fn inspect_context<C: Connection>(client: &mut Client<C>, command: &str, done: &mut Completion) {
+    if command != "/context" {
+        done.notice = "Use /context to inspect last-captured instructions; no disk refresh.".into();
+    } else {
+        match client.instruction_context() {
+            Ok(lines) => {
+                done.view = Some(View::Text(lines));
+                done.consume = true;
+            }
+            Err(error) => done.notice = error.to_string(),
+        }
+    }
+}
+
+fn prepare_init<C: Connection>(
+    client: &mut Client<C>,
+    command: &str,
+    defer_prompt: bool,
+    done: &mut Completion,
+) {
+    if command != "/init" {
+        done.notice =
+            "Use /init to create repository guidance without replacing an existing AGENTS.md."
+                .into();
+    } else {
+        let prompt = INIT_PROMPT.trim_end();
+        submit(client, prompt, done, defer_prompt);
+        if !done.consume {
+            done.replacement = Some(prompt.into());
+        }
+    }
+}
+
+fn file_undo<C: Connection>(client: &mut Client<C>, command: &str, done: &mut Completion) {
+    let result = match command {
+        "/undo" => client.preview_file_undo(),
+        "/undo apply" => client.apply_file_undo().map(|receipt| receipt.message),
+        _ => Err(grapt_client::ClientError::NotOffered {
+            what: "Use /undo to review files, then /undo apply; conversation stays unchanged",
+        }),
+    };
+    match result {
+        Ok(message) => {
+            done.consume = true;
+            done.view = Some(View::Text(vec!["FILE UNDO".into(), message.clone()]));
+            done.notice = message;
+        }
+        Err(error) => done.notice = error.to_string(),
+    }
+}
+
+fn side_question<C: Connection>(client: &mut Client<C>, text: &str, done: &mut Completion) {
+    let question = argument(text, "/side").unwrap_or_default().trim();
+    match client.begin_side_question(question) {
+        Ok(Some(answer)) => {
+            done.consume = true;
+            done.view = Some(View::Text(side_answer(question, answer)));
+            done.notice =
+                "Side answer opened; close the pane to return to the conversation.".into();
+        }
+        Ok(None) => done.notice = "Asking side question… draft kept.".into(),
+        Err(error) => done.notice = format!("Side question failed: {error}. Draft kept."),
+    }
 }
 
 /// Use the ordinary first-prompt creation owner, only after a command has a task.

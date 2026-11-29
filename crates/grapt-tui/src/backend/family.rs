@@ -1,5 +1,8 @@
 //! Last-request context and durable completion for the bounded family presentation.
-use super::*;
+use grapt_client::{
+    wire::{SessionWireId, Spelled},
+    Client, SessionSummary,
+};
 use std::collections::BTreeMap;
 
 pub use crate::ids::{Context, Preview};

@@ -334,9 +334,9 @@ impl<C: Connection> Client<C> {
             .into_iter()
             .take(self.bounds.max_retained_permissions)
             .collect();
-        self.session_forms_dirty = false;
+        self.reads.forms.session_dirty = false;
         self.install_location_form_rows(location, attachment.location_forms);
-        self.location_forms_dirty = false;
+        self.reads.forms.location_dirty = false;
         self.mcp_servers.clear();
         self.mcp_refusal = None;
         self.mcp_login = None;
@@ -351,7 +351,7 @@ impl<C: Connection> Client<C> {
         }
         // Every open ask, the new Session's included, comes from one list the
         // host reads after the install, fenced like any periodic read.
-        self.permissions_stale = true;
+        self.reads.permissions_stale = true;
         self.request_queued_inputs(&id);
         self.draft_creation = creation::Draft::Inactive;
         self.sessions.retain(|row| row.id != id);

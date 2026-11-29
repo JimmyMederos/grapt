@@ -20,7 +20,7 @@ pub enum RewindHistory {
 impl<C: Connection> Client<C> {
     pub fn rewind(&mut self, prompts: u64) -> Result<RewindEdit, ClientError> {
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
-        if self.undo_uncertain {
+        if self.undo.uncertain {
             return Err(ClientError::UndoUnconfirmed);
         }
         if self.rewind_uncertain.is_some() {

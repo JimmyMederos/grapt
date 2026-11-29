@@ -75,7 +75,6 @@ async fn a_retry_opens_a_new_attempt_and_never_a_second_stream_on_the_old_one() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn a_failed_step_uses_one_pre_attempt_context_across_physical_retries() {
     let (dir, db, inbox) = open_file_inbox("stable-context");
     let ses = session("durablefailure");
@@ -162,7 +161,27 @@ async fn a_failed_step_uses_one_pre_attempt_context_across_physical_retries() {
     );
     drop(log);
 
-    let observer = match rusqlite::Connection::open(&db) {
+    assert_pre_attempt_failure(&db, &ses);
+    let notifications = locked(&runtimes[0].notifications);
+    assert_eq!(
+        notifications
+            .iter()
+            .filter(|fact| matches!(fact, DurableFact::StepFailed { .. }))
+            .count(),
+        1,
+        "Committed produces one existing post-commit advisory"
+    );
+    drop(notifications);
+    drop(runtimes);
+    drop(harness);
+    drop(inbox);
+    if let Err(error) = std::fs::remove_dir_all(&dir) {
+        panic!("file-backed stable-context witness must clean up: {error}");
+    }
+}
+
+fn assert_pre_attempt_failure(db: &std::path::Path, ses: &grapt_types::SessionId) {
+    let observer = match rusqlite::Connection::open(db) {
         Ok(observer) => observer,
         Err(error) => panic!("a fresh observer must reopen durable truth: {error}"),
     };
@@ -209,23 +228,6 @@ async fn a_failed_step_uses_one_pre_attempt_context_across_physical_retries() {
         Err(error) => panic!("durable Step failure count must read: {error}"),
     };
     assert_eq!(durable_count, 1, "one logical Step has one durable failure");
-    let notifications = locked(&runtimes[0].notifications);
-    assert_eq!(
-        notifications
-            .iter()
-            .filter(|fact| matches!(fact, DurableFact::StepFailed { .. }))
-            .count(),
-        1,
-        "Committed produces one existing post-commit advisory"
-    );
-    drop(notifications);
-    drop(observer);
-    drop(runtimes);
-    drop(harness);
-    drop(inbox);
-    if let Err(error) = std::fs::remove_dir_all(&dir) {
-        panic!("file-backed stable-context witness must clean up: {error}");
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

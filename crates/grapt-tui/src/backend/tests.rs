@@ -1,5 +1,6 @@
 mod ledger;
 use super::*;
+use grapt_client::{wire::Spelled, Bounds, Client};
 mod boundary;
 mod boundary_fixture;
 mod command_lane;
@@ -76,8 +77,6 @@ impl Connection for Peer {
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn selected_activity_derivation_routes_escape_without_touching_a_hidden_session_draft() -> TestResult
 {
     let mut client = Client::new(
@@ -138,59 +137,14 @@ fn selected_activity_derivation_routes_escape_without_touching_a_hidden_session_
     else {
         return Err("running execution".into());
     };
-    // A known idle fact must override the still-running transcript, and a
-    // later busy fact must restore interrupt routing, from the same Client.
-    // Each carries the newer typed state the server reports beside it.
-    for (created, kind, idle, state) in [
-        (
-            1_791_695_003_000_u64,
-            "idle",
-            true,
-            serde_json::json!({"type": "idle", "revision": 1000}),
-        ),
-        (
-            1_791_695_004_000,
-            "busy",
-            false,
-            serde_json::json!({"type": "running", "revision": 1001, "executionID": execution_id.spelled()}),
-        ),
-    ] {
-        let frame = FramePoll::Frame(
-            serde_json::json!({
-                "id": format!("evt_status_{created}"), "type": "session.status", "created": created,
-                "data": { "sessionID": session.spelled(), "status": { "type": kind }, "state": state }
-            })
-            .to_string(),
-        );
-        let frame = client.peer_mut().inner.serve(frame);
-        client.peer_mut().frame = Some(frame);
-        client.pump()?;
-        assert_eq!(client.view().ok_or("view")?.idle, Some(idle));
-        assert_eq!(selected_running(&client), !idle);
-        assert_eq!(selected_activity(&client), Some(!idle));
-        ui.session_update(client.selected().cloned(), selected_running(&client));
-        ui.picker = None;
-        crate::keys::handle_key(
-            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-            &mut ui,
-            &backend,
-        )?;
-        if idle {
-            assert!(ui.picker.is_some(), "idle Escape opens sessions");
-            assert!(matches!(
-                received.try_recv(),
-                Err(mpsc::TryRecvError::Empty)
-            ));
-        } else {
-            assert!(ui.picker.is_none());
-            assert!(matches!(
-                received.try_recv()?,
-                Command::InterruptAndResume(_)
-            ));
-        }
-        assert_eq!(crate::keys::draft(&ui), "KEEP pending edit");
-        assert_eq!(ui.pending.as_deref(), Some("uncertain original"));
-    }
+    assert_activity_routing(
+        &mut client,
+        &session,
+        &execution_id,
+        &mut ui,
+        &backend,
+        &received,
+    )?;
     assert_eq!(
         crate::ui_ops::quit::key(
             KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
@@ -222,6 +176,66 @@ fn selected_activity_derivation_routes_escape_without_touching_a_hidden_session_
         Command::InterruptAndResume(_)
     ));
     assert_eq!(crate::keys::draft(&ui), "KEEP pending edit");
+    Ok(())
+}
+
+fn assert_activity_routing(
+    client: &mut Client<Peer>,
+    session: &SessionWireId,
+    execution_id: &grapt_client::wire::ExecutionWireId,
+    ui: &mut crate::ui::Ui,
+    backend: &Backend,
+    received: &crate::Commands,
+) -> TestResult {
+    // A known idle fact must override the still-running transcript, and a
+    // later busy fact must restore interrupt routing, from the same Client.
+    // Each carries the newer typed state the server reports beside it.
+    for (created, kind, idle, state) in [
+        (
+            1_791_695_003_000_u64,
+            "idle",
+            true,
+            serde_json::json!({"type": "idle", "revision": 1000}),
+        ),
+        (
+            1_791_695_004_000,
+            "busy",
+            false,
+            serde_json::json!({"type": "running", "revision": 1001, "executionID": execution_id.spelled()}),
+        ),
+    ] {
+        let frame = FramePoll::Frame(
+            serde_json::json!({
+                "id": format!("evt_status_{created}"), "type": "session.status", "created": created,
+                "data": { "sessionID": session.spelled(), "status": { "type": kind }, "state": state }
+            })
+            .to_string(),
+        );
+        let frame = client.peer_mut().inner.serve(frame);
+        client.peer_mut().frame = Some(frame);
+        client.pump()?;
+        assert_eq!(client.view().ok_or("view")?.idle, Some(idle));
+        assert_eq!(selected_running(client), !idle);
+        assert_eq!(selected_activity(client), Some(!idle));
+        ui.session_update(client.selected().cloned(), selected_running(client));
+        ui.picker = None;
+        crate::keys::handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), ui, backend)?;
+        if idle {
+            assert!(ui.picker.is_some(), "idle Escape opens sessions");
+            assert!(matches!(
+                received.try_recv(),
+                Err(mpsc::TryRecvError::Empty)
+            ));
+        } else {
+            assert!(ui.picker.is_none());
+            assert!(matches!(
+                received.try_recv()?,
+                Command::InterruptAndResume(_)
+            ));
+        }
+        assert_eq!(crate::keys::draft(ui), "KEEP pending edit");
+        assert_eq!(ui.pending.as_deref(), Some("uncertain original"));
+    }
     Ok(())
 }
 

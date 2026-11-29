@@ -42,37 +42,28 @@
 //! attempt admission).
 
 mod attempt_loop;
+mod attempt_tasks;
 mod nested;
 #[cfg(test)]
 pub(crate) mod reservation_probe;
 mod task_drivers;
 pub use nested::{NestedCallError, NestedTools};
 
-use attempt_loop::run_attempt;
-use std::collections::BTreeMap;
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
-
+use crate::{
+    budgets::BoundedToolInput,
+    owner::{AttemptOwner, DurableFact, OwnerError, ToolOutcome},
+};
 use grapt_provider::{
-    AttemptFailure, AttemptFragment, FailureClassification, FinishReason, NormalizedFinish,
-    ProviderFailureClass, StreamValidator, ToolExecution,
+    AttemptFailure, AttemptFragment, FailureClassification, FinishReason, ProviderFailureClass,
 };
-use grapt_types::{
-    AttemptTerminalReason, InterruptionSource, PhysicalAttemptId,
-    ProviderFailureClass as TerminalClass, ToolCallId, ToolFailureReason,
+use grapt_types::{InterruptionSource, PhysicalAttemptId, ToolCallId};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::atomic::{AtomicU64, AtomicUsize},
+    time::Duration,
 };
-use tokio::sync::{mpsc, watch, Semaphore};
-use tokio::task::JoinSet;
-
-use crate::budgets::BoundedToolInput;
-use crate::budgets::{
-    ATTEMPT_TOOL_BUDGET, ATTEMPT_TOOL_CALL_LIMIT, PROVIDER_CHANNEL_CAPACITY, TOOL_CHANNEL_CAPACITY,
-};
-use crate::owner::{AttemptOwner, DurableFact, Observation, OwnerError, ToolOutcome};
-use crate::residency::Residency;
+use tokio::sync::watch;
 
 /// A boxed future, so a trait method can be async without the trait losing
 /// object safety. Avoids pulling in `futures` for one type alias.
@@ -184,7 +175,7 @@ pub trait ToolRunner: Send + Sync + 'static {
 ///
 /// Terminals only. Tool *progress* is named in the contract as transient and
 /// bounded, but no progress message crosses this channel today — when one is
-/// added, [`TOOL_CHANNEL_CAPACITY`] must be revisited so a permitted tool can
+/// added, [`crate::budgets::TOOL_CHANNEL_CAPACITY`] must be revisited so a permitted tool can
 /// still always enqueue its terminal without blocking.
 #[derive(Debug)]
 enum ToolMessage {
@@ -320,58 +311,11 @@ struct SharedDiagnostics {
 #[derive(Debug)]
 pub struct AttemptSupervisor;
 
-impl AttemptSupervisor {
-    /// Create the interrupt handle and the attempt future together.
-    ///
-    /// `make_reader` is a **one-shot factory**: the supervisor owns when the
-    /// provider stream is opened, and opens it exactly once, only after the
-    /// attempt-start fact has been durably committed. Handing in an
-    /// already-constructed reader would mean the stream was opened before the
-    /// attempt existed, which is what contract rule 1 forbids.
-    ///
-    /// The attempt is not spawned here: the caller drives it, so the owner
-    /// stays on the caller's task and no store handle ever crosses a task
-    /// boundary.
-    /// `residency` is minted by the coordinator for this drain. Every task this
-    /// attempt spawns holds a clone, so the coordinator can tell when they are
-    /// destroyed rather than merely aborted — see [`crate::residency`].
-    pub(crate) fn prepare<F, R, T, O>(
-        attempt: PhysicalAttemptId,
-        make_reader: F,
-        tools: Arc<T>,
-        owner: O,
-        residency: Residency,
-        step: watch::Receiver<Option<InterruptionSource>>,
-    ) -> (InterruptHandle, impl Future<Output = (O, AttemptReport)>)
-    where
-        F: FnOnce() -> R + Send + 'static,
-        R: ProviderReader,
-        T: ToolRunner,
-        O: AttemptOwner,
-    {
-        let (cancel_tx, cancel_rx) = watch::channel(None);
-        let handle = InterruptHandle {
-            cancel: cancel_tx.clone(),
-        };
-        let future = run_attempt(
-            attempt,
-            make_reader,
-            tools,
-            owner,
-            cancel_tx,
-            cancel_rx,
-            residency,
-            step,
-        );
-        (handle, future)
-    }
-}
-
 /// A spawned task whose life is this frame's life.
 ///
 /// `tokio::spawn` detaches: dropping a bare [`JoinHandle`] leaves the task
 /// running. That is wrong for the provider reader. An owning wake can be
-/// aborted, which drops [`run_attempt`]'s future mid-await, and a detached
+/// aborted, which drops the attempt future mid-await, and a detached
 /// reader would then go on streaming into an attempt nobody owns — while the
 /// coordinator, whose ownership guard has already released the Session, admits
 /// a replacement drain. Two readers on one Session is precisely what the

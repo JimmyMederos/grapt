@@ -7,14 +7,10 @@ use grapt_client::{
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[derive(Debug)]
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
 struct Peer {
     inner: ContractDouble,
     held: Option<WireRequest>,
     release: bool,
-    hold_readback: bool,
-    refuse_create: bool,
-    refuse_policy: bool,
     failed_readback: Option<bool>,
     selections: usize,
     creates: usize,
@@ -23,6 +19,14 @@ struct Peer {
     lose_prompt_reply: bool,
     prompt_images: Vec<Vec<String>>,
     content_calls: usize,
+    preparation: PreparationBehavior,
+}
+
+#[derive(Debug, Default)]
+struct PreparationBehavior {
+    hold_readback: bool,
+    refuse_create: bool,
+    refuse_policy: bool,
 }
 impl Transport for Peer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
@@ -45,7 +49,7 @@ impl Transport for Peer {
         }
         if request.operation() == Operation::SessionCreate {
             self.creates += 1;
-            if self.refuse_create {
+            if self.preparation.refuse_create {
                 return Ok(WireResponse {
                     status: 503,
                     body: Vec::new(),
@@ -67,7 +71,7 @@ impl Transport for Peer {
                 });
             }
         }
-        if request.operation() == Operation::SessionPresetSelect && self.refuse_policy {
+        if request.operation() == Operation::SessionPresetSelect && self.preparation.refuse_policy {
             return Ok(WireResponse {
                 status: 403,
                 body: Vec::new(),
@@ -154,7 +158,7 @@ impl Connection for Peer {
     }
     fn poll_read(&mut self) -> Result<Option<WireResponse>, TransportError> {
         if !self.release
-            || (self.hold_readback
+            || (self.preparation.hold_readback
                 && self
                     .held
                     .as_ref()
@@ -191,9 +195,12 @@ fn client() -> Result<Client<Peer>, Box<dyn std::error::Error>> {
             inner: ContractDouble::new(),
             held: None,
             release: false,
-            hold_readback: false,
-            refuse_create: false,
-            refuse_policy: false,
+            preparation: PreparationBehavior {
+                hold_readback: false,
+                refuse_create: false,
+                refuse_policy: false,
+            },
+
             failed_readback: None,
             selections: 0,
             creates: 0,
@@ -216,7 +223,6 @@ fn client() -> Result<Client<Peer>, Box<dyn std::error::Error>> {
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
 fn first_enter_waits_for_confirmed_policy_then_submits_exactly_once() -> TestResult {
     let mut client = client()?;
     let mut submissions = Submissions::default();
@@ -229,13 +235,13 @@ fn first_enter_waits_for_confirmed_policy_then_submits_exactly_once() -> TestRes
         assert!(submissions.advance(&mut client).is_none());
     }
     client.peer_mut().release = true;
-    client.peer_mut().hold_readback = true;
+    client.peer_mut().preparation.hold_readback = true;
     for _ in 0..3 {
         client.pump()?;
         assert!(submissions.advance(&mut client).is_none());
     }
     assert!(client.peer_mut().prompts.is_empty());
-    client.peer_mut().hold_readback = false;
+    client.peer_mut().preparation.hold_readback = false;
     for _ in 0..4 {
         client.pump()?;
         submissions.advance(&mut client);
@@ -271,11 +277,19 @@ fn first_enter_waits_for_confirmed_policy_then_submits_exactly_once() -> TestRes
     );
     assert!(submissions.operator.is_some());
     assert!(client.mcp_content_pending());
+    assert_pending_operator_keeps_image(&mut client, &mut submissions)?;
+    Ok(())
+}
+
+fn assert_pending_operator_keeps_image(
+    client: &mut Client<Peer>,
+    submissions: &mut Submissions,
+) -> TestResult {
     let file = serde_json::from_value(serde_json::json!({
         "uri":"data:image/png;base64,AA==", "name":"kept.png"
     }))?;
     submissions.submit_image(
-        &mut client,
+        client,
         crate::images::Prompt {
             text: "/mcps".into(),
             files: vec![file],
@@ -294,7 +308,7 @@ fn first_enter_waits_for_confirmed_policy_then_submits_exactly_once() -> TestRes
     assert!(client.mcp_content_pending());
     assert_eq!(client.peer_mut().content_calls, 0);
     client.peer_mut().release = true;
-    submissions.advance(&mut client);
+    submissions.advance(client);
     assert_eq!(
         client.peer_mut().prompts.last().map(String::as_str),
         Some("MCP user context")
@@ -329,8 +343,8 @@ fn literal_command_keeps_its_original_draft_completion_during_preparation() -> T
 fn refused_creation_or_policy_retains_the_draft_without_a_prompt_retry() -> TestResult {
     for creation in [true, false] {
         let mut client = client()?;
-        client.peer_mut().refuse_create = creation;
-        client.peer_mut().refuse_policy = !creation;
+        client.peer_mut().preparation.refuse_create = creation;
+        client.peer_mut().preparation.refuse_policy = !creation;
         let mut submissions = Submissions::default();
         submissions.submit(&mut client, "retained task".into(), false, CommandId::TEST);
         client.peer_mut().release = true;
@@ -425,8 +439,6 @@ fn waiting_startup_keeps_its_origin_and_never_consumes_the_human_editor() -> Tes
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn uncertain_image_retry_settles_only_the_original_images_after_an_edited_enter() -> TestResult {
     use crate::images::{prepared, Images};
     let mut client = client()?;
@@ -522,21 +534,30 @@ fn uncertain_image_retry_settles_only_the_original_images_after_an_edited_enter(
         serde_json::to_value(&remaining.files)?[0]["name"],
         "new.png"
     );
+    assert_following_image_commands(&mut client, &mut submissions, &mut images, image)?;
+    Ok(())
+}
+
+fn assert_following_image_commands<F>(
+    client: &mut Client<Peer>,
+    submissions: &mut Submissions,
+    images: &mut crate::images::Images,
+    image: F,
+) -> TestResult
+where
+    F: Fn(&str) -> Result<crate::images::Attachment, String>,
+{
     client.enable_commands();
     client.refresh_commands();
     for _ in 0..4 {
         client.pump()?;
     }
     for command in ["//literal", "/init", "/review changes"] {
-        submissions.submit_image(
-            &mut client,
-            images.submission(command.into())?,
-            CommandId::TEST,
-        );
+        submissions.submit_image(client, images.submission(command.into())?, CommandId::TEST);
         images.sent(CommandId::TEST);
         for _ in 0..4 {
             client.pump()?;
-            submissions.advance(&mut client);
+            submissions.advance(client);
         }
         let (ticket, result) = submissions
             .image_result
@@ -558,11 +579,7 @@ fn uncertain_image_retry_settles_only_the_original_images_after_an_edited_enter(
         images.add(image("new.png")?)?;
     }
     for command in ["/mcp__book__review", "/mcp read book docs://guide"] {
-        submissions.submit_image(
-            &mut client,
-            images.submission(command.into())?,
-            CommandId::TEST,
-        );
+        submissions.submit_image(client, images.submission(command.into())?, CommandId::TEST);
         images.sent(CommandId::TEST);
         let (ticket, result) = submissions.image_result.take().ok_or("MCP image outcome")?;
         assert!(!images.settle(ticket, result));

@@ -15,7 +15,7 @@ pub fn select_view(ui: &mut Ui, backend: &Backend, id: SessionWireId) -> Result<
         .find(|a| a.current)
         .map(|a| a.row.id.clone());
     let selection = send_tracked(backend, Command::Select(Selection { id: id.clone() }))?;
-    if let Some(session) = current.filter(|_| !ui.browsing) {
+    if let Some(session) = current.filter(|_| !ui.history.browsing) {
         ui.views.warm(Preview {
             session,
             rows: ui.transcript.recent_rows(RECENT_ROWS),
@@ -47,7 +47,7 @@ pub fn select_view(ui: &mut Ui, backend: &Backend, id: SessionWireId) -> Result<
     ui.picker = None;
     ui.pending = None;
     ui.prompt_ready = false;
-    ui.browsing = false;
+    ui.history.browsing = false;
     ui.navigation.reset();
     ui.launch.update(Readiness::Loading);
     ui.title = agent

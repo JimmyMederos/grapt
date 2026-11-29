@@ -49,7 +49,6 @@ impl<A: ArtifactStore, S: CommittedFactSink> DurableAttemptOwner<'_, A, S> {
 
     /// A segment holds prose or tool input and at most one opaque replay item. Capture
     /// artifacts before taking the store lock, then commit the segment once.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(super) fn append_contents(
         &mut self,
         inputs: &[ContentCapture<'_>],
@@ -107,61 +106,67 @@ impl<A: ArtifactStore, S: CommittedFactSink> DurableAttemptOwner<'_, A, S> {
                 reason: "content ordinals are exhausted for this message".into(),
             })?;
         }
-        let positions = {
-            let lock_span = self.timing_context().map(|mut context| {
-                context.scope.class = grapt_types::timing::TimingClass::Content;
-                context.span(grapt_types::timing::TimingStage::StoreLock)
-            });
-            let mut guard = self.store.lock();
-            drop(lock_span);
-            let writer = self.writer(&guard)?;
-            let tx = if identity.is_some() {
-                guard.governed_transaction()
-            } else {
-                guard.stream_transaction()
-            }
-            .map_err(|source| OwnerError {
-                reason: source.to_string(),
-            })?;
-            // Both facts precede local tool I/O and have no asynchronous gap.
-            // A refusal of the input must roll its identity back with it.
-            if let Some(identity) = &identity {
-                identity.record(&tx, &self.session, writer)?;
-            }
-            let mut positions = Vec::with_capacity(prepared.len());
-            for (id, now, fact) in &prepared {
-                let appended = grapt_store::session_message::record_appended(
-                    &tx,
-                    &self.session,
-                    id,
-                    writer,
-                    *now,
-                    fact,
-                    &mut [],
-                )
-                .map_err(write)?;
-                let seq = match appended {
-                    grapt_store::Appended::Committed { seq }
-                    | grapt_store::Appended::Idempotent { seq } => seq,
-                };
-                positions.push(CommittedPosition {
-                    event: id.clone(),
-                    seq,
-                    created_ms: *now,
-                });
-            }
-            tx.commit()
-                .map_err(|source| OwnerError {
-                    reason: source.to_string(),
-                })?
-                .discard();
-            positions
-        };
+        let positions = self.commit_contents(&prepared, identity.as_ref())?;
         self.next_ordinal = ordinal;
         for ((_, _, fact), position) in prepared.iter().zip(&positions) {
             self.sink.content_captured(position, fact);
         }
         Ok(())
+    }
+
+    fn commit_contents(
+        &self,
+        prepared: &[(EventId, i64, ContentAppendedFact)],
+        identity: Option<&tool_input::Identity>,
+    ) -> Result<Vec<CommittedPosition>, OwnerError> {
+        let lock_span = self.timing_context().map(|mut context| {
+            context.scope.class = grapt_types::timing::TimingClass::Content;
+            context.span(grapt_types::timing::TimingStage::StoreLock)
+        });
+        let mut guard = self.store.lock();
+        drop(lock_span);
+        let writer = self.writer(&guard)?;
+        let tx = if identity.is_some() {
+            guard.governed_transaction()
+        } else {
+            guard.stream_transaction()
+        }
+        .map_err(|source| OwnerError {
+            reason: source.to_string(),
+        })?;
+        // Both facts precede local tool I/O and have no asynchronous gap.
+        // A refusal of the input must roll its identity back with it.
+        if let Some(identity) = identity {
+            identity.record(&tx, &self.session, writer)?;
+        }
+        let mut positions = Vec::with_capacity(prepared.len());
+        for (id, now, fact) in prepared {
+            let appended = grapt_store::session_message::record_appended(
+                &tx,
+                &self.session,
+                id,
+                writer,
+                *now,
+                fact,
+                &mut [],
+            )
+            .map_err(write)?;
+            let seq = match appended {
+                grapt_store::Appended::Committed { seq }
+                | grapt_store::Appended::Idempotent { seq } => seq,
+            };
+            positions.push(CommittedPosition {
+                event: id.clone(),
+                seq,
+                created_ms: *now,
+            });
+        }
+        tx.commit()
+            .map_err(|source| OwnerError {
+                reason: source.to_string(),
+            })?
+            .discard();
+        Ok(positions)
     }
 
     pub(super) fn append_usage(

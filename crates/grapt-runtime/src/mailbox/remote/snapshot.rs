@@ -53,7 +53,7 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
             .store()
             .read_remote_mailbox_for_binding(
                 &self.expected,
-                self.recovery_after,
+                self.recovery.after,
                 limit as usize,
                 remaining_bytes,
             )
@@ -73,8 +73,8 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
         result.pages += 1;
         result.charged_bytes += page.decoded_bytes;
         match page.next_after {
-            Some(after) => self.recovery_after = after,
-            None => self.recovery_done = true,
+            Some(after) => self.recovery.after = after,
+            None => self.recovery.done = true,
         }
         Ok(())
     }
@@ -91,25 +91,24 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
             .store()
             .remote_mailbox_checkpoint_page_for_binding(
                 &self.expected,
-                self.checkpoint_before,
+                self.recovery.checkpoint_before,
                 limit as usize,
                 remaining_bytes,
             )
             .map_err(RemoteMailboxError::Store)?;
         // Descending pages: retain the first/latest matching candidate while
         // validating every older prefix page before exposing it.
-        if self.checkpoint_candidate.is_none() {
-            self.checkpoint_candidate = page.candidate;
+        if self.recovery.checkpoint_candidate.is_none() {
+            self.recovery.checkpoint_candidate = page.candidate;
         }
-        self.checkpoint_before = page.next_before;
-        self.checkpoint_done = page.next_before.is_none();
+        self.recovery.checkpoint_before = page.next_before;
+        self.recovery.checkpoint_done = page.next_before.is_none();
         result.rows += limit;
         result.pages += 1;
         result.charged_bytes += page.decoded_bytes;
         Ok(())
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(super) async fn snapshot_page(
         &mut self,
         cancel: &watch::Receiver<Option<InterruptionSource>>,
@@ -117,36 +116,7 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
         result: &mut RemoteMailboxSlice,
     ) -> Result<(), RemoteMailboxError> {
         let limits = self.limits();
-        if self.subscription.is_none() {
-            let binding = self.binding.as_ref().ok_or(RemoteMailboxError::NotLive)?;
-            let checkpoint = if self.is_v2() {
-                self.checkpoint_candidate.clone()
-            } else {
-                None
-            };
-            let resume = checkpoint
-                .clone()
-                .map_or_else(ResumeRequest::cold, ResumeRequest::from_checkpoint);
-            let armed = io::operation(
-                cancel,
-                limits.max_connect_duration_ticks().get(),
-                self.port.subscribe_and_snapshot(binding, resume),
-            )
-            .await?;
-            if self
-                .replay_origin
-                .as_ref()
-                .is_some_and(|origin| armed.snapshot().retained_origin() != origin)
-            {
-                return Err(RemoteMailboxError::RecoveryUnavailable);
-            }
-            if armed.snapshot().start_after() != checkpoint.as_ref() {
-                return Err(RemoteMailboxError::ForeignReceipt);
-            }
-            self.replay_origin = None;
-            self.source_after = checkpoint;
-            self.subscription = Some(armed);
-        }
+        self.ensure_subscription(cancel).await?;
         let binding = self.binding.as_ref().ok_or(RemoteMailboxError::NotLive)?;
         let snapshot = self
             .subscription
@@ -190,6 +160,87 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
             }
             other => other?,
         };
+        self.validate_snapshot_page(&page, binding, max_rows)?;
+        self.admit_page(cancel, &page, result).await?;
+        self.decode_failures = self
+            .decode_failures
+            .checked_add(
+                u64::try_from(page.decode_failures().len())
+                    .map_err(|_| RemoteMailboxError::SliceTooSmall)?,
+            )
+            .ok_or(RemoteMailboxError::SliceTooSmall)?;
+        self.remember_decode_failure_positions(
+            page.decode_failures()
+                .iter()
+                .map(|failure| failure.cursor().clone()),
+        );
+        result.pages += 1;
+        result.rows +=
+            u32::try_from(page.entry_count()).map_err(|_| RemoteMailboxError::SliceTooSmall)?;
+        result.charged_bytes += limits.max_decoded_page_bytes_including_metadata().get();
+        if self.is_v2() {
+            if let Some(last) = page.last_cursor() {
+                self.integrity_gaps = self
+                    .integrity_gaps
+                    .checked_add(
+                        u64::try_from(page.refused_rows().len())
+                            .map_err(|_| RemoteMailboxError::SliceTooSmall)?,
+                    )
+                    .ok_or(RemoteMailboxError::SliceTooSmall)?;
+                self.recovery.checkpoint_candidate = Some(last.clone());
+                self.source_after = Some(last.clone());
+            }
+        } else {
+            self.source_after = page.next_after().cloned();
+        }
+        self.snapshot_done = page.next_after().is_none();
+        Ok(())
+    }
+
+    async fn ensure_subscription(
+        &mut self,
+        cancel: &watch::Receiver<Option<InterruptionSource>>,
+    ) -> Result<(), RemoteMailboxError> {
+        let limits = self.limits();
+        if self.subscription.is_none() {
+            let binding = self.binding.as_ref().ok_or(RemoteMailboxError::NotLive)?;
+            let checkpoint = if self.is_v2() {
+                self.recovery.checkpoint_candidate.clone()
+            } else {
+                None
+            };
+            let resume = checkpoint
+                .clone()
+                .map_or_else(ResumeRequest::cold, ResumeRequest::from_checkpoint);
+            let armed = io::operation(
+                cancel,
+                limits.max_connect_duration_ticks().get(),
+                self.port.subscribe_and_snapshot(binding, resume),
+            )
+            .await?;
+            if self
+                .replay_origin
+                .as_ref()
+                .is_some_and(|origin| armed.snapshot().retained_origin() != origin)
+            {
+                return Err(RemoteMailboxError::RecoveryUnavailable);
+            }
+            if armed.snapshot().start_after() != checkpoint.as_ref() {
+                return Err(RemoteMailboxError::ForeignReceipt);
+            }
+            self.replay_origin = None;
+            self.source_after = checkpoint;
+            self.subscription = Some(armed);
+        }
+        Ok(())
+    }
+
+    fn validate_snapshot_page(
+        &self,
+        page: &grapt_mail_transport::RemoteMailPage,
+        binding: &MailBinding,
+        max_rows: u32,
+    ) -> Result<(), RemoteMailboxError> {
         if page.entry_count() > max_rows as usize || page.is_v2() != self.is_v2() {
             return Err(RemoteMailboxError::CursorDidNotAdvance);
         }
@@ -224,6 +275,15 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
                 return Err(RemoteMailboxError::ForeignReceipt);
             }
         }
+        Ok(())
+    }
+
+    async fn admit_page(
+        &mut self,
+        cancel: &watch::Receiver<Option<InterruptionSource>>,
+        page: &grapt_mail_transport::RemoteMailPage,
+        result: &mut RemoteMailboxSlice,
+    ) -> Result<(), RemoteMailboxError> {
         if self.is_v2() {
             if let Some(last) = page.last_cursor() {
                 let inputs = page
@@ -280,38 +340,6 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
                 }
             }
         }
-        self.decode_failures = self
-            .decode_failures
-            .checked_add(
-                u64::try_from(page.decode_failures().len())
-                    .map_err(|_| RemoteMailboxError::SliceTooSmall)?,
-            )
-            .ok_or(RemoteMailboxError::SliceTooSmall)?;
-        self.remember_decode_failure_positions(
-            page.decode_failures()
-                .iter()
-                .map(|failure| failure.cursor().clone()),
-        );
-        result.pages += 1;
-        result.rows +=
-            u32::try_from(page.entry_count()).map_err(|_| RemoteMailboxError::SliceTooSmall)?;
-        result.charged_bytes += limits.max_decoded_page_bytes_including_metadata().get();
-        if self.is_v2() {
-            if let Some(last) = page.last_cursor() {
-                self.integrity_gaps = self
-                    .integrity_gaps
-                    .checked_add(
-                        u64::try_from(page.refused_rows().len())
-                            .map_err(|_| RemoteMailboxError::SliceTooSmall)?,
-                    )
-                    .ok_or(RemoteMailboxError::SliceTooSmall)?;
-                self.checkpoint_candidate = Some(last.clone());
-                self.source_after = Some(last.clone());
-            }
-        } else {
-            self.source_after = page.next_after().cloned();
-        }
-        self.snapshot_done = page.next_after().is_none();
         Ok(())
     }
 }

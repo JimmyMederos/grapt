@@ -162,10 +162,10 @@
       "id": "T06",
       "law": "A watchdog cancel settles as NoProgressTimeout: nobody interrupted anything, the stream stalled",
       "package": "grapt-runtime",
-      "file": "crates/grapt-runtime/src/supervisor/attempt_loop.rs",
+      "file": "crates/grapt-runtime/src/supervisor/attempt_loop/ending.rs",
       "test": "attempt_admission::tests::step_policy::terminal_vocabulary_policy_defaults::a_watchdog_stall_is_not_an_interruption_at_the_attempt_level",
-      "old": "                AttemptCancelCause::NoProgress => AttemptFailure::new(\n                    AttemptTerminalReason::ProviderFailure {\n                        class: TerminalClass::NoProgressTimeout,",
-      "new": "                AttemptCancelCause::NoProgress => AttemptFailure::new(\n                    AttemptTerminalReason::Interrupted {\n                        by: InterruptionSource::User,"
+      "old": "                    AttemptCancelCause::NoProgress => AttemptFailure::new(\n                        AttemptTerminalReason::ProviderFailure {\n                            class: TerminalClass::NoProgressTimeout,",
+      "new": "                    AttemptCancelCause::NoProgress => AttemptFailure::new(\n                        AttemptTerminalReason::Interrupted {\n                            by: InterruptionSource::User,"
     },
     {
       "id": "T07",
@@ -209,8 +209,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/application.rs",
       "test": "attempt_admission::tests::session_application::runtime_and_harness::attempts_and_continuation::a_chain_that_keeps_calling_tools_stops_at_its_allowance_rather_than_looping",
-      "old": "                NormalizedFinish::Completed {\n                    completion: ProviderCompletionDisposition::AssertedContinue,\n                } => {",
-      "new": "                NormalizedFinish::Completed {\n                    completion: ProviderCompletionDisposition::AssertedContinue,\n                } => Ok(RunOutcome::Idle),\n                #[allow(unreachable_patterns)]\n                NormalizedFinish::Completed {\n                    completion: ProviderCompletionDisposition::AssertedContinue,\n                } => {"
+      "old": "            NormalizedFinish::Completed {\n                completion: ProviderCompletionDisposition::AssertedContinue,\n            } => {\n                // The model asked for tools and the supervisor settled\n                // them. Feeding the results back is a new Step, taken after\n                // the coordinator has had its boundary.\n                Ok(RunOutcome::Continue)\n            }",
+      "new": "            NormalizedFinish::Completed {\n                completion: ProviderCompletionDisposition::AssertedContinue,\n            } => Ok(RunOutcome::Idle),"
     },
     {
       "id": "T12",
@@ -218,8 +218,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/application.rs",
       "test": "attempt_admission::tests::session_application::runtime_and_harness::finish_disposition::an_unstated_finish_still_uses_the_no_unsettled_work_fallback",
-      "old": "                NormalizedFinish::Completed {\n                    completion: ProviderCompletionDisposition::Unstated,\n                } => Ok(RunOutcome::Idle),",
-      "new": "                NormalizedFinish::Completed {\n                    completion: ProviderCompletionDisposition::Unstated,\n                } => Err(failure(format!(\"step {index} finished without a stated reason\"))),"
+      "old": "            NormalizedFinish::Completed {\n                completion: ProviderCompletionDisposition::Unstated,\n            } => Ok(RunOutcome::Idle),",
+      "new": "            NormalizedFinish::Completed {\n                completion: ProviderCompletionDisposition::Unstated,\n            } => Err(failure(format!(\"step {index} finished without a stated reason\"))),"
     },
     {
       "id": "T13",
@@ -398,8 +398,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/supervisor/attempt_loop.rs",
       "test": "attempt_admission::tests::step::a_refused_tool_call_never_launches_the_tool",
-      "old": "                        commit_or_stop!(DurableFact::Fragment { fragment: Box::new(fragment) });",
-      "new": "                        let _ = &fragment;"
+      "old": "        commit(\n            &mut self.owner,\n            DurableFact::Fragment {\n                fragment: Box::new(fragment),\n            },\n        )?;",
+      "new": "        drop(fragment);"
     },
     {
       "id": "TD02",
@@ -453,8 +453,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/supervisor/attempt_loop.rs",
       "test": "attempt_admission::tests::supervision::saturated_provider_plus_interrupt_settles_every_tool_before_step_failed",
-      "old": "            joined = tasks.join_next() => {",
-      "new": "            joined = std::future::pending::<Option<Result<(), tokio::task::JoinError>>>() => {"
+      "old": "                joined = io.tasks.join_next() => {",
+      "new": "                joined = std::future::pending::<Option<Result<(), tokio::task::JoinError>>>() => {"
     },
     {
       "id": "TD08",
@@ -471,8 +471,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/supervisor/attempt_loop.rs",
       "test": "supervisor::attempt_loop::tests::fixture_7_local_tool_provider_failure_joins_and_settles_before_failure",
-      "old": "                commit_or_stop!(DurableFact::ToolTerminal { call, outcome });",
-      "new": "                let _ = (call, outcome);"
+      "old": "                    if let Err(error) = commit(&mut self.owner, DurableFact::ToolTerminal { call, outcome }) {\n                        self.owner_error = Some(error);\n                        break;\n                    }",
+      "new": "                    let _ = (call, outcome);"
     },
     {
       "id": "TD10",
@@ -553,8 +553,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/supervisor/attempt_loop.rs",
       "test": "supervisor::attempt_loop::tests::hosted_result_commits_fragment_before_exactly_one_terminal",
-      "old": "                                commit_or_stop!(DurableFact::ToolTerminal {\n                                    call,\n                                    outcome: outcome.clone(),\n                                });",
-      "new": "                                let _ = call;"
+      "old": "                commit(\n                    &mut self.owner,\n                    DurableFact::ToolTerminal {\n                        call,\n                        outcome: outcome.clone(),\n                    },\n                )?;",
+      "new": "                let _ = call;"
     },
     {
       "id": "TD19",
@@ -617,8 +617,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/supervisor/attempt_loop.rs",
       "test": "supervisor::attempt_loop::tests::over_limit_tool_call_is_refused_before_durable_opening",
-      "old": "                        if call_admission_failed {\n                            break;\n                        }",
-      "new": "                        if false {\n                            break;\n                        }"
+      "old": "        let launch = match self.prepare_tool(&fragment) {\n            Ok(launch) => launch,\n            Err(failure) => {\n                self.failure = Some(failure);\n                return Ok(true);\n            }\n        };",
+      "new": "        let launch = match self.prepare_tool(&fragment) {\n            Ok(launch) => launch,\n            Err(failure) => {\n                self.failure = Some(failure);\n                None\n            }\n        };"
     },
     {
       "id": "TD28",
@@ -626,8 +626,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/supervisor/attempt_loop.rs",
       "test": "supervisor::attempt_loop::tests::provider_failure_aborts_never_returning_tool_before_attempt_failure",
-      "old": "    if cancelled.is_some() || refused || provider_ending.is_err() || queued_violation {",
-      "new": "    if cancelled.is_some() || refused {"
+      "old": "        if self.cancelled.is_some() || refused || provider_ending.is_err() || queued_violation {",
+      "new": "        if self.cancelled.is_some() || refused {"
     },
     {
       "id": "PA01",
@@ -804,10 +804,10 @@
       "id": "SE01",
       "law": "A finish that normalizes to a failure never settles as an ending: the attempt terminal is classified before it is written, not after",
       "package": "grapt-runtime",
-      "file": "crates/grapt-runtime/src/supervisor/attempt_loop.rs",
+      "file": "crates/grapt-runtime/src/supervisor/attempt_loop/ending.rs",
       "test": "supervisor::attempt_loop::tests::a_content_policy_finish_settles_as_failure_not_as_an_ending",
-      "old": "            Some(finish) => match finish.normalize() {\n                NormalizedFinish::Completed { .. } => Ok(finish),\n                NormalizedFinish::Failed { class } => Err(AttemptFailure::new(\n                    AttemptTerminalReason::ProviderFailure { class },\n                    format!(\"provider finish {finish:?} is a failure wearing a terminal's shape\"),\n                )),\n            },\n",
-      "new": "            Some(finish) => Ok(finish),\n"
+      "old": "                Some(finish) => match finish.normalize() {\n                    NormalizedFinish::Completed { .. } => Ok(finish),\n                    NormalizedFinish::Failed { class } => Err(AttemptFailure::new(\n                        AttemptTerminalReason::ProviderFailure { class },\n                        format!(\n                            \"provider finish {finish:?} is a failure wearing a terminal's shape\"\n                        ),\n                    )),\n                },\n",
+      "new": "                Some(finish) => Ok(finish),\n"
     },
     {
       "id": "SE05",
@@ -879,8 +879,8 @@
       "file": "crates/grapt-runtime/src/supervisor/attempt_loop.rs",
       "test": "no_unbounded_channel_constructor_appears_in_this_crate",
       "test_target": "no_unbounded_channels",
-      "old": "    let (fragment_tx, mut fragment_rx) =\n        mpsc::channel::<AttemptFragment>(PROVIDER_CHANNEL_CAPACITY);",
-      "new": "    let (fragment_tx, mut fragment_rx) =\n        mpsc::channel::<AttemptFragment>(PROVIDER_CHANNEL_CAPACITY);\n    let _resurrected = tokio::sync::mpsc::unbounded_channel::<AttemptFragment>();"
+      "old": "    let (fragment_tx, fragment_rx) = mpsc::channel(PROVIDER_CHANNEL_CAPACITY);",
+      "new": "    let (fragment_tx, fragment_rx) = mpsc::channel(PROVIDER_CHANNEL_CAPACITY);\n    let _resurrected = tokio::sync::mpsc::unbounded_channel::<AttemptFragment>();"
     },
     {
       "id": "IGP07",

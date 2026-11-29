@@ -167,7 +167,7 @@ impl<C: Connection> Client<C> {
                 "MCP content returned for a different location.".into(),
             ));
         }
-        self.mcp_refresh_needed = true;
+        self.reads.mcp_refresh_needed = true;
         let owner = (self.selected.clone(), flight.location);
         if self.mcp_watch_owner.as_ref() != Some(&owner) {
             self.mcp_watches.clear();
@@ -186,7 +186,7 @@ impl<C: Connection> Client<C> {
                 .is_some_and(|(session, location)| {
                     *session == self.selected && Some(location) == self.form_location().as_ref()
                 });
-        self.mcp_refresh_needed |= current;
+        self.reads.mcp_refresh_needed |= current;
         current
     }
     pub fn mcp_resource_lines(&self) -> Vec<String> {

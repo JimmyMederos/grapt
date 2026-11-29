@@ -41,8 +41,6 @@ pub(super) fn handle_key(
     handle_at(key, ui, backend, std::time::Duration::ZERO)
 }
 
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn handle_at(
     key: event::KeyEvent,
     ui: &mut Ui,
@@ -90,55 +88,7 @@ pub(super) fn handle_at(
         return crate::actions::run(crate::actions::Action::Connect, ui, backend);
     }
     if let Some(ask) = ui.permission.clone() {
-        match key.code {
-            KeyCode::F(4) => {
-                ui.permission_details = !ui.permission_details;
-                ui.permission_scroll = 0;
-                return Ok(false);
-            }
-            KeyCode::Esc if ui.permission_details => {
-                ui.permission_details = false;
-                ui.permission_scroll = 0;
-                return Ok(false);
-            }
-            KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End => {
-                ui.permission_details = true;
-            }
-            _ => {}
-        }
-        match key.code {
-            KeyCode::PageUp => {
-                ui.permission_scroll = ui.permission_scroll.saturating_sub(ui.permission_page)
-            }
-            KeyCode::PageDown => {
-                ui.permission_scroll = ui.permission_scroll.saturating_add(ui.permission_page)
-            }
-            KeyCode::Home => ui.permission_scroll = 0,
-            KeyCode::End => ui.permission_scroll = usize::MAX,
-            _ => {}
-        }
-        if !ui.permission_input.ready(now)
-            || key.kind != event::KeyEventKind::Press
-            || !key.modifiers.is_empty()
-        {
-            return Ok(false);
-        }
-        let choice = match key.code {
-            KeyCode::Char('y' | 'o') => Some(grapt_client::wire::PermissionReplyChoice::Once),
-            KeyCode::Char('n' | 'r') => Some(grapt_client::wire::PermissionReplyChoice::Reject),
-            KeyCode::Char('s') => Some(grapt_client::wire::PermissionReplyChoice::Session),
-            KeyCode::Char('a') if ask.allow_always => {
-                Some(grapt_client::wire::PermissionReplyChoice::Always)
-            }
-            _ => None,
-        };
-        if let Some(choice) = choice {
-            ui.permission_scroll = 0;
-            ui.status = match send(backend, Command::Reply(ask, choice)) {
-                Ok(()) => "Sending permission reply…".into(),
-                Err(error) => error,
-            };
-        }
+        permission_key(key, ui, backend, now, ask);
         return Ok(false);
     }
     let context = crate::ui_ops::keybindings::context(ui);
@@ -153,12 +103,89 @@ pub(super) fn handle_at(
         crate::keybindings::Match::Consumed => return Ok(false),
         crate::keybindings::Match::Action(action) => Some(action),
     };
+    if let Some(outcome) = modal_key(key, action, ui, backend, now)? {
+        return Ok(outcome);
+    }
+    if let Some(action) = action {
+        return Ok(crate::actions::activate(action, ui, backend));
+    }
+    if let Some(outcome) = composer_overlay_key(key, ui, backend) {
+        return outcome;
+    }
+    edit_or_navigate(key, ui, backend)
+}
+
+fn permission_key(
+    key: event::KeyEvent,
+    ui: &mut Ui,
+    backend: &Backend,
+    now: std::time::Duration,
+    ask: grapt_client::PermissionAsk,
+) {
+    match key.code {
+        KeyCode::F(4) => {
+            ui.permission_details = !ui.permission_details;
+            ui.permission_scroll = 0;
+            return;
+        }
+        KeyCode::Esc if ui.permission_details => {
+            ui.permission_details = false;
+            ui.permission_scroll = 0;
+            return;
+        }
+        KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End => {
+            ui.permission_details = true;
+        }
+        _ => {}
+    }
+    match key.code {
+        KeyCode::PageUp => {
+            ui.permission_scroll = ui.permission_scroll.saturating_sub(ui.permission_page)
+        }
+        KeyCode::PageDown => {
+            ui.permission_scroll = ui.permission_scroll.saturating_add(ui.permission_page)
+        }
+        KeyCode::Home => ui.permission_scroll = 0,
+        KeyCode::End => ui.permission_scroll = usize::MAX,
+        _ => {}
+    }
+    if !ui.permission_input.ready(now)
+        || key.kind != event::KeyEventKind::Press
+        || !key.modifiers.is_empty()
+    {
+        return;
+    }
+    let choice = match key.code {
+        KeyCode::Char('y' | 'o') => Some(grapt_client::wire::PermissionReplyChoice::Once),
+        KeyCode::Char('n' | 'r') => Some(grapt_client::wire::PermissionReplyChoice::Reject),
+        KeyCode::Char('s') => Some(grapt_client::wire::PermissionReplyChoice::Session),
+        KeyCode::Char('a') if ask.allow_always => {
+            Some(grapt_client::wire::PermissionReplyChoice::Always)
+        }
+        _ => None,
+    };
+    if let Some(choice) = choice {
+        ui.permission_scroll = 0;
+        ui.status = match send(backend, Command::Reply(ask, choice)) {
+            Ok(()) => "Sending permission reply…".into(),
+            Err(error) => error,
+        };
+    }
+}
+
+fn modal_key(
+    key: event::KeyEvent,
+    action: Option<crate::actions::Action>,
+    ui: &mut Ui,
+    backend: &Backend,
+    now: std::time::Duration,
+) -> Result<Option<bool>, String> {
     if ui.command_palette.is_some() {
         ui.clipboard.reset();
         if let Some(target) = crate::command_palette::key(key, action, ui) {
             match target {
                 crate::command_palette::Target::Action(action) => {
-                    return Ok(crate::actions::activate(action, ui, backend))
+                    return Ok(Some(crate::actions::activate(action, ui, backend)))
                 }
                 crate::command_palette::Target::Command(command) => {
                     crate::actions::dismiss_views(ui);
@@ -166,11 +193,11 @@ pub(super) fn handle_at(
                 }
             }
         }
-        return Ok(false);
+        return Ok(Some(false));
     }
     if ui.settings.is_some() {
         crate::ui_ops::settings::key(key, ui);
-        return Ok(false);
+        return Ok(Some(false));
     }
     if !ui.forms.focused {
         if let Some(
@@ -179,7 +206,7 @@ pub(super) fn handle_at(
             | crate::actions::Action::SessionSlot(_)),
         ) = action
         {
-            return Ok(crate::actions::activate(action, ui, backend));
+            return Ok(Some(crate::actions::activate(action, ui, backend)));
         }
     }
     if let Some(pane) = &mut ui.grants_pane {
@@ -191,20 +218,43 @@ pub(super) fn handle_at(
                 ui.status = error;
             }
         }
-        return Ok(false);
+        return Ok(Some(false));
     }
     if let Some(pane) = &mut ui.usage_pane {
         if pane.key(key.code) {
             ui.usage_pane = None;
         }
-        return Ok(false);
+        return Ok(Some(false));
     }
     if let Some(pane) = &mut ui.command_pane {
         if pane.key(key.code) {
             ui.command_pane = None;
         }
-        return Ok(false);
+        return Ok(Some(false));
     }
+    if let Some(outcome) = picker_key(key, ui, backend, now)? {
+        return Ok(Some(outcome));
+    }
+    if action == Some(crate::actions::Action::Questions) {
+        return crate::actions::run(crate::actions::Action::Questions, ui, backend).map(Some);
+    }
+    if ui.forms.focused {
+        if let Some(request) = ui.forms.key(key) {
+            if let Err(error) = send(backend, Command::Form(request)) {
+                ui.forms.send_failed(error);
+            }
+        }
+        return Ok(Some(false));
+    }
+    Ok(None)
+}
+
+fn picker_key(
+    key: event::KeyEvent,
+    ui: &mut Ui,
+    backend: &Backend,
+    now: std::time::Duration,
+) -> Result<Option<bool>, String> {
     if let Some(picker) = &mut ui.agent_picker {
         if !picker.pending {
             match key.code {
@@ -220,11 +270,11 @@ pub(super) fn handle_at(
                 _ => picker.key(key.code),
             }
         }
-        return Ok(false);
+        return Ok(Some(false));
     }
     if let Some(picker) = &mut ui.models {
         if picker.pending {
-            return Ok(false);
+            return Ok(Some(false));
         }
         match key.code {
             KeyCode::Esc => ui.models = None,
@@ -252,58 +302,52 @@ pub(super) fn handle_at(
             }
             _ => {}
         }
-        return Ok(false);
+        return Ok(Some(false));
     }
     if ui.picker.is_some() {
-        return crate::ui_ops::sessions::handle(key, ui, backend, now);
+        return crate::ui_ops::sessions::handle(key, ui, backend, now).map(Some);
     }
-    if action == Some(crate::actions::Action::Questions) {
-        return crate::actions::run(crate::actions::Action::Questions, ui, backend);
-    }
-    if ui.forms.focused {
-        if let Some(request) = ui.forms.key(key) {
-            if let Err(error) = send(backend, Command::Form(request)) {
-                ui.forms.send_failed(error);
-            }
-        }
-        return Ok(false);
-    }
-    if let Some(action) = action {
-        return Ok(crate::actions::activate(action, ui, backend));
-    }
+    Ok(None)
+}
+
+fn composer_overlay_key(
+    key: event::KeyEvent,
+    ui: &mut Ui,
+    backend: &Backend,
+) -> Option<Result<bool, String>> {
     if key.code == KeyCode::Char('v') && key.modifiers == KeyModifiers::CONTROL {
         if ui.mentions_enabled() {
             ui.clipboard.request(crate::clipboard::Action::Paste);
         }
-        return Ok(false);
+        return Some(Ok(false));
     }
     if key.code == KeyCode::F(8) {
         ui.transcript.toggle_details();
-        return Ok(false);
+        return Some(Ok(false));
     }
     if ui.mentions_enabled() && ui.images.key(key, ui.composer.cursor() == (0, 0)) {
-        return Ok(false);
+        return Some(Ok(false));
     }
     if crate::ui_ops::subagents::key(key, ui, backend) {
-        return Ok(false);
+        return Some(Ok(false));
     }
     if !ui.recall.searching()
         && !ui.mentions.visible()
         && !ui.slash.visible()
         && ui.transcript.tool_key(key)
     {
-        return Ok(false);
+        return Some(Ok(false));
     }
     if ui.mentions_enabled() {
         ui.mentions.sync(&ui.composer, true);
         match ui.mentions.key(key, &mut ui.composer) {
             Ok(true) => {
                 ui.recall.edited();
-                return Ok(false);
+                return Some(Ok(false));
             }
             Err(error) => {
                 ui.status = error;
-                return Ok(false);
+                return Some(Ok(false));
             }
             Ok(false) => {}
         }
@@ -315,10 +359,10 @@ pub(super) fn handle_at(
             ui.composer.insert_str(suffix);
             ui.recall.edited();
         }
-        return Ok(false);
+        return Some(Ok(false));
     }
     if ui.recall.key(key, &ui.transcript, &mut ui.composer) {
-        return Ok(false);
+        return Some(Ok(false));
     }
     if key.code == KeyCode::Char('?')
         && !key
@@ -327,11 +371,19 @@ pub(super) fn handle_at(
         && draft(ui).is_empty()
         && ui.images.len() == 0
     {
-        return crate::actions::run(crate::actions::Action::Help, ui, backend);
+        return Some(crate::actions::run(
+            crate::actions::Action::Help,
+            ui,
+            backend,
+        ));
     }
     if crate::ui_ops::sending::key(key, ui) || crate::ui_ops::followups::key(key, ui) {
-        return Ok(false);
+        return Some(Ok(false));
     }
+    None
+}
+
+fn edit_or_navigate(key: event::KeyEvent, ui: &mut Ui, backend: &Backend) -> Result<bool, String> {
     let control = key.modifiers.contains(KeyModifiers::CONTROL);
     match key.code {
         KeyCode::Char('r')
@@ -359,7 +411,8 @@ pub(super) fn handle_at(
             history_request(ui, backend, movement);
         }
         KeyCode::End
-            if key.modifiers.is_empty() && (ui.browsing || ui.transcript.away_from_tail()) =>
+            if key.modifiers.is_empty()
+                && (ui.history.browsing || ui.transcript.away_from_tail()) =>
         {
             let movement = grapt_client::client::HistoryMove::Latest;
             ui.navigation.jump(movement);
@@ -379,80 +432,7 @@ pub(super) fn handle_at(
         }
         KeyCode::Esc => ui.picker = Some(crate::sessions::Picker::new(&ui.agents)),
         KeyCode::Enter if !key.modifiers.contains(KeyModifiers::SHIFT) => {
-            let text = draft(ui);
-            if let Some(action) = crate::actions::slash(&text) {
-                if let Some(reason) = crate::actions::reason(action, ui) {
-                    ui.status = reason.into();
-                    return Ok(false);
-                }
-                let exit = match crate::actions::run(action, ui, backend) {
-                    Ok(exit) => exit,
-                    Err(error) => {
-                        ui.status = error;
-                        return Ok(false);
-                    }
-                };
-                ui.composer.edit(|area| {
-                    area.clear();
-                });
-                ui.recall.edited();
-                return Ok(exit);
-            }
-            if let Some(path) = text
-                .trim()
-                .strip_prefix("/attach ")
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-            {
-                let path = path
-                    .strip_prefix('"')
-                    .and_then(|p| p.strip_suffix('"'))
-                    .unwrap_or(path);
-                ui.clipboard.request(crate::clipboard::Action::Attach {
-                    path: path.into(),
-                    draft: Some(text),
-                });
-                ui.status = "Reading image…".into();
-                return Ok(false);
-            }
-            if text.trim() == "/attach" {
-                ui.status = "Usage: /attach <image path>".into();
-                return Ok(false);
-            }
-            if !ui.launch.readiness.can_submit() {
-                ui.status = if ui.launch.readiness == crate::launch::Readiness::Paused {
-                    "Startup paused. Ctrl+O retry reads; draft kept".into()
-                } else if ui.launch.readiness == crate::launch::Readiness::Unresolved {
-                    "Repository unresolved. Ctrl+O retry reads; draft kept".into()
-                } else {
-                    "Restoring saved choices; draft kept".into()
-                };
-            } else if ui.images.len() == 0 {
-                crate::ui_ops::sending::enter(ui, backend, text);
-            } else if ui.pending.is_some() || ui.sending.busy() {
-                // Images stay with their draft until earlier submissions settle.
-                ui.status = "Wait for the current submission to send images; draft kept".into();
-            } else {
-                let command = match ui.images.submission(text.clone()) {
-                    Ok(prompt) => Command::SubmitImages(prompt),
-                    Err(error) => {
-                        ui.status = error.into();
-                        return Ok(false);
-                    }
-                };
-                match crate::backend::send_tracked(backend, command) {
-                    Ok(id) => {
-                        ui.images.sent(id);
-                        if crate::backend::commands::submits_prompt(&text) {
-                            ui.navigation
-                                .jumped(grapt_client::client::HistoryMove::Latest, id);
-                        }
-                        ui.status = "Submitting; draft kept until confirmed".into();
-                        ui.pending = Some(text);
-                    }
-                    Err(error) => ui.status = error,
-                }
-            }
+            return send_or_run_draft(ui, backend);
         }
         _ => {
             let added = match key.code {
@@ -464,6 +444,84 @@ pub(super) fn handle_at(
                 ui.composer.input(key);
                 ui.recall.edited();
             }
+        }
+    }
+    Ok(false)
+}
+
+fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, String> {
+    let text = draft(ui);
+    if let Some(action) = crate::actions::slash(&text) {
+        if let Some(reason) = crate::actions::reason(action, ui) {
+            ui.status = reason.into();
+            return Ok(false);
+        }
+        let exit = match crate::actions::run(action, ui, backend) {
+            Ok(exit) => exit,
+            Err(error) => {
+                ui.status = error;
+                return Ok(false);
+            }
+        };
+        ui.composer.edit(|area| {
+            area.clear();
+        });
+        ui.recall.edited();
+        return Ok(exit);
+    }
+    if let Some(path) = text
+        .trim()
+        .strip_prefix("/attach ")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        let path = path
+            .strip_prefix('"')
+            .and_then(|p| p.strip_suffix('"'))
+            .unwrap_or(path);
+        ui.clipboard.request(crate::clipboard::Action::Attach {
+            path: path.into(),
+            draft: Some(text),
+        });
+        ui.status = "Reading image…".into();
+        return Ok(false);
+    }
+    if text.trim() == "/attach" {
+        ui.status = "Usage: /attach <image path>".into();
+        return Ok(false);
+    }
+    if !ui.launch.readiness.can_submit() {
+        ui.status = if ui.launch.readiness == crate::launch::Readiness::Paused {
+            "Startup paused. Ctrl+O retry reads; draft kept".into()
+        } else if ui.launch.readiness == crate::launch::Readiness::Unresolved {
+            "Repository unresolved. Ctrl+O retry reads; draft kept".into()
+        } else {
+            "Restoring saved choices; draft kept".into()
+        };
+    } else if ui.images.len() == 0 {
+        crate::ui_ops::sending::enter(ui, backend, text);
+    } else if ui.pending.is_some() || ui.sending.busy() {
+        // Images stay with their draft until earlier submissions settle.
+        ui.status = "Wait for the current submission to send images; draft kept".into();
+    } else {
+        let command = match ui.images.submission(text.clone()) {
+            Ok(prompt) => Command::SubmitImages(prompt),
+            Err(error) => {
+                ui.status = error.into();
+                return Ok(false);
+            }
+        };
+        match crate::backend::send_tracked(backend, command) {
+            Ok(id) => {
+                ui.images.sent(id);
+                if crate::backend::commands::submits_prompt(&text) {
+                    ui.navigation
+                        .jumped(grapt_client::client::HistoryMove::Latest, id);
+                }
+                ui.status = "Submitting; draft kept until confirmed".into();
+                ui.pending = Some(text);
+            }
+            Err(error) => ui.status = error,
         }
     }
     Ok(false)

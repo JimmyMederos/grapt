@@ -23,7 +23,7 @@ impl<C: Connection> Client<C> {
             self.connection.begin_read(&request)
         };
         // In flight until it completes, fails or is cancelled.
-        self.directory_offer = matches!(response, Ok(None));
+        self.reads.directory_offer = matches!(response, Ok(None));
         let Some(response) = response? else {
             return Ok(false);
         };
@@ -33,7 +33,7 @@ impl<C: Connection> Client<C> {
     }
 
     pub fn cancel_directory_offer(&mut self) {
-        self.directory_offer = false;
+        self.reads.directory_offer = false;
         self.connection.cancel_read();
     }
 }

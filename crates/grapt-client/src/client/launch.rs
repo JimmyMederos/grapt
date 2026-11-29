@@ -42,7 +42,7 @@ impl<C: Connection> Client<C> {
         // this selection installs its own, the session is not ready again,
         // even when it is the session that was selected before.
         self.positions.forget_installed();
-        self.location_forms_dirty = true;
+        self.reads.forms.location_dirty = true;
         self.raise_session_forms(true);
         Ok(())
     }

@@ -6,29 +6,32 @@ use grapt_client::{
 };
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 #[derive(Debug)]
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
 struct Peer {
     inner: ContractDouble,
     calls: Vec<Operation>,
     prompts: Vec<String>,
     refuse_prompt: bool,
-    hide_sessions: bool,
     reconciled: u64,
-    refuse_reconcile: bool,
     large_template: bool,
     auth: Vec<serde_json::Value>,
     auth_sessions: Vec<Option<String>>,
     mcp_queries: Vec<Vec<(String, String)>>,
-    nested_session: bool,
     auth_socket: Option<grapt_client::HttpConnection>,
     next_auth_status: Option<u16>,
     export_pages: Option<std::collections::VecDeque<WireResponse>>,
     instruction_response: Option<WireResponse>,
     /// The stream subscription a too-old service refuses, naming what it lacks.
     refuse_subscribe: Option<&'static str>,
+    session_behavior: SessionBehavior,
+}
+
+#[derive(Debug, Default)]
+struct SessionBehavior {
+    hide_sessions: bool,
+    refuse_reconcile: bool,
+    nested_session: bool,
 }
 impl Transport for Peer {
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
         assert!(self.calls.len() < 256, "command fixture request bound");
         self.calls.push(request.operation());
@@ -63,7 +66,9 @@ impl Transport for Peer {
                 return Ok(response.clone());
             }
         }
-        if request.operation() == Operation::SessionReconcile && self.refuse_reconcile {
+        if request.operation() == Operation::SessionReconcile
+            && self.session_behavior.refuse_reconcile
+        {
             return Ok(WireResponse {
                 status: 503,
                 body: Vec::new(),
@@ -80,17 +85,18 @@ impl Transport for Peer {
                 });
             }
         }
-        let mut response =
-            if self.nested_session && request.operation() == Operation::ProjectCurrent {
-                self.inner.call(
-                    &WireRequest::new(Operation::ProjectCurrent, None, None)
-                        .map_err(|_| TransportError::NotConnected)?
-                        .with_query("location[directory]", "/work/project-a"),
-                )?
-            } else {
-                self.inner.call(request)?
-            };
-        if self.nested_session && request.operation() == Operation::SessionGet {
+        let mut response = if self.session_behavior.nested_session
+            && request.operation() == Operation::ProjectCurrent
+        {
+            self.inner.call(
+                &WireRequest::new(Operation::ProjectCurrent, None, None)
+                    .map_err(|_| TransportError::NotConnected)?
+                    .with_query("location[directory]", "/work/project-a"),
+            )?
+        } else {
+            self.inner.call(request)?
+        };
+        if self.session_behavior.nested_session && request.operation() == Operation::SessionGet {
             let mut body: serde_json::Value =
                 serde_json::from_slice(&response.body).map_err(|_| TransportError::NotConnected)?;
             body["data"]["location"]["directory"] = "/work/project-a/nested".into();
@@ -103,33 +109,7 @@ impl Transport for Peer {
             response.body = serde_json::to_vec(&body).map_err(|_| TransportError::NotConnected)?;
         }
         if request.operation() == Operation::CommandInspect && response.status == 200 {
-            let mut body: serde_json::Value =
-                serde_json::from_slice(&response.body).map_err(|_| TransportError::NotConnected)?;
-            body["data"] = serde_json::json!([
-                {"name":"review","description":"Review changes","template":"Review $ARGUMENTS"},
-                {"name":"focus","template":"Read $1 then $2"},
-                {"name":"special","template":"Task","subtask":true},
-                {"name":"slash-task","template":"  /work $ARGUMENTS"}
-            ]);
-            for row in body["data"]
-                .as_array_mut()
-                .ok_or(TransportError::NotConnected)?
-            {
-                let builtin = row["name"] == "review";
-                *row = serde_json::json!({"command":row.clone(),"origin":if builtin {"builtin"} else {"user"},"source":if builtin {"Grapt built-in"} else {"/home/example/config/grapt.json"}});
-            }
-            body["data"]
-                .as_array_mut()
-                .ok_or(TransportError::NotConnected)?
-                .push(serde_json::json!({
-                    "command":{"name":"blocked-project","template":"MUST_NOT_SEND"},
-                    "origin":"project","source":"/work/project-a/grapt.jsonc",
-                    "unavailable":"Repository is not trusted"
-                }));
-            if self.large_template {
-                body["data"][1]["command"]["template"] = "x".repeat(60_000).into();
-            }
-            response.body = serde_json::to_vec(&body).map_err(|_| TransportError::NotConnected)?;
+            self.replace_catalog(&mut response)?;
         }
         if request.operation() == Operation::ModelList && response.status == 200 {
             let mut body: serde_json::Value =
@@ -137,13 +117,47 @@ impl Transport for Peer {
             body["data"][0]["variants"] = serde_json::json!([{"id":"high"},{"id":"low"}]);
             response.body = serde_json::to_vec(&body).map_err(|_| TransportError::NotConnected)?;
         }
-        if request.operation() == Operation::SessionList && self.hide_sessions {
+        if request.operation() == Operation::SessionList && self.session_behavior.hide_sessions {
             response.body = grapt_client::wire::encode_sessions(Vec::new())
                 .map_err(|_| TransportError::NotConnected)?;
         }
         Ok(response)
     }
 }
+
+impl Peer {
+    fn replace_catalog(&self, response: &mut WireResponse) -> Result<(), TransportError> {
+        let mut body: serde_json::Value =
+            serde_json::from_slice(&response.body).map_err(|_| TransportError::NotConnected)?;
+        body["data"] = serde_json::json!([
+            {"name":"review","description":"Review changes","template":"Review $ARGUMENTS"},
+            {"name":"focus","template":"Read $1 then $2"},
+            {"name":"special","template":"Task","subtask":true},
+            {"name":"slash-task","template":"  /work $ARGUMENTS"}
+        ]);
+        for row in body["data"]
+            .as_array_mut()
+            .ok_or(TransportError::NotConnected)?
+        {
+            let builtin = row["name"] == "review";
+            *row = serde_json::json!({"command":row.clone(),"origin":if builtin {"builtin"} else {"user"},"source":if builtin {"Grapt built-in"} else {"/home/example/config/grapt.json"}});
+        }
+        body["data"]
+            .as_array_mut()
+            .ok_or(TransportError::NotConnected)?
+            .push(serde_json::json!({
+                "command":{"name":"blocked-project","template":"MUST_NOT_SEND"},
+                "origin":"project","source":"/work/project-a/grapt.jsonc",
+                "unavailable":"Repository is not trusted"
+            }));
+        if self.large_template {
+            body["data"][1]["command"]["template"] = "x".repeat(60_000).into();
+        }
+        response.body = serde_json::to_vec(&body).map_err(|_| TransportError::NotConnected)?;
+        Ok(())
+    }
+}
+
 impl Connection for Peer {
     fn begin_operator(
         &mut self,
@@ -195,14 +209,18 @@ fn prepared_with_bounds(session: bool, bounds: Bounds) -> TestResult<Client<Peer
             calls: Vec::new(),
             prompts: Vec::new(),
             refuse_prompt: false,
-            hide_sessions: false,
+            session_behavior: SessionBehavior {
+                hide_sessions: false,
+                refuse_reconcile: false,
+                nested_session: false,
+            },
             reconciled: 0,
-            refuse_reconcile: false,
+
             large_template: false,
             auth: Vec::new(),
             auth_sessions: Vec::new(),
             mcp_queries: Vec::new(),
-            nested_session: false,
+
             auth_socket: None,
             next_auth_status: None,
             export_pages: None,
@@ -342,11 +360,11 @@ fn new_resume_titles_ids_ambiguity_and_saved_choices_use_existing_attachment() -
     assert!(run(&mut client, "/resume First saved session")?.consume);
     assert_eq!(client.selected(), Some(&first));
     assert_eq!(client.model().cloned(), choice);
-    client.peer_mut().hide_sessions = true;
+    client.peer_mut().session_behavior.hide_sessions = true;
     client.refresh_sessions()?;
     assert!(client.sessions().is_empty());
     assert!(run(&mut client, &format!("/resume {}", second.spelled()))?.consume);
-    client.peer_mut().hide_sessions = false;
+    client.peer_mut().session_behavior.hide_sessions = false;
     assert_eq!(client.selected(), Some(&second));
     assert!(!run(&mut client, "/resume missing title")?.consume);
     assert_eq!(client.selected(), Some(&second));

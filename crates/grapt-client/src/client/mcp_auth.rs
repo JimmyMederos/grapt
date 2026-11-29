@@ -233,7 +233,6 @@ impl<C: Connection> Client<C> {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn mcp_auth_result(
         &mut self,
         result: Result<Option<WireResponse>, ClientError>,
@@ -285,42 +284,7 @@ impl<C: Connection> Client<C> {
             Ok(bytes) => bytes,
         };
         let auth = match flight.request {
-            Request::ApprovalPreview => {
-                let preview: McpApprovalPreviewDto = serde_json::from_slice(&bytes)
-                    .map_err(|_| Self::mcp_body_error("invalid project approval preview"))?;
-                let mut lines = vec![
-                    format!("PROJECT MCP: {}", flight.server),
-                    format!("Directory: {}", preview.directory.as_str().escape_debug()),
-                    format!("Source: {}", preview.source.as_str().escape_debug()),
-                ];
-                lines.extend(
-                    preview
-                        .description
-                        .expose()
-                        .as_str()
-                        .lines()
-                        .map(|line| line.escape_debug().to_string()),
-                );
-                if preview.approved {
-                    lines.push(
-                        "Already approved. Use /mcp enable or disable to change its state.".into(),
-                    );
-                } else {
-                    lines.push("Approval permits this project declaration to launch a process or connect to its server.".into());
-                    lines.push(format!(
-                        "To approve this exact declaration, run /mcp approve {} again.",
-                        flight.server
-                    ));
-                    self.mcp_approval = Some(PendingApproval {
-                        directory: flight.directory,
-                        session: flight.session,
-                        server: flight.server,
-                        fingerprint: preview.fingerprint,
-                    });
-                }
-                return Ok(Some(lines));
-            }
-
+            Request::ApprovalPreview => return self.install_approval_preview(flight, &bytes),
             Request::Auth(request) => request,
             Request::Configuration(request) => {
                 let verb = match request {
@@ -346,38 +310,98 @@ impl<C: Connection> Client<C> {
                 );
             }
             Request::Refresh { message } => {
-                self.refresh_commands();
-                let rows = match crate::wire::decode_mcp_inspection(&bytes) {
-                    Ok(rows) => rows,
-                    Err(error) => {
-                        self.mcp_refusal = Some(error.to_string());
-                        return Ok(Some(vec![
-                            message,
-                            format!("MCP catalog refresh failed: {error}"),
-                        ]));
-                    }
-                };
-                self.mcp_servers = self.keep_catalog(rows, self.bounds.max_catalog_rows);
-                self.mcp_refusal = None;
-                let mut lines = vec![message];
-                if let Some(row) = self
-                    .mcp_servers
-                    .iter()
-                    .find(|row| row.name == flight.server)
-                {
-                    lines.push(format!("{}: {}", flight.server, row.status.word()));
-                    if let Some(error) = row.status.error() {
-                        lines.push(error.escape_debug().to_string());
-                    }
-                } else {
-                    lines.push(format!("{} is no longer declared.", flight.server));
-                }
-                return Ok(Some(lines));
+                return self.install_mcp_refresh(&flight.server, message, &bytes);
             }
         };
-        let response: McpAuthResponseDto = serde_json::from_slice(&bytes)
+        self.install_auth_response(
+            auth,
+            flight.server,
+            flight.directory,
+            flight.session,
+            &bytes,
+        )
+    }
+
+    fn install_mcp_refresh(
+        &mut self,
+        server: &str,
+        message: String,
+        bytes: &[u8],
+    ) -> Result<Option<Vec<String>>, ClientError> {
+        self.refresh_commands();
+        let rows = match crate::wire::decode_mcp_inspection(bytes) {
+            Ok(rows) => rows,
+            Err(error) => {
+                self.mcp_refusal = Some(error.to_string());
+                return Ok(Some(vec![
+                    message,
+                    format!("MCP catalog refresh failed: {error}"),
+                ]));
+            }
+        };
+        self.mcp_servers = self.keep_catalog(rows, self.bounds.max_catalog_rows);
+        self.mcp_refusal = None;
+        let mut lines = vec![message];
+        if let Some(row) = self.mcp_servers.iter().find(|row| row.name == server) {
+            lines.push(format!("{server}: {}", row.status.word()));
+            if let Some(error) = row.status.error() {
+                lines.push(error.escape_debug().to_string());
+            }
+        } else {
+            lines.push(format!("{server} is no longer declared."));
+        }
+        Ok(Some(lines))
+    }
+
+    fn install_approval_preview(
+        &mut self,
+        flight: InFlight,
+        bytes: &[u8],
+    ) -> Result<Option<Vec<String>>, ClientError> {
+        let preview: McpApprovalPreviewDto = serde_json::from_slice(bytes)
+            .map_err(|_| Self::mcp_body_error("invalid project approval preview"))?;
+        let mut lines = vec![
+            format!("PROJECT MCP: {}", flight.server),
+            format!("Directory: {}", preview.directory.as_str().escape_debug()),
+            format!("Source: {}", preview.source.as_str().escape_debug()),
+        ];
+        lines.extend(
+            preview
+                .description
+                .expose()
+                .as_str()
+                .lines()
+                .map(|line| line.escape_debug().to_string()),
+        );
+        if preview.approved {
+            lines.push("Already approved. Use /mcp enable or disable to change its state.".into());
+        } else {
+            lines.push("Approval permits this project declaration to launch a process or connect to its server.".into());
+            lines.push(format!(
+                "To approve this exact declaration, run /mcp approve {} again.",
+                flight.server
+            ));
+            self.mcp_approval = Some(PendingApproval {
+                directory: flight.directory,
+                session: flight.session,
+                server: flight.server,
+                fingerprint: preview.fingerprint,
+            });
+        }
+        Ok(Some(lines))
+    }
+
+    fn install_auth_response(
+        &mut self,
+        auth: McpAuthRequestDto,
+        server: String,
+        directory: String,
+        session: Option<SessionWireId>,
+        bytes: &[u8],
+    ) -> Result<Option<Vec<String>>, ClientError> {
+        let checking = matches!(auth, McpAuthRequestDto::Status { .. });
+        let response: McpAuthResponseDto = serde_json::from_slice(bytes)
             .map_err(|_| Self::mcp_body_error("invalid authentication response"))?;
-        let server = flight.server;
         if matches!(auth, McpAuthRequestDto::Logout {}) {
             if response.state != McpAuthState::SignedOut {
                 return Err(Self::mcp_body_error("unexpected sign-out state"));
@@ -404,8 +428,8 @@ impl<C: Connection> Client<C> {
                     return Err(Self::mcp_body_error("missing browser URL"));
                 }
                 self.mcp_login = Some(PendingLogin {
-                    directory: flight.directory,
-                    session: flight.session,
+                    directory,
+                    session,
                     server: server.clone(),
                     id,
                 });

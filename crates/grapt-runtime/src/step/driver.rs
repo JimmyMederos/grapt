@@ -1,18 +1,17 @@
 //! Bounded physical-attempt execution, retry and history rebuild for one Step.
 use super::*;
+use crate::supervisor::{AttemptReport, InterruptHandle};
 
 impl StepDriver {
     /// Run one Step, retrying and rebuilding under policy.
     #[allow(clippy::too_many_arguments)]
-    #[expect(clippy::cognitive_complexity, reason = "legacy")]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub async fn run<S, H, T, O>(
         step: StepNumber,
         policy: StepPolicy,
         source: &mut S,
         history: &mut H,
         tools: Arc<T>,
-        mut owner: O,
+        owner: O,
         cancellation: Cancellation,
     ) -> (O, StepReport)
     where
@@ -21,431 +20,438 @@ impl StepDriver {
         T: ToolRunner,
         O: AttemptOwner,
     {
-        let mut cancel = cancellation.signal();
-        let mut decision_waits = tools.decision_waits();
-        // `watch::Receiver::changed()` returns Err immediately and repeatedly
-        // once every sender is dropped. Ignoring that Result would make the
-        // cancellation arm always-ready: the backoff would be skipped and the
-        // watchdog would spin. A dropped handle means "interrupt unavailable",
-        // so the branch is disabled and timing continues normally.
-        let mut interrupt_available = true;
-        let mut receipts: Vec<AttemptReceipt> = Vec::new();
-        let mut ordinal = 0u32;
-        let mut rate_limit_waits = 0u32;
-        let mut rebuilds = 0u32;
-        let mut preparation_timeouts = 0u32;
-        let mut history_reloads = 0u32;
-        let mut generation = history.generation();
-        let mut capacity_wait = admission::CapacityWait::default();
+        let cancel = cancellation.signal();
+        let decision_waits = tools.decision_waits();
+        let generation = history.generation();
+        Driver {
+            step,
+            policy,
+            source,
+            history,
+            tools,
+            cancellation,
+            cancel,
+            interrupt_available: true,
+            decision_waits,
+            receipts: Vec::new(),
+            ordinal: 0,
+            rate_limit_waits: 0,
+            rebuilds: 0,
+            preparation_timeouts: 0,
+            history_reloads: 0,
+            generation,
+            capacity_wait: admission::CapacityWait::default(),
+        }
+        .run(owner)
+        .await
+    }
+}
 
+/// State retained across attempts in one logical Step.
+struct Driver<'a, S, H, T> {
+    step: StepNumber,
+    policy: StepPolicy,
+    source: &'a mut S,
+    history: &'a mut H,
+    tools: Arc<T>,
+    cancellation: Cancellation,
+    cancel: watch::Receiver<Option<InterruptionSource>>,
+    // A closed watch must remove its branch or it stays ready and skips waits.
+    interrupt_available: bool,
+    decision_waits: Option<watch::Receiver<u32>>,
+    receipts: Vec<AttemptReceipt>,
+    ordinal: u32,
+    rate_limit_waits: u32,
+    rebuilds: u32,
+    preparation_timeouts: u32,
+    history_reloads: u32,
+    generation: HistoryGeneration,
+    capacity_wait: admission::CapacityWait,
+}
+
+impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
+    async fn run<O: AttemptOwner>(mut self, mut owner: O) -> (O, StepReport) {
         let result = loop {
-            // Checked BEFORE minting an identity or preparing a factory: an
-            // interrupt must not buy another attempt.
-            if let Some(by) = *cancel.borrow() {
-                break StepResult::Failed {
-                    failure: StepFailure::new(
-                        StepTerminalReason::Interrupted { by },
-                        "interrupted before opening an attempt",
-                    ),
-                };
-            }
-
-            // The bound covers the Step's coding attempts. Summary calls and
-            // explicit provider Retry-After waits have their own bounds.
-            if ordinal.saturating_sub(rate_limit_waits) >= policy.max_attempts {
-                break StepResult::Failed {
-                    failure: StepFailure::new(
-                        StepTerminalReason::PolicyLimit {
-                            policy: policy.version.clone(),
-                        },
-                        format!("{} physical attempts allowed", policy.max_attempts),
-                    ),
-                };
-            }
-
-            ordinal += 1;
-            if let Some(by) = preparation::reserve(
-                source,
-                &mut cancel,
-                &mut interrupt_available,
-                policy.no_progress_timeout,
-            )
-            .await
-            {
-                break StepResult::Failed {
-                    failure: StepFailure::new(
-                        StepTerminalReason::Interrupted { by },
-                        "interrupted while waiting for a provider attempt slot",
-                    ),
-                };
-            }
-            let preparation = match preparation::prepare(
-                source,
-                &mut cancel,
-                &mut interrupt_available,
-                step,
-                ordinal,
-                generation,
-                policy.no_progress_timeout,
-            )
-            .await
-            {
-                Ok(prepared) => prepared,
+            let preparation = match self.prepare_attempt().await {
+                Ok(Some(prepared)) => prepared,
+                Ok(None) => continue,
                 Err(failure) => break StepResult::Failed { failure },
             };
-            let preparation = match preparation {
-                Ok(prepared) => prepared,
-                Err(preparation::PreparationTimeout { stage, refusal }) => {
-                    // No attempt was minted. Charge a separate Step-wide bound
-                    // that survives both provider retries and history rebuilds.
-                    ordinal -= 1;
-                    preparation_timeouts += 1;
-                    grapt_diagnostics::report(format!(
-                        "context preparation timeout stage={} step={step:?} retry={preparation_timeouts}",
-                        stage.as_str(),
-                    ));
-                    if preparation_timeouts >= policy.max_attempts {
-                        AttemptPreparation::refused(refusal)
-                    } else {
-                        let after = policy
-                            .backoff_for(preparation_timeouts)
-                            .min(policy.max_retry_delay);
-                        if let Err(failure) = backoff::wait(
-                            source,
-                            &mut cancel,
-                            &mut interrupt_available,
-                            RetryNotice {
-                                attempt: preparation_timeouts,
-                                after,
-                                class: None,
-                                preparation_stage: Some(stage),
-                                capacity_wait: None,
-                            },
-                        )
-                        .await
-                        {
-                            break StepResult::Failed { failure };
-                        }
-                        continue;
-                    }
-                }
-            };
-            if let Some(trigger) = preparation.compaction_required() {
-                // Preparation refused before mint/reserve/open, so this is not
-                // a Physical Attempt and consumes no coding ordinal.
-                ordinal -= 1;
-                if rebuilds >= policy.max_overflow_rebuilds {
-                    break StepResult::Failed {
-                        failure: StepFailure::new(
-                            StepTerminalReason::ContextFailure {
-                                failure: ContextFailure::CompactionDidNotFit,
-                            },
-                            "context still exceeds admission budget after bounded compaction",
-                        ),
-                    };
-                }
-                let next = compact_and_reload(
-                    history,
-                    CompactionContext {
-                        step,
-                        preceding_ordinal: ordinal,
-                        generation,
-                        cancellation: cancellation.clone(),
-                        trigger,
-                        max_attempts: policy.max_attempts,
-                    },
-                )
-                .await;
-                match next {
-                    Ok(next) => {
-                        rebuilds += 1;
-                        history_reloads += 1;
-                        generation = next;
-                        continue;
-                    }
-                    Err(failure) => break StepResult::Failed { failure },
-                }
-            }
             let progress = Arc::new(Notify::new());
-            let commits = Arc::new(AtomicU64::new(0));
             let provider_finished = Arc::new(AtomicBool::new(false));
-
-            let progress_owner = ProgressOwner {
-                inner: owner,
-                progress: Arc::clone(&progress),
-                commits: Arc::clone(&commits),
-                provider_finished: Arc::clone(&provider_finished),
-            };
             let prepared = AttemptProtocol::prepare(
                 preparation,
-                Arc::clone(&tools),
-                progress_owner,
-                cancellation.residency(),
-                cancel.clone(),
+                Arc::clone(&self.tools),
+                ProgressOwner {
+                    inner: owner,
+                    progress: Arc::clone(&progress),
+                    commits: Arc::new(AtomicU64::new(0)),
+                    provider_finished: Arc::clone(&provider_finished),
+                },
+                self.cancellation.residency(),
+                self.cancel.clone(),
             );
-            let (attempt, interrupt, run) = match prepared {
-                Ok(PreparedAttempt {
-                    attempt,
-                    interrupt,
-                    run,
-                    ..
-                }) => (attempt, interrupt, run),
+            let PreparedAttempt {
+                attempt,
+                interrupt,
+                run,
+                ..
+            } = match prepared {
+                Ok(prepared) => prepared,
                 Err((returned, refusal)) => {
                     owner = returned.inner;
-                    match capacity_wait
+                    if let Err(result) = self
+                        .capacity_wait
                         .refused(
-                            source,
-                            &mut cancel,
-                            &mut interrupt_available,
-                            &policy,
-                            (step, ordinal),
+                            self.source,
+                            &mut self.cancel,
+                            &mut self.interrupt_available,
+                            &self.policy,
+                            (self.step, self.ordinal),
                             refusal,
                         )
                         .await
                     {
-                        Ok(()) => {
-                            ordinal -= 1;
-                            continue;
-                        }
-                        Err(result) => break result,
+                        break result;
                     }
+                    self.ordinal -= 1;
+                    continue;
                 }
             };
 
-            capacity_wait.admitted();
-            let mut timed_out = false;
-            let mut run = std::pin::pin!(run);
-            // The deadline is pinned ONCE and reset only by real progress.
-            // Recreating it on every loop turn would let an unrelated wakeup —
-            // such as the cancel channel closing — silently extend the stall
-            // window toward twice its length.
-            let mut deadline = std::pin::pin!(tokio::time::sleep(policy.no_progress_timeout));
-            let (progress_owner, report) = loop {
-                let awaiting_decision = decision_waits
-                    .as_ref()
-                    .is_some_and(|waiting| *waiting.borrow() > 0);
-                tokio::select! {
-                    finished = &mut run => break finished,
-                    changed = cancel.changed(), if interrupt_available => {
-                        match changed {
-                            Ok(()) => {
-                                // Read the source into a local FIRST. An
-                                // `if let` over `borrow()` keeps the watch
-                                // guard alive across the `.await` below, which
-                                // makes the whole driver future non-`Send`.
-                                let cancelled_by = *cancel.borrow();
-                                if let Some(by) = cancelled_by {
-                                    interrupt.interrupt(AttemptCancelCause::Interrupted { by });
-                                    break (&mut run).await;
-                                }
-                            }
-                            // Every sender dropped: no interrupt can arrive.
-                            // Only the branch is removed — the deadline keeps
-                            // running from where it was.
-                            Err(_) => interrupt_available = false,
-                        }
-                    }
-                    changed = async {
-                        match decision_waits.as_mut() {
-                            Some(waiting) => waiting.changed().await,
-                            None => std::future::pending().await,
-                        }
-                    }, if decision_waits.is_some() => {
-                        // Resuming an effect gets a fresh stall window; elapsed
-                        // human deliberation is never provider/tool silence.
-                        if changed.is_err() { decision_waits = None; }
-                        deadline.as_mut().reset(tokio::time::Instant::now() + policy.no_progress_timeout);
-                    }
-                    // Ordinary progress still requires a successful commit.
-                    _ = progress.notified() => {
-                        deadline
-                            .as_mut()
-                            .reset(tokio::time::Instant::now() + policy.no_progress_timeout);
-                    }
-                    _ = &mut deadline, if !awaiting_decision && !provider_finished.load(Ordering::Relaxed) => {
-                        // The run future can admit a decision during this same
-                        // select poll. Recheck custody before classifying silence.
-                        // This watchdog ends
-                        // at the provider terminal. A legal long tool poll is
-                        // governed by its own yield/timeout, not stream silence.
-                        if provider_finished.load(Ordering::Relaxed)
-                            || decision_waits.as_ref().is_some_and(|waiting| *waiting.borrow() > 0) {
-                            continue;
-                        }
-                        timed_out = true;
-                        interrupt.interrupt(AttemptCancelCause::NoProgress);
-                        break (&mut run).await;
-                    }
-                }
-            };
-            owner = progress_owner.inner;
-
-            let effective_attempts = ordinal.saturating_sub(rate_limit_waits);
+            self.capacity_wait.admitted();
+            let (returned, report, timed_out) = self
+                .watch_attempt(run, &interrupt, &progress, &provider_finished)
+                .await;
+            owner = returned;
             let decision = classify(
                 &report,
-                &policy,
+                &self.policy,
                 timed_out,
-                effective_attempts,
-                rebuilds,
-                rate_limit_waits,
+                self.ordinal.saturating_sub(self.rate_limit_waits),
+                self.rebuilds,
+                self.rate_limit_waits,
             );
-
             let attempt_salt = backoff::salt_from_str(attempt.as_str());
-            receipts.push(AttemptReceipt {
+            self.receipts.push(AttemptReceipt {
                 attempt,
-                step,
-                ordinal,
-                generation,
+                step: self.step,
+                ordinal: self.ordinal,
+                generation: self.generation,
                 outcome: report.outcome.clone(),
                 decision: decision.clone(),
                 diagnostics: report.diagnostics.clone(),
             });
-
-            match decision {
-                AttemptDecision::Settled => {
-                    break match report.outcome {
-                        StepOutcome::Ended { finish } => StepResult::Ended { finish },
-                        // The attempt already named its own terminal reason and
-                        // the Step is adopting it unchanged. Converting rather
-                        // than reusing the value keeps the two vocabularies
-                        // distinct types; `carried_up` is total and lossless.
-                        StepOutcome::Failed { failure } => StepResult::Failed {
-                            failure: StepFailure::from_attempt(
-                                carried_up(failure.reason()),
-                                &failure,
-                            ),
-                        },
-                        StepOutcome::OwnerRejected { error } => StepResult::OwnerRejected { error },
-                    };
-                }
-                AttemptDecision::Retry { after } => {
-                    let is_retry_after_rate_limit = matches!(
-                        report.provider_failure.as_ref().map(|detail| &detail.class),
-                        Some(ProviderFailureClass::RateLimit {
-                            retry_after: Some(_)
-                        })
-                    );
-                    if is_retry_after_rate_limit
-                        && policy.max_attempts > 1
-                        && rate_limit_waits < MAX_RATE_LIMIT_WAITS
-                    {
-                        rate_limit_waits += 1;
-                    }
-                    let ceiling = report
-                        .provider_failure
-                        .as_ref()
-                        .map_or(policy.max_retry_delay, |detail| {
-                            policy.retry_ceiling_for(&detail.class)
-                        });
-                    let after = backoff::jittered(after, step, ordinal, attempt_salt, ceiling);
-                    if let Err(failure) = backoff::wait(
-                        source,
-                        &mut cancel,
-                        &mut interrupt_available,
-                        RetryNotice {
-                            attempt: ordinal,
-                            after,
-                            class: report
-                                .provider_failure
-                                .as_ref()
-                                .map(|detail| detail.class.to_terminal()),
-                            preparation_stage: None,
-                            capacity_wait: None,
-                        },
-                    )
-                    .await
-                    {
-                        break StepResult::Failed { failure };
-                    }
-                }
-                AttemptDecision::Rebuild => {
-                    // Compaction is a real operation, then a reload that yields
-                    // the generation the rebuilt attempt is built from. If
-                    // either fails, no further stream is opened.
-                    // Compaction is its own provider call, so it is awaited —
-                    // and interruptible while it runs. An interrupt here must
-                    // stop before any reload or new attempt.
-                    // The compaction future is created ONCE and polled to
-                    // completion. Dropping it and calling compact() again would
-                    // duplicate a provider call, so a closing cancel channel
-                    // removes only the cancel branch.
-                    let compacted = compact_and_reload(
-                        history,
-                        CompactionContext {
-                            step,
-                            preceding_ordinal: ordinal,
-                            generation,
-                            cancellation: cancellation.clone(),
-                            trigger: grapt_types::CompactionTrigger::ContextOverflow,
-                            max_attempts: policy.max_attempts,
-                        },
-                    )
-                    .await;
-                    match compacted {
-                        Ok(next) => {
-                            rebuilds += 1;
-                            history_reloads += 1;
-                            generation = next;
-                        }
-                        Err(failure) => break StepResult::Failed { failure },
-                    }
-                }
+            let continued = match decision {
+                AttemptDecision::Settled => break step_outcome(report.outcome, None),
                 AttemptDecision::Stop { reason } => {
-                    break match report.outcome {
-                        StepOutcome::OwnerRejected { error } => StepResult::OwnerRejected { error },
-                        // The STEP overrode the attempt's reason: a policy bound
-                        // fired, or output was already visible. The attempt's
-                        // diagnostic is kept because it says what actually went
-                        // wrong; the reason is now the Step's own.
-                        StepOutcome::Failed { failure } => StepResult::Failed {
-                            failure: StepFailure::from_attempt(reason, &failure),
-                        },
-                        StepOutcome::Ended { finish } => StepResult::Ended { finish },
-                    };
+                    break step_outcome(report.outcome, Some(reason))
                 }
+                AttemptDecision::Retry { after } => self.retry(&report, after, attempt_salt).await,
+                AttemptDecision::Rebuild => {
+                    self.rebuild(grapt_types::CompactionTrigger::ContextOverflow)
+                        .await
+                }
+            };
+            if let Err(failure) = continued {
+                break StepResult::Failed { failure };
             }
         };
 
-        source.discard_preparation();
-        let result = classification::with_retry_diagnosis(result, &receipts);
-
-        // Exactly ONE Step terminal for the whole logical Step, however many
-        // attempts it took. An owner that already refused is not asked again.
-        let result = match &result {
-            StepResult::OwnerRejected { .. } => result,
-            StepResult::Ended { finish } => {
-                let finish = *finish;
-                match commit_step(&mut owner, DurableFact::StepEnded { finish }) {
-                    Ok(()) => result,
-                    Err(error) => StepResult::OwnerRejected { error },
-                }
-            }
-            StepResult::Failed { failure } => {
-                let failure = failure.clone();
-                match commit_step(&mut owner, DurableFact::StepFailed { failure }) {
-                    Ok(()) => result,
-                    Err(error) => StepResult::OwnerRejected { error },
-                }
-            }
-            StepResult::AdmissionRefused { failure, .. } => {
-                let failure = failure.clone();
-                match commit_step(&mut owner, DurableFact::StepFailed { failure }) {
-                    Ok(()) => result,
-                    Err(error) => StepResult::OwnerRejected { error },
-                }
-            }
-        };
-
+        self.source.discard_preparation();
+        let result = classification::with_retry_diagnosis(result, &self.receipts);
+        let result = settle_step(&mut owner, result);
         (
             owner,
             StepReport {
-                step,
+                step: self.step,
                 result,
-                receipts,
-                history_reloads,
-                compactions: rebuilds,
+                receipts: self.receipts,
+                history_reloads: self.history_reloads,
+                compactions: self.rebuilds,
             },
         )
+    }
+
+    async fn prepare_attempt(
+        &mut self,
+    ) -> Result<Option<AttemptPreparation<S::Reader>>, StepFailure> {
+        // An interrupt must not mint a new attempt or prepare its factory.
+        if let Some(by) = *self.cancel.borrow() {
+            return Err(StepFailure::new(
+                StepTerminalReason::Interrupted { by },
+                "interrupted before opening an attempt",
+            ));
+        }
+        // Summary calls and explicit Retry-After waits have separate bounds.
+        if self.ordinal.saturating_sub(self.rate_limit_waits) >= self.policy.max_attempts {
+            return Err(StepFailure::new(
+                StepTerminalReason::PolicyLimit {
+                    policy: self.policy.version.clone(),
+                },
+                format!("{} physical attempts allowed", self.policy.max_attempts),
+            ));
+        }
+        self.ordinal += 1;
+        if let Some(by) = preparation::reserve(
+            self.source,
+            &mut self.cancel,
+            &mut self.interrupt_available,
+            self.policy.no_progress_timeout,
+        )
+        .await
+        {
+            return Err(StepFailure::new(
+                StepTerminalReason::Interrupted { by },
+                "interrupted while waiting for a provider attempt slot",
+            ));
+        }
+        let preparation = preparation::prepare(
+            self.source,
+            &mut self.cancel,
+            &mut self.interrupt_available,
+            self.step,
+            self.ordinal,
+            self.generation,
+            self.policy.no_progress_timeout,
+        )
+        .await?;
+        let preparation = match preparation {
+            Ok(prepared) => prepared,
+            Err(preparation::PreparationTimeout { stage, refusal }) => {
+                // No attempt was minted. Charge the Step-wide preparation bound.
+                self.ordinal -= 1;
+                self.preparation_timeouts += 1;
+                grapt_diagnostics::report(format!(
+                    "context preparation timeout stage={} step={:?} retry={}",
+                    stage.as_str(),
+                    self.step,
+                    self.preparation_timeouts,
+                ));
+                if self.preparation_timeouts >= self.policy.max_attempts {
+                    AttemptPreparation::refused(refusal)
+                } else {
+                    let after = self
+                        .policy
+                        .backoff_for(self.preparation_timeouts)
+                        .min(self.policy.max_retry_delay);
+                    backoff::wait(
+                        self.source,
+                        &mut self.cancel,
+                        &mut self.interrupt_available,
+                        RetryNotice {
+                            attempt: self.preparation_timeouts,
+                            after,
+                            class: None,
+                            preparation_stage: Some(stage),
+                            capacity_wait: None,
+                        },
+                    )
+                    .await?;
+                    return Ok(None);
+                }
+            }
+        };
+        if let Some(trigger) = preparation.compaction_required() {
+            // Preparation refused before mint/reserve/open and uses no ordinal.
+            self.ordinal -= 1;
+            if self.rebuilds >= self.policy.max_overflow_rebuilds {
+                return Err(StepFailure::new(
+                    StepTerminalReason::ContextFailure {
+                        failure: ContextFailure::CompactionDidNotFit,
+                    },
+                    "context still exceeds admission budget after bounded compaction",
+                ));
+            }
+            self.rebuild(trigger).await?;
+            return Ok(None);
+        }
+        Ok(Some(preparation))
+    }
+
+    async fn rebuild(
+        &mut self,
+        trigger: grapt_types::CompactionTrigger,
+    ) -> Result<(), StepFailure> {
+        let next = compact_and_reload(
+            self.history,
+            CompactionContext {
+                step: self.step,
+                preceding_ordinal: self.ordinal,
+                generation: self.generation,
+                cancellation: self.cancellation.clone(),
+                trigger,
+                max_attempts: self.policy.max_attempts,
+            },
+        )
+        .await?;
+        self.rebuilds += 1;
+        self.history_reloads += 1;
+        self.generation = next;
+        Ok(())
+    }
+
+    async fn retry(
+        &mut self,
+        report: &AttemptReport,
+        after: Duration,
+        attempt_salt: u64,
+    ) -> Result<(), StepFailure> {
+        let is_retry_after_rate_limit = matches!(
+            report.provider_failure.as_ref().map(|detail| &detail.class),
+            Some(ProviderFailureClass::RateLimit {
+                retry_after: Some(_)
+            })
+        );
+        if is_retry_after_rate_limit
+            && self.policy.max_attempts > 1
+            && self.rate_limit_waits < MAX_RATE_LIMIT_WAITS
+        {
+            self.rate_limit_waits += 1;
+        }
+        let ceiling = report
+            .provider_failure
+            .as_ref()
+            .map_or(self.policy.max_retry_delay, |detail| {
+                self.policy.retry_ceiling_for(&detail.class)
+            });
+        let after = backoff::jittered(after, self.step, self.ordinal, attempt_salt, ceiling);
+        backoff::wait(
+            self.source,
+            &mut self.cancel,
+            &mut self.interrupt_available,
+            RetryNotice {
+                attempt: self.ordinal,
+                after,
+                class: report
+                    .provider_failure
+                    .as_ref()
+                    .map(|detail| detail.class.to_terminal()),
+                preparation_stage: None,
+                capacity_wait: None,
+            },
+        )
+        .await
+    }
+
+    async fn watch_attempt<O>(
+        &mut self,
+        run: impl std::future::Future<Output = (ProgressOwner<O>, AttemptReport)>,
+        interrupt: &InterruptHandle,
+        progress: &Notify,
+        provider_finished: &AtomicBool,
+    ) -> (O, AttemptReport, bool) {
+        let mut timed_out = false;
+        let mut run = std::pin::pin!(run);
+        // The deadline is pinned ONCE and reset only by real progress.
+        // Recreating it on every loop turn would let an unrelated wakeup —
+        // such as the cancel channel closing — silently extend the stall
+        // window toward twice its length.
+        let mut deadline = std::pin::pin!(tokio::time::sleep(self.policy.no_progress_timeout));
+        let (owner, report) = loop {
+            let awaiting_decision = self
+                .decision_waits
+                .as_ref()
+                .is_some_and(|waiting| *waiting.borrow() > 0);
+            tokio::select! {
+                finished = &mut run => break finished,
+                changed = self.cancel.changed(), if self.interrupt_available => {
+                    match changed {
+                        Ok(()) => {
+                            // Read the source into a local FIRST. An
+                            // `if let` over `borrow()` keeps the watch
+                            // guard alive across the `.await` below, which
+                            // makes the whole driver future non-`Send`.
+                            let cancelled_by = *self.cancel.borrow();
+                            if let Some(by) = cancelled_by {
+                                interrupt.interrupt(AttemptCancelCause::Interrupted { by });
+                                break (&mut run).await;
+                            }
+                        }
+                        // Every sender dropped: no interrupt can arrive.
+                        // Only the branch is removed — the deadline keeps
+                        // running from where it was.
+                        Err(_) => self.interrupt_available = false,
+                    }
+                }
+                changed = async {
+                    match self.decision_waits.as_mut() {
+                        Some(waiting) => waiting.changed().await,
+                        None => std::future::pending().await,
+                    }
+                }, if self.decision_waits.is_some() => {
+                    // Resuming an effect gets a fresh stall window; elapsed
+                    // human deliberation is never provider/tool silence.
+                    if changed.is_err() { self.decision_waits = None; }
+                    deadline.as_mut().reset(tokio::time::Instant::now() + self.policy.no_progress_timeout);
+                }
+                // Ordinary progress still requires a successful commit.
+                _ = progress.notified() => {
+                    deadline
+                        .as_mut()
+                        .reset(tokio::time::Instant::now() + self.policy.no_progress_timeout);
+                }
+                _ = &mut deadline, if !awaiting_decision && !provider_finished.load(Ordering::Relaxed) => {
+                    // The run future can admit a decision during this same
+                    // select poll. Recheck custody before classifying silence.
+                    // This watchdog ends
+                    // at the provider terminal. A legal long tool poll is
+                    // governed by its own yield/timeout, not stream silence.
+                    if provider_finished.load(Ordering::Relaxed)
+                        || self.decision_waits.as_ref().is_some_and(|waiting| *waiting.borrow() > 0) {
+                        continue;
+                    }
+                    timed_out = true;
+                    interrupt.interrupt(AttemptCancelCause::NoProgress);
+                    break (&mut run).await;
+                }
+            }
+        };
+        (owner.inner, report, timed_out)
+    }
+}
+
+fn step_outcome(outcome: StepOutcome, reason: Option<StepTerminalReason>) -> StepResult {
+    match outcome {
+        StepOutcome::Ended { finish } => StepResult::Ended { finish },
+        // The Step either keeps the attempt's reason or records the policy
+        // decision that overrode it, while preserving the attempt diagnostic.
+        StepOutcome::Failed { failure } => StepResult::Failed {
+            failure: StepFailure::from_attempt(
+                reason.unwrap_or_else(|| carried_up(failure.reason())),
+                &failure,
+            ),
+        },
+        StepOutcome::OwnerRejected { error } => StepResult::OwnerRejected { error },
+    }
+}
+
+fn settle_step(owner: &mut impl AttemptOwner, result: StepResult) -> StepResult {
+    // Exactly ONE Step terminal for the whole logical Step, however many
+    // attempts it took. An owner that already refused is not asked again.
+    match &result {
+        StepResult::OwnerRejected { .. } => result,
+        StepResult::Ended { finish } => {
+            let finish = *finish;
+            match commit_step(owner, DurableFact::StepEnded { finish }) {
+                Ok(()) => result,
+                Err(error) => StepResult::OwnerRejected { error },
+            }
+        }
+        StepResult::Failed { failure } => {
+            let failure = failure.clone();
+            match commit_step(owner, DurableFact::StepFailed { failure }) {
+                Ok(()) => result,
+                Err(error) => StepResult::OwnerRejected { error },
+            }
+        }
+        StepResult::AdmissionRefused { failure, .. } => {
+            let failure = failure.clone();
+            match commit_step(owner, DurableFact::StepFailed { failure }) {
+                Ok(()) => result,
+                Err(error) => StepResult::OwnerRejected { error },
+            }
+        }
     }
 }
 

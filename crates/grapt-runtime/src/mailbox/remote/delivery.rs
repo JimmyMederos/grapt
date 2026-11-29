@@ -35,18 +35,10 @@ struct PendingDelivery {
 }
 
 #[derive(Debug)]
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
 pub(super) struct DeliveryProgress {
-    recent_before: Option<MailboxAdmissionSeq>,
-    recent_done: bool,
-    /// The recent walk reads only rows above this mark.
-    recent_floor: MailboxCursor,
-    /// The newest row of the recent pass in progress.
-    recent_top: Option<MailboxAdmissionSeq>,
-    history_after: MailboxCursor,
-    history_done: bool,
+    recent: RecentScan,
+    history: HistoryScan,
     recent_turn: bool,
-    repair_seen: bool,
     /// Rows whose repair was still due after their acknowledgement, retried
     /// once per observation without walking history again.
     repair_due: std::collections::BTreeMap<MailboxAdmissionSeq, DeliveryAdmissionAck>,
@@ -55,17 +47,38 @@ pub(super) struct DeliveryProgress {
     pending: Option<PendingDelivery>,
     pub(super) remaining: bool,
 }
+#[derive(Debug)]
+struct RecentScan {
+    before: Option<MailboxAdmissionSeq>,
+    done: bool,
+    /// Rows below this mark have already been searched for recent delivery.
+    floor: MailboxCursor,
+    /// The newest row of the pass in progress.
+    top: Option<MailboxAdmissionSeq>,
+}
+
+#[derive(Debug)]
+struct HistoryScan {
+    after: MailboxCursor,
+    done: bool,
+    repair_seen: bool,
+}
+
 impl Default for DeliveryProgress {
     fn default() -> Self {
         Self {
-            recent_before: None,
-            recent_done: false,
-            recent_floor: MailboxCursor::START,
-            recent_top: None,
-            history_after: MailboxCursor::START,
-            history_done: false,
+            recent: RecentScan {
+                before: None,
+                done: false,
+                floor: MailboxCursor::START,
+                top: None,
+            },
+            history: HistoryScan {
+                after: MailboxCursor::START,
+                done: false,
+                repair_seen: false,
+            },
             recent_turn: true,
-            repair_seen: false,
             repair_due: std::collections::BTreeMap::new(),
             repair_now: std::collections::BTreeMap::new(),
             pending: None,
@@ -78,19 +91,19 @@ impl DeliveryProgress {
         if let Some(pending) = &mut self.pending {
             pending.restart_recent = true;
         }
-        self.recent_before = None;
-        self.recent_done = false;
+        self.recent.before = None;
+        self.recent.done = false;
         // The recent walk stops at its mark: a row it passed with nothing to
         // deliver is never undelivered again, and later debt is found by SQL.
-        self.recent_top = None;
+        self.recent.top = None;
         // The history walk resumes from its high-water mark: rows below it were
         // walked once this runtime started, and new rows can only arrive above.
-        if self.history_done {
-            self.repair_seen = false;
+        if self.history.done {
+            self.history.repair_seen = false;
         }
         let due = std::mem::take(&mut self.repair_due);
         self.repair_now.extend(due);
-        self.history_done = false;
+        self.history.done = false;
         self.remaining = true;
     }
     /// The next of this observation's repair retries, on a history turn. It
@@ -113,19 +126,19 @@ impl DeliveryProgress {
     /// A new binding or a closed transport: every walk starts over.
     pub(super) fn forget_marks(&mut self) {
         self.observe();
-        self.recent_floor = MailboxCursor::START;
+        self.recent.floor = MailboxCursor::START;
     }
     /// Move the selected walk past a settled row.
     fn settled(&mut self, selected: &PendingDelivery, admission: MailboxAdmissionSeq) {
         match selected.walk {
             Walk::Recent => {
-                self.recent_before = if selected.restart_recent {
+                self.recent.before = if selected.restart_recent {
                     None
                 } else {
                     Some(admission)
                 };
             }
-            Walk::History => self.history_after = MailboxCursor::after(admission),
+            Walk::History => self.history.after = MailboxCursor::after(admission),
             // The repair walk keeps its own position.
             Walk::Debt | Walk::Retry => {}
         }
@@ -133,8 +146,8 @@ impl DeliveryProgress {
     }
     fn work_pending(&self) -> bool {
         self.pending.is_some()
-            || !self.recent_done
-            || !self.history_done
+            || !self.recent.done
+            || !self.history.done
             || !self.repair_now.is_empty()
     }
     /// Save the operation's exact coordinates. A retry leaves the queue by its
@@ -169,8 +182,8 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
             // A recent candidate must be actionable, so consumed rows never matter.
             let page = inbox.store().read_recent_remote_mailbox_above(
                 &self.expected,
-                self.delivery.recent_before,
-                self.delivery.recent_floor,
+                self.delivery.recent.before,
+                self.delivery.recent.floor,
                 limit,
                 max_bytes,
                 HistoryRows::OpenScan,
@@ -205,7 +218,7 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
         }
         let page = inbox.store().read_remote_mailbox_for_binding_rows(
             &self.expected,
-            self.delivery.history_after,
+            self.delivery.history.after,
             limit,
             max_bytes,
             HistoryRows::Scan,
@@ -247,7 +260,7 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
             return Ok(());
         }
         let recent = self.delivery.pending.as_ref().map_or(
-            !self.delivery.recent_done && (self.delivery.recent_turn || self.delivery.history_done),
+            !self.delivery.recent.done && (self.delivery.recent_turn || self.delivery.history.done),
             |pending| pending.walk == Walk::Recent,
         );
         let limit = self.limits().max_messages_per_runtime_slice().get().min(64);
@@ -260,8 +273,8 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
             walk,
             top,
         } = self.delivery_page(recent, limit as usize, max_bytes)?;
-        if recent && self.delivery.recent_before.is_none() {
-            self.delivery.recent_top = top;
+        if recent && self.delivery.recent.before.is_none() {
+            self.delivery.recent.top = top;
         }
         result.pages += 1;
         result.rows += limit;
@@ -309,7 +322,7 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
                     ack.local_message(),
                 )?
                 .repair_pending();
-            self.delivery.repair_seen |= repair;
+            self.delivery.history.repair_seen |= repair;
             if repair {
                 self.delivery.repair_due.insert(admission, ack.clone());
             } else {
@@ -321,20 +334,20 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
                 self.presentable_again(admission, result);
             }
         } else if recent {
-            self.delivery.recent_before = next_before;
-            self.delivery.recent_done = next_before.is_none();
-            if self.delivery.recent_done {
-                if let Some(top) = self.delivery.recent_top.take() {
-                    self.delivery.recent_floor = MailboxCursor::after(top);
+            self.delivery.recent.before = next_before;
+            self.delivery.recent.done = next_before.is_none();
+            if self.delivery.recent.done {
+                if let Some(top) = self.delivery.recent.top.take() {
+                    self.delivery.recent.floor = MailboxCursor::after(top);
                 }
             }
         } else {
             if let Some(after) = next_after {
-                self.delivery.history_after = after;
+                self.delivery.history.after = after;
             }
-            self.delivery.history_done = next_after.is_none();
-            if self.delivery.history_done {
-                self.delivery.remaining = self.delivery.repair_seen;
+            self.delivery.history.done = next_after.is_none();
+            if self.delivery.history.done {
+                self.delivery.remaining = self.delivery.history.repair_seen;
             }
         }
         self.delivery.recent_turn = !recent;
@@ -380,16 +393,19 @@ mod tests {
     fn an_observation_resumes_the_history_walk_above_its_high_water_mark() -> Result<(), String> {
         let walked = MailboxCursor::after(MailboxAdmissionSeq::new(40).ok_or("seq")?);
         let mut progress = DeliveryProgress {
-            history_after: walked,
-            history_done: true,
+            history: HistoryScan {
+                after: walked,
+                done: true,
+                repair_seen: false,
+            },
             ..DeliveryProgress::default()
         };
         progress.observe();
         assert_eq!(
-            progress.history_after, walked,
+            progress.history.after, walked,
             "old history is never walked again"
         );
-        assert!(!progress.history_done, "rows above the mark are still read");
+        assert!(!progress.history.done, "rows above the mark are still read");
         Ok(())
     }
 
@@ -398,8 +414,11 @@ mod tests {
         let ack = due_ack()?;
         let walked = MailboxCursor::after(MailboxAdmissionSeq::new(100).ok_or("seq")?);
         let mut progress = DeliveryProgress {
-            history_after: walked,
-            history_done: true,
+            history: HistoryScan {
+                after: walked,
+                done: true,
+                repair_seen: false,
+            },
             ..DeliveryProgress::default()
         };
         progress
@@ -413,7 +432,7 @@ mod tests {
         );
         assert!(progress.repair_due.is_empty());
         assert_eq!(
-            progress.history_after, walked,
+            progress.history.after, walked,
             "history is not walked again"
         );
         Ok(())
@@ -450,24 +469,26 @@ mod tests {
         let seq = |value| MailboxAdmissionSeq::new(value).ok_or("seq");
         let mark = MailboxCursor::after(seq(40)?);
         let mut progress = DeliveryProgress {
-            recent_before: Some(seq(45)?),
-            recent_done: true,
-            recent_floor: mark,
-            recent_top: Some(seq(50)?),
+            recent: RecentScan {
+                before: Some(seq(45)?),
+                done: true,
+                floor: mark,
+                top: Some(seq(50)?),
+            },
             ..DeliveryProgress::default()
         };
         progress.observe();
         assert_eq!(
-            progress.recent_floor, mark,
+            progress.recent.floor, mark,
             "an advisory never re-reads below the mark"
         );
-        assert_eq!((progress.recent_before, progress.recent_top), (None, None));
+        assert_eq!((progress.recent.before, progress.recent.top), (None, None));
         assert!(
-            !progress.recent_done,
+            !progress.recent.done,
             "the walk restarts from the newest row"
         );
         progress.forget_marks();
-        assert_eq!(progress.recent_floor, MailboxCursor::START);
+        assert_eq!(progress.recent.floor, MailboxCursor::START);
         // A witnessed delivery lowers a mark to just below its row.
         assert_eq!(below(seq(41)?), mark);
         assert_eq!(below(MailboxAdmissionSeq::FIRST), MailboxCursor::START);

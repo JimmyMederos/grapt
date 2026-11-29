@@ -26,7 +26,9 @@ pub(super) fn response(
         .iter()
         .find(|(key, _)| key == "location[directory]")
         .map(|(_, value)| value.as_str());
-    if peer.nested_session && directory.is_some_and(|value| value != "/work/project-a/nested") {
+    if peer.session_behavior.nested_session
+        && directory.is_some_and(|value| value != "/work/project-a/nested")
+    {
         return Ok(WireResponse {
             status: 400,
             body: grapt_client::wire::encode_invalid_request(
@@ -85,7 +87,7 @@ fn sign_in_uses_the_current_session_config_and_does_not_reuse_another_sessions_a
 ) -> TestResult {
     let mut client = prepared(true)?;
     let session = client.selected().ok_or("saved session")?.clone();
-    client.peer_mut().nested_session = true;
+    client.peer_mut().session_behavior.nested_session = true;
     client.resume_session(&session)?;
     assert_eq!(
         client.project().ok_or("project")?.worktree,
@@ -141,98 +143,12 @@ fn an_expired_login_can_restart_while_transient_failures_keep_its_identity() -> 
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn a_pending_browser_setup_allows_interrupts_and_finishes_on_a_later_pump() -> TestResult {
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-        sync::mpsc,
-        time::Duration,
-    };
+    use std::{net::TcpListener, sync::mpsc, time::Duration};
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let address = listener.local_addr()?;
     let (release, wait) = mpsc::sync_channel(1);
-    let server = std::thread::spawn(move || -> Result<(), String> {
-        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-        let mut socket = None;
-        for _ in 0..1000 {
-            match listener.accept() {
-                Ok((accepted, _)) => {
-                    socket = Some(accepted);
-                    break;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(5))
-                }
-                Err(error) => return Err(error.to_string()),
-            }
-        }
-        let mut socket = socket.ok_or("operator request did not connect")?;
-        socket.set_nonblocking(false).map_err(|e| e.to_string())?;
-        socket
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .map_err(|e| e.to_string())?;
-        socket
-            .set_write_timeout(Some(Duration::from_secs(5)))
-            .map_err(|e| e.to_string())?;
-        let mut request = Vec::new();
-        for _ in 0..32 {
-            let mut bytes = [0; 1024];
-            let read = socket.read(&mut bytes).map_err(|e| e.to_string())?;
-            if read == 0 {
-                return Err("operator request closed".into());
-            }
-            request.extend_from_slice(&bytes[..read]);
-            if request.windows(4).any(|part| part == b"\r\n\r\n") {
-                break;
-            }
-        }
-        if !request.windows(4).any(|part| part == b"\r\n\r\n") {
-            return Err("request header bound".into());
-        }
-        let header_end = request
-            .windows(4)
-            .position(|part| part == b"\r\n\r\n")
-            .ok_or("missing header")?
-            + 4;
-        let header = std::str::from_utf8(&request[..header_end]).map_err(|e| e.to_string())?;
-        let length = header
-            .lines()
-            .filter_map(|line| line.split_once(':'))
-            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-            .map(|(_, value)| value.trim().parse::<usize>())
-            .transpose()
-            .map_err(|e| e.to_string())?
-            .unwrap_or(0);
-        if length > 4096 {
-            return Err("operator request body bound".into());
-        }
-        for _ in 0..8 {
-            if request.len() >= header_end + length {
-                break;
-            }
-            let mut bytes = [0; 1024];
-            let read = socket.read(&mut bytes).map_err(|e| e.to_string())?;
-            if read == 0 {
-                return Err("operator request body closed".into());
-            }
-            request.extend_from_slice(&bytes[..read]);
-        }
-        if request.len() < header_end + length {
-            return Err("operator request body incomplete".into());
-        }
-        wait.recv_timeout(Duration::from_secs(5))
-            .map_err(|e| e.to_string())?;
-        let body = br#"{"state":"awaiting_browser","login_id":"mcl_browser","authorization_url":"https://example.invalid/authorize"}"#;
-        write!(
-            socket,
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
-            body.len()
-        )
-        .map_err(|e| e.to_string())?;
-        socket.write_all(body).map_err(|e| e.to_string())?;
-        Ok(())
-    });
+    let server = std::thread::spawn(move || serve_browser_setup(listener, wait));
     let mut client = prepared(true)?;
     client.peer_mut().auth_socket = Some(grapt_client::HttpConnection::attach(
         address,
@@ -288,6 +204,95 @@ pub(super) fn configuration_response(
         status: peer.next_auth_status.take().unwrap_or(204),
         body: Vec::new(),
     })
+}
+
+fn serve_browser_setup(
+    listener: std::net::TcpListener,
+    wait: std::sync::mpsc::Receiver<()>,
+) -> Result<(), String> {
+    use std::{
+        io::{Read, Write},
+        time::Duration,
+    };
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let mut socket = None;
+    for _ in 0..1000 {
+        match listener.accept() {
+            Ok((accepted, _)) => {
+                socket = Some(accepted);
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    let mut socket = socket.ok_or("operator request did not connect")?;
+    socket.set_nonblocking(false).map_err(|e| e.to_string())?;
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| e.to_string())?;
+    socket
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| e.to_string())?;
+    let mut request = Vec::new();
+    for _ in 0..32 {
+        let mut bytes = [0; 1024];
+        let read = socket.read(&mut bytes).map_err(|e| e.to_string())?;
+        if read == 0 {
+            return Err("operator request closed".into());
+        }
+        request.extend_from_slice(&bytes[..read]);
+        if request.windows(4).any(|part| part == b"\r\n\r\n") {
+            break;
+        }
+    }
+    if !request.windows(4).any(|part| part == b"\r\n\r\n") {
+        return Err("request header bound".into());
+    }
+    let header_end = request
+        .windows(4)
+        .position(|part| part == b"\r\n\r\n")
+        .ok_or("missing header")?
+        + 4;
+    let header = std::str::from_utf8(&request[..header_end]).map_err(|e| e.to_string())?;
+    let length = header
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .map(|(_, value)| value.trim().parse::<usize>())
+        .transpose()
+        .map_err(|e| e.to_string())?
+        .unwrap_or(0);
+    if length > 4096 {
+        return Err("operator request body bound".into());
+    }
+    for _ in 0..8 {
+        if request.len() >= header_end + length {
+            break;
+        }
+        let mut bytes = [0; 1024];
+        let read = socket.read(&mut bytes).map_err(|e| e.to_string())?;
+        if read == 0 {
+            return Err("operator request body closed".into());
+        }
+        request.extend_from_slice(&bytes[..read]);
+    }
+    if request.len() < header_end + length {
+        return Err("operator request body incomplete".into());
+    }
+    wait.recv_timeout(Duration::from_secs(5))
+        .map_err(|e| e.to_string())?;
+    let body = br#"{"state":"awaiting_browser","login_id":"mcl_browser","authorization_url":"https://example.invalid/authorize"}"#;
+    write!(
+        socket,
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .map_err(|e| e.to_string())?;
+    socket.write_all(body).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[test]

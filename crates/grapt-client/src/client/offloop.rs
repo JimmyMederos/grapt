@@ -57,7 +57,7 @@ impl<C: Connection> Client<C> {
             PeriodicRead::SessionForms => {
                 let Some(session) = self.selected.clone() else {
                     self.forms.clear();
-                    self.session_forms_dirty = false;
+                    self.reads.forms.session_dirty = false;
                     return Ok(None);
                 };
                 (Operation::SessionFormList, Some(session), None)
@@ -81,7 +81,7 @@ impl<C: Connection> Client<C> {
             session,
             location,
             acknowledged: self.acknowledged,
-            hints: self.session_form_hints,
+            hints: self.reads.forms.session_hints,
         }))
     }
 
@@ -116,9 +116,9 @@ impl<C: Connection> Client<C> {
             (PeriodicRead::SessionForms, _) => {
                 // Installing clears the hint; one raised after this read was
                 // issued is newer than the answer and stays pending.
-                let newer = self.session_form_hints != prepared.hints;
+                let newer = self.reads.forms.session_hints != prepared.hints;
                 self.install_session_forms(&bytes)?;
-                self.session_forms_dirty |= newer;
+                self.reads.forms.session_dirty |= newer;
             }
             (PeriodicRead::LocationForms, Some(location)) => {
                 self.accept_location_forms(location, &bytes)?;

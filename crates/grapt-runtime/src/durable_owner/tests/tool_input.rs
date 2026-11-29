@@ -12,108 +12,112 @@ impl grapt_store::commit_executor::CommitExecutor for Commits {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn native_tool_replay_and_input_commit_atomically_with_identity(
 ) -> Result<(), Box<dyn std::error::Error>> {
     for refuse in [false, true] {
-        let scratch = Scratch::new("native-tool-replay");
-        let store = store();
-        let clock = FrozenClock;
-        let ids = CountingIds::default();
-        let sink = CoordinateSink {
-            store: Arc::clone(&store),
-            notices: Vec::new(),
-        };
-        let mut owner = DurableAttemptOwner::elect(
-            Arc::clone(&store),
-            scratch.artifacts(),
-            &clock,
-            &ids,
-            sink,
-            session(),
-            step(1),
-            None,
-        )?;
-        owner.commit(DurableFact::AttemptStarted {
-            attempt: attempt("native-tool-replay"),
-        })?;
-        let _fault = if refuse {
-            let mut guard = store.lock().map_err(|_| "store lock")?;
-            Some(commit_fault::CommitFault::install(
-                &mut guard,
-                rusqlite::hooks::Action::SQLITE_INSERT,
-                "event",
-                0,
-            )?)
-        } else {
-            None
-        };
-        let commits = Arc::new(Commits::default());
-        store
-            .lock()
-            .map_err(|_| "store lock")?
-            .install_commit_executor(commits.clone());
-        let replay = r#"{"functionCall":{"id":"signed-call","name":"read","args":{}},"thoughtSignature":"synthetic-signature"}"#;
-        let input = r#"{"path":"example.txt"}"#;
-        let result = owner.commit(DurableFact::Fragment {
-            fragment: Box::new(AttemptFragment::ToolCalled {
-                call: ToolCallId::new("signed-call").ok_or("call")?,
-                tool: "read".into(),
-                input: input.into(),
-                execution: grapt_types::ToolExecution::Local,
-                state: AdapterState::retain(replay)?,
-            }),
-        });
-        assert_eq!(result.is_err(), refuse);
-        let persisted = rows(&store);
-        let identities: Vec<_> = persisted
-            .iter()
-            .filter(|(_, kind, _)| kind.starts_with("session.tool.input.started."))
-            .collect();
-        let contents: Vec<_> = persisted
-            .iter()
-            .filter(|(_, kind, _)| kind == "session.content.appended.1")
-            .collect();
-        if refuse {
-            assert!(
-                identities.is_empty(),
-                "replay refusal must roll identity back"
-            );
-            assert!(
-                contents.is_empty(),
-                "replay refusal must roll tool input back"
-            );
-            assert!(owner.sink.notices.is_empty());
-            assert_eq!(owner.next_ordinal, ContentOrdinal::FIRST);
+        assert_tool_replay_commit(refuse)?;
+    }
+    Ok(())
+}
+
+fn assert_tool_replay_commit(refuse: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let scratch = Scratch::new("native-tool-replay");
+    let store = store();
+    let clock = FrozenClock;
+    let ids = CountingIds::default();
+    let sink = CoordinateSink {
+        store: Arc::clone(&store),
+        notices: Vec::new(),
+    };
+    let mut owner = DurableAttemptOwner::elect(
+        Arc::clone(&store),
+        scratch.artifacts(),
+        &clock,
+        &ids,
+        sink,
+        session(),
+        step(1),
+        None,
+    )?;
+    owner.commit(DurableFact::AttemptStarted {
+        attempt: attempt("native-tool-replay"),
+    })?;
+    let _fault = if refuse {
+        let mut guard = store.lock().map_err(|_| "store lock")?;
+        Some(commit_fault::CommitFault::install(
+            &mut guard,
+            rusqlite::hooks::Action::SQLITE_INSERT,
+            "event",
+            0,
+        )?)
+    } else {
+        None
+    };
+    let commits = Arc::new(Commits::default());
+    store
+        .lock()
+        .map_err(|_| "store lock")?
+        .install_commit_executor(commits.clone());
+    let replay = r#"{"functionCall":{"id":"signed-call","name":"read","args":{}},"thoughtSignature":"synthetic-signature"}"#;
+    let input = r#"{"path":"example.txt"}"#;
+    let result = owner.commit(DurableFact::Fragment {
+        fragment: Box::new(AttemptFragment::ToolCalled {
+            call: ToolCallId::new("signed-call").ok_or("call")?,
+            tool: "read".into(),
+            input: input.into(),
+            execution: grapt_types::ToolExecution::Local,
+            state: AdapterState::retain(replay)?,
+        }),
+    });
+    assert_eq!(result.is_err(), refuse);
+    let persisted = rows(&store);
+    let identities: Vec<_> = persisted
+        .iter()
+        .filter(|(_, kind, _)| kind.starts_with("session.tool.input.started."))
+        .collect();
+    let contents: Vec<_> = persisted
+        .iter()
+        .filter(|(_, kind, _)| kind == "session.content.appended.1")
+        .collect();
+    if refuse {
+        assert!(
+            identities.is_empty(),
+            "replay refusal must roll identity back"
+        );
+        assert!(
+            contents.is_empty(),
+            "replay refusal must roll tool input back"
+        );
+        assert!(owner.sink.notices.is_empty());
+        assert_eq!(owner.next_ordinal, ContentOrdinal::FIRST);
+        assert_eq!(
+            commits.0.load(Ordering::SeqCst),
+            1,
+            "the injected commit veto was attempted"
+        );
+    } else {
+        assert_eq!(identities.len(), 1);
+        assert_eq!(contents.len(), 2);
+        assert_eq!(commits.0.load(Ordering::SeqCst), 1);
+        assert_eq!(owner.sink.notices.len(), 2);
+        assert_eq!(owner.next_ordinal, ContentOrdinal::new(2));
+        for (row, expected, sensitivity) in [
+            (contents[0], input, Sensitivity::Ordinary),
+            (contents[1], replay, Sensitivity::SecretBearing),
+        ] {
+            let fact = grapt_event::session_message::decode_appended(&row.2)?;
+            let reference = fact.item().payload();
             assert_eq!(
-                commits.0.load(Ordering::SeqCst),
-                1,
-                "the injected commit veto was attempted"
+                owner.artifacts.stat(reference.id())?.sensitivity(),
+                sensitivity
             );
-        } else {
-            assert_eq!(identities.len(), 1);
-            assert_eq!(contents.len(), 2);
-            assert_eq!(commits.0.load(Ordering::SeqCst), 1);
-            assert_eq!(owner.sink.notices.len(), 2);
-            assert_eq!(owner.next_ordinal, ContentOrdinal::new(2));
-            for (row, expected, sensitivity) in [
-                (contents[0], input, Sensitivity::Ordinary),
-                (contents[1], replay, Sensitivity::SecretBearing),
-            ] {
-                let fact = grapt_event::session_message::decode_appended(&row.2)?;
-                let reference = fact.item().payload();
-                assert_eq!(
-                    owner.artifacts.stat(reference.id())?.sensitivity(),
-                    sensitivity
-                );
-                let budget = grapt_artifact::ReadBudget::new(4096).ok_or("read budget")?;
-                assert_eq!(
-                    owner.artifacts.fetch(reference, 0, budget)?.bytes(),
-                    expected.as_bytes()
-                );
-            }
-            assert_eq!(contents[1].2["item"]["kind"], "opaque");
+            let budget = grapt_artifact::ReadBudget::new(4096).ok_or("read budget")?;
+            assert_eq!(
+                owner.artifacts.fetch(reference, 0, budget)?.bytes(),
+                expected.as_bytes()
+            );
         }
+        assert_eq!(contents[1].2["item"]["kind"], "opaque");
     }
     Ok(())
 }
@@ -277,109 +281,113 @@ fn text_and_replay_remain_atomic_when_the_commit_is_vetoed(
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn reasoning_and_opaque_replay_close_in_one_atomic_segment(
 ) -> Result<(), Box<dyn std::error::Error>> {
     for (refuse, visible) in [(false, false), (true, false), (false, true), (true, true)] {
-        let scratch = Scratch::new(if refuse {
-            "reasoning-segment-refused"
-        } else {
-            "reasoning-segment"
-        });
-        let store = store();
-        let clock = FrozenClock;
-        let ids = CountingIds::default();
-        let sink = CoordinateSink {
-            store: Arc::clone(&store),
-            notices: Vec::new(),
-        };
-        let mut owner = DurableAttemptOwner::elect(
-            Arc::clone(&store),
-            scratch.artifacts(),
-            &clock,
-            &ids,
-            sink,
-            session(),
-            step(1),
-            None,
-        )?;
-        owner.commit(DurableFact::AttemptStarted {
-            attempt: attempt("reasoning-segment"),
-        })?;
-        if visible {
-            owner.commit(text_opened(0))?;
-            owner.commit(text_delta(0, "visible prefix"))?;
-            owner.commit(text_closed(0))?;
-        }
-        let contents_before = rows(&store)
-            .iter()
-            .filter(|(_, kind, _)| kind == "session.content.appended.1")
-            .count();
-        let ordinal_before = owner.next_ordinal;
-        let block = if visible { 1 } else { 0 };
-        owner.commit(reasoning_opened(block))?;
-        owner.commit(reasoning_delta(block, "reasoning text"))?;
-        let notices_before = owner.sink.notices.len();
-        let _fault = if refuse {
-            let mut guard = store.lock().map_err(|_| "store lock poisoned")?;
-            Some(commit_fault::CommitFault::install(
-                &mut guard,
-                rusqlite::hooks::Action::SQLITE_INSERT,
-                "event",
-                0,
-            )?)
-        } else {
-            None
-        };
-        let commits = Arc::new(Commits::default());
-        store
-            .lock()
-            .map_err(|_| "store lock poisoned")?
-            .install_commit_executor(commits.clone());
-        let result = owner.commit(DurableFact::Fragment {
-            fragment: Box::new(AttemptFragment::ReasoningClosed {
-                block: BlockOrdinal::new(block),
-                state: AdapterState::retain("opaque fixture replay")?,
-            }),
-        });
-        let result = if visible {
-            result
-        } else {
-            result?;
-            assert_eq!(
-                owner.held.len(),
-                1,
-                "invisible reasoning must remain retryable"
-            );
-            owner.commit_held()
-        };
-        assert_eq!(result.is_err(), refuse);
-        let contents: Vec<_> = rows(&store)
-            .into_iter()
-            .filter(|(_, kind, _)| kind == "session.content.appended.1")
-            .collect();
-        if refuse {
-            assert!(
-                contents.len() == contents_before,
-                "replay refusal must roll prose back too"
-            );
-            assert_eq!(owner.sink.notices.len(), notices_before);
-            assert_eq!(owner.next_ordinal, ordinal_before);
-            assert_eq!(
-                commits.0.load(Ordering::SeqCst),
-                1,
-                "the injected commit veto was attempted"
-            );
-        } else {
-            assert_eq!(commits.0.load(Ordering::SeqCst), 1);
-            assert_eq!(contents.len(), contents_before + 2);
-            let contents = &contents[contents_before..];
-            assert_eq!(contents[0].2["item"]["kind"], "reasoning");
-            assert_eq!(contents[1].2["item"]["kind"], "opaque");
-            assert_eq!(contents[0].2["item"]["ordinal"], ordinal_before.value());
-            assert_eq!(contents[1].2["item"]["ordinal"], ordinal_before.value() + 1);
-            assert_eq!(owner.sink.notices.len(), notices_before + 2);
-        }
+        assert_reasoning_segment(refuse, visible)?;
+    }
+    Ok(())
+}
+
+fn assert_reasoning_segment(refuse: bool, visible: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let scratch = Scratch::new(if refuse {
+        "reasoning-segment-refused"
+    } else {
+        "reasoning-segment"
+    });
+    let store = store();
+    let clock = FrozenClock;
+    let ids = CountingIds::default();
+    let sink = CoordinateSink {
+        store: Arc::clone(&store),
+        notices: Vec::new(),
+    };
+    let mut owner = DurableAttemptOwner::elect(
+        Arc::clone(&store),
+        scratch.artifacts(),
+        &clock,
+        &ids,
+        sink,
+        session(),
+        step(1),
+        None,
+    )?;
+    owner.commit(DurableFact::AttemptStarted {
+        attempt: attempt("reasoning-segment"),
+    })?;
+    if visible {
+        owner.commit(text_opened(0))?;
+        owner.commit(text_delta(0, "visible prefix"))?;
+        owner.commit(text_closed(0))?;
+    }
+    let contents_before = rows(&store)
+        .iter()
+        .filter(|(_, kind, _)| kind == "session.content.appended.1")
+        .count();
+    let ordinal_before = owner.next_ordinal;
+    let block = if visible { 1 } else { 0 };
+    owner.commit(reasoning_opened(block))?;
+    owner.commit(reasoning_delta(block, "reasoning text"))?;
+    let notices_before = owner.sink.notices.len();
+    let _fault = if refuse {
+        let mut guard = store.lock().map_err(|_| "store lock poisoned")?;
+        Some(commit_fault::CommitFault::install(
+            &mut guard,
+            rusqlite::hooks::Action::SQLITE_INSERT,
+            "event",
+            0,
+        )?)
+    } else {
+        None
+    };
+    let commits = Arc::new(Commits::default());
+    store
+        .lock()
+        .map_err(|_| "store lock poisoned")?
+        .install_commit_executor(commits.clone());
+    let result = owner.commit(DurableFact::Fragment {
+        fragment: Box::new(AttemptFragment::ReasoningClosed {
+            block: BlockOrdinal::new(block),
+            state: AdapterState::retain("opaque fixture replay")?,
+        }),
+    });
+    let result = if visible {
+        result
+    } else {
+        result?;
+        assert_eq!(
+            owner.held.len(),
+            1,
+            "invisible reasoning must remain retryable"
+        );
+        owner.commit_held()
+    };
+    assert_eq!(result.is_err(), refuse);
+    let contents: Vec<_> = rows(&store)
+        .into_iter()
+        .filter(|(_, kind, _)| kind == "session.content.appended.1")
+        .collect();
+    if refuse {
+        assert!(
+            contents.len() == contents_before,
+            "replay refusal must roll prose back too"
+        );
+        assert_eq!(owner.sink.notices.len(), notices_before);
+        assert_eq!(owner.next_ordinal, ordinal_before);
+        assert_eq!(
+            commits.0.load(Ordering::SeqCst),
+            1,
+            "the injected commit veto was attempted"
+        );
+    } else {
+        assert_eq!(commits.0.load(Ordering::SeqCst), 1);
+        assert_eq!(contents.len(), contents_before + 2);
+        let contents = &contents[contents_before..];
+        assert_eq!(contents[0].2["item"]["kind"], "reasoning");
+        assert_eq!(contents[1].2["item"]["kind"], "opaque");
+        assert_eq!(contents[0].2["item"]["ordinal"], ordinal_before.value());
+        assert_eq!(contents[1].2["item"]["ordinal"], ordinal_before.value() + 1);
+        assert_eq!(owner.sink.notices.len(), notices_before + 2);
     }
     Ok(())
 }

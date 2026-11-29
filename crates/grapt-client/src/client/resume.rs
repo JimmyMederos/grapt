@@ -120,7 +120,7 @@ impl<C: Connection> Client<C> {
         !(history
             || backfill
             || self.preset_pending()
-            || self.directory_offer
+            || self.reads.directory_offer
             || self.command_catalog.in_flight()
             || self.catalog_in_flight()
             || self.tool_read_in_flight()
@@ -196,7 +196,7 @@ impl<C: Connection> Client<C> {
 
     fn live_block(&mut self) {
         self.refresh_preset_display();
-        self.location_forms_dirty = true;
+        self.reads.forms.location_dirty = true;
         self.raise_session_forms(true);
     }
 
@@ -364,9 +364,9 @@ impl<C: Connection> Client<C> {
             || self.recovery.history.is_some()
             || self.command_catalog.in_flight()
             || self.commands_pending()
-            || self.mcp_refresh_needed
+            || self.reads.mcp_refresh_needed
             || self.mcp_read.is_some()
-            || self.location_forms_dirty
-            || self.session_forms_dirty
+            || self.reads.forms.location_dirty
+            || self.reads.forms.session_dirty
     }
 }

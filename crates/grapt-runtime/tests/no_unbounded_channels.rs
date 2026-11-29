@@ -90,9 +90,11 @@ fn channel_lines(source: &str) -> Vec<&str> {
         .collect()
 }
 
-const SUPERVISOR_PRODUCTION_FILES: [&str; 3] = [
+const SUPERVISOR_PRODUCTION_FILES: [&str; 5] = [
     "src/supervisor.rs",
     "src/supervisor/attempt_loop.rs",
+    "src/supervisor/attempt_loop/ending.rs",
+    "src/supervisor/attempt_tasks.rs",
     "src/supervisor/task_drivers.rs",
 ];
 
@@ -106,6 +108,8 @@ fn every_channel_is_constructed_with_a_named_budget() {
         [
             "src/supervisor.rs",
             "src/supervisor/attempt_loop.rs",
+            "src/supervisor/attempt_loop/ending.rs",
+            "src/supervisor/attempt_tasks.rs",
             "src/supervisor/task_drivers.rs",
         ],
         "the production channel scan must remain pinned to the exact supervisor file set"

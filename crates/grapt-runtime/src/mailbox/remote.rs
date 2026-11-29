@@ -63,7 +63,27 @@ pub struct RemoteMailboxSlice {
 }
 
 #[derive(Debug)]
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
+struct RecoveryScan {
+    after: MailboxCursor,
+    done: bool,
+    checkpoint_before: Option<MailboxAdmissionSeq>,
+    checkpoint_candidate: Option<ExclusiveSourceCursor>,
+    checkpoint_done: bool,
+}
+
+impl Default for RecoveryScan {
+    fn default() -> Self {
+        Self {
+            after: MailboxCursor::START,
+            done: false,
+            checkpoint_before: None,
+            checkpoint_candidate: None,
+            checkpoint_done: false,
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct RemoteMailboxRuntime<P> {
     port: P,
     inbox: Arc<Mutex<Inbox>>,
@@ -80,11 +100,7 @@ pub struct RemoteMailboxRuntime<P> {
     notification_top: Option<MailboxAdmissionSeq>,
     delivery: delivery::DeliveryProgress,
     interleaved_delivery: bool,
-    recovery_after: MailboxCursor,
-    recovery_done: bool,
-    checkpoint_before: Option<MailboxAdmissionSeq>,
-    checkpoint_candidate: Option<ExclusiveSourceCursor>,
-    checkpoint_done: bool,
+    recovery: RecoveryScan,
     source_after: Option<ExclusiveSourceCursor>,
     snapshot_done: bool,
     replay_origin: Option<SafeReplayOrigin>,
@@ -137,11 +153,7 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
             notification_top: None,
             delivery: delivery::DeliveryProgress::default(),
             interleaved_delivery: false,
-            recovery_after: MailboxCursor::START,
-            recovery_done: false,
-            checkpoint_before: None,
-            checkpoint_candidate: None,
-            checkpoint_done: false,
+            recovery: RecoveryScan::default(),
             source_after: None,
             snapshot_done: false,
             replay_origin: None,
@@ -190,10 +202,10 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
     pub fn validated_checkpoint(
         &self,
     ) -> Result<Option<&ExclusiveSourceCursor>, RemoteMailboxError> {
-        if !self.checkpoint_done {
+        if !self.recovery.checkpoint_done {
             return Err(RemoteMailboxError::NotLive);
         }
-        Ok(self.checkpoint_candidate.as_ref())
+        Ok(self.recovery.checkpoint_candidate.as_ref())
     }
 
     /// Recorded integrity observations, independent of delivered mail count.
@@ -253,11 +265,7 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
         self.notification_floor = MailboxCursor::START;
         self.notification_top = None;
         self.delivery.forget_marks();
-        self.recovery_after = MailboxCursor::START;
-        self.recovery_done = false;
-        self.checkpoint_before = None;
-        self.checkpoint_candidate = None;
-        self.checkpoint_done = false;
+        self.recovery = RecoveryScan::default();
         self.source_after = None;
         self.snapshot_done = false;
         self.progress_after = None;
@@ -398,7 +406,7 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
                 break;
             }
             let remaining_rows = limits.max_messages_per_runtime_slice().get() - result.rows;
-            if !self.recovery_done {
+            if !self.recovery.done {
                 if self.is_v2() {
                     self.recover_progress(cancel, remaining_rows, remaining_bytes, &mut result)
                         .await?;
@@ -406,7 +414,7 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
                     self.recover_page(cancel, remaining_rows, remaining_bytes, &mut result)
                         .await?;
                 }
-            } else if !self.checkpoint_done {
+            } else if !self.recovery.checkpoint_done {
                 self.checkpoint_page(remaining_rows, remaining_bytes, &mut result)?;
             } else {
                 if remaining_bytes < limits.max_decoded_page_bytes_including_metadata().get() {

@@ -403,7 +403,7 @@ impl<C: Connection> Client<C> {
                 if history.acknowledged == self.acknowledged {
                     self.accept_permissions(bytes)?;
                 } else {
-                    self.permissions_stale = true;
+                    self.reads.permissions_stale = true;
                 }
                 history.permissions = false;
                 self.recovery.history = Some(history);

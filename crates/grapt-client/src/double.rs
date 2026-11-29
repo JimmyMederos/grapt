@@ -35,8 +35,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::contract::{EventMember, Operation};
-use crate::transport::{FramePoll, Transport, TransportError, WireRequest, WireResponse};
+use crate::contract::EventMember;
+use crate::transport::{FramePoll, TransportError, WireRequest, WireResponse};
 use crate::wire::SessionWireId;
 use crate::wire::Spelled;
 
@@ -846,12 +846,6 @@ impl ContractDouble {
     }
 }
 
-impl Transport for ContractDouble {
-    fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
-        self.route(request)
-    }
-}
-
 #[cfg(test)]
 impl ContractDouble {
     /// Make `v2.mcp.list` answer the frozen 400 with this message, clearing
@@ -890,7 +884,10 @@ fn reported_capabilities() -> crate::wire::ModelCapabilities {
 mod tests;
 
 mod catalogs;
+mod forms;
+mod permissions;
 mod routes;
+mod turn_routes;
 
 mod placer;
 mod positions;

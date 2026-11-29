@@ -240,7 +240,7 @@ impl<C: Connection> Client<C> {
                 .into_iter()
                 .take(self.bounds.max_retained_permissions)
                 .collect();
-            self.session_forms_dirty = false;
+            self.reads.forms.session_dirty = false;
         }
         if shrunk {
             // At least the visible resync line at that block.

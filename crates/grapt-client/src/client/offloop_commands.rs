@@ -37,7 +37,7 @@ impl<C: Connection> Client<C> {
         answer?;
         self.permissions
             .retain(|ask| !(ask.session_id == reply.session && ask.request_id == reply.ask));
-        self.permissions_stale = true;
+        self.reads.permissions_stale = true;
         Ok(Accepted::Done(Done::Applied))
     }
 

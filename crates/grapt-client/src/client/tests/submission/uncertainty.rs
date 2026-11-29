@@ -19,27 +19,37 @@ enum Read {
 }
 
 #[derive(Debug, Default)]
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
+
 struct QueuedPeer {
     inner: ContractDouble,
     admissions: Vec<WireRequest>,
     attempts: Vec<WireRequest>,
     pending: Read,
     history: Read,
-    lose_reply: bool,
+    reply_loss: ReplyLoss,
     reply_error: Option<TransportError>,
     reply_status: Option<u16>,
-    drop_before_admission: bool,
     unsent: bool,
     refuse: bool,
-    promoted: bool,
-    promote_after_pending: bool,
+    promotion: Promotion,
     reads: Vec<Operation>,
+}
+
+#[derive(Debug, Default)]
+struct ReplyLoss {
+    armed: bool,
+    before_admission: bool,
+}
+
+#[derive(Debug, Default)]
+struct Promotion {
+    committed: bool,
+    after_pending: bool,
 }
 
 impl QueuedPeer {
     fn promote(&mut self) {
-        if self.promoted {
+        if self.promotion.committed {
             return;
         }
         for request in &self.admissions {
@@ -56,12 +66,12 @@ impl QueuedPeer {
                 .unwrap_or_else(|error| panic!("fixture id: {error}"));
             self.inner.run_turn_as(&session, &text, "one answer", id);
         }
-        self.promoted = true;
+        self.promotion.committed = true;
     }
 
     fn pending_page(&self, request: &WireRequest) -> Vec<u8> {
         let mut rows = Vec::new();
-        if !self.promoted && !matches!(self.pending, Read::Empty | Read::Paginated) {
+        if !self.promotion.committed && !matches!(self.pending, Read::Empty | Read::Paginated) {
             for admitted in &self.admissions {
                 if admitted.path().trim_end_matches("/prompt")
                     != request.path().trim_end_matches("/pending")
@@ -155,12 +165,12 @@ impl Transport for QueuedPeer {
                     body: Vec::new(),
                 });
             }
-            if !self.drop_before_admission && !self.admissions.contains(request) {
+            if !self.reply_loss.before_admission && !self.admissions.contains(request) {
                 self.admissions.push(request.clone());
             }
-            if self.lose_reply {
-                self.lose_reply = false;
-                self.drop_before_admission = false;
+            if self.reply_loss.armed {
+                self.reply_loss.armed = false;
+                self.reply_loss.before_admission = false;
                 if let Some(status) = self.reply_status.take() {
                     return Ok(WireResponse {
                         status,
@@ -204,7 +214,7 @@ impl Transport for QueuedPeer {
             _ if request.operation() == Operation::SessionPendingList => self.pending_page(request),
             _ => return self.inner.call(request),
         };
-        if request.operation() == Operation::SessionPendingList && self.promote_after_pending {
+        if request.operation() == Operation::SessionPendingList && self.promotion.after_pending {
             self.promote();
         }
         Ok(WireResponse { status: 200, body })
@@ -225,7 +235,10 @@ impl Connection for QueuedPeer {
 
 fn queued() -> (Client<QueuedPeer>, crate::wire::SessionWireId) {
     let peer = QueuedPeer {
-        lose_reply: true,
+        reply_loss: ReplyLoss {
+            armed: true,
+            before_admission: false,
+        },
         ..QueuedPeer::default()
     };
     let mut client = Client::new(peer, Bounds::PRODUCTION)
@@ -270,7 +283,7 @@ fn a_queued_admission_recovers_a_lost_reply_before_history_promotion() {
 fn promotion_between_reconciliation_reads_is_found_in_history() {
     let (mut client, _) = queued();
     client.connection.pending = Read::Empty;
-    client.connection.promote_after_pending = true;
+    client.connection.promotion.after_pending = true;
     assert_eq!(client.submit_prompt("first"), Ok(()));
     assert!(client.take_recovered());
     assert_eq!(client.connection.admissions.len(), 1);
@@ -359,7 +372,7 @@ fn an_edit_that_confirms_the_original_is_kept_for_a_separate_send() {
 fn definite_unsent_or_refused_drafts_remain_editable() {
     for refused in [false, true] {
         let (mut client, _) = queued();
-        client.connection.lose_reply = false;
+        client.connection.reply_loss.armed = false;
         client.connection.unsent = !refused;
         client.connection.refuse = refused;
         assert!(client.submit_prompt("first").is_err());

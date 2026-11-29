@@ -137,7 +137,6 @@ fn progress_page(completed: bool) -> Result<Vec<u8>, Box<dyn std::error::Error>>
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn codemode_progress_coalesces_preserves_live_text_and_reconnects_to_history(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let session = crate::wire::session_id("ses_000000000001")?;
@@ -164,27 +163,7 @@ fn codemode_progress_coalesces_preserves_live_text_and_reconnects_to_history(
         }
         value.to_string()
     };
-    for (kind, data) in [
-        (
-            "session.execution.started",
-            serde_json::json!({"sessionID":session.as_inner().as_str(),"executionID":"exe_1"}),
-        ),
-        (
-            "session.text.started",
-            serde_json::json!({"assistantMessageID":"msg_fixture_answer","ordinal":0,"sessionID":session.as_inner().as_str()}),
-        ),
-        (
-            "session.text.delta",
-            serde_json::json!({"assistantMessageID":"msg_fixture_answer","ordinal":0,"sessionID":session.as_inner().as_str(),"delta":"UNFINISHED","from":0}),
-        ),
-    ] {
-        let envelope = EventEnvelope::decode(&frame(kind, data))?;
-        client
-            .views
-            .get_mut(&session)
-            .ok_or("view absent")?
-            .apply(&envelope, Bounds::PRODUCTION)?;
-    }
+    seed_unfinished_output(&mut client, &session, frame)?;
     let data = serde_json::json!({"sessionID":session.as_inner().as_str(),"assistantMessageID":"msg_000000000001",
         "callID":"call_000000000001","metadata":{"toolCalls":[{"tool":"fixture.add","status":"running"}]}});
     let hint = frame("session.tool.progress", data.clone());
@@ -202,6 +181,66 @@ fn codemode_progress_coalesces_preserves_live_text_and_reconnects_to_history(
         .slices
         .iter()
         .any(|slice| !slice.closed && slice.text.contains("UNFINISHED")));
+    assert_bad_progress_hints(&mut client, data, frame)?;
+    client.peer_mut().page = progress_page(true)?;
+    client
+        .peer_mut()
+        .frames
+        .push_back(FramePoll::Frame(hint.clone()));
+    assert!(client.pump()?);
+    let settled = client.view().ok_or("view")?.clone();
+    client.peer_mut().page = progress_page(false)?;
+    client.peer_mut().frames.push_back(FramePoll::Frame(hint));
+    assert!(client.pump()?);
+    assert_eq!(client.view(), Some(&settled));
+    client.peer_mut().page = progress_page(true)?;
+    client.peer_mut().frames.push_back(FramePoll::Closed);
+    assert!(client.pump()?);
+    assert_eq!(client.peer_mut().subscriptions, 1);
+    prove(&mut client);
+    let page = crate::wire::decode_messages(&progress_page(true)?)?;
+    let mut expected = history::tail_window(&session, &page, Bounds::PRODUCTION)?;
+    expected.cache.history_complete(true);
+    // An install also holds the terminal its newest record settled.
+    expected.held_terminal = history::tail_terminal(&page);
+    assert_eq!(client.view(), Some(&expected));
+    Ok(())
+}
+
+fn seed_unfinished_output(
+    client: &mut Client<ProgressPeer>,
+    session: &SessionWireId,
+    frame: impl Fn(&str, serde_json::Value) -> String,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for (kind, data) in [
+        (
+            "session.execution.started",
+            serde_json::json!({"sessionID":session.as_inner().as_str(),"executionID":"exe_1"}),
+        ),
+        (
+            "session.text.started",
+            serde_json::json!({"assistantMessageID":"msg_fixture_answer","ordinal":0,"sessionID":session.as_inner().as_str()}),
+        ),
+        (
+            "session.text.delta",
+            serde_json::json!({"assistantMessageID":"msg_fixture_answer","ordinal":0,"sessionID":session.as_inner().as_str(),"delta":"UNFINISHED","from":0}),
+        ),
+    ] {
+        let envelope = EventEnvelope::decode(&frame(kind, data))?;
+        client
+            .views
+            .get_mut(session)
+            .ok_or("view absent")?
+            .apply(&envelope, Bounds::PRODUCTION)?;
+    }
+    Ok(())
+}
+
+fn assert_bad_progress_hints(
+    client: &mut Client<ProgressPeer>,
+    data: serde_json::Value,
+    frame: impl Fn(&str, serde_json::Value) -> String,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut foreign = data.clone();
     foreign["sessionID"] = serde_json::json!("ses_000000000002");
     let mut malformed = data;
@@ -227,28 +266,6 @@ fn codemode_progress_coalesces_preserves_live_text_and_reconnects_to_history(
         None
     );
     assert_eq!(client.peer_mut().reads, 1);
-    client.peer_mut().page = progress_page(true)?;
-    client
-        .peer_mut()
-        .frames
-        .push_back(FramePoll::Frame(hint.clone()));
-    assert!(client.pump()?);
-    let settled = client.view().ok_or("view")?.clone();
-    client.peer_mut().page = progress_page(false)?;
-    client.peer_mut().frames.push_back(FramePoll::Frame(hint));
-    assert!(client.pump()?);
-    assert_eq!(client.view(), Some(&settled));
-    client.peer_mut().page = progress_page(true)?;
-    client.peer_mut().frames.push_back(FramePoll::Closed);
-    assert!(client.pump()?);
-    assert_eq!(client.peer_mut().subscriptions, 1);
-    prove(&mut client);
-    let page = crate::wire::decode_messages(&progress_page(true)?)?;
-    let mut expected = history::tail_window(&session, &page, Bounds::PRODUCTION)?;
-    expected.cache.history_complete(true);
-    // An install also holds the terminal its newest record settled.
-    expected.held_terminal = history::tail_terminal(&page);
-    assert_eq!(client.view(), Some(&expected));
     Ok(())
 }
 
@@ -730,7 +747,6 @@ fn tool_lifecycle_hints_refresh_only_the_selected_session() -> Result<(), Box<dy
 mod cache;
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn mcp_progress_is_displayed_without_history_writes_and_clears_on_recovery_or_completion(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let session = crate::wire::session_id("ses_000000000001")?;
@@ -782,45 +798,7 @@ fn mcp_progress_is_displayed_without_history_writes_and_clears_on_recovery_or_co
     client.pump()?;
     assert_eq!(result(&client).as_deref(), Some(""));
 
-    let child_event = |source: &str, message: &str| {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&event(session.as_inner().as_str(), message))
-                .unwrap_or_else(|error| panic!("event: {error}"));
-        value["data"]["sourceCallID"] = source.into();
-        value.to_string()
-    };
-    for (source, message, expected) in [
-        ("call_child_a", "A: 42%", "A: 42%"),
-        ("call_child_b", "B: 50%", "B: 50%"),
-        ("call_child_a", "", "B: 50%"),
-        ("call_child_b", "", ""),
-        ("call_child_a", "A: 60%", "A: 60%"),
-        ("call_child_b", "B: 70%", "B: 70%"),
-        ("call_child_b", "", "A: 60%"),
-        ("call_child_a", "", ""),
-    ] {
-        client
-            .peer_mut()
-            .frames
-            .push_back(FramePoll::Frame(child_event(source, message)));
-        client.pump()?;
-        assert_eq!(
-            result(&client).as_deref(),
-            Some(expected),
-            "one parallel child cleared another child's progress"
-        );
-    }
-    for (owner, message) in [
-        ("ses_other", "FOREIGN"),
-        (session.as_inner().as_str(), "bad\u{1b}control"),
-    ] {
-        client
-            .peer_mut()
-            .frames
-            .push_back(FramePoll::Frame(event(owner, message)));
-        client.pump()?;
-        assert_ne!(result(&client).as_deref(), Some(message));
-    }
+    assert_mcp_child_and_foreign_progress(&mut client, &session, event, result)?;
     prove(&mut client);
     client.reconcile(&session)?;
     assert_ne!(result(&client).as_deref(), Some("42%"));
@@ -850,5 +828,53 @@ fn mcp_progress_is_displayed_without_history_writes_and_clears_on_recovery_or_co
         0,
         "late progress refreshed a completed tool"
     );
+    Ok(())
+}
+
+fn assert_mcp_child_and_foreign_progress(
+    client: &mut Client<ProgressPeer>,
+    session: &SessionWireId,
+    event: impl Fn(&str, &str) -> String,
+    result: impl Fn(&Client<ProgressPeer>) -> Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let child_event = |source: &str, message: &str| {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&event(session.as_inner().as_str(), message))
+                .unwrap_or_else(|error| panic!("event: {error}"));
+        value["data"]["sourceCallID"] = source.into();
+        value.to_string()
+    };
+    for (source, message, expected) in [
+        ("call_child_a", "A: 42%", "A: 42%"),
+        ("call_child_b", "B: 50%", "B: 50%"),
+        ("call_child_a", "", "B: 50%"),
+        ("call_child_b", "", ""),
+        ("call_child_a", "A: 60%", "A: 60%"),
+        ("call_child_b", "B: 70%", "B: 70%"),
+        ("call_child_b", "", "A: 60%"),
+        ("call_child_a", "", ""),
+    ] {
+        client
+            .peer_mut()
+            .frames
+            .push_back(FramePoll::Frame(child_event(source, message)));
+        client.pump()?;
+        assert_eq!(
+            result(client).as_deref(),
+            Some(expected),
+            "one parallel child cleared another child's progress"
+        );
+    }
+    for (owner, message) in [
+        ("ses_other", "FOREIGN"),
+        (session.as_inner().as_str(), "bad\u{1b}control"),
+    ] {
+        client
+            .peer_mut()
+            .frames
+            .push_back(FramePoll::Frame(event(owner, message)));
+        client.pump()?;
+        assert_ne!(result(client).as_deref(), Some(message));
+    }
     Ok(())
 }

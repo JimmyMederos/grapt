@@ -160,7 +160,7 @@ fn delayed_commands_keep_quiet_stream_awake_and_fence_wrong_locations(
     client.advance_commands();
     client.advance_commands();
     assert!(client.commands_status().is_none());
-    assert!(client.command_catalog.settled);
+    assert!(client.command_catalog.phase == ReadPhase::Settled);
     // Repeated slash edits must retain a completed catalog and its status.
     let starts = client.peer_mut().starts;
     client.enable_commands();
@@ -169,24 +169,24 @@ fn delayed_commands_keep_quiet_stream_awake_and_fence_wrong_locations(
     assert_eq!(client.peer_mut().starts, starts);
     client.open_commands();
     assert!(
-        !client.command_catalog.settled,
+        client.command_catalog.phase != ReadPhase::Settled,
         "reopening rescans without a native watcher"
     );
     client.advance_commands();
     client.advance_commands();
-    assert!(client.command_catalog.settled);
+    assert!(client.command_catalog.phase == ReadPhase::Settled);
     // A global advisory can invalidate only its selected command owner.
     client.command_catalog.scope = Some("a".repeat(64));
     for (scope, expected) in [("b", false), ("a", true)] {
         client.peer_mut().frame = Some(serde_json::json!({"type":"mcp.catalog.changed","id":"evt_catalog_changed","created":1,"data":{"scope":scope.repeat(64)}}).to_string());
         client.pump()?;
-        assert_eq!(!client.command_catalog.settled, expected);
+        assert_eq!(client.command_catalog.phase != ReadPhase::Settled, expected);
     }
     client.peer_mut().frame = Some(serde_json::json!({"type":"mcp.catalog.changed","id":"evt_catalog_during_read","created":2,"data":{"scope":"a".repeat(64)}}).to_string());
     client.pump()?;
     client.advance_commands();
     assert!(
-        !client.command_catalog.settled,
+        client.command_catalog.phase != ReadPhase::Settled,
         "an in-flight hint requires one subsequent read"
     );
     client.refresh_commands();
@@ -202,7 +202,7 @@ fn delayed_commands_keep_quiet_stream_awake_and_fence_wrong_locations(
             .to_string(),
         );
         client.pump()?;
-        assert_eq!(!client.command_catalog.settled, expected);
+        assert_eq!(client.command_catalog.phase != ReadPhase::Settled, expected);
     }
     // pump() already began the read for the matching hint above. Hold that
     // read open while delivering another change, then release its response.
@@ -217,7 +217,7 @@ fn delayed_commands_keep_quiet_stream_awake_and_fence_wrong_locations(
     client.pump()?;
     client.peer_mut().blocked = false;
     client.advance_commands();
-    assert!(!client.command_catalog.settled);
+    assert!(client.command_catalog.phase != ReadPhase::Settled);
     Ok(())
 }
 
@@ -275,7 +275,7 @@ fn command_discovery_accounts_only_its_new_startup_question(
     )?;
     client.advance_commands();
     assert!(!client.peer_mut().human_wait);
-    assert!(client.command_catalog.settled);
+    assert!(client.command_catalog.phase == ReadPhase::Settled);
     assert!(client.commands_status().is_none());
     Ok(())
 }
@@ -328,7 +328,7 @@ fn a_resource_hint_refreshes_only_metadata_and_session_selection_hides_old_inter
     client.pump()?;
     assert_eq!(client.peer_mut().starts, command_reads + 1);
     client.advance_commands();
-    assert!(client.command_catalog.settled);
+    assert!(client.command_catalog.phase == ReadPhase::Settled);
     client.create_session()?;
     assert!(client.mcp_resource_lines().is_empty());
     Ok(())

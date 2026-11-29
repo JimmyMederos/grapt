@@ -718,7 +718,6 @@ fn the_real_product_serves_the_project_agent_and_model_selection() {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn the_real_process_serves_the_whole_essential_journey_over_a_real_socket() {
     let (mut product, address) = serve("journey");
     let mut client = connect(address, Bounds::PRODUCTION);
@@ -815,35 +814,7 @@ fn the_real_process_serves_the_whole_essential_journey_over_a_real_socket() {
         "the durable transcript must carry real content"
     );
 
-    // Provider usage is deliberately partial in this fixture: reasoning and
-    // cache coordinates are absent. The assistant DTO makes the outer `tokens`
-    // field optional, so the route must stay readable and omit it rather than
-    // invent observed zero or turn an honest absence into an HTTP 500.
-    let mut raw = HttpConnection::attach(address, credential(), Bounds::PRODUCTION);
-    let request = WireRequest::new(Operation::MessageList, Some(&id), None)
-        .unwrap_or_else(|error| panic!("message-list route must construct: {error}"));
-    let response = raw
-        .call(&request)
-        .unwrap_or_else(|error| panic!("message-list request must complete: {error}"));
-    assert_eq!(
-        response.status,
-        200,
-        "incomplete provider usage must keep message.list readable: {}",
-        String::from_utf8_lossy(&response.body)
-    );
-    let page: serde_json::Value = serde_json::from_slice(&response.body)
-        .unwrap_or_else(|error| panic!("message-list response must be JSON: {error}"));
-    let assistant = page
-        .get("data")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|rows| rows.first())
-        .and_then(serde_json::Value::as_object)
-        .unwrap_or_else(|| panic!("message-list must carry the durable assistant row"));
-    assert!(
-        !assistant.contains_key("tokens"),
-        "partial provider usage must omit optional assistant tokens"
-    );
-
+    assert_partial_provider_usage(address, &id);
     // 6. THE PROMPT TEXT ROUND-TRIPPED, END TO END. The bounded loopback
     //    provider echoes what it was given, so the exact bytes this client
     //    encoded reappear inside DURABLE assistant content decoded back through the real
@@ -895,6 +866,37 @@ fn the_real_process_serves_the_whole_essential_journey_over_a_real_socket() {
     );
 
     let _ = &mut product;
+}
+
+fn assert_partial_provider_usage(address: SocketAddr, id: &grapt_client::wire::SessionWireId) {
+    // Provider usage is deliberately partial in this fixture: reasoning and
+    // cache coordinates are absent. The assistant DTO makes the outer `tokens`
+    // field optional, so the route must stay readable and omit it rather than
+    // invent observed zero or turn an honest absence into an HTTP 500.
+    let mut raw = HttpConnection::attach(address, credential(), Bounds::PRODUCTION);
+    let request = WireRequest::new(Operation::MessageList, Some(id), None)
+        .unwrap_or_else(|error| panic!("message-list route must construct: {error}"));
+    let response = raw
+        .call(&request)
+        .unwrap_or_else(|error| panic!("message-list request must complete: {error}"));
+    assert_eq!(
+        response.status,
+        200,
+        "incomplete provider usage must keep message.list readable: {}",
+        String::from_utf8_lossy(&response.body)
+    );
+    let page: serde_json::Value = serde_json::from_slice(&response.body)
+        .unwrap_or_else(|error| panic!("message-list response must be JSON: {error}"));
+    let assistant = page
+        .get("data")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|rows| rows.first())
+        .and_then(serde_json::Value::as_object)
+        .unwrap_or_else(|| panic!("message-list must carry the durable assistant row"));
+    assert!(
+        !assistant.contains_key("tokens"),
+        "partial provider usage must omit optional assistant tokens"
+    );
 }
 
 #[test]

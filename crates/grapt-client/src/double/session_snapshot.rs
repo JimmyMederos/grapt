@@ -1,5 +1,9 @@
 //! Saved coordinates in the contract double must survive a fresh client.
-use super::*;
+use super::ContractDouble;
+use crate::{
+    transport::{TransportError, WireRequest, WireResponse},
+    wire::{SessionWireId, Spelled},
+};
 
 impl ContractDouble {
     pub(super) fn session_snapshot(
@@ -33,6 +37,34 @@ impl ContractDouble {
             });
             crate::wire::encode_session_with_model(info, model)
         })
+    }
+
+    pub(super) fn snapshot_route(
+        &mut self,
+        request: &WireRequest,
+    ) -> Result<WireResponse, TransportError> {
+        let session = Self::session_of(request.path());
+        let snapshot = session
+            .as_ref()
+            .map(|session| self.coherent_snapshot(session))
+            .transpose();
+        match snapshot {
+            Ok(Some(Some(body))) => Ok(WireResponse { status: 200, body }),
+            Ok(_) => Ok(WireResponse {
+                status: 404,
+                body: serde_json::json!({
+                    "_tag": "SessionNotFoundError",
+                    "sessionID": session.as_ref().map(|session| session.spelled()),
+                    "message": "Session was not found",
+                })
+                .to_string()
+                .into_bytes(),
+            }),
+            Err(_) => Ok(WireResponse {
+                status: 500,
+                body: Vec::new(),
+            }),
+        }
     }
 }
 

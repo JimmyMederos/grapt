@@ -151,7 +151,7 @@ impl<C: Connection> Client<C> {
     /// A refused service answers no MCP read: a waiting one ends with the
     /// refusal, which the waiting command reports.
     pub(super) fn refuse_mcp_catalog(&mut self, refusal: String) {
-        self.mcp_refresh_needed = false;
+        self.reads.mcp_refresh_needed = false;
         if self.mcp_read.take().is_some() {
             self.connection.cancel_operator();
             self.mcp_refusal = Some(refusal);
@@ -160,11 +160,11 @@ impl<C: Connection> Client<C> {
 
     pub(super) fn advance_mcp_catalog(&mut self) -> bool {
         if self.mcp_read.is_none()
-            && self.mcp_refresh_needed
+            && self.reads.mcp_refresh_needed
             && !self.operator_request_pending()
             && !self.catalog_pending()
         {
-            self.mcp_refresh_needed = false;
+            self.reads.mcp_refresh_needed = false;
             if let Err(error) = self.fetch_mcp(true) {
                 self.mcp_refusal = Some(error.to_string());
             }
@@ -394,7 +394,7 @@ impl<C: Connection> Client<C> {
             self.catalog_refresh.binding = None;
         }
         self.location_forms.clear();
-        self.location_forms_dirty = true;
+        self.reads.forms.location_dirty = true;
         self.raise_session_forms(true);
         // A location change ends any resume of the stream it scoped.
         self.drop_resume();

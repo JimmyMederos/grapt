@@ -8,7 +8,8 @@
 //! mask a bug in the other.
 
 use super::*;
-use crate::contract::EventEnvelope;
+use crate::contract::{EventEnvelope, Operation};
+use crate::transport::Transport;
 use crate::wire::Spelled;
 
 /// Create a session on a double, refusing to continue if the bound refused.

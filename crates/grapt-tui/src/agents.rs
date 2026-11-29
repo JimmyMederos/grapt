@@ -79,7 +79,7 @@ impl Picker {
             };
         }
     }
-    #[expect(clippy::too_many_lines, reason = "legacy")]
+
     pub fn draw(&mut self, frame: &mut Frame<'_>, area: Rect, palette: Palette) {
         frame.render_widget(Clear, area);
         let block = Block::default()
@@ -146,22 +146,7 @@ impl Picker {
             width: inner.width,
             height: list_height,
         };
-        let rows = row_texts.iter().map(|text| {
-            let wrapped = wrap_row(text, width);
-            let mut lines: Vec<Line> = wrapped
-                .iter()
-                .take(ROW_MAX_LINES)
-                .map(|line| Line::from(line.clone()))
-                .collect();
-            if wrapped.len() > ROW_MAX_LINES {
-                let trimmed =
-                    truncate_to_width(&wrapped[ROW_MAX_LINES - 1], width.saturating_sub(1).max(1));
-                if let Some(cell) = lines.last_mut() {
-                    *cell = Line::from(trimmed + "…");
-                }
-            }
-            ListItem::new(lines)
-        });
+        let rows = row_texts.iter().map(|text| roster_row(text, width));
         frame.render_stateful_widget(
             List::new(rows)
                 .highlight_symbol("› ")
@@ -267,6 +252,23 @@ fn truncate_to_width(line: &str, width: usize) -> String {
         used += char_width;
     }
     out
+}
+
+fn roster_row(text: &str, width: usize) -> ListItem<'static> {
+    let wrapped = wrap_row(text, width);
+    let mut lines: Vec<Line> = wrapped
+        .iter()
+        .take(ROW_MAX_LINES)
+        .map(|line| Line::from(line.clone()))
+        .collect();
+    if wrapped.len() > ROW_MAX_LINES {
+        let trimmed =
+            truncate_to_width(&wrapped[ROW_MAX_LINES - 1], width.saturating_sub(1).max(1));
+        if let Some(cell) = lines.last_mut() {
+            *cell = Line::from(trimmed + "…");
+        }
+    }
+    ListItem::new(lines)
 }
 
 #[cfg(test)]
@@ -468,41 +470,9 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::cognitive_complexity, reason = "legacy")]
     fn empty_roster_hint_reopens_with_escape_then_f7_without_changing_the_draft_or_selection(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut client = Client::new(
-            EmptyRoster {
-                inner: ContractDouble::new(),
-                reads: 0,
-                empty: false,
-            },
-            Bounds::PRODUCTION,
-        );
-        client.refresh_projects()?;
-        let project = client.projects().first().cloned().ok_or("project")?;
-        client.select_project(&project)?;
-        let agent = client.agents().first().ok_or("agent")?.id.clone();
-        client.select_agent(&agent)?;
-        let model = client
-            .models()
-            .iter()
-            .find(|row| row.enabled)
-            .cloned()
-            .ok_or("model")?;
-        client.select_model(&model)?;
-        let session = client.create_session()?;
-        // The real session creation route binds its project and saved choices.
-        // Only the subsequent offered roster becomes empty.
-        client.peer_mut().empty = true;
-        client.resume_session(&session)?;
-        assert_eq!(
-            client.peer_mut().reads,
-            1,
-            "establish the empty roster read"
-        );
-        assert!(client.agents().is_empty());
-        assert_eq!(client.selected(), Some(&session));
+        let (mut client, session) = attached_without_roster()?;
         let agent = client.agent().cloned();
         let model = client.model().cloned();
 
@@ -573,6 +543,44 @@ mod tests {
         assert_eq!(keys::draft(&ui), "unsent draft");
         assert_eq!(ui.composer.cursor(), cursor);
         Ok(())
+    }
+
+    fn attached_without_roster(
+    ) -> Result<(Client<EmptyRoster>, grapt_client::wire::SessionWireId), Box<dyn std::error::Error>>
+    {
+        let mut client = Client::new(
+            EmptyRoster {
+                inner: ContractDouble::new(),
+                reads: 0,
+                empty: false,
+            },
+            Bounds::PRODUCTION,
+        );
+        client.refresh_projects()?;
+        let project = client.projects().first().cloned().ok_or("project")?;
+        client.select_project(&project)?;
+        let agent = client.agents().first().ok_or("agent")?.id.clone();
+        client.select_agent(&agent)?;
+        let model = client
+            .models()
+            .iter()
+            .find(|row| row.enabled)
+            .cloned()
+            .ok_or("model")?;
+        client.select_model(&model)?;
+        let session = client.create_session()?;
+        // The real session creation route binds its project and saved choices.
+        // Only the subsequent offered roster becomes empty.
+        client.peer_mut().empty = true;
+        client.resume_session(&session)?;
+        assert_eq!(
+            client.peer_mut().reads,
+            1,
+            "establish the empty roster read"
+        );
+        assert!(client.agents().is_empty());
+        assert_eq!(client.selected(), Some(&session));
+        Ok((client, session))
     }
 
     #[test]

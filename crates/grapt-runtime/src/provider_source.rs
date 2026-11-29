@@ -276,7 +276,6 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
     /// terminal coordinates, which is what the handoff exists to carry.
     /// All-or-nothing is the load-bearing half — either a receipt reserved AND
     /// permitted, or nothing durable, with no third state to inherit.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn reserve_and_permit(
         &self,
         attempt: &PhysicalAttemptId,
@@ -341,33 +340,7 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             },
         )?;
         if let Some(context) = context.0 {
-            let current = grapt_store::compaction::latest_descriptor(&tx, &self.session)
-                .map_err(|error| error.to_string())?
-                .ok_or("request context has no committed descriptor")?;
-            if current.0 != context.descriptor
-                || current.2.target_window() != &context.window
-                || current.2.target_epoch() != context.epoch
-            {
-                return Err("request context generation changed before admission".to_owned());
-            }
-            let event = format!("evt_{}", self.ids.mint().as_str())
-                .parse::<grapt_types::EventId>()
-                .map_err(|_| "request context event identity invalid")?;
-            let data = grapt_event::request_context::encode(context, attempt, step);
-            EventStore::append_within(
-                &tx,
-                grapt_store::AppendInput {
-                    id: &event,
-                    aggregate: aggregate.clone(),
-                    writer,
-                    kind_name: "session.request.context",
-                    version: grapt_types::EventVersion::new(1).ok_or("event version")?,
-                    created_ms: self.clock.now_ms(),
-                    data: &data,
-                },
-                &mut [],
-            )
-            .map_err(|error| error.to_string())?;
+            self.record_request_context(&tx, &aggregate, writer, attempt, step, context)?;
         }
         EventStore::reserve_attempt_receipt_within(
             &tx,
@@ -382,27 +355,7 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         EventStore::permit_attempt_send_within(&tx, attempt, writer, self.ceiling, permit)
             .map_err(|error| format!("send permit refused: {error}"))?;
         if let Some(mail) = mail.0 {
-            let event = format!("evt_{}", self.ids.mint().as_str())
-                .parse::<grapt_types::EventId>()
-                .map_err(|_| "mail presentation event identity invalid")?;
-            let data = mail
-                .presentation(attempt, step)
-                .map_err(|error| error.to_string())?
-                .encode();
-            mail.capture_within(
-                &tx,
-                grapt_store::AppendInput {
-                    id: &event,
-                    aggregate,
-                    writer,
-                    kind_name: "session.mail.presented",
-                    version: grapt_types::EventVersion::new(1).ok_or("event version")?,
-                    created_ms: self.clock.now_ms(),
-                    data: &data,
-                },
-                self.ceiling,
-            )
-            .map_err(|error| format!("mail capture refused: {error}"))?;
+            self.capture_mail(&tx, aggregate, writer, attempt, step, mail)?;
         }
         if let Some(mail) = mail.1 {
             mail.capture_within(
@@ -418,6 +371,78 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         tx.commit()
             .map_err(|error| format!("attempt commit refused: {error}"))?
             .discard();
+        Ok(())
+    }
+
+    fn record_request_context(
+        &self,
+        tx: &GovernedTransaction<'_>,
+        aggregate: &AggregateId,
+        writer: grapt_store::FencedWriter,
+        attempt: &PhysicalAttemptId,
+        step: StepNumber,
+        context: &grapt_types::RequestContextIdentity,
+    ) -> Result<(), String> {
+        let current = grapt_store::compaction::latest_descriptor(tx, &self.session)
+            .map_err(|error| error.to_string())?
+            .ok_or("request context has no committed descriptor")?;
+        if current.0 != context.descriptor
+            || current.2.target_window() != &context.window
+            || current.2.target_epoch() != context.epoch
+        {
+            return Err("request context generation changed before admission".to_owned());
+        }
+        let event = format!("evt_{}", self.ids.mint().as_str())
+            .parse::<grapt_types::EventId>()
+            .map_err(|_| "request context event identity invalid")?;
+        let data = grapt_event::request_context::encode(context, attempt, step);
+        EventStore::append_within(
+            tx,
+            grapt_store::AppendInput {
+                id: &event,
+                aggregate: aggregate.clone(),
+                writer,
+                kind_name: "session.request.context",
+                version: grapt_types::EventVersion::new(1).ok_or("event version")?,
+                created_ms: self.clock.now_ms(),
+                data: &data,
+            },
+            &mut [],
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    fn capture_mail(
+        &self,
+        tx: &GovernedTransaction<'_>,
+        aggregate: AggregateId,
+        writer: grapt_store::FencedWriter,
+        attempt: &PhysicalAttemptId,
+        step: StepNumber,
+        mail: &crate::mailbox::remote::NativeMailBatch,
+    ) -> Result<(), String> {
+        let event = format!("evt_{}", self.ids.mint().as_str())
+            .parse::<grapt_types::EventId>()
+            .map_err(|_| "mail presentation event identity invalid")?;
+        let data = mail
+            .presentation(attempt, step)
+            .map_err(|error| error.to_string())?
+            .encode();
+        mail.capture_within(
+            tx,
+            grapt_store::AppendInput {
+                id: &event,
+                aggregate,
+                writer,
+                kind_name: "session.mail.presented",
+                version: grapt_types::EventVersion::new(1).ok_or("event version")?,
+                created_ms: self.clock.now_ms(),
+                data: &data,
+            },
+            self.ceiling,
+        )
+        .map_err(|error| format!("mail capture refused: {error}"))?;
         Ok(())
     }
 }

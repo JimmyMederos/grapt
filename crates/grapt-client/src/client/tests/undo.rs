@@ -134,7 +134,7 @@ fn pu_lost_undo_replies_block_prompts_until_the_same_journal_receipt_arrives() {
         .commits
         .windows(2)
         .all(|calls| calls[0] == calls[1]));
-    assert!(!client.undo_uncertain);
+    assert!(!client.undo.uncertain);
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn pu_undo_retry_conflict_does_not_disprove_the_lost_requests_effects() {
         receipt.status,
         grapt_api::u3a::SessionUndoStatusDto::Applied
     );
-    assert!(!client.undo_uncertain);
+    assert!(!client.undo.uncertain);
     assert_eq!(client.connection.commits.len(), 3);
     assert!(client
         .connection
@@ -213,7 +213,7 @@ fn pu_undo_retry_conflict_does_not_disprove_the_lost_requests_effects() {
         Err(ClientError::Refused { status: 409, .. })
     ));
     assert!(
-        !known_refusal.undo_uncertain,
+        !known_refusal.undo.uncertain,
         "a definitive first refusal introduced uncertainty"
     );
 }

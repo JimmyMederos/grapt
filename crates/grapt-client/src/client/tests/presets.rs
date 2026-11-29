@@ -4,20 +4,25 @@ use crate::transport::WireResponse;
 use std::time::Duration;
 
 #[derive(Debug)]
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
+
 struct PresetPeer {
     inner: ContractDouble,
     held: Option<WireRequest>,
     release: bool,
-    refuse: bool,
     unreadable: bool,
     effective: Preset,
-    lose_selection_reply: bool,
+    selection_fault: SelectionFault,
     connected: bool,
     canceled: usize,
     requests: Vec<WireRequest>,
     selections: BTreeMap<SessionWireId, Preset>,
 }
+#[derive(Debug, Default)]
+struct SelectionFault {
+    refuse: bool,
+    lose_reply: bool,
+}
+
 impl PresetPeer {
     fn answer(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
         let raw = request
@@ -31,7 +36,7 @@ impl PresetPeer {
             reason: error.to_string(),
         })?;
         if request.operation() == Operation::SessionPresetSelect {
-            if self.refuse {
+            if self.selection_fault.refuse {
                 return Ok(WireResponse {
                     status: 403,
                     body: Vec::new(),
@@ -78,7 +83,7 @@ impl Transport for PresetPeer {
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
         let response = self.answer(request)?;
         if request.operation() == Operation::SessionPresetSelect
-            && std::mem::take(&mut self.lose_selection_reply)
+            && std::mem::take(&mut self.selection_fault.lose_reply)
         {
             return Err(TransportError::AfterSend {
                 reason: "lost preset response".into(),
@@ -133,10 +138,9 @@ fn preset_client(launch: Option<Preset>) -> Result<Client<PresetPeer>, ClientErr
             inner: ContractDouble::new(),
             held: None,
             release: false,
-            refuse: false,
             unreadable: false,
             effective: Preset::Inspect,
-            lose_selection_reply: false,
+            selection_fault: SelectionFault::default(),
             connected: true,
             canceled: 0,
             requests: Vec::new(),
@@ -237,7 +241,7 @@ fn preset_default_and_read_failure_are_distinct() -> Result<(), ClientError> {
 fn preset_failed_selection_never_appears_applied_or_submits_a_prompt() -> Result<(), ClientError> {
     let mut client = preset_client(Some(Preset::Maintainer))?;
     client.create_session()?;
-    client.peer_mut().refuse = true;
+    client.peer_mut().selection_fault.refuse = true;
     settle(&mut client)?;
     assert!(client
         .preset_line()
@@ -356,7 +360,7 @@ fn refused_or_unreadable_permissions_never_display_a_selected_bypass() -> Result
     let mut client = preset_client(None)?;
     let session = client.create_session()?;
     client.select_permission_preset(Preset::Author)?;
-    client.peer_mut().refuse = true;
+    client.peer_mut().selection_fault.refuse = true;
     assert!(client.select_permission_preset(Preset::Bypass).is_err());
     assert_eq!(
         client.peer_mut().selections.get(&session),
@@ -365,7 +369,7 @@ fn refused_or_unreadable_permissions_never_display_a_selected_bypass() -> Result
     assert!(client
         .preset_line()
         .is_some_and(|line| line.starts_with("Preset unavailable:") && line.contains("403")));
-    client.peer_mut().refuse = false;
+    client.peer_mut().selection_fault.refuse = false;
     client.refresh_permission_preset()?;
     assert_eq!(
         client.preset_line().as_deref(),
@@ -384,7 +388,7 @@ fn interactive_preset_lost_reply_blocks_overtaking_writes_and_prompts() -> Resul
     let mut client = preset_client(None)?;
     let session = client.create_session()?;
     settle(&mut client)?;
-    client.peer_mut().lose_selection_reply = true;
+    client.peer_mut().selection_fault.lose_reply = true;
     assert!(client.select_permission_preset(Preset::Inspect).is_err());
     assert_eq!(
         client.peer_mut().selections.get(&session),

@@ -1,4 +1,5 @@
 use super::*;
+use crate::ids::Agent;
 use grapt_client::{
     transport::{FramePoll, Transport, TransportError, WireRequest, WireResponse},
     wire::{assistant_message, encode_messages, DurableFinish, MessageItem, Spelled},

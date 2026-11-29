@@ -86,6 +86,7 @@ fn artifact_capture_precedes_terminal_artifact_construction() {
 fn the_supervisor_dispatches_through_the_attempt_carrying_entry_point() {
     const DRIVERS: &str = include_str!("../src/supervisor/task_drivers.rs");
     const LOOP: &str = include_str!("../src/supervisor/attempt_loop.rs");
+    const TASKS: &str = include_str!("../src/supervisor/attempt_tasks.rs");
     const PORT: &str = include_str!("../src/supervisor.rs");
     assert!(
         DRIVERS.contains("run_with_nested("),
@@ -102,7 +103,7 @@ fn the_supervisor_dispatches_through_the_attempt_carrying_entry_point() {
          site must carry the attempt, or a production runner silently loses it"
     );
     assert!(
-        LOOP.contains("Some(attempt.clone()),"),
+        LOOP.contains("io.spawn_local(&self.attempt,") && TASKS.contains("Some(attempt.clone()),"),
         "the loop that owns the attempt must hand it to the spawned tool rather \
          than passing None, which would reach the default by another route"
     );

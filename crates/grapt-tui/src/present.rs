@@ -41,7 +41,6 @@ impl Presenter {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn render(&mut self, ui: &mut Ui, frame: &mut Frame<'_>, input: bool) {
         let enabled = ui.permission.is_none()
             && ui.picker.is_none()
@@ -61,8 +60,46 @@ impl Presenter {
             ui.composer.cursor(),
             enabled,
         );
-        if input
-            && self.transcript_focus == ui.transcript.tools_focused()
+        if input && self.repaint_composer(ui, frame) {
+            return;
+        }
+        let clean = ui.permission.is_none()
+            && ui.picker.is_none()
+            && ui.agent_picker.is_none()
+            && ui.models.is_none()
+            && !ui.connect.visible()
+            && ui.command_palette.is_none()
+            && ui.settings.is_none()
+            && ui.usage_pane.is_none()
+            && !ui.forms.focused
+            && ui.command_pane.is_none()
+            && !ui.recall.searching()
+            && !ui.mentions.visible()
+            && !ui.slash.visible();
+        if clean
+            && self
+                .chrome
+                .as_ref()
+                .is_some_and(|chrome| chrome.matches(ui, frame.area()))
+        {
+            if let Some(canvas) = &self.canvas {
+                copy_canvas(frame.buffer_mut(), canvas);
+            }
+            ui.draw_stream(frame, self.canvas.as_ref());
+        } else {
+            ui.draw(frame);
+            self.chrome = clean.then(|| Chrome::capture(ui, frame.area()));
+        }
+        self.composer = ui.composer_area;
+        self.transcript_focus = ui.transcript.tools_focused();
+        match &mut self.canvas {
+            Some(canvas) => copy_canvas(canvas, frame.buffer_mut()),
+            None => self.canvas = Some(frame.buffer_mut().clone()),
+        }
+    }
+
+    fn repaint_composer(&self, ui: &mut Ui, frame: &mut Frame<'_>) -> bool {
+        if self.transcript_focus == ui.transcript.tools_focused()
             && self.chrome.as_ref().is_some_and(|chrome| {
                 chrome.policy == ui.policy
                     && chrome.bypass_permissions == ui.bypass_permissions
@@ -120,43 +157,11 @@ impl Presenter {
                         ui.activity_label().as_deref(),
                         &mut ui.images,
                     );
-                    return;
+                    return true;
                 }
             }
         }
-        let clean = ui.permission.is_none()
-            && ui.picker.is_none()
-            && ui.agent_picker.is_none()
-            && ui.models.is_none()
-            && !ui.connect.visible()
-            && ui.command_palette.is_none()
-            && ui.settings.is_none()
-            && ui.usage_pane.is_none()
-            && !ui.forms.focused
-            && ui.command_pane.is_none()
-            && !ui.recall.searching()
-            && !ui.mentions.visible()
-            && !ui.slash.visible();
-        if clean
-            && self
-                .chrome
-                .as_ref()
-                .is_some_and(|chrome| chrome.matches(ui, frame.area()))
-        {
-            if let Some(canvas) = &self.canvas {
-                copy_canvas(frame.buffer_mut(), canvas);
-            }
-            ui.draw_stream(frame, self.canvas.as_ref());
-        } else {
-            ui.draw(frame);
-            self.chrome = clean.then(|| Chrome::capture(ui, frame.area()));
-        }
-        self.composer = ui.composer_area;
-        self.transcript_focus = ui.transcript.tools_focused();
-        match &mut self.canvas {
-            Some(canvas) => copy_canvas(canvas, frame.buffer_mut()),
-            None => self.canvas = Some(frame.buffer_mut().clone()),
-        }
+        false
     }
 
     pub fn paint<B: Backend + Write>(
@@ -192,7 +197,7 @@ impl Presenter {
 }
 
 // Only presentation metadata is retained; protocol state keeps its existing owner.
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
+
 struct Chrome {
     area: Rect,
     footer_height: u16,
@@ -218,11 +223,15 @@ struct Chrome {
     composer: Vec<String>,
     cursor: ratatui_textarea::DataCursor,
     loading: bool,
-    running: bool,
-    activity: bool,
+    execution: ExecutionChrome,
     browsing: bool,
     switcher: (Option<usize>, Option<usize>, usize, u64),
 }
+struct ExecutionChrome {
+    running: bool,
+    active: bool,
+}
+
 impl Chrome {
     fn capture(ui: &Ui, area: Rect) -> Self {
         Self {
@@ -250,9 +259,11 @@ impl Chrome {
             composer: ui.composer.lines().to_vec(),
             cursor: ui.composer.cursor(),
             loading: ui.navigation.loading(),
-            running: ui.running(),
-            activity: ui.activity.active(),
-            browsing: ui.browsing,
+            execution: ExecutionChrome {
+                running: ui.running(),
+                active: ui.activity.active(),
+            },
+            browsing: ui.history.browsing,
             switcher: ui.switcher.view(),
         }
     }
@@ -281,9 +292,9 @@ impl Chrome {
             && self.composer == ui.composer.lines()
             && self.cursor == ui.composer.cursor()
             && self.loading == ui.navigation.loading()
-            && self.running == ui.running()
-            && self.activity == ui.activity.active()
-            && self.browsing == ui.browsing
+            && self.execution.running == ui.running()
+            && self.execution.active == ui.activity.active()
+            && self.browsing == ui.history.browsing
             && self.switcher == ui.switcher.view()
     }
 }

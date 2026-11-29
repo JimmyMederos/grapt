@@ -235,7 +235,7 @@ fn actual_writer_honors_disable_transport_and_failure_shutdown() -> Result {
         output,
         b"\x1bPtmux;\x1b\x1b]9;Grapt: question waiting\x07\x1b\\"
     );
-    notifier.enabled = false;
+    notifier.availability = Availability::Disabled;
     output.clear();
     notifier.emit_to(TURN_COMPLETE, &mut output)?;
     assert!(output.is_empty());
@@ -250,7 +250,7 @@ fn actual_writer_honors_disable_transport_and_failure_shutdown() -> Result {
             Ok(())
         }
     }
-    notifier.enabled = true;
+    notifier.availability = Availability::Enabled;
     let mut failed = Failed(0);
     assert!(notifier.emit_to(TURN_COMPLETE, &mut failed).is_err());
     notifier.emit_to(TURN_COMPLETE, &mut failed)?;

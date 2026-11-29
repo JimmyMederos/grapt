@@ -3,14 +3,10 @@ use crate::backend::first_prompt::Submissions;
 use crate::backend::CommandId;
 
 #[derive(Debug)]
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
 struct WorktreePeer {
     inner: ContractDouble,
     requests: Vec<WireRequest>,
     reply: Option<WireResponse>,
-    commit_before_reply: bool,
-    lost: bool,
-    release_create: bool,
     /// The status and body the attachment's snapshot read is refused with.
     history_refusal: Option<(u16, &'static [u8])>,
     /// Raise a form and an ask on the target Session right after its snapshot
@@ -27,6 +23,14 @@ struct WorktreePeer {
     frame_polls: usize,
     interrupts: usize,
     cancellations: usize,
+    mutation_reply: MutationReply,
+}
+
+#[derive(Debug, Default)]
+struct MutationReply {
+    commit_before_reply: bool,
+    lost: bool,
+    release_create: bool,
 }
 impl WorktreePeer {
     fn mutations(&self) -> usize {
@@ -72,14 +76,14 @@ impl Connection for WorktreePeer {
         Ok(None)
     }
     fn poll_operator(&mut self) -> Result<Option<WireResponse>, TransportError> {
-        if std::mem::take(&mut self.lost) {
+        if std::mem::take(&mut self.mutation_reply.lost) {
             self.held = None;
             return Err(TransportError::AfterSend {
                 reason: "lost worktree response".into(),
             });
         }
         if let Some(reply) = self.reply.take() {
-            if std::mem::take(&mut self.commit_before_reply) {
+            if std::mem::take(&mut self.mutation_reply.commit_before_reply) {
                 let request = self.held.as_ref().ok_or(TransportError::NotConnected)?;
                 assert_eq!(request.operation(), Operation::SessionCreate);
                 self.inner.call(request)?; // Commit succeeded; projection can still fail.
@@ -92,7 +96,9 @@ impl Connection for WorktreePeer {
             .as_ref()
             .ok_or(TransportError::NotConnected)?
             .operation();
-        if operation == Operation::SessionCreate && std::mem::take(&mut self.release_create) {
+        if operation == Operation::SessionCreate
+            && std::mem::take(&mut self.mutation_reply.release_create)
+        {
             let request = self.held.take().ok_or(TransportError::NotConnected)?;
             let response = self.inner.call(&request)?;
             let id = grapt_client::wire::decode_session(&response.body)
@@ -182,9 +188,12 @@ fn prepared() -> TestResult<Client<WorktreePeer>> {
             inner: ContractDouble::new(),
             requests: Vec::new(),
             reply: None,
-            commit_before_reply: false,
-            lost: false,
-            release_create: false,
+            mutation_reply: MutationReply {
+                commit_before_reply: false,
+                lost: false,
+                release_create: false,
+            },
+
             history_refusal: None,
             raise_after_snapshot: false,
             snapshot_served: None,
@@ -231,8 +240,6 @@ fn finish_attachment(
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn worktree_commands_encode_paths_and_complete_on_the_operator_lane() -> TestResult {
     let mut client = prepared()?;
     for invalid in [
@@ -300,6 +307,17 @@ fn worktree_commands_encode_paths_and_complete_on_the_operator_lane() -> TestRes
     assert!(lines
         .iter()
         .any(|line| line.contains(&format!("/worktree open {quoted_created}"))));
+    assert_management_receipts(&mut client, &mut submissions, &source, &session)?;
+    assert_partial_create_blocks_replay(&mut client, &mut submissions, &source)?;
+    Ok(())
+}
+
+fn assert_management_receipts(
+    client: &mut Client<WorktreePeer>,
+    submissions: &mut Submissions,
+    source: &grapt_client::wire::FormLocation,
+    session: &grapt_client::wire::SessionWireId,
+) -> TestResult {
     let quoted_source = serde_json::to_string(&source.directory)?;
     for (action, target) in [
         ("merge", "../review task"),
@@ -307,7 +325,7 @@ fn worktree_commands_encode_paths_and_complete_on_the_operator_lane() -> TestRes
     ] {
         let quoted_target = serde_json::to_string(target)?;
         submissions.submit(
-            &mut client,
+            client,
             format!("/worktree {action} {quoted_target}"),
             false,
             CommandId::TEST,
@@ -319,7 +337,7 @@ fn worktree_commands_encode_paths_and_complete_on_the_operator_lane() -> TestRes
                 "data":{"directory":source.directory,"message":format!("{action} completed"),"effect":"completed"}
             }))?,
         });
-        assert!(submissions.advance(&mut client).is_some());
+        assert!(submissions.advance(client).is_some());
         let done = submissions
             .command
             .take()
@@ -341,11 +359,20 @@ fn worktree_commands_encode_paths_and_complete_on_the_operator_lane() -> TestRes
         assert!(!lines
             .iter()
             .any(|line| line.contains("/worktree open") || line.contains("Created backend cwd:")));
-        assert_eq!(client.selected(), Some(&session));
+        assert_eq!(client.selected(), Some(session));
     }
+    Ok(())
+}
+
+fn assert_partial_create_blocks_replay(
+    client: &mut Client<WorktreePeer>,
+    submissions: &mut Submissions,
+    source: &grapt_client::wire::FormLocation,
+) -> TestResult {
+    let quoted_source = serde_json::to_string(&source.directory)?;
     let before_partial = client.peer_mut().mutations();
     submissions.submit(
-        &mut client,
+        client,
         "/worktree create ../partial".into(),
         false,
         CommandId::TEST,
@@ -357,7 +384,7 @@ fn worktree_commands_encode_paths_and_complete_on_the_operator_lane() -> TestRes
             "data":{"directory":source.directory,"message":"Setup failed; incomplete checkout preserved at ../partial","effect":"may_have_changed"}
         }))?,
     });
-    assert!(submissions.advance(&mut client).is_some());
+    assert!(submissions.advance(client).is_some());
     let partial = submissions
         .command
         .take()
@@ -370,26 +397,93 @@ fn worktree_commands_encode_paths_and_complete_on_the_operator_lane() -> TestRes
     );
     assert!(partial.notice.contains("Requested target: \"../partial\""));
     assert!(!partial.notice.contains("(checkout:") && !partial.notice.contains("/worktree open"));
-    assert!(submissions.advance(&mut client).is_none());
-    let blocked = execute(&mut client, "/worktree create ../another").ok_or("partial retry")?;
+    assert!(submissions.advance(client).is_none());
+    let blocked = execute(client, "/worktree create ../another").ok_or("partial retry")?;
     assert!(!blocked.consume && blocked.notice.contains("Requested target: \"../partial\""));
     assert_eq!(client.peer_mut().mutations(), before_partial + 1);
     Ok(())
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn worktree_failures_and_navigation_never_replay_mutations() -> TestResult {
     let mut client = prepared()?;
     let mut submissions = Submissions::default();
+    assert_worktree_refusal_keeps_image(&mut client, &mut submissions)?;
+    assert_refused_and_lost_worktree_replies(&mut client, &mut submissions)?;
+    assert_ambiguous_http_failures_block_replay()?;
+    assert_unverified_receipts_block_replay()?;
+    let mut client = prepared()?;
+    let source_session = client.selected().cloned().ok_or("source session")?;
+    let source_directory = client.form_location().ok_or("source location")?.directory;
+    let mut submissions = Submissions::default();
+    submissions.submit(
+        &mut client,
+        "/worktree remove ../review task".into(),
+        false,
+        CommandId::TEST,
+    );
+    let body: serde_json::Value =
+        serde_json::from_slice(client.peer_mut().requests[0].body().ok_or("body")?)?;
+    assert_eq!(
+        body,
+        serde_json::json!({"action":"remove","directory":"../review task"})
+    );
+    client.create_session()?;
+    let next_session = client.selected().cloned().ok_or("next session")?;
+    assert!(!client.worktree_pending());
+    assert!(submissions.advance(&mut client).is_some());
+    let mut done = submissions
+        .command
+        .take()
+        .map(|(_, done)| done)
+        .ok_or("canceled")?;
+    assert!(
+        done.keep_for(client.selected()),
+        "publication must preserve the safety notice"
+    );
+    assert!(!done.consume && done.notice.contains("may have happened"));
+    assert!(done.replacement.is_none());
+    // A second navigation can occur before the queued result is published.
+    client.select(&source_session)?;
+    assert!(!done.keep_for(client.selected()));
+    assert!(!done.consume && done.replacement.is_none() && done.view.is_some());
+    let quoted_source = serde_json::to_string(&source_directory)?;
+    let Some(View::NoticeText { ref rows, .. }) = done.view else {
+        return Err("wrapped failure details".into());
+    };
+    assert!(rows
+        .iter()
+        .any(|row| row.contains("Source (backend cwd):") && row.contains(&quoted_source)));
+    assert!(rows
+        .iter()
+        .any(|row| row.contains("Requested target: \"../review task\"")));
+    assert!(rows.iter().any(|row| row.contains("may have happened")));
+    assert_stale_worktree_notice_keeps_draft(
+        done,
+        client.selected().cloned(),
+        source_session,
+        next_session,
+    )?;
+    assert!(
+        !execute(&mut client, "/worktree remove ../review task")
+            .ok_or("retry")?
+            .consume
+    );
+    assert_eq!(client.peer_mut().requests.len(), 1);
+    Ok(())
+}
+
+fn assert_worktree_refusal_keeps_image(
+    client: &mut Client<WorktreePeer>,
+    submissions: &mut Submissions,
+) -> TestResult {
     let mut images = crate::images::Images::default();
     images.add(crate::images::prepared(
         "keep.png".into(),
         grapt_image::prepare_rgba(2, 2, vec![255; 16])?,
     )?)?;
     submissions.submit_image(
-        &mut client,
+        client,
         images.submission("/worktree merge ../review task".into())?,
         CommandId::TEST,
     );
@@ -397,6 +491,13 @@ fn worktree_failures_and_navigation_never_replay_mutations() -> TestResult {
     let (ticket, settlement) = submissions.image_result.take().ok_or("image settlement")?;
     assert!(!images.settle(ticket, settlement));
     assert_eq!(images.submission("kept".into())?.files.len(), 1);
+    Ok(())
+}
+
+fn assert_refused_and_lost_worktree_replies(
+    client: &mut Client<WorktreePeer>,
+    submissions: &mut Submissions,
+) -> TestResult {
     let source = client.form_location().ok_or("source")?;
     client.peer_mut().reply = Some(WireResponse {
         status: 200,
@@ -405,7 +506,7 @@ fn worktree_failures_and_navigation_never_replay_mutations() -> TestResult {
             "data":{"directory":source.directory,"message":"Dirty tree; inspect and clean before merging","effect":"not_started"}
         }))?,
     });
-    assert!(submissions.advance(&mut client).is_some());
+    assert!(submissions.advance(client).is_some());
     let refused = submissions
         .command
         .take()
@@ -416,25 +517,29 @@ fn worktree_failures_and_navigation_never_replay_mutations() -> TestResult {
         .notice
         .contains("Requested target: \"../review task\""));
     assert!(!refused.notice.contains("(checkout:"));
-    assert!(submissions.advance(&mut client).is_none());
+    assert!(submissions.advance(client).is_none());
     submissions.submit(
-        &mut client,
+        client,
         "/worktree merge ../review task".into(),
         false,
         CommandId::TEST,
     );
     assert!(client.worktree_pending());
-    client.peer_mut().lost = true;
-    assert!(submissions.advance(&mut client).is_some());
+    client.peer_mut().mutation_reply.lost = true;
+    assert!(submissions.advance(client).is_some());
     let done = submissions
         .command
         .take()
         .map(|(_, done)| done)
         .ok_or("failure")?;
     assert!(!done.consume && done.notice.contains("may have happened"));
-    let retry = execute(&mut client, "/worktree merge ../review task").ok_or("retry")?;
+    let retry = execute(client, "/worktree merge ../review task").ok_or("retry")?;
     assert!(!retry.consume);
     assert_eq!(client.peer_mut().requests.len(), 2);
+    Ok(())
+}
+
+fn assert_ambiguous_http_failures_block_replay() -> TestResult {
     for status in [400, 408] {
         let mut client = prepared()?;
         let mut submissions = Submissions::default();
@@ -462,6 +567,10 @@ fn worktree_failures_and_navigation_never_replay_mutations() -> TestResult {
         );
         assert_eq!(client.peer_mut().requests.len(), 1);
     }
+    Ok(())
+}
+
+fn assert_unverified_receipts_block_replay() -> TestResult {
     for (effect, foreign_cwd, foreign_root) in [
         (Some("not_started"), true, false),
         (Some("not_started"), false, true),
@@ -512,52 +621,15 @@ fn worktree_failures_and_navigation_never_replay_mutations() -> TestResult {
         );
         assert_eq!(client.peer_mut().mutations(), 1);
     }
-    let mut client = prepared()?;
-    let source_session = client.selected().cloned().ok_or("source session")?;
-    let source_directory = client.form_location().ok_or("source location")?.directory;
-    let mut submissions = Submissions::default();
-    submissions.submit(
-        &mut client,
-        "/worktree remove ../review task".into(),
-        false,
-        CommandId::TEST,
-    );
-    let body: serde_json::Value =
-        serde_json::from_slice(client.peer_mut().requests[0].body().ok_or("body")?)?;
-    assert_eq!(
-        body,
-        serde_json::json!({"action":"remove","directory":"../review task"})
-    );
-    client.create_session()?;
-    let next_session = client.selected().cloned().ok_or("next session")?;
-    assert!(!client.worktree_pending());
-    assert!(submissions.advance(&mut client).is_some());
-    let mut done = submissions
-        .command
-        .take()
-        .map(|(_, done)| done)
-        .ok_or("canceled")?;
-    assert!(
-        done.keep_for(client.selected()),
-        "publication must preserve the safety notice"
-    );
-    assert!(!done.consume && done.notice.contains("may have happened"));
-    assert!(done.replacement.is_none());
-    // A second navigation can occur before the queued result is published.
-    client.select(&source_session)?;
-    assert!(!done.keep_for(client.selected()));
-    assert!(!done.consume && done.replacement.is_none() && done.view.is_some());
-    let quoted_source = serde_json::to_string(&source_directory)?;
-    let Some(View::NoticeText { ref rows, .. }) = done.view else {
-        return Err("wrapped failure details".into());
-    };
-    assert!(rows
-        .iter()
-        .any(|row| row.contains("Source (backend cwd):") && row.contains(&quoted_source)));
-    assert!(rows
-        .iter()
-        .any(|row| row.contains("Requested target: \"../review task\"")));
-    assert!(rows.iter().any(|row| row.contains("may have happened")));
+    Ok(())
+}
+
+fn assert_stale_worktree_notice_keeps_draft(
+    done: Completion,
+    selected: Option<grapt_client::wire::SessionWireId>,
+    source_session: grapt_client::wire::SessionWireId,
+    next_session: grapt_client::wire::SessionWireId,
+) -> TestResult {
     let (commands, received) = crate::command_channel();
     let updates = crate::backend::Handoff::default();
     let (wake, _) = std::sync::mpsc::sync_channel(1);
@@ -567,7 +639,7 @@ fn worktree_failures_and_navigation_never_replay_mutations() -> TestResult {
         wake,
     };
     let mut ui = crate::ui::Ui::new(false);
-    ui.session_update(client.selected().cloned(), false);
+    ui.session_update(selected, false);
     // The result is already published when input requests a newer selection.
     let mut published = Some(done);
     crate::ui_ops::views::select_view(&mut ui, &backend, next_session.clone())?;
@@ -619,18 +691,10 @@ fn worktree_failures_and_navigation_never_replay_mutations() -> TestResult {
         ui.command_pane.is_some() && ui.command_notice.is_some() && received.try_recv().is_err()
     );
     assert_eq!(crate::keys::draft(&ui), draft);
-    assert!(
-        !execute(&mut client, "/worktree remove ../review task")
-            .ok_or("retry")?
-            .consume
-    );
-    assert_eq!(client.peer_mut().requests.len(), 1);
     Ok(())
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn worktree_open_creates_a_new_session_and_keeps_its_completion() -> TestResult {
     let mut client = prepared()?;
     let original = client.selected().cloned().ok_or("original")?;
@@ -643,20 +707,35 @@ fn worktree_open_creates_a_new_session_and_keeps_its_completion() -> TestResult 
         .ok_or("other offered directory")?
         .worktree
         .clone();
+    assert_refused_create_may_have_committed(&mut client, &original, &directory)?;
+    assert_successful_open_keeps_permission_updates(&directory)?;
+    assert_lost_create_blocks_replay(&directory)?;
+    assert_attachment_refusal_keeps_source(&directory)?;
+    assert_attachment_needs_snapshot_support(&directory)?;
+    assert_answered_ask_is_not_restored(&directory)?;
+    assert_canceled_attachment_blocks_replay(&directory)?;
+    Ok(())
+}
+
+fn assert_refused_create_may_have_committed(
+    client: &mut Client<WorktreePeer>,
+    original: &grapt_client::wire::SessionWireId,
+    directory: &str,
+) -> TestResult {
     let mut submissions = Submissions::default();
-    let text = format!("/worktree open {}", serde_json::to_string(&directory)?);
-    submissions.submit(&mut client, text, false, CommandId::TEST);
-    assert_eq!(client.selected(), Some(&original));
+    let text = format!("/worktree open {}", serde_json::to_string(directory)?);
+    submissions.submit(client, text, false, CommandId::TEST);
+    assert_eq!(client.selected(), Some(original));
     let request = &client.peer_mut().requests[0];
     assert_eq!(request.operation(), Operation::SessionCreate);
     let body: serde_json::Value = serde_json::from_slice(request.body().ok_or("body")?)?;
     assert_eq!(body["location"]["directory"], directory);
-    client.peer_mut().commit_before_reply = true;
+    client.peer_mut().mutation_reply.commit_before_reply = true;
     client.peer_mut().reply = Some(WireResponse {
         status: 400,
         body: grapt_client::wire::encode_invalid_request("Session directory refused")?,
     });
-    assert!(submissions.advance(&mut client).is_some());
+    assert!(submissions.advance(client).is_some());
     let failure = submissions
         .command
         .take()
@@ -664,28 +743,27 @@ fn worktree_open_creates_a_new_session_and_keeps_its_completion() -> TestResult 
         .ok_or("creation refusal")?;
     assert!(!failure.consume && failure.notice.contains("may have happened"));
     assert!(
-        !execute(&mut client, &format!("/worktree open {directory}"))
+        !execute(client, &format!("/worktree open {directory}"))
             .ok_or("unknown creation retry")?
             .consume
     );
-    assert!(
-        !execute(&mut client, "/new")
-            .ok_or("unknown new retry")?
-            .consume
-    );
+    assert!(!execute(client, "/new").ok_or("unknown new retry")?.consume);
     assert_eq!(client.peer_mut().mutations(), 1);
     assert_eq!(client.peer_mut().inner.session_count(), 2);
+    Ok(())
+}
 
+fn assert_successful_open_keeps_permission_updates(directory: &str) -> TestResult {
     // Only an inspected/reopened client may start another explicit creation.
     let mut client = prepared()?;
     let original = client.selected().cloned().ok_or("reopened source")?;
     let source_directory = client.project().ok_or("reopened project")?.worktree.clone();
     client.offer_directory(&source_directory)?;
     let mut submissions = Submissions::default();
-    let text = format!("/worktree open {}", serde_json::to_string(&directory)?);
+    let text = format!("/worktree open {}", serde_json::to_string(directory)?);
     submissions.submit(&mut client, text, false, CommandId::TEST);
     client.peer_mut().nonblocking_only = true;
-    client.peer_mut().release_create = true;
+    client.peer_mut().mutation_reply.release_create = true;
     assert!(submissions.advance(&mut client).is_none());
     assert!(client.worktree_pending() && client.operator_request_pending());
     assert!(submissions.advance(&mut client).is_none()); // Start the held ProjectCurrent GET.
@@ -704,23 +782,7 @@ fn worktree_open_creates_a_new_session_and_keeps_its_completion() -> TestResult 
         .begin_side_question("cannot replace attachment")
         .is_err());
     client.peer_mut().release_reads = true;
-    for _ in 0..16 {
-        if client
-            .peer_mut()
-            .held
-            .as_ref()
-            .is_some_and(|request| request.operation() == Operation::SessionSnapshot)
-        {
-            break;
-        }
-        client.pump()?;
-        assert!(submissions.advance(&mut client).is_none());
-    }
-    assert!(client
-        .peer_mut()
-        .held
-        .as_ref()
-        .is_some_and(|request| request.operation() == Operation::SessionSnapshot));
+    wait_for_snapshot_request(&mut client, &mut submissions)?;
     client.peer_mut().release_reads = false;
     let ask = client
         .peer_mut()
@@ -767,11 +829,15 @@ fn worktree_open_creates_a_new_session_and_keeps_its_completion() -> TestResult 
         .requests
         .iter()
         .any(|request| request.operation() == Operation::SessionGet));
+    Ok(())
+}
+
+fn assert_lost_create_blocks_replay(directory: &str) -> TestResult {
     let mut client = prepared()?;
     let mut submissions = Submissions::default();
-    let text = format!("/worktree open {}", serde_json::to_string(&directory)?);
+    let text = format!("/worktree open {}", serde_json::to_string(directory)?);
     submissions.submit(&mut client, text.clone(), false, CommandId::TEST);
-    client.peer_mut().lost = true;
+    client.peer_mut().mutation_reply.lost = true;
     assert!(submissions.advance(&mut client).is_some());
     assert!(
         !submissions
@@ -785,17 +851,21 @@ fn worktree_open_creates_a_new_session_and_keeps_its_completion() -> TestResult 
     assert!(!execute(&mut client, "/new").ok_or("new retry")?.consume);
     assert_eq!(client.peer_mut().inner.session_count(), 1);
     assert_eq!(client.peer_mut().requests.len(), 1);
+    Ok(())
+}
+
+fn assert_attachment_refusal_keeps_source(directory: &str) -> TestResult {
     let mut client = prepared()?;
     let source = client.selected().cloned();
     let mut submissions = Submissions::default();
-    let text = format!("/worktree open {}", serde_json::to_string(&directory)?);
+    let text = format!("/worktree open {}", serde_json::to_string(directory)?);
     submissions.submit(&mut client, text, false, CommandId::TEST);
     client.peer_mut().history_refusal = Some((
         400,
         br#"{"_tag":"InvalidRequestError","message":"History attachment failed"}"#,
     ));
     client.peer_mut().nonblocking_only = true;
-    client.peer_mut().release_create = true;
+    client.peer_mut().mutation_reply.release_create = true;
     client.peer_mut().release_reads = true;
     assert!(submissions.advance(&mut client).is_none());
     finish_attachment(&mut submissions, &mut client)?;
@@ -814,17 +884,20 @@ fn worktree_open_creates_a_new_session_and_keeps_its_completion() -> TestResult 
     );
     assert_eq!(client.peer_mut().inner.session_count(), 2);
     assert_eq!(client.peer_mut().mutations(), 1);
+    Ok(())
+}
 
+fn assert_attachment_needs_snapshot_support(directory: &str) -> TestResult {
     // A service too old for snapshots answers the read with a bare 404: the
     // attachment is refused naming the upgrade, and the source stays.
     let mut client = prepared()?;
     let source = client.selected().cloned();
     let mut submissions = Submissions::default();
-    let text = format!("/worktree open {}", serde_json::to_string(&directory)?);
+    let text = format!("/worktree open {}", serde_json::to_string(directory)?);
     submissions.submit(&mut client, text, false, CommandId::TEST);
     client.peer_mut().history_refusal = Some((404, b""));
     client.peer_mut().nonblocking_only = true;
-    client.peer_mut().release_create = true;
+    client.peer_mut().mutation_reply.release_create = true;
     client.peer_mut().release_reads = true;
     assert!(submissions.advance(&mut client).is_none());
     finish_attachment(&mut submissions, &mut client)?;
@@ -845,7 +918,10 @@ fn worktree_open_creates_a_new_session_and_keeps_its_completion() -> TestResult 
     assert!(client
         .pump()
         .is_err_and(|error| error.to_string().contains("Upgrade")));
+    Ok(())
+}
 
+fn assert_answered_ask_is_not_restored(directory: &str) -> TestResult {
     let mut client = prepared()?;
     let source = client.selected().cloned().ok_or("source")?;
     let ask = client
@@ -862,26 +938,10 @@ fn worktree_open_creates_a_new_session_and_keeps_its_completion() -> TestResult 
         CommandId::TEST,
     );
     client.peer_mut().nonblocking_only = true;
-    client.peer_mut().release_create = true;
+    client.peer_mut().mutation_reply.release_create = true;
     client.peer_mut().release_reads = true;
     assert!(submissions.advance(&mut client).is_none());
-    for _ in 0..16 {
-        if client
-            .peer_mut()
-            .held
-            .as_ref()
-            .is_some_and(|request| request.operation() == Operation::SessionSnapshot)
-        {
-            break;
-        }
-        client.pump()?;
-        assert!(submissions.advance(&mut client).is_none());
-    }
-    assert!(client
-        .peer_mut()
-        .held
-        .as_ref()
-        .is_some_and(|request| request.operation() == Operation::SessionSnapshot));
+    wait_for_snapshot_request(&mut client, &mut submissions)?;
     client.peer_mut().nonblocking_only = false; // Explicit send-only public API, not attachment I/O.
     client.send_permission_reply(
         &source,
@@ -902,7 +962,10 @@ fn worktree_open_creates_a_new_session_and_keeps_its_completion() -> TestResult 
         !client.permissions().iter().any(|row| row.request_id == ask),
         "attachment resurrected an acknowledged send-only reply"
     );
+    Ok(())
+}
 
+fn assert_canceled_attachment_blocks_replay(directory: &str) -> TestResult {
     let mut client = prepared()?;
     let mut submissions = Submissions::default();
     submissions.submit(
@@ -912,7 +975,7 @@ fn worktree_open_creates_a_new_session_and_keeps_its_completion() -> TestResult 
         CommandId::TEST,
     );
     client.peer_mut().nonblocking_only = true;
-    client.peer_mut().release_create = true;
+    client.peer_mut().mutation_reply.release_create = true;
     assert!(submissions.advance(&mut client).is_none());
     assert!(submissions.advance(&mut client).is_none());
     client.pump()?;
@@ -943,6 +1006,30 @@ fn worktree_open_creates_a_new_session_and_keeps_its_completion() -> TestResult 
     Ok(())
 }
 
+fn wait_for_snapshot_request(
+    client: &mut Client<WorktreePeer>,
+    submissions: &mut Submissions,
+) -> TestResult {
+    for _ in 0..16 {
+        if client
+            .peer_mut()
+            .held
+            .as_ref()
+            .is_some_and(|request| request.operation() == Operation::SessionSnapshot)
+        {
+            break;
+        }
+        client.pump()?;
+        assert!(submissions.advance(client).is_none());
+    }
+    assert!(client
+        .peer_mut()
+        .held
+        .as_ref()
+        .is_some_and(|request| request.operation() == Operation::SessionSnapshot));
+    Ok(())
+}
+
 #[test]
 fn a_staged_snapshot_never_overwrites_newer_forms_or_target_asks() -> TestResult {
     let mut client = prepared()?;
@@ -960,7 +1047,7 @@ fn a_staged_snapshot_never_overwrites_newer_forms_or_target_asks() -> TestResult
     submissions.submit(&mut client, text, false, CommandId::TEST);
     client.peer_mut().raise_after_snapshot = true;
     client.peer_mut().nonblocking_only = true;
-    client.peer_mut().release_create = true;
+    client.peer_mut().mutation_reply.release_create = true;
     client.peer_mut().release_reads = true;
     for _ in 0..32 {
         if client.peer_mut().snapshot_served.is_some() {
@@ -1023,7 +1110,7 @@ fn staged_target_asks_survive(
     submissions.submit(&mut client, text, false, CommandId::TEST);
     client.peer_mut().ask_on_create = Some("target ask");
     client.peer_mut().nonblocking_only = true;
-    client.peer_mut().release_create = true;
+    client.peer_mut().mutation_reply.release_create = true;
     client.peer_mut().release_reads = true;
     for _ in 0..32 {
         if client.peer_mut().snapshot_served.is_some() {

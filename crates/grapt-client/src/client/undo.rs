@@ -3,13 +3,13 @@ use super::*;
 
 impl<C: Connection> Client<C> {
     pub fn visible_file_undo(&self) -> Option<&crate::wire::UndoSelection> {
-        self.undo_preview.as_ref().filter(|preview| {
-            self.undo_review_open && self.selected.as_ref() == Some(&preview.session)
+        self.undo.preview.as_ref().filter(|preview| {
+            self.undo.review_open && self.selected.as_ref() == Some(&preview.session)
         })
     }
 
     pub fn preview_file_undo(&mut self) -> Result<String, ClientError> {
-        if self.undo_uncertain {
+        if self.undo.uncertain {
             return Err(ClientError::UndoUnconfirmed);
         }
         if self.rewind_uncertain.is_some() {
@@ -40,14 +40,15 @@ impl<C: Connection> Client<C> {
             String::new()
         };
         let summary = format!("File undo: {} writes, {} deletes. {}.{} Use /undo apply to restore these files. Conversation stays unchanged.", selected.writes, selected.deletes, selected.paths.join(", "), coverage);
-        self.undo_preview = Some(selected);
-        self.undo_review_open = true;
+        self.undo.preview = Some(selected);
+        self.undo.review_open = true;
         Ok(summary)
     }
 
     pub fn apply_file_undo(&mut self) -> Result<crate::wire::UndoReceipt, ClientError> {
         let selected = self
-            .undo_preview
+            .undo
+            .preview
             .as_ref()
             .ok_or_else(|| ClientError::Body {
                 operation: Operation::SessionUndo.operation_id(),
@@ -77,7 +78,7 @@ impl<C: Connection> Client<C> {
         if result.as_ref().is_err_and(submission::uncertain) {
             // A retry refusal does not settle the first request's effects.
             // Only a verified journal receipt can clear this uncertainty.
-            self.undo_uncertain = true;
+            self.undo.uncertain = true;
             result = self.ingest(
                 Operation::SessionUndo,
                 Some(&session),
@@ -90,26 +91,27 @@ impl<C: Connection> Client<C> {
         let bytes = match result {
             Ok(bytes) => bytes,
             Err(error) => {
-                if self.undo_uncertain || submission::uncertain(&error) {
-                    self.undo_uncertain = true;
+                if self.undo.uncertain || submission::uncertain(&error) {
+                    self.undo.uncertain = true;
                     return Err(ClientError::UndoUnconfirmed);
                 }
                 return Err(error);
             }
         };
         let selected = self
-            .undo_preview
+            .undo
+            .preview
             .as_ref()
             .ok_or(ClientError::UndoUnconfirmed)?;
         let receipt = match crate::wire::decode_undone(&bytes, selected) {
             Ok(receipt) => receipt,
             Err(_) => {
-                self.undo_uncertain = true;
+                self.undo.uncertain = true;
                 return Err(ClientError::UndoUnconfirmed);
             }
         };
-        self.undo_uncertain = false;
-        self.undo_review_open = false;
+        self.undo.uncertain = false;
+        self.undo.review_open = false;
         // Retain the immutable preview so another explicit apply can reconcile
         // the same terminal journal receipt; it cannot restore another turn.
         Ok(receipt)

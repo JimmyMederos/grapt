@@ -288,7 +288,6 @@ impl<C: Connection> Client<C> {
     /// Decode one frame and route it through the cursor into the projection.
     /// Returns whether anything changed, and the frame's [`Outcome`]: every
     /// return below names its class.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(super) fn absorb(
         &mut self,
         payload: &str,
@@ -306,94 +305,15 @@ impl<C: Connection> Client<C> {
             if self.form_location().is_some_and(|location| {
                 crate::wire::global_form_changed(payload, &location.directory)
             }) {
-                self.location_forms_dirty = true;
+                self.reads.forms.location_dirty = true;
                 return Ok((true, Outcome::Reads));
             }
             // A frame the frozen envelope refuses. The client does not render
             // it and does not let it advance anything.
             return Ok((self.invalidate_output_progress(), Outcome::Ignored));
         };
-        // Catalog metadata is refreshed by the host, outside the conversation
-        // projection and its durable watermarks.
-        if envelope.kind_raw == "session.title.changed"
-            && envelope.created.is_some()
-            && envelope.durable.is_none()
-            && envelope.session_id.is_some()
-            && envelope
-                .data
-                .as_object()
-                .is_some_and(|object| object.len() == 1)
-        {
-            return Ok((false, Outcome::Ignored));
-        }
-        if envelope.kind_raw == "server.connected" {
-            self.service_stop_notice = None;
-            self.commands_changed();
-        }
-        if envelope.kind_raw == "skills.changed" {
-            let selected = self
-                .form_location()
-                .is_some_and(|location| crate::wire::skills_changed(payload, &location.directory));
-            return Ok((selected && self.commands_changed(), Outcome::Reads));
-        }
-        if envelope.kind_raw == "server.stopping" {
-            if envelope.created.is_some()
-                && envelope.durable.is_none()
-                && envelope.session_id.is_none()
-                && envelope
-                    .data
-                    .as_object()
-                    .is_some_and(|object| object.len() == 1)
-            {
-                if let Some(
-                    reason @ ("serve-window-expired" | "service-stopped" | "terminal-closed"),
-                ) = envelope.data["reason"].as_str()
-                {
-                    self.service_stop_notice = Some(format!(
-                        "Service stopped: {reason}; restart the service to continue. Draft kept."
-                    ));
-                    return Ok((true, Outcome::Applied));
-                }
-            }
-            return Ok((false, Outcome::Ignored));
-        }
-        // This global advisory never enters Session history or its cursor.
-        if matches!(
-            envelope.kind_raw.as_str(),
-            "mcp.catalog.changed" | "mcp.resource.changed"
-        ) {
-            let resources = envelope.kind_raw == "mcp.resource.changed";
-            let changed = envelope.created.is_some()
-                && envelope.durable.is_none()
-                && envelope.session_id.is_none()
-                && envelope
-                    .data
-                    .as_object()
-                    .is_some_and(|object| object.len() == 1)
-                && envelope.data["scope"].as_str().is_some_and(|scope| {
-                    scope.len() == 64
-                        && scope.bytes().all(|byte| byte.is_ascii_hexdigit())
-                        && if resources {
-                            self.mcp_resources_changed(scope)
-                        } else {
-                            self.mcp_catalog_changed(scope)
-                        }
-                });
-            return Ok((changed, Outcome::Reads));
-        }
-        // Session form facts also decode as unknown conversation members.
-        // Route them before the cursor so discovery cannot depend on a decode
-        // failure or advance the conversation's durable watermark.
-        if matches!(
-            envelope.kind_raw.as_str(),
-            "form.created" | "form.replied" | "form.cancelled" | "form.suspended"
-        ) {
-            let changed = self
-                .selected
-                .as_ref()
-                .is_some_and(|session| crate::wire::session_form_changed(payload, session));
-            self.raise_session_forms(changed);
-            return Ok((changed, Outcome::Reads));
+        if let Some(outcome) = self.absorb_service_event(payload, &envelope) {
+            return Ok(outcome);
         }
         self.diagnostics.frames_decoded = self.diagnostics.frames_decoded.saturating_add(1);
         // A positions stream judges a typed state against the session's newest
@@ -431,6 +351,50 @@ impl<C: Connection> Client<C> {
                 super::observation::Lifecycle::NotOwned => (activity_changed, Outcome::Applied),
             });
         }
+        if let Some(outcome) = self.absorb_tool_progress(&envelope)? {
+            return Ok(outcome);
+        }
+        if envelope
+            .member
+            .is_some_and(crate::contract::EventMember::is_tool_hint)
+        {
+            if envelope.session_id.as_ref() == self.selected.as_ref() {
+                if let Some(call) = envelope
+                    .data
+                    .get("callID")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    tool_refresh.insert(crate::wire::tool_call_id(call)?);
+                }
+            }
+            return Ok((false, Outcome::Reads));
+        }
+        match self.cursor.admit(&envelope) {
+            Admission::Apply | Admission::Advisory => {
+                self.diagnostics.frames_applied = self.diagnostics.frames_applied.saturating_add(1);
+                self.apply_admitted_frame(&envelope, lifecycle, terminal_refresh)
+            }
+            Admission::Duplicate => {
+                self.diagnostics.duplicates_ignored =
+                    self.diagnostics.duplicates_ignored.saturating_add(1);
+                Ok((false, Outcome::Ignored))
+            }
+            Admission::Deferred => {
+                self.diagnostics.frames_deferred =
+                    self.diagnostics.frames_deferred.saturating_add(1);
+                Ok((false, Outcome::Ignored))
+            }
+            Admission::Gap { reason } => {
+                let _ = reason;
+                Ok((self.live_data_refused(), Outcome::Refused))
+            }
+        }
+    }
+
+    fn absorb_tool_progress(
+        &mut self,
+        envelope: &EventEnvelope,
+    ) -> Result<Option<(bool, Outcome)>, ClientError> {
         if envelope.member == Some(crate::contract::EventMember::ToolProgress) {
             if let Ok(data) =
                 serde_json::from_value::<grapt_api::u3a::ToolProgressData>(envelope.data.clone())
@@ -451,119 +415,184 @@ impl<C: Connection> Client<C> {
                             .iter()
                             .any(|slice| slice.closed && slice.tool_id.as_ref() == Some(&call))
                         {
-                            return Ok((false, Outcome::Ignored));
+                            return Ok(Some((false, Outcome::Ignored)));
                         }
                         if view.record_tool_progress(&data, self.bounds) {
-                            return Ok((true, Outcome::Applied));
+                            return Ok(Some((true, Outcome::Applied)));
                         }
                     }
                 }
             }
         }
-        if envelope
-            .member
-            .is_some_and(crate::contract::EventMember::is_tool_hint)
+        Ok(None)
+    }
+
+    fn absorb_service_event(
+        &mut self,
+        payload: &str,
+        envelope: &EventEnvelope,
+    ) -> Option<(bool, Outcome)> {
+        // Catalog metadata is refreshed by the host, outside the conversation
+        // projection and its durable watermarks.
+        if envelope.kind_raw == "session.title.changed"
+            && envelope.created.is_some()
+            && envelope.durable.is_none()
+            && envelope.session_id.is_some()
+            && envelope
+                .data
+                .as_object()
+                .is_some_and(|object| object.len() == 1)
         {
-            if envelope.session_id.as_ref() == self.selected.as_ref() {
-                if let Some(call) = envelope
-                    .data
-                    .get("callID")
-                    .and_then(serde_json::Value::as_str)
-                {
-                    tool_refresh.insert(crate::wire::tool_call_id(call)?);
-                }
-            }
-            return Ok((false, Outcome::Reads));
+            return Some((false, Outcome::Ignored));
         }
-        match self.cursor.admit(&envelope) {
-            Admission::Apply | Admission::Advisory => {
-                self.diagnostics.frames_applied = self.diagnostics.frames_applied.saturating_add(1);
-                // Refused: the same recovery as the reducer's own refusal.
-                // Superseded by a newer presentation fact: admitted and kept
-                // as history, never folded into what is shown.
-                match lifecycle {
-                    super::observation::Lifecycle::Refused => {
-                        return Ok((self.live_data_refused(), Outcome::Refused));
-                    }
-                    super::observation::Lifecycle::Superseded => {
-                        self.record_superseded(&envelope);
-                        if envelope.member == Some(crate::contract::EventMember::ExecutionStarted) {
-                            return Ok((true, Outcome::Applied));
-                        }
-                        *terminal_refresh = true;
-                        return Ok((true, Outcome::Reads));
-                    }
-                    _ => {}
+        if envelope.kind_raw == "server.connected" {
+            self.service_stop_notice = None;
+            self.commands_changed();
+        }
+        if envelope.kind_raw == "skills.changed" {
+            let selected = self
+                .form_location()
+                .is_some_and(|location| crate::wire::skills_changed(payload, &location.directory));
+            return Some((selected && self.commands_changed(), Outcome::Reads));
+        }
+        if envelope.kind_raw == "server.stopping" {
+            if envelope.created.is_some()
+                && envelope.durable.is_none()
+                && envelope.session_id.is_none()
+                && envelope
+                    .data
+                    .as_object()
+                    .is_some_and(|object| object.len() == 1)
+            {
+                if let Some(
+                    reason @ ("serve-window-expired" | "service-stopped" | "terminal-closed"),
+                ) = envelope.data["reason"].as_str()
+                {
+                    self.service_stop_notice = Some(format!(
+                        "Service stopped: {reason}; restart the service to continue. Draft kept."
+                    ));
+                    return Some((true, Outcome::Applied));
                 }
-                let Some(session) = envelope.session_id.clone() else {
-                    return Ok((false, Outcome::Applied));
-                };
-                let bounds = self.bounds;
-                let view = self
-                    .views
-                    .entry(session.clone())
-                    .or_insert_with(|| SessionView::new(&session));
-                match view.apply(&envelope, bounds) {
-                    Ok(_) => {
-                        let mut outcome = Outcome::Applied;
-                        if matches!(
-                            envelope.member,
-                            Some(
-                                crate::contract::EventMember::ExecutionSucceeded
-                                    | crate::contract::EventMember::ExecutionFailed
-                                    | crate::contract::EventMember::ExecutionInterrupted
-                            )
-                        ) {
-                            *terminal_refresh = true;
-                            outcome = Outcome::Reads;
-                        }
-                        if envelope.kind_raw == "session.input.promoted" {
-                            let input: grapt_api::u3a::InputPromotedData =
-                                serde_json::from_value(envelope.data.clone()).map_err(|error| {
-                                    crate::wire::WireError::Codec {
-                                        reason: error.to_string(),
-                                    }
-                                })?;
-                            self.request_promoted_input(input.input_id().get().clone());
-                            outcome = Outcome::Reads;
-                        }
-                        if envelope.kind_raw == "session.input.admitted" {
-                            // Queuing input must not replace an in-flight
-                            // assistant's live text with a durable snapshot.
-                            self.request_queued_inputs(&session);
-                            outcome = Outcome::Reads;
-                        }
-                        // What is shown comes from the session's typed pair,
-                        // never from the frame's fold; a newer lifecycle frame
-                        // replaces the pair only now that the reducer accepted it.
-                        if let super::observation::Lifecycle::Newer(seq) = lifecycle {
-                            self.commit_lifecycle(&envelope, seq);
+            }
+            return Some((false, Outcome::Ignored));
+        }
+        // This global advisory never enters Session history or its cursor.
+        if matches!(
+            envelope.kind_raw.as_str(),
+            "mcp.catalog.changed" | "mcp.resource.changed"
+        ) {
+            let resources = envelope.kind_raw == "mcp.resource.changed";
+            let changed = envelope.created.is_some()
+                && envelope.durable.is_none()
+                && envelope.session_id.is_none()
+                && envelope
+                    .data
+                    .as_object()
+                    .is_some_and(|object| object.len() == 1)
+                && envelope.data["scope"].as_str().is_some_and(|scope| {
+                    scope.len() == 64
+                        && scope.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        && if resources {
+                            self.mcp_resources_changed(scope)
                         } else {
-                            self.present(&session);
+                            self.mcp_catalog_changed(scope)
                         }
-                        Ok((true, outcome))
-                    }
-                    Err(_) => {
-                        // A transcript defect. Reconciling from durable truth
-                        // is the honest recovery: the client cannot repair a
-                        // malformed stream, but it can go and re-read.
-                        self.cursor.buffer_overflowed();
-                        Ok((self.live_data_refused(), Outcome::Refused))
-                    }
+                });
+            return Some((changed, Outcome::Reads));
+        }
+        // Session form facts also decode as unknown conversation members.
+        // Route them before the cursor so discovery cannot depend on a decode
+        // failure or advance the conversation's durable watermark.
+        if matches!(
+            envelope.kind_raw.as_str(),
+            "form.created" | "form.replied" | "form.cancelled" | "form.suspended"
+        ) {
+            let changed = self
+                .selected
+                .as_ref()
+                .is_some_and(|session| crate::wire::session_form_changed(payload, session));
+            self.raise_session_forms(changed);
+            return Some((changed, Outcome::Reads));
+        }
+        None
+    }
+
+    fn apply_admitted_frame(
+        &mut self,
+        envelope: &EventEnvelope,
+        lifecycle: super::observation::Lifecycle,
+        terminal_refresh: &mut bool,
+    ) -> Result<(bool, Outcome), ClientError> {
+        // Refused: the same recovery as the reducer's own refusal.
+        // Superseded by a newer presentation fact: admitted and kept
+        // as history, never folded into what is shown.
+        match lifecycle {
+            super::observation::Lifecycle::Refused => {
+                return Ok((self.live_data_refused(), Outcome::Refused));
+            }
+            super::observation::Lifecycle::Superseded => {
+                self.record_superseded(envelope);
+                if envelope.member == Some(crate::contract::EventMember::ExecutionStarted) {
+                    return Ok((true, Outcome::Applied));
                 }
+                *terminal_refresh = true;
+                return Ok((true, Outcome::Reads));
             }
-            Admission::Duplicate => {
-                self.diagnostics.duplicates_ignored =
-                    self.diagnostics.duplicates_ignored.saturating_add(1);
-                Ok((false, Outcome::Ignored))
+            _ => {}
+        }
+        let Some(session) = envelope.session_id.clone() else {
+            return Ok((false, Outcome::Applied));
+        };
+        let bounds = self.bounds;
+        let view = self
+            .views
+            .entry(session.clone())
+            .or_insert_with(|| SessionView::new(&session));
+        match view.apply(envelope, bounds) {
+            Ok(_) => {
+                let mut outcome = Outcome::Applied;
+                if matches!(
+                    envelope.member,
+                    Some(
+                        crate::contract::EventMember::ExecutionSucceeded
+                            | crate::contract::EventMember::ExecutionFailed
+                            | crate::contract::EventMember::ExecutionInterrupted
+                    )
+                ) {
+                    *terminal_refresh = true;
+                    outcome = Outcome::Reads;
+                }
+                if envelope.kind_raw == "session.input.promoted" {
+                    let input: grapt_api::u3a::InputPromotedData =
+                        serde_json::from_value(envelope.data.clone()).map_err(|error| {
+                            crate::wire::WireError::Codec {
+                                reason: error.to_string(),
+                            }
+                        })?;
+                    self.request_promoted_input(input.input_id().get().clone());
+                    outcome = Outcome::Reads;
+                }
+                if envelope.kind_raw == "session.input.admitted" {
+                    // Queuing input must not replace an in-flight
+                    // assistant's live text with a durable snapshot.
+                    self.request_queued_inputs(&session);
+                    outcome = Outcome::Reads;
+                }
+                // What is shown comes from the session's typed pair,
+                // never from the frame's fold; a newer lifecycle frame
+                // replaces the pair only now that the reducer accepted it.
+                if let super::observation::Lifecycle::Newer(seq) = lifecycle {
+                    self.commit_lifecycle(envelope, seq);
+                } else {
+                    self.present(&session);
+                }
+                Ok((true, outcome))
             }
-            Admission::Deferred => {
-                self.diagnostics.frames_deferred =
-                    self.diagnostics.frames_deferred.saturating_add(1);
-                Ok((false, Outcome::Ignored))
-            }
-            Admission::Gap { reason } => {
-                let _ = reason;
+            Err(_) => {
+                // A transcript defect. Reconciling from durable truth
+                // is the honest recovery: the client cannot repair a
+                // malformed stream, but it can go and re-read.
+                self.cursor.buffer_overflowed();
                 Ok((self.live_data_refused(), Outcome::Refused))
             }
         }

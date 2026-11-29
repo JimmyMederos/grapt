@@ -54,7 +54,7 @@ fn reconciliation_reports_unknown_effects_without_claiming_completion() -> TestR
 #[test]
 fn reconciliation_refusal_keeps_the_draft_and_requires_explicit_retry() -> TestResult {
     let mut client = prepared(true)?;
-    client.peer_mut().refuse_reconcile = true;
+    client.peer_mut().session_behavior.refuse_reconcile = true;
     let done = run(&mut client, "/reconcile")?;
     assert!(!done.consume);
     assert_eq!(done.text, "/reconcile");
@@ -69,7 +69,7 @@ fn reconciliation_refusal_keeps_the_draft_and_requires_explicit_retry() -> TestR
             .count(),
         1
     );
-    client.peer_mut().refuse_reconcile = false;
+    client.peer_mut().session_behavior.refuse_reconcile = false;
     assert!(run(&mut client, "/reconcile")?.consume);
     assert_eq!(
         client

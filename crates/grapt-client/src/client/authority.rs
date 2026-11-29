@@ -20,8 +20,8 @@ impl<C: Connection> Client<C> {
     /// Raise the hint to re-read the selected Session forms, stamping it.
     pub(super) fn raise_session_forms(&mut self, changed: bool) {
         if changed {
-            self.session_forms_dirty = true;
-            self.session_form_hints = self.session_form_hints.wrapping_add(1);
+            self.reads.forms.session_dirty = true;
+            self.reads.forms.session_hints = self.reads.forms.session_hints.wrapping_add(1);
         }
     }
 
@@ -29,12 +29,12 @@ impl<C: Connection> Client<C> {
     /// installed without a list of its own. The host reads them on its
     /// periodic lane, whose answer an acknowledged reply fences out.
     pub fn take_permission_refresh(&mut self) -> bool {
-        std::mem::take(&mut self.permissions_stale)
+        std::mem::take(&mut self.reads.permissions_stale)
     }
 
     /// Consume a coalesced hint to re-read the selected Session forms.
     pub fn take_session_form_refresh(&mut self) -> bool {
-        std::mem::take(&mut self.session_forms_dirty)
+        std::mem::take(&mut self.reads.forms.session_dirty)
     }
 
     /// Re-read the selected session's OUTSTANDING forms.
@@ -54,7 +54,7 @@ impl<C: Connection> Client<C> {
     pub fn refresh_forms(&mut self) -> Result<(), ClientError> {
         let Some(session) = self.selected.clone() else {
             self.forms.clear();
-            self.session_forms_dirty = false;
+            self.reads.forms.session_dirty = false;
             return Ok(());
         };
         let bytes = self.ingest(
@@ -73,7 +73,7 @@ impl<C: Connection> Client<C> {
             .into_iter()
             .take(self.bounds.max_retained_permissions)
             .collect();
-        self.session_forms_dirty = false;
+        self.reads.forms.session_dirty = false;
         Ok(())
     }
 

@@ -130,8 +130,6 @@ impl Connection for Peer {
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn kss_session_management_targets_rows_and_preserves_state_until_deletion_is_acknowledged(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut client = Client::new(
@@ -169,53 +167,8 @@ fn kss_session_management_targets_rows_and_preserves_state_until_deletion_is_ack
     assert!(query
         .iter()
         .any(|row| row == &("limit".into(), "128".into())));
-    client.peer_mut().fault = Fault::Refuse;
-    assert!(client.delete_session(&second).is_err());
-    assert!(client.sessions().iter().any(|row| row.id == second));
-    assert!(client.view_of(&second).is_some());
-    assert_eq!(client.selected(), Some(&first));
-    client.peer_mut().fault = Fault::MalformedAck;
-    assert!(
-        client.delete_session(&second).is_err(),
-        "malformed success cannot confirm deletion"
-    );
-    assert!(client.sessions().iter().any(|row| row.id == second));
-    client.delete_session(&second)?;
-    client.pump()?;
-    assert!(client.sessions().iter().all(|row| row.id != second));
-    assert!(
-        client.view_of(&second).is_none(),
-        "confirmed deletion must evict cached history"
-    );
-    assert_eq!(
-        client.selected(),
-        Some(&first),
-        "deleting another row must retain attachment"
-    );
-    client.peer_mut().inner.restart();
-    client.refresh_sessions()?;
-    assert!(client.sessions().iter().all(|row| row.id != second));
-    client.peer_mut().fault = Fault::LostReply;
-    assert!(client.delete_session(&first).is_err());
-    assert_eq!(
-        client.selected(),
-        Some(&first),
-        "an unconfirmed result cannot detach the view"
-    );
-    assert!(client.view_of(&first).is_some());
-    client.peer_mut().fault = Fault::LookupUnavailable;
-    assert!(client.resume_session(&first).is_err());
-    assert_eq!(
-        client.selected(),
-        Some(&first),
-        "an unreadable lookup cannot retire a session"
-    );
-    assert!(client.view_of(&first).is_some());
-    assert!(client.resume_session(&first).is_err());
-    assert!(
-        client.selected().is_none() && client.view_of(&first).is_none(),
-        "explicit not-found retires the stale view"
-    );
+    assert_confirmed_deletion(&mut client, &first, &second)?;
+    assert_uncertain_deletion_keeps_view(&mut client, &first)?;
     client.peer_mut().inner.restart();
     let mut reopened = Client::new(client.connection, Bounds::PRODUCTION);
     reopened.select_first_offer()?;
@@ -232,6 +185,74 @@ fn kss_session_management_targets_rows_and_preserves_state_until_deletion_is_ack
     reopened.select(&third)?;
     reopened.delete_session(&third)?;
     assert!(reopened.selected().is_none() && reopened.view_of(&third).is_none());
+    assert_bounded_catalog_keeps_selected_search_result()?;
+
+    Ok(())
+}
+
+fn assert_confirmed_deletion(
+    client: &mut Client<Peer>,
+    first: &SessionWireId,
+    second: &SessionWireId,
+) -> Result<(), Box<dyn std::error::Error>> {
+    client.peer_mut().fault = Fault::Refuse;
+    assert!(client.delete_session(second).is_err());
+    assert!(client.sessions().iter().any(|row| &row.id == second));
+    assert!(client.view_of(second).is_some());
+    assert_eq!(client.selected(), Some(first));
+    client.peer_mut().fault = Fault::MalformedAck;
+    assert!(
+        client.delete_session(second).is_err(),
+        "malformed success cannot confirm deletion"
+    );
+    assert!(client.sessions().iter().any(|row| &row.id == second));
+    client.delete_session(second)?;
+    client.pump()?;
+    assert!(client.sessions().iter().all(|row| &row.id != second));
+    assert!(
+        client.view_of(second).is_none(),
+        "confirmed deletion must evict cached history"
+    );
+    assert_eq!(
+        client.selected(),
+        Some(first),
+        "deleting another row must retain attachment"
+    );
+    client.peer_mut().inner.restart();
+    client.refresh_sessions()?;
+    assert!(client.sessions().iter().all(|row| &row.id != second));
+    Ok(())
+}
+
+fn assert_uncertain_deletion_keeps_view(
+    client: &mut Client<Peer>,
+    first: &SessionWireId,
+) -> Result<(), Box<dyn std::error::Error>> {
+    client.peer_mut().fault = Fault::LostReply;
+    assert!(client.delete_session(first).is_err());
+    assert_eq!(
+        client.selected(),
+        Some(first),
+        "an unconfirmed result cannot detach the view"
+    );
+    assert!(client.view_of(first).is_some());
+    client.peer_mut().fault = Fault::LookupUnavailable;
+    assert!(client.resume_session(first).is_err());
+    assert_eq!(
+        client.selected(),
+        Some(first),
+        "an unreadable lookup cannot retire a session"
+    );
+    assert!(client.view_of(first).is_some());
+    assert!(client.resume_session(first).is_err());
+    assert!(
+        client.selected().is_none() && client.view_of(first).is_none(),
+        "explicit not-found retires the stale view"
+    );
+    Ok(())
+}
+
+fn assert_bounded_catalog_keeps_selected_search_result() -> Result<(), Box<dyn std::error::Error>> {
     let mut bounded = Client::new(
         ContractDouble::new(),
         Bounds {
@@ -250,7 +271,6 @@ fn kss_session_management_targets_rows_and_preserves_state_until_deletion_is_ack
         outside_page,
         "a selected search result must survive a bounded catalog refresh"
     );
-
     Ok(())
 }
 

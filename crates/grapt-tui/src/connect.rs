@@ -23,7 +23,7 @@ mod worker;
 use worker::{Reply, Request, Worker};
 
 #[derive(Default)]
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
+
 pub struct Connect {
     worker: Option<Worker>,
     config: Option<Config>,
@@ -32,11 +32,16 @@ pub struct Connect {
     providers: Vec<IntegrationInfoDto>,
     first: bool,
     busy: bool,
-    dismiss: bool,
-    cancel_failed: bool,
+    cancellation: Cancellation,
     unconfirmed: Option<IntegrationOAuthAttemptDto>,
     pub notice: Option<String>,
 }
+#[derive(Default)]
+struct Cancellation {
+    dismiss: bool,
+    failed: bool,
+}
+
 struct Pane {
     screen: Screen,
     provider: Option<IntegrationInfoDto>,
@@ -265,7 +270,7 @@ impl Connect {
         if let Some(config) = &mut self.config {
             config.directory = directory.clone();
         }
-        self.dismiss = false;
+        self.cancellation.dismiss = false;
         self.pane = Some(Pane::new());
         if let Some(attempt) = self.unconfirmed.take() {
             if let Some(pane) = &mut self.pane {
@@ -311,14 +316,14 @@ impl Connect {
     }
     fn error(&mut self, error: String) {
         self.busy = false;
-        self.cancel_failed = self.dismiss
+        self.cancellation.failed = self.cancellation.dismiss
             && self
                 .pane
                 .as_ref()
                 .is_some_and(|p| matches!(p.screen, Screen::Attempt(_)));
-        self.dismiss = false;
+        self.cancellation.dismiss = false;
         if let Some(pane) = &mut self.pane {
-            pane.notice = if self.cancel_failed {
+            pane.notice = if self.cancellation.failed {
                 "Cancellation not confirmed. Esc closes; Ctrl+A reopens the pending attempt.".into()
             } else {
                 error
@@ -361,11 +366,11 @@ impl Connect {
                     refresh |= updated;
                     if updated {
                         self.unconfirmed = None;
-                        self.cancel_failed = false;
+                        self.cancellation.failed = false;
                     }
-                    if self.dismiss {
+                    if self.cancellation.dismiss {
                         self.pane = None;
-                        self.dismiss = false;
+                        self.cancellation.dismiss = false;
                     } else if updated || fresh {
                         let mut pane = Pane::new();
                         if updated {
@@ -381,20 +386,20 @@ impl Connect {
                         pane.reset_input();
                         pane.screen = Screen::Attempt(attempt);
                     }
-                    if self.dismiss {
+                    if self.cancellation.dismiss {
                         self.request(Request::Cancel);
                     }
                 }
                 Reply::Cancelled => {
                     // Completion can win the race with Esc; re-read model truth.
                     refresh = true;
-                    self.cancel_failed = false;
+                    self.cancellation.failed = false;
                     self.unconfirmed = None;
                     self.pane = None;
-                    self.dismiss = false;
+                    self.cancellation.dismiss = false;
                 }
                 Reply::Notice(notice) => {
-                    if self.dismiss {
+                    if self.cancellation.dismiss {
                         self.request(Request::Cancel);
                     } else if let Some(p) = &mut self.pane {
                         p.notice = notice;

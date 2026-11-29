@@ -33,23 +33,102 @@ fn refresh(
     Ok(before != (client.forms().to_vec(), client.location_forms().to_vec()))
 }
 #[derive(Debug)]
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
 struct Peer {
     inner: ContractDouble,
     writes: usize,
     reject_answer: bool,
     wrong_rejection_owner: bool,
     global: Option<(grapt_client::wire::ProjectRow, FormRow, FormState)>,
-    lose_reply: bool,
-    fail_state_after_write: bool,
     session_reads: usize,
     fail_session_reads: usize,
     location_reads: usize,
     fail_location_reads: usize,
     frames: std::collections::VecDeque<String>,
+    reply_faults: ReplyFaults,
 }
+
+#[derive(Debug, Default)]
+struct ReplyFaults {
+    lose_reply: bool,
+    fail_state_after_write: bool,
+}
+
+impl Peer {
+    fn global_form(
+        &mut self,
+        request: &WireRequest,
+    ) -> std::result::Result<Option<WireResponse>, TransportError> {
+        if let Some((project, row, state)) = self.global.as_mut() {
+            use grapt_client::wire::*;
+            if matches!(
+                request.operation(),
+                Operation::FormRequestList
+                    | Operation::GlobalFormGet
+                    | Operation::GlobalFormState
+                    | Operation::GlobalFormReply
+                    | Operation::GlobalFormCancel
+            ) {
+                assert!(request
+                    .query()
+                    .contains(&("location[directory]".into(), project.worktree.clone())));
+                if request.operation() != Operation::FormRequestList {
+                    assert!(request.path().starts_with("/api/session/global/form/"));
+                }
+                if request.operation() == Operation::GlobalFormState
+                    && self.writes > 0
+                    && self.reply_faults.fail_state_after_write
+                {
+                    return Err(TransportError::AfterSend {
+                        reason: "state unavailable".into(),
+                    });
+                }
+                let body = match request.operation() {
+                    Operation::FormRequestList => encode_form_requests(
+                        project,
+                        if state.is_open() {
+                            std::slice::from_ref(row)
+                        } else {
+                            &[]
+                        },
+                    ),
+                    Operation::GlobalFormGet => encode_form(row),
+                    Operation::GlobalFormState => encode_form_state(state),
+                    Operation::GlobalFormReply | Operation::GlobalFormCancel => {
+                        self.writes += 1;
+                        *state = if request.operation() == Operation::GlobalFormCancel {
+                            FormState::Cancelled
+                        } else {
+                            FormState::Answered(
+                                decode_form_reply(
+                                    request.body().ok_or(TransportError::NotConnected)?,
+                                )
+                                .map_err(|error| {
+                                    TransportError::Io {
+                                        reason: error.to_string(),
+                                    }
+                                })?,
+                            )
+                        };
+                        if self.reply_faults.lose_reply {
+                            return Err(TransportError::AfterSend {
+                                reason: "lost global reply".into(),
+                            });
+                        }
+                        encode_form_state(state)
+                    }
+                    _ => return Err(TransportError::NotConnected),
+                }
+                .map_err(|error| TransportError::Io {
+                    reason: error.to_string(),
+                })?;
+                return Ok(Some(WireResponse { status: 200, body }));
+            }
+        }
+        Ok(None)
+    }
+}
+
 impl Transport for Peer {
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn call(&mut self, request: &WireRequest) -> std::result::Result<WireResponse, TransportError> {
         if request.operation() == Operation::SessionFormList {
             self.session_reads += 1;
@@ -88,71 +167,8 @@ impl Transport for Peer {
             };
             return Ok(WireResponse { status: 400, body: serde_json::to_vec(&serde_json::json!({"_tag":"FormInvalidAnswerError","id":form,"message":"Expected email for form field: branch"})).map_err(|error| TransportError::Io { reason: error.to_string() })? });
         }
-        if let Some((project, row, state)) = self.global.as_mut() {
-            use grapt_client::wire::*;
-            if matches!(
-                request.operation(),
-                Operation::FormRequestList
-                    | Operation::GlobalFormGet
-                    | Operation::GlobalFormState
-                    | Operation::GlobalFormReply
-                    | Operation::GlobalFormCancel
-            ) {
-                assert!(request
-                    .query()
-                    .contains(&("location[directory]".into(), project.worktree.clone())));
-                if request.operation() != Operation::FormRequestList {
-                    assert!(request.path().starts_with("/api/session/global/form/"));
-                }
-                if request.operation() == Operation::GlobalFormState
-                    && self.writes > 0
-                    && self.fail_state_after_write
-                {
-                    return Err(TransportError::AfterSend {
-                        reason: "state unavailable".into(),
-                    });
-                }
-                let body = match request.operation() {
-                    Operation::FormRequestList => encode_form_requests(
-                        project,
-                        if state.is_open() {
-                            std::slice::from_ref(row)
-                        } else {
-                            &[]
-                        },
-                    ),
-                    Operation::GlobalFormGet => encode_form(row),
-                    Operation::GlobalFormState => encode_form_state(state),
-                    Operation::GlobalFormReply | Operation::GlobalFormCancel => {
-                        self.writes += 1;
-                        *state = if request.operation() == Operation::GlobalFormCancel {
-                            FormState::Cancelled
-                        } else {
-                            FormState::Answered(
-                                decode_form_reply(
-                                    request.body().ok_or(TransportError::NotConnected)?,
-                                )
-                                .map_err(|error| {
-                                    TransportError::Io {
-                                        reason: error.to_string(),
-                                    }
-                                })?,
-                            )
-                        };
-                        if self.lose_reply {
-                            return Err(TransportError::AfterSend {
-                                reason: "lost global reply".into(),
-                            });
-                        }
-                        encode_form_state(state)
-                    }
-                    _ => return Err(TransportError::NotConnected),
-                }
-                .map_err(|error| TransportError::Io {
-                    reason: error.to_string(),
-                })?;
-                return Ok(WireResponse { status: 200, body });
-            }
+        if let Some(response) = self.global_form(request)? {
+            return Ok(response);
         }
         if matches!(
             request.operation(),
@@ -160,7 +176,7 @@ impl Transport for Peer {
         ) {
             self.writes += 1;
             let response = self.inner.call(request)?;
-            if self.lose_reply {
+            if self.reply_faults.lose_reply {
                 return Err(TransportError::AfterSend {
                     reason: "lost form reply".into(),
                 });
@@ -169,7 +185,7 @@ impl Transport for Peer {
         }
         if request.operation() == Operation::SessionFormState
             && self.writes > 0
-            && self.fail_state_after_write
+            && self.reply_faults.fail_state_after_write
         {
             return Err(TransportError::AfterSend {
                 reason: "state unavailable".into(),
@@ -209,8 +225,11 @@ fn fixture() -> Result<(Client<Peer>, SessionWireId, FormRow)> {
             reject_answer: false,
             wrong_rejection_owner: false,
             global: None,
-            lose_reply: false,
-            fail_state_after_write: false,
+            reply_faults: ReplyFaults {
+                lose_reply: false,
+                fail_state_after_write: false,
+            },
+
             session_reads: 0,
             fail_session_reads: 0,
             location_reads: 0,
@@ -378,7 +397,7 @@ fn global_form_hints_coalesce_and_failed_reads_retry_within_the_bound() -> Resul
 #[test]
 fn canonical_state_reconciles_a_committed_reply_and_blocks_stale_session_writes() -> Result {
     let (mut client, session, row) = fixture()?;
-    client.peer_mut().lose_reply = true;
+    client.peer_mut().reply_faults.lose_reply = true;
     let request = Request {
         target: Target::Session(session.clone()),
         form: row,
@@ -399,8 +418,8 @@ fn canonical_state_reconciles_a_committed_reply_and_blocks_stale_session_writes(
 #[test]
 fn missing_state_keeps_uncertainty_and_a_read_only_check_never_writes() -> Result {
     let (mut client, session, row) = fixture()?;
-    client.peer_mut().lose_reply = true;
-    client.peer_mut().fail_state_after_write = true;
+    client.peer_mut().reply_faults.lose_reply = true;
+    client.peer_mut().reply_faults.fail_state_after_write = true;
     let mut request = Request {
         target: Target::Session(session),
         form: row,
@@ -412,7 +431,7 @@ fn missing_state_keeps_uncertainty_and_a_read_only_check_never_writes() -> Resul
     request.decision = None;
     assert!(execute(&mut client, request.clone()).state.is_none());
     assert_eq!(client.peer_mut().writes, 1);
-    client.peer_mut().fail_state_after_write = false;
+    client.peer_mut().reply_faults.fail_state_after_write = false;
     assert_eq!(
         execute(&mut client, request).state,
         Some(FormState::Cancelled)
@@ -434,8 +453,8 @@ fn global_lost_reply_reads_recorded_state_without_replaying_or_claiming_live_del
     ));
     client.refresh_location_forms()?;
     assert_eq!(client.location_forms(), &[row.clone()]);
-    client.peer_mut().lose_reply = true;
-    client.peer_mut().fail_state_after_write = true;
+    client.peer_mut().reply_faults.lose_reply = true;
+    client.peer_mut().reply_faults.fail_state_after_write = true;
     let mut request = Request {
         target: Target::Location(location.clone()),
         form: row,
@@ -447,7 +466,7 @@ fn global_lost_reply_reads_recorded_state_without_replaying_or_claiming_live_del
     request.decision = None;
     assert!(execute(&mut client, request.clone()).state.is_none());
     assert_eq!(client.peer_mut().writes, 1);
-    client.peer_mut().fail_state_after_write = false;
+    client.peer_mut().reply_faults.fail_state_after_write = false;
     assert_eq!(
         execute(&mut client, request.clone()).state,
         Some(FormState::Cancelled)
@@ -561,7 +580,7 @@ fn only_a_matching_validation_receipt_allows_correction_without_replaying() -> R
         check.decision = None;
         assert!(!execute(&mut client, check).validation_refused);
         assert_eq!(client.peer_mut().writes, writes);
-        client.peer_mut().fail_state_after_write = true;
+        client.peer_mut().reply_faults.fail_state_after_write = true;
         // Clear the attempt counter only to let this fixture's next preflight read succeed.
         client.peer_mut().writes = 0;
         let reply = execute(&mut client, request);

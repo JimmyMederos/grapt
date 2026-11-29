@@ -239,7 +239,6 @@ impl Submissions {
         ))
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn advance_operator<C: Connection>(&mut self, client: &mut Client<C>) -> Option<String> {
         if self.command.is_some() {
             return None;
@@ -248,70 +247,10 @@ impl Submissions {
         let origin = held.origin;
         let mut done = held.done;
         if !done.keep_for(client.selected()) || held.location != client.form_location() {
-            let worktree =
-                grapt_client::composer_commands::argument(&done.text, "/worktree").is_some();
-            client.cancel_operator_request();
-            client.cancel_mcp_catalog();
-            done.consume = false;
-            done.view = None;
-            done.notice = if worktree {
-                format!(
-                    "Session or location changed; draft kept. {}",
-                    client.worktree_uncertainty()
-                )
-            } else {
-                "Session or location changed; operator result discarded; draft kept.".into()
-            };
-            if worktree {
-                // Keep the safety notice through publication's second fence;
-                // the old command still cannot consume or replace the draft.
-                done.session = client.selected().cloned();
-                done.replacement = None;
-                done.worktree_failure(client.worktree_request_details());
-            }
-            let notice = done.notice.clone();
-            self.command = Some((origin, done));
-            return Some(notice);
+            return Some(self.discard_operator(client, origin, done));
         }
         if client.mcp_content_pending() {
-            match client.poll_mcp_content() {
-                Ok(None) => {
-                    self.operator = Some(OperatorCommand { done, ..held });
-                    return None;
-                }
-                Ok(Some(content)) => {
-                    done.view = None;
-                    commands::mcp::complete(client, content, &mut done);
-                    if let Some(prompt) = done.prepared_prompt.take() {
-                        if matches!(client.launch_preset_ready(), Ok(false)) {
-                            self.hold(
-                                client,
-                                prompt,
-                                Some(done),
-                                false,
-                                Vec::new(),
-                                (false, origin),
-                            );
-                            return Some("Preparing MCP content for submission".into());
-                        }
-                        return Some(self.finish(
-                            client,
-                            prompt,
-                            Some(done),
-                            false,
-                            Vec::new(),
-                            (false, origin),
-                        ));
-                    }
-                }
-                Err(error) => {
-                    done.notice = error.to_string();
-                    done.view = Some(commands::View::Notice(done.notice.clone()));
-                }
-            }
-            let notice = done.notice.clone();
-            self.command = Some((origin, done));
-            return Some(notice);
+            return self.advance_mcp_content(client, OperatorCommand { done, ..held });
         }
         let side = client.side_question_pending();
         let worktree = client.worktree_pending();
@@ -390,6 +329,84 @@ impl Submissions {
                 } else {
                     done.view = Some(commands::View::Notice(done.notice.clone()));
                 }
+            }
+        }
+        let notice = done.notice.clone();
+        self.command = Some((origin, done));
+        Some(notice)
+    }
+
+    fn discard_operator<C: Connection>(
+        &mut self,
+        client: &mut Client<C>,
+        origin: CommandId,
+        mut done: commands::Completion,
+    ) -> String {
+        let worktree = grapt_client::composer_commands::argument(&done.text, "/worktree").is_some();
+        client.cancel_operator_request();
+        client.cancel_mcp_catalog();
+        done.consume = false;
+        done.view = None;
+        done.notice = if worktree {
+            format!(
+                "Session or location changed; draft kept. {}",
+                client.worktree_uncertainty()
+            )
+        } else {
+            "Session or location changed; operator result discarded; draft kept.".into()
+        };
+        if worktree {
+            // Keep the safety notice through publication's second fence;
+            // the old command still cannot consume or replace the draft.
+            done.session = client.selected().cloned();
+            done.replacement = None;
+            done.worktree_failure(client.worktree_request_details());
+        }
+        let notice = done.notice.clone();
+        self.command = Some((origin, done));
+        notice
+    }
+
+    fn advance_mcp_content<C: Connection>(
+        &mut self,
+        client: &mut Client<C>,
+        held: OperatorCommand,
+    ) -> Option<String> {
+        let origin = held.origin;
+        let mut done = held.done;
+        match client.poll_mcp_content() {
+            Ok(None) => {
+                self.operator = Some(OperatorCommand { done, ..held });
+                return None;
+            }
+            Ok(Some(content)) => {
+                done.view = None;
+                commands::mcp::complete(client, content, &mut done);
+                if let Some(prompt) = done.prepared_prompt.take() {
+                    if matches!(client.launch_preset_ready(), Ok(false)) {
+                        self.hold(
+                            client,
+                            prompt,
+                            Some(done),
+                            false,
+                            Vec::new(),
+                            (false, origin),
+                        );
+                        return Some("Preparing MCP content for submission".into());
+                    }
+                    return Some(self.finish(
+                        client,
+                        prompt,
+                        Some(done),
+                        false,
+                        Vec::new(),
+                        (false, origin),
+                    ));
+                }
+            }
+            Err(error) => {
+                done.notice = error.to_string();
+                done.view = Some(commands::View::Notice(done.notice.clone()));
             }
         }
         let notice = done.notice.clone();

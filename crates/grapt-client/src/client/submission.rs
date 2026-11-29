@@ -59,10 +59,10 @@ impl<C: Connection> Client<C> {
         origin: SubmissionOrigin,
     ) -> Result<(), ClientError> {
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
-        if self.undo_uncertain {
+        if self.undo.uncertain {
             return Err(ClientError::UndoUnconfirmed);
         }
-        self.undo_review_open = false;
+        self.undo.review_open = false;
         if self.rewind_uncertain.as_ref() == Some(&session) {
             return Err(ClientError::RewindUnconfirmed);
         }

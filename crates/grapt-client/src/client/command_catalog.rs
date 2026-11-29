@@ -2,8 +2,15 @@
 use super::*;
 use crate::wire::{CommandTemplate, FormLocation};
 
+#[derive(Debug, Default, PartialEq, Eq)]
+enum ReadPhase {
+    #[default]
+    Needed,
+    Reading,
+    Settled,
+}
+
 #[derive(Debug, Default)]
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
 pub(super) struct State {
     enabled: bool,
     hints: std::collections::BTreeSet<String>,
@@ -13,9 +20,8 @@ pub(super) struct State {
     rows: Vec<CommandTemplate>,
     session: Option<SessionWireId>,
     scope: Option<String>,
-    pending: bool,
     existing_forms: std::collections::BTreeSet<crate::wire::FormWireId>,
-    settled: bool,
+    phase: ReadPhase,
     note: Option<String>,
 }
 impl State {
@@ -23,7 +29,7 @@ impl State {
         self.scope.as_deref().is_none_or(|current| current == scope)
     }
     pub(super) fn in_flight(&self) -> bool {
-        self.pending
+        self.phase == ReadPhase::Reading
     }
 
     pub(super) fn reset(&mut self) {
@@ -32,9 +38,8 @@ impl State {
         self.scope = None;
         self.dirty = false;
         self.rows.clear();
-        self.pending = false;
         self.existing_forms.clear();
-        self.settled = false;
+        self.phase = ReadPhase::Needed;
         self.note = None;
     }
 }
@@ -57,10 +62,10 @@ impl<C: Connection> Client<C> {
         if !self.command_catalog.enabled || self.keep_commands_refused() {
             return false;
         }
-        if self.command_catalog.pending {
+        if self.command_catalog.in_flight() {
             self.command_catalog.dirty = true;
         } else {
-            self.command_catalog.settled = false;
+            self.command_catalog.phase = ReadPhase::Needed;
         }
         true
     }
@@ -100,7 +105,7 @@ impl<C: Connection> Client<C> {
     pub(super) fn commands_pending(&self) -> bool {
         self.command_catalog.enabled
             && self.form_location().is_some()
-            && (!self.command_catalog.settled
+            && (self.command_catalog.phase != ReadPhase::Settled
                 || (self.command_catalog.location != self.form_location()
                     || self.command_catalog.session != self.selected))
     }
@@ -108,7 +113,7 @@ impl<C: Connection> Client<C> {
         if self.keep_commands_refused() {
             return;
         }
-        if self.command_catalog.pending {
+        if self.command_catalog.in_flight() {
             self.connection.cancel_catalog();
         }
         self.command_catalog.reset();
@@ -133,22 +138,21 @@ impl<C: Connection> Client<C> {
     /// A refused service answers no command read: the catalog drops the rows
     /// it had, loaded or waiting, and settles saying why.
     pub(super) fn refuse_commands(&mut self, refusal: &str) {
-        if self.command_catalog.pending {
+        if self.command_catalog.in_flight() {
             self.connection.cancel_catalog();
         }
         self.command_catalog.location = self.form_location();
         self.command_catalog.session = self.selected.clone();
         self.command_catalog.rows.clear();
         self.command_catalog.dirty = false;
-        self.command_catalog.pending = false;
-        self.command_catalog.settled = true;
+        self.command_catalog.phase = ReadPhase::Settled;
         self.command_catalog.note = Some(format!("Commands unavailable: {refusal}"));
     }
 
     pub(super) fn advance_commands(&mut self) -> bool {
         if !self.command_catalog.enabled
             || self.catalog_pending()
-            || (self.catalog_refresh.reading_repository() && !self.command_catalog.pending)
+            || (self.catalog_refresh.reading_repository() && !self.command_catalog.in_flight())
         {
             return false;
         }
@@ -156,7 +160,7 @@ impl<C: Connection> Client<C> {
         let changed = self.command_catalog.location != location
             || self.command_catalog.session != self.selected;
         if changed {
-            if self.command_catalog.pending {
+            if self.command_catalog.in_flight() {
                 self.connection.cancel_catalog();
             }
             self.command_catalog.reset();
@@ -166,11 +170,11 @@ impl<C: Connection> Client<C> {
         let Some(location) = location else {
             return changed;
         };
-        if self.command_catalog.settled {
+        if self.command_catalog.phase == ReadPhase::Settled {
             return changed;
         }
         let result = (|| -> Result<Option<crate::wire::CommandCatalog>, ClientError> {
-            let response = if self.command_catalog.pending {
+            let response = if self.command_catalog.in_flight() {
                 self.connection.catalog_human_wait(
                     self.location_forms
                         .startup_wait(&location, &self.command_catalog.existing_forms),
@@ -206,7 +210,7 @@ impl<C: Connection> Client<C> {
         })();
         match result {
             Ok(None) => {
-                self.command_catalog.pending = true;
+                self.command_catalog.phase = ReadPhase::Reading;
                 let loading = "Commands loading…";
                 let changed = self.command_catalog.note.as_deref() != Some(loading);
                 self.command_catalog.note = Some(loading.into());
@@ -224,8 +228,11 @@ impl<C: Connection> Client<C> {
                 self.command_catalog.dirty = false;
                 self.command_catalog.rows = catalog.rows;
                 self.command_catalog.scope = catalog.scope;
-                self.command_catalog.pending = false;
-                self.command_catalog.settled = !dirty;
+                self.command_catalog.phase = if dirty {
+                    ReadPhase::Needed
+                } else {
+                    ReadPhase::Settled
+                };
                 self.command_catalog.note =
                     (!catalog.warnings.is_empty()).then(|| catalog.warnings.join("\n"));
                 true
@@ -233,8 +240,7 @@ impl<C: Connection> Client<C> {
             Err(error) => {
                 self.connection.cancel_catalog();
                 self.command_catalog.rows.clear();
-                self.command_catalog.pending = false;
-                self.command_catalog.settled = true;
+                self.command_catalog.phase = ReadPhase::Settled;
                 self.command_catalog.note =
                     Some(format!("Commands unavailable; /commands retries: {error}"));
                 true

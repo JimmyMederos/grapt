@@ -31,8 +31,10 @@ fn public_source_inventory_has_no_raw_reader_factory_or_prepare_escape() {
         std::fs::read_to_string(root.join(path))
             .unwrap_or_else(|error| panic!("step source {path} must be readable: {error}"))
     });
-    let supervisor = std::fs::read_to_string(root.join("src/supervisor.rs"))
-        .unwrap_or_else(|error| panic!("supervisor source must be readable: {error}"));
+    let supervisor_sources = ["src/supervisor.rs", "src/supervisor/attempt_loop.rs"].map(|path| {
+        std::fs::read_to_string(root.join(path))
+            .unwrap_or_else(|error| panic!("supervisor source {path} must be readable: {error}"))
+    });
     let owner = std::fs::read_to_string(root.join("src/physical_attempt_owner.rs"))
         .unwrap_or_else(|error| panic!("physical attempt owner source must be readable: {error}"));
     let admission = std::fs::read_to_string(root.join("src/attempt_admission.rs"))
@@ -41,7 +43,9 @@ fn public_source_inventory_has_no_raw_reader_factory_or_prepare_escape() {
         assert!(!step.contains("pub type ReaderFactory"));
         assert!(!step.contains("fn open("));
     }
-    assert!(!supervisor.contains("pub fn prepare<F"));
+    for supervisor in supervisor_sources {
+        assert!(!supervisor.contains("pub fn prepare<F"));
+    }
     assert!(!owner.contains("pub struct PrivateOpener"));
     assert!(!admission.contains("    pub fn admitted("));
 }

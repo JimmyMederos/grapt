@@ -95,21 +95,24 @@ fn expected_retained_turns(rows: usize, limit: usize) -> Vec<String> {
 /// The contract double behind a read lane that can HOLD a background read,
 /// and a frame queue a witness drives.
 #[derive(Debug)]
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
+
 struct HeldPeer {
     inner: ContractDouble,
     /// Hold every read on the lane.
     hold: bool,
-    /// Hold only continuations: older pages, never a newest page.
-    hold_older: bool,
-    /// Answer continuations with a body that is not a message page.
-    corrupt_older: bool,
+    older: OlderPages,
     held: Option<WireRequest>,
     cancels: usize,
     /// Newest-page reads, by either route.
     tail_reads: usize,
     closed: bool,
     frames: std::collections::VecDeque<FramePoll>,
+}
+
+#[derive(Debug, Default)]
+struct OlderPages {
+    hold: bool,
+    corrupt: bool,
 }
 
 fn continuation(request: &WireRequest) -> bool {
@@ -121,8 +124,7 @@ impl HeldPeer {
         Self {
             inner: ContractDouble::new(),
             hold: false,
-            hold_older: false,
-            corrupt_older: false,
+            older: OlderPages::default(),
             held: None,
             cancels: 0,
             tail_reads: 0,
@@ -201,7 +203,7 @@ impl HeldPeer {
         if request.operation() == Operation::MessageList {
             if !continuation(request) {
                 self.tail_reads += 1;
-            } else if self.corrupt_older {
+            } else if self.older.corrupt {
                 return Ok(crate::transport::WireResponse {
                     status: 200,
                     body: b"not a message page".to_vec(),
@@ -212,7 +214,7 @@ impl HeldPeer {
     }
 
     fn holds(&self, request: &WireRequest) -> bool {
-        self.hold || (self.hold_older && continuation(request))
+        self.hold || (self.older.hold && continuation(request))
     }
 }
 
@@ -781,7 +783,7 @@ fn a_reconnect_installs_the_tail_and_live_frames_flow_while_an_older_page_is_hel
 
     // The stream is cut; recovery re-reads the newest page on the lane, and
     // the older page behind it is held.
-    client.peer_mut().hold_older = true;
+    client.peer_mut().older.hold = true;
     client.peer_mut().frames.push_back(FramePoll::Closed);
     for _ in 0..3 {
         let Ok(_) = client.pump() else { panic!("pump") };
@@ -814,7 +816,7 @@ fn a_reconnect_installs_the_tail_and_live_frames_flow_while_an_older_page_is_hel
     );
     assert!(client.peer_mut().held.is_some(), "which is still held");
 
-    client.peer_mut().hold_older = false;
+    client.peer_mut().older.hold = false;
     pump_until_settled(&mut client);
     assert_eq!(client.older_history(), &OlderHistory::Complete);
     let mut expected = expected_turns(300, 300);
@@ -840,7 +842,7 @@ fn an_unreadable_older_page_fails_only_the_older_history() {
         panic!("reconcile")
     };
     let reads = client.peer_mut().tail_reads;
-    client.peer_mut().corrupt_older = true;
+    client.peer_mut().older.corrupt = true;
     client.peer_mut().frames.push_back(FramePoll::Closed);
     for _ in 0..20 {
         if let Err(error) = client.pump() {

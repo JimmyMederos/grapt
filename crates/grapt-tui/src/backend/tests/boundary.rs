@@ -39,7 +39,8 @@ fn transcript(stalled: bool) -> Result<String> {
         if !stalled {
             if let Some(update) = fixture.backend.take_update() {
                 let update = update.map_err(|failure| failure.message)?;
-                settled = update.completion.is_some() && update.observed_running == Some(false);
+                settled =
+                    update.completion.is_some() && update.activity.observed_running == Some(false);
                 install(&mut transcript, update);
                 built += 1;
             }
@@ -50,7 +51,7 @@ fn transcript(stalled: bool) -> Result<String> {
         let update = fixture
             .take()
             .map_err(|error| format!("stalled={stalled}: {error}"))?;
-        settled = update.completion.is_some() && update.observed_running == Some(false);
+        settled = update.completion.is_some() && update.activity.observed_running == Some(false);
         install(&mut transcript, update);
         built += 1;
         if settled {
@@ -88,7 +89,7 @@ fn install(
     transcript: &mut grapt_tui_transcript::transcript::Transcript,
     update: crate::backend::Update,
 ) {
-    transcript.update(update.reset, update.start, update.rows);
+    transcript.update(update.transcript.reset, update.start, update.rows);
     for (index, row) in update.patches {
         transcript.update(false, index, vec![row]);
     }
@@ -114,9 +115,9 @@ fn review_boundary_terminal_is_published_after_the_pending_view_without_another_
         .iter()
         .any(|row| row.text.contains("finished while UI")));
     let next = fixture.take_until(|update| {
-        update.completion.is_some() && update.observed_running == Some(false)
+        update.completion.is_some() && update.activity.observed_running == Some(false)
     })?;
-    assert_eq!(next.observed_running, Some(false));
+    assert_eq!(next.activity.observed_running, Some(false));
     assert_eq!(
         next.completion.as_ref().map(|(_, outcome)| outcome),
         Some(&grapt_client::Outcome::Succeeded)
@@ -141,7 +142,8 @@ fn review_boundary_idle_is_published_after_the_pending_view_without_another_fram
     let _ = fixture.take()?;
     assert_eq!(
         fixture
-            .take_until(|update| update.observed_running == Some(false))?
+            .take_until(|update| update.activity.observed_running == Some(false))?
+            .activity
             .observed_running,
         Some(false)
     );

@@ -2,7 +2,6 @@ use super::*;
 use crate::{AttemptOwner, CompactionContext};
 
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn scc_summary_shares_receipt_custody_without_reusing_attempt_ordinals(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let registry = ModelRegistry::install(catalog("scc-summary"));
@@ -57,14 +56,7 @@ async fn scc_summary_shares_receipt_custody_without_reusing_attempt_ordinals(
         }
     ));
     assert_eq!(harness.source.ledger().held(), 2);
-    {
-        let inbox = super::super::compaction::lock(&harness.inbox);
-        let receipt = inbox
-            .store()
-            .attempt_receipt(&summary.attempt, ceiling())?
-            .ok_or("missing summary receipt")?;
-        assert_eq!(receipt.receipt().ordinal().value(), 2);
-    }
+    assert_summary_receipt(&harness, &summary.attempt, 2)?;
     // The first call committed nothing, so ONE fallback call is admitted, at
     // the next receipt ordinal.
     let fallback = summary_planner.plan(harness.step, 3, context.generation)?;
@@ -72,15 +64,8 @@ async fn scc_summary_shares_receipt_custody_without_reusing_attempt_ordinals(
         .run(context.clone(), fallback, RecordingOwner::new())
         .await?;
     assert_eq!(harness.source.ledger().held(), 3);
-    {
-        let inbox = super::super::compaction::lock(&harness.inbox);
-        let receipt = inbox
-            .store()
-            .attempt_receipt(&fallback.attempt, ceiling())?
-            .ok_or("missing fallback receipt")?;
-        assert_eq!(receipt.receipt().ordinal().value(), 3);
-        assert_ne!(fallback.attempt, summary.attempt);
-    }
+    assert_summary_receipt(&harness, &fallback.attempt, 3)?;
+    assert_ne!(fallback.attempt, summary.attempt);
     // The SE fallback may need one repair, with its own receipt.
     let repair = summary_planner.plan(harness.step, 4, context.generation)?;
     let (_, repair) = port
@@ -107,13 +92,8 @@ async fn scc_summary_shares_receipt_custody_without_reusing_attempt_ordinals(
     {
         let entries = harness.source.ledger().lock();
         let rebuilt_id = &entries.last().ok_or("missing rebuilt custody")?.attempt;
-        let inbox = super::super::compaction::lock(&harness.inbox);
-        let receipt = inbox
-            .store()
-            .attempt_receipt(rebuilt_id, ceiling())?
-            .ok_or("missing rebuilt receipt")?;
-        // The next coding attempt follows the last summary call's receipt.
-        assert_eq!(receipt.receipt().ordinal().value(), 6);
+        // The rebuilt coding attempt follows the last summary receipt.
+        assert_summary_receipt(&harness, rebuilt_id, 6)?;
         assert_ne!(rebuilt_id, &summary.attempt);
         assert_ne!(rebuilt_id, &fallback.attempt);
         assert_ne!(rebuilt_id, &repair.attempt);
@@ -127,6 +107,20 @@ async fn scc_summary_shares_receipt_custody_without_reusing_attempt_ordinals(
     })?;
     assert_eq!(harness.source.ledger().held(), 0);
     assert!(receipt_row(&harness.inbox, &summary.attempt).is_none());
+    Ok(())
+}
+
+fn assert_summary_receipt(
+    harness: &Harness,
+    attempt: &PhysicalAttemptId,
+    ordinal: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let inbox = super::super::compaction::lock(&harness.inbox);
+    let receipt = inbox
+        .store()
+        .attempt_receipt(attempt, ceiling())?
+        .ok_or("missing summary receipt")?;
+    assert_eq!(receipt.receipt().ordinal().value(), ordinal);
     Ok(())
 }
 

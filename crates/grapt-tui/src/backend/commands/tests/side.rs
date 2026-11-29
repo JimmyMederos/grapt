@@ -60,7 +60,6 @@ fn completion(
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
 fn side_question_keeps_controls_live_and_discards_foreign_or_failed_answers() -> TestResult {
     let mut client = Client::new(
         SidePeer {
@@ -123,16 +122,24 @@ fn side_question_keeps_controls_live_and_discards_foreign_or_failed_answers() ->
         [serde_json::json!({"prompt":"why?"})]
     );
 
-    submissions.submit(&mut client, "/side refused".into(), false, CommandId::TEST);
+    assert_failed_side_requests(&mut client, &mut submissions)?;
+    Ok(())
+}
+
+fn assert_failed_side_requests(
+    client: &mut Client<SidePeer>,
+    submissions: &mut crate::backend::first_prompt::Submissions,
+) -> TestResult {
+    submissions.submit(client, "/side refused".into(), false, CommandId::TEST);
     client.peer_mut().reply = Some(WireResponse {
         status: 503,
         body: Vec::new(),
     });
-    assert!(submissions.advance(&mut client).is_some());
-    let failed = completion(&mut submissions).ok_or("failed completion")?;
+    assert!(submissions.advance(client).is_some());
+    let failed = completion(submissions).ok_or("failed completion")?;
     assert!(!failed.consume);
     assert!(matches!(failed.view, Some(View::Notice(message)) if message.contains("503")));
-    assert!(submissions.advance(&mut client).is_none());
+    assert!(submissions.advance(client).is_none());
     assert_eq!(
         client.peer_mut().requests.len(),
         2,
@@ -140,17 +147,12 @@ fn side_question_keeps_controls_live_and_discards_foreign_or_failed_answers() ->
     );
 
     client.peer_mut().canceled = false;
-    submissions.submit(
-        &mut client,
-        "/side old Session".into(),
-        false,
-        CommandId::TEST,
-    );
+    submissions.submit(client, "/side old Session".into(), false, CommandId::TEST);
     client.create_session()?;
     assert!(!client.side_question_pending());
     assert!(client.peer_mut().canceled);
-    assert!(submissions.advance(&mut client).is_some());
-    let changed = completion(&mut submissions).ok_or("changed completion")?;
+    assert!(submissions.advance(client).is_some());
+    let changed = completion(submissions).ok_or("changed completion")?;
     assert!(!changed.consume && changed.view.is_none());
     assert_eq!(client.peer_mut().requests.len(), 3);
     Ok(())

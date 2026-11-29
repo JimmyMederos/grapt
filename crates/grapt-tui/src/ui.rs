@@ -8,7 +8,6 @@ use ratatui::{
     Frame,
 };
 
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
 pub struct Ui {
     pub bindings: crate::keybindings::Bindings,
     pub chords: crate::keybindings::Matcher,
@@ -47,9 +46,7 @@ pub struct Ui {
     pub continuity_attention: Option<grapt_api::u3a::ContinuityAttentionInfo>,
     /// One neutral, self-clearing line for a live-event gap.
     pub gap_notice: crate::gap_notice::Notice,
-    /// The gap fact from the last backend update, so the tick loop can age
-    /// the notice without waiting for another update.
-    pub stream_gap: bool,
+    pub history: HistoryStatus,
     /// The connection from the last backend update, for the heartbeat.
     pub link: crate::ids::Link,
     /// The footer's heartbeat, re-read every UI pass from the backend's own
@@ -85,12 +82,18 @@ pub struct Ui {
     permission_status: String,
     pub permission_page: usize,
     pub navigation: crate::navigation::Navigation,
-    pub browsing: bool,
     pub composer_area: Rect,
     pub transcript_area: Rect,
     footer_area: Rect,
     pub(crate) scrollbar_area: Rect,
     pub(crate) scrollbar_grab: Option<crate::mouse::Grab>,
+}
+
+#[derive(Default)]
+pub struct HistoryStatus {
+    /// The last published gap, used to age the notice between backend updates.
+    pub stream_gap: bool,
+    pub browsing: bool,
 }
 
 impl Ui {
@@ -174,7 +177,7 @@ impl Ui {
             continuity_attention: None,
             mail_recovery: Default::default(),
             gap_notice: Default::default(),
-            stream_gap: false,
+            history: HistoryStatus::default(),
             link: crate::ids::Link::default(),
             heartbeat: String::new(),
             status: "Connecting…".into(),
@@ -205,7 +208,6 @@ impl Ui {
             permission_status: "Connecting…".into(),
             permission_page: 1,
             navigation: crate::navigation::Navigation::default(),
-            browsing: false,
             composer_area: Rect::default(),
             transcript_area: Rect::default(),
             footer_area: Rect::default(),
@@ -441,7 +443,7 @@ impl Ui {
             Some(grapt_client::projection::feedback::Feedback::Failed { .. })
         ) || self.pending.is_some()
             || self.running()
-            || self.browsing
+            || self.history.browsing
             || self.recall.searching()
             || self.launch.has_intent()
         {
@@ -577,7 +579,6 @@ impl Ui {
         self.draw_footer(frame, self.footer_area);
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn draw(&mut self, frame: &mut Frame<'_>) {
         let area = frame.area();
         let p = self.palette;
@@ -661,6 +662,18 @@ impl Ui {
             },
         );
         crate::chrome::header(frame, vertical[0], &self.title, p);
+        let permission_area = self.draw_conversation(frame, vertical, (composer_rows, cursor_row));
+        self.draw_overlays(frame, area, permission_area);
+    }
+
+    fn draw_conversation(
+        &mut self,
+        frame: &mut Frame<'_>,
+        vertical: [Rect; 5],
+        composer: (Vec<ratatui::text::Line<'static>>, usize),
+    ) -> Option<Rect> {
+        let p = self.palette;
+        let (composer_rows, cursor_row) = composer;
         let mut conversation = vertical[1];
         let permission_area = self.permission.as_ref().map(|ask| {
             let width = conversation.width.saturating_sub(4);
@@ -735,6 +748,11 @@ impl Ui {
             .draw(frame.buffer_mut(), vertical[3], &self.agents, p);
         self.footer_area = vertical[4];
         self.draw_footer(frame, vertical[4]);
+        permission_area
+    }
+
+    fn draw_overlays(&mut self, frame: &mut Frame<'_>, area: Rect, permission_area: Option<Rect>) {
+        let p = self.palette;
         if let Some(ask) = &self.permission {
             if self.permission_status != self.status {
                 if self.status != "Connected" {
@@ -795,7 +813,7 @@ impl Ui {
             && self.usage_pane.is_none()
         {
             if self.forms.input_band() {
-                self.forms.draw_ask(frame, vertical[2], p);
+                self.forms.draw_ask(frame, self.composer_area, p);
             } else {
                 self.forms.draw(frame, center(area, 94, 90), p);
             }

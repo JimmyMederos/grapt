@@ -5,7 +5,7 @@ use super::{commands, first_prompt, followups, Agent, CommandId, Link, Preview};
 use grapt_client::{wire::SessionWireId, PermissionAsk, Slice};
 
 #[derive(Debug)]
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
+
 pub struct Update {
     /// The Select command this view answers, when it answers one.
     pub selection: Option<CommandId>,
@@ -16,19 +16,11 @@ pub struct Update {
     pub form_location: Option<grapt_client::wire::FormLocation>,
     pub startup: crate::launch::Readiness,
     pub prompt_ready: bool,
-    pub reset: bool,
-    pub reconcile: bool,
+    pub transcript: TranscriptUpdate,
     pub selected: Option<SessionWireId>,
-    pub running: bool,
+    pub activity: ActivityUpdate,
     pub streamed_tokens: Option<usize>,
-    pub connected: bool,
-    /// The connection as the footer's heartbeat names it.
-    pub link: Link,
-    /// Unknown activity must not turn into a completion notification.
-    pub observed_running: Option<bool>,
-    /// The selected Session's running execution, which a stop key aims at.
-    pub execution: Option<grapt_client::wire::ExecutionWireId>,
-    pub compacting: bool,
+    pub connection: ConnectionUpdate,
     pub completion: Option<(grapt_client::wire::MessageWireId, grapt_client::Outcome)>,
     pub start: usize,
     pub rows: Vec<Slice>,
@@ -41,9 +33,6 @@ pub struct Update {
     pub mail_attention: Option<grapt_api::u3a::MailAttentionInfo>,
     pub continuity_attention: Option<grapt_api::u3a::ContinuityAttentionInfo>,
     pub status: String,
-    /// A live-event gap the client is recovering from; shown as one neutral
-    /// line that clears itself rather than folded into `status`.
-    pub stream_gap: bool,
     pub repository_status: Option<String>,
     pub feedback: Option<grapt_client::projection::feedback::Feedback>,
     pub failed_execution: Option<grapt_client::wire::ExecutionWireId>,
@@ -59,12 +48,36 @@ pub struct Update {
     /// Commands that could have moved the page, discarded by a quit: each
     /// settles its request without moving the view.
     pub navigation_dropped: Vec<CommandId>,
-    pub browsing: bool,
     pub model: Option<grapt_client::wire::ModelRow>,
     pub models: Option<Vec<grapt_client::wire::ModelRow>>,
     pub roster: Option<Vec<grapt_client::wire::AgentRow>>,
     /// Every command result settled since the last view, in order.
     pub outcomes: Vec<Settled>,
+}
+
+#[derive(Debug)]
+pub struct TranscriptUpdate {
+    pub reset: bool,
+    pub reconcile: bool,
+    pub browsing: bool,
+}
+
+#[derive(Debug)]
+pub struct ActivityUpdate {
+    pub running: bool,
+    /// Unknown activity must not turn into a completion notification.
+    pub observed_running: Option<bool>,
+    /// The selected Session's running execution, which a stop key aims at.
+    pub execution: Option<grapt_client::wire::ExecutionWireId>,
+    pub compacting: bool,
+}
+
+#[derive(Debug)]
+pub struct ConnectionUpdate {
+    pub connected: bool,
+    pub link: Link,
+    /// The client raised a live-event gap that its durable baseline has yet to heal.
+    pub stream_gap: bool,
 }
 
 #[derive(Debug)]

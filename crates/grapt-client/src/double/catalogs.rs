@@ -1,6 +1,11 @@
 //! Read-only project catalogs and workspace snapshots in the contract double.
 //! All location resolution and producer state remain on ContractDouble.
-use super::*;
+use super::{ContractDouble, Fault};
+use crate::{
+    contract::Operation,
+    transport::{TransportError, WireRequest, WireResponse},
+    wire::Spelled,
+};
 
 impl ContractDouble {
     pub(super) fn catalog_route(
@@ -100,6 +105,117 @@ impl ContractDouble {
                 }
             }
             _ => Err(TransportError::NotConnected),
+        }
+    }
+
+    pub(super) fn command_route(
+        &mut self,
+        request: &WireRequest,
+    ) -> Result<WireResponse, TransportError> {
+        let Some(project) = self.located(request) else {
+            return Ok(WireResponse {
+                status: 400,
+                body: Vec::new(),
+            });
+        };
+        Self::ok(
+            serde_json::json!({"location": serde_json::json!({"directory":project.worktree,"project":{"id":project.id.spelled(),"directory":project.worktree}}), "data": []}),
+        )
+    }
+
+    pub(super) fn provider_route(
+        &mut self,
+        request: &WireRequest,
+    ) -> Result<WireResponse, TransportError> {
+        let Some(project) = self.located(request) else {
+            return Ok(WireResponse {
+                status: 400,
+                body: Vec::new(),
+            });
+        };
+        Self::ok(
+            serde_json::json!({"location": serde_json::json!({"directory":project.worktree,"project":{"id":project.id.spelled(),"directory":project.worktree}}), "data": [
+                {"id":"double", "name":"Double", "package":"builtin:double", "settings":{"account":"account-primary"}},
+                {"id":"other", "name":"Other", "package":"builtin:double", "settings":{"account":"account-secondary"}}
+            ]}),
+        )
+    }
+
+    pub(super) fn mcp_route(
+        &mut self,
+        request: &WireRequest,
+    ) -> Result<WireResponse, TransportError> {
+        if self.fault == Fault::McpUnavailable {
+            return Ok(WireResponse {
+                status: 400,
+                body: Vec::new(),
+            });
+        }
+        // Every list request observed, the ones that fail location
+        // resolution below included: the witness arms the bare 400
+        // from the read past a count.
+        self.mcp_list_reads += 1;
+        let Some(project) = self.located(request) else {
+            return Ok(WireResponse {
+                status: 400,
+                body: Vec::new(),
+            });
+        };
+        // The unreadable config: the bare 400 with no body, named for
+        // this project's worktree, or armed for the reads past a
+        // count on any project.
+        if self.mcp_unavailable.contains(&project.worktree)
+            || (self.mcp_fail_after_reads > 0 && self.mcp_list_reads > self.mcp_fail_after_reads)
+        {
+            return Ok(WireResponse {
+                status: 400,
+                body: Vec::new(),
+            });
+        }
+        // The refused-config shape: the 400 body is the frozen
+        // InvalidRequestError, and its message — which the product
+        // spells with the faulting file's name — is the whole
+        // answer. A 500 here would mean this double could not spell
+        // the one body it was asked for.
+        if let Some(message) = &self.mcp_refusal {
+            return match crate::wire::encode_invalid_request(message) {
+                Ok(body) => Ok(WireResponse { status: 400, body }),
+                Err(_) => Ok(WireResponse {
+                    status: 500,
+                    body: Vec::new(),
+                }),
+            };
+        }
+        let encoded = if request.operation() == Operation::McpInspect {
+            let mut rows = self.mcp_servers.clone();
+            for row in &mut rows {
+                row.tools = Some(
+                    if matches!(row.status, crate::wire::McpServerStatus::Connected) {
+                        vec![
+                            crate::wire::McpToolRow {
+                                name: format!("{}_query", row.name),
+                                omission: None,
+                            },
+                            crate::wire::McpToolRow {
+                                name: format!("{}_withheld", row.name),
+                                omission: Some("built-in name collision".to_owned()),
+                            },
+                        ]
+                    } else {
+                        Vec::new()
+                    },
+                );
+            }
+            crate::wire::encode_mcp_inspection(project, &rows)
+        } else {
+            crate::wire::encode_mcp_servers(project, &self.mcp_servers)
+        };
+        match encoded {
+            Ok(body) => Ok(WireResponse { status: 200, body }),
+            Err(_) => Ok(WireResponse {
+                status: 500,
+                body: Vec::new(),
+            }),
         }
     }
 }

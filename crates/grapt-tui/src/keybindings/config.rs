@@ -64,7 +64,7 @@ pub(super) fn load(root: &Path) -> Result<Bindings, String> {
     }
     parse(&text).map_err(|e| format!("Invalid native TUI settings {}: {e}", path.display()))
 }
-#[expect(clippy::too_many_lines, reason = "legacy")]
+
 pub(super) fn parse(text: &str) -> Result<Bindings, String> {
     let settings: Settings = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let raw = settings.keybindings;
@@ -103,52 +103,7 @@ pub(super) fn parse(text: &str) -> Result<Bindings, String> {
     }
     let explicit: BTreeSet<_> = raw.bindings.keys().cloned().collect();
     for (name, value) in raw.bindings {
-        let action = crate::action_spec::SPECS
-            .iter()
-            .find(|spec| spec.action.id() == name)
-            .map(|spec| spec.action)
-            .ok_or_else(|| format!("Unknown native action {name}"))?;
-        if action == Action::Connect {
-            return Err("Ctrl+A is fixed as Connect; remove the connect override".into());
-        }
-        bindings.rows.retain(|row| row.action != action);
-        for text in value.alternatives()? {
-            let text = text.replace("<leader>", "leader ");
-            if text.len() > 128 {
-                return Err("A binding may contain at most 128 bytes".into());
-            }
-            let parts: Vec<_> = text.split_whitespace().take(3).collect();
-            let (first, then) = match parts.as_slice() {
-                ["leader", then] => (
-                    leader.ok_or("A leader binding requires an enabled leader")?,
-                    Some(Stroke::parse(then)?),
-                ),
-                [first] => (Stroke::parse(first)?, None),
-                [first, then] => (Stroke::parse(first)?, Some(Stroke::parse(then)?)),
-                _ => {
-                    return Err(
-                        "Use one key or a two-key chord, such as ctrl-x p or leader p".into(),
-                    )
-                }
-            };
-            if !first.prefix_allowed() || first.reserved() || then.is_some_and(Stroke::reserved) {
-                return Err("Action shortcuts start with Ctrl, Alt or a function key; Ctrl+A and Ctrl+C are reserved".into());
-            }
-            if then.is_some_and(Stroke::cancels_chord) {
-                return Err("Esc cancels a chord; choose another completion key".into());
-            }
-            if !bindings
-                .rows
-                .iter()
-                .any(|row| row.action == action && row.first == first && row.then == then)
-            {
-                bindings.rows.push(Binding {
-                    action,
-                    first,
-                    then,
-                });
-            }
-        }
+        apply_override(&mut bindings, leader, &name, value)?;
     }
     // New slot defaults must not invalidate an existing custom shortcut.
     let shadowed: Vec<_> = bindings
@@ -179,4 +134,55 @@ pub(super) fn parse(text: &str) -> Result<Bindings, String> {
         }
     }
     Ok(bindings)
+}
+
+fn apply_override(
+    bindings: &mut Bindings,
+    leader: Option<Stroke>,
+    name: &str,
+    value: Value,
+) -> Result<(), String> {
+    let action = crate::action_spec::SPECS
+        .iter()
+        .find(|spec| spec.action.id() == name)
+        .map(|spec| spec.action)
+        .ok_or_else(|| format!("Unknown native action {name}"))?;
+    if action == Action::Connect {
+        return Err("Ctrl+A is fixed as Connect; remove the connect override".into());
+    }
+    bindings.rows.retain(|row| row.action != action);
+    for text in value.alternatives()? {
+        let text = text.replace("<leader>", "leader ");
+        if text.len() > 128 {
+            return Err("A binding may contain at most 128 bytes".into());
+        }
+        let parts: Vec<_> = text.split_whitespace().take(3).collect();
+        let (first, then) = match parts.as_slice() {
+            ["leader", then] => (
+                leader.ok_or("A leader binding requires an enabled leader")?,
+                Some(Stroke::parse(then)?),
+            ),
+            [first] => (Stroke::parse(first)?, None),
+            [first, then] => (Stroke::parse(first)?, Some(Stroke::parse(then)?)),
+            _ => return Err("Use one key or a two-key chord, such as ctrl-x p or leader p".into()),
+        };
+        if !first.prefix_allowed() || first.reserved() || then.is_some_and(Stroke::reserved) {
+            return Err("Action shortcuts start with Ctrl, Alt or a function key; Ctrl+A and Ctrl+C are reserved".into());
+        }
+        if then.is_some_and(Stroke::cancels_chord) {
+            return Err("Esc cancels a chord; choose another completion key".into());
+        }
+        if !bindings
+            .rows
+            .iter()
+            .any(|row| row.action == action && row.first == first && row.then == then)
+        {
+            bindings.rows.push(Binding {
+                action,
+                first,
+                then,
+            });
+        }
+    }
+    Ok(())
 }

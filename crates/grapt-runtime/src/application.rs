@@ -422,7 +422,6 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
         outcome
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     async fn run_step(
         &mut self,
         policy: StepPolicy,
@@ -453,30 +452,7 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
             }
         }
 
-        // Reload projected history BEFORE the durable continuation: the
-        // previous Step's tool terminals and any input promoted since this
-        // chain loaded are model-visible facts, and a Step built from history
-        // that predates them would ask the model to answer with them hidden.
-        if chain.steps_run > 0 || chain.joined_since_load {
-            let previous = chain.history.generation();
-            let reloaded = chain.history.reload().map_err(|error| {
-                failure(format!(
-                    "history reload before step {index} failed: {}",
-                    error.reason
-                ))
-            })?;
-            // A generation that stood still means the reload did not deliver
-            // the facts this Step depends on. Continuing anyway would re-ask
-            // the model with the same history and could loop.
-            if reloaded <= previous {
-                return Err(failure(format!(
-                    "history reload before step {index} returned generation {} which does not advance past {}",
-                    reloaded.value(),
-                    previous.value()
-                )));
-            }
-            chain.joined_since_load = false;
-        }
+        Self::reload_step_history(chain, index, failure)?;
 
         // Only opt-in caps stop a chain: an input's or agent's step maximum,
         // and an allowance a caller composed (spent per Step, reset per input).
@@ -555,50 +531,56 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
         chain.next_step = index.saturating_add(1);
         chain.attempts.output_continuation(false);
 
-        match report.result {
-            // The provider's finish reason is normalized into the typed
-            // disposition BEFORE it routes anything. The old `finish ==
-            // ToolCalls` test made every other finish — including a truncated
-            // stream — fall into the same `Idle` bucket as a clean completion.
-            StepResult::Ended { finish } => match finish.normalize() {
-                NormalizedFinish::Completed {
-                    completion: ProviderCompletionDisposition::AssertedContinue,
-                } => {
-                    // The model asked for tools and the supervisor settled
-                    // them. Feeding the results back is a new Step, taken after
-                    // the coordinator has had its boundary.
-                    Ok(RunOutcome::Continue)
-                }
-                // The model asserted it was done. That ends the owned Step
-                // chain and nothing more: it does not settle an objective.
-                NormalizedFinish::Completed {
-                    completion: ProviderCompletionDisposition::AssertedComplete,
-                } => Ok(RunOutcome::Idle),
-                // The provider said nothing about why it stopped. The fallback
-                // is "no unsettled work", which is the same disposition-free
-                // reading the code had before typing — kept deliberately.
-                NormalizedFinish::Completed {
-                    completion: ProviderCompletionDisposition::Unstated,
-                } => Ok(RunOutcome::Idle),
-                // Retain the partial answer, then pass through the coordinator's
-                // ordinary boundary before another Step. Each physical attempt,
-                // including retries and compaction, keeps its existing receipts.
-                NormalizedFinish::Completed {
-                    completion: ProviderCompletionDisposition::Truncated,
-                } => {
-                    if !chain.attempts.output_continuation(true) {
-                        return Err(failure(format!(
-                            "step {index} was truncated at the provider output ceiling; \
-                             this source cannot retain and continue the partial answer"
-                        )));
-                    }
-                    Ok(RunOutcome::Continue)
-                }
-                // A finish that is failure-shaped rather than a disposition.
-                NormalizedFinish::Failed { class } => Err(failure(format!(
-                    "step {index} finished with a provider failure: {class:?}"
-                ))),
-            },
+        Self::route_step_result(&mut chain.attempts, &session, index, report.result)
+    }
+
+    fn reload_step_history(
+        chain: &mut ActiveChain<L>,
+        index: u32,
+        failure: impl Fn(String) -> CoordinatorError,
+    ) -> Result<(), CoordinatorError> {
+        // Reload projected history BEFORE the durable continuation: the
+        // previous Step's tool terminals and any input promoted since this
+        // chain loaded are model-visible facts, and a Step built from history
+        // that predates them would ask the model to answer with them hidden.
+        if chain.steps_run > 0 || chain.joined_since_load {
+            let previous = chain.history.generation();
+            let reloaded = chain.history.reload().map_err(|error| {
+                failure(format!(
+                    "history reload before step {index} failed: {}",
+                    error.reason
+                ))
+            })?;
+            // A generation that stood still means the reload did not deliver
+            // the facts this Step depends on. Continuing anyway would re-ask
+            // the model with the same history and could loop.
+            if reloaded <= previous {
+                return Err(failure(format!(
+                    "history reload before step {index} returned generation {} which does not advance past {}",
+                    reloaded.value(),
+                    previous.value()
+                )));
+            }
+            chain.joined_since_load = false;
+        }
+
+        Ok(())
+    }
+
+    fn route_step_result(
+        attempts: &mut L::Attempts,
+        session: &SessionId,
+        index: u32,
+        result: StepResult,
+    ) -> Result<RunOutcome, CoordinatorError> {
+        let failure = |reason: String| CoordinatorError::Run {
+            session: session.as_str().to_owned(),
+            reason,
+        };
+        match result {
+            StepResult::Ended { finish } => {
+                Self::route_step_finish(attempts, index, finish, failure)
+            }
             // The user stopped the chain: no retry, no further promotion, and
             // not an error — the Step terminal is already durable. This is a
             // typed match on the reason the driver wrote, so a watchdog stall
@@ -680,6 +662,53 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
                     _ => failure(reason),
                 })
             }
+        }
+    }
+
+    fn route_step_finish(
+        attempts: &mut L::Attempts,
+        index: u32,
+        finish: grapt_provider::FinishReason,
+        failure: impl Fn(String) -> CoordinatorError,
+    ) -> Result<RunOutcome, CoordinatorError> {
+        match finish.normalize() {
+            NormalizedFinish::Completed {
+                completion: ProviderCompletionDisposition::AssertedContinue,
+            } => {
+                // The model asked for tools and the supervisor settled
+                // them. Feeding the results back is a new Step, taken after
+                // the coordinator has had its boundary.
+                Ok(RunOutcome::Continue)
+            }
+            // The model asserted it was done. That ends the owned Step
+            // chain and nothing more: it does not settle an objective.
+            NormalizedFinish::Completed {
+                completion: ProviderCompletionDisposition::AssertedComplete,
+            } => Ok(RunOutcome::Idle),
+            // The provider said nothing about why it stopped. The fallback
+            // is "no unsettled work", which is the same disposition-free
+            // reading the code had before typing — kept deliberately.
+            NormalizedFinish::Completed {
+                completion: ProviderCompletionDisposition::Unstated,
+            } => Ok(RunOutcome::Idle),
+            // Retain the partial answer, then pass through the coordinator's
+            // ordinary boundary before another Step. Each physical attempt,
+            // including retries and compaction, keeps its existing receipts.
+            NormalizedFinish::Completed {
+                completion: ProviderCompletionDisposition::Truncated,
+            } => {
+                if !attempts.output_continuation(true) {
+                    return Err(failure(format!(
+                        "step {index} was truncated at the provider output ceiling; \
+                     this source cannot retain and continue the partial answer"
+                    )));
+                }
+                Ok(RunOutcome::Continue)
+            }
+            // A finish that is failure-shaped rather than a disposition.
+            NormalizedFinish::Failed { class } => Err(failure(format!(
+                "step {index} finished with a provider failure: {class:?}"
+            ))),
         }
     }
 }

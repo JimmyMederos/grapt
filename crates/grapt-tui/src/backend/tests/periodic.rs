@@ -7,7 +7,7 @@ fn install(
     transcript: &mut grapt_tui_transcript::transcript::Transcript,
     update: crate::backend::Update,
 ) {
-    transcript.update(update.reset, update.start, update.rows);
+    transcript.update(update.transcript.reset, update.start, update.rows);
     for (index, row) in update.patches {
         transcript.update(false, index, vec![row]);
     }
@@ -134,7 +134,7 @@ fn held_stream(operation: Operation, hold: Duration, calls: usize) -> Result {
         fixture.frame(frame)?;
     }
     fixture.take_until(|update| {
-        update.observed_running == Some(false) && update.completion.is_some()
+        update.activity.observed_running == Some(false) && update.completion.is_some()
     })?;
     Ok(())
 }

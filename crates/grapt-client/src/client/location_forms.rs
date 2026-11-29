@@ -52,7 +52,7 @@ impl<C: Connection> Client<C> {
     /// Coalesced read hint from the location-scoped form feed or attachment.
     /// The caller still obtains every displayed row from the ordinary list.
     pub fn take_location_form_refresh(&mut self) -> bool {
-        std::mem::take(&mut self.location_forms_dirty)
+        std::mem::take(&mut self.reads.forms.location_dirty)
     }
 
     pub fn form_location(&self) -> Option<FormLocation> {

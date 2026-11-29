@@ -9,7 +9,7 @@ pub(super) struct RowSync {
     mutable: BTreeMap<usize, Slice>,
 }
 
-pub(super) struct Delta {
+pub(super) struct RowChanges {
     pub reset: bool,
     pub start: usize,
     pub rows: Vec<Slice>,
@@ -17,7 +17,7 @@ pub(super) struct Delta {
 }
 
 impl RowSync {
-    pub fn diff(&mut self, rows: &[Slice], reset: bool) -> Delta {
+    pub fn diff(&mut self, rows: &[Slice], reset: bool) -> RowChanges {
         let front = rows.first().map(|row| row.ordinal);
         let reset = reset || rows.len() < self.sent || front != self.front;
         let start = if reset {
@@ -49,7 +49,7 @@ impl RowSync {
         }
         self.sent = rows.len();
         self.front = front;
-        Delta {
+        RowChanges {
             reset,
             start,
             rows: rows.get(start..).unwrap_or_default().to_vec(),

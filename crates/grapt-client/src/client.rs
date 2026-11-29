@@ -259,15 +259,49 @@ pub enum ClientError {
     Wire(#[from] crate::wire::WireError),
 }
 
+#[derive(Debug, Default)]
+struct ReadWork {
+    /// The open asks need a fresh read.
+    permissions_stale: bool,
+    forms: FormReads,
+    mcp_refresh_needed: bool,
+    /// A gateway directory offer's read is in flight on the read lane.
+    directory_offer: bool,
+}
+
+#[derive(Debug)]
+struct FormReads {
+    location_dirty: bool,
+    session_dirty: bool,
+    /// Fences off-loop answers against hints raised after their request.
+    session_hints: u64,
+}
+
+impl Default for FormReads {
+    fn default() -> Self {
+        Self {
+            location_dirty: true,
+            session_dirty: true,
+            session_hints: 0,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct UndoState {
+    uncertain: bool,
+    review_open: bool,
+    preview: Option<crate::wire::UndoSelection>,
+}
+
 /// The controller.
 #[derive(Debug)]
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
 pub struct Client<C: Connection> {
     connection: C,
     bounds: Bounds,
     cursor: DurableCursor,
     recovery: recovery::Recovery,
-    tool_refresh: Option<tool_refresh::Walk>,
+    tool_refresh: Option<tool_refresh_walk::Walk>,
     activity: BTreeMap<SessionWireId, activity::Observation>,
     observations: BTreeMap<SessionWireId, observation::Presented>,
     history_window: Option<paged_history::Window>,
@@ -281,8 +315,7 @@ pub struct Client<C: Connection> {
     sessions: Vec<SessionSummary>,
     catalog_reach: CatalogReach,
     permissions: Vec<PermissionAsk>,
-    /// The open asks need a fresh read: see `take_permission_refresh`.
-    permissions_stale: bool,
+    reads: ReadWork,
     /// Bumped by every acknowledged close, rename, create, reply or cancel, so
     /// an off-loop snapshot issued before it is never applied over it.
     acknowledged: u64,
@@ -315,16 +348,10 @@ pub struct Client<C: Connection> {
     /// open would attribute another session's question to this transcript.
     forms: Vec<crate::wire::FormRow>,
     location_forms: location_forms::Retained,
-    location_forms_dirty: bool,
-    session_forms_dirty: bool,
-    /// Counts every raise of `session_forms_dirty`, so an off-loop answer
-    /// clears only the hints no newer than its own request.
-    session_form_hints: u64,
     /// The configured MCP servers for the selected project, once read.
     mcp_servers: Vec<crate::wire::McpServerRow>,
     mcp_watches: Vec<grapt_api::u3a::McpResourceWatchDto>,
     mcp_watch_owner: Option<(Option<SessionWireId>, crate::wire::FormLocation)>,
-    mcp_refresh_needed: bool,
     /// Config refusal or native inspection read failure, shown instead of rows.
     mcp_refusal: Option<String>,
     mcp_login: Option<mcp_auth::PendingLogin>,
@@ -345,8 +372,6 @@ pub struct Client<C: Connection> {
     /// The resume frontier, the retained suffix after it, and what a cut
     /// holds aside until the next stream's first frame answers.
     resume: resume::Resume,
-    /// A gateway directory offer's read is in flight on the read lane.
-    directory_offer: bool,
     positions: snapshot::Positions,
     worktree: worktree::State,
     claude_plugin: claude_plugin::State,
@@ -361,9 +386,7 @@ pub struct Client<C: Connection> {
     /// User rows appended by live promotion since selecting this session.
     promoted_inputs: std::collections::VecDeque<crate::wire::MessageWireId>,
     rewind_uncertain: Option<SessionWireId>,
-    undo_uncertain: bool,
-    undo_review_open: bool,
-    undo_preview: Option<crate::wire::UndoSelection>,
+    undo: UndoState,
     sandbox_worktree_config_preview: Option<sandbox_worktree_config::Preview>,
     /// Set when a submission's reply was lost and the session showed it.
     recovered: bool,
@@ -390,7 +413,7 @@ impl<C: Connection> Client<C> {
             sessions: Vec::new(),
             catalog_reach: CatalogReach::Read,
             permissions: Vec::new(),
-            permissions_stale: false,
+            reads: ReadWork::default(),
             acknowledged: 0,
             grants: grants::State::default(),
             selected: None,
@@ -406,13 +429,9 @@ impl<C: Connection> Client<C> {
             default_model: None,
             forms: Vec::new(),
             location_forms: location_forms::Retained::default(),
-            location_forms_dirty: true,
-            session_forms_dirty: true,
-            session_form_hints: 0,
             mcp_servers: Vec::new(),
             mcp_watches: Vec::new(),
             mcp_watch_owner: None,
-            mcp_refresh_needed: false,
             mcp_refusal: None,
             mcp_login: None,
             mcp_approval: None,
@@ -422,7 +441,6 @@ impl<C: Connection> Client<C> {
             service_stop_notice: None,
             gap_recovery_pending: false,
             resume: resume::Resume::default(),
-            directory_offer: false,
             positions: snapshot::Positions::default(),
             worktree: worktree::State::default(),
             claude_plugin: claude_plugin::State::default(),
@@ -436,9 +454,7 @@ impl<C: Connection> Client<C> {
             pending: BTreeMap::new(),
             promoted_inputs: std::collections::VecDeque::new(),
             rewind_uncertain: None,
-            undo_uncertain: false,
-            undo_review_open: false,
-            undo_preview: None,
+            undo: UndoState::default(),
             sandbox_worktree_config_preview: None,
             recovered: false,
             preset: crate::preset::State::default(),
@@ -924,6 +940,7 @@ pub use activity::SessionActivity;
 mod streaming;
 mod submission;
 mod tool_refresh;
+mod tool_refresh_walk;
 pub use recovery::{ConnectionStatus, RECONNECT_RETRY_MAX};
 
 mod effort;

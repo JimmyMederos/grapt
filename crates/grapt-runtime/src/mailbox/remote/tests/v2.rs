@@ -392,13 +392,19 @@ async fn nmv2_partial_recovery_budget_yields_without_losing_its_prefix() -> Resu
         .recover_progress(&signal, 64, 262144, &mut slice)
         .await?;
     let retained = owner.progress_after;
-    assert_eq!(owner.checkpoint_candidate.as_ref(), Some(first.cursor()));
-    assert!(!owner.recovery_done);
+    assert_eq!(
+        owner.recovery.checkpoint_candidate.as_ref(),
+        Some(first.cursor())
+    );
+    assert!(!owner.recovery.done);
     // Only the unused tail is too small. Yield with both coordinates intact.
     owner.recover_progress(&signal, 64, 1, &mut slice).await?;
     assert_eq!(owner.progress_after, retained);
-    assert_eq!(owner.checkpoint_candidate.as_ref(), Some(first.cursor()));
-    assert!(!owner.recovery_done);
+    assert_eq!(
+        owner.recovery.checkpoint_candidate.as_ref(),
+        Some(first.cursor())
+    );
+    assert!(!owner.recovery.done);
     assert_eq!(
         slice.pages,
         owner.limits().max_pages_per_runtime_slice().get()
@@ -407,8 +413,11 @@ async fn nmv2_partial_recovery_budget_yields_without_losing_its_prefix() -> Resu
     owner
         .recover_progress(&signal, 64, 262144, &mut fresh)
         .await?;
-    assert!(owner.recovery_done);
-    assert_eq!(owner.checkpoint_candidate.as_ref(), Some(second.cursor()));
+    assert!(owner.recovery.done);
+    assert_eq!(
+        owner.recovery.checkpoint_candidate.as_ref(),
+        Some(second.cursor())
+    );
     assert_eq!(owner.recorded_integrity_gaps(), 2);
     assert_eq!(counts(&inbox)?, (0, 2));
     assert!(owner.port.calls().is_empty());
@@ -416,7 +425,6 @@ async fn nmv2_partial_recovery_budget_yields_without_losing_its_prefix() -> Resu
 }
 
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn nmv2_auxiliary_budget_preserves_partial_prefix_and_fresh_refusal() -> ResultTest {
     use grapt_store::mailbox::remote::progress::RecordMailPage;
     let inbox = new_inbox()?;
@@ -432,16 +440,7 @@ async fn nmv2_auxiliary_budget_preserves_partial_prefix_and_fresh_refusal() -> R
         let mut held = inbox.lock().map_err(|_| "inbox")?;
         let store = held.store_mut();
         store.prepare_remote_mail_progress(&scope, MailTransportVersion::V2)?;
-        store.record_remote_mail_page(RecordMailPage {
-            scope: &scope,
-            protocol: MailTransportVersion::V2,
-            previous: None,
-            checkpoint: gap.cursor(),
-            messages: &[],
-            gaps: std::slice::from_ref(&gap),
-            decode_failures: &[],
-            created_ms: 17,
-        })?;
+        record_auxiliary_gap(store, &scope, &gap)?;
         let mut original = store.record_remote_mail_page(RecordMailPage {
             scope: &scope,
             protocol: MailTransportVersion::V2,
@@ -463,24 +462,7 @@ async fn nmv2_auxiliary_budget_preserves_partial_prefix_and_fresh_refusal() -> R
             created_ms: 17,
         })?);
         acks = original;
-        let gap_page = store
-            .remote_mail_progress_page(&scope, MailTransportVersion::V2, None, 64, 262144)?
-            .ok_or("gap")?;
-        let page = store
-            .remote_mail_progress_page(
-                &scope,
-                MailTransportVersion::V2,
-                Some(gap_page.recorded.seq),
-                64,
-                262144,
-            )?
-            .ok_or("old")?;
-        let original = usize::try_from(store.connection().query_row::<i64, _, _>(
-            "SELECT length(record_bytes) FROM mailbox_message WHERE supersedes IS NULL",
-            [],
-            |r| r.get(0),
-        )?)?;
-        short_budget = serde_json::to_vec(&page.recorded.data)?.len() + original;
+        short_budget = auxiliary_prefix_budget(store, &scope)?;
     }
     let mut owner = owner(
         inbox.clone(),
@@ -502,7 +484,10 @@ async fn nmv2_auxiliary_budget_preserves_partial_prefix_and_fresh_refusal() -> R
         .recover_progress(&signal, 64, short_budget, &mut partial)
         .await?;
     assert_eq!(owner.progress_after, position);
-    assert_eq!(owner.checkpoint_candidate.as_ref(), Some(gap.cursor()));
+    assert_eq!(
+        owner.recovery.checkpoint_candidate.as_ref(),
+        Some(gap.cursor())
+    );
     assert_eq!(
         partial.pages,
         owner.limits().max_pages_per_runtime_slice().get()
@@ -515,25 +500,68 @@ async fn nmv2_auxiliary_budget_preserves_partial_prefix_and_fresh_refusal() -> R
         Err(RemoteMailboxError::SliceTooSmall)
     ));
     assert_eq!(owner.progress_after, position);
-    assert!(!owner.recovery_done);
+    assert!(!owner.recovery.done);
     owner
         .recover_progress(&signal, 64, 262144, &mut fresh)
         .await?;
     assert!(fresh.charged_bytes > short_budget + 60000);
     assert_eq!(
-        owner.checkpoint_candidate.as_ref(),
+        owner.recovery.checkpoint_candidate.as_ref(),
         Some(&old.source_cursor)
     );
     owner
         .recover_progress(&signal, 64, 262144, &mut fresh)
         .await?;
-    assert!(owner.recovery_done);
+    assert!(owner.recovery.done);
     assert_eq!(
-        owner.checkpoint_candidate.as_ref(),
+        owner.recovery.checkpoint_candidate.as_ref(),
         Some(&successor.source_cursor)
     );
     assert_eq!(counts(&inbox)?, (2, 3));
     Ok(())
+}
+
+fn record_auxiliary_gap(
+    store: &mut EventStore,
+    scope: &RemoteMailboxScope,
+    gap: &RefusedMailRow,
+) -> ResultTest {
+    use grapt_store::mailbox::remote::progress::RecordMailPage;
+    store.record_remote_mail_page(RecordMailPage {
+        scope,
+        protocol: MailTransportVersion::V2,
+        previous: None,
+        checkpoint: gap.cursor(),
+        messages: &[],
+        gaps: std::slice::from_ref(gap),
+        decode_failures: &[],
+        created_ms: 17,
+    })?;
+    Ok(())
+}
+
+fn auxiliary_prefix_budget(
+    store: &EventStore,
+    scope: &RemoteMailboxScope,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    let gap_page = store
+        .remote_mail_progress_page(scope, MailTransportVersion::V2, None, 64, 262144)?
+        .ok_or("gap")?;
+    let page = store
+        .remote_mail_progress_page(
+            scope,
+            MailTransportVersion::V2,
+            Some(gap_page.recorded.seq),
+            64,
+            262144,
+        )?
+        .ok_or("old")?;
+    let original = usize::try_from(store.connection().query_row::<i64, _, _>(
+        "SELECT length(record_bytes) FROM mailbox_message WHERE supersedes IS NULL",
+        [],
+        |r| r.get(0),
+    )?)?;
+    Ok(serde_json::to_vec(&page.recorded.data)?.len() + original)
 }
 
 #[tokio::test]

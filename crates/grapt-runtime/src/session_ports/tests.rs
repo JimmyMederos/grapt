@@ -245,7 +245,6 @@ fn run_step(
 /// THE SUCCESS CUT for the whole vertical: create, prompt, one Step, and all
 /// four reads agree.
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
 fn the_vertical_creates_admits_settles_and_reads_back() {
     let scratch = Scratch::new("vertical");
     let clock = FrozenClock;
@@ -261,28 +260,7 @@ fn the_vertical_creates_admits_settles_and_reads_back() {
     // The seed is the aggregate's FIRST fact.
     assert_eq!(created.seq, 0);
 
-    // GET reads the durable record, not a cache.
-    let record = match ports.get(&created.session) {
-        Ok(record) => record,
-        Err(error) => panic!("get must succeed: {error}"),
-    };
-    assert_eq!(record.session, created.session);
-    assert_eq!(record.title, "dogfood zero");
-    assert_eq!(record.placement.directory(), "/work/df0");
-    assert_eq!(record.created_ms, created.created_ms);
-    assert_eq!(
-        record.agent, None,
-        "no agent was selected, so none is reported"
-    );
-
-    // LIST sees it too, because create projected in the same transaction.
-    let page = match ports.list(&scratch.criteria()) {
-        Ok(page) => page,
-        Err(error) => panic!("list must succeed: {error}"),
-    };
-    assert_eq!(page.items().len(), 1);
-    assert_eq!(page.items()[0].key.session_id(), &created.session);
-
+    assert_session_visible_in_catalog(&ports, &scratch, &created);
     // PROMPT admits durably and advises a wake; it starts no drain.
     let admitted = match ports.prompt(&created.session, "do the thing", DeliveryMode::Steer, true) {
         Ok(outcome) => outcome,
@@ -316,6 +294,34 @@ fn the_vertical_creates_admits_settles_and_reads_back() {
         messages[0].terminal,
         Some(StepTerminal::Ended { .. })
     ));
+}
+
+fn assert_session_visible_in_catalog(
+    ports: &SessionPorts<'_>,
+    scratch: &Scratch,
+    created: &SessionCreated,
+) {
+    // GET reads the durable record, not a cache.
+    let record = match ports.get(&created.session) {
+        Ok(record) => record,
+        Err(error) => panic!("get must succeed: {error}"),
+    };
+    assert_eq!(record.session, created.session);
+    assert_eq!(record.title, "dogfood zero");
+    assert_eq!(record.placement.directory(), "/work/df0");
+    assert_eq!(record.created_ms, created.created_ms);
+    assert_eq!(
+        record.agent, None,
+        "no agent was selected, so none is reported"
+    );
+
+    // LIST sees it too, because create projected in the same transaction.
+    let page = match ports.list(&scratch.criteria()) {
+        Ok(page) => page,
+        Err(error) => panic!("list must succeed: {error}"),
+    };
+    assert_eq!(page.items().len(), 1);
+    assert_eq!(page.items()[0].key.session_id(), &created.session);
 }
 
 /// RESTART / RELIST EQUALITY. The store is closed and the FILE reopened. Every

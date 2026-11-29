@@ -1,23 +1,8 @@
 //! Tool and promoted-input hints refresh matching rows, preserving live text.
 //! The socket uses the existing bounded incremental HTTP codec and deadline.
-use super::*;
+use super::{paged_history, tool_refresh_walk::Walk, Client, ClientError, Connection};
+use crate::{contract::Operation, transport::WireRequest};
 use std::collections::BTreeSet;
-
-#[derive(Debug)]
-pub(super) struct Walk {
-    session: SessionWireId,
-    calls: BTreeSet<crate::wire::ToolCallWireId>,
-    follow_up: BTreeSet<crate::wire::ToolCallWireId>,
-    inputs: BTreeSet<crate::wire::MessageWireId>,
-    follow_up_inputs: BTreeSet<crate::wire::MessageWireId>,
-    found_inputs: Vec<(crate::wire::MessageWireId, crate::wire::DurableMessage)>,
-    cursor: Option<String>,
-    found: Vec<(crate::wire::DurableTool, bool)>,
-    cache: crate::cache::CacheSummary,
-    slices: usize,
-    pages: usize,
-    pending: bool,
-}
 
 impl<C: Connection> Client<C> {
     pub(super) fn cancel_tool_refresh(&mut self) {
@@ -65,8 +50,6 @@ impl<C: Connection> Client<C> {
             .is_some_and(|walk| !walk.inputs.is_empty() || !walk.follow_up_inputs.is_empty())
     }
 
-    #[expect(clippy::cognitive_complexity, reason = "legacy")]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(super) fn refresh_tool_rows(
         &mut self,
         calls: BTreeSet<crate::wire::ToolCallWireId>,
@@ -140,44 +123,7 @@ impl<C: Connection> Client<C> {
                 }
                 .into());
             }
-            let mut window = crate::cache::CacheSummary::default();
-            for message in page.messages.iter().rev() {
-                if let Some(usage) = message.cache_usage() {
-                    window.observe(usage);
-                }
-            }
-            walk.cache.prepend(window);
-            for (message, id) in page.messages.iter().zip(&page.ids) {
-                if walk.inputs.contains(id) && !walk.found_inputs.iter().any(|(held, _)| held == id)
-                {
-                    walk.found_inputs.push((id.clone(), message.clone()));
-                }
-            }
-            'rows: for message in &page.messages {
-                let items = match message {
-                    crate::wire::DurableMessage::Assistant { items, .. } => items.as_slice(),
-                    _ => {
-                        if walk.slices >= self.bounds.max_retained_slices {
-                            break 'rows;
-                        }
-                        walk.slices += 1;
-                        continue;
-                    }
-                };
-                for item in items.iter().rev() {
-                    if walk.slices >= self.bounds.max_retained_slices {
-                        break 'rows;
-                    }
-                    walk.slices += 1;
-                    if let crate::wire::MessageItem::Tool(tool) = item {
-                        if walk.calls.contains(&tool.id)
-                            && !walk.found.iter().any(|(held, _)| held.id == tool.id)
-                        {
-                            walk.found.push((tool.clone(), walk.cursor.is_none()));
-                        }
-                    }
-                }
-            }
+            walk.record_page(&page, self.bounds);
             let complete = match page.next {
                 Some(next)
                     if page.rows != 0
@@ -192,75 +138,62 @@ impl<C: Connection> Client<C> {
                 Some(_) if page.rows != 0 => false,
                 _ => true,
             };
-            if let Some(view) = self.views.get_mut(&session) {
-                // Existing rows update in place; calls outside the retained
-                // window stay with the ordinary older-history walk.
-                for (tool, newest) in walk.found.iter().rev() {
-                    if *newest
-                        || view
-                            .slices
-                            .iter()
-                            .any(|slice| slice.tool_id.as_ref() == Some(&tool.id))
-                    {
-                        view.push_tool(tool, self.bounds);
-                    }
-                }
-                for (id, message) in walk.found_inputs.iter().rev() {
-                    if matches!(message, crate::wire::DurableMessage::User { .. })
-                        && !view.tail_rows.iter().any(|(held, _)| held == id)
-                        && !self.promoted_inputs.contains(id)
-                    {
-                        let execution = view.execution.clone();
-                        view.apply_promoted(message, self.bounds)?;
-                        if matches!(execution, crate::projection::ExecutionState::Running { .. }) {
-                            view.execution = execution;
-                        }
-                        self.promoted_inputs.push_back(id.clone());
-                        if self.promoted_inputs.len() > self.bounds.max_retained_slices {
-                            self.promoted_inputs.pop_front();
-                        }
-                    }
-                }
-                if complete {
-                    walk.cache.history_complete(true);
-                    view.cache.refresh(walk.cache);
-                }
-            }
-            if !walk.inputs.is_empty() && walk.follow_up_inputs.is_empty() {
-                if walk.found_inputs.len() == walk.inputs.len() {
-                    self.request_queued_inputs(&session);
-                } else {
-                    self.queued_inputs_unavailable(&session, ClientError::NotOffered {
-                        what: "promoted input is outside the bounded history read; reopen the session",
-                    });
-                }
-            }
-            if !walk.follow_up.is_empty() || !walk.follow_up_inputs.is_empty() {
-                let mut next = Walk::new(session, walk.follow_up);
-                next.inputs = walk.follow_up_inputs;
-                self.tool_refresh = Some(next);
-            }
+            self.install_tool_refresh(walk, complete)?;
             return Ok(true);
         }
         Ok(false)
     }
-}
 
-impl Walk {
-    fn new(session: SessionWireId, calls: BTreeSet<crate::wire::ToolCallWireId>) -> Self {
-        Self {
-            session,
-            calls,
-            follow_up: BTreeSet::new(),
-            inputs: BTreeSet::new(),
-            follow_up_inputs: BTreeSet::new(),
-            found_inputs: Vec::new(),
-            cursor: None,
-            found: Vec::new(),
-            cache: crate::cache::CacheSummary::default(),
-            slices: 0,
-            pages: 0,
-            pending: false,
+    fn install_tool_refresh(&mut self, mut walk: Walk, complete: bool) -> Result<(), ClientError> {
+        let session = &walk.session;
+        if let Some(view) = self.views.get_mut(session) {
+            // Existing rows update in place; calls outside the retained
+            // window stay with the ordinary older-history walk.
+            for (tool, newest) in walk.found.iter().rev() {
+                if *newest
+                    || view
+                        .slices
+                        .iter()
+                        .any(|slice| slice.tool_id.as_ref() == Some(&tool.id))
+                {
+                    view.push_tool(tool, self.bounds);
+                }
+            }
+            for (id, message) in walk.found_inputs.iter().rev() {
+                if matches!(message, crate::wire::DurableMessage::User { .. })
+                    && !view.tail_rows.iter().any(|(held, _)| held == id)
+                    && !self.promoted_inputs.contains(id)
+                {
+                    let execution = view.execution.clone();
+                    view.apply_promoted(message, self.bounds)?;
+                    if matches!(execution, crate::projection::ExecutionState::Running { .. }) {
+                        view.execution = execution;
+                    }
+                    self.promoted_inputs.push_back(id.clone());
+                    if self.promoted_inputs.len() > self.bounds.max_retained_slices {
+                        self.promoted_inputs.pop_front();
+                    }
+                }
+            }
+            if complete {
+                walk.cache.history_complete(true);
+                view.cache.refresh(walk.cache);
+            }
         }
+        if !walk.inputs.is_empty() && walk.follow_up_inputs.is_empty() {
+            if walk.found_inputs.len() == walk.inputs.len() {
+                self.request_queued_inputs(session);
+            } else {
+                self.queued_inputs_unavailable(session, ClientError::NotOffered {
+                    what: "promoted input is outside the bounded history read; reopen the session",
+                });
+            }
+        }
+        if !walk.follow_up.is_empty() || !walk.follow_up_inputs.is_empty() {
+            let mut next = Walk::new(walk.session, walk.follow_up);
+            next.inputs = walk.follow_up_inputs;
+            self.tool_refresh = Some(next);
+        }
+        Ok(())
     }
 }

@@ -101,7 +101,6 @@ impl NativeMailBatch {
 impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
     /// Scan a bounded slice without consuming mail or changing request bytes.
     /// The cursor never passes selected work until the atomic capture commits.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn prepare_notifications(
         &mut self,
         session: &SessionId,
@@ -113,34 +112,13 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
         }
         let limits = self.limits();
         let inbox = self.store()?;
-        let mut prior_count = 0usize;
-        let mut prior_bytes = 0usize;
-        for prior in inbox
-            .store()
-            .remote_mail_presentations_for_step(session, step)
-            .map_err(RemoteMailboxError::Store)?
-        {
-            let records = inbox
-                .store()
-                .remote_mail_presentation(&scope_of(&prior), &prior)
-                .map_err(RemoteMailboxError::Store)?;
-            prior_count += prior.messages().len();
-            prior_bytes += render_capture(&records)
-                .map_err(RemoteMailboxError::Store)?
-                .len();
-        }
-        let room = MAX_PRESENTED_MAIL.saturating_sub(prior_count);
-        let byte_room =
-            crate::mailbox::presentation::MAX_MAIL_STEP_BYTES.saturating_sub(prior_bytes);
+        let mut selection = Selection::for_step(inbox.store(), session, step)?;
         let mut after = self.notification_after;
         let mut before = self.notification_before;
         let floor = self.notification_floor;
         let mut top = self.notification_top;
         let mut completed = false;
-        let mut selected: Vec<(PresentedMail, String)> = Vec::new();
-        let mut content_len = 0usize;
         let mut pending = false;
-        let mut delivery_pending = false;
         let mut pages = 0;
         let mut rows = 0;
         let mut bytes = 0usize;
@@ -192,43 +170,8 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
             pages += 1;
             rows += u32::try_from(count).map_err(|_| RemoteMailboxError::SliceTooSmall)?;
             bytes += decoded_bytes;
-            for record in &records {
-                if !record.actionable() {
-                    continue;
-                }
-                if record.delivery_pending() {
-                    if self.is_interleaved() {
-                        delivery_pending = true;
-                        continue;
-                    }
-                    return Err(RemoteMailboxError::NotLive);
-                }
-                if selected.len() == room {
-                    pending = true;
-                    break;
-                }
-                let notification = render_notification(record).map_err(|reason| {
-                    RemoteMailboxError::Store(grapt_store::WriteError::RemoteMailbox { reason })
-                })?;
-                let needed = notification
-                    .len()
-                    .saturating_add(usize::from(!selected.is_empty()));
-                if content_len.saturating_add(needed) > byte_room {
-                    pending = true;
-                    break;
-                }
-                content_len = content_len.saturating_add(needed);
-                selected.push((
-                    PresentedMail {
-                        local_message: record.ack().local_message().clone(),
-                        source_message: record.ack().source_message().clone(),
-                        local_admission: record.ack().local_admission(),
-                        digest: record.ack().canonical_message_digest().clone(),
-                    },
-                    notification,
-                ));
-            }
-            if !selected.is_empty() || pending {
+            pending = selection.consider(&records, self.is_interleaved())?;
+            if !selection.rows.is_empty() || pending {
                 pending |= next_after.is_some() || next_before.is_some();
                 break;
             }
@@ -247,7 +190,7 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
                 }
             }
         }
-        pending |= delivery_pending
+        pending |= selection.delivery_pending
             || pages == limits.max_pages_per_runtime_slice().get()
             || rows == limits.max_messages_per_runtime_slice().get();
         drop(inbox);
@@ -259,21 +202,115 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
                 self.notification_floor = MailboxCursor::after(top);
             }
         }
-        // Interleaved pages read newest first; a capture presents mail in
-        // admission order, which the event refuses to repeat or reorder.
-        selected.sort_by_key(|(reference, _)| reference.local_admission.value());
-        let (references, notifications): (Vec<_>, Vec<_>) = selected.into_iter().unzip();
-        let content = notifications.join("\n");
-        let batch = (!references.is_empty()).then_some(NativeMailBatch {
-            step,
-            expected: self.expected.clone(),
-            binding,
-            references,
-            content,
-        });
+        let batch = selection.into_batch(step, self.expected.clone(), binding);
         Ok(MailNotificationScan { batch, pending })
     }
 }
+struct Selection {
+    rows: Vec<(PresentedMail, String)>,
+    bytes: usize,
+    room: usize,
+    byte_room: usize,
+    delivery_pending: bool,
+}
+
+impl Selection {
+    fn for_step(
+        store: &EventStore,
+        session: &SessionId,
+        step: StepNumber,
+    ) -> Result<Self, RemoteMailboxError> {
+        let mut prior_count = 0usize;
+        let mut prior_bytes = 0usize;
+        for prior in store
+            .remote_mail_presentations_for_step(session, step)
+            .map_err(RemoteMailboxError::Store)?
+        {
+            let records = store
+                .remote_mail_presentation(&scope_of(&prior), &prior)
+                .map_err(RemoteMailboxError::Store)?;
+            prior_count += prior.messages().len();
+            prior_bytes += render_capture(&records)
+                .map_err(RemoteMailboxError::Store)?
+                .len();
+        }
+        let room = MAX_PRESENTED_MAIL.saturating_sub(prior_count);
+        let byte_room =
+            crate::mailbox::presentation::MAX_MAIL_STEP_BYTES.saturating_sub(prior_bytes);
+        Ok(Self {
+            rows: Vec::new(),
+            bytes: 0,
+            room,
+            byte_room,
+            delivery_pending: false,
+        })
+    }
+
+    /// Return true when this page reaches the Step's remaining presentation budget.
+    fn consider(
+        &mut self,
+        records: &[RemoteMailboxRecord],
+        interleaved: bool,
+    ) -> Result<bool, RemoteMailboxError> {
+        for record in records {
+            if !record.actionable() {
+                continue;
+            }
+            if record.delivery_pending() {
+                if interleaved {
+                    self.delivery_pending = true;
+                    continue;
+                }
+                return Err(RemoteMailboxError::NotLive);
+            }
+            if self.rows.len() == self.room {
+                return Ok(true);
+            }
+            let notification = render_notification(record).map_err(|reason| {
+                RemoteMailboxError::Store(grapt_store::WriteError::RemoteMailbox { reason })
+            })?;
+            let needed = notification
+                .len()
+                .saturating_add(usize::from(!self.rows.is_empty()));
+            if self.bytes.saturating_add(needed) > self.byte_room {
+                return Ok(true);
+            }
+            self.bytes = self.bytes.saturating_add(needed);
+            self.rows.push((
+                PresentedMail {
+                    local_message: record.ack().local_message().clone(),
+                    source_message: record.ack().source_message().clone(),
+                    local_admission: record.ack().local_admission(),
+                    digest: record.ack().canonical_message_digest().clone(),
+                },
+                notification,
+            ));
+        }
+        Ok(false)
+    }
+
+    fn into_batch(
+        mut self,
+        step: StepNumber,
+        expected: RemoteMailboxScope,
+        binding: MailBindingExpectation,
+    ) -> Option<NativeMailBatch> {
+        // Interleaved pages read newest first; a capture presents mail in
+        // admission order, which the event refuses to repeat or reorder.
+        self.rows
+            .sort_by_key(|(reference, _)| reference.local_admission.value());
+        let (references, notifications): (Vec<_>, Vec<_>) = self.rows.into_iter().unzip();
+        let content = notifications.join("\n");
+        (!references.is_empty()).then_some(NativeMailBatch {
+            step,
+            expected,
+            binding,
+            references,
+            content,
+        })
+    }
+}
+
 /// Stable version-one projection from original coordinates and canonical body.
 /// This also rebuilds captured history after source attention changes.
 pub fn render_notification(record: &RemoteMailboxRecord) -> Result<String, String> {

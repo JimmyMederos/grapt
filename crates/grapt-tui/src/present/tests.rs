@@ -183,7 +183,6 @@ fn deleting_a_saved_draft_matches_complete_editor_pixels_and_cursor_styles() -> 
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn cached_stream_frames_match_full_frames_through_metadata_and_overlay_changes(
 ) -> Result<(), String> {
     let mut ui = Ui::new(false);
@@ -267,6 +266,23 @@ fn cached_stream_frames_match_full_frames_through_metadata_and_overlay_changes(
             assert_eq!(actual, expected, "stream frame {index} cell {cell}");
         }
     }
+    assert_queued_stream_frames(
+        &mut ui,
+        &mut fresh,
+        &mut presenter,
+        &mut terminal,
+        &mut reference,
+    )?;
+    Ok(())
+}
+
+fn assert_queued_stream_frames(
+    ui: &mut Ui,
+    fresh: &mut Ui,
+    presenter: &mut Presenter,
+    terminal: &mut Terminal<TestBackend>,
+    reference: &mut Terminal<TestBackend>,
+) -> Result<(), String> {
     for input in [false, true] {
         for messages in [
             vec!["first question".into()],
@@ -277,7 +293,7 @@ fn cached_stream_frames_match_full_frames_through_metadata_and_overlay_changes(
             ui.queued.total = ui.queued.messages.len();
             fresh.queued = ui.queued.clone();
             terminal
-                .draw(|frame| presenter.render(&mut ui, frame, input))
+                .draw(|frame| presenter.render(ui, frame, input))
                 .map_err(|e| e.to_string())?;
             reference
                 .draw(|frame| fresh.draw(frame))

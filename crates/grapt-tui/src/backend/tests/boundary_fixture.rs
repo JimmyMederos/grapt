@@ -1,6 +1,6 @@
 //! A protocol-loop fixture over real HTTP and the ordinary bridge frame queue.
 use crate::backend::tests::read_gate::Gate;
-use crate::backend::{serve, Backend, Command, Handoff, Update};
+use crate::backend::{driver::serve, Backend, Command, Handoff, Update};
 use crate::bridge::Bridge;
 use crate::test_support::Profile;
 use grapt_client::{
@@ -379,7 +379,7 @@ impl Fixture {
             if began.elapsed() > Duration::from_secs(10) {
                 return Err(format!(
                     "view did not settle: {} {:?}",
-                    update.status, update.observed_running
+                    update.status, update.activity.observed_running
                 )
                 .into());
             }

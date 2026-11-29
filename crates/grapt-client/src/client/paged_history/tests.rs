@@ -243,7 +243,6 @@ fn tool_hints_refresh_one_newest_page_in_chronological_order_without_moving_the_
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
 fn newest_page_is_input_ready_after_one_read_and_every_message_is_reachable(
 ) -> Result<(), ClientError> {
     let (mut client, session) = client_with(50_000)?;
@@ -283,21 +282,7 @@ fn newest_page_is_input_ready_after_one_read_and_every_message_is_reachable(
     assert_eq!(client.display_view().cloned(), tail);
     assert_eq!(client.history_edges(), tail_edges);
     assert!(!client.browse_history(HistoryMove::Cancel)?);
-    let mut seen = std::collections::BTreeSet::new();
-    loop {
-        let view = client
-            .display_view()
-            .unwrap_or_else(|| panic!("reading view"));
-        assert!(view.slices.len() <= 200);
-        for row in &view.slices {
-            assert!(seen.insert(row.text.clone()), "no repeated page or marker");
-        }
-        if !client.browse_history(HistoryMove::Older)? {
-            break;
-        }
-    }
-    assert_eq!(seen.len(), 50_000);
-    assert!(seen.contains("marker 00000") && seen.contains("marker 49999"));
+    assert_all_markers_reachable(&mut client)?;
     assert_eq!(
         client.view().cloned(),
         tail,
@@ -337,6 +322,25 @@ fn newest_page_is_input_ready_after_one_read_and_every_message_is_reachable(
             .map(|v| v.session_id.spelled())
             .unwrap_or_default()
     );
+    Ok(())
+}
+
+fn assert_all_markers_reachable(client: &mut Client<Peer>) -> Result<(), ClientError> {
+    let mut seen = std::collections::BTreeSet::new();
+    loop {
+        let view = client
+            .display_view()
+            .unwrap_or_else(|| panic!("reading view"));
+        assert!(view.slices.len() <= 200);
+        for row in &view.slices {
+            assert!(seen.insert(row.text.clone()), "no repeated page or marker");
+        }
+        if !client.browse_history(HistoryMove::Older)? {
+            break;
+        }
+    }
+    assert_eq!(seen.len(), 50_000);
+    assert!(seen.contains("marker 00000") && seen.contains("marker 49999"));
     Ok(())
 }
 

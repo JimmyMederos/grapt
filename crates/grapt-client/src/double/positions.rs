@@ -5,7 +5,12 @@
 //! execution state as a revisioned `state` on its status frames, and answers
 //! the coherent session snapshot, as every current service does.
 
-use super::*;
+use super::{placer::Placer, ContractDouble};
+use crate::{
+    contract::{EventMember, Operation},
+    transport::{FramePoll, WireRequest},
+    wire::{SessionWireId, Spelled},
+};
 
 /// The positions class of the double's one subscription.
 #[derive(Debug)]
