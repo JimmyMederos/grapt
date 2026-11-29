@@ -5,7 +5,7 @@ pub(crate) mod file;
 pub(crate) use approval::preview;
 
 use crate::dogfood::{
-    catalog_config::CatalogEnvironment, session_config, support::invalid, ServerApplication,
+    catalog_config::CatalogEnvironment, session_catalog, support::invalid, ServerApplication,
 };
 use grapt_api::u3a::{
     ApplicationFuture, InvalidRequestErrorDto, McpConfigurationRequestDto, NoContent,
@@ -28,7 +28,7 @@ pub(crate) fn request(
     request: McpConfigurationRequestDto,
 ) -> ApplicationFuture<NoContent, InvalidRequestErrorDto> {
     Box::pin(async move {
-        let selection = session_config::catalog::select(&application, &query)
+        let selection = session_catalog::select(&application, &query)
             .await
             .map_err(invalid)?;
         let environment =

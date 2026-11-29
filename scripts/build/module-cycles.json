@@ -22,35 +22,17 @@
   ],
   "grapt-product": [
    [
-    "grapt_product::compose",
-    "grapt_product::compose_host",
-    "grapt_product::input",
-    "grapt_product::ready",
-    "grapt_product::startup"
-   ],
-   [
     "grapt_product::dogfood",
-    "grapt_product::dogfood::carry",
-    "grapt_product::dogfood::catalogs",
-    "grapt_product::dogfood::connections",
     "grapt_product::dogfood::context",
     "grapt_product::dogfood::continuation",
     "grapt_product::dogfood::execution",
     "grapt_product::dogfood::history",
     "grapt_product::dogfood::history_compaction",
     "grapt_product::dogfood::host_control",
-    "grapt_product::dogfood::instructions",
-    "grapt_product::dogfood::locations",
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood::model_inventory",
     "grapt_product::dogfood::native_mail",
     "grapt_product::dogfood::plugins",
     "grapt_product::dogfood::production",
-    "grapt_product::dogfood::projects",
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood::provider_generation",
     "grapt_product::dogfood::selection",
-    "grapt_product::dogfood::session_config",
     "grapt_product::dogfood::stateengine_resume",
     "grapt_product::dogfood::subagent",
     "grapt_product::dogfood::tools",
@@ -63,35 +45,17 @@
   ],
   "grapt-product[all-features]": [
    [
-    "grapt_product::compose",
-    "grapt_product::compose_host",
-    "grapt_product::input",
-    "grapt_product::ready",
-    "grapt_product::startup"
-   ],
-   [
     "grapt_product::dogfood",
-    "grapt_product::dogfood::carry",
-    "grapt_product::dogfood::catalogs",
-    "grapt_product::dogfood::connections",
     "grapt_product::dogfood::context",
     "grapt_product::dogfood::continuation",
     "grapt_product::dogfood::execution",
     "grapt_product::dogfood::history",
     "grapt_product::dogfood::history_compaction",
     "grapt_product::dogfood::host_control",
-    "grapt_product::dogfood::instructions",
-    "grapt_product::dogfood::locations",
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood::model_inventory",
     "grapt_product::dogfood::native_mail",
     "grapt_product::dogfood::plugins",
     "grapt_product::dogfood::production",
-    "grapt_product::dogfood::projects",
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood::provider_generation",
     "grapt_product::dogfood::selection",
-    "grapt_product::dogfood::session_config",
     "grapt_product::dogfood::stateengine_resume",
     "grapt_product::dogfood::subagent",
     "grapt_product::dogfood::tools",
@@ -104,35 +68,17 @@
   ],
   "grapt-product[feature:checkpoint-fixture]": [
    [
-    "grapt_product::compose",
-    "grapt_product::compose_host",
-    "grapt_product::input",
-    "grapt_product::ready",
-    "grapt_product::startup"
-   ],
-   [
     "grapt_product::dogfood",
-    "grapt_product::dogfood::carry",
-    "grapt_product::dogfood::catalogs",
-    "grapt_product::dogfood::connections",
     "grapt_product::dogfood::context",
     "grapt_product::dogfood::continuation",
     "grapt_product::dogfood::execution",
     "grapt_product::dogfood::history",
     "grapt_product::dogfood::history_compaction",
     "grapt_product::dogfood::host_control",
-    "grapt_product::dogfood::instructions",
-    "grapt_product::dogfood::locations",
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood::model_inventory",
     "grapt_product::dogfood::native_mail",
     "grapt_product::dogfood::plugins",
     "grapt_product::dogfood::production",
-    "grapt_product::dogfood::projects",
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood::provider_generation",
     "grapt_product::dogfood::selection",
-    "grapt_product::dogfood::session_config",
     "grapt_product::dogfood::stateengine_resume",
     "grapt_product::dogfood::subagent",
     "grapt_product::dogfood::tools",
@@ -145,35 +91,17 @@
   ],
   "grapt-product[feature:frozen-fixture]": [
    [
-    "grapt_product::compose",
-    "grapt_product::compose_host",
-    "grapt_product::input",
-    "grapt_product::ready",
-    "grapt_product::startup"
-   ],
-   [
     "grapt_product::dogfood",
-    "grapt_product::dogfood::carry",
-    "grapt_product::dogfood::catalogs",
-    "grapt_product::dogfood::connections",
     "grapt_product::dogfood::context",
     "grapt_product::dogfood::continuation",
     "grapt_product::dogfood::execution",
     "grapt_product::dogfood::history",
     "grapt_product::dogfood::history_compaction",
     "grapt_product::dogfood::host_control",
-    "grapt_product::dogfood::instructions",
-    "grapt_product::dogfood::locations",
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood::model_inventory",
     "grapt_product::dogfood::native_mail",
     "grapt_product::dogfood::plugins",
     "grapt_product::dogfood::production",
-    "grapt_product::dogfood::projects",
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood::provider_generation",
     "grapt_product::dogfood::selection",
-    "grapt_product::dogfood::session_config",
     "grapt_product::dogfood::stateengine_resume",
     "grapt_product::dogfood::subagent",
     "grapt_product::dogfood::tools",
@@ -186,35 +114,17 @@
   ],
   "grapt-product[feature:handover-crash-fixture]": [
    [
-    "grapt_product::compose",
-    "grapt_product::compose_host",
-    "grapt_product::input",
-    "grapt_product::ready",
-    "grapt_product::startup"
-   ],
-   [
     "grapt_product::dogfood",
-    "grapt_product::dogfood::carry",
-    "grapt_product::dogfood::catalogs",
-    "grapt_product::dogfood::connections",
     "grapt_product::dogfood::context",
     "grapt_product::dogfood::continuation",
     "grapt_product::dogfood::execution",
     "grapt_product::dogfood::history",
     "grapt_product::dogfood::history_compaction",
     "grapt_product::dogfood::host_control",
-    "grapt_product::dogfood::instructions",
-    "grapt_product::dogfood::locations",
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood::model_inventory",
     "grapt_product::dogfood::native_mail",
     "grapt_product::dogfood::plugins",
     "grapt_product::dogfood::production",
-    "grapt_product::dogfood::projects",
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood::provider_generation",
     "grapt_product::dogfood::selection",
-    "grapt_product::dogfood::session_config",
     "grapt_product::dogfood::stateengine_resume",
     "grapt_product::dogfood::subagent",
     "grapt_product::dogfood::tools",
@@ -227,35 +137,17 @@
   ],
   "grapt-product[feature:loopback-provider-testkit]": [
    [
-    "grapt_product::compose",
-    "grapt_product::compose_host",
-    "grapt_product::input",
-    "grapt_product::ready",
-    "grapt_product::startup"
-   ],
-   [
     "grapt_product::dogfood",
-    "grapt_product::dogfood::carry",
-    "grapt_product::dogfood::catalogs",
-    "grapt_product::dogfood::connections",
     "grapt_product::dogfood::context",
     "grapt_product::dogfood::continuation",
     "grapt_product::dogfood::execution",
     "grapt_product::dogfood::history",
     "grapt_product::dogfood::history_compaction",
     "grapt_product::dogfood::host_control",
-    "grapt_product::dogfood::instructions",
-    "grapt_product::dogfood::locations",
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood::model_inventory",
     "grapt_product::dogfood::native_mail",
     "grapt_product::dogfood::plugins",
     "grapt_product::dogfood::production",
-    "grapt_product::dogfood::projects",
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood::provider_generation",
     "grapt_product::dogfood::selection",
-    "grapt_product::dogfood::session_config",
     "grapt_product::dogfood::stateengine_resume",
     "grapt_product::dogfood::subagent",
     "grapt_product::dogfood::tools",
@@ -372,34 +264,6 @@
   ],
   "grapt-product": [
    [
-    "grapt_product::compose",
-    "grapt_product::compose_host"
-   ],
-   [
-    "grapt_product::compose",
-    "grapt_product::input"
-   ],
-   [
-    "grapt_product::compose",
-    "grapt_product::ready"
-   ],
-   [
-    "grapt_product::compose",
-    "grapt_product::startup"
-   ],
-   [
-    "grapt_product::compose_host",
-    "grapt_product::compose"
-   ],
-   [
-    "grapt_product::compose_host",
-    "grapt_product::input"
-   ],
-   [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::carry"
-   ],
-   [
     "grapt_product::dogfood",
     "grapt_product::dogfood::execution"
    ],
@@ -412,42 +276,6 @@
     "grapt_product::dogfood::history_compaction"
    ],
    [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::production"
-   ],
-   [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::provider_generation"
-   ],
-   [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::dogfood::carry",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::catalogs",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::catalogs",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::connections",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::connections",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::connections",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
     "grapt_product::dogfood::context",
     "grapt_product::dogfood"
    ],
@@ -457,15 +285,7 @@
    ],
    [
     "grapt_product::dogfood::continuation",
-    "grapt_product::dogfood::prompt_images"
-   ],
-   [
-    "grapt_product::dogfood::continuation",
     "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::connections"
    ],
    [
     "grapt_product::dogfood::execution",
@@ -473,27 +293,7 @@
    ],
    [
     "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::instructions"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
-    "grapt_product::dogfood::execution",
     "grapt_product::dogfood::production"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::provider_generation"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::session_config"
    ],
    [
     "grapt_product::dogfood::execution",
@@ -532,38 +332,6 @@
     "grapt_product::dogfood::native_mail"
    ],
    [
-    "grapt_product::dogfood::instructions",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::instructions",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::locations",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::locations",
-    "grapt_product::dogfood::projects"
-   ],
-   [
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood::connections"
-   ],
-   [
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood::session_config"
-   ],
-   [
-    "grapt_product::dogfood::model_inventory",
-    "grapt_product::dogfood"
-   ],
-   [
     "grapt_product::dogfood::native_mail",
     "grapt_product::dogfood"
    ],
@@ -585,39 +353,11 @@
    ],
    [
     "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::connections"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::model_inventory"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
     "grapt_product::dogfood::selection"
    ],
    [
     "grapt_product::dogfood::production",
     "grapt_product::dogfood::continuation"
-   ],
-   [
-    "grapt_product::dogfood::production",
-    "grapt_product::dogfood::execution"
-   ],
-   [
-    "grapt_product::dogfood::production",
-    "grapt_product::dogfood::instructions"
-   ],
-   [
-    "grapt_product::dogfood::production",
-    "grapt_product::dogfood::mcp"
    ],
    [
     "grapt_product::dogfood::production",
@@ -628,60 +368,12 @@
     "grapt_product::dogfood::stateengine_resume"
    ],
    [
-    "grapt_product::dogfood::projects",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood::continuation"
-   ],
-   [
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::dogfood::provider_generation",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::provider_generation",
-    "grapt_product::dogfood::execution"
-   ],
-   [
     "grapt_product::dogfood::selection",
     "grapt_product::dogfood"
    ],
    [
-    "grapt_product::dogfood::selection",
-    "grapt_product::dogfood::model_inventory"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood::context"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
     "grapt_product::dogfood::stateengine_resume",
     "grapt_product::dogfood::context"
-   ],
-   [
-    "grapt_product::dogfood::stateengine_resume",
-    "grapt_product::dogfood::mcp"
    ],
    [
     "grapt_product::dogfood::subagent",
@@ -693,15 +385,7 @@
    ],
    [
     "grapt_product::dogfood::tools",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::tools",
     "grapt_product::dogfood::execution"
-   ],
-   [
-    "grapt_product::dogfood::tools",
-    "grapt_product::dogfood::mcp"
    ],
    [
     "grapt_product::dogfood::tools",
@@ -734,50 +418,10 @@
    [
     "grapt_product::dogfood::undo_route",
     "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::input",
-    "grapt_product::compose"
-   ],
-   [
-    "grapt_product::ready",
-    "grapt_product::startup"
-   ],
-   [
-    "grapt_product::startup",
-    "grapt_product::compose"
    ]
   ],
   "grapt-product[all-features]": [
    [
-    "grapt_product::compose",
-    "grapt_product::compose_host"
-   ],
-   [
-    "grapt_product::compose",
-    "grapt_product::input"
-   ],
-   [
-    "grapt_product::compose",
-    "grapt_product::ready"
-   ],
-   [
-    "grapt_product::compose",
-    "grapt_product::startup"
-   ],
-   [
-    "grapt_product::compose_host",
-    "grapt_product::compose"
-   ],
-   [
-    "grapt_product::compose_host",
-    "grapt_product::input"
-   ],
-   [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::carry"
-   ],
-   [
     "grapt_product::dogfood",
     "grapt_product::dogfood::execution"
    ],
@@ -790,42 +434,6 @@
     "grapt_product::dogfood::history_compaction"
    ],
    [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::production"
-   ],
-   [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::provider_generation"
-   ],
-   [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::dogfood::carry",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::catalogs",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::catalogs",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::connections",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::connections",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::connections",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
     "grapt_product::dogfood::context",
     "grapt_product::dogfood"
    ],
@@ -835,15 +443,7 @@
    ],
    [
     "grapt_product::dogfood::continuation",
-    "grapt_product::dogfood::prompt_images"
-   ],
-   [
-    "grapt_product::dogfood::continuation",
     "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::connections"
    ],
    [
     "grapt_product::dogfood::execution",
@@ -851,27 +451,7 @@
    ],
    [
     "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::instructions"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
-    "grapt_product::dogfood::execution",
     "grapt_product::dogfood::production"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::provider_generation"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::session_config"
    ],
    [
     "grapt_product::dogfood::execution",
@@ -910,38 +490,6 @@
     "grapt_product::dogfood::native_mail"
    ],
    [
-    "grapt_product::dogfood::instructions",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::instructions",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::locations",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::locations",
-    "grapt_product::dogfood::projects"
-   ],
-   [
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood::connections"
-   ],
-   [
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood::session_config"
-   ],
-   [
-    "grapt_product::dogfood::model_inventory",
-    "grapt_product::dogfood"
-   ],
-   [
     "grapt_product::dogfood::native_mail",
     "grapt_product::dogfood"
    ],
@@ -963,39 +511,11 @@
    ],
    [
     "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::connections"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::model_inventory"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
     "grapt_product::dogfood::selection"
    ],
    [
     "grapt_product::dogfood::production",
     "grapt_product::dogfood::continuation"
-   ],
-   [
-    "grapt_product::dogfood::production",
-    "grapt_product::dogfood::execution"
-   ],
-   [
-    "grapt_product::dogfood::production",
-    "grapt_product::dogfood::instructions"
-   ],
-   [
-    "grapt_product::dogfood::production",
-    "grapt_product::dogfood::mcp"
    ],
    [
     "grapt_product::dogfood::production",
@@ -1006,60 +526,12 @@
     "grapt_product::dogfood::stateengine_resume"
    ],
    [
-    "grapt_product::dogfood::projects",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood::continuation"
-   ],
-   [
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::dogfood::provider_generation",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::provider_generation",
-    "grapt_product::dogfood::execution"
-   ],
-   [
     "grapt_product::dogfood::selection",
     "grapt_product::dogfood"
    ],
    [
-    "grapt_product::dogfood::selection",
-    "grapt_product::dogfood::model_inventory"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood::context"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
     "grapt_product::dogfood::stateengine_resume",
     "grapt_product::dogfood::context"
-   ],
-   [
-    "grapt_product::dogfood::stateengine_resume",
-    "grapt_product::dogfood::mcp"
    ],
    [
     "grapt_product::dogfood::subagent",
@@ -1071,15 +543,7 @@
    ],
    [
     "grapt_product::dogfood::tools",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::tools",
     "grapt_product::dogfood::execution"
-   ],
-   [
-    "grapt_product::dogfood::tools",
-    "grapt_product::dogfood::mcp"
    ],
    [
     "grapt_product::dogfood::tools",
@@ -1112,50 +576,10 @@
    [
     "grapt_product::dogfood::undo_route",
     "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::input",
-    "grapt_product::compose"
-   ],
-   [
-    "grapt_product::ready",
-    "grapt_product::startup"
-   ],
-   [
-    "grapt_product::startup",
-    "grapt_product::compose"
    ]
   ],
   "grapt-product[feature:checkpoint-fixture]": [
    [
-    "grapt_product::compose",
-    "grapt_product::compose_host"
-   ],
-   [
-    "grapt_product::compose",
-    "grapt_product::input"
-   ],
-   [
-    "grapt_product::compose",
-    "grapt_product::ready"
-   ],
-   [
-    "grapt_product::compose",
-    "grapt_product::startup"
-   ],
-   [
-    "grapt_product::compose_host",
-    "grapt_product::compose"
-   ],
-   [
-    "grapt_product::compose_host",
-    "grapt_product::input"
-   ],
-   [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::carry"
-   ],
-   [
     "grapt_product::dogfood",
     "grapt_product::dogfood::execution"
    ],
@@ -1168,42 +592,6 @@
     "grapt_product::dogfood::history_compaction"
    ],
    [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::production"
-   ],
-   [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::provider_generation"
-   ],
-   [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::dogfood::carry",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::catalogs",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::catalogs",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::connections",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::connections",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::connections",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
     "grapt_product::dogfood::context",
     "grapt_product::dogfood"
    ],
@@ -1213,15 +601,7 @@
    ],
    [
     "grapt_product::dogfood::continuation",
-    "grapt_product::dogfood::prompt_images"
-   ],
-   [
-    "grapt_product::dogfood::continuation",
     "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::connections"
    ],
    [
     "grapt_product::dogfood::execution",
@@ -1229,27 +609,7 @@
    ],
    [
     "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::instructions"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
-    "grapt_product::dogfood::execution",
     "grapt_product::dogfood::production"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::provider_generation"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::session_config"
    ],
    [
     "grapt_product::dogfood::execution",
@@ -1288,38 +648,6 @@
     "grapt_product::dogfood::native_mail"
    ],
    [
-    "grapt_product::dogfood::instructions",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::instructions",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::locations",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::locations",
-    "grapt_product::dogfood::projects"
-   ],
-   [
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood::connections"
-   ],
-   [
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood::session_config"
-   ],
-   [
-    "grapt_product::dogfood::model_inventory",
-    "grapt_product::dogfood"
-   ],
-   [
     "grapt_product::dogfood::native_mail",
     "grapt_product::dogfood"
    ],
@@ -1341,39 +669,11 @@
    ],
    [
     "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::connections"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::model_inventory"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
     "grapt_product::dogfood::selection"
    ],
    [
     "grapt_product::dogfood::production",
     "grapt_product::dogfood::continuation"
-   ],
-   [
-    "grapt_product::dogfood::production",
-    "grapt_product::dogfood::execution"
-   ],
-   [
-    "grapt_product::dogfood::production",
-    "grapt_product::dogfood::instructions"
-   ],
-   [
-    "grapt_product::dogfood::production",
-    "grapt_product::dogfood::mcp"
    ],
    [
     "grapt_product::dogfood::production",
@@ -1384,60 +684,12 @@
     "grapt_product::dogfood::stateengine_resume"
    ],
    [
-    "grapt_product::dogfood::projects",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood::continuation"
-   ],
-   [
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::dogfood::provider_generation",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::provider_generation",
-    "grapt_product::dogfood::execution"
-   ],
-   [
     "grapt_product::dogfood::selection",
     "grapt_product::dogfood"
    ],
    [
-    "grapt_product::dogfood::selection",
-    "grapt_product::dogfood::model_inventory"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood::context"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
     "grapt_product::dogfood::stateengine_resume",
     "grapt_product::dogfood::context"
-   ],
-   [
-    "grapt_product::dogfood::stateengine_resume",
-    "grapt_product::dogfood::mcp"
    ],
    [
     "grapt_product::dogfood::subagent",
@@ -1449,15 +701,7 @@
    ],
    [
     "grapt_product::dogfood::tools",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::tools",
     "grapt_product::dogfood::execution"
-   ],
-   [
-    "grapt_product::dogfood::tools",
-    "grapt_product::dogfood::mcp"
    ],
    [
     "grapt_product::dogfood::tools",
@@ -1490,50 +734,10 @@
    [
     "grapt_product::dogfood::undo_route",
     "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::input",
-    "grapt_product::compose"
-   ],
-   [
-    "grapt_product::ready",
-    "grapt_product::startup"
-   ],
-   [
-    "grapt_product::startup",
-    "grapt_product::compose"
    ]
   ],
   "grapt-product[feature:frozen-fixture]": [
    [
-    "grapt_product::compose",
-    "grapt_product::compose_host"
-   ],
-   [
-    "grapt_product::compose",
-    "grapt_product::input"
-   ],
-   [
-    "grapt_product::compose",
-    "grapt_product::ready"
-   ],
-   [
-    "grapt_product::compose",
-    "grapt_product::startup"
-   ],
-   [
-    "grapt_product::compose_host",
-    "grapt_product::compose"
-   ],
-   [
-    "grapt_product::compose_host",
-    "grapt_product::input"
-   ],
-   [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::carry"
-   ],
-   [
     "grapt_product::dogfood",
     "grapt_product::dogfood::execution"
    ],
@@ -1546,42 +750,6 @@
     "grapt_product::dogfood::history_compaction"
    ],
    [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::production"
-   ],
-   [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::provider_generation"
-   ],
-   [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::dogfood::carry",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::catalogs",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::catalogs",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::connections",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::connections",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::connections",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
     "grapt_product::dogfood::context",
     "grapt_product::dogfood"
    ],
@@ -1591,15 +759,7 @@
    ],
    [
     "grapt_product::dogfood::continuation",
-    "grapt_product::dogfood::prompt_images"
-   ],
-   [
-    "grapt_product::dogfood::continuation",
     "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::connections"
    ],
    [
     "grapt_product::dogfood::execution",
@@ -1607,27 +767,7 @@
    ],
    [
     "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::instructions"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
-    "grapt_product::dogfood::execution",
     "grapt_product::dogfood::production"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::provider_generation"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::session_config"
    ],
    [
     "grapt_product::dogfood::execution",
@@ -1666,38 +806,6 @@
     "grapt_product::dogfood::native_mail"
    ],
    [
-    "grapt_product::dogfood::instructions",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::instructions",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::locations",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::locations",
-    "grapt_product::dogfood::projects"
-   ],
-   [
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood::connections"
-   ],
-   [
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood::session_config"
-   ],
-   [
-    "grapt_product::dogfood::model_inventory",
-    "grapt_product::dogfood"
-   ],
-   [
     "grapt_product::dogfood::native_mail",
     "grapt_product::dogfood"
    ],
@@ -1719,39 +827,11 @@
    ],
    [
     "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::connections"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::model_inventory"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
     "grapt_product::dogfood::selection"
    ],
    [
     "grapt_product::dogfood::production",
     "grapt_product::dogfood::continuation"
-   ],
-   [
-    "grapt_product::dogfood::production",
-    "grapt_product::dogfood::execution"
-   ],
-   [
-    "grapt_product::dogfood::production",
-    "grapt_product::dogfood::instructions"
-   ],
-   [
-    "grapt_product::dogfood::production",
-    "grapt_product::dogfood::mcp"
    ],
    [
     "grapt_product::dogfood::production",
@@ -1762,60 +842,12 @@
     "grapt_product::dogfood::stateengine_resume"
    ],
    [
-    "grapt_product::dogfood::projects",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood::continuation"
-   ],
-   [
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::dogfood::provider_generation",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::provider_generation",
-    "grapt_product::dogfood::execution"
-   ],
-   [
     "grapt_product::dogfood::selection",
     "grapt_product::dogfood"
    ],
    [
-    "grapt_product::dogfood::selection",
-    "grapt_product::dogfood::model_inventory"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood::context"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
     "grapt_product::dogfood::stateengine_resume",
     "grapt_product::dogfood::context"
-   ],
-   [
-    "grapt_product::dogfood::stateengine_resume",
-    "grapt_product::dogfood::mcp"
    ],
    [
     "grapt_product::dogfood::subagent",
@@ -1827,15 +859,7 @@
    ],
    [
     "grapt_product::dogfood::tools",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::tools",
     "grapt_product::dogfood::execution"
-   ],
-   [
-    "grapt_product::dogfood::tools",
-    "grapt_product::dogfood::mcp"
    ],
    [
     "grapt_product::dogfood::tools",
@@ -1868,50 +892,10 @@
    [
     "grapt_product::dogfood::undo_route",
     "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::input",
-    "grapt_product::compose"
-   ],
-   [
-    "grapt_product::ready",
-    "grapt_product::startup"
-   ],
-   [
-    "grapt_product::startup",
-    "grapt_product::compose"
    ]
   ],
   "grapt-product[feature:handover-crash-fixture]": [
    [
-    "grapt_product::compose",
-    "grapt_product::compose_host"
-   ],
-   [
-    "grapt_product::compose",
-    "grapt_product::input"
-   ],
-   [
-    "grapt_product::compose",
-    "grapt_product::ready"
-   ],
-   [
-    "grapt_product::compose",
-    "grapt_product::startup"
-   ],
-   [
-    "grapt_product::compose_host",
-    "grapt_product::compose"
-   ],
-   [
-    "grapt_product::compose_host",
-    "grapt_product::input"
-   ],
-   [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::carry"
-   ],
-   [
     "grapt_product::dogfood",
     "grapt_product::dogfood::execution"
    ],
@@ -1924,42 +908,6 @@
     "grapt_product::dogfood::history_compaction"
    ],
    [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::production"
-   ],
-   [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::provider_generation"
-   ],
-   [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::dogfood::carry",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::catalogs",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::catalogs",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::connections",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::connections",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::connections",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
     "grapt_product::dogfood::context",
     "grapt_product::dogfood"
    ],
@@ -1969,15 +917,7 @@
    ],
    [
     "grapt_product::dogfood::continuation",
-    "grapt_product::dogfood::prompt_images"
-   ],
-   [
-    "grapt_product::dogfood::continuation",
     "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::connections"
    ],
    [
     "grapt_product::dogfood::execution",
@@ -1985,27 +925,7 @@
    ],
    [
     "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::instructions"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
-    "grapt_product::dogfood::execution",
     "grapt_product::dogfood::production"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::provider_generation"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::session_config"
    ],
    [
     "grapt_product::dogfood::execution",
@@ -2044,38 +964,6 @@
     "grapt_product::dogfood::native_mail"
    ],
    [
-    "grapt_product::dogfood::instructions",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::instructions",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::locations",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::locations",
-    "grapt_product::dogfood::projects"
-   ],
-   [
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood::connections"
-   ],
-   [
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood::session_config"
-   ],
-   [
-    "grapt_product::dogfood::model_inventory",
-    "grapt_product::dogfood"
-   ],
-   [
     "grapt_product::dogfood::native_mail",
     "grapt_product::dogfood"
    ],
@@ -2097,39 +985,11 @@
    ],
    [
     "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::connections"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::model_inventory"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
     "grapt_product::dogfood::selection"
    ],
    [
     "grapt_product::dogfood::production",
     "grapt_product::dogfood::continuation"
-   ],
-   [
-    "grapt_product::dogfood::production",
-    "grapt_product::dogfood::execution"
-   ],
-   [
-    "grapt_product::dogfood::production",
-    "grapt_product::dogfood::instructions"
-   ],
-   [
-    "grapt_product::dogfood::production",
-    "grapt_product::dogfood::mcp"
    ],
    [
     "grapt_product::dogfood::production",
@@ -2140,60 +1000,12 @@
     "grapt_product::dogfood::stateengine_resume"
    ],
    [
-    "grapt_product::dogfood::projects",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood::continuation"
-   ],
-   [
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::dogfood::provider_generation",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::provider_generation",
-    "grapt_product::dogfood::execution"
-   ],
-   [
     "grapt_product::dogfood::selection",
     "grapt_product::dogfood"
    ],
    [
-    "grapt_product::dogfood::selection",
-    "grapt_product::dogfood::model_inventory"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood::context"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
     "grapt_product::dogfood::stateengine_resume",
     "grapt_product::dogfood::context"
-   ],
-   [
-    "grapt_product::dogfood::stateengine_resume",
-    "grapt_product::dogfood::mcp"
    ],
    [
     "grapt_product::dogfood::subagent",
@@ -2205,15 +1017,7 @@
    ],
    [
     "grapt_product::dogfood::tools",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::tools",
     "grapt_product::dogfood::execution"
-   ],
-   [
-    "grapt_product::dogfood::tools",
-    "grapt_product::dogfood::mcp"
    ],
    [
     "grapt_product::dogfood::tools",
@@ -2246,50 +1050,10 @@
    [
     "grapt_product::dogfood::undo_route",
     "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::input",
-    "grapt_product::compose"
-   ],
-   [
-    "grapt_product::ready",
-    "grapt_product::startup"
-   ],
-   [
-    "grapt_product::startup",
-    "grapt_product::compose"
    ]
   ],
   "grapt-product[feature:loopback-provider-testkit]": [
    [
-    "grapt_product::compose",
-    "grapt_product::compose_host"
-   ],
-   [
-    "grapt_product::compose",
-    "grapt_product::input"
-   ],
-   [
-    "grapt_product::compose",
-    "grapt_product::ready"
-   ],
-   [
-    "grapt_product::compose",
-    "grapt_product::startup"
-   ],
-   [
-    "grapt_product::compose_host",
-    "grapt_product::compose"
-   ],
-   [
-    "grapt_product::compose_host",
-    "grapt_product::input"
-   ],
-   [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::carry"
-   ],
-   [
     "grapt_product::dogfood",
     "grapt_product::dogfood::execution"
    ],
@@ -2302,42 +1066,6 @@
     "grapt_product::dogfood::history_compaction"
    ],
    [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::production"
-   ],
-   [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::provider_generation"
-   ],
-   [
-    "grapt_product::dogfood",
-    "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::dogfood::carry",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::catalogs",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::catalogs",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::connections",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::connections",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::connections",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
     "grapt_product::dogfood::context",
     "grapt_product::dogfood"
    ],
@@ -2347,15 +1075,7 @@
    ],
    [
     "grapt_product::dogfood::continuation",
-    "grapt_product::dogfood::prompt_images"
-   ],
-   [
-    "grapt_product::dogfood::continuation",
     "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::connections"
    ],
    [
     "grapt_product::dogfood::execution",
@@ -2363,27 +1083,7 @@
    ],
    [
     "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::instructions"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
-    "grapt_product::dogfood::execution",
     "grapt_product::dogfood::production"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::provider_generation"
-   ],
-   [
-    "grapt_product::dogfood::execution",
-    "grapt_product::dogfood::session_config"
    ],
    [
     "grapt_product::dogfood::execution",
@@ -2422,38 +1122,6 @@
     "grapt_product::dogfood::native_mail"
    ],
    [
-    "grapt_product::dogfood::instructions",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::instructions",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::locations",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::locations",
-    "grapt_product::dogfood::projects"
-   ],
-   [
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood::connections"
-   ],
-   [
-    "grapt_product::dogfood::mcp",
-    "grapt_product::dogfood::session_config"
-   ],
-   [
-    "grapt_product::dogfood::model_inventory",
-    "grapt_product::dogfood"
-   ],
-   [
     "grapt_product::dogfood::native_mail",
     "grapt_product::dogfood"
    ],
@@ -2475,39 +1143,11 @@
    ],
    [
     "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::connections"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
-    "grapt_product::dogfood::model_inventory"
-   ],
-   [
-    "grapt_product::dogfood::plugins",
     "grapt_product::dogfood::selection"
    ],
    [
     "grapt_product::dogfood::production",
     "grapt_product::dogfood::continuation"
-   ],
-   [
-    "grapt_product::dogfood::production",
-    "grapt_product::dogfood::execution"
-   ],
-   [
-    "grapt_product::dogfood::production",
-    "grapt_product::dogfood::instructions"
-   ],
-   [
-    "grapt_product::dogfood::production",
-    "grapt_product::dogfood::mcp"
    ],
    [
     "grapt_product::dogfood::production",
@@ -2518,60 +1158,12 @@
     "grapt_product::dogfood::stateengine_resume"
    ],
    [
-    "grapt_product::dogfood::projects",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood::continuation"
-   ],
-   [
-    "grapt_product::dogfood::prompt_images",
-    "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::dogfood::provider_generation",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::provider_generation",
-    "grapt_product::dogfood::execution"
-   ],
-   [
     "grapt_product::dogfood::selection",
     "grapt_product::dogfood"
    ],
    [
-    "grapt_product::dogfood::selection",
-    "grapt_product::dogfood::model_inventory"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood::context"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood::locations"
-   ],
-   [
-    "grapt_product::dogfood::session_config",
-    "grapt_product::dogfood::mcp"
-   ],
-   [
     "grapt_product::dogfood::stateengine_resume",
     "grapt_product::dogfood::context"
-   ],
-   [
-    "grapt_product::dogfood::stateengine_resume",
-    "grapt_product::dogfood::mcp"
    ],
    [
     "grapt_product::dogfood::subagent",
@@ -2583,15 +1175,7 @@
    ],
    [
     "grapt_product::dogfood::tools",
-    "grapt_product::dogfood::catalogs"
-   ],
-   [
-    "grapt_product::dogfood::tools",
     "grapt_product::dogfood::execution"
-   ],
-   [
-    "grapt_product::dogfood::tools",
-    "grapt_product::dogfood::mcp"
    ],
    [
     "grapt_product::dogfood::tools",
@@ -2624,18 +1208,6 @@
    [
     "grapt_product::dogfood::undo_route",
     "grapt_product::dogfood::tools"
-   ],
-   [
-    "grapt_product::input",
-    "grapt_product::compose"
-   ],
-   [
-    "grapt_product::ready",
-    "grapt_product::startup"
-   ],
-   [
-    "grapt_product::startup",
-    "grapt_product::compose"
    ]
   ],
   "grapt-stateengine-api": [

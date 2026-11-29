@@ -1,5 +1,10 @@
 //! Application ports and service-owned execution custody.
-use super::*;
+use std::sync::Arc;
+
+use grapt_api::{ApplicationPort, CaptureApplicationPort, DogfoodEventHub};
+
+mod driver;
+pub(crate) use driver::ServiceDriver;
 
 pub(crate) struct ServerComposition {
     pub(crate) ports: Arc<grapt_api::u3a::ApplicationSlot>,

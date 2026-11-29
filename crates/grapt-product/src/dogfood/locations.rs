@@ -12,16 +12,14 @@ use grapt_types::{LocationRef, ProjectId};
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use super::CatalogProjection;
+use super::provider_catalog::CatalogProjection;
 
 mod directory;
 mod program;
-mod saved;
-pub(crate) use saved::resolve_for;
 mod session;
 pub(crate) use session::SessionLocations;
 
-const MAX_PATH_BYTES: usize = 4_096;
+pub(super) const MAX_PATH_BYTES: usize = 4_096;
 const MAX_ANCESTORS: usize = 256;
 const MAX_DISCOVERY_BYTES: u64 = 64 * 1_024;
 const DISCOVERY_DEADLINE: Duration = Duration::from_secs(3);

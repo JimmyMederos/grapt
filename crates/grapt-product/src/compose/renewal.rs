@@ -1,6 +1,10 @@
 //! Direct service starts own ChatGPT renewal, independently of CLI adapters.
-use super::*;
+use std::path::Path;
+
 use grapt_login::chatgpt::{self, Renewal, Session};
+use grapt_store::SystemClock;
+
+use crate::product_refusal::ProductRefusal;
 
 pub(crate) fn before_start(
     root: &Path,

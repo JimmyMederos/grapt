@@ -1,256 +1,17 @@
 //! Connection catalogs reflect the capabilities actually composed by this
 //! product. Declaring an MCP server does not establish a transport.
 
-use std::collections::BTreeMap;
-use std::path::Path;
-use std::sync::Arc;
-
-use grapt_api::u3a::{
-    ApplicationFuture, InvalidRequestErrorDto, McpAddRequestDto, NoContent,
-    ProjectCurrentLocationQueryDto,
-};
-use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
+use super::catalog_config::config_json;
 #[cfg(test)]
 use super::catalog_config::CatalogEnvironment;
 use super::catalog_config::CatalogSources;
-use super::catalogs::config_json;
 use super::mcp::McpTimeouts;
-use super::support::{decode, invalid};
 pub(crate) use grapt_mcp::host::declaration::runtime_declaration;
 
 pub(crate) mod project_approval;
-
-pub(crate) enum Kind {
-    Integrations,
-    McpServers,
-    McpInspection,
-}
-
-/// Apply the existing plugin transform to the composed connection catalog.
-pub(crate) fn integrations(
-    application: &super::ServerApplication,
-    query: ProjectCurrentLocationQueryDto,
-) -> ApplicationFuture<grapt_api::u3a::IntegrationListResponseDto, InvalidRequestErrorDto> {
-    let application = application.clone();
-    let plugins = Arc::clone(&application.plugins);
-    Box::pin(async move {
-        let mut response = response::<Value>(application, query, Kind::Integrations).await?;
-        let items = response["data"].as_array().cloned().unwrap_or_default();
-        let methods = items
-            .iter()
-            .flat_map(|integration| {
-                let id = integration.get("id").cloned().unwrap_or(Value::Null);
-                integration["methods"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(move |method| json!({"integrationID":id,"method":method}))
-            })
-            .collect::<Vec<_>>();
-        let transformed = plugins
-            .transform_current("integration", json!({"items":items,"methods":methods}))
-            .await
-            .map_err(invalid)?;
-        let transformed_methods = transformed["methods"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let mut data = transformed["items"]
-            .as_array()
-            .cloned()
-            .ok_or_else(|| invalid("plugin integration transform removed the item list"))?;
-        for integration in &mut data {
-            let id = integration.get("id");
-            integration["methods"] = Value::Array(
-                transformed_methods
-                    .iter()
-                    .filter(|row| row.get("integrationID") == id)
-                    .map(|row| row["method"].clone())
-                    .collect(),
-            );
-        }
-        response["data"] = Value::Array(data);
-        decode(response).map_err(invalid)
-    })
-}
-
-pub(crate) fn inspect(
-    application: &super::ServerApplication,
-    query: ProjectCurrentLocationQueryDto,
-) -> ApplicationFuture<grapt_api::u3a::McpInspectionResponseDto, InvalidRequestErrorDto> {
-    response(application.clone(), query, Kind::McpInspection)
-}
-
-/// Configuration-only MCP catalog for the configuration route: declared
-/// names with their document scope and disabled state.
-///
-/// Unlike [`response`], this never consults the live registry, so a
-/// declared server is listed without being started — a preview must report
-/// what a write would do without spawning a peer to find out.
-pub(crate) fn configuration(
-    application: &super::ServerApplication,
-    query: ProjectCurrentLocationQueryDto,
-) -> ApplicationFuture<grapt_api::u3a::McpConfigurationListResponseDto, InvalidRequestErrorDto> {
-    let application = application.clone();
-    Box::pin(async move {
-        let selection = super::session_config::catalog::select(&application, &query)
-            .await
-            .map_err(invalid)?;
-        let snapshot = McpSnapshot::read(&selection.sources, &selection.location.directory)
-            .map_err(invalid)?;
-        decode(json!({
-            "location": selection.location.wire(),
-            "data": snapshot.configuration_rows(),
-        }))
-        .map_err(invalid)
-    })
-}
-
-pub(crate) fn reconnect(
-    application: super::ServerApplication,
-    server: String,
-    query: ProjectCurrentLocationQueryDto,
-) -> ApplicationFuture<NoContent, InvalidRequestErrorDto> {
-    Box::pin(async move {
-        let selection = super::session_config::catalog::select(&application, &query)
-            .await
-            .map_err(invalid)?;
-        let snapshot = McpSnapshot::read(&selection.sources, &selection.location.directory)
-            .map_err(invalid)?;
-        selection.validate_current(&application).map_err(invalid)?;
-        application
-            .mcp
-            .reconnect(&selection.registry_key, &server, &snapshot.declared)
-            .await
-            .map_err(invalid)?;
-        Ok(NoContent)
-    })
-}
-
-pub(crate) fn add_runtime(
-    application: super::ServerApplication,
-    server: String,
-    query: ProjectCurrentLocationQueryDto,
-    request: McpAddRequestDto,
-) -> ApplicationFuture<NoContent, InvalidRequestErrorDto> {
-    let registry = Arc::clone(&application.mcp);
-    Box::pin(async move {
-        let selection = super::session_config::catalog::select(&application, &query)
-            .await
-            .map_err(invalid)?;
-        let location = &selection.location;
-        let config = serde_json::to_value(request.config().get()).map_err(invalid)?;
-        let declaration =
-            runtime_declaration(&location.directory, &server, &config).map_err(invalid)?;
-        let snapshot =
-            McpSnapshot::read(&selection.sources, &location.directory).map_err(invalid)?;
-        registry
-            .register_runtime(&selection.registry_key, server, declaration)
-            .await
-            .map_err(invalid)?;
-        snapshot
-            .prepare_roots(&registry, &selection.registry_key, selection.roots_revision)
-            .await
-            .map_err(invalid)?;
-        registry
-            .with_status_at(
-                &selection.registry_key,
-                &location.directory,
-                &snapshot.declared,
-                |_| (),
-            )
-            .await;
-        selection.validate_current(&application).map_err(invalid)?;
-        Ok(NoContent)
-    })
-}
-
-pub(crate) fn response<T: DeserializeOwned + Send + 'static>(
-    application: super::ServerApplication,
-    query: ProjectCurrentLocationQueryDto,
-    kind: Kind,
-) -> ApplicationFuture<T, InvalidRequestErrorDto> {
-    Box::pin(async move {
-        if matches!(kind, Kind::Integrations) {
-            let catalog = &application.catalog_snapshot();
-            let location = super::locations::resolve(catalog, &query)
-                .await
-                .map_err(invalid)?;
-            let data = match grapt_connections::store::Store::read_snapshot(Path::new(
-                &catalog.directory,
-            ))
-            .map_err(invalid)?
-            {
-                Some(records) => super::connection_setup::integration_rows(
-                    &records,
-                    catalog
-                        .credential_record
-                        .as_deref()
-                        .map(|id| (catalog.provider.as_str(), id)),
-                )
-                .map_err(invalid)?,
-                None => match &catalog.credential_record {
-                    None => json!([]),
-                    Some(record) => {
-                        json!([{"id":catalog.provider,"name":catalog.provider,"methods":[],
-                        "connections":[{"type":"credential","id":record,"label":"Configured product credential"}]}])
-                    }
-                },
-            };
-            return decode(json!({"location":location.wire(), "data":data})).map_err(invalid);
-        }
-        let selection = super::session_config::catalog::select(&application, &query)
-            .await
-            .map_err(invalid)?;
-        let location = &selection.location;
-        let snapshot =
-            McpSnapshot::read(&selection.sources, &location.directory).map_err(invalid)?;
-        snapshot
-            .prepare_roots(
-                &application.mcp,
-                &selection.registry_key,
-                selection.roots_revision,
-            )
-            .await
-            .map_err(invalid)?;
-        // The registry retains healthy sessions and retries failed
-        // local startups under bounded backoff and one reservation.
-        let reading = application.mcp.with_status_at(
-            &selection.registry_key,
-            &location.directory,
-            &snapshot.declared,
-            |entries| match kind {
-                Kind::McpServers => Ok(Value::Array(snapshot.servers(entries))),
-                Kind::McpInspection => snapshot.inspection(entries).map(Value::Array),
-                Kind::Integrations => Err("connection catalog dispatch changed".to_owned()),
-            },
-        );
-        tokio::pin!(reading);
-        let data = loop {
-            tokio::select! {
-                result = &mut reading => break result.map_err(invalid)?,
-                () = tokio::time::sleep(std::time::Duration::from_millis(50)) => {
-                    // Dropping this read drops its startup reservation and live
-                    // form owner; a stale Session revision cannot accept input.
-                    selection.validate_current(&application).map_err(invalid)?;
-                }
-            }
-        };
-        selection.validate_current(&application).map_err(invalid)?;
-        let mut response = json!({"location":location.wire(), "data":data});
-        if matches!(kind, Kind::McpInspection) {
-            response["subscriptions"] = json!(
-                application
-                    .mcp
-                    .resource_subscriptions(&selection.registry_key, selection.session.as_ref())
-                    .await
-            );
-        }
-        decode(response).map_err(invalid)
-    })
-}
 
 /// The document class a declared server came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -520,7 +281,10 @@ impl McpSnapshot {
     /// they are still distinguishable is the `error` string, which names which
     /// one happened. Collapsing them into one message is what would make an
     /// operator unable to tell a slow server from a misconfigured one.
-    fn servers(&self, entries: &BTreeMap<String, super::mcp::ServerEntry>) -> Vec<Value> {
+    pub(super) fn servers(
+        &self,
+        entries: &BTreeMap<String, super::mcp::ServerEntry>,
+    ) -> Vec<Value> {
         // Keep the retained response closed. The separate native inspection
         // response carries tool names and omission reasons.
         let mut rows = entries
@@ -546,7 +310,7 @@ impl McpSnapshot {
         rows
     }
 
-    fn inspection(
+    pub(super) fn inspection(
         &self,
         entries: &BTreeMap<String, super::mcp::ServerEntry>,
     ) -> Result<Vec<Value>, String> {

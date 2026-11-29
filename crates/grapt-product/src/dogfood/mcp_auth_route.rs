@@ -1,9 +1,12 @@
 //! The operator's authenticated MCP sign-in endpoint. It resolves the same
 //! user-owned declarations as tool publication; request bodies cannot supply
 //! an arbitrary endpoint, token, or credential-store location.
-use super::{auth::LoginState, Declaration};
-use crate::dogfood::{
-    connections::McpSnapshot, session_config, support::invalid, ServerApplication,
+use super::{
+    connections::McpSnapshot,
+    mcp::{auth::LoginState, Declaration},
+    session_catalog,
+    support::invalid,
+    ServerApplication,
 };
 use grapt_api::u3a::{
     ApplicationFuture, InvalidRequestErrorDto, McpAuthRequestDto, McpAuthResponseDto, McpAuthState,
@@ -19,7 +22,7 @@ pub(crate) fn respond(
     request: McpAuthRequestDto,
 ) -> ApplicationFuture<McpAuthResponseDto, InvalidRequestErrorDto> {
     Box::pin(async move {
-        let selection = session_config::catalog::select(&application, &query)
+        let selection = session_catalog::select(&application, &query)
             .await
             .map_err(invalid)?;
         let snapshot = McpSnapshot::read(&selection.sources, &selection.location.directory)

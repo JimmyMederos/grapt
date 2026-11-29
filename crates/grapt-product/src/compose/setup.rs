@@ -1,5 +1,14 @@
 //! A real authenticated service can bind before it has provider authority.
-use super::*;
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::input::{read_config, read_credential};
+use crate::product_refusal::ProductRefusal;
+use crate::receipt::LaunchReceipt;
+use crate::server_composition::{ServerComposition, ServiceDriver};
+use crate::startup::Admission;
+
+use super::{endpoint, renewal, run_ready_with_dogfood, run_with_platform, HostMode, Lifetime};
 
 pub(super) fn initialize_if_absent(root: &Path) -> Result<(), ProductRefusal> {
     match std::fs::symlink_metadata(root) {
@@ -94,13 +103,13 @@ pub(super) fn run_lifetime(
     let protection = grapt_login::profile_security::ProtectionBatch::begin()
         .map_err(|error| ProductRefusal::Platform(error.to_string()))?;
     if !matches!(&lifetime, Lifetime::Window) {
-        setup::initialize_if_absent(service_root)?;
+        initialize_if_absent(service_root)?;
     }
     if let Some(build) = grapt_platform::PublishedConfig::empty_profile_build(service_root, None)
         .map_err(|error| lifetime.platform(error))?
     {
         let admission = Admission::Ordinary(Some(crate::startup::acquire(service_root)?));
-        return setup::run(
+        return run(
             service_root,
             build,
             admission,
@@ -136,7 +145,7 @@ pub(super) fn run_inner(
     )
     .map_err(crate::installation::platform_refusal)?
     {
-        return setup::run(
+        return run(
             service_root,
             build,
             admission,

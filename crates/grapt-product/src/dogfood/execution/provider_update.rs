@@ -4,7 +4,7 @@ use super::*;
 impl LiveExecutor {
     pub(in crate::dogfood) fn provider_publication(
         &self,
-    ) -> super::super::provider_generation::Publication {
+    ) -> super::provider_generation::Publication {
         self.location.providers.clone()
     }
 
@@ -13,7 +13,7 @@ impl LiveExecutor {
         inputs: grapt_platform::PreparedProviderInputs,
         endpoint: &LiveEndpoint,
         limits: ProductionProviderLimits,
-    ) -> Result<super::super::provider_generation::Generation, String> {
+    ) -> Result<super::provider_generation::Generation, String> {
         let parts = inputs
             .into_components()
             .map_err(|error| error.to_string())?;
@@ -35,7 +35,7 @@ impl LiveExecutor {
             Arc::clone(&self.clock) as Arc<dyn ClockAuthority + Send + Sync>,
         )
         .map_err(|error| error.to_string())?;
-        Ok(super::super::provider_generation::Generation {
+        Ok(super::provider_generation::Generation {
             catalog,
             live: Some(Arc::new(LiveProviders {
                 configured_provider: first.provider().clone(),

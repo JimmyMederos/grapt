@@ -1,5 +1,5 @@
 //! Native operator content reads use the same Session selection as MCP controls.
-use super::{connections, decode, invalid, session_config, ServerApplication};
+use super::{connections, decode, invalid, session_catalog, ServerApplication};
 use grapt_api::u3a::{
     ApplicationFuture, InvalidRequestErrorDto, McpContentRequestDto, McpContentResponseDto,
     McpResourcesResponseDto, ProjectCurrentLocationQueryDto,
@@ -16,7 +16,7 @@ pub(crate) fn respond(
     request: McpContentRequestDto,
 ) -> ApplicationFuture<McpContentResponseDto, InvalidRequestErrorDto> {
     Box::pin(async move {
-        let selection = session_config::catalog::select(&application, &query)
+        let selection = session_catalog::select(&application, &query)
             .await
             .map_err(invalid)?;
         let snapshot =
@@ -127,7 +127,7 @@ pub(crate) fn all_resources(
     query: ProjectCurrentLocationQueryDto,
 ) -> ApplicationFuture<McpResourcesResponseDto, InvalidRequestErrorDto> {
     Box::pin(async move {
-        let selection = session_config::catalog::select(&application, &query)
+        let selection = session_catalog::select(&application, &query)
             .await
             .map_err(invalid)?;
         let snapshot =

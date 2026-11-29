@@ -22,8 +22,9 @@ use grapt_types::authority::DeterministicAuthorities;
 use grapt_types::service::ProcessId;
 use grapt_types::SeatRecipientId;
 
-use crate::compose::{ProductRefusal, ServerComposition};
 use crate::input::{Credential, ServiceConfig};
+use crate::product_refusal::ProductRefusal;
+use crate::server_composition::ServerComposition;
 pub(crate) fn registration_was_released(outcome: &StopOutcome) -> bool {
     matches!(outcome, StopOutcome::Released { .. })
 }

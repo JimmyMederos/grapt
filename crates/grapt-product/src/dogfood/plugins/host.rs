@@ -448,12 +448,12 @@ impl PluginHost for ProductPluginHost {
                     .map_err(|error| format!("{error:?}"))
             }
             HostOperation::IntegrationList | HostOperation::IntegrationGet => {
+                let query = Self::query()?;
                 let response = self
                     .handle
-                    .block_on(super::connections::response::<Value>(
-                        application.as_ref().clone(),
-                        Self::query()?,
-                        super::connections::Kind::Integrations,
+                    .block_on(crate::dogfood::integration_catalog::response(
+                        &application.catalog_snapshot(),
+                        &query,
                     ))
                     .map_err(|error| format!("{error:?}"))?;
                 if operation == HostOperation::IntegrationList {

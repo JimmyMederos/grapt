@@ -1,6 +1,6 @@
 //! Rebuild the bounded provider request from durable conversation history.
 use super::*;
-use crate::dogfood::{prompt_images, tools};
+use crate::dogfood::tools;
 
 impl DurableContinuation {
     pub(super) fn request_context(
@@ -173,7 +173,7 @@ impl DurableContinuation {
             None
         };
         for user in users {
-            let mut item = prompt_images::input(&self.artifacts, user)?;
+            let mut item = super::user_input::input(&self.artifacts, user)?;
             if parent_input == Some(&user.input) {
                 let labelled = |text: &str| {
                     format!(

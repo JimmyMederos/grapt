@@ -1,35 +1,30 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use grapt_api::{
-    ApplicationPort, CaptureApplicationPort, DogfoodEventHub, PreparedApiHost, TokioDeadlineDriver,
-};
+use grapt_api::{PreparedApiHost, TokioDeadlineDriver};
 use grapt_service::{AuthenticatedHealthProbe, HealthExpectation, ServiceController};
 use grapt_store::SystemClock;
 use grapt_types::service::{
     Endpoint, EnvironmentReceipt, OwnerReceipt, ProcessId, ServiceRegistrationVersion,
     ServiceSlotId,
 };
-use thiserror::Error;
 
 use crate::compose_host::{
     bind_loopback, drain_host, id, product_service, registration_was_released, stop_and_refuse,
 };
 use crate::fixture_seam::{self, HoldPoint};
 use crate::input::{read_config, read_credential, Credential, ServiceConfig};
+pub(crate) use crate::product_refusal::ProductRefusal;
 use crate::ready;
 use crate::receipt::LaunchReceipt;
+pub(crate) use crate::server_composition::ServerComposition;
 use crate::startup::Admission;
 
-mod composition;
 mod endpoint;
-mod setup;
-pub(crate) use composition::ServerComposition;
-mod driver;
-pub(crate) use driver::ServiceDriver;
 pub(crate) mod ephemeral;
 pub(crate) mod external_host;
 pub(crate) mod renewal;
+mod setup;
 mod terminal;
 pub use terminal::run_service;
 use terminal::Lifetime;
@@ -38,30 +33,6 @@ use terminal::Lifetime;
 pub(crate) enum HostMode {
     Standalone,
     External,
-}
-
-#[derive(Debug, Error)]
-pub enum ProductRefusal {
-    #[error("platform bootstrap refused before bind: {0}")]
-    Platform(String),
-    #[error("{0}")]
-    TerminalSetup(String),
-    #[error("{0}. {guidance}", guidance = crate::installation::STORE_RECOVERY)]
-    StoreCompatibility(grapt_platform::PlatformStoreRefusal),
-    #[error("service input refused: {0}")]
-    Input(String),
-    #[error("product composition refused: {0}")]
-    Compose(String),
-    #[error("listener bind refused: {0}")]
-    Bind(String),
-    #[error("authenticated self-probe refused: {0}")]
-    Probe(String),
-    #[error("registration refused: {0}")]
-    Registration(String),
-    #[error("ready receipt custody refused: {0}")]
-    Custody(String),
-    #[error("host drain or registration release refused: {0}")]
-    Shutdown(String),
 }
 
 pub fn run(service_root: &Path) -> Result<LaunchReceipt, ProductRefusal> {

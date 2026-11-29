@@ -12,12 +12,15 @@ mod catalog_mcp;
 mod catalog_origin;
 pub(crate) mod catalogs;
 pub(crate) mod claude_plugins;
+pub(crate) mod command_catalog_route;
 mod compact_route;
 mod compaction_config;
 pub(crate) mod connection_setup;
 pub(crate) mod connections;
+pub(crate) mod connections_route;
 pub(crate) mod context;
 mod context_projection;
+mod context_trim_notice;
 mod continuation;
 mod continuity_attention;
 mod elicitation;
@@ -46,6 +49,7 @@ mod human_input;
 mod input_events;
 mod input_metadata;
 mod instructions;
+mod integration_catalog;
 mod interrupt_pending;
 mod launch_mode;
 mod legacy_names;
@@ -54,6 +58,7 @@ pub(crate) mod list;
 mod list_metadata;
 pub(crate) mod locations;
 pub(crate) mod mcp;
+pub(crate) mod mcp_auth_route;
 pub(crate) mod mcp_config;
 pub(crate) mod mcp_content;
 mod metadata_bound;
@@ -75,8 +80,9 @@ mod prompt_extensions;
 mod prompt_images;
 mod prompt_submission;
 pub(crate) mod provider_capacity;
+mod provider_catalog;
 mod provider_errors;
-mod provider_generation;
+mod provider_limits;
 mod public_content;
 mod public_terminal;
 mod read_projection;
@@ -84,8 +90,10 @@ mod read_refusal;
 mod reconcile_route;
 mod rewind_route;
 pub(crate) mod sandbox_worktree_config;
+pub(crate) mod saved_location;
 mod schemas;
 pub(crate) mod selection;
+mod session_catalog;
 mod session_config;
 mod session_cost;
 mod session_create;
@@ -108,12 +116,8 @@ pub(crate) mod stream_diagnostics;
 mod subagent;
 #[cfg(test)]
 mod test_provider;
+pub(crate) mod tool_entry;
 mod tools;
-#[cfg(target_os = "linux")]
-pub(crate) use tools::sandbox::posix::helper_main as sandbox_helper_main;
-pub(crate) use tools::sandbox::preflight as sandbox_policy_preflight;
-#[cfg(windows)]
-pub(crate) use tools::shim_main as terminal_shim_main;
 mod undo_route;
 mod usage;
 mod wake_admission;
@@ -146,14 +150,15 @@ use grapt_store::{AggregateId, OsRandomIds, SystemClock, WriteError};
 use grapt_types::ResolvedModelTarget;
 use grapt_types::{
     ClockAuthority, DeliveryMode, DeterministicAuthorities, EventId, ExecutionId, IdAuthority,
-    MessageId, ProjectId, SessionId,
+    MessageId, SessionId,
 };
 use serde_json::{json, Value};
 use tokio::sync::watch;
 
 pub(crate) use self::execution::LiveEndpoint;
-use self::execution::{LiveDependencies, LiveExecutor};
-use self::production::ProductionProviderLimits;
+use self::execution::{provider_generation, LiveDependencies, LiveExecutor};
+use self::provider_catalog::CatalogProjection;
+use self::provider_limits::ProductionProviderLimits;
 use self::public_content::PUBLIC_CONTENT_BYTES;
 use self::usage::CompleteUsage;
 use self::wire_dto::{decode, invalid, not_found, ready, static_dto, unknown};
@@ -323,21 +328,6 @@ pub(crate) fn event_hub_with_grace(
 pub enum ServerRefusal {
     #[error("dogfood composition refused: {0}")]
     Compose(String),
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct CatalogProjection {
-    pub(crate) accounts:
-        std::collections::BTreeMap<grapt_types::ProviderId, grapt_types::AccountId>,
-    pub(crate) protocols:
-        std::collections::BTreeMap<grapt_types::ProviderId, grapt_provider::ProtocolFamily>,
-    pub(crate) inventory: Option<Arc<grapt_platform::ModelInventory>>,
-    pub(crate) project: ProjectId,
-    pub(crate) directory: String,
-    pub(crate) provider: String,
-    pub(crate) model: String,
-    pub(crate) default_effort: Option<grapt_types::ModelVariantId>,
-    pub(crate) credential_record: Option<String>,
 }
 
 #[allow(
@@ -742,6 +732,10 @@ impl ServerApplication {
         }
     }
 
+    pub(crate) fn catalog_snapshot(&self) -> Arc<CatalogProjection> {
+        Arc::clone(&self.providers.snapshot().catalog)
+    }
+
     pub(crate) fn plugins_runtime(&self) -> Arc<plugins::PluginRuntime> {
         Arc::clone(&self.plugins)
     }
@@ -762,6 +756,27 @@ impl ServerApplication {
     ) -> Result<Vec<grapt_form::catalog::PendingForm>, grapt_form::catalog::FormCatalogError> {
         let held = self.lock_inbox();
         grapt_form::catalog::pending_forms_for(held.store(), Some(session))
+    }
+
+    /// Writer admission: every carried object is re-digested.
+    pub(super) fn verify_session_carry(&self, session: &SessionId) -> Result<(), String> {
+        self.verified_carries.check(
+            || self.lock_inbox(),
+            self.executor.artifacts(),
+            session,
+            carry::Depth::Digest,
+        )
+    }
+
+    /// Read admission: the structural checks only. A read never digests the
+    /// Session's carried bytes; the fetch that serves an object digests it.
+    pub(super) fn verify_session_carry_for_read(&self, session: &SessionId) -> Result<(), String> {
+        self.verified_carries.check(
+            || self.lock_inbox(),
+            self.executor.artifacts(),
+            session,
+            carry::Depth::Structure,
+        )
     }
 
     fn ensure_session_writer(&self, session: &SessionId) -> Result<(), String> {

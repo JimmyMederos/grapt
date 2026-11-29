@@ -1,6 +1,6 @@
 //! Pending Session and global forms at a resolved location.
 use super::{
-    locations,
+    saved_location,
     support::{decode, invalid},
     ServerApplication,
 };
@@ -20,7 +20,7 @@ pub(crate) fn list(
     let ids = Arc::clone(&application.ids);
     let clock = Arc::clone(&application.clock);
     Box::pin(async move {
-        let location = locations::resolve_for(&application, &query)
+        let location = saved_location::resolve_for(&application, &query)
             .await
             .map_err(invalid)?;
         let forms = {

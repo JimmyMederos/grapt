@@ -124,16 +124,3 @@ impl LiveLocation {
             .issue()
     }
 }
-
-impl LiveProviders {
-    pub(super) fn selection_or_configured(
-        &self,
-        selected: Option<&serde_json::Value>,
-    ) -> serde_json::Value {
-        selected.cloned().unwrap_or_else(|| {
-            serde_json::json!({
-                "providerID":self.configured_provider.as_str(), "id":self.configured_model.as_str(),
-            })
-        })
-    }
-}

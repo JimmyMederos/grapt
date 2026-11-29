@@ -213,7 +213,7 @@ impl LiveExecutor {
         }
         let runtime_clock = Arc::new(RuntimeClock(Arc::clone(&clock)));
         let targets = Arc::new(targets);
-        let providers = super::super::provider_generation::Publication::new(
+        let providers = super::provider_generation::Publication::new(
             catalog,
             Some(Arc::new(LiveProviders {
                 configured_provider: credential_target.provider().clone(),

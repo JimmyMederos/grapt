@@ -30,7 +30,6 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 pub(crate) mod auth;
-pub(crate) mod auth_api;
 mod call;
 mod call_lease;
 pub(crate) mod channel;

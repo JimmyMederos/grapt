@@ -341,7 +341,7 @@ async fn mcp_inspection_uses_the_selected_session_and_refuses_stale_or_mismatche
         );
     }
     let query = serde_json::from_value(json!({"session":alice.as_str()}))?;
-    let stale = catalog::select(&app, &query).await?;
+    let stale = crate::dogfood::session_catalog::select(&app, &query).await?;
     let replacement = root.config("private/replacement.json", &alice, "alice")?;
     bind(&app, &alice, &replacement, true).await?;
     assert!(

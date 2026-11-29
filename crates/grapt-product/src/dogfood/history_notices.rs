@@ -227,7 +227,7 @@ fn append_execution_notices(
 ) -> Result<(), String> {
     for row in trimmed
         .into_iter()
-        .map(super::execution::context_trim::row)
+        .map(super::context_trim_notice::row)
         .chain(
             failed
                 .into_iter()

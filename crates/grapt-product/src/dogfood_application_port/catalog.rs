@@ -17,8 +17,8 @@ use serde_json::{json, Value};
 
 use crate::dogfood::support::{decode, invalid, ready};
 use crate::dogfood::{
-    catalogs, form_catalog, hook_import, locations, plugins, projects, selection, workspace_diff,
-    workspace_worktree, ServerApplication,
+    catalogs, command_catalog_route, form_catalog, hook_import, locations, plugins, projects,
+    saved_location, selection, workspace_diff, workspace_worktree, ServerApplication,
 };
 
 async fn resolve_transformed_catalog<Q: Serialize>(
@@ -32,7 +32,7 @@ async fn resolve_transformed_catalog<Q: Serialize>(
         .map_err(|error| CatalogApplicationError::InvalidRequest(invalid(error)))?;
     let query =
         decode(query).map_err(|error| CatalogApplicationError::InvalidRequest(invalid(error)))?;
-    let location = locations::resolve_for(&application, &query)
+    let location = saved_location::resolve_for(&application, &query)
         .await
         .map_err(|error| CatalogApplicationError::InvalidRequest(invalid(error)))?;
     let transformed = plugins
@@ -115,14 +115,14 @@ pub(super) fn command_inspect(
     application: &ServerApplication,
     query: ProjectCurrentLocationQueryDto,
 ) -> ApplicationFuture<CommandInspectionResponseDto, InvalidRequestErrorDto> {
-    catalogs::command_response(application.clone(), query, true)
+    command_catalog_route::response(application.clone(), query, true)
 }
 
 pub(super) fn command_list(
     application: &ServerApplication,
     query: ProjectCurrentLocationQueryDto,
 ) -> ApplicationFuture<CommandListResponseDto, InvalidRequestErrorDto> {
-    catalogs::command_response(application.clone(), query, false)
+    command_catalog_route::response(application.clone(), query, false)
 }
 
 pub(super) fn skill_list(
@@ -174,7 +174,7 @@ pub(super) fn project_current(
 ) -> ApplicationFuture<ProjectCurrentDto, InvalidRequestErrorDto> {
     let application = application.clone();
     Box::pin(async move {
-        let resolved = locations::resolve_for(&application, &query)
+        let resolved = saved_location::resolve_for(&application, &query)
             .await
             .map_err(invalid)?;
         decode(json!({"id": resolved.project.as_str(), "directory": resolved.project_directory}))
@@ -259,7 +259,7 @@ pub(super) fn agent_list(
     Box::pin(async move {
         let query = serde_json::to_value(query).map_err(invalid)?;
         let query = decode(query).map_err(invalid)?;
-        let location = locations::resolve_for(&application, &query)
+        let location = saved_location::resolve_for(&application, &query)
             .await
             .map_err(invalid)?;
         let agents = selection::agent_inventory(

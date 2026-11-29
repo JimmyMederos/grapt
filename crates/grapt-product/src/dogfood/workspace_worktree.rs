@@ -11,7 +11,7 @@ use serde_json::json;
 
 use super::execution::WorkspaceIdleReservation;
 use super::support::{bounded_message, decode, invalid, static_dto};
-use super::{locations, ServerApplication};
+use super::{locations, saved_location, ServerApplication};
 
 pub(crate) fn response(
     application: ServerApplication,
@@ -30,7 +30,7 @@ pub(crate) fn response(
                 "Worktree operations require an explicit source directory",
             ));
         }
-        let location = locations::resolve_for(&application, &query)
+        let location = saved_location::resolve_for(&application, &query)
             .await
             .map_err(invalid)?;
         let source = std::fs::canonicalize(&location.directory).map_err(invalid)?;

@@ -2,7 +2,7 @@ use std::fs::{File, Metadata};
 use std::io::Read;
 use std::path::Path;
 
-use crate::compose::ProductRefusal;
+use crate::product_refusal::ProductRefusal;
 
 const CONFIG_BYTES: usize = 6_144;
 const CREDENTIAL_BYTES: usize = 256;

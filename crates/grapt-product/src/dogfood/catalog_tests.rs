@@ -267,7 +267,7 @@ fn file_skills_join_commands_with_standard_invocation_flags_and_provenance(
         b"---\ndescription: '  '\nargument-hint: topic\n---\nBlank model description.\n",
     );
     let sources = CatalogSources::read(&directory, CatalogEnvironment::isolated(&root))?;
-    let rows = command::commands(&sources, project.to_str().ok_or("project UTF-8")?)?;
+    let rows = command::commands_with_source(&sources, project.to_str().ok_or("project UTF-8")?)?;
     let release = rows
         .iter()
         .find(|row| row["name"] == "draft-release")

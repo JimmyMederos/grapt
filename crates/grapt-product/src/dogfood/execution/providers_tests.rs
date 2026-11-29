@@ -5,7 +5,7 @@ use grapt_connections::store::{
     Store,
 };
 use grapt_login::vault::{ApiDestination, DestinationBinding, VaultSecret};
-use grapt_types::{AccountId, CredentialVersion, ModelRouteId, PolicyVersion, Timestamp};
+use grapt_types::{AccountId, CredentialVersion, ModelId, ModelRouteId, PolicyVersion, Timestamp};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;

@@ -3,8 +3,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::compose::{HostMode, ProductRefusal, ServerComposition};
+use crate::compose::HostMode;
 use crate::dogfood::ServerApplication;
+use crate::product_refusal::ProductRefusal;
+use crate::server_composition::ServerComposition;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn production_dogfood_composition(

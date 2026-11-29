@@ -6,34 +6,40 @@ use grapt_api::u3a::{
     ProjectCurrentLocationQueryDto,
 };
 
-use crate::dogfood::{connections, mcp, mcp_config, mcp_content, ServerApplication};
+use crate::dogfood::{
+    connections_route, mcp_auth_route, mcp_config, mcp_content, ServerApplication,
+};
 
 pub(super) fn integration_list(
     application: &ServerApplication,
     query: ProjectCurrentLocationQueryDto,
 ) -> ApplicationFuture<IntegrationListResponseDto, InvalidRequestErrorDto> {
-    connections::integrations(application, query)
+    connections_route::integrations(application, query)
 }
 
 pub(super) fn mcp_inspect(
     application: &ServerApplication,
     query: ProjectCurrentLocationQueryDto,
 ) -> ApplicationFuture<McpInspectionResponseDto, InvalidRequestErrorDto> {
-    connections::inspect(application, query)
+    connections_route::inspect(application, query)
 }
 
 pub(super) fn mcp_list(
     application: &ServerApplication,
     query: ProjectCurrentLocationQueryDto,
 ) -> ApplicationFuture<McpListResponseDto, InvalidRequestErrorDto> {
-    connections::response(application.clone(), query, connections::Kind::McpServers)
+    connections_route::response(
+        application.clone(),
+        query,
+        connections_route::Kind::McpServers,
+    )
 }
 
 pub(super) fn mcp_configuration_list(
     application: &ServerApplication,
     query: ProjectCurrentLocationQueryDto,
 ) -> ApplicationFuture<McpConfigurationListResponseDto, InvalidRequestErrorDto> {
-    connections::configuration(application, query)
+    connections_route::configuration(application, query)
 }
 
 pub(super) fn mcp_add(
@@ -42,7 +48,7 @@ pub(super) fn mcp_add(
     query: ProjectCurrentLocationQueryDto,
     request: McpAddRequestDto,
 ) -> ApplicationFuture<NoContent, InvalidRequestErrorDto> {
-    connections::add_runtime(application.clone(), server, query, request)
+    connections_route::add_runtime(application.clone(), server, query, request)
 }
 
 pub(super) fn mcp_approval(
@@ -67,7 +73,7 @@ pub(super) fn mcp_reconnect(
     server: String,
     query: ProjectCurrentLocationQueryDto,
 ) -> ApplicationFuture<NoContent, InvalidRequestErrorDto> {
-    connections::reconnect(application.clone(), server, query)
+    connections_route::reconnect(application.clone(), server, query)
 }
 
 pub(super) fn mcp_auth(
@@ -76,7 +82,7 @@ pub(super) fn mcp_auth(
     query: ProjectCurrentLocationQueryDto,
     request: McpAuthRequestDto,
 ) -> ApplicationFuture<McpAuthResponseDto, InvalidRequestErrorDto> {
-    mcp::auth_api::respond(application.clone(), server, query, request)
+    mcp_auth_route::respond(application.clone(), server, query, request)
 }
 
 pub(super) fn mcp_content(

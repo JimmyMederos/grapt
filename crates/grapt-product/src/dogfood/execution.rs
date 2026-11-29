@@ -24,13 +24,14 @@ use grapt_runtime::{
 use grapt_store::{AttemptRecordCeiling, OsRandomIds, SystemClock};
 use grapt_types::{
     AgentId, ClockAuthority, ContentKind, DeterministicAuthorities, EventId, ExecutionId,
-    IdAuthority, LocationId, MessageId, ModelId, PhysicalAttemptId, ProviderId,
-    ResolvedModelTarget, SessionId, StepNumber,
+    IdAuthority, LocationId, MessageId, PhysicalAttemptId, ProviderId, ResolvedModelTarget,
+    SessionId, StepNumber,
 };
 
 #[cfg(test)]
 use grapt_types::{ToolCallId, ToolTerminalOutcome};
 
+use super::context_trim_notice::TrimFeedback;
 use super::continuation::DurableContinuation;
 use super::execution_types::ExecutionRefusal;
 use super::production::{PlatformTargets, ProductPlan, ProductionProviderLimits};
@@ -44,7 +45,6 @@ mod authorities;
 mod block_events;
 mod calibration;
 mod compose;
-pub(super) mod context_trim;
 mod credentials;
 mod durable_history;
 mod ephemeral;
@@ -91,11 +91,13 @@ fn coding_step_allowance() -> Option<grapt_runtime::StepAllowance> {
     None
 }
 
+pub(super) mod provider_generation;
 mod provider_update;
 pub(super) mod providers;
 mod publication;
 pub(in crate::dogfood) mod run;
 use interrupt_truth::InterruptTruth;
+use provider_generation::LiveProviders;
 pub(super) use publication::PublicationLedger;
 use publication::{PublishedSnapshotGuard, PublishedSnapshots};
 
@@ -163,7 +165,7 @@ struct LiveLocation {
     active: Arc<LiveActiveExecutions>,
     session_ends: Arc<super::hooks::session_end::SessionEnds>,
     service_root: PathBuf,
-    providers: super::provider_generation::Publication,
+    providers: provider_generation::Publication,
     inbox: Arc<Mutex<Inbox>>,
     ids: Arc<OsRandomIds>,
     clock: Arc<SystemClock>,
@@ -197,20 +199,6 @@ struct LiveLocation {
     /// The route the subagent tool uses to run its child through the one
     /// execution owner.
     child_seam: super::subagent::ChildSeam,
-}
-
-pub(super) struct LiveProviders {
-    configured_provider: ProviderId,
-    configured_model: ModelId,
-    targets: Arc<PlatformTargets>,
-    first_target: Mutex<Option<ResolvedModelTarget>>,
-    openers: BTreeMap<ProviderId, Arc<AttemptOpener>>,
-}
-
-impl std::fmt::Debug for LiveProviders {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("LiveProviders(<bound generation>)")
-    }
 }
 
 impl LocationRuntime for LiveLocation {
@@ -474,8 +462,11 @@ impl LocationRuntime for LiveLocation {
         )
         .with_ephemeral(self.ephemeral)
         .with_retry_feedback(retry_feedback.clone())
-        .with_trim_feedback(context_trim::TrimFeedback::new(
-            self,
+        .with_trim_feedback(TrimFeedback::new(
+            Arc::clone(&self.inbox),
+            Arc::clone(&self.ids),
+            Arc::clone(&self.clock),
+            Arc::clone(&self.hub),
             session.clone(),
             prompt_principal.execution.clone(),
         ))

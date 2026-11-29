@@ -6,7 +6,7 @@ use super::{
 use crate::dogfood::{
     catalog_config::CatalogSources,
     connections::{project_approval::ProjectServer, McpSnapshot},
-    session_config,
+    session_catalog,
     support::invalid,
 };
 use grapt_api::u3a::{BoundedString, McpApprovalPreviewDto};
@@ -67,7 +67,7 @@ pub(crate) fn preview(
     query: ProjectCurrentLocationQueryDto,
 ) -> ApplicationFuture<McpApprovalPreviewDto, InvalidRequestErrorDto> {
     Box::pin(async move {
-        let selection = session_config::catalog::select(&application, &query)
+        let selection = session_catalog::select(&application, &query)
             .await
             .map_err(invalid)?;
         let project = selected(&selection.sources, &selection.location.directory, &name)

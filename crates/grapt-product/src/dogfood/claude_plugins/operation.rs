@@ -79,7 +79,7 @@ pub(super) fn publish_with(
             document
                 .value()
                 .get("claudePlugins")
-                .map(|v| super::super::catalogs::config_json(v.value()))
+                .map(|v| super::super::catalog_config::config_json(v.value()))
                 .transpose()?
                 .as_ref(),
         )?;
@@ -275,7 +275,7 @@ pub(super) fn decode_registry(before: &[u8]) -> Result<Registry, String> {
         document
             .value()
             .get("claudePlugins")
-            .map(|value| super::super::catalogs::config_json(value.value()))
+            .map(|value| super::super::catalog_config::config_json(value.value()))
             .transpose()?
             .as_ref(),
     )

@@ -1,6 +1,10 @@
 //! One Session selection for MCP inspection, resources and operator actions.
-use super::{registry_key, revision, sources, CatalogEnvironment, CatalogSources};
-use crate::dogfood::{context, locations, ServerApplication};
+use super::{
+    catalog_config::{CatalogEnvironment, CatalogSources},
+    context, locations,
+    session_config::{registry_key, revision, sources},
+    ServerApplication,
+};
 use grapt_api::u3a::ProjectCurrentLocationQueryDto;
 use grapt_types::SessionId;
 use std::path::Path;

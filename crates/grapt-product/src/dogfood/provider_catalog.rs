@@ -1,0 +1,50 @@
+//! Provider catalog data published alongside each live generation.
+use std::sync::Arc;
+
+use grapt_types::ProjectId;
+
+#[derive(Debug, Clone)]
+pub(crate) struct CatalogProjection {
+    pub(crate) accounts:
+        std::collections::BTreeMap<grapt_types::ProviderId, grapt_types::AccountId>,
+    pub(crate) protocols:
+        std::collections::BTreeMap<grapt_types::ProviderId, grapt_provider::ProtocolFamily>,
+    pub(crate) inventory: Option<Arc<grapt_platform::ModelInventory>>,
+    pub(crate) project: ProjectId,
+    pub(crate) directory: String,
+    pub(crate) provider: String,
+    pub(crate) model: String,
+    pub(crate) default_effort: Option<grapt_types::ModelVariantId>,
+    pub(crate) credential_record: Option<String>,
+}
+
+impl CatalogProjection {
+    pub(super) fn production(
+        root: &std::path::Path,
+        targets: &grapt_platform::ProviderTargetAuthority,
+        credential: &grapt_platform::CredentialAuthority,
+    ) -> Result<Arc<Self>, String> {
+        Ok(Arc::new(Self {
+            accounts: targets
+                .accounts()
+                .map(|(provider, account)| (provider.clone(), account.clone()))
+                .collect(),
+            protocols: targets
+                .accounts()
+                .filter_map(|(provider, _)| {
+                    targets
+                        .protocol_family_for(provider)
+                        .map(|family| (provider.clone(), family))
+                })
+                .collect(),
+            project: grapt_types::ProjectId::new("prj_dogfood1")
+                .ok_or("invalid product project")?,
+            directory: root.to_string_lossy().into_owned(),
+            inventory: targets.inventory(),
+            provider: targets.provider().as_str().to_owned(),
+            model: targets.model().as_str().to_owned(),
+            default_effort: targets.default_effort(),
+            credential_record: Some(credential.record().as_str().to_owned()),
+        }))
+    }
+}

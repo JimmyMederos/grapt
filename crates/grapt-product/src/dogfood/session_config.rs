@@ -8,7 +8,6 @@ use grapt_types::SessionId;
 use serde_json::Value;
 use std::{path::Path, sync::Mutex};
 
-pub(super) mod catalog;
 #[cfg(test)]
 mod tests;
 
@@ -142,7 +141,7 @@ pub(super) fn document(
     let value = grapt_config::decode(&bytes, catalog_config::bounds()?)
         .map_err(|_| "Session config JSON is invalid")?
         .into_value();
-    let json = super::catalogs::config_json(&value)?;
+    let json = super::catalog_config::config_json(&value)?;
     let environment = &json["mcp"]["stateengine"]["environment"];
     if environment["STATEENGINE_PROJECT_ID"].as_str() != Some(binding.project.as_str())
         || environment["STATEENGINE_AGENT_ID"].as_str() != Some(binding.agent.as_str())

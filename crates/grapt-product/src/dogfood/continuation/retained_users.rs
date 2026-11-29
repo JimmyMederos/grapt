@@ -50,7 +50,7 @@ pub(super) fn prefix(
         if tokens > remaining {
             break;
         }
-        let item = super::super::prompt_images::input(artifacts, &message)?;
+        let item = super::user_input::input(artifacts, &message)?;
         if let CodexInputItem::ImageUser { images, .. } = &item {
             tokens = tokens.saturating_add(
                 usize::try_from(images.estimated_tokens())

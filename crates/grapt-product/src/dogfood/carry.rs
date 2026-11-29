@@ -3,13 +3,12 @@
 //! Copyright OpenAI; Apache-2.0. See notices/10-adoptions/session-carry.md.
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
-use grapt_artifact::{CarryDigestBudget, CarryWorkers};
+use grapt_artifact::{CarryDigestBudget, CarryWorkers, FilesystemArtifactStore};
+use grapt_inbox::Inbox;
 use grapt_store::{session_content_refs, CarryEnumerationBounds};
 use grapt_types::SessionId;
-
-use super::ServerApplication;
 
 const MAX_VERIFIED_SESSIONS: usize = 64;
 const MAX_ROWS: u64 = 1_048_576;
@@ -34,7 +33,7 @@ pub(super) struct VerifiedSessions {
 
 /// How far a carry check reaches into the referenced artifacts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Depth {
+pub(super) enum Depth {
     /// Records, objects and lengths: absent, unreadable and corrupt metadata.
     Structure,
     /// The structural checks plus a bounded re-digest of every object's bytes.
@@ -84,38 +83,28 @@ impl VerifiedSessions {
         verified.push_back(session.clone());
         Ok(())
     }
-}
 
-impl ServerApplication {
-    /// Writer admission: every carried object is re-digested.
-    pub(super) fn verify_session_carry(&self, session: &SessionId) -> Result<(), String> {
-        self.check_session_carry(session, Depth::Digest)
-    }
-
-    /// Read admission: the structural checks only. A read never digests the
-    /// Session's carried bytes; the fetch that serves an object digests it.
-    pub(super) fn verify_session_carry_for_read(&self, session: &SessionId) -> Result<(), String> {
-        self.check_session_carry(session, Depth::Structure)
-    }
-
-    fn check_session_carry(&self, session: &SessionId, depth: Depth) -> Result<(), String> {
+    pub(super) fn check<'a>(
+        &self,
+        lock_inbox: impl FnOnce() -> MutexGuard<'a, Inbox>,
+        artifacts: &FilesystemArtifactStore,
+        session: &SessionId,
+        depth: Depth,
+    ) -> Result<(), String> {
         // The cache never holds its lock while waiting for a database or disk:
         // a writer verifying its carry must not stall independent readers.
-        if self.verified_carries.admitted(session, depth)? {
+        if self.admitted(session, depth)? {
             return Ok(());
         }
         let bounds =
             CarryEnumerationBounds::new(MAX_ROWS, MAX_PAYLOAD_BYTES, MAX_TOTAL_BYTES, MAX_ITEMS)
                 .ok_or_else(|| "session carry enumeration bound is zero".to_owned())?;
-        let references =
-            session_content_refs(self.lock_inbox().store().connection(), session, &bounds)
-                .map_err(|error| {
-                    format!("session {} carry unreadable: {error}", session.as_str())
-                })?;
-        let artifacts = self.executor.artifacts();
+        let references = session_content_refs(lock_inbox().store().connection(), session, &bounds)
+            .map_err(|error| format!("session {} carry unreadable: {error}", session.as_str()))?;
         let failure = match depth {
-            Depth::Structure => artifacts
-                .first_structural_carry_failure(&references, &self.verified_carries.workers),
+            Depth::Structure => {
+                artifacts.first_structural_carry_failure(&references, &self.workers)
+            }
             Depth::Digest => artifacts
                 .first_digested_carry_failure(&references, CarryDigestBudget::new(MAX_TOTAL_BYTES)),
         };
@@ -126,6 +115,6 @@ impl ServerApplication {
                 reference.id().as_str(),
             ));
         }
-        self.verified_carries.record(session, depth)
+        self.record(session, depth)
     }
 }

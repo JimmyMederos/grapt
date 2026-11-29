@@ -8,9 +8,7 @@
 mod agent_mail;
 mod coding_request;
 mod context_trim;
-use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::time::Duration;
 
 use grapt_provider::{
     ChatGptCodexRequest, PhysicalAttemptAuthoritySnapshot, PromptCacheKey, ProtocolFamily,
@@ -28,6 +26,7 @@ use super::continuation::DurableContinuation;
 mod targets;
 mod thinking;
 mod tool_catalog;
+pub(crate) use super::provider_limits::ProductionProviderLimits;
 pub(crate) use targets::PlatformTargets;
 
 mod context_hook;
@@ -37,15 +36,6 @@ use context_hook::{apply_session_context_hook, ContextHook};
 enum PlanContext {
     Durable(DurableContinuation),
     Transient(Vec<grapt_provider::CodexInputItem>),
-}
-
-/// Product-owned, explicit resource policy for provider I/O.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProductionProviderLimits {
-    pub connect: Duration,
-    pub response_head: Duration,
-    pub active_attempts: NonZeroUsize,
-    pub child_attempts: NonZeroUsize,
 }
 
 /// The platform-owned issuer is adapted to this consumer port. It remains the
@@ -174,7 +164,7 @@ pub(super) struct ProductPlan {
     native_mail: Option<super::native_mail::custody::NativeMailPlan>,
     accounting: super::continuation::admission::Accounting,
     admission_diagnosis: super::continuation::admission::DiagnosisSlot,
-    trim_feedback: Option<super::execution::context_trim::TrimFeedback>,
+    trim_feedback: Option<super::context_trim_notice::TrimFeedback>,
     trimmed_request: bool,
     /// How many items this request carries that compaction could remove:
     /// earlier inputs before the current one, and model outputs, replays and
@@ -308,7 +298,7 @@ impl ProductPlan {
 
     pub(super) fn with_trim_feedback(
         mut self,
-        feedback: super::execution::context_trim::TrimFeedback,
+        feedback: super::context_trim_notice::TrimFeedback,
     ) -> Self {
         self.trim_feedback = Some(feedback);
         self

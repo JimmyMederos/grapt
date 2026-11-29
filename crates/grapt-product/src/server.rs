@@ -25,7 +25,7 @@ pub fn run(stateengine: Option<StateEngine>) {
     #[cfg(windows)]
     {
         let shim: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-        if let Some(code) = dogfood::terminal_shim_main(&shim) {
+        if let Some(code) = dogfood::tool_entry::terminal_shim_main(&shim) {
             std::process::exit(code);
         }
     }
@@ -50,12 +50,12 @@ pub fn run(stateengine: Option<StateEngine>) {
             }
             std::process::exit(1);
         }
-        if let Some(code) = dogfood::sandbox_helper_main(&args) {
+        if let Some(code) = dogfood::tool_entry::sandbox_helper_main(&args) {
             std::process::exit(code);
         }
     }
     if args.first().is_some_and(|verb| verb == "sandbox-policy") {
-        let code = match dogfood::sandbox_policy_preflight(&args[1..]) {
+        let code = match dogfood::tool_entry::sandbox_policy_preflight(&args[1..]) {
             Ok(report) => {
                 println!("{report}");
                 0

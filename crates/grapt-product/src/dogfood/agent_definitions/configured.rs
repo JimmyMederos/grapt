@@ -150,7 +150,7 @@ pub(super) fn load(
                         if name == "modelAliases" {
                             continue;
                         }
-                        let patch = super::super::catalogs::config_json(value.value())?;
+                        let patch = super::super::catalog_config::config_json(value.value())?;
                         let definition = apply(name, patch, catalog.definitions.get(name))
                             .map_err(|reason| document.refusal(&reason))?;
                         layer.insert(name.to_owned(), (definition, Vec::new()));

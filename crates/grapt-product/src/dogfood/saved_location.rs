@@ -6,15 +6,17 @@ use grapt_api::u3a::ProjectCurrentLocationQueryDto;
 use grapt_runtime::SessionPorts;
 use grapt_types::DeterministicAuthorities;
 
-use super::{ResolvedLocation, MAX_PATH_BYTES};
-use crate::dogfood::{projects, ServerApplication};
+use super::{
+    locations::{self, ResolvedLocation, MAX_PATH_BYTES},
+    projects, ServerApplication,
+};
 
 pub(crate) async fn resolve_for(
     application: &ServerApplication,
     query: &ProjectCurrentLocationQueryDto,
 ) -> Result<ResolvedLocation, String> {
     let Some(session) = query.session().as_present() else {
-        return super::resolve(&application.catalog_snapshot(), query).await;
+        return locations::resolve(&application.catalog_snapshot(), query).await;
     };
     let requested = query
         .location()

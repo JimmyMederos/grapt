@@ -9,19 +9,16 @@ use grapt_store::migration::preflight::{preflight_metadata_read_only, StoreReadi
 #[path = "installation_windows.rs"]
 mod windows;
 
-pub(super) const STORE_RECOVERY: &str = "this build cannot read the profile store; start or revert refused. Keep the current installation. Inspect recovery with `grapt-migrate disposition --run-root <existing-run> --served <current-database>`. Restore into a NEW file with `grapt-migrate restore --source <original-database> --backup <matching-backup> --restored <new-database>`. These commands need the actual recorded migration run and matching source/backup; this check creates none.";
-
-pub(super) fn platform_refusal(
-    error: grapt_platform::PlatformRefusal,
-) -> crate::compose::ProductRefusal {
+use crate::product_refusal::{ProductRefusal, STORE_RECOVERY};
+pub(super) fn platform_refusal(error: grapt_platform::PlatformRefusal) -> ProductRefusal {
     match error {
         grapt_platform::PlatformRefusal::Config(
             cause @ grapt_platform::ConfigPublicationError::LocalModeRemoved,
-        ) => crate::compose::ProductRefusal::TerminalSetup(cause.to_string()),
+        ) => ProductRefusal::TerminalSetup(cause.to_string()),
         grapt_platform::PlatformRefusal::Store(
             cause @ grapt_platform::PlatformStoreRefusal::CorruptOrQuarantined(_),
-        ) => crate::compose::ProductRefusal::StoreCompatibility(cause),
-        other => crate::compose::ProductRefusal::Platform(other.to_string()),
+        ) => ProductRefusal::StoreCompatibility(cause),
+        other => ProductRefusal::Platform(other.to_string()),
     }
 }
 

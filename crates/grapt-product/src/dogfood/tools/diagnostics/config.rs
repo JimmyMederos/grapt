@@ -1,8 +1,8 @@
 //! Installed language-server declarations. Repository documents can only disable them.
+use crate::dogfood::catalog_config::config_json;
 use crate::dogfood::catalog_config::{
     user_owned, CatalogDocument, CatalogEnvironment, CatalogSources,
 };
-use crate::dogfood::catalogs::config_json;
 use grapt_config::ConfigValue;
 use serde_json::Value;
 use std::collections::BTreeMap;

@@ -11,9 +11,10 @@ use grapt_api::{PreparedApiHost, TokioDeadlineDriver};
 use grapt_store::{EventStore, OsRandomIds};
 use grapt_types::{service::ProcessId, IdAuthority};
 
-use super::{ProductRefusal, ServerComposition};
 use crate::compose_host::{bind_loopback, ephemeral_service};
 use crate::input::{read_config, Credential};
+use crate::product_refusal::ProductRefusal;
+use crate::server_composition::{ServerComposition, ServiceDriver};
 
 #[expect(clippy::too_many_lines, reason = "legacy")]
 pub(crate) fn run(root: &Path) -> Result<(), ProductRefusal> {
@@ -69,7 +70,7 @@ pub(crate) fn run(root: &Path) -> Result<(), ProductRefusal> {
     plugins
         .bind(&application)
         .map_err(ProductRefusal::Compose)?;
-    let mut driver = super::ServiceDriver::Ready(driver);
+    let mut driver = ServiceDriver::Ready(driver);
     let dogfood =
         ServerComposition::ready(application.clone(), application, Arc::clone(&hub), None);
     let ids = OsRandomIds::seed().map_err(|error| ProductRefusal::Compose(error.to_string()))?;

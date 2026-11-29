@@ -16,7 +16,7 @@ use grapt_types::service::{
     ServiceRegistrationVersion, ServiceSlotId,
 };
 
-use crate::compose::ProductRefusal;
+use crate::product_refusal::ProductRefusal;
 
 const MAX_REGISTRATION_BYTES: u64 = 8_512;
 

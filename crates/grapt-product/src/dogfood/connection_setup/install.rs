@@ -74,7 +74,7 @@ pub(super) enum Prepared {
     ),
     Update(
         Arc<ServerApplication>,
-        super::super::provider_generation::Generation,
+        crate::dogfood::execution::provider_generation::Generation,
     ),
 }
 
@@ -282,9 +282,10 @@ impl ConnectionSetup {
         if records.connections.is_empty() {
             let application = application
                 .ok_or_else(|| std::io::Error::other("no execution application is connected"))?;
-            let generation = super::super::provider_generation::Generation::disconnected(
-                &application.catalog_snapshot(),
-            );
+            let generation =
+                crate::dogfood::execution::provider_generation::Generation::disconnected(
+                    &application.catalog_snapshot(),
+                );
             return Ok(Prepared::Update(application, generation));
         }
         let endpoint =

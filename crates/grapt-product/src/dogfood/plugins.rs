@@ -29,8 +29,8 @@ use grapt_api::u3a::ApplicationPort as _;
 use super::catalog_config::{CatalogEnvironment, CatalogSources};
 use super::mcp::{PublishedTools, WithheldTool};
 use super::{
-    catalogs, connections, model_inventory, selection, support, DeterministicAuthorities,
-    ServerApplication, SessionPorts, SessionSeed,
+    catalogs, model_inventory, selection, support, DeterministicAuthorities, ServerApplication,
+    SessionPorts, SessionSeed,
 };
 pub(crate) use authority::{PluginCallScope, SESSION_CALL_OPERATIONS};
 use host::ProductPluginHost;
@@ -49,7 +49,7 @@ pub(in crate::dogfood) fn resolve_sources(
                 directory: document.directory.clone(),
                 source: document.source.clone(),
                 origin: document.origin,
-                value: super::catalogs::config_json(&document.value)?,
+                value: super::catalog_config::config_json(&document.value)?,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;

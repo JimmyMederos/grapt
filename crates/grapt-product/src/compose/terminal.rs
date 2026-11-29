@@ -111,7 +111,7 @@ async fn service_signal() -> Result<(), String> {
 pub(super) async fn until(
     lifetime: Lifetime,
     window_ms: u64,
-    driver: Option<&mut super::ServiceDriver>,
+    driver: Option<&mut crate::server_composition::ServiceDriver>,
 ) -> Option<String> {
     if let Err(refusal) = lifetime.notify_ready(&mut std::io::stdout().lock()) {
         // The caller still drains and retires its published registration.

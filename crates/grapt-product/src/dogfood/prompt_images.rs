@@ -1,10 +1,10 @@
 //! Explicit user pixels: prepare, capture durably, then bind references in inbox admission.
 use base64::Engine as _;
 use grapt_artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
-use grapt_types::{ArtifactRef, CaptureDisposition};
+use grapt_types::ArtifactRef;
 use serde_json::Value;
 
-use super::{continuation, tools, ServerApplication};
+use super::{tools, ServerApplication};
 
 pub(super) fn capture(
     app: &ServerApplication,
@@ -62,39 +62,6 @@ pub(super) fn capture(
         images.push(captured.reference().clone());
     }
     Ok(images)
-}
-
-pub(super) fn input(
-    artifacts: &grapt_artifact::FilesystemArtifactStore,
-    user: &grapt_inbox::PromotedMessage,
-) -> Result<grapt_provider::CodexInputItem, String> {
-    use grapt_provider::{CodexInputItem, CodexToolText, InputImages, InputMessage, MessageRole};
-    let refs = if user.kind == grapt_inbox::PromotedInputKind::User {
-        grapt_inbox::user_image_references(user.metadata.as_ref())?
-    } else {
-        Vec::new()
-    };
-    if refs.is_empty() {
-        return Ok(CodexInputItem::Message(InputMessage {
-            role: MessageRole::User,
-            content: user.text.clone(),
-        }));
-    }
-    let mut images = Vec::new();
-    for reference in refs {
-        let receipt = continuation::read_text(
-            artifacts,
-            &reference,
-            CaptureDisposition::Complete,
-            "user image",
-        )?;
-        let (_, one) = tools::image::replay(receipt.as_str())?;
-        images.extend_from_slice(one.items());
-    }
-    Ok(CodexInputItem::ImageUser {
-        text: CodexToolText::try_new(user.text.clone()).map_err(|e| e.to_string())?,
-        images: InputImages::try_new(images)?,
-    })
 }
 
 #[cfg(test)]

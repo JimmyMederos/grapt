@@ -2,6 +2,7 @@
 //!
 //! Split out of `connections.rs` under the workspace god-file ceiling.
 use super::*;
+use crate::dogfood::wire_dto::decode;
 #[path = "tests/codemode_defaults.rs"]
 mod codemode_defaults;
 

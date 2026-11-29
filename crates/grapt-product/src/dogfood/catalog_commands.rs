@@ -1,5 +1,14 @@
 //! One command fold owns names, source provenance and trust projection.
-use super::*;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+
+use super::{check_catalog, skill_sources, skills_from_sources, yaml_json};
+use crate::dogfood::{
+    catalog_config::{config_json, CatalogSources, CommandSource},
+    catalog_markdown,
+};
 
 // Built-ins retain their meaning on every frontend, including commands R handles locally.
 const RESERVED: &[&str] = &[
@@ -54,111 +63,7 @@ fn safe_name(name: &str, origin: grapt_plugin::PluginOrigin) -> String {
     }
 }
 
-pub(crate) fn response<T: DeserializeOwned + Send + 'static>(
-    application: super::super::ServerApplication,
-    query: ProjectCurrentLocationQueryDto,
-    inspection: bool,
-) -> ApplicationFuture<T, InvalidRequestErrorDto> {
-    Box::pin(async move {
-        let selection = super::super::session_config::catalog::select(&application, &query)
-            .await
-            .map_err(invalid)?;
-        let location = &selection.location;
-        let sources = &selection.sources;
-        let roots = super::skill_sources(sources, Path::new(&location.directory))
-            .map_err(invalid)?
-            .iter()
-            .filter_map(|source| source["path"].as_str().map(PathBuf::from))
-            .collect();
-        let watch_warning = application
-            .skills_watch
-            .track(&location.directory, roots)
-            .err()
-            .map(|error| {
-                format!(
-                    "Automatic skill refresh unavailable; /commands reloads: {}",
-                    error.chars().take(512).collect::<String>()
-                )
-            });
-        let originals = commands(sources, &location.project_directory).map_err(invalid)?;
-        let plain: Vec<Value> = originals.iter().cloned().map(strip_source).collect();
-        let transformed = application
-            .plugins
-            .transform_current("command", json!({"items":plain}))
-            .await
-            .map_err(invalid)?;
-        let items = transformed
-            .get("items")
-            .and_then(Value::as_array)
-            .ok_or_else(|| invalid("plugin command transform removed the item list"))?;
-        // A transform cannot forge provenance or replace a built-in. Changed plugin
-        // templates have no file-backed provenance and remain unavailable.
-        let mut rows = Vec::new();
-        for original in originals {
-            let origin = original
-                .get("_origin")
-                .and_then(Value::as_str)
-                .ok_or_else(|| invalid("command origin is absent"))?;
-            let source = original
-                .get("_source")
-                .and_then(Value::as_str)
-                .ok_or_else(|| invalid("command source is absent"))?;
-            let command = strip_source(original.clone());
-            let mut row = json!({"command":command,"origin":origin,"source":source});
-            if let Some(paths) = original.get("_claude") {
-                row["claude"] = paths.clone();
-            }
-            if origin != "builtin" && !items.iter().any(|item| item == &command) {
-                row["unavailable"] =
-                    json!("Plugin changed the template; file provenance cannot be verified");
-            } else if origin == "project" {
-                let repository =
-                    locations::repository_root(Path::new(&location.directory)).map_err(invalid)?;
-                let trusted = repository.as_ref().is_some_and(|root| {
-                    grapt_platform::profile_configuration::repository_is_approved(
-                        root,
-                        Path::new(source),
-                    )
-                });
-                if !trusted {
-                    row["unavailable"] = json!("Repository is not trusted for its current profile contents; open it with an approved repository profile");
-                }
-            }
-            if inspection {
-                rows.push(row);
-            } else {
-                let mut command = command;
-                if origin != "builtin" {
-                    if let Some(fields) = command.as_object_mut() {
-                        for name in ["agent", "model", "subtask"] {
-                            fields.remove(name);
-                        }
-                    }
-                    command["template"] = json!("");
-                    command["description"] = json!("Unavailable here: use a client with command provenance preview and confirmation");
-                }
-                rows.push(command);
-            }
-        }
-        let mut value = json!({"location":location.wire()});
-        if inspection {
-            let mut warnings = super::skill_source_warnings(
-                &super::skill_sources(sources, Path::new(&location.directory)).map_err(invalid)?,
-            )
-            .map_err(invalid)?;
-            warnings.extend(watch_warning);
-            let warnings =
-                super::super::catalog_mcp::append(&application, &selection, &mut rows, warnings)
-                    .await;
-            value["warnings"] = json!(warnings);
-            value["mcp_scope"] = json!(super::super::catalog_mcp::scope(&selection.registry_key));
-        }
-        selection.validate_current(&application).map_err(invalid)?;
-        value["data"] = json!(rows);
-        decode(value).map_err(invalid)
-    })
-}
-pub(super) fn strip_source(mut row: Value) -> Value {
+pub(in crate::dogfood) fn strip_source(mut row: Value) -> Value {
     if let Some(object) = row.as_object_mut() {
         object.remove("_origin");
         object.remove("_source");
@@ -167,7 +72,10 @@ pub(super) fn strip_source(mut row: Value) -> Value {
     row
 }
 
-pub(super) fn commands(sources: &CatalogSources, project: &str) -> Result<Vec<Value>, String> {
+pub(in crate::dogfood) fn commands_with_source(
+    sources: &CatalogSources,
+    project: &str,
+) -> Result<Vec<Value>, String> {
     let mut entries = BTreeMap::from([
         (
             "init".to_owned(),

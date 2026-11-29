@@ -19,7 +19,7 @@ pub(crate) fn request(
     request: HookImportRequestDto,
 ) -> ApplicationFuture<HookImportResponseDto, InvalidRequestErrorDto> {
     Box::pin(async move {
-        let selection = super::session_config::catalog::select(&application, &query)
+        let selection = super::session_catalog::select(&application, &query)
             .await
             .map_err(super::support::invalid)?;
         let hooks: Map<String, Value> = serde_json::from_str(request.hooks.as_str())

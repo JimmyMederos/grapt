@@ -262,7 +262,7 @@ impl IntegrationApplicationPort for ConnectionSetup {
         query: ProjectCurrentLocationQueryDto,
     ) -> ApplicationFuture<IntegrationListResponseDto, InvalidRequestErrorDto> {
         if let Some(application) = self.application() {
-            return super::connections::integrations(&application, query);
+            return super::connections_route::integrations(&application, query);
         }
         let root = self.root.clone();
         Box::pin(async move {
@@ -272,7 +272,7 @@ impl IntegrationApplicationPort for ConnectionSetup {
             let records = Store::read_snapshot(&root)
                 .map_err(invalid)?
                 .ok_or_else(|| invalid("setup connection metadata is missing"))?;
-            let data = integration_rows(&records, None).map_err(invalid)?;
+            let data = super::integration_catalog::rows(&records, None).map_err(invalid)?;
             decode(serde_json::json!({"location":location.wire(),"data":data})).map_err(invalid)
         })
     }
@@ -339,75 +339,4 @@ fn authorization_failed() -> InvalidRequestErrorDto {
     super::support::static_dto(serde_json::json!({
         "_tag":"InvalidRequestError", "kind":"integration_authorization", "message":"Authentication failed",
     }))
-}
-
-pub(super) fn integration_rows(
-    records: &Connections,
-    legacy: Option<(&str, &str)>,
-) -> Result<serde_json::Value, String> {
-    use serde_json::json;
-    let mut rows = std::collections::BTreeMap::new();
-    for integration in grapt_connections::catalog::integrations()? {
-        let mut methods = Vec::new();
-        if let Some(provider) = integration.key {
-            methods.push(if provider.family().is_vertex() {
-                json!({"type":"key","label":"Service-account JSON"})
-            } else {
-                json!({"type":"key"})
-            });
-            let names: Vec<_> = provider
-                .environment_names()?
-                .into_iter()
-                .filter(|name| std::env::var_os(name).is_some())
-                .collect();
-            if !names.is_empty() {
-                methods.push(json!({"type":"env","names":names}));
-            }
-        }
-        rows.insert(
-            integration.id.to_owned(),
-            json!({"id":integration.id,"name":integration.name,
-            "methods":methods,"connections":[]}),
-        );
-    }
-    if let Some(openai) = rows.get_mut("openai") {
-        openai["methods"]
-            .as_array_mut()
-            .ok_or("invalid OpenAI authentication methods")?
-            .push(json!({"type":"oauth","id":"chatgpt-device","label":"ChatGPT (device code)"}));
-        openai["methods"]
-            .as_array_mut()
-            .ok_or("invalid OpenAI authentication methods")?
-            .insert(
-                0,
-                json!({"type":"oauth","id":"chatgpt-browser","label":"ChatGPT (browser)"}),
-            );
-    }
-    for record in &records.connections {
-        let id = record.catalog_provider.as_str();
-        let row = rows
-            .entry(id.into())
-            .or_insert_with(|| json!({"id":id,"name":id,"methods":[],"connections":[]}));
-        let credential_id = legacy
-            .filter(|(provider, _)| {
-                *provider == record.id.as_str()
-                    && record.credential_format
-                        == grapt_connections::store::CredentialFormat::LegacyFile
-            })
-            .map(|(_, id)| id.to_owned())
-            .unwrap_or_else(|| format!("cred_{}", record.id.as_str()));
-        let connection = match &record.method {
-            grapt_connections::store::AuthMethod::Env { name } => {
-                json!({"type":"env","name":name})
-            }
-            _ => json!({"type":"credential","id":credential_id,"label":record.label}),
-        };
-        row["connections"]
-            .as_array_mut()
-            .ok_or("invalid integration projection")?
-            .push(connection);
-    }
-    let mut rows: Vec<_> = rows.into_values().collect();
-    rows.sort_by_cached_key(|row| row["name"].as_str().unwrap_or_default().to_lowercase());
-    Ok(serde_json::Value::Array(rows))
 }

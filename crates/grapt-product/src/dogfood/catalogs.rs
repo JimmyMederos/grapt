@@ -5,12 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use grapt_api::u3a::{ApplicationFuture, InvalidRequestErrorDto, ProjectCurrentLocationQueryDto};
-use grapt_config::ConfigValue;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use yaml_rust2::Yaml;
 
-use super::catalog_config::{CatalogEnvironment, CatalogSources, CommandSource};
+use super::catalog_config::{config_json, CatalogEnvironment, CatalogSources};
 use super::catalog_markdown;
 use super::legacy_names::{LEGACY_SKILL_AUTOINVOKE, LEGACY_SKILL_SLASH};
 use super::support::{decode, invalid};
@@ -175,9 +174,9 @@ pub(crate) fn offered(skills: &[Value]) -> Vec<SkillSummary> {
 mod command;
 #[cfg(test)]
 use command::model_ref;
-pub(crate) use command::response as command_response;
+pub(super) use command::{commands_with_source, strip_source};
 fn commands(sources: &CatalogSources, project: &str) -> Result<Vec<Value>, String> {
-    command::commands(sources, project)
+    commands_with_source(sources, project)
         .map(|rows| rows.into_iter().map(command::strip_source).collect())
 }
 pub(crate) fn command_draft(catalog: &CatalogProjection) -> Result<Value, String> {
@@ -186,7 +185,10 @@ pub(crate) fn command_draft(catalog: &CatalogProjection) -> Result<Value, String
     Ok(json!({"items":commands(&sources, &catalog.directory)?}))
 }
 
-fn skill_sources(sources: &CatalogSources, directory: &Path) -> Result<Vec<Value>, String> {
+pub(super) fn skill_sources(
+    sources: &CatalogSources,
+    directory: &Path,
+) -> Result<Vec<Value>, String> {
     // Skill host roots; see THIRD_PARTY_NOTICES.md.
     // Project discovery stops at the repository; explicit user/config roots
     // remain available even when the selected workspace is beneath them.
@@ -249,7 +251,7 @@ pub(crate) struct SkillCatalog {
     pub(crate) warnings: Vec<String>,
 }
 
-fn skill_source_warnings(sources: &[Value]) -> Result<Vec<String>, String> {
+pub(super) fn skill_source_warnings(sources: &[Value]) -> Result<Vec<String>, String> {
     sources.iter().enumerate().filter(|(_, source)| source["type"] == "url")
         .map(|(index, source)| {
             let url = source.get("url").and_then(Value::as_str)
@@ -656,26 +658,6 @@ fn check_catalog(entries: &BTreeMap<String, Value>) -> Result<(), String> {
         return Err("catalog exceeds the four MiB aggregate bound".to_owned());
     }
     Ok(())
-}
-
-pub(crate) fn config_json(value: &ConfigValue) -> Result<Value, String> {
-    match value {
-        ConfigValue::Null => Ok(Value::Null),
-        ConfigValue::Bool(value) => Ok(Value::Bool(*value)),
-        ConfigValue::String(value) => Ok(Value::String(value.clone())),
-        ConfigValue::Number(value) => serde_json::from_str(value.literal())
-            .map_err(|_| "catalog number is not JSON representable".to_owned()),
-        ConfigValue::Array(values) => values
-            .iter()
-            .map(|value| config_json(value.value()))
-            .collect::<Result<Vec<_>, _>>()
-            .map(Value::Array),
-        ConfigValue::Object(entries) => entries
-            .iter()
-            .map(|(key, value)| Ok((key.value().as_str().to_owned(), config_json(value.value())?)))
-            .collect::<Result<serde_json::Map<_, _>, String>>()
-            .map(Value::Object),
-    }
 }
 
 pub(crate) fn yaml_json(value: &Yaml) -> Result<Value, String> {

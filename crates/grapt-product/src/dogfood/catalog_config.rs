@@ -12,6 +12,7 @@ use grapt_config::{
     MaxDocumentNodes, MaxDocuments, MaxPathBytes, MaxValueDepth,
 };
 use grapt_types::profile_names::Spelling;
+use serde_json::Value;
 
 pub(super) const MAX_ANCESTORS: usize = 64;
 
@@ -606,3 +607,23 @@ pub(super) fn bounds() -> Result<ConfigBounds, String> {
 #[cfg(test)]
 #[path = "catalog_sources_tests.rs"]
 mod sources_tests;
+
+pub(crate) fn config_json(value: &ConfigValue) -> Result<Value, String> {
+    match value {
+        ConfigValue::Null => Ok(Value::Null),
+        ConfigValue::Bool(value) => Ok(Value::Bool(*value)),
+        ConfigValue::String(value) => Ok(Value::String(value.clone())),
+        ConfigValue::Number(value) => serde_json::from_str(value.literal())
+            .map_err(|_| "catalog number is not JSON representable".to_owned()),
+        ConfigValue::Array(values) => values
+            .iter()
+            .map(|value| config_json(value.value()))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array),
+        ConfigValue::Object(entries) => entries
+            .iter()
+            .map(|(key, value)| Ok((key.value().as_str().to_owned(), config_json(value.value())?)))
+            .collect::<Result<serde_json::Map<_, _>, String>>()
+            .map(Value::Object),
+    }
+}

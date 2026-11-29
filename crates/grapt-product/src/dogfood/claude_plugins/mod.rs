@@ -96,7 +96,7 @@ fn loaded(sources: &CatalogSources) -> Result<Vec<Loaded>, String> {
             return Err(document.refusal("Claude plugin installs require user-owned configuration"));
         }
         for (key, record) in
-            registry(Some(&super::catalogs::config_json(value.value())?))?.installed
+            registry(Some(&super::catalog_config::config_json(value.value())?))?.installed
         {
             if records.insert(key, record).is_some() {
                 return Err("duplicate Claude plugin installation in configuration sources".into());
