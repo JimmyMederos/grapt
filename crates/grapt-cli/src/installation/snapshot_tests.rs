@@ -63,7 +63,6 @@ fn replacing_the_verified_root_with_an_identical_package_refuses() -> Result {
     for name in [
         "grapt-server",
         "grapt",
-        "grapt-engined",
         "grapt-migrate",
         "grapt-tui",
         "build.json",

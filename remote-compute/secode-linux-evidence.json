@@ -425,8 +425,6 @@
             "-p",
             "grapt-inbox",
             "-p",
-            "grapt-engined",
-            "-p",
             "grapt-client",
             "-p",
             "grapt-api",
@@ -480,18 +478,6 @@
             "grapt-release",
             "--test",
             "migration_corpus",
-            "--no-fail-fast"
-          ],
-          "timeout_ms": 1200000
-        },
-        {
-          "id": "engined-receipts",
-          "argv": [
-            "cargo",
-            "+1.97.1",
-            "test",
-            "-p",
-            "grapt-engined",
             "--no-fail-fast"
           ],
           "timeout_ms": 1200000

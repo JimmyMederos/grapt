@@ -11,7 +11,7 @@
       "profile": "debug",
       "target": "x86_64-unknown-linux-gnu",
       "build_receipt": "build.json",
-      "build_receipt_sha256": "2d21ec545a14a13b036f39cf102c0dbe4bf78973c31c5ac569f7fb7a30eeaf50"
+      "build_receipt_sha256": "2a726e29cd5b5c6aaf277bafe75b5b7e1e33dc7f39822948fb70a0432b2cc772"
     },
     "grapt": {
       "sha256": "4a6ca13d53fac130c4f2a639ddb75249a996e58376ca30ec58e64909f7cec9e6",
@@ -20,16 +20,7 @@
       "profile": "debug",
       "target": "x86_64-unknown-linux-gnu",
       "build_receipt": "build.json",
-      "build_receipt_sha256": "2d21ec545a14a13b036f39cf102c0dbe4bf78973c31c5ac569f7fb7a30eeaf50"
-    },
-    "grapt-engined": {
-      "sha256": "4a6ca13d53fac130c4f2a639ddb75249a996e58376ca30ec58e64909f7cec9e6",
-      "bytes": 139,
-      "source_commit": "1111111111111111111111111111111111111111",
-      "profile": "debug",
-      "target": "x86_64-unknown-linux-gnu",
-      "build_receipt": "build.json",
-      "build_receipt_sha256": "2d21ec545a14a13b036f39cf102c0dbe4bf78973c31c5ac569f7fb7a30eeaf50"
+      "build_receipt_sha256": "2a726e29cd5b5c6aaf277bafe75b5b7e1e33dc7f39822948fb70a0432b2cc772"
     },
     "grapt-migrate": {
       "sha256": "4a6ca13d53fac130c4f2a639ddb75249a996e58376ca30ec58e64909f7cec9e6",
@@ -38,7 +29,7 @@
       "profile": "debug",
       "target": "x86_64-unknown-linux-gnu",
       "build_receipt": "build.json",
-      "build_receipt_sha256": "2d21ec545a14a13b036f39cf102c0dbe4bf78973c31c5ac569f7fb7a30eeaf50"
+      "build_receipt_sha256": "2a726e29cd5b5c6aaf277bafe75b5b7e1e33dc7f39822948fb70a0432b2cc772"
     },
     "grapt-tui": {
       "sha256": "4a6ca13d53fac130c4f2a639ddb75249a996e58376ca30ec58e64909f7cec9e6",
@@ -47,7 +38,7 @@
       "profile": "debug",
       "target": "x86_64-unknown-linux-gnu",
       "build_receipt": "build.json",
-      "build_receipt_sha256": "2d21ec545a14a13b036f39cf102c0dbe4bf78973c31c5ac569f7fb7a30eeaf50"
+      "build_receipt_sha256": "2a726e29cd5b5c6aaf277bafe75b5b7e1e33dc7f39822948fb70a0432b2cc772"
     }
   },
   "signing": {
@@ -56,10 +47,6 @@
       "reason": "synthetic unsigned test"
     },
     "grapt": {
-      "signed": false,
-      "reason": "synthetic unsigned test"
-    },
-    "grapt-engined": {
       "signed": false,
       "reason": "synthetic unsigned test"
     },
@@ -76,7 +63,6 @@
   "entry_points": [
     "grapt-server",
     "grapt",
-    "grapt-engined",
     "grapt-migrate",
     "grapt-tui"
   ],

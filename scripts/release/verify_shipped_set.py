@@ -8,12 +8,11 @@ But all three could still drift from the WORKSPACE. A new binary target added by
 any lane would be shipped by nobody and refused by nothing: the declaration
 would stay internally consistent and simply stop describing the product.
 
-That is not hypothetical. `grapt-engined` was absent from the first version of
-the shipped list precisely because the list was assembled by reading manifests
-by eye, and a grep for `[[bin]]` finds only explicit declarations and silently
-misses every auto-bin. The packaging disposition requires the binary targets
-to be enumerated from `cargo metadata` with "no grep-based silent omission".
-This makes that requirement MECHANICAL instead of a promise someone kept once.
+That is not hypothetical: reading manifests by eye or grepping for `[[bin]]`
+finds only explicit declarations and silently misses every auto-bin. The
+packaging disposition requires the binary targets to be enumerated from
+`cargo metadata` with "no grep-based silent omission". This makes that
+requirement MECHANICAL instead of a promise someone kept once.
 
 ## The rule
 

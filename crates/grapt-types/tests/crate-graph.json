@@ -108,15 +108,6 @@
    "deps": [],
    "dev": []
   },
-  "grapt-engined": {
-   "deps": [
-    "grapt-api",
-    "grapt-location",
-    "grapt-service",
-    "grapt-types"
-   ],
-   "dev": []
-  },
   "grapt-event": {
    "deps": [
     "grapt-types"

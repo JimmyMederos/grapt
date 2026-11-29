@@ -17,13 +17,7 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 const A: &str = "1111111111111111111111111111111111111111";
 const B: &str = "2222222222222222222222222222222222222222";
 const C: &str = "3333333333333333333333333333333333333333";
-const NAMES: [&str; 5] = [
-    "grapt-server",
-    "grapt",
-    "grapt-engined",
-    "grapt-migrate",
-    "grapt-tui",
-];
+const NAMES: [&str; 4] = ["grapt-server", "grapt", "grapt-migrate", "grapt-tui"];
 
 struct Scratch(PathBuf);
 impl Scratch {

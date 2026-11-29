@@ -170,9 +170,8 @@ def test_a_valid_package_is_accepted(tmp_path: Path) -> None:
     assert manifest["engine_version"] == head()
     # The disclosure the disposition requires must be IN the manifest, not
     # only in a document beside it.
-    assert manifest["entry_point_roles"]["grapt-engined"]["role"] == "auxiliary"
-    assert "not even /health" in manifest["entry_point_roles"]["grapt-engined"]["disclosure"]
     assert manifest["entry_point_roles"]["grapt-server"]["role"] == "product-server"
+    assert manifest["entry_point_roles"]["grapt-migrate"]["role"] == "migration-operator"
     assert manifest["excluded_binaries"] == shipped.EXCLUDED
     assert manifest["publisher"] is None
 

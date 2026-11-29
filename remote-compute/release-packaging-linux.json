@@ -153,7 +153,6 @@
         "release-linux-cli",
         "release-linux-tui",
         "release-linux-migrate",
-        "release-linux-engined",
         "release-linux-build-receipt"
       ]
     },
@@ -233,7 +232,6 @@
         "release-linux-cli",
         "release-linux-tui",
         "release-linux-migrate",
-        "release-linux-engined",
         "release-linux-build-receipt",
         "release-linux-journey-receipt"
       ]
@@ -368,7 +366,6 @@
         "release-windows-cli",
         "release-windows-tui",
         "release-windows-migrate",
-        "release-windows-engined",
         "release-windows-build-receipt"
       ]
     },
@@ -431,12 +428,6 @@
         "max_bytes": 100663296
       },
       {
-        "id": "release-linux-engined",
-        "path": "artifacts/grapt-engined",
-        "required": true,
-        "max_bytes": 100663296
-      },
-      {
         "id": "release-linux-build-receipt",
         "path": "artifacts/build-receipt.json",
         "required": true,
@@ -481,12 +472,6 @@
       {
         "id": "release-windows-migrate",
         "path": "artifacts-windows/grapt-migrate.exe",
-        "required": true,
-        "max_bytes": 104857600
-      },
-      {
-        "id": "release-windows-engined",
-        "path": "artifacts-windows/grapt-engined.exe",
         "required": true,
         "max_bytes": 104857600
       },

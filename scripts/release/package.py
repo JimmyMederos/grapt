@@ -576,12 +576,9 @@ def main() -> int:
         # Not inventory entries, not signed separately, and temporary.
         "compat_aliases": compat_aliases(names, shipped.suffix_for(arguments.target)),
         "compat_aliases_removal": COMPAT_ALIASES_REMOVAL,
-        # ROLES TRAVEL WITH THE ARTIFACT. A flat list of five names tells an
+        # ROLES TRAVEL WITH THE ARTIFACT. A flat list of binary names tells an
         # operator recovering a failed activation nothing about which one is the
-        # server, and shipping `grapt-engined` without saying what it is would
-        # let them reach for a binary that seals an EMPTY router and serves no
-        # product route. The packaging disposition requires the manifest and
-        # the operator recipe to carry that distinction, so it is a manifest
+        # server or the migration operator, so roles are carried as a manifest
         # field rather than a sentence in a document the operator may not have.
         "entry_point_roles": shipped.roles(shipped.suffix_for(arguments.target)),
         # Named, not omitted: a binary that exists in the workspace and is

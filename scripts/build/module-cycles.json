@@ -1250,7 +1250,6 @@
   "grapt-connections[all-features]",
   "grapt-context",
   "grapt-diagnostics",
-  "grapt-engined:grapt-engined",
   "grapt-event",
   "grapt-fault-harness",
   "grapt-form",

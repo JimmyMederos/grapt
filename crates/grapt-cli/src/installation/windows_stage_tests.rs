@@ -12,10 +12,9 @@ use super::{io, package::Package, stage, transition, windows_pointer};
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const A: &str = "1111111111111111111111111111111111111111";
 const B: &str = "2222222222222222222222222222222222222222";
-const NAMES: [&str; 5] = [
+const NAMES: [&str; 4] = [
     "grapt-server.exe",
     "grapt.exe",
-    "grapt-engined.exe",
     "grapt-migrate.exe",
     "grapt-tui.exe",
 ];

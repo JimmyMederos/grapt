@@ -141,15 +141,6 @@
     "grapt-diagnostics": {
       "total": 0.025
     },
-    "grapt-engined::dependency_direction": {
-      "total": 0.024999999999999998
-    },
-    "grapt-engined::engined_acceptance_corpus": {
-      "total": 0.16500000000000006
-    },
-    "grapt-engined::integration": {
-      "total": 6.092
-    },
     "grapt-event": {
       "total": 0.8150000000000006
     },
@@ -2314,7 +2305,7 @@
       "total": 8.348
     },
     "grapt-session": {
-      "total": 21.872000000000001
+      "total": 21.872
     },
     "grapt-session::cross_family_identity": {
       "total": 0.207

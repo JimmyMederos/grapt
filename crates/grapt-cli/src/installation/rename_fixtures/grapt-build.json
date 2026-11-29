@@ -9,7 +9,6 @@
       "produces": [
         "grapt-server",
         "grapt",
-        "grapt-engined",
         "grapt-migrate",
         "grapt-tui"
       ]
@@ -21,10 +20,6 @@
       "sha256": "4a6ca13d53fac130c4f2a639ddb75249a996e58376ca30ec58e64909f7cec9e6"
     },
     "grapt": {
-      "bytes": 139,
-      "sha256": "4a6ca13d53fac130c4f2a639ddb75249a996e58376ca30ec58e64909f7cec9e6"
-    },
-    "grapt-engined": {
       "bytes": 139,
       "sha256": "4a6ca13d53fac130c4f2a639ddb75249a996e58376ca30ec58e64909f7cec9e6"
     },

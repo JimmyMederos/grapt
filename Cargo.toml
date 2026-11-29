@@ -41,7 +41,6 @@ members = [
     "crates/grapt-api",
     "crates/grapt-service",
     "crates/grapt-release",
-    "crates/grapt-engined",
     "crates/grapt-platform",
     "crates/grapt-tools-local",
     "crates/grapt-context",

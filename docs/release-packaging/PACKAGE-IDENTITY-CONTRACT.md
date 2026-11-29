@@ -87,37 +87,17 @@ never substitutes a protocol version for it.
 
 ### 4. Declared entry points
 
-Five binaries exist at the pinned base; four are shippable and one is a
-measurement tool:
-
 Enumerated with `cargo metadata --no-deps`, NOT by grepping manifests for
-`[[bin]]` — that method misses every auto-bin, and it did: an earlier version of
-this list said five and omitted `grapt-engined`.
+`[[bin]]` — that method misses every auto-bin.
 
     grapt                 crates/grapt-cli       the CLI / ACP client
     grapt-server           crates/grapt-product   the product / server
     grapt-tui             crates/grapt-tui       the native terminal client
     grapt-migrate         crates/grapt-release   REQUIRED — see below
-    grapt-engined         crates/grapt-engined   SHIPPED, AUXILIARY — read
-                                                   the limits below before
-                                                   binding anything to it
     cache-usage-benchmark  crates/grapt-product   BENCHMARK, not shipped
+    grapt-tui-driver       crates/grapt-tui-driver PTY driver, not shipped
 
-**`grapt-engined` IS AUXILIARY AND MUST NOT BE MISTAKEN FOR THE PRODUCT.** It
-is the headless composition and status tool. Two limits, both read in its own
-source:
-
-- `production_service` seals `ApiRouterBuilder::new(max_modules).seal()` with
-  NOTHING registered. Its own doc: "this cut serves no product route, not even
-  `/health`." It binds an authenticated boundary over an EMPTY router.
-- `service ensure|stop` REFUSE BY DESIGN, with a typed non-zero refusal naming
-  the missing authority, pending the adapter-relocation lane.
-
-`grapt-server` is the actual product server. `grapt-engined` is not a recovery
-controller and is never wired into an install or recovery success path;
-shipping it does not complete service control. **Do not use this empty host as
-cutover proof** — use the established product/service composition and the
-packaged `grapt-migrate`.
+`grapt-server` is the actual product server.
 
 **`grapt-migrate` IS A REQUIRED DELIVERED ARTIFACT**, not an inventory row.
 The migration campaign asked for it and the reason holds: the situation a rollback operator

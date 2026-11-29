@@ -26,15 +26,6 @@ carries them, and they are not interchangeable:
 | `grapt` | `cli` | the command-line / ACP client. |
 | `grapt-tui` | `terminal-client` | the native terminal client. |
 | `grapt-migrate` | `migration-operator` | the migration and rollback operator. |
-| `grapt-engined` | `auxiliary` | **auxiliary only.** See the warning below. |
-
-> **`grapt-engined` is not the server.** It is a headless composition and
-> status tool. Its `production_service` seals an API router with nothing
-> registered, so it serves no product route — not even `/health` — and
-> `service ensure` and `service stop` refuse by design with a typed non-zero
-> refusal naming an authority it does not issue. It is shipped so the artifact
-> set is complete, and it must never be placed on an install or recovery
-> success path. If you are looking for the server, it is `grapt-server`.
 
 **Two compatibility aliases, temporarily.** StateEngine still launches
 `secode` and `secode-server` by name, so the manifest's `compat_aliases` maps <!-- grapt-rename: keep -->
@@ -90,7 +81,7 @@ consequence:
    defect is fixed. If you ever do have to restore the bit by hand, that is a
    bug worth reporting.
 
-Expected result: the five binaries in your install prefix, plus a copy of the
+Expected result: the four binaries in your install prefix, plus a copy of the
 manifest.
 
 ---
@@ -101,8 +92,6 @@ manifest.
     <prefix>/grapt          --help
     <prefix>/grapt-tui    --help
     <prefix>/grapt-migrate
-    <prefix>/grapt-engined  service status \
-        --registration <dir> --lock-attempts 3 --receipt-root <dir>
 
 `grapt-migrate` answers five verbs — `rehearse`, `handoff`, `status`,
 `restore` and `disposition`. `restore` and `disposition` arrived with the landed
@@ -118,9 +107,6 @@ With no arguments it prints its usage as a **typed JSON refusal** and exits 2:
 That is the intended answer, not a failure — the refusal is machine-readable
 because operators script against it.
 
-`service status` may report that nothing is running. That is a correct answer in
-a fresh install; do not read a non-zero exit here as a broken binary.
-
 ---
 
 ## 3. The refusals you should see, and must not "fix"
@@ -131,17 +117,6 @@ with the build, not with your invocation.
     grapt-migrate cutover
       → exit 2, "cutover is owned by the unified R6 release authority;
                  migration operator cannot commit it"
-
-    grapt-engined service ensure  --registration <dir> --lock-attempts 3 --receipt-root <dir>
-    grapt-engined service stop    --registration <dir> --lock-attempts 3 --receipt-root <dir>
-      → non-zero, naming the elected controller authority it does not issue
-
-    grapt-engined service status --registration <dir>
-      → non-zero, "required bound --lock-attempts was not supplied"
-
-The last one is worth understanding: a required bound is **refused, not
-defaulted**. A service control tool that quietly invents a bound is more
-dangerous than one that stops.
 
 ---
 

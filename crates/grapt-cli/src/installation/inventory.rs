@@ -16,36 +16,25 @@ pub(super) const MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Inventory {
-    /// The five `grapt*` binaries.
+    /// The four `grapt*` binaries.
     Current,
     /// The five pre-rename `secode*` binaries. Only this inventory ever
     /// shipped the retired terminal frontend in place of the native one.
     Legacy,
 }
 
-/// Each inventory lists exactly this many binaries.
-pub(super) const COUNT: usize = 5;
-
-// Order: server, command-line client, engine daemon, migration operator,
-// terminal frontend.
+// Order: server, command-line client, migration operator, terminal frontend.
 #[cfg(target_os = "linux")]
-const CURRENT: [&str; COUNT] = [
-    "grapt-server",
-    "grapt",
-    "grapt-engined",
-    "grapt-migrate",
-    "grapt-tui",
-];
+const CURRENT: [&str; 4] = ["grapt-server", "grapt", "grapt-migrate", "grapt-tui"];
 #[cfg(windows)]
-const CURRENT: [&str; COUNT] = [
+const CURRENT: [&str; 4] = [
     "grapt-server.exe",
     "grapt.exe",
-    "grapt-engined.exe",
     "grapt-migrate.exe",
     "grapt-tui.exe",
 ];
 #[cfg(target_os = "linux")]
-const LEGACY: [&str; COUNT] = [
+const LEGACY: [&str; 5] = [
     "secode-server",
     "secode",
     "secode-engined",
@@ -53,7 +42,7 @@ const LEGACY: [&str; COUNT] = [
     "secode-tui",
 ];
 #[cfg(windows)]
-const LEGACY: [&str; COUNT] = [
+const LEGACY: [&str; 5] = [
     "secode-server.exe",
     "secode.exe",
     "secode-engined.exe",
@@ -64,6 +53,10 @@ const LEGACY: [&str; COUNT] = [
 const RETIRED_TUI: &str = "secode-tui-r";
 #[cfg(windows)]
 const RETIRED_TUI: &str = "secode-tui-r.exe";
+#[cfg(target_os = "linux")]
+const RETIRED_ENGINED: &str = "grapt-engined";
+#[cfg(windows)]
+const RETIRED_ENGINED: &str = "grapt-engined.exe";
 
 /// The only compatibility aliases a package may declare, alias -> target:
 /// the names StateEngine launches today. They are not signed inventory
@@ -78,10 +71,10 @@ const ALIASES: [(&str, &str); 2] = [
 const REMOVAL_BYTES: usize = 1024;
 
 impl Inventory {
-    fn names(self) -> [&'static str; COUNT] {
+    fn names(self) -> &'static [&'static str] {
         match self {
-            Self::Current => CURRENT,
-            Self::Legacy => LEGACY,
+            Self::Current => &CURRENT,
+            Self::Legacy => &LEGACY,
         }
     }
 
@@ -93,11 +86,14 @@ impl Inventory {
         self.names()[1]
     }
 
-    fn expected(self, retired: bool) -> BTreeSet<&'static str> {
-        let mut names: BTreeSet<_> = self.names().into_iter().collect();
-        if self == Self::Legacy && retired {
+    fn expected(self, retired_tui: bool, retired_engined: bool) -> BTreeSet<&'static str> {
+        let mut names: BTreeSet<_> = self.names().iter().copied().collect();
+        if self == Self::Legacy && retired_tui {
             names.remove(LEGACY[4]);
             names.insert(RETIRED_TUI);
+        }
+        if self == Self::Current && retired_engined {
+            names.insert(RETIRED_ENGINED);
         }
         names
     }
@@ -107,28 +103,31 @@ impl Inventory {
 /// manifest's `binaries` keys, `entry_points` and `signing` keys). Anything
 /// else, including a mix of both spellings, has no inventory.
 pub(super) fn declared(sets: &[BTreeSet<&str>]) -> Option<Inventory> {
-    let retired = sets.first()?.contains(RETIRED_TUI);
+    let first = sets.first()?;
+    let retired_tui = first.contains(RETIRED_TUI);
+    let retired_engined = first.contains(RETIRED_ENGINED);
     [Inventory::Current, Inventory::Legacy]
         .into_iter()
         .find(|inventory| {
-            let expected = inventory.expected(retired);
+            let expected = inventory.expected(retired_tui, retired_engined);
             sets.iter().all(|set| *set == expected)
         })
 }
 
-/// The inventory a manifest declares in its `binaries` keys, its five
+/// The inventory a manifest declares in its `binaries` keys, its
 /// `entry_points` and its `signing` keys, when all three agree on one.
 pub(super) fn complete<'a>(
     binaries: impl Iterator<Item = &'a String>,
     entry_points: &[String],
     signing: impl Iterator<Item = &'a String>,
 ) -> Option<Inventory> {
-    if entry_points.len() != COUNT {
+    let entry_set: BTreeSet<&str> = entry_points.iter().map(String::as_str).collect();
+    if entry_set.len() != entry_points.len() {
         return None;
     }
     declared(&[
         binaries.map(String::as_str).collect(),
-        entry_points.iter().map(String::as_str).collect(),
+        entry_set,
         signing.map(String::as_str).collect(),
     ])
 }
@@ -138,6 +137,7 @@ pub(super) fn reserved(name: &str) -> bool {
     CURRENT.contains(&name)
         || LEGACY.contains(&name)
         || name == RETIRED_TUI
+        || name == RETIRED_ENGINED
         || ALIASES.iter().any(|(alias, _)| *alias == name)
 }
 

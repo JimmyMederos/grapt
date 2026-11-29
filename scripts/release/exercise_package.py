@@ -32,10 +32,7 @@ that would hold whether or not the thing it claims is true is not a witness.
 
 ## The refusals are part of the product surface
 
-The packaging disposition requires `grapt-engined` to ship with its limits disclosed
-and EXERCISED: `service status` is supported, `service ensure` and `service
-stop` refuse by design with a typed non-zero refusal, and the binary serves no
-product route. `grapt-migrate cutover` likewise refuses by design. Those
+`grapt-migrate cutover` refuses by design with a typed non-zero refusal. Those
 refusals are asserted here from the DELIVERED artifact, because a refusal
 documented in a manifest and never fired is a claim, not a behaviour.
 """
@@ -49,7 +46,6 @@ import os
 import shutil
 import stat
 import subprocess
-import tempfile
 import sys
 from pathlib import Path
 
@@ -179,44 +175,6 @@ def verify_scrub(environment: dict[str, str]) -> dict[str, object]:
         "toolchain_after_scrub": still_present,
         "scrub_is_meaningful": any(originally.values()),
     }
-
-
-def is_inside_repository(candidate: Path) -> bool:
-    """The same rule `grapt-engined` applies, walking upward for a `.git`.
-
-    Mirrored deliberately from `crates/grapt-engined/src/custody.rs`: a receipt
-    three directories below a repository root is still inside that repository,
-    and checking only the directory itself is the version of this rule that
-    passes review and then fails in the field.
-    """
-    for directory in [candidate, *candidate.parents]:
-        if (directory / ".git").exists():
-            return True
-    return False
-
-
-def receipt_root_outside_repositories() -> Path:
-    """A scratch directory that `grapt-engined` will accept.
-
-    This took two governed runs to get right, and the reason is worth recording.
-    `grapt-engined` refuses a receipt root inside a repository working tree,
-    because a receipt written into a candidate tree voids the run that produced
-    it. On the governed carrier `<operator-home>/.git` EXISTS, so the operator's
-    entire home tree is "inside a repository" -- which includes the run root,
-    and includes the executor's `TMPDIR`, which it points back into the run.
-
-    So the base is CHOSEN by testing the product's own rule rather than assumed
-    from `tempfile.gettempdir()`. Assuming is what failed twice.
-    """
-    candidates = [Path(tempfile.gettempdir()), Path("/tmp"), Path("/var/tmp")]
-    for base in candidates:
-        if base.is_dir() and not is_inside_repository(base):
-            return Path(tempfile.mkdtemp(prefix="grapt-engined-receipts-", dir=base))
-    raise ExerciseError(
-        "no scratch directory outside a repository working tree is available "
-        f"among {[str(base) for base in candidates]}; grapt-engined refuses a "
-        "receipt root inside one, and writing there anyway would void the run"
-    )
 
 
 def execute(
@@ -522,113 +480,6 @@ def exercise_migrate(binary: Path, work: Path, environment: dict[str, str], engi
     return records
 
 
-def exercise_engined(binary: Path, work: Path, environment: dict[str, str],
-                     source_tree: Path) -> list[dict]:
-    """Drive the auxiliary binary, and prove its DISCLOSED limits are real."""
-    records = []
-
-    # THE RECEIPT ROOT MUST BE OUTSIDE ANY REPOSITORY WORKING TREE.
-    #
-    # `grapt-engined` walks UPWARD from the receipt root looking for `.git` and
-    # refuses if it finds one, because "a receipt written into a candidate tree
-    # voids the run that produced it". On the governed carrier that rules out
-    # the entire run root: `<operator-home>` is itself a working tree, so every path
-    # beneath it is inside one. The first journey put receipts under the run
-    # directory and every `service` invocation refused on custody before it
-    # could reach the behaviour under test.
-    #
-    # So the receipt root is the system temporary directory -- which is exactly
-    # what the binary's own `portable_receipt_root` falls back to, so this
-    # follows the product's rule instead of working around it.
-    receipts = receipt_root_outside_repositories()
-    registration = work / "engined-registration"
-    registration.mkdir(exist_ok=True)
-
-    # The REQUIRED BOUNDS, read from the binary's own dispatch rather than
-    # guessed: `service` needs `--registration`, `--lock-attempts` and a settled
-    # `--receipt-root`. This matters more than it looks: the first run of this
-    # journey supplied no `--lock-attempts`, so `ensure` refused as an ARGUMENT
-    # error and never reached the authority refusal the case claims to prove.
-    # The assertion below caught it because it reads the refusal's message
-    # instead of accepting any non-zero exit -- which is exactly why it is
-    # written that way.
-    bounds = [
-        "--registration", str(registration),
-        "--lock-attempts", "3",
-        "--receipt-root", str(receipts),
-    ]
-
-    # An unsupplied required bound refuses rather than defaulting. A service
-    # control tool that quietly invents a bound is worse than one that stops.
-    record = execute(
-        [str(binary), "service", "status", "--registration", str(registration)],
-        work, environment, expect_exit=None,
-    )
-    if record["exit_code"] == 0:
-        raise ExerciseError("service status accepted a missing required bound")
-    if "--lock-attempts" not in f"{record['stdout']}{record['stderr']}":
-        raise ExerciseError(
-            f"a missing bound refused without naming it: {record['stderr'][-500:]!r}"
-        )
-    records.append({"case": "missing-required-bound-refuses", **record})
-
-    # `service status` is the SUPPORTED verb. Its exit is not pinned here: a
-    # status probe legitimately reports "not running" in this environment, and
-    # demanding zero would be asserting a service exists rather than that the
-    # binary answers.
-    record = execute(
-        [str(binary), "service", "status", *bounds], work, environment, expect_exit=None,
-    )
-    records.append({"case": "service-status-answers", **record})
-
-    # `ensure` and `stop` REFUSE BY DESIGN, non-zero, naming the missing
-    # authority. This is the disclosure the disposition requires, exercised from the
-    # delivered artifact rather than described in a document.
-    for verb in ("ensure", "stop"):
-        record = execute(
-            [str(binary), "service", verb, *bounds], work, environment, expect_exit=None,
-        )
-        if record["exit_code"] == 0:
-            raise ExerciseError(
-                f"service {verb} exited 0; it is disclosed as refusing by design, and a "
-                "disclosure the binary contradicts is worse than no disclosure"
-            )
-        combined = f"{record['stdout']}{record['stderr']}"
-        if "authority" not in combined:
-            raise ExerciseError(
-                f"service {verb} refused without naming the missing authority: {combined[-500:]!r}"
-            )
-        records.append({"case": f"service-{verb}-refuses-by-design", **record})
-
-    # THE CUSTODY GUARD ITSELF, fired on purpose. A receipt root inside a
-    # repository working tree is refused, naming the reason. This is a real
-    # product protection -- a receipt written into a candidate tree voids the
-    # run that produced it -- and it is exercised here rather than merely
-    # avoided, because the journey discovered it the hard way and an operator
-    # will too.
-    record = execute(
-        [str(binary), "service", "status", "--registration", str(registration),
-         "--lock-attempts", "3", "--receipt-root", str(source_tree)],
-        work, environment, expect_exit=None,
-    )
-    combined = f"{record['stdout']}{record['stderr']}"
-    if record["exit_code"] == 0 or "lies inside a repository working tree" not in combined:
-        raise ExerciseError(
-            "a receipt root inside a repository working tree was NOT refused: "
-            f"exit {record['exit_code']}, {combined[-500:]!r}"
-        )
-    records.append({"case": "receipt-root-inside-a-repository-refuses", **record})
-
-    # An unknown verb is refused, so the auxiliary surface is bounded rather
-    # than open-ended.
-    record = execute([str(binary), "not-a-verb"], work, environment, expect_exit=None)
-    if record["exit_code"] == 0:
-        raise ExerciseError("an unknown verb exited 0")
-    records.append({"case": "unknown-verb-refuses", **record})
-
-    return records
-
-
 def exercise_runs(binaries: dict[str, Path], work: Path, environment: dict[str, str]) -> list[dict]:
     """Every delivered binary must EXECUTE. Exit codes are not pinned.
 
@@ -865,8 +716,6 @@ def main() -> int:
     suffix = shipped.suffix_for(manifest["target"])
     records += exercise_migrate(installed[f"grapt-migrate{suffix}"], runtime, environment,
                                 manifest["engine_version"])
-    records += exercise_engined(installed[f"grapt-engined{suffix}"], runtime, environment,
-                                source_tree)
     records += recover(prefix, backup, installed, runtime, environment, suffix)
 
     receipt = {

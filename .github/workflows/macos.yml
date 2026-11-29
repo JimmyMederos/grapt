@@ -54,11 +54,6 @@ jobs:
         run: |
           set -euo pipefail
           cargo check --locked --workspace --keep-going 2>&1 | tee "$RUNNER_TEMP/macos-results/check.log"
-      - name: Test daemon admission, custody and receipts
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          cargo test --locked -p grapt-engined --test integration --no-fail-fast -- eb_platform:: eb_custody:: eb_receipt:: eb_service:: eb_arguments:: 2>&1 | tee "$RUNNER_TEMP/macos-results/engined.log"
       - name: Build shipped CLI
         if: ${{ !cancelled() }}
         run: |

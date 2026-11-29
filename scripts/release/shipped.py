@@ -17,9 +17,7 @@ an unexpected extra with equal force.
 ## Where the membership came from
 
 Enumerated from `cargo metadata --no-deps`, not from a grep for `[[bin]]`. A
-grep finds only explicit declarations and silently misses every auto-bin --
-which is precisely how `grapt-engined` was absent from the first version of
-this list.
+grep finds only explicit declarations and silently misses every auto-bin.
 
 Development tools are deliberately EXCLUDED
 and named here rather than omitted, so that "not shipped" is a recorded decision and not
@@ -28,12 +26,8 @@ an oversight that looks identical to one.
 ## Why roles are here and not only in prose
 
 An operator recovering a failed activation reads the manifest, not this file's
-docstring. The packaging disposition requires the manifest and the operator
-recipe to disclose that `grapt-engined` is auxiliary -- it seals an EMPTY
-router and serves no product route, not even `/health`, and its `service
-ensure|stop` refuse by design with a typed non-zero refusal. Shipping it without
-that disclosure would let an operator reach for it as the server. Carrying the
-role beside the name is what makes the disclosure travel with the artifact.
+docstring. Carrying each binary's role and disclosure beside its name makes
+that distinction travel with the artifact.
 """
 
 from __future__ import annotations
@@ -71,20 +65,6 @@ SHIPPED: dict[str, dict[str, str]] = {
             "but no Rust toolchain, no workspace and no target directory. A "
             "rollback reachable only through `cargo run` inside a checkout is a "
             "developer convenience spelled like a recovery path"
-        ),
-    },
-    "grapt-engined": {
-        "package": "grapt-engined",
-        "bin": "grapt-engined",
-        "role": "auxiliary",
-        "disclosure": (
-            "AUXILIARY headless composition/status tool. NOT the product server "
-            "and NOT a recovery controller: `production_service` seals an "
-            "ApiRouterBuilder with nothing registered, so it serves no product "
-            "route, not even /health, and `service ensure|stop` refuse by "
-            "design with a typed non-zero refusal naming the missing authority. "
-            "Never on an install or recovery success path; `grapt-server` is "
-            "the product server"
         ),
     },
 }

@@ -49,7 +49,7 @@ def run(args):
     import exercise_package
     manifest, _ = exercise_package.install(args.package, args.scratch / "install")
     require(manifest["engine_version"] == args.source and manifest["profile"] == "release", "wrong package source/profile")
-    require(set(manifest["binaries"]) == {"grapt", "grapt-server", "grapt-tui", "grapt-engined", "grapt-migrate"}, "incomplete ordinary package")
+    require(set(manifest["binaries"]) == {"grapt", "grapt-server", "grapt-tui", "grapt-migrate"}, "incomplete ordinary package")
     args.cli, args.product, args.tui = [args.scratch / "install" / name for name in ("grapt", "grapt-server", "grapt-tui")]
     require("testkit/fixture" not in command([args.product, "--version"]), "testkit product cannot witness ordinary reliability")
     model = SustainedModel()
