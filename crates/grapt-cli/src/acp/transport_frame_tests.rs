@@ -38,12 +38,14 @@ async fn send(
     let (outbound, inbound) = mpsc::channel(1);
     let peer = Peer::new(outbound, maximum);
     let (output, mut reader) = tokio::io::duplex(maximum.saturating_add(1));
+    let observer = super::super::timing::AcpTiming::bounded(Arc::new(FixedClock));
+    let diagnostics = DiagnosticOutput::start(tokio::io::sink(), Arc::clone(&observer));
     let writer = tokio::spawn(write_output(
         inbound,
         output,
-        tokio::io::sink(),
+        Arc::new(diagnostics),
         maximum,
-        super::super::timing::AcpTiming::bounded(Arc::new(FixedClock)),
+        observer,
     ));
     let result = tokio::time::timeout(
         Duration::from_secs(2),

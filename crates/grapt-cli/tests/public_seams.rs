@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[path = "public_seams/acp.rs"]
 mod acp;
+#[path = "public_seams/acp_close.rs"]
+mod acp_close;
 #[path = "public_seams/acp_gap.rs"]
 mod acp_gap;
 #[path = "public_seams/acp_replay.rs"]

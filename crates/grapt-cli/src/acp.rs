@@ -19,6 +19,7 @@ mod session_state;
 mod timing;
 mod tool_output;
 mod transport;
+mod window;
 mod wire;
 
 use crate::{ApiClient, CliLimits};

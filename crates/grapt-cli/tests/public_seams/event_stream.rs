@@ -6,15 +6,15 @@ use std::time::Duration;
 
 use tokio::net::TcpListener;
 
-fn frame(value: &serde_json::Value) -> String {
+pub(super) fn frame(value: &serde_json::Value) -> String {
     format!("event: message\r\ndata: {value}\r\n\r\n")
 }
 
-fn connected() -> String {
+pub(super) fn connected() -> String {
     frame(&serde_json::json!({"type":"server.connected","id":"evt_connected","data":{}}))
 }
 
-fn durable(kind: &str, seq: u64, version: u8, data: serde_json::Value) -> String {
+pub(super) fn durable(kind: &str, seq: u64, version: u8, data: serde_json::Value) -> String {
     frame(&serde_json::json!({
         "type":kind, "id":format!("evt_{seq}"), "created":1.0,
         "durable":{"aggregateID":"ses_1","seq":seq,"version":version},
@@ -23,7 +23,7 @@ fn durable(kind: &str, seq: u64, version: u8, data: serde_json::Value) -> String
 }
 
 /// Catalog and Session creation for `ses_1` at `cwd`.
-fn session_scripts(cwd: &str) -> Vec<Script> {
+pub(super) fn session_scripts(cwd: &str) -> Vec<Script> {
     let query = format!("?location%5Bdirectory%5D={}", encode_query_component(cwd));
     let session = format!(
         r#"{{"data":{{"id":"ses_1","title":"ACP","location":{{"directory":"{cwd}"}},"agent":"build","model":{{"providerID":"vendor","id":"model"}}}}}}"#

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 #[cfg(test)]
 use serde_json::json;
@@ -10,6 +11,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, Mutex, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
+use super::diagnostics::DiagnosticOutput;
 use super::peer::{AcpConnectionError, Outbound, Peer, WRITE_ALLOWANCE};
 use super::wire::{FrameRead, FrameReader, Inbound, RpcFault, RpcId};
 use super::AcpService;
@@ -17,6 +19,9 @@ use crate::CliLimits;
 
 /// ACP output includes the complete JSON envelope and its trailing newline.
 pub(crate) const FRAME_BYTES: usize = crate::bounds::MAX_STDIN_RECORD_BYTES;
+
+/// How long a closing connection lets its queued diagnostics reach stderr.
+const DIAGNOSTIC_FLUSH: Duration = Duration::from_secs(1);
 
 enum RequestAdmission {
     Admitted(tokio::sync::OwnedSemaphorePermit),
@@ -40,10 +45,16 @@ where
     let frame_bytes = limits.values().stdin_record_bytes.min(FRAME_BYTES);
     let peer = Peer::new(outbound, frame_bytes);
     service.bind_peer(peer.clone())?;
+    // Owned here, not by the stdout writer, so the cleanup after a broken
+    // stdout can still report on stderr.
+    let diagnostics = Arc::new(DiagnosticOutput::start(
+        diagnostics,
+        Arc::clone(&service.timing),
+    ));
     let mut writer = tokio::spawn(write_output(
         inbound,
         output,
-        diagnostics,
+        Arc::clone(&diagnostics),
         frame_bytes,
         Arc::clone(&service.timing),
     ));
@@ -90,10 +101,16 @@ where
 
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}
+    // The client is gone however the loop ended: releasing its windows lets
+    // the service stop the turns it left running.
+    dispatch.service.windows.release_all();
     dispatch.peer.drain().await;
     if !writer.is_finished() {
         writer.abort();
         let _writer_stopped = writer.await;
+    }
+    if let Ok(diagnostics) = Arc::try_unwrap(diagnostics) {
+        diagnostics.finish(DIAGNOSTIC_FLUSH).await;
     }
     result
 }
@@ -187,19 +204,16 @@ impl ConnectionDispatch {
     }
 }
 
-async fn write_output<W, E>(
+async fn write_output<W>(
     mut messages: mpsc::Receiver<Outbound>,
     mut output: W,
-    diagnostics: E,
+    diagnostics: Arc<DiagnosticOutput>,
     maximum: usize,
     observer: Arc<super::timing::AcpTiming>,
 ) -> Result<(), AcpConnectionError>
 where
     W: AsyncWrite + Unpin,
-    E: AsyncWrite + Unpin + Send + 'static,
 {
-    let diagnostics =
-        super::diagnostics::DiagnosticOutput::start(diagnostics, Arc::clone(&observer));
     while let Some(message) = messages.recv().await {
         match message {
             Outbound::Message {

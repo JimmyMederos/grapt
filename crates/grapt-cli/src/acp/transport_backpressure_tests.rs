@@ -17,10 +17,11 @@ async fn stopped_diagnostics_cannot_delay_the_next_acp_reply(
     let (outbound, inbound) = mpsc::channel(512);
     let (output, mut replies) = tokio::io::duplex(4096);
     let (diagnostics, _stopped_reader) = tokio::io::duplex(1);
+    let diagnostics = DiagnosticOutput::start(diagnostics, Arc::clone(&observer));
     let writer = tokio::spawn(write_output(
         inbound,
         output,
-        diagnostics,
+        Arc::new(diagnostics),
         4096,
         Arc::clone(&observer),
     ));

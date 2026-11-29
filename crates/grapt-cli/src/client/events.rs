@@ -12,8 +12,29 @@ impl ApiClient {
         &self,
         session: Option<&SessionId>,
     ) -> Result<AdvisoryStream, ApiClientError> {
-        let request = self.authorized(self.event_client.get(self.endpoint.route("api/event")?));
-        let request = match session {
+        self.subscribe(self.endpoint.route("api/event")?, session)
+            .await
+    }
+
+    /// Hold a window on `session` for as long as the returned stream lives:
+    /// once its last window is gone, the service stops what still runs there.
+    pub async fn session_window(
+        &self,
+        session: &SessionId,
+    ) -> Result<AdvisoryStream, ApiClientError> {
+        let mut url = self.endpoint.route("api/event")?;
+        url.query_pairs_mut()
+            .append_pair("session", session.as_str());
+        self.subscribe(url, None).await
+    }
+
+    async fn subscribe(
+        &self,
+        url: reqwest::Url,
+        approver: Option<&SessionId>,
+    ) -> Result<AdvisoryStream, ApiClientError> {
+        let request = self.authorized(self.event_client.get(url));
+        let request = match approver {
             Some(session) => request.header("x-grapt-approver", session.as_str()),
             None => request,
         };

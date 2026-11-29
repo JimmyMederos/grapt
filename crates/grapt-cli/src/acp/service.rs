@@ -23,6 +23,8 @@ pub(crate) struct AcpService {
     client_capabilities: OnceLock<ClientCapabilities>,
     pub(super) sessions: Mutex<BTreeMap<grapt_types::SessionId, AttachedSession>>,
     pub(super) registered_mcp: Mutex<BTreeMap<grapt_types::SessionId, BTreeSet<String>>>,
+    /// A window lease on each attached Session, released as it detaches.
+    pub(super) windows: super::window::Windows,
     peer: OnceCell<Peer>,
 }
 
@@ -40,6 +42,7 @@ impl AcpService {
             client_capabilities: OnceLock::new(),
             sessions: Mutex::new(BTreeMap::new()),
             registered_mcp: Mutex::new(BTreeMap::new()),
+            windows: super::window::Windows::default(),
             peer: OnceCell::new(),
         })
     }

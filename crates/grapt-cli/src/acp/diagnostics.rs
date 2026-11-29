@@ -7,7 +7,8 @@ use tokio::sync::mpsc;
 const CAPACITY: usize = 128;
 const MAXIMUM: usize = 8192;
 pub(super) struct DiagnosticOutput {
-    sender: mpsc::Sender<String>,
+    /// Taken by [`DiagnosticOutput::finish`] to let the worker drain and stop.
+    sender: Option<mpsc::Sender<String>>,
     worker: tokio::task::JoinHandle<()>,
     observer: Arc<AcpTiming>,
 }
@@ -46,9 +47,18 @@ impl DiagnosticOutput {
             }
         });
         Self {
-            sender,
+            sender: Some(sender),
             worker,
             observer,
+        }
+    }
+
+    /// Let queued lines reach the sink for at most `wait`, then stop. A line
+    /// still unwritten at that point is counted lost.
+    pub(super) async fn finish(mut self, wait: Duration) {
+        drop(self.sender.take());
+        if tokio::time::timeout(wait, &mut self.worker).await.is_err() {
+            self.observer.lose();
         }
     }
     pub(super) fn send(&self, mut line: String) {
@@ -60,7 +70,11 @@ impl DiagnosticOutput {
         if !line.ends_with('\n') {
             line.push('\n');
         }
-        if self.sender.try_send(line).is_err() {
+        if self
+            .sender
+            .as_ref()
+            .is_none_or(|sender| sender.try_send(line).is_err())
+        {
             self.observer.lose();
         }
     }
@@ -71,11 +85,10 @@ impl Drop for DiagnosticOutput {
         // itself a nonblocking bounded adapter, not Tokio's blocking stdio pool.
         self.worker.abort();
         // Queued lines canceled at connection end are also explicit loss.
-        for _ in 0..self
-            .sender
-            .max_capacity()
-            .saturating_sub(self.sender.capacity())
-        {
+        let queued = self.sender.as_ref().map_or(0, |sender| {
+            sender.max_capacity().saturating_sub(sender.capacity())
+        });
+        for _ in 0..queued {
             self.observer.lose();
         }
     }
