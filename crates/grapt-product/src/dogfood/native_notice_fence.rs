@@ -3,8 +3,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use grapt_api::u3a::{NativeNoticeRequestDto, SessionPromptApplicationError};
-use grapt_inbox::{Inbox, SyntheticAdmitRequest};
-use grapt_store::OsRandomIds;
+use grapt_inbox::{Inbox, InboxGateway, SyntheticAdmitRequest};
+use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::remote_mail::RemoteMailboxMessageId;
 use grapt_types::{ClockAuthority, DeliveryMode, EventId, MessageId, Secret, SessionId};
 use serde_json::{json, Value};
@@ -23,7 +23,7 @@ pub(in crate::dogfood) enum NativeWakeRefusal {
 /// A notice can wait for execution custody, but cannot outlive its authorization.
 #[derive(Clone)]
 pub(in crate::dogfood) struct ExternalNoticeFence {
-    inbox: Arc<Mutex<Inbox>>,
+    gateway: InboxGateway,
     custody: Arc<Mutex<SessionCapabilities>>,
     session: SessionId,
     input: MessageId,
@@ -40,8 +40,11 @@ impl std::fmt::Debug for ExternalNoticeFence {
 
 impl ExternalNoticeFence {
     pub(in crate::dogfood) async fn validate_after_wait(&self) -> Result<(), NativeWakeRefusal> {
-        let inbox = self.inbox.lock().map_err(|_| NativeWakeRefusal::Binding)?;
-        self.validate_within(&inbox)
+        let fence = self.clone();
+        self.gateway
+            .exclusive(move |inbox| fence.validate_within(inbox))
+            .await
+            .map_err(|_| NativeWakeRefusal::Binding)?
     }
 
     /// The caller holds the Inbox lock through authorization and promotion.
@@ -153,61 +156,79 @@ impl<'request> PreparedNotice<'request> {
     }
 
     /// Commit the exact notice and retain its authorization only while it is pending.
-    pub(super) fn admit(
+    pub(super) async fn admit(
         self,
-        inbox_owner: &Arc<Mutex<Inbox>>,
-        custody_owner: &Arc<Mutex<SessionCapabilities>>,
-        session: &SessionId,
-        event: &EventId,
-        clock: &dyn ClockAuthority,
+        gateway: &InboxGateway,
+        custody: Arc<Mutex<SessionCapabilities>>,
+        session: SessionId,
+        event: EventId,
+        clock: Arc<SystemClock>,
     ) -> Result<(u64, Option<ExternalNoticeFence>), SessionPromptApplicationError> {
-        let mut inbox = match inbox_owner.lock() {
-            Ok(held) => held,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let custody = custody_owner
-            .lock()
-            .map_err(|_| refusal("Session capability custody is unavailable"))?;
-        let capability = custody
-            .values
-            .get(session)
-            .filter(|_| custody.native_principals.contains_key(session))
-            .ok_or_else(|| refusal("Session requires an authenticated capability rebind"))?;
-        let input = self.request.id().get().as_inner();
-        let target = self.request.target_id().get().as_inner();
-        let binding = self.request.binding().get().as_str();
-        inbox
-            .admit_external_notice(
-                target,
-                binding,
-                SyntheticAdmitRequest {
-                    event_id: event,
+        let input = self.request.id().get().as_inner().clone();
+        let target = self.request.target_id().get().as_inner().clone();
+        let binding = self.request.binding().get().as_str().to_owned();
+        let text = self.text;
+        let metadata = self.metadata;
+        let fence_gateway = gateway.clone();
+        // Admission commits at Full and checks pending state under the same
+        // writer ownership. Custody always follows the writer in lock order.
+        gateway
+            .exclusive(move |inbox| {
+                let held = custody
+                    .lock()
+                    .map_err(|_| refusal("Session capability custody is unavailable"))?;
+                let capability = held
+                    .values
+                    .get(&session)
+                    .filter(|_| held.native_principals.contains_key(&session))
+                    .ok_or_else(|| {
+                        refusal("Session requires an authenticated capability rebind")
+                    })?;
+                inbox
+                    .admit_external_notice(
+                        &target,
+                        &binding,
+                        SyntheticAdmitRequest {
+                            event_id: &event,
+                            session: &session,
+                            input: &input,
+                            text: &text,
+                            description: Some("Native inbox notice"),
+                            metadata: Some(&metadata),
+                            delivery: DeliveryMode::Steer,
+                            resume: true,
+                            created_ms: clock.now().as_millis(),
+                        },
+                    )
+                    .map_err(refusal)?;
+                let sequence = inbox.admission_coordinates(&input).map_err(refusal)?.seq;
+                let pending = inbox
+                    .pending_inputs(&session)
+                    .map_err(refusal)?
+                    .iter()
+                    .any(|row| row.input == input);
+                let capability = Arc::clone(capability);
+                drop(held);
+                let fence = pending.then(|| ExternalNoticeFence {
+                    gateway: fence_gateway,
+                    custody,
                     session,
                     input,
-                    text: &self.text,
-                    description: Some("Native inbox notice"),
-                    metadata: Some(&self.metadata),
-                    delivery: DeliveryMode::Steer,
-                    resume: true,
-                    created_ms: clock.now().as_millis(),
-                },
-            )
-            .map_err(refusal)?;
-        let sequence = inbox.admission_coordinates(input).map_err(refusal)?.seq;
-        let pending = inbox
-            .pending_inputs(session)
-            .map_err(refusal)?
-            .iter()
-            .any(|row| &row.input == input);
-        let fence = pending.then(|| ExternalNoticeFence {
-            inbox: Arc::clone(inbox_owner),
-            custody: Arc::clone(custody_owner),
-            session: session.clone(),
-            input: input.clone(),
-            target: target.clone(),
-            binding: binding.to_owned(),
-            capability: Arc::clone(capability),
-        });
-        Ok((sequence, fence))
+                    target,
+                    binding,
+                    capability,
+                });
+                Ok((sequence, fence))
+            })
+            .await
+            .map_err(|error| {
+                if error.nothing_committed() {
+                    refusal(error)
+                } else {
+                    refusal(format!(
+                        "notice admission is unconfirmed: {error}; read back its original key"
+                    ))
+                }
+            })?
     }
 }

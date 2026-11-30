@@ -3,7 +3,7 @@
 use super::*;
 
 #[cfg(test)]
-pub(super) fn promote_test_input(
+pub(in crate::dogfood) fn promote_test_input(
     inbox: &Arc<Mutex<Inbox>>,
     session: &SessionId,
     input: &MessageId,

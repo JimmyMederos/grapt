@@ -6,9 +6,10 @@ use super::continuity_principal::{bounded_string, Principal};
 use super::mcp::{LaunchIdentity, McpRegistry, PublishedTools};
 use super::session_capability_store::SessionCapabilityStore;
 use grapt_api::u3a::ContinuityAttentionInfo;
-use grapt_inbox::Inbox;
+use grapt_inbox::{Inbox, InboxGateway};
 use grapt_instruction::InstructionService;
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
+use grapt_store::EventStore;
 use grapt_types::{AgentId, ContextWindowId, IdAuthority, Secret, SessionId};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
@@ -71,7 +72,7 @@ pub(super) fn is_required(
 }
 
 pub(super) struct ResumeContext {
-    pub(super) inbox: Arc<Mutex<Inbox>>,
+    gateway: InboxGateway,
     pub(super) custody: Arc<Mutex<SessionCapabilities>>,
     pub(super) mcp: Arc<McpRegistry>,
     pub(super) published: Arc<PublishedTools>,
@@ -96,7 +97,7 @@ impl ResumeContext {
     pub(super) fn new(
         coordinates: (SessionId, AgentId, String),
         owners: (
-            Arc<Mutex<Inbox>>,
+            InboxGateway,
             Arc<Mutex<SessionCapabilities>>,
             Arc<McpRegistry>,
         ),
@@ -107,7 +108,7 @@ impl ResumeContext {
             session: coordinates.0,
             agent: coordinates.1,
             location: coordinates.2,
-            inbox: owners.0,
+            gateway: owners.0,
             custody: owners.1,
             mcp: owners.2,
             published,
@@ -142,7 +143,7 @@ impl ResumeContext {
         if self.degraded.take().is_some() {
             crate::diagnostics::report("stateengine-continuity state=recovered".to_owned());
         }
-        self.attend(ContinuityAttentionInfo::Ok);
+        self.attend(ContinuityAttentionInfo::Ok).await;
         self.prepared = true;
         Ok(())
     }
@@ -155,7 +156,7 @@ impl ResumeContext {
 
     /// Proceed without continuity after an outage: this step's input is a
     /// notice saying why. The caller refuses every other failure.
-    pub(super) fn degrade(&mut self, failure: ContinuityUnavailable) {
+    pub(super) async fn degrade(&mut self, failure: ContinuityUnavailable) {
         if self.degraded.replace(failure) != Some(failure) {
             crate::diagnostics::report(format!(
                 "stateengine-continuity state=degraded failure={failure:?}"
@@ -164,12 +165,12 @@ impl ResumeContext {
         self.input = Some(degraded_item(failure));
         self.prepared = true;
         if let Some(level) = super::continuity_attention::degraded(failure) {
-            self.attend(level);
+            self.attend(level).await;
         }
     }
 
     /// Publish this Session's continuity level where the service watches it.
-    fn attend(&mut self, level: ContinuityAttentionInfo) {
+    async fn attend(&mut self, level: ContinuityAttentionInfo) {
         let Some(attention) = self
             .custody
             .lock()
@@ -179,12 +180,26 @@ impl ResumeContext {
             return;
         };
         if self.placement.is_none() {
-            self.placement = self.inbox.lock().ok().and_then(|inbox| {
-                grapt_session::SessionStore::over(inbox.store())
-                    .record(&self.session)
-                    .ok()
-                    .map(|record| record.placement)
-            });
+            let session = self.session.clone();
+            let placement = self
+                .gateway
+                .read_store(move |store| {
+                    grapt_session::SessionStore::over(store)
+                        .record(&session)
+                        .map(|record| record.placement)
+                        .map_err(|error| error.to_string())
+                })
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(|placement| placement);
+            match placement {
+                Ok(placement) => self.placement = Some(placement),
+                Err(error) => {
+                    crate::diagnostics::report(format!(
+                        "continuity attention placement could not be read: {error}"
+                    ));
+                }
+            }
         }
         if let Some(location) = &self.placement {
             attention.set(&self.session, location, level);
@@ -196,39 +211,20 @@ impl ResumeContext {
         use ContinuityUnavailable as E;
         self.input = None;
         self.packet_pending = false;
-        let (binding, project, external_agent, window, packet_source) = {
-            let inbox = self.inbox.lock().map_err(|_| E::Binding)?;
-            let entries = InstructionService::entries(inbox.store(), &self.session)
-                .map_err(|_| E::Binding)?;
-            let Some(entry) = entries
-                .iter()
-                .find(|entry| entry.key.as_str() == "stateengine-identity")
-            else {
-                return Ok(());
-            };
-            let value: Value = serde_json::from_str(&entry.value).map_err(|_| E::Binding)?;
-            if value.get("scope").and_then(Value::as_str) == Some("incognito") {
-                return Ok(());
-            }
-            let project = bounded_string(&value, "project_id", 256)?.to_owned();
-            let external_agent = bounded_string(&value, "agent_id", 256)?.to_owned();
-            let window = grapt_store::compaction::latest_descriptor(
-                inbox.store().connection(),
-                &self.session,
-            )
-            .map_err(|_| E::Binding)?
-            .map(|(_, _, descriptor)| descriptor.target_window().clone());
-            let packet_source = entries
-                .iter()
-                .find(|entry| entry.key.as_str() == "stateengine-packet")
-                .map(|entry| entry.value.clone());
-            (
-                entry.value.clone(),
-                project,
-                external_agent,
-                window,
-                packet_source,
-            )
+        let session = self.session.clone();
+        let Some(Binding {
+            identity: binding,
+            project,
+            external_agent,
+            window,
+            packet_source,
+        }) = self
+            .gateway
+            .read_store(move |store| read_binding(store, &session))
+            .await
+            .map_err(|_| E::Binding)??
+        else {
+            return Ok(());
         };
         let pointer = packet_source
             .as_deref()
@@ -509,25 +505,6 @@ impl ResumeContext {
         let cursor = cursor.ok_or(E::Incomplete)?;
         // Rebind during I/O invalidates this answer. Re-read the durable tuple,
         // then compare the process capability before publishing any context.
-        let inbox = self.inbox.lock().map_err(|_| E::Binding)?;
-        self.require_current_binding(&inbox, &binding, packet_source.as_deref())?;
-        let mut held = self.custody.lock().map_err(|_| E::Capability)?;
-        if !held
-            .values
-            .get(&self.session)
-            .is_some_and(|current| Arc::ptr_eq(current, &capability))
-        {
-            return Err(E::Rebound);
-        }
-        let retained_bytes: usize = held
-            .resumes
-            .iter()
-            .filter(|(session, _)| *session != &self.session)
-            .map(|(_, value)| value.context.expose().len())
-            .sum();
-        if retained_bytes + context.len() > 1_048_576 {
-            return Err(E::Bounds);
-        }
         let checkpoint = Checkpoint {
             binding,
             agent: self.agent.clone(),
@@ -539,21 +516,50 @@ impl ResumeContext {
             packet_prefix_bytes,
             packet,
         };
-        held.resumes
-            .insert(self.session.clone(), Arc::new(checkpoint));
+        let session = self.session.clone();
+        let custody = Arc::clone(&self.custody);
+        self.gateway
+            .exclusive(move |inbox| {
+                Self::require_current_binding(
+                    inbox.store(),
+                    &session,
+                    &checkpoint.binding,
+                    packet_source.as_deref(),
+                )?;
+                let mut held = custody.lock().map_err(|_| E::Capability)?;
+                if !held
+                    .values
+                    .get(&session)
+                    .is_some_and(|current| Arc::ptr_eq(current, &capability))
+                {
+                    return Err(E::Rebound);
+                }
+                let retained_bytes: usize = held
+                    .resumes
+                    .iter()
+                    .filter(|(owner, _)| *owner != &session)
+                    .map(|(_, value)| value.context.expose().len())
+                    .sum();
+                if retained_bytes + checkpoint.context.expose().len() > 1_048_576 {
+                    return Err(E::Bounds);
+                }
+                held.resumes.insert(session, Arc::new(checkpoint));
+                Ok(())
+            })
+            .await
+            .map_err(|_| E::Binding)??;
         self.input = Some(context_item(context));
         Ok(())
     }
 
     fn require_current_binding(
-        &self,
-        inbox: &Inbox,
+        store: &EventStore,
+        session: &SessionId,
         binding: &str,
         packet_source: Option<&str>,
     ) -> Result<(), ContinuityUnavailable> {
         use ContinuityUnavailable as E;
-        let entries =
-            InstructionService::entries(inbox.store(), &self.session).map_err(|_| E::Binding)?;
+        let entries = InstructionService::entries(store, session).map_err(|_| E::Binding)?;
         if !entries
             .iter()
             .any(|entry| entry.key.as_str() == "stateengine-identity" && entry.value == binding)
@@ -656,6 +662,48 @@ impl ResumeContext {
         }
         Ok(outcome)
     }
+}
+
+struct Binding {
+    identity: String,
+    project: String,
+    external_agent: String,
+    window: Option<ContextWindowId>,
+    packet_source: Option<String>,
+}
+
+fn read_binding(
+    store: &EventStore,
+    session: &SessionId,
+) -> Result<Option<Binding>, ContinuityUnavailable> {
+    use ContinuityUnavailable as E;
+    let entries = InstructionService::entries(store, session).map_err(|_| E::Binding)?;
+    let Some(entry) = entries
+        .iter()
+        .find(|entry| entry.key.as_str() == "stateengine-identity")
+    else {
+        return Ok(None);
+    };
+    let value: Value = serde_json::from_str(&entry.value).map_err(|_| E::Binding)?;
+    if value.get("scope").and_then(Value::as_str) == Some("incognito") {
+        return Ok(None);
+    }
+    let project = bounded_string(&value, "project_id", 256)?.to_owned();
+    let external_agent = bounded_string(&value, "agent_id", 256)?.to_owned();
+    let window = grapt_store::compaction::latest_descriptor(store.connection(), session)
+        .map_err(|_| E::Binding)?
+        .map(|(_, _, descriptor)| descriptor.target_window().clone());
+    let packet_source = entries
+        .iter()
+        .find(|entry| entry.key.as_str() == "stateengine-packet")
+        .map(|entry| entry.value.clone());
+    Ok(Some(Binding {
+        identity: entry.value.clone(),
+        project,
+        external_agent,
+        window,
+        packet_source,
+    }))
 }
 
 /// Schema v2 omits `required_reads` on a ready reply. An absent key is the

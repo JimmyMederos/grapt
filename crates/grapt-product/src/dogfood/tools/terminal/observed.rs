@@ -6,7 +6,7 @@ use grapt_event::session_terminal::{TerminalFact, TerminalState};
 use grapt_types::DeterministicAuthorities;
 
 pub(super) struct History {
-    inbox: Arc<Mutex<Inbox>>,
+    gateway: InboxGateway,
     ids: Arc<OsRandomIds>,
     clock: Arc<SystemClock>,
 }
@@ -16,10 +16,14 @@ impl History {
         u64::try_from(self.clock.now().as_millis()).ok()
     }
 
-    pub fn new(inbox: Arc<Mutex<Inbox>>, ids: Arc<OsRandomIds>, clock: Arc<SystemClock>) -> Self {
-        Self { inbox, ids, clock }
+    pub fn new(gateway: InboxGateway, ids: Arc<OsRandomIds>, clock: Arc<SystemClock>) -> Self {
+        Self {
+            gateway,
+            ids,
+            clock,
+        }
     }
-    pub fn record(
+    pub async fn record(
         &self,
         session: &SessionId,
         operation: &OperationId,
@@ -28,21 +32,37 @@ impl History {
     ) -> Result<(), String> {
         let fact = TerminalFact::new(session.clone(), operation.clone(), state, cleanup_error)
             .map_err(|error| error.to_string())?;
-        let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-        grapt_session::terminal::record(lock(&self.inbox).store_mut(), &authorities, &fact)
+        let clock = Arc::clone(&self.clock);
+        let ids = Arc::clone(&self.ids);
+        // The terminal owner elects the Session writer and appends a Full observation.
+        self.gateway
+            .exclusive(move |inbox| {
+                let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+                grapt_session::terminal::record(inbox.store_mut(), &authorities, &fact)
+            })
+            .await
+            .map_err(|error| error.to_string())?
     }
-    pub fn missing(
+    pub async fn missing(
         &self,
         session: &SessionId,
         operation: &OperationId,
     ) -> Result<Option<String>, String> {
-        let fact = grapt_session::terminal::latest(lock(&self.inbox).store(), session, operation)?;
+        let owned_session = session.clone();
+        let owned_operation = operation.clone();
+        let fact = self
+            .gateway
+            .read_store(move |store| {
+                grapt_session::terminal::latest(store, &owned_session, &owned_operation)
+            })
+            .await
+            .map_err(|error| error.to_string())??;
         let Some(fact) = fact else {
             return Ok(None);
         };
         let state = if fact.state() == &TerminalState::Starting {
             let state = TerminalState::Lost { reason: "the owning process registry no longer retains this command; no process exit was recorded".into() };
-            self.record(session, operation, state.clone(), None)?;
+            self.record(session, operation, state.clone(), None).await?;
             state
         } else {
             fact.state().clone()
@@ -64,11 +84,15 @@ impl History {
 }
 
 impl Entry {
-    pub(super) fn persist_end(&self) {
+    pub(super) async fn persist_end(&self) {
         let Some(history) = &self.history else {
             return;
         };
-        let _ending = lock(&self.ending);
+        let Ok(_ending) = self.ending.acquire().await else {
+            lock(&self.observation).persistence_error =
+                Some("terminal end could not be saved; its settlement owner is closed".into());
+            return;
+        };
         let (state, cleanup) = {
             let data = lock(&self.observation);
             if data.end_recorded || !data.supervised {
@@ -90,7 +114,9 @@ impl Entry {
             };
             (state, data.cleanup_error.clone())
         };
-        let result = history.record(&self.session, &self.operation, state, cleanup);
+        let result = history
+            .record(&self.session, &self.operation, state, cleanup)
+            .await;
         let mut data = lock(&self.observation);
         match result {
             Ok(()) => {
@@ -107,8 +133,8 @@ impl Entry {
 }
 
 impl TerminalRegistry {
-    pub(super) fn persist_completed(&self) {
-        // Snapshot bounded owners before taking the Inbox lock. Failed starts
+    pub(super) async fn persist_completed(&self) {
+        // Snapshot bounded owners before waiting for storage. Failed starts
         // have no returned output handle that could otherwise retry this save.
         let entries: Vec<_> = {
             let entries = lock(&self.entries);
@@ -120,7 +146,7 @@ impl TerminalRegistry {
                 .collect()
         };
         for entry in entries {
-            entry.persist_end();
+            entry.persist_end().await;
         }
     }
 }

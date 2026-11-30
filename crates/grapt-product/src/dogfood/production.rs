@@ -700,7 +700,7 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
                 match resume.refresh().await {
                     Ok(()) => {}
                     // An outage never fails the turn; it proceeds and says why.
-                    Err(failure) if resume.degrades(failure) => resume.degrade(failure),
+                    Err(failure) if resume.degrades(failure) => resume.degrade(failure).await,
                     Err(failure) => {
                         crate::diagnostics::report(format!(
                             "stateengine-continuity stage=resume failure={failure:?}"

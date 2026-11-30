@@ -58,7 +58,7 @@ impl GovernedToolExecutor<FilesystemArtifactStore> for ProjectToolExecutor {
         let terminals = Arc::clone(&self.terminals);
         let ids = Arc::clone(&self.ids);
         let artifact_store = Arc::clone(&self.artifact_store);
-        let inbox = Arc::clone(&self.inbox);
+        let gateway = self.gateway.clone();
         let sandbox_worktree_notices = self.sandbox_worktree_notices.clone();
         let credential_environment = self.credential_environment.clone();
         let observation = self.observation.clone();
@@ -81,7 +81,7 @@ impl GovernedToolExecutor<FilesystemArtifactStore> for ProjectToolExecutor {
                     .map(|service| coding::checkpoints::FileContext {
                         service,
                         artifacts: &artifact_store,
-                        inbox: &inbox,
+                        gateway: &gateway,
                         clock: Arc::clone(&forms.clock) as Arc<dyn ClockAuthority + Send + Sync>,
                         ids: Arc::clone(&ids) as Arc<dyn IdAuthority + Send + Sync>,
                         session: &parent,
@@ -420,14 +420,15 @@ impl GovernedToolExecutor<FilesystemArtifactStore> for ProjectToolExecutor {
                         call,
                         cursor,
                         offset,
-                    } => crate::dogfood::continuation::history(
-                        &inbox,
-                        &artifact_store,
-                        &parent,
-                        call.as_ref(),
+                    } => crate::dogfood::continuation::history_snapshot(
+                        &gateway,
+                        Arc::clone(&artifact_store),
+                        parent.clone(),
+                        call,
                         cursor,
                         offset,
                     )
+                    .await
                     .map_err(mcp_call::EffectFailure::from),
                 };
                 if matches!(

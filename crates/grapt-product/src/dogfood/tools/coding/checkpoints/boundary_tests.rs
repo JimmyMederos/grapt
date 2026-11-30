@@ -1,8 +1,10 @@
 //! Receipt envelope limits are checked before the patch's first file effect.
 use super::*;
+use grapt_inbox::Inbox;
 use grapt_runtime::BoundedToolInput;
 use grapt_store::{EventStore, OsRandomIds, SystemClock};
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 struct Scratch(PathBuf);
 impl Drop for Scratch {
@@ -11,8 +13,8 @@ impl Drop for Scratch {
     }
 }
 
-#[test]
-fn pu_oversized_receipt_coordinates_refuse_before_changing_files(
+#[tokio::test]
+async fn pu_oversized_receipt_coordinates_refuse_before_changing_files(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ids = Arc::new(OsRandomIds::seed()?);
     let clock = Arc::new(SystemClock);
@@ -28,7 +30,9 @@ fn pu_oversized_receipt_coordinates_refuse_before_changing_files(
         vec![7; 32],
         Box::new(SystemClock),
     )?);
-    let inbox = Mutex::new(Inbox::new(EventStore::open_in_memory()?)?);
+    let gateway = InboxGateway::shared(Arc::new(Mutex::new(Inbox::new(
+        EventStore::open_in_memory()?,
+    )?)));
     let session: SessionId = "ses_boundary".parse()?;
     let input: MessageId = "msg_boundary".parse()?;
     let call = ToolCallId::new("call_boundary").ok_or("call identity")?;
@@ -53,7 +57,7 @@ fn pu_oversized_receipt_coordinates_refuse_before_changing_files(
             FileContext {
                 service: &service,
                 artifacts: &artifacts,
-                inbox: &inbox,
+                gateway: &gateway,
                 clock: clock.clone(),
                 ids: ids.clone(),
                 session,
@@ -63,7 +67,8 @@ fn pu_oversized_receipt_coordinates_refuse_before_changing_files(
             &root,
             &plan,
             &arguments,
-        );
+        )
+        .await;
         assert!(
             !root.join("created.txt").try_exists()?,
             "an invalid receipt identity changed files before refusal"

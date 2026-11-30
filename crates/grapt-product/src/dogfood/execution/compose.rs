@@ -265,7 +265,7 @@ impl LiveExecutor {
                 super::super::tools::shadow::Ledger::open(service_root, &*ids)
             }),
             terminals: Arc::new(super::super::tools::TerminalRegistry::with_history(
-                Arc::clone(&inbox),
+                grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
                 Arc::clone(&ids),
                 Arc::clone(&clock),
             )),

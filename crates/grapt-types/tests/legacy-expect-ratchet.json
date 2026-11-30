@@ -196,12 +196,6 @@
     "crates/grapt-product/src/dogfood/continuation/tests/user_images.rs": {
       "fn user_pixels_survive_admission_promotion_and_restart_and_missing_pixels_refuse :: clippy::too_many_lines": 1
     },
-    "crates/grapt-product/src/dogfood/elicitation.rs": {
-      "impl super :: mcp :: channel :: ServerRequestHandler for LiveForms::fn answer :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/elicitation_registry_tests.rs": {
-      "fn registry_call_consumes_the_form_reply_once_and_retirement_cannot_resume_it :: clippy::too_many_lines": 1
-    },
     "crates/grapt-product/src/dogfood/execution.rs": {
       "impl LocationRuntime for LiveLocation::fn open_chain :: clippy::too_many_lines": 1
     },
@@ -418,8 +412,7 @@
       "mod tests::fn census_native_failures_keep_cause_exit_and_stderr_without_credentials :: clippy::too_many_lines": 1
     },
     "crates/grapt-product/src/dogfood/tools/runner.rs": {
-      "impl PermissionToolRunner::fn authorize_prepared :: clippy::too_many_lines": 1,
-      "impl PermissionToolRunner::fn prepare_and_authorize :: clippy::too_many_lines": 1
+      "impl PermissionToolRunner::fn authorize_prepared :: clippy::too_many_lines": 1
     },
     "crates/grapt-product/src/dogfood/tools/sandbox/config.rs": {
       "fn read :: clippy::too_many_lines": 1

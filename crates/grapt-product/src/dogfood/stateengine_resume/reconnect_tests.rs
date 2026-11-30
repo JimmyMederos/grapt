@@ -258,7 +258,7 @@ impl Fixture {
                 LOCATION.into(),
             ),
             (
-                self.inbox.clone(),
+                InboxGateway::shared(self.inbox.clone()),
                 self.custody.clone(),
                 self.registry.clone(),
             ),

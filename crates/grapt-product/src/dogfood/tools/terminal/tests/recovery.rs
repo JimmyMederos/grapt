@@ -27,12 +27,12 @@ async fn yielded_terminal_keeps_its_origin_and_expired_handles_never_replay() ->
         .is_some_and(|host| host.starts_with("local/")));
     assert!(registry.contains(&session, &operation));
     assert!(!registry.contains(&other, &operation));
-    let entry = registry.lookup(&session, &operation)?;
+    let entry = registry.lookup(&session, &operation).await?;
     await_output(&entry, "READY").await?;
     drop(registry);
     let _settled = settled_report(&entry).await?;
     let restarted = TerminalRegistry::default();
-    let error = match restarted.lookup(&session, &operation) {
+    let error = match restarted.lookup(&session, &operation).await {
         Ok(_) => return Err("restart resurrected a terminal handle".into()),
         Err(error) => error,
     };

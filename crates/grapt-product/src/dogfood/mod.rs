@@ -128,6 +128,8 @@ pub(crate) mod stream_diagnostics;
 mod subagent;
 #[cfg(test)]
 mod test_provider;
+#[cfg(test)]
+mod test_readers;
 pub(crate) mod tool_entry;
 mod tools;
 mod undo_route;

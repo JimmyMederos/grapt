@@ -278,6 +278,6 @@ async fn supervise(entry: Arc<Entry>, control: Arc<Mutex<process::Control>>) {
         }
         data.supervised = true;
     }
-    entry.persist_end();
+    entry.persist_end().await;
     entry.changed.notify_waiters();
 }

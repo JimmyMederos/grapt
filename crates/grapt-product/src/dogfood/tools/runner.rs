@@ -41,6 +41,7 @@ impl PermissionToolRunner {
         policy: super::super::permission_preset::ResolvedPolicy,
         credential_environment: Vec<String>,
     ) -> Self {
+        let gateway = InboxGateway::shared(Arc::clone(&inbox));
         Self {
             shadow: Arc::new(shadow::Ledger::disabled()),
             approval_location,
@@ -59,12 +60,13 @@ impl PermissionToolRunner {
             permissions,
             authority,
             sandbox_worktree_notices: SandboxWorktreeNotices::new(
-                InboxGateway::shared(Arc::clone(&inbox)),
+                gateway.clone(),
                 Arc::clone(&clock),
                 Arc::clone(&ids),
                 Arc::clone(&hub),
             ),
             inbox,
+            gateway,
             ids,
             clock,
             artifacts,
@@ -336,8 +338,7 @@ impl PermissionToolRunner {
         })
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
-    pub(super) fn prepare_and_authorize(
+    pub(super) async fn prepare_and_authorize(
         &self,
         attempt: Option<grapt_types::PhysicalAttemptId>,
         call: ToolCallId,
@@ -345,30 +346,36 @@ impl PermissionToolRunner {
         input: BoundedToolInput,
         options: ToolRunOptions,
         nested: Option<grapt_runtime::NestedTools>,
-    ) -> BoxFuture<'static, ToolTerminalOutcome> {
+    ) -> ToolTerminalOutcome {
         if !self.policy.permits_agent_tool(&tool) {
-            return self.early_failure(
-                &tool,
-                ToolFailureReason::AuthorityUnavailable,
-                "tool is excluded by this agent or an ancestor's tool list".to_owned(),
-            );
+            return self
+                .early_failure(
+                    &tool,
+                    ToolFailureReason::AuthorityUnavailable,
+                    "tool is excluded by this agent or an ancestor's tool list".to_owned(),
+                )
+                .await;
         }
         if self.ephemeral {
             if let Err(detail) = ephemeral::ensure_supported(&tool) {
-                return self.early_failure(&tool, ToolFailureReason::EffectFailed, detail.into());
+                return self
+                    .early_failure(&tool, ToolFailureReason::EffectFailed, detail.into())
+                    .await;
             }
         }
         // Every published MCP or plugin tool keeps its original schema on
         // ordinary model calls as well as CodeMode/machine-output calls.
         if let Err(error) = schema::validate_published(&self.published, &tool, input.as_bytes()) {
             if options.hook.input.is_some() {
-                return self.rejected_hook_input(&tool, error);
+                return self.rejected_hook_input(&tool, error).await;
             }
-            return self.early_failure(
-                &tool,
-                ToolFailureReason::EffectFailed,
-                format!("tool input does not match its published schema: {error}"),
-            );
+            return self
+                .early_failure(
+                    &tool,
+                    ToolFailureReason::EffectFailed,
+                    format!("tool input does not match its published schema: {error}"),
+                )
+                .await;
         }
         let preparation = if self.ephemeral {
             ephemeral::prepare(
@@ -383,6 +390,7 @@ impl PermissionToolRunner {
         } else if tool == terminal::WRITE_STDIN {
             self.terminals
                 .prepare_stdin(&self.root, &self.session, &input)
+                .await
         } else if tool == EXECUTE_TOOL {
             codemode::prepare(&self.published, &input, nested)
         } else if matches!(
@@ -413,80 +421,87 @@ impl PermissionToolRunner {
             Ok(prepared) => prepared,
             Err(error) => {
                 if options.hook.input.is_some() {
-                    return self.rejected_hook_input(&tool, &error);
+                    return self.rejected_hook_input(&tool, &error).await;
                 }
-                return self.early_failure(
-                    &tool,
-                    ToolFailureReason::EffectFailed,
-                    if sandbox::receipt(&error).is_some() {
-                        error
-                    } else {
-                        format!("tool preparation failed: {error}")
-                    },
-                );
+                return self
+                    .early_failure(
+                        &tool,
+                        ToolFailureReason::EffectFailed,
+                        if sandbox::receipt(&error).is_some() {
+                            error
+                        } else {
+                            format!("tool preparation failed: {error}")
+                        },
+                    )
+                    .await;
             }
         };
         if let EffectTarget::TerminalExec(spec) = &mut prepared.target {
             if let Err(error) = self.terminals.prepare_grants(&self.project, spec) {
-                return self.early_failure(&tool, ToolFailureReason::AuthorityUnavailable, error);
+                return self
+                    .early_failure(&tool, ToolFailureReason::AuthorityUnavailable, error)
+                    .await;
             }
         }
-        let runner = self.clone();
-        Box::pin(async move {
-            let mut plan = match runner.permission_plan(&prepared, &input, options.hook.permission)
-            {
-                Ok(plan) => plan,
-                Err(error) => {
-                    return runner
-                        .early_failure(&tool, error.reason, error.detail)
-                        .await
+        self.authorize_with_hooks(attempt, call, tool, input, options, prepared)
+            .await
+    }
+
+    async fn authorize_with_hooks(
+        &self,
+        attempt: Option<grapt_types::PhysicalAttemptId>,
+        call: ToolCallId,
+        tool: String,
+        input: BoundedToolInput,
+        mut options: ToolRunOptions,
+        prepared: PreparedEffect,
+    ) -> ToolTerminalOutcome {
+        let mut plan = match self.permission_plan(&prepared, &input, options.hook.permission) {
+            Ok(plan) => plan,
+            Err(error) => return self.early_failure(&tool, error.reason, error.detail).await,
+        };
+        if let Some(hooks) = &self.hooks {
+            let decision = async {
+                if !self.needs_permission_hook(&plan, &prepared)? {
+                    return Ok(super::super::hooks::HookResult::default());
                 }
-            };
-            let mut options = options;
-            if let Some(hooks) = &runner.hooks {
-                let decision = async {
-                    if !runner.needs_permission_hook(&plan, &prepared)? {
-                        return Ok(super::super::hooks::HookResult::default());
-                    }
-                    let value = serde_json::from_slice(input.as_bytes())
-                        .map_err(|_| "permission hook input is invalid JSON")?;
-                    let alias = runner
-                        .published
-                        .routes
-                        .get(&tool)
-                        .map(|route| format!("mcp__{}__{}", route.server, route.tool.as_str()));
-                    hooks
-                        .fire_tool(
-                            super::super::hooks::Event::PermissionRequest,
-                            &runner.session,
-                            (&tool, &call),
-                            &value,
-                            alias.as_deref(),
+                let value = serde_json::from_slice(input.as_bytes())
+                    .map_err(|_| "permission hook input is invalid JSON")?;
+                let alias = self
+                    .published
+                    .routes
+                    .get(&tool)
+                    .map(|route| format!("mcp__{}__{}", route.server, route.tool.as_str()));
+                hooks
+                    .fire_tool(
+                        super::super::hooks::Event::PermissionRequest,
+                        &self.session,
+                        (&tool, &call),
+                        &value,
+                        alias.as_deref(),
+                    )
+                    .await
+            }
+            .await;
+            match decision {
+                Ok(output) => {
+                    hook_decision::layers(&mut plan.layers, &plan.checks, output.permission);
+                    sandbox_access::consent_layers(&mut plan.layers, &plan.checks);
+                    options.hook.notes.extend(output.notes);
+                }
+                Err(reason) => {
+                    return self
+                        .early_failure(
+                            &tool,
+                            ToolFailureReason::EffectFailed,
+                            format!("PermissionRequest hook refused; no effect ran: {reason}"),
                         )
                         .await
                 }
-                .await;
-                match decision {
-                    Ok(output) => {
-                        hook_decision::layers(&mut plan.layers, &plan.checks, output.permission);
-                        sandbox_access::consent_layers(&mut plan.layers, &plan.checks);
-                        options.hook.notes.extend(output.notes);
-                    }
-                    Err(reason) => {
-                        return runner
-                            .early_failure(
-                                &tool,
-                                ToolFailureReason::EffectFailed,
-                                format!("PermissionRequest hook refused; no effect ran: {reason}"),
-                            )
-                            .await
-                    }
-                }
             }
-            runner
-                .authorize_prepared(attempt, call, tool, input, options, prepared, plan)
-                .await
-        })
+        }
+        self.authorize_prepared(attempt, call, tool, input, options, prepared, plan)
+            .await
     }
 
     fn project_executor(
@@ -509,7 +524,7 @@ impl PermissionToolRunner {
             terminals: Arc::clone(&self.terminals),
             ids: Arc::clone(&self.ids),
             artifact_store: Arc::clone(&self.artifacts),
-            inbox: Arc::clone(&self.inbox),
+            gateway: self.gateway.clone(),
             sandbox_worktree_notices: self.sandbox_worktree_notices.clone(),
             mcp: Arc::clone(&self.mcp),
             plugins: Arc::clone(&self.plugins),

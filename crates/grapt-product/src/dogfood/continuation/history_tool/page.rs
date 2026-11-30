@@ -4,6 +4,7 @@ use grapt_store::session_event_queries::batch;
 
 /// Shared-read groups one render batch may use before calls fall back to
 /// their own projection.
+#[cfg(test)]
 const MAX_BATCH_GROUPS: usize = 8;
 
 impl ToolProjection {
@@ -17,7 +18,21 @@ impl ToolProjection {
     ) -> ToolProjections {
         targets
             .chunks(batch::TARGETS)
-            .flat_map(|targets| Self::read_batch(inbox, artifacts, session, targets.iter()))
+            .flat_map(|group| {
+                Self::read_group(lock(inbox).store(), artifacts, session, group.to_vec())
+            })
+            .collect()
+    }
+
+    pub(in crate::dogfood::continuation) fn read_batches_from(
+        store: &EventStore,
+        artifacts: &FilesystemArtifactStore,
+        session: &SessionId,
+        targets: &[ToolCallId],
+    ) -> ToolProjections {
+        targets
+            .chunks(batch::TARGETS)
+            .flat_map(|group| Self::read_group(store, artifacts, session, group.to_vec()))
             .collect()
     }
 
@@ -30,6 +45,7 @@ impl ToolProjection {
     /// [`MAX_BATCH_GROUPS`] groups. A call past that is projected on its own,
     /// as every call past the first group was before (SC-HIST-01: on row A
     /// those individual reads were 4 s of one 50-message page).
+    #[cfg(test)]
     pub(in crate::dogfood) fn read_batch<'a>(
         inbox: &Arc<Mutex<Inbox>>,
         artifacts: &FilesystemArtifactStore,
@@ -40,16 +56,12 @@ impl ToolProjection {
             .take(batch::TARGETS * MAX_BATCH_GROUPS)
             .cloned()
             .collect();
-        let mut projections = HashMap::new();
-        for group in targets.chunks(batch::TARGETS) {
-            projections.extend(Self::read_group(inbox, artifacts, session, group.to_vec()));
-        }
-        projections
+        Self::read_batches_from(lock(inbox).store(), artifacts, session, &targets)
     }
 
     #[expect(clippy::too_many_lines, reason = "legacy")]
     fn read_group(
-        inbox: &Arc<Mutex<Inbox>>,
+        store: &EventStore,
         artifacts: &FilesystemArtifactStore,
         session: &SessionId,
         targets: Vec<ToolCallId>,
@@ -57,8 +69,6 @@ impl ToolProjection {
         if targets.is_empty() {
             return HashMap::new();
         }
-        let inbox = lock(inbox);
-        let store = inbox.store();
         let mut fault = None;
         let mut pages =
             match SessionHistoryStore::over(store).tool_call_pages_for(session, &targets) {

@@ -68,77 +68,111 @@ async fn server(stream: tokio::io::DuplexStream) -> Result<Option<Value>, String
     Err("fixture never reached its tool call".into())
 }
 
+struct CallFixture {
+    producer: FormProducer,
+    registry: Arc<mcp::McpRegistry>,
+    server: tokio::task::JoinHandle<Result<Option<Value>, String>>,
+    call: tokio::task::JoinHandle<Result<grapt_mcp::ToolCallOutcome, mcp::McpCallRefusal>>,
+}
+
+const DIRECTORY: &str = "/elicitation-registry";
+
+async fn start_call(
+    mut store: grapt_store::EventStore,
+    call_timeout: Duration,
+) -> Result<CallFixture, Box<dyn std::error::Error>> {
+    FormService::initialize(&mut store)?;
+    let producer = FormProducer {
+        hooks: None,
+        inbox: Arc::new(Mutex::new(grapt_inbox::Inbox::new(store)?)),
+        ids: Arc::new(grapt_store::OsRandomIds::seed()?),
+        clock: Arc::new(grapt_store::SystemClock),
+        hub: super::event_hub()?,
+    };
+    let registry = Arc::new(mcp::registry(std::sync::Arc::new(
+        grapt_store::SystemClock,
+    ))?);
+    let (client, peer) = tokio::io::duplex(8192);
+    let server = tokio::spawn(server(peer));
+    let declaration = mcp::Declaration::Local {
+        command: vec!["greeter".into()],
+        cwd: DIRECTORY.into(),
+        environment: BTreeMap::new(),
+        timeouts: mcp::McpTimeouts::default(),
+    };
+    let incarnation = registry
+        .install_live_for_test(DIRECTORY, "greeter", declaration.clone(), client, "greeter")
+        .await;
+    let approved = mcp::LaunchIdentity {
+        declaration: std::sync::Arc::new(declaration),
+        program: "greeter".into(),
+        cwd: DIRECTORY.into(),
+        arguments: Vec::new(),
+        incarnation,
+    };
+    let mut forms = producer.connect(DIRECTORY, "greeter")?;
+    let running_registry = Arc::clone(&registry);
+    let tool = grapt_mcp::McpToolName::new("greet").ok_or("tool")?;
+    let call = tokio::spawn(async move {
+        running_registry
+            .call_with(
+                DIRECTORY,
+                "greeter",
+                &tool,
+                &approved,
+                "call-one",
+                json!({}),
+                call_timeout,
+                Some(&mut forms),
+                None,
+                None,
+            )
+            .await
+    });
+    Ok(CallFixture {
+        producer,
+        registry,
+        server,
+        call,
+    })
+}
+
+async fn pending_form(
+    producer: &FormProducer,
+) -> Result<grapt_form::global_catalog::GlobalFormRecord, Box<dyn std::error::Error>> {
+    Ok(tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let rows = {
+                let inbox = producer.inbox.lock().map_err(|_| "inbox poisoned")?;
+                pending_global_forms(inbox.store()).map_err(|error| error.to_string())?
+            };
+            if let Some(row) = rows.into_iter().next() {
+                return Ok::<_, String>(row);
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await??)
+}
+
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn registry_call_consumes_the_form_reply_once_and_retirement_cannot_resume_it() -> TestResult
 {
     for retire in [false, true] {
-        let mut store = grapt_store::EventStore::open_in_memory()?;
-        FormService::initialize(&mut store)?;
-        let producer = FormProducer {
-            hooks: None,
-            inbox: Arc::new(Mutex::new(grapt_inbox::Inbox::new(store)?)),
-            ids: Arc::new(grapt_store::OsRandomIds::seed()?),
-            clock: Arc::new(grapt_store::SystemClock),
-            hub: super::event_hub()?,
-        };
-        let registry = Arc::new(mcp::registry(std::sync::Arc::new(
-            grapt_store::SystemClock,
-        ))?);
-        let (client, peer) = tokio::io::duplex(8192);
-        let server = tokio::spawn(server(peer));
-        let directory = "/elicitation-registry";
-        let declaration = mcp::Declaration::Local {
-            command: vec!["greeter".into()],
-            cwd: directory.into(),
-            environment: BTreeMap::new(),
-            timeouts: mcp::McpTimeouts::default(),
-        };
-        let incarnation = registry
-            .install_live_for_test(directory, "greeter", declaration.clone(), client, "greeter")
-            .await;
-        let approved = mcp::LaunchIdentity {
-            declaration: std::sync::Arc::new(declaration),
-            program: "greeter".into(),
-            cwd: directory.into(),
-            arguments: Vec::new(),
-            incarnation,
-        };
-        let mut forms = producer.connect(directory, "greeter")?;
-        let running_registry = Arc::clone(&registry);
-        let tool = grapt_mcp::McpToolName::new("greet").ok_or("tool")?;
-        let call = tokio::spawn(async move {
-            running_registry
-                .call_with(
-                    directory,
-                    "greeter",
-                    &tool,
-                    &approved,
-                    "call-one",
-                    json!({}),
-                    Duration::from_secs(2),
-                    Some(&mut forms),
-                    None,
-                    None,
-                )
-                .await
-        });
-        let row = tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                let rows = {
-                    let inbox = producer.inbox.lock().map_err(|_| "inbox poisoned")?;
-                    pending_global_forms(inbox.store()).map_err(|error| error.to_string())?
-                };
-                if let Some(row) = rows.into_iter().next() {
-                    return Ok::<_, String>(row);
-                }
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await??;
+        let CallFixture {
+            producer,
+            registry,
+            server,
+            call,
+        } = start_call(
+            grapt_store::EventStore::open_in_memory()?,
+            Duration::from_secs(2),
+        )
+        .await?;
+        let row = pending_form(&producer).await?;
         if retire {
             registry
-                .with_status(directory, &BTreeMap::new(), |entries| {
+                .with_status(DIRECTORY, &BTreeMap::new(), |entries| {
                     assert!(entries.is_empty())
                 })
                 .await;
@@ -172,7 +206,7 @@ async fn registry_call_consumes_the_form_reply_once_and_retirement_cannot_resume
                     &"evt_live_answer".parse()?,
                     &row.id,
                     &row.binding,
-                    &json!({"name":"Ada"}),
+                    &json!({"name":"fixture-name"}),
                     2,
                 )?;
             }
@@ -181,9 +215,53 @@ async fn registry_call_consumes_the_form_reply_once_and_retirement_cannot_resume
             let response = server.await??.ok_or("server received no answer")?;
             assert_eq!(
                 response["result"],
-                json!({"action":"accept","content":{"name":"Ada"}})
+                json!({"action":"accept","content":{"name":"fixture-name"}})
             );
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn committed_elicitation_answer_reaches_the_caller_while_all_readers_are_held() -> TestResult
+{
+    use super::test_readers::HeldReaders;
+    use grapt_store::read_pool::READ_WAIT;
+
+    let root = tempfile::tempdir()?;
+    let store = grapt_store::EventStore::open(&root.path().join("forms.sqlite3"), "form-pressure")?;
+    let held = HeldReaders::new(store.read_pool()?.ok_or("reader pool")?)?;
+    let CallFixture {
+        producer,
+        registry: _registry,
+        server,
+        call,
+    } = start_call(store, Duration::from_secs(2)).await?;
+    let row = pending_form(&producer).await?;
+    assert_eq!(
+        FormService::answer_global_on(
+            producer
+                .inbox
+                .lock()
+                .map_err(|_| "inbox poisoned")?
+                .store_mut(),
+            &"evt_reader_pressure_answer".parse()?,
+            &row.id,
+            &row.binding,
+            &json!({"name":"fixture-name"}),
+            2,
+        )?,
+        grapt_types::CasOutcome::Applied
+    );
+    let outcome = tokio::time::timeout(READ_WAIT + Duration::from_secs(2), call)
+        .await??
+        .map_err(|error| format!("{error:?}"))?;
+    assert_eq!(outcome.text(), "greeted");
+    let reply = server.await??.ok_or("MCP server received no answer")?;
+    assert_eq!(
+        reply["result"],
+        json!({"action":"accept","content":{"name":"fixture-name"}})
+    );
+    drop(held);
     Ok(())
 }

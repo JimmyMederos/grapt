@@ -69,7 +69,7 @@ impl TerminalRegistry {
         resource: &str,
         operation: Option<&OperationId>,
     ) -> Result<(), String> {
-        self.persist_completed();
+        self.persist_completed().await;
         let affected = {
             let mut entries = lock(&self.entries);
             // Exhaustion permanently closes expansion admission until restart;

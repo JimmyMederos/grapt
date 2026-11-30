@@ -2,6 +2,7 @@
 //! No new durable writes, process probes, replay, or command authority.
 use super::*;
 use crate::dogfood::tools::{terminal_recovery::Record, TerminalRegistry};
+use grapt_store::gateway::GatewayError;
 
 const SCAN_RESULTS: usize = 64;
 const KEEP_COMMANDS: usize = 8;
@@ -15,13 +16,48 @@ struct Candidate {
 
 /// A snapshot per execution keeps the harness note stable throughout its
 /// provider requests. Old observations remain available after compaction.
+pub(in crate::dogfood) async fn notice_snapshot(
+    gateway: &grapt_inbox::InboxGateway,
+    artifacts: Arc<FilesystemArtifactStore>,
+    session: SessionId,
+    live: Arc<TerminalRegistry>,
+) -> Result<Option<String>, String> {
+    let read_artifacts = Arc::clone(&artifacts);
+    let read_session = session.clone();
+    let read_live = Arc::clone(&live);
+    match gateway
+        .read_store(move |store| notice_on(store, &read_artifacts, &read_session, &read_live))
+        .await
+    {
+        Err(GatewayError::Busy | GatewayError::StorageStalled) => {
+            // The input is already promoted. Use the inbox owner for this
+            // bounded projection when a pooled snapshot cannot be admitted.
+            gateway
+                .exclusive(move |inbox| notice_on(inbox.store(), &artifacts, &session, &live))
+                .await
+                .map_err(|error| error.to_string())?
+        }
+        result => result.map_err(|error| error.to_string())?,
+    }
+}
+
+#[cfg(test)]
 pub(in crate::dogfood) fn notice(
     inbox: &Arc<Mutex<Inbox>>,
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     live: &TerminalRegistry,
 ) -> Result<Option<String>, String> {
-    let candidates = candidates(&lock(inbox), session)?;
+    notice_on(lock(inbox).store(), artifacts, session, live)
+}
+
+fn notice_on(
+    store: &EventStore,
+    artifacts: &FilesystemArtifactStore,
+    session: &SessionId,
+    live: &TerminalRegistry,
+) -> Result<Option<String>, String> {
+    let candidates = candidates(store, session)?;
     let truncated = candidates.len() > SCAN_RESULTS;
     let selected = candidates
         .iter()
@@ -29,20 +65,20 @@ pub(in crate::dogfood) fn notice(
         .filter(|candidate| !candidate.nested)
         .map(|candidate| candidate.call.clone())
         .collect::<Vec<_>>();
-    let mut projections = ToolProjection::read_batches(inbox, artifacts, session, &selected);
+    let mut projections = ToolProjection::read_batches_from(store, artifacts, session, &selected);
     let mut seen = std::collections::BTreeSet::new();
     let mut records = Vec::new();
     for candidate in candidates.into_iter().take(SCAN_RESULTS) {
         let call = candidate.call;
         let output = if candidate.nested {
-            let Some(output) = nested_output(inbox, artifacts, session, &call)? else {
+            let Some(output) = nested_output(store, artifacts, session, &call)? else {
                 continue;
             };
             output
         } else {
-            let projection = projections
-                .remove(&call)
-                .unwrap_or_else(|| tool_projection(inbox, artifacts, session, &call))?;
+            let projection = projections.remove(&call).unwrap_or_else(|| {
+                super::history_tool::project_tool(store, artifacts, session, &call)
+            })?;
             if projection.execution != grapt_types::ToolExecution::Local
                 || !matches!(
                     projection.name.as_str(),
@@ -76,8 +112,8 @@ pub(in crate::dogfood) fn notice(
 /// Select native terminal identities, not arbitrary recent tools: source reads
 /// must not push an unfinished command out of recovery. JSON/byte/row limits
 /// are checked before decoding, and history visibility preserves rewind.
-fn candidates(inbox: &Inbox, session: &SessionId) -> Result<Vec<Candidate>, String> {
-    let connection = inbox.store().connection();
+fn candidates(store: &EventStore, session: &SessionId) -> Result<Vec<Candidate>, String> {
+    let connection = store.connection();
     let visible = grapt_store::history_visibility::HistoryVisibility::read(connection, session)
         .map_err(|error| error.to_string())?
         .sql("e.seq");
@@ -136,14 +172,13 @@ fn candidates(inbox: &Inbox, session: &SessionId) -> Result<Vec<Candidate>, Stri
 /// Ordinary nested/MCP results remain the parent's responsibility. No input
 /// artifact is read, and terminal identity/attempt/uniqueness are verified.
 pub(in crate::dogfood::continuation) fn nested_output(
-    inbox: &Arc<Mutex<Inbox>>,
+    store: &EventStore,
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     call: &ToolCallId,
 ) -> Result<Option<String>, String> {
-    let held = lock(inbox);
     let starts = scoped_rows(
-        held.store(),
+        store,
         session,
         "session.tool.nested.started.1",
         None,
@@ -171,7 +206,7 @@ pub(in crate::dogfood::continuation) fn nested_output(
     let mut output = None;
     let mut found = false;
     for ScopedTerminal { terminal: raw, .. } in scoped_terminals(
-        held.store(),
+        store,
         session,
         None,
         None,
@@ -192,7 +227,6 @@ pub(in crate::dogfood::continuation) fn nested_output(
             output = Some(artifact.clone());
         }
     }
-    drop(held);
     let Some(artifact) = output else {
         return Ok(None);
     };

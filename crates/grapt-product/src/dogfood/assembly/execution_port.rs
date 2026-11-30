@@ -19,6 +19,11 @@ use crate::dogfood::{
 };
 
 impl ExecutionPort for LiveExecutor {
+    #[cfg(test)]
+    fn executor_for_test(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
     fn run(&self, request: ExecutionRequest) -> BoxFuture<'_, Result<(), ExecutionFailure>> {
         Box::pin(async move {
             let ExecutionRequest {

@@ -38,6 +38,11 @@ pub(super) struct ExecutionRequest {
 }
 
 pub(super) trait ExecutionPort: Send + Sync {
+    #[cfg(test)]
+    fn executor_for_test(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
+
     fn run(&self, request: ExecutionRequest) -> BoxFuture<'_, Result<(), ExecutionFailure>>;
     fn waiting_for_input<'a>(&'a self, session: &'a SessionId)
         -> BoxFuture<'a, Result<(), String>>;

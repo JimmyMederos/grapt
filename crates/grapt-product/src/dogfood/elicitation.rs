@@ -7,8 +7,8 @@ use grapt_api::DogfoodEventHub;
 use grapt_form::{
     catalog::FormState, global::GlobalFormBinding, global_catalog::global_form, FormService,
 };
-use grapt_inbox::Inbox;
-use grapt_store::{AggregateId, OsRandomIds, SystemClock};
+use grapt_inbox::{Inbox, InboxGateway};
+use grapt_store::{gateway::GatewayError, AggregateId, OsRandomIds, SystemClock};
 use grapt_types::{
     ClockAuthority, EventId, FormId, FormSuspensionReason, IdAuthority, LocationRef,
     McpElicitationId,
@@ -168,7 +168,6 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
     fn cancelled(&mut self) -> Result<(), String> {
         self.suspend()
     }
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn answer<'a>(
         &'a mut self,
         request: &'a grapt_mcp::incoming::ServerRequest,
@@ -262,30 +261,12 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
                     crate::diagnostics::report(format!("session {session}: WaitingForInput hook failed after MCP form creation: {reason}"));
                 }
             }
-            loop {
-                self.check_recipient()?;
-                let record = global_form(self.producer.lock().store(), &id)
-                    .map_err(|error| error.to_string())?
-                    .ok_or("live elicitation disappeared")?;
-                if record.binding != binding {
-                    return Err("live elicitation binding changed".into());
-                }
-                match record.state {
-                    FormState::Answered(answer) => {
-                        self.pending = None;
-                        return match &url {
-                            Some(url) => url.response(&answer),
-                            None => Ok(json!({"action":"accept","content":answer})),
-                        };
-                    }
-                    FormState::Cancelled => {
-                        self.pending = None;
-                        return Ok(json!({"action":"cancel"}));
-                    }
-                    FormState::Suspended(_) => return Err("elicitation lost its live owner".into()),
-                    FormState::Pending => {}
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let answer = self.wait_for_settlement(&id, &binding).await?;
+            self.pending = None;
+            match (answer, &url) {
+                (Some(answer), Some(url)) => url.response(&answer),
+                (Some(answer), None) => Ok(json!({"action":"accept","content":answer})),
+                (None, _) => Ok(json!({"action":"cancel"})),
             }
         })
     }
@@ -302,6 +283,45 @@ impl Drop for LiveForms {
 }
 
 impl LiveForms {
+    async fn wait_for_settlement(
+        &self,
+        id: &FormId,
+        binding: &GlobalFormBinding,
+    ) -> Result<Option<Value>, String> {
+        let gateway = InboxGateway::shared(Arc::clone(&self.producer.inbox));
+        loop {
+            self.check_recipient()?;
+            let form = id.clone();
+            let record = match gateway
+                .read_store(move |store| global_form(store, &form))
+                .await
+            {
+                Err(GatewayError::Busy | GatewayError::StorageStalled) => {
+                    // A committed response can be visible to the writer while
+                    // every reader is still pinned. Check once before polling again.
+                    let form = id.clone();
+                    gateway
+                        .exclusive(move |inbox| global_form(inbox.store(), &form))
+                        .await
+                }
+                result => result,
+            }
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?
+            .ok_or("live elicitation disappeared")?;
+            if &record.binding != binding {
+                return Err("live elicitation binding changed".into());
+            }
+            match record.state {
+                FormState::Answered(answer) => return Ok(Some(answer)),
+                FormState::Cancelled => return Ok(None),
+                FormState::Suspended(_) => return Err("elicitation lost its live owner".into()),
+                FormState::Pending => {}
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
     fn check_recipient(&self) -> Result<(), String> {
         if self.startup
             && !self

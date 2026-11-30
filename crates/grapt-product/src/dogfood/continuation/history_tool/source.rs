@@ -3,6 +3,7 @@ use super::*;
 use crate::context::history::{CallRow, ListMetadata, Outcome, Source};
 use grapt_types::EventSeq;
 
+#[cfg(test)]
 pub(in crate::dogfood) fn history(
     inbox: &Arc<Mutex<Inbox>>,
     artifacts: &FilesystemArtifactStore,
@@ -11,8 +12,42 @@ pub(in crate::dogfood) fn history(
     cursor: Option<u64>,
     offset: Option<u64>,
 ) -> Result<Vec<u8>, String> {
+    history_on(
+        lock(inbox).store(),
+        artifacts,
+        session,
+        call,
+        cursor,
+        offset,
+    )
+}
+
+pub(in crate::dogfood) async fn history_snapshot(
+    gateway: &grapt_inbox::InboxGateway,
+    artifacts: Arc<FilesystemArtifactStore>,
+    session: SessionId,
+    call: Option<ToolCallId>,
+    cursor: Option<u64>,
+    offset: Option<u64>,
+) -> Result<Vec<u8>, String> {
+    gateway
+        .read_store(move |store| {
+            history_on(store, &artifacts, &session, call.as_ref(), cursor, offset)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn history_on(
+    store: &EventStore,
+    artifacts: &FilesystemArtifactStore,
+    session: &SessionId,
+    call: Option<&ToolCallId>,
+    cursor: Option<u64>,
+    offset: Option<u64>,
+) -> Result<Vec<u8>, String> {
     let source = SessionHistory {
-        inbox,
+        store,
         artifacts,
         session,
     };
@@ -20,7 +55,7 @@ pub(in crate::dogfood) fn history(
 }
 
 struct SessionHistory<'a> {
-    inbox: &'a Arc<Mutex<Inbox>>,
+    store: &'a EventStore,
     artifacts: &'a FilesystemArtifactStore,
     session: &'a SessionId,
 }
@@ -28,35 +63,34 @@ struct SessionHistory<'a> {
 impl Source for SessionHistory<'_> {
     fn output(&self, call: &ToolCallId) -> Result<String, String> {
         let Self {
-            inbox,
+            store,
             artifacts,
             session,
         } = *self;
         // An id this session never recorded (a model's guess, such as a
         // copied example) is told how to find a real one.
         let recorded = {
-            let inbox = lock(inbox);
             let window = BoundedWindow {
                 from: None,
                 until: None,
                 max_rows: MAX_CONTINUATION_ROWS,
             };
-            stored_calls_for(inbox.store(), session, artifacts, window, Some(call), None)?
+            stored_calls_for(store, session, artifacts, window, Some(call), None)?
                 .iter()
                 .any(|entry| entry.call == *call)
         };
         if recorded {
-            let projection = tool_projection(inbox, artifacts, session, call)?;
+            let projection = project_tool(store, artifacts, session, call)?;
             if projection.settled {
                 return Ok(projection.output);
             }
             // Listed as failed, so fetched as the same notice.
-            if names_unreadable_terminal(&lock(inbox), session, call)? {
+            if names_unreadable_terminal(store, session, call)? {
                 return Ok(UNREADABLE_OUTCOME.to_owned());
             }
             Err(format!("tool {call} has no settled outcome"))
         } else {
-            super::super::background::nested_output(inbox, artifacts, session, call)?.ok_or_else(
+            super::super::background::nested_output(store, artifacts, session, call)?.ok_or_else(
                 || {
                     format!(
                         "no settled call {call} in this session; list calls with {{}} to find one"
@@ -69,16 +103,15 @@ impl Source for SessionHistory<'_> {
     fn calls_after(&self, cursor: EventSeq, limit: usize) -> Result<Vec<CallRow>, String> {
         let cursor = i64::try_from(cursor.value())
             .map_err(|_| "history cursor exceeds SQLite range".to_owned())?;
-        let inbox = lock(self.inbox);
         let limit = i64::try_from(limit).map_err(|_| "history list bound invalid")?;
         let visible = grapt_store::history_visibility::HistoryVisibility::read(
-            inbox.store().connection(),
+            self.store.connection(),
             self.session,
         )
         .map_err(|error| error.to_string())?
         .sql("e.seq");
-        let mut statement = inbox
-            .store()
+        let mut statement = self
+            .store
             .connection()
             .prepare(&format!(
                 "SELECT e.seq, e.data FROM event e
@@ -118,11 +151,10 @@ impl Source for SessionHistory<'_> {
         message: &MessageId,
         target: &ToolCallId,
     ) -> Result<Option<ListMetadata>, String> {
-        let inbox = lock(self.inbox);
         let session = self.session;
         let call_seq = seq.value();
         let rows = scoped_terminals(
-            inbox.store(),
+            self.store,
             session,
             None,
             None,
@@ -157,7 +189,7 @@ impl Source for SessionHistory<'_> {
         };
 
         let identities = tool_identities(
-            inbox.store(),
+            self.store,
             session,
             None,
             None,
@@ -165,7 +197,7 @@ impl Source for SessionHistory<'_> {
             MAX_CONTINUATION_ROWS,
         )?;
         let permissions = permission_calls_for(
-            inbox.store(),
+            self.store,
             session,
             None,
             None,
@@ -206,12 +238,12 @@ const UNREADABLE_OUTCOME: &str = "The recorded tool outcome is unreadable";
 
 /// Whether a terminal row that names `target` cannot be read.
 fn names_unreadable_terminal(
-    inbox: &Inbox,
+    store: &EventStore,
     session: &SessionId,
     target: &ToolCallId,
 ) -> Result<bool, String> {
     let rows = scoped_terminals(
-        inbox.store(),
+        store,
         session,
         None,
         None,

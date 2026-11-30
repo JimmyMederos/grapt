@@ -9,8 +9,13 @@ use grapt_store::EventStore;
 use grapt_types::{DeterministicAuthorities, MessageId, SessionId, ToolTerminalArtifact};
 use std::collections::BTreeSet;
 use std::path::Path;
+use tokio::sync::SemaphorePermit;
 
-pub(super) fn record(context: &FileContext<'_>, receipt: &AppliedPatch) -> Result<(), String> {
+pub(super) async fn record(
+    context: &FileContext<'_>,
+    receipt: &AppliedPatch,
+    publication: SemaphorePermit<'static>,
+) -> Result<(), String> {
     let bytes = serde_json::to_vec(&receipt.encode()?).map_err(|error| error.to_string())?;
     let reference = manifest::capture(context.artifacts, &bytes, session_patch::MAX_RECEIPT_BYTES)?;
     let artifact = ToolTerminalArtifact::new(reference, grapt_types::CaptureDisposition::Complete)
@@ -22,12 +27,34 @@ pub(super) fn record(context: &FileContext<'_>, receipt: &AppliedPatch) -> Resul
         artifact,
     )
     .map_err(|error| error.to_string())?;
-    let mut inbox = context
-        .inbox
-        .lock()
-        .map_err(|_| "patch receipt inbox owner is unavailable")?;
-    let authorities = DeterministicAuthorities::new(&*context.clock, &*context.ids);
-    grapt_session::patch_receipt::record(inbox.store_mut(), &authorities, &fact)
+    let clock = context.clock.clone();
+    let ids = context.ids.clone();
+    let gateway = context.gateway.clone();
+    // The files changed before this await. Keep the receipt and publication
+    // permit with an owner that still runs if the tool caller is cancelled.
+    tokio::spawn(async move {
+        let _publication = publication;
+        let result = gateway
+            .exclusive(move |inbox| {
+                let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+                grapt_session::patch_receipt::record(inbox.store_mut(), &authorities, &fact)
+            })
+            .await
+            .map_err(|error| {
+                if error.nothing_committed() {
+                    error.to_string()
+                } else {
+                    format!("receipt commit is unconfirmed: {error}")
+                }
+            })
+            .and_then(|result| result);
+        if let Err(error) = &result {
+            crate::diagnostics::report(format!("patch receipt could not be saved: {error}"));
+        }
+        result
+    })
+    .await
+    .map_err(|error| format!("patch receipt owner stopped: {error}"))?
 }
 
 fn fact(kind: &str, raw: Option<String>, session: &SessionId) -> Result<PatchReceiptFact, String> {

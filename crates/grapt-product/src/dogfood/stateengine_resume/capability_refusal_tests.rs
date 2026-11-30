@@ -113,7 +113,11 @@ async fn refused_refresh(
             AgentId::new("fixture").ok_or("agent")?,
             directory.into(),
         ),
-        (inbox, custody.clone(), registry.clone()),
+        (
+            InboxGateway::shared(inbox),
+            custody.clone(),
+            registry.clone(),
+        ),
         published,
         Arc::new(grapt_store::OsRandomIds::seed()?),
     );

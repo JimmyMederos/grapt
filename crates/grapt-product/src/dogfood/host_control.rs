@@ -1,5 +1,6 @@
 //! Authenticated external-host control reuses the sole durable input queue.
 use std::path::Path;
+use std::sync::Arc;
 
 use grapt_api::u3a::{
     ApplicationFuture, HostControlRequest, HostControlResponse, HostInputReadbackDto,
@@ -156,13 +157,15 @@ impl ServerApplication {
             .reserve_for_workspace(&session, Path::new(record.placement.directory()))
             .map_err(refusal)?;
         let event = self.mint_event().map_err(refusal)?;
-        let (sequence, fence) = notice.admit(
-            &self.inbox,
-            &self.session_capabilities,
-            &session,
-            &event,
-            self.clock.as_ref(),
-        )?;
+        let (sequence, fence) = notice
+            .admit(
+                &grapt_inbox::InboxGateway::shared(Arc::clone(&self.inbox)),
+                Arc::clone(&self.session_capabilities),
+                session.clone(),
+                event,
+                Arc::clone(&self.clock),
+            )
+            .await?;
         input_events::publish(&self.lock_inbox(), &self.hub, &session, sequence);
         self.agent_activity.send_replace(());
         if let Some(fence) = fence {

@@ -401,7 +401,7 @@ async fn exercise(modes: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
                 directory.into(),
             ),
             (
-                Arc::clone(&inbox),
+                InboxGateway::shared(Arc::clone(&inbox)),
                 Arc::clone(&custody),
                 Arc::clone(&registry),
             ),
@@ -630,7 +630,7 @@ async fn a_stalled_resume_returns_before_the_step_watchdog(
             AgentId::new("fixture").ok_or("agent")?,
             directory.into(),
         ),
-        (inbox, custody, registry.clone()),
+        (InboxGateway::shared(inbox), custody, registry.clone()),
         published,
         Arc::new(Ids::default()),
     );

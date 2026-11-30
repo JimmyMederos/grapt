@@ -220,7 +220,7 @@ async fn packet_resume_requires_ack_and_reuses_verified_bytes_after_compaction(
                 directory.into(),
             ),
             (
-                Arc::clone(&inbox),
+                InboxGateway::shared(Arc::clone(&inbox)),
                 Arc::clone(&custody),
                 Arc::clone(&registry),
             ),

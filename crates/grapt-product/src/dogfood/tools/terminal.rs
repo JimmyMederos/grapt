@@ -6,7 +6,7 @@
 use super::supervise_shell;
 use super::{lock, mcp_call, path_text, sandbox, shell_environment, EffectTarget, PreparedEffect};
 use crate::dogfood::process_control::{ShellOwners, GLOBAL_RESOURCES, SESSION_RESOURCES};
-use grapt_inbox::Inbox;
+use grapt_inbox::InboxGateway;
 use grapt_runtime::BoundedToolInput;
 use grapt_shell::{CleanupState, PipeState, ShellTerminal};
 use grapt_store::{OsRandomIds, SystemClock};
@@ -218,7 +218,7 @@ struct Entry {
     cancel: Notify,
     _resource: Arc<OwnedSemaphorePermit>,
     history: Option<Arc<observed::History>>,
-    ending: Mutex<()>,
+    ending: Semaphore,
 }
 
 /// The longest unfinished input line kept for permission decisions.
@@ -331,14 +331,14 @@ impl Drop for Delivery {
 
 impl TerminalRegistry {
     pub(in crate::dogfood) fn with_history(
-        inbox: Arc<Mutex<Inbox>>,
+        gateway: InboxGateway,
         ids: Arc<OsRandomIds>,
         clock: Arc<SystemClock>,
     ) -> Self {
         Self {
             entries: Mutex::new(Entries::default()),
             capacity: Arc::new(Semaphore::new(GLOBAL_RESOURCES)),
-            history: Some(Arc::new(observed::History::new(inbox, ids, clock))),
+            history: Some(Arc::new(observed::History::new(gateway, ids, clock))),
             shells: Arc::new(ShellOwners::default()),
         }
     }
@@ -474,38 +474,45 @@ impl TerminalRegistry {
             cancel: Notify::new(),
             _resource: Arc::new(permit),
             history: self.history.clone(),
-            ending: Mutex::new(()),
+            ending: Semaphore::new(1),
         });
         entries.order.push_back(operation.clone());
         entries.by_id.insert(operation, Arc::clone(&entry));
         Ok(entry)
     }
 
-    fn lookup(&self, session: &SessionId, operation: &OperationId) -> Result<Arc<Entry>, String> {
-        if let Some(entry) = lock(&self.entries)
+    fn live_entry(&self, session: &SessionId, operation: &OperationId) -> Option<Arc<Entry>> {
+        lock(&self.entries)
             .by_id
             .get(operation)
             .filter(|entry| &entry.session == session)
             .cloned()
-        {
+    }
+
+    async fn lookup(
+        &self,
+        session: &SessionId,
+        operation: &OperationId,
+    ) -> Result<Arc<Entry>, String> {
+        if let Some(entry) = self.live_entry(session, operation) {
             return Ok(entry);
         }
         if let Some(history) = &self.history {
-            if let Some(reason) = history.missing(session, operation)? {
+            if let Some(reason) = history.missing(session, operation).await? {
                 return Err(reason);
             }
         }
         Err("terminal session_id is absent, expired, or belongs to another Session; status unknown; use history({}) to find this session's retained results; do not rerun the command to recover its output".into())
     }
 
-    pub(super) fn prepare_stdin(
+    pub(super) async fn prepare_stdin(
         &self,
         root: &Path,
         session: &SessionId,
         input: &BoundedToolInput,
     ) -> Result<PreparedEffect, String> {
         let mut spec = arguments::decode_stdin(input)?;
-        let entry = self.lookup(session, &spec.operation)?;
+        let entry = self.lookup(session, &spec.operation).await?;
         let (action, resource, capability) = if spec.chars.is_empty() {
             let capability = CapabilityId::derive(&ResolvedCapability::new(
                 EffectClass::ToolInvoke,
@@ -547,6 +554,8 @@ impl TerminalRegistry {
         operation: OperationId,
         spec: ExecSpec,
     ) -> Result<(Vec<u8>, Delivery), mcp_call::EffectFailure> {
+        // A cancelled wait for another terminal must leave no new admission.
+        self.persist_completed().await;
         if let Some(history) = &self.history {
             history
                 .record(
@@ -555,18 +564,19 @@ impl TerminalRegistry {
                     grapt_event::session_terminal::TerminalState::Starting,
                     None,
                 )
+                .await
                 .map_err(|error| {
                     mcp_call::EffectFailure::from(format!(
                         "command did not start; terminal admission could not be saved: {error}"
                     ))
                 })?;
         }
-        self.persist_completed();
         let entry = match self.reserve(session.clone(), operation.clone(), spec.clone()) {
             Ok(entry) => entry,
             Err(error) => {
                 if let Some(history) = &self.history {
                     history.record(session, &operation, grapt_event::session_terminal::TerminalState::NotStarted { reason: error.clone() }, None)
+                        .await
                         .map_err(|record| mcp_call::EffectFailure::from(format!("command did not start: {error}; its refusal could not be saved: {record}")))?;
                 }
                 return Err(mcp_call::EffectFailure::from(error));
@@ -580,23 +590,18 @@ impl TerminalRegistry {
             cancel_on_drop: true,
         };
         let spawned_entry = Arc::clone(&entry);
-        // The blocking owner must settle its own startup failure: the caller
-        // can disappear while this task is queued, dropping its JoinHandle.
-        let started = tokio::task::spawn_blocking(move || {
-            let result = supervise::start(Arc::clone(&spawned_entry), spec)
-                .map_err(|failure| settle_spawn_failure(&spawned_entry, failure));
-            lock(&spawned_entry.observation).startup_settled = true;
-            spawned_entry.changed.notify_waiters();
-            result
-        })
-        .await
-        .map_err(|error| {
-            settle_spawn_failure(
-                &entry,
-                process::SpawnFailure::from(format!("terminal spawn task failed: {error}")),
-            )
-        })?;
-        started?;
+        // Startup settlement runs to completion even when the tool call drops.
+        let started = tokio::spawn(start_and_settle(spawned_entry, spec)).await;
+        match started {
+            Ok(outcome) => outcome?,
+            Err(error) => {
+                return Err(settle_spawn_failure(
+                    &entry,
+                    process::SpawnFailure::from(format!("terminal startup owner failed: {error}")),
+                )
+                .await);
+            }
+        }
         let (bytes, cursor) = observe(&entry, entry.spec.wait_ms, entry.spec.page_bytes, None)
             .await
             .map_err(mcp_call::EffectFailure::from)?;
@@ -607,8 +612,8 @@ impl TerminalRegistry {
     pub(super) fn contained_input(&self, session: &SessionId, spec: &StdinSpec) -> bool {
         !spec.chars.is_empty()
             && self
-                .lookup(session, &spec.operation)
-                .is_ok_and(|entry| entry.spec.environment.sandbox().is_some())
+                .live_entry(session, &spec.operation)
+                .is_some_and(|entry| entry.spec.environment.sandbox().is_some())
     }
 
     pub(super) async fn stdin(
@@ -618,6 +623,7 @@ impl TerminalRegistry {
     ) -> Result<(Vec<u8>, Delivery), mcp_call::EffectFailure> {
         let entry = self
             .lookup(session, &spec.operation)
+            .await
             .map_err(mcp_call::EffectFailure::from)?;
         let interaction = entry.acquire().map_err(mcp_call::EffectFailure::from)?;
         let mut delivery = Delivery {
@@ -724,7 +730,27 @@ fn interrupt_fallback(entry: &Arc<Entry>) {
     });
 }
 
-fn settle_spawn_failure(
+async fn start_and_settle(
+    entry: Arc<Entry>,
+    spec: ExecSpec,
+) -> Result<(), mcp_call::EffectFailure> {
+    let spawned_entry = Arc::clone(&entry);
+    let result = tokio::task::spawn_blocking(move || supervise::start(spawned_entry, spec)).await;
+    let result = match result {
+        Ok(result) => result,
+        Err(error) => Err(process::SpawnFailure::from(format!(
+            "terminal spawn task failed: {error}"
+        ))),
+    };
+    if let Err(failure) = result {
+        return Err(settle_spawn_failure(&entry, failure).await);
+    }
+    lock(&entry.observation).startup_settled = true;
+    entry.changed.notify_waiters();
+    Ok(())
+}
+
+async fn settle_spawn_failure(
     entry: &Entry,
     mut failure: process::SpawnFailure,
 ) -> mcp_call::EffectFailure {
@@ -768,7 +794,7 @@ fn settle_spawn_failure(
         }
     }
     if !process_started {
-        entry.persist_end();
+        entry.persist_end().await;
     }
     let mut receipt = sandbox::receipt(&failure.detail).unwrap_or_else(|| serde_json::json!({}));
     let mut detail = receipt
@@ -824,7 +850,7 @@ async fn observe(
         }
     })
     .await;
-    entry.persist_end();
+    entry.persist_end().await;
     let data = lock(&entry.observation);
     let page = data
         .output

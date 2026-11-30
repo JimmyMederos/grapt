@@ -2,7 +2,9 @@ use super::*;
 mod decoded;
 mod page;
 mod source;
+#[cfg(test)]
 pub(in crate::dogfood) use source::history;
+pub(in crate::dogfood) use source::history_snapshot;
 #[cfg(test)]
 mod skill_failure_tests;
 pub(super) use decoded::{
@@ -58,7 +60,7 @@ struct RawStoredOutput {
     capture_failed: bool,
 }
 
-fn project_tool(
+pub(super) fn project_tool(
     store: &EventStore,
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
