@@ -22,7 +22,7 @@ impl AuthManager {
             .operations
             .clone()
             .try_acquire_owned()
-            .map_err(|_| AuthError("too many authentication operations"))?;
+            .map_err(|_| Refused("too many authentication operations"))?;
         let key = Self::key(&server, &resource)?;
         // Fence admission before setup can yield to logout or another login.
         // A later committed revision must never be adopted by this attempt.
@@ -31,22 +31,22 @@ impl AuthManager {
                 .lock
                 .acquire(Duration::from_secs(20))
                 .await
-                .map_err(|_| AuthError("credential transaction busy"))?;
-            self.read(&key)?.revision
+                .map_err(|_| Refused("credential transaction busy"))?;
+            self.read(&key).await?.revision
         };
         let listener = CallbackListener::bind()
             .await
-            .map_err(|_| AuthError("callback listener unavailable"))?;
+            .map_err(|_| Refused("callback listener unavailable"))?;
         let discovered = self
             .http()?
             .discover(&resource, Duration::from_secs(30))
             .await
-            .map_err(|_| AuthError("authorization discovery failed"))?;
+            .map_err(|_| Refused("authorization discovery failed"))?;
         let redirect = callback_uri(&resource, listener.port())
-            .map_err(|_| AuthError("invalid callback URI"))?;
+            .map_err(|_| Refused("invalid callback URI"))?;
         let client = match client {
             Some(client) => PublicClient::pre_registered(&client)
-                .map_err(|_| AuthError("invalid public client ID"))?,
+                .map_err(|_| Refused("invalid public client ID"))?,
             None => self
                 .http()?
                 .register(
@@ -56,7 +56,7 @@ impl AuthManager {
                 )
                 .await
                 .map_err(|_| {
-                    AuthError("client registration failed; provide a registered public client ID")
+                    Refused("client registration failed; provide a registered public client ID")
                 })?,
         };
         let metadata = discovered.authorization;
@@ -65,28 +65,28 @@ impl AuthManager {
             &resource,
             client.client_id().expose(),
             listener.port(),
-            OsEntropy::draw_256().map_err(|_| AuthError("OS entropy unavailable"))?,
-            OsEntropy::draw_256().map_err(|_| AuthError("OS entropy unavailable"))?,
+            OsEntropy::draw_256().map_err(|_| Refused("OS entropy unavailable"))?,
+            OsEntropy::draw_256().map_err(|_| Refused("OS entropy unavailable"))?,
             scope.as_deref().or(discovered.scope.as_deref()),
         )
-        .map_err(|_| AuthError("invalid authorization flow"))?;
+        .map_err(|_| Refused("invalid authorization flow"))?;
         let url = Secret::new(flow.authorization_url().expose().clone());
 
         {
             let mut attempts = self
                 .attempts
                 .lock()
-                .map_err(|_| AuthError("sign-in status unavailable"))?;
+                .map_err(|_| Refused("sign-in status unavailable"))?;
             if attempts.len() >= 16 {
                 let old = attempts
                     .iter()
                     .find(|(_, a)| a.state != LoginState::Pending)
                     .map(|(id, _)| id.clone())
-                    .ok_or(AuthError("too many sign-in attempts"))?;
+                    .ok_or(Refused("too many sign-in attempts"))?;
                 attempts.remove(&old);
             }
             if attempts.contains_key(&id) {
-                return Err(AuthError("sign-in ID already exists"));
+                return Err(Refused("sign-in ID already exists"));
             }
             attempts.insert(
                 id.clone(),
@@ -104,12 +104,12 @@ impl AuthManager {
                 let exchange = listener
                     .wait(flow, Duration::from_secs(120))
                     .await
-                    .map_err(|_| AuthError("authorization callback failed"))?;
+                    .map_err(|_| Refused("authorization callback failed"))?;
                 let response = manager
                     .http()?
                     .token(&metadata, &exchange.form, Duration::from_secs(30))
                     .await
-                    .map_err(|_| AuthError("token exchange failed"))?;
+                    .map_err(|_| Refused("token exchange failed"))?;
                 let credential = OAuthCredential::from_response(
                     &metadata,
                     &resource,
@@ -118,21 +118,16 @@ impl AuthManager {
                     manager.now()?,
                     TokenGrant::Login(id.clone()),
                 )
-                .map_err(|_| AuthError("invalid token response"))?;
+                .map_err(|_| Refused("invalid token response"))?;
                 let _guard = manager
                     .lock
                     .acquire(Duration::from_secs(20))
                     .await
-                    .map_err(|_| AuthError("credential transaction busy"))?;
-                manager.write(
-                    &key,
-                    expected,
-                    Some(
-                        credential
-                            .encode()
-                            .map_err(|_| AuthError("credential too large"))?,
-                    ),
-                )?;
+                    .map_err(|_| Refused("credential transaction busy"))?;
+                let encoded = credential
+                    .encode()
+                    .map_err(|_| Refused("credential too large"))?;
+                manager.write(&key, expected, Some(encoded)).await?;
                 if let Some(registry) = registry.upgrade() {
                     registry.retire_server(&server, &resource).await;
                 }

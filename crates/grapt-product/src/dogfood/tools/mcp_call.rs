@@ -64,7 +64,9 @@ fn refusal(
                 cause => cause,
             }
         }
-        McpCallRefusal::Busy { .. } => grapt_codemode::HostFailure::Capacity,
+        McpCallRefusal::Busy { .. } | McpCallRefusal::CredentialStorageUnavailable => {
+            grapt_codemode::HostFailure::Capacity
+        }
         McpCallRefusal::Session(_) => grapt_codemode::HostFailure::McpToolRefused,
     };
     let detail = match error {
@@ -76,6 +78,8 @@ fn refusal(
             "StateEngine was updated. Its replacement MCP child still refused after one read retry; no further retry was made.".into(),
         McpCallRefusal::ProducerWriteRetryRefused =>
             r#"StateEngine still refused after one keyed send retry. No further retry was made. If this was a message send, it may or may not have been recorded. Before resending, call stateengine_msg_list({"from":"<your agent_id>","select":"newest","limit":20}) using your agent_id from stateengine_resume; inspect the matching outbox entry. Verify other effects before retrying."#.into(),
+        McpCallRefusal::CredentialStorageUnavailable =>
+            grapt_mcp::client::HttpError::CredentialStorageUnavailable.to_string(),
         // Keep the server representation intact until private-value redaction.
         McpCallRefusal::Protocol(detail) if machine => format!("MCP protocol: {detail}"),
         McpCallRefusal::Disconnected(detail) if machine => format!("MCP disconnected: {detail}"),

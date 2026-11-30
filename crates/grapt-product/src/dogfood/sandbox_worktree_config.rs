@@ -3,16 +3,15 @@
 //! Git probes reuse the bounded discovery adapter.
 //! Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use grapt_api::u3a::{ApplicationFuture, SessionLookupApplicationError};
-use grapt_api::DogfoodEventHub;
-use grapt_inbox::Inbox;
-use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, SessionId};
+use grapt_types::SessionId;
 use serde_json::json;
 
 use super::{
-    context, locations, tools,
+    context, locations,
+    sandbox_worktree_notices::SandboxWorktreeNotices,
+    tools,
     wire_dto::{decode, invalid},
     ServerApplication,
 };
@@ -68,83 +67,50 @@ async fn missing(root: &Path) -> Result<Option<PathBuf>, String> {
     }
 }
 
-pub(crate) fn record(
-    inbox: &Mutex<Inbox>,
-    clock: &dyn ClockAuthority,
-    ids: &dyn IdAuthority,
-    hub: &DogfoodEventHub,
-    session: &SessionId,
-    text: Option<&str>,
-) -> Result<(), String> {
-    let mut held = inbox
-        .lock()
-        .map_err(|_| "sandbox notice store is unavailable")?;
-    let authorities = DeterministicAuthorities::new(clock, ids);
-    let notice = grapt_session::notice::record_sandbox_worktree_config(
-        held.store_mut(),
-        &authorities,
-        session,
-        text,
-    )?;
-    drop(held);
-    if notice.is_some() {
-        hub.reconcile_because(
-            grapt_api::ReconcileReason::UnpublishedAdvisoryNotice,
-            &format!("session {session}: sandbox worktree config notice changed"),
-        );
-    }
-    Ok(())
-}
-
-pub(crate) async fn observe(application: &ServerApplication, session: &SessionId, root: &Path) {
-    let result = inspect(root, Path::new(&application.catalog_snapshot().directory)).await;
-    let warning = match result {
-        Ok(Some(_)) => Some(WARNING.to_owned()),
-        Ok(None) => None,
-        Err(error) => Some(format!(
-            "Windows sandbox Git worktree config check unavailable: {error}"
-        )),
-    };
-    if let Err(error) = application.ensure_session_writer(session).and_then(|()| {
-        record(
-            &application.inbox,
-            &*application.clock,
-            &*application.ids,
-            &application.hub,
-            session,
-            warning.as_deref(),
-        )
-    }) {
-        crate::diagnostics::report(format!(
-            "session {session}: sandbox worktree config warning could not be recorded: {error}"
-        ));
-    }
-}
-
-pub(crate) async fn before_command(
+pub(super) async fn before_command(
     root: &Path,
-    inbox: &Mutex<Inbox>,
-    clock: &(dyn ClockAuthority + Send + Sync),
-    ids: &(dyn IdAuthority + Send + Sync),
-    hub: &DogfoodEventHub,
+    notices: &SandboxWorktreeNotices,
     session: &SessionId,
 ) {
     if !cfg!(windows) {
         return;
     }
-    let result = missing(root).await;
-    let warning = match result {
+    let warning = notice_text(missing(root).await);
+    if let Err(error) = notices.record(session, warning).await {
+        report_failure(session, &error);
+    }
+}
+
+fn notice_text(inspection: Result<Option<PathBuf>, String>) -> Option<String> {
+    match inspection {
         Ok(Some(_)) => Some(WARNING.to_owned()),
         Ok(None) => None,
         Err(error) => Some(format!(
             "Windows sandbox Git worktree config check unavailable: {error}"
         )),
-    };
-    if let Err(error) = record(inbox, clock, ids, hub, session, warning.as_deref()) {
-        crate::diagnostics::report(format!(
-            "session {session}: sandbox worktree config warning could not be recorded: {error}"
-        ));
     }
+}
+
+pub(crate) async fn observe(application: &ServerApplication, session: &SessionId, root: &Path) {
+    let inspection = inspect(root, Path::new(&application.catalog_snapshot().directory)).await;
+    let recorded = match application.ensure_session_writer(session) {
+        Ok(()) => {
+            application
+                .sandbox_worktree_notices
+                .record(session, notice_text(inspection))
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    if let Err(error) = recorded {
+        report_failure(session, &error);
+    }
+}
+
+fn report_failure(session: &SessionId, error: &str) {
+    crate::diagnostics::report(format!(
+        "session {session}: sandbox worktree config warning could not be recorded: {error}"
+    ));
 }
 
 async fn inspect(root: &Path, service: &Path) -> Result<Option<PathBuf>, String> {

@@ -10,7 +10,8 @@ use std::time::Duration;
 use grapt_mcp::session::{McpSession, SessionBounds};
 use grapt_mcp::{accept_tools, DiscoveredTool, McpBounds, McpToolName, PROTOCOL_VERSION};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
 
 use super::super::publication::ConnectedCatalog;
 use super::super::*;
@@ -373,4 +374,39 @@ pub(crate) async fn connected() -> (
         Err(reason) => panic!("the fixture server did not start: {reason:?}"),
     }
     (channel, session, server)
+}
+
+pub(in crate::dogfood::mcp) async fn http_request(
+    stream: &mut TcpStream,
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        let count = stream.read(&mut chunk).await?;
+        if count == 0 || bytes.len() + count > 8192 {
+            return Err("fixture request missing or oversized".into());
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+        if let Some(end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
+            let length = std::str::from_utf8(&bytes[..end])?
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>())
+                })
+                .transpose()?
+                .unwrap_or(0);
+            if bytes.len() >= end + 4 + length {
+                return Ok(String::from_utf8(bytes)?);
+            }
+        }
+    }
+}
+
+pub(in crate::dogfood::mcp) fn http_response(status: &str, headers: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n{body}",
+        body.len()
+    )
 }

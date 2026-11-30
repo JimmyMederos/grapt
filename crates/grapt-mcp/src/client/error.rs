@@ -29,10 +29,30 @@ pub enum HttpError {
     ContentType,
     #[error("MCP authentication changed or requires sign-in; reconnect the server")]
     Authentication,
+    /// Initial credential read failed before an authenticated send.
+    #[error("MCP credential storage is unavailable; retry the request")]
+    CredentialStorageUnavailable,
+    /// Credential refresh could not read storage after a server rejected the first send.
+    #[error("MCP credential storage is unavailable during refresh; retry the request")]
+    CredentialRefreshStorageUnavailable,
     #[error("MCP HTTP session state is unavailable")]
     State,
     #[error("MCP transport needs a Tokio runtime and positive budgets within 24 hours")]
     RuntimeOrBudget,
     #[error(transparent)]
     Sse(#[from] crate::client::sse::SseDecodeError),
+}
+
+impl HttpError {
+    pub(super) fn credential_storage_refused(&self) -> bool {
+        matches!(
+            self,
+            Self::CredentialStorageUnavailable | Self::CredentialRefreshStorageUnavailable
+        )
+    }
+
+    pub(super) fn can_reconnect_stream(&self) -> bool {
+        self.credential_storage_refused()
+            || matches!(self, Self::Transport | Self::Status(500..=599))
+    }
 }

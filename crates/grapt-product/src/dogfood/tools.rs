@@ -45,12 +45,13 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::sandbox_worktree_notices::SandboxWorktreeNotices;
 use crate::tools_local::FILE_EFFECT_MAX_BYTES;
 use grapt_api::{DogfoodEventHub, SealedPrincipal};
 use grapt_artifact::FilesystemArtifactStore;
 #[cfg(test)]
 use grapt_artifact::{ArtifactStore, ReadBudget};
-use grapt_inbox::Inbox;
+use grapt_inbox::{Inbox, InboxGateway};
 use grapt_permission::{
     PermissionHttpSource, PermissionHttpState, PermissionOwner, ToolAuthorizationError,
     ToolPermissionAuthority,
@@ -352,6 +353,7 @@ struct ProjectToolExecutor {
     ids: Arc<OsRandomIds>,
     artifact_store: Arc<FilesystemArtifactStore>,
     inbox: Arc<Mutex<Inbox>>,
+    sandbox_worktree_notices: SandboxWorktreeNotices,
     root: PathBuf,
     target: Mutex<Option<EffectTarget>>,
     mcp: Arc<super::mcp::McpRegistry>,
@@ -423,6 +425,7 @@ pub(super) struct PermissionToolRunner {
     permissions: Arc<Mutex<PermissionHttpState>>,
     authority: Arc<ToolPermissionAuthority>,
     inbox: Arc<Mutex<Inbox>>,
+    sandbox_worktree_notices: SandboxWorktreeNotices,
     ids: Arc<OsRandomIds>,
     clock: Arc<SystemClock>,
     artifacts: Arc<FilesystemArtifactStore>,

@@ -148,10 +148,13 @@ async fn intake(weak: Weak<HeldIo<LiveIo>>) {
             return;
         }
         if let Ok(mut io) = held.io().try_lock() {
-            if let Err(error) = super::subscriptions::drain_one(&held, &mut io).await {
-                held.observe(error.into_unusable());
-                held.retire();
-                return;
+            match super::subscriptions::drain_one(&held, &mut io).await {
+                Ok(()) | Err(super::ChannelError::CredentialStorageUnavailable) => {}
+                Err(error) => {
+                    held.observe(error.into_unusable());
+                    held.retire();
+                    return;
+                }
             }
             let result = std::future::poll_fn(|cx| Poll::Ready(io.channel.poll_idle(cx))).await;
             if let Err(error) = result {

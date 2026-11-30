@@ -12,6 +12,7 @@ mod reconnect;
 mod sse;
 
 pub use active_time::{HumanWait, HumanWaitGuard};
+pub(crate) use bridge::CredentialStorageRefusal;
 pub use bridge::{connect, RemoteConnection, RemoteRead, RemoteTask, TransportBudgets};
 pub use error::HttpError;
 pub use http::auth::{BearerFuture, BearerLease, BearerProvider};

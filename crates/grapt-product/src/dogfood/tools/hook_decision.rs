@@ -95,16 +95,24 @@ impl PermissionToolRunner {
         tool: &str,
         reason: &str,
     ) -> BoxFuture<'static, ToolTerminalOutcome> {
-        let recorded = self.hooks.as_ref().map_or(Ok(()), |runtime| {
-            runtime.rejected_input(&self.session, reason)
-        });
-        let detail = match recorded {
-            Ok(()) => format!("hook modified input rejected; no effect ran: {reason}"),
-            Err(error) => {
-                format!("hook modified input rejected; receipt failed: {error}; no effect ran")
-            }
-        };
-        self.early_failure(tool, ToolFailureReason::EffectFailed, detail)
+        let runner = self.clone();
+        let tool = tool.to_owned();
+        let reason = reason.to_owned();
+        Box::pin(async move {
+            let recorded = match &runner.hooks {
+                Some(runtime) => runtime.rejected_input(&runner.session, &reason).await,
+                None => Ok(()),
+            };
+            let detail = match recorded {
+                Ok(()) => format!("hook modified input rejected; no effect ran: {reason}"),
+                Err(error) => {
+                    format!("hook modified input rejected; receipt failed: {error}; no effect ran")
+                }
+            };
+            runner
+                .early_failure(&tool, ToolFailureReason::EffectFailed, detail)
+                .await
+        })
     }
 }
 

@@ -94,8 +94,11 @@ impl ContentServer {
             };
             let result = match result {
                 Ok(result) => result,
-                Err(error @ ChannelError::Protocol(McpProtocolError::ServerError { .. })) => {
-                    // A rejected URI leaves the shared connection and other watches intact.
+                Err(
+                    error @ (ChannelError::Protocol(McpProtocolError::ServerError { .. })
+                    | ChannelError::CredentialStorageUnavailable),
+                ) => {
+                    // A rejected subscription leaves the shared connection and other watches intact.
                     self.io.resources.removed(uri);
                     return Err(self.failure(error));
                 }
@@ -223,8 +226,13 @@ impl ContentServer {
             ChannelError::TimedOut => "MCP read exceeded its deadline".into(),
             ChannelError::Disconnected(_) => "MCP server disconnected during the read".into(),
             ChannelError::Protocol(error) => error.to_string(),
+            ChannelError::CredentialStorageUnavailable => {
+                grapt_mcp::client::HttpError::CredentialStorageUnavailable.to_string()
+            }
         };
-        self.io.observe(error.into_unusable());
+        if !matches!(error, ChannelError::CredentialStorageUnavailable) {
+            self.io.observe(error.into_unusable());
+        }
         format!("{}: {reason}", self.name.escape_debug())
     }
 }

@@ -6,7 +6,7 @@
 
 mod bounds;
 mod child;
-mod fixtures;
+pub(super) mod fixtures;
 mod liveness;
 mod pagination;
 mod phases;

@@ -50,6 +50,7 @@ fn call_detail(error: &McpCallRefusal, private: &[Secret<String>]) -> String {
             *current = redact(current, private);
         }
         McpCallRefusal::TimedOut
+        | McpCallRefusal::CredentialStorageUnavailable
         | McpCallRefusal::Busy { .. }
         | McpCallRefusal::ProducerVersionChanged { .. }
         | McpCallRefusal::ProducerReadRetryRefused

@@ -10,6 +10,7 @@ mod response;
 #[cfg(test)]
 mod tests;
 
+use crate::client::ReconnectPolicy;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE, LOCATION};
 use reqwest::{Method, StatusCode, Url};
 use serde_json::Value;
@@ -197,11 +198,16 @@ impl HttpClient {
                 .map_err(|_| HttpError::State)?
                 .initializing = Some(message["id"].clone());
         }
+        drop(message);
+        // Notifications and nested answers have no local exchange to carry
+        // a credential refusal, so wait for storage within the same budget.
+        let mut credentials = auth::CredentialState::default();
         let response = self
             .human_wait
             .deadline(budget)?
-            .timeout(self.send(Method::POST, Some(frame), None))
-            .await??;
+            .timeout(self.send(Method::POST, Some(frame), None, !request, &mut credentials))
+            .await
+            .map_err(|error| credentials.deadline_error(error, false))??;
         self.record_session(response.headers(), initialization)?;
         if response.status() == StatusCode::ACCEPTED {
             return if request {
@@ -228,13 +234,15 @@ impl HttpClient {
         if cursor.is_empty() || cursor.len() > MAX_SESSION_BYTES {
             return Err(HttpError::Headers);
         }
-        self.listen(Some(cursor), budget).await
+        self.listen(Some(cursor), budget, &mut auth::CredentialState::default())
+            .await
     }
 
     pub(crate) async fn listen(
         &self,
         cursor: Option<&str>,
         budget: Duration,
+        credentials: &mut auth::CredentialState,
     ) -> Result<Incoming, HttpError> {
         let cursor = cursor
             .map(|value| {
@@ -247,11 +255,13 @@ impl HttpClient {
                 Ok(header)
             })
             .transpose()?;
+        // A stream handshake can retry a credential read cancelled by its deadline.
         let response = self
             .human_wait
             .deadline(budget)?
-            .timeout(self.send(Method::GET, None, cursor))
-            .await??;
+            .timeout(self.send(Method::GET, None, cursor, false, credentials))
+            .await
+            .map_err(|error| credentials.deadline_error(error, true))??;
         self.record_session(response.headers(), false)?;
         Incoming::new_sse(response, self.clone())
     }
@@ -261,26 +271,44 @@ impl HttpClient {
         method: Method,
         frame: Option<&[u8]>,
         cursor: Option<HeaderValue>,
+        retry_storage: bool,
+        credentials: &mut auth::CredentialState,
     ) -> Result<reqwest::Response, HttpError> {
-        let lease = match &self.bearer {
-            Some(provider) => provider.acquire(None).await?,
-            None => None,
-        };
-        self.bind_generation(lease.as_ref())?;
-        let result = self
-            .send_authenticated(method.clone(), frame, cursor.clone(), lease.as_ref())
-            .await;
-        if !matches!(&result, Err(HttpError::Status(401))) {
-            return result;
+        let mut retries = retry_storage.then(ReconnectPolicy::new);
+        if credentials.rejected_revision.is_none() {
+            let lease = match &self.bearer {
+                Some(provider) => {
+                    auth::acquire(provider.as_ref(), credentials, retries.as_mut()).await?
+                }
+                None => None,
+            };
+            self.bind_generation(lease.as_ref())?;
+            let result = self
+                .send_authenticated(method.clone(), frame, cursor.clone(), lease.as_ref())
+                .await;
+            let (Err(HttpError::Status(401)), Some(previous)) = (&result, lease) else {
+                return result;
+            };
+            credentials.rejected_revision = Some(previous.revision);
         }
-        let (Some(provider), Some(previous)) = (&self.bearer, lease) else {
-            return result;
+        let Some(provider) = &self.bearer else {
+            return Err(HttpError::Authentication);
         };
-        let next = provider
-            .acquire(Some(previous.revision))
-            .await?
+        if method == Method::GET {
+            // Stream recovery must also resume the refresh once this send was rejected.
+            retries.get_or_insert_with(ReconnectPolicy::new);
+        }
+        let next = auth::acquire(provider.as_ref(), credentials, retries.as_mut())
+            .await
+            .map_err(|error| match error {
+                HttpError::CredentialStorageUnavailable => {
+                    HttpError::CredentialRefreshStorageUnavailable
+                }
+                error => error,
+            })?
             .ok_or(HttpError::Authentication)?;
         self.bind_generation(Some(&next))?;
+        credentials.rejected_revision = None;
         self.send_authenticated(method, frame, cursor, Some(&next))
             .await
     }

@@ -16,6 +16,7 @@ use std::time::Duration;
 #[path = "channel_idle.rs"]
 mod idle;
 
+use crate::client::{CredentialStorageRefusal, HttpError};
 use crate::session::Unusable;
 use crate::{
     decode_reply, McpBounds, McpProtocolError, OutboundNotification, OutboundRequest,
@@ -71,6 +72,8 @@ pub enum ChannelError {
     TimedOut,
     /// The stream ended or errored. The channel is provably gone.
     Disconnected(String),
+    /// Credential storage refused the correlated request before dispatch.
+    CredentialStorageUnavailable,
     /// Bytes arrived and could not be used.
     Protocol(McpProtocolError),
 }
@@ -84,6 +87,9 @@ impl ChannelError {
                 // while a deadline is an absence of one.
                 let _ = &detail;
                 Unusable::Disconnected
+            }
+            Self::CredentialStorageUnavailable => {
+                Unusable::Failed(HttpError::CredentialStorageUnavailable.to_string())
             }
             Self::Protocol(error) => Unusable::Failed(error.to_string()),
         }
@@ -621,17 +627,39 @@ where
         Ok(())
     }
 
+    fn settle_credential_refusal(&mut self, id: crate::RequestId) -> Result<(), ChannelError> {
+        let replied = id.value();
+        if self.outstanding == Some(replied) {
+            self.outstanding = None;
+            return Err(ChannelError::CredentialStorageUnavailable);
+        }
+        if self.forget_abandoned(replied) {
+            return Ok(());
+        }
+        Err(ChannelError::Protocol(McpProtocolError::Malformed(
+            "uncorrelated local MCP request refusal".into(),
+        )))
+    }
+
     /// Read one bounded newline-delimited frame.
     async fn read_frame(&mut self) -> Result<Vec<u8>, ChannelError> {
         let limit = self.bounds.max_frame_bytes();
         loop {
             // Partial bytes belong to the channel, so cancelling a read when
             // the form answer arrives cannot discard half a notification.
-            let available = self
-                .reader
-                .fill_buf()
-                .await
-                .map_err(|error| ChannelError::Disconnected(error.to_string()))?;
+            let available = match self.reader.fill_buf().await {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    let refusal = error
+                        .get_ref()
+                        .and_then(|error| error.downcast_ref::<CredentialStorageRefusal>());
+                    if let Some(refusal) = refusal.filter(|_| self.partial_frame.is_empty()) {
+                        self.settle_credential_refusal(refusal.0)?;
+                        continue;
+                    }
+                    return Err(ChannelError::Disconnected(error.to_string()));
+                }
+            };
             if available.is_empty() {
                 return Err(ChannelError::Disconnected(
                     if self.partial_frame.is_empty() {

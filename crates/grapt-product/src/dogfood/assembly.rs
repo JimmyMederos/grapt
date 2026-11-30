@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use grapt_api::DogfoodEventHub;
-use grapt_inbox::Inbox;
+use grapt_inbox::{Inbox, InboxGateway};
 use grapt_permission::{PermissionHttpState, ToolPermissionAuthority};
 use grapt_platform::{CredentialAuthority, ProviderTargetAuthority};
 use grapt_store::{OsRandomIds, SystemClock};
@@ -22,6 +22,7 @@ use super::{
     provider_catalog::CatalogProjection,
     provider_endpoint::LiveEndpoint,
     provider_limits::ProductionProviderLimits,
+    sandbox_worktree_notices::SandboxWorktreeNotices,
     schemas, session_capabilities, session_status, skills_watch, startup_recovery, subagent,
     wake_custody, MetricsBound, ServerApplication, ServerRefusal,
 };
@@ -37,12 +38,22 @@ pub(crate) enum Mode {
 )]
 struct InitializedProductionInbox {
     inbox: Arc<Mutex<Inbox>>,
+    gateway: InboxGateway,
     readers: Option<grapt_store::read_pool::ReadPool>,
     ids: Arc<OsRandomIds>,
     clock: Arc<SystemClock>,
 }
 
 impl InitializedProductionInbox {
+    fn sandbox_worktree_notices(&self, hub: &Arc<DogfoodEventHub>) -> SandboxWorktreeNotices {
+        SandboxWorktreeNotices::new(
+            self.gateway.clone(),
+            Arc::clone(&self.clock),
+            Arc::clone(&self.ids),
+            Arc::clone(hub),
+        )
+    }
+
     /// Share one configured registry between execution and connection status.
     fn mcp_registry(
         &self,
@@ -52,6 +63,7 @@ impl InitializedProductionInbox {
         mcp::registry_with_forms(
             directory,
             Arc::clone(&self.inbox),
+            self.gateway.clone(),
             Arc::clone(&self.ids),
             Arc::clone(&self.clock),
             Arc::clone(hub),
@@ -102,8 +114,11 @@ fn initialize_production_inbox(
         .store()
         .read_pool()
         .map_err(|error| ServerRefusal::Compose(error.to_string()))?;
+    let inbox = Arc::new(Mutex::new(inbox));
+    let gateway = InboxGateway::shared(Arc::clone(&inbox));
     Ok(InitializedProductionInbox {
-        inbox: Arc::new(Mutex::new(inbox)),
+        inbox,
+        gateway,
         readers,
         ids,
         clock,
@@ -160,11 +175,13 @@ pub(crate) fn open(
     };
     let initialized = initialize_production_inbox(service_root, store, ephemeral)?;
     let mcp = initialized.mcp_registry((!ephemeral).then_some(service_root), &hub)?;
+    let sandbox_worktree_notices = initialized.sandbox_worktree_notices(&hub);
     let InitializedProductionInbox {
         inbox,
         readers,
         ids,
         clock,
+        ..
     } = initialized;
     let catalog = CatalogProjection::production(service_root, &targets, &credential)
         .map_err(ServerRefusal::Compose)?;
@@ -226,6 +243,7 @@ pub(crate) fn open(
         agent_activity: tokio::sync::watch::channel(()).0,
         hub,
         inbox,
+        sandbox_worktree_notices,
         ids,
         clock,
         providers: executor.provider_publication(),

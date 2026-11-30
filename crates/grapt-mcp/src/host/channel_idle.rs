@@ -23,6 +23,8 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> McpChannel<R, W> {
                 tokio::pin!(future);
                 match future.poll(cx) {
                     Poll::Pending => return Ok(()),
+                    // The correlated request was abandoned before this idle read.
+                    Poll::Ready(Err(ChannelError::CredentialStorageUnavailable)) => continue,
                     Poll::Ready(frame) => frame?,
                 }
             };

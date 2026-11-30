@@ -165,12 +165,17 @@ async fn run_call_with<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     let replied = channel
         .exchange_with(request, deadline, handler, dispatch.as_ref())
         .await;
-    *channel_reusable = replied.is_ok();
+    *channel_reusable = matches!(
+        &replied,
+        Ok(_) | Err(ChannelError::CredentialStorageUnavailable)
+    );
     let outcome = match &replied {
         Ok(_) => CallOutcome::Completed,
         Err(ChannelError::TimedOut) => CallOutcome::TimedOut,
         Err(ChannelError::Disconnected(_)) => CallOutcome::Disconnected,
-        Err(ChannelError::Protocol(_)) => CallOutcome::Refused,
+        Err(ChannelError::Protocol(_) | ChannelError::CredentialStorageUnavailable) => {
+            CallOutcome::Refused
+        }
     };
     let settled = lease.finish(outcome);
 
@@ -178,6 +183,7 @@ async fn run_call_with<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         ChannelError::TimedOut => McpCallRefusal::TimedOut,
         ChannelError::Disconnected(detail) => McpCallRefusal::Disconnected(detail),
         ChannelError::Protocol(error) => McpCallRefusal::Protocol(error.to_string()),
+        ChannelError::CredentialStorageUnavailable => McpCallRefusal::CredentialStorageUnavailable,
     })?;
     settled.map_err(|error| McpCallRefusal::Session(error.to_string()))?;
 
@@ -333,6 +339,8 @@ pub(crate) enum McpCallRefusal {
     /// undiscovered tool, a repeated call id, a retired generation, or the
     /// in-flight bound.
     Session(String),
+    /// Credential storage prevented the authenticated send from proceeding.
+    CredentialStorageUnavailable,
     /// The deadline passed. NOTHING is known about whether the server ran it.
     TimedOut,
     /// The transport closed while the call was in flight.

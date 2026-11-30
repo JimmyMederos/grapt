@@ -99,6 +99,7 @@ mod read_refusal;
 mod reconcile_route;
 mod rewind_route;
 pub(crate) mod sandbox_worktree_config;
+mod sandbox_worktree_notices;
 pub(crate) mod saved_location;
 mod schemas;
 pub(crate) mod selection;
@@ -219,6 +220,7 @@ pub struct ServerApplication {
     agent_activity: tokio::sync::watch::Sender<()>,
     hub: Arc<DogfoodEventHub>,
     inbox: Arc<Mutex<Inbox>>,
+    sandbox_worktree_notices: sandbox_worktree_notices::SandboxWorktreeNotices,
     ids: Arc<OsRandomIds>,
     clock: Arc<SystemClock>,
     providers: provider_generation::Publication,

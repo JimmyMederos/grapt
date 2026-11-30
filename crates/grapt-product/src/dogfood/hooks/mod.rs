@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use grapt_inbox::Inbox;
+use grapt_inbox::{Inbox, InboxGateway};
 use grapt_session::notice::LifecycleHookScope;
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{DeterministicAuthorities, SessionId, ToolCallId};
@@ -33,8 +33,8 @@ const EVENT_TIMEOUT: Duration = Duration::from_secs(60);
 const TERMINAL_EVENT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone)]
-pub(in crate::dogfood) struct NoticeContext {
-    pub inbox: Arc<Mutex<Inbox>>,
+pub(in crate::dogfood) struct NoticeContext<I> {
+    pub inbox: I,
     pub ids: Arc<OsRandomIds>,
     pub clock: Arc<SystemClock>,
     pub scope: LifecycleHookScope,
@@ -45,7 +45,7 @@ pub(in crate::dogfood) struct HookRuntime {
     settings: HookSettings,
     environment: Option<Environment>,
     workspace: PathBuf,
-    notices: Option<NoticeContext>,
+    notices: Option<NoticeContext<InboxGateway>>,
     process_owner: Option<Arc<super::process_control::ShellOwners>>,
 }
 impl HookRuntime {
@@ -91,8 +91,16 @@ impl HookRuntime {
             process_owner: None,
         })
     }
-    pub(in crate::dogfood) fn with_notices(mut self, notices: NoticeContext) -> Self {
-        self.notices = Some(notices);
+    pub(in crate::dogfood) fn with_notices(
+        mut self,
+        notices: NoticeContext<Arc<Mutex<Inbox>>>,
+    ) -> Self {
+        self.notices = Some(NoticeContext {
+            inbox: InboxGateway::shared(notices.inbox),
+            ids: notices.ids,
+            clock: notices.clock,
+            scope: notices.scope,
+        });
         self
     }
     pub(in crate::dogfood) fn with_process_owner(
@@ -267,18 +275,16 @@ impl HookRuntime {
             .map_err(|_| "hook result encoding failed")?,
             Err(reason) => reason.clone(),
         };
-        self.record(session, event, &bounded_notice(&text))?;
-        for warning in &warnings {
-            self.record(
-                session,
-                event,
-                &bounded_notice(&format!("warning: {warning}")),
-            )?;
+        let warnings = warnings
+            .into_iter()
+            .map(|warning| format!("warning: {warning}"));
+        for text in std::iter::once(text).chain(warnings) {
+            self.record(session, event, bounded_notice(&text)).await?;
         }
         result
     }
 
-    pub(in crate::dogfood) fn rejected_input(
+    pub(in crate::dogfood) async fn rejected_input(
         &self,
         session: &SessionId,
         reason: &str,
@@ -286,59 +292,63 @@ impl HookRuntime {
         self.record(
             session,
             Event::PreToolUse,
-            &bounded_notice(&format!("hook modified input rejected: {reason}")),
+            bounded_notice(&format!("hook modified input rejected: {reason}")),
         )
+        .await
     }
-    fn record(&self, session: &SessionId, event: Event, text: &str) -> Result<(), String> {
+    async fn record(&self, session: &SessionId, event: Event, text: String) -> Result<(), String> {
         let Some(context) = &self.notices else {
             return Ok(());
         };
-        {
-            let mut inbox = match context.inbox.lock() {
-                Ok(held) => held,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            let authorities = DeterministicAuthorities::new(&*context.clock, &*context.ids);
-            let scope = if event == Event::SessionEnd {
-                &LifecycleHookScope::Session
-            } else {
-                &context.scope
-            };
-            match scope {
-                LifecycleHookScope::Session => {
-                    grapt_session::notice::record_session_lifecycle_hook(
-                        inbox.store_mut(),
-                        &authorities,
-                        session,
-                        event,
-                        text,
-                    )?;
-                }
-                LifecycleHookScope::Execution(execution) => {
-                    grapt_session::notice::record_lifecycle_hook(
-                        inbox.store_mut(),
-                        &authorities,
-                        session,
-                        execution,
-                        event,
-                        text,
-                    )?;
-                }
-                LifecycleHookScope::Input(input) => {
-                    grapt_session::notice::record_input_lifecycle_hook(
-                        inbox.store_mut(),
-                        &authorities,
-                        session,
-                        input,
-                        event,
-                        text,
-                    )?;
-                }
-            }
-        }
+        let session = session.clone();
+        let clock = Arc::clone(&context.clock);
+        let ids = Arc::clone(&context.ids);
+        let scope = if event == Event::SessionEnd {
+            LifecycleHookScope::Session
+        } else {
+            context.scope.clone()
+        };
         // Normal tool/permission lifecycle activity hydrates these durable receipts.
         // Ending the advisory stream here would drop its approver before authorization.
-        Ok(())
+        context
+            .inbox
+            .exclusive(move |inbox| {
+                let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+                match &scope {
+                    LifecycleHookScope::Session => {
+                        grapt_session::notice::record_session_lifecycle_hook(
+                            inbox.store_mut(),
+                            &authorities,
+                            &session,
+                            event,
+                            &text,
+                        )?;
+                    }
+                    LifecycleHookScope::Execution(execution) => {
+                        grapt_session::notice::record_lifecycle_hook(
+                            inbox.store_mut(),
+                            &authorities,
+                            &session,
+                            execution,
+                            event,
+                            &text,
+                        )?;
+                    }
+                    LifecycleHookScope::Input(input) => {
+                        grapt_session::notice::record_input_lifecycle_hook(
+                            inbox.store_mut(),
+                            &authorities,
+                            &session,
+                            input,
+                            event,
+                            &text,
+                        )?;
+                    }
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|error| error.to_string())?
     }
 }
 

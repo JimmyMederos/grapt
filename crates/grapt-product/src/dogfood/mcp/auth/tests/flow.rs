@@ -118,7 +118,7 @@ async fn setup_race(replacement: bool) -> TestResult {
         &database,
         env!("CARGO_PKG_VERSION"),
     )?)?));
-    let manager = AuthManager::new(&profile.0, inbox, Arc::new(Clock))?;
+    let manager = AuthManager::new(&profile.0, InboxGateway::shared(inbox), Arc::new(Clock))?;
     manager
         .http
         .set(Ok(client()?))
@@ -188,7 +188,7 @@ async fn setup_race(replacement: bool) -> TestResult {
         tokio::time::timeout(Duration::from_secs(3), manager.logout("docs", &resource)).await??;
     }
     let key = AuthManager::key("docs", &resource)?;
-    let preserved = manager.read(&key)?;
+    let preserved = manager.read(&key).await?;
     assert_eq!(preserved.revision, McpCredentialRevision::Stored(1));
     resume_tx.try_send(())?;
     let authorization = tokio::time::timeout(Duration::from_secs(4), &mut older.0).await???;
@@ -198,7 +198,7 @@ async fn setup_race(replacement: bool) -> TestResult {
         LoginState::Failed,
         "older setup adopted a newer committed revision"
     );
-    let current = manager.read(&key)?;
+    let current = manager.read(&key).await?;
     assert_eq!(current.revision, preserved.revision);
     let reopened = grapt_store::EventStore::open(&database, env!("CARGO_PKG_VERSION"))?
         .mcp_credential(&key)?;

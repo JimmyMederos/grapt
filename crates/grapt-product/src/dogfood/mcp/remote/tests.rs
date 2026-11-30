@@ -1,46 +1,14 @@
 use super::super::*;
+use crate::dogfood::mcp::tests::fixtures::{http_request as request, http_response as response};
 use serde_json::json;
 use std::error::Error;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 
 type FixtureError = Box<dyn Error + Send + Sync>;
 type FixtureTask = tokio::task::JoinHandle<Result<Vec<String>, FixtureError>>;
 type TestResult = Result<(), Box<dyn Error>>;
 const BUDGET: Duration = Duration::from_secs(5);
-
-async fn request(stream: &mut tokio::net::TcpStream) -> Result<String, FixtureError> {
-    let mut bytes = Vec::new();
-    let mut chunk = [0u8; 1024];
-    loop {
-        let count = stream.read(&mut chunk).await?;
-        if count == 0 || bytes.len() + count > 8192 {
-            return Err("fixture request missing or oversized".into());
-        }
-        bytes.extend_from_slice(&chunk[..count]);
-        if let Some(end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
-            let length = std::str::from_utf8(&bytes[..end])?
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse::<usize>())
-                })
-                .transpose()?
-                .unwrap_or(0);
-            if bytes.len() >= end + 4 + length {
-                return Ok(String::from_utf8(bytes)?);
-            }
-        }
-    }
-}
-
-fn response(status: &str, headers: &str, body: &str) -> String {
-    format!(
-        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n{body}",
-        body.len()
-    )
-}
 
 #[expect(clippy::too_many_lines, reason = "legacy")]
 async fn fixture(disconnect_call: bool) -> Result<(String, FixtureTask), Box<dyn Error>> {

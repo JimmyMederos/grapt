@@ -1,4 +1,5 @@
 use super::*;
+use grapt_inbox::Inbox;
 use grapt_types::Timestamp;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 #[derive(Debug)]
@@ -27,7 +28,11 @@ impl Drop for Profile {
 fn fixture(profile: &Profile) -> Result<Arc<AuthManager>, Box<dyn std::error::Error>> {
     let store = grapt_store::EventStore::open_in_memory()?;
     let inbox = Arc::new(Mutex::new(Inbox::new(store)?));
-    Ok(AuthManager::new(&profile.0, inbox, Arc::new(Clock))?)
+    Ok(AuthManager::new(
+        &profile.0,
+        InboxGateway::shared(inbox),
+        Arc::new(Clock),
+    )?)
 }
 fn credential(
     resource: &str,
@@ -49,9 +54,9 @@ async fn anonymous_access_does_not_discover_or_start_sign_in_and_logout_prevents
         .await?
         .is_none());
     let key = AuthManager::key("docs", resource)?;
-    let stale = manager.read(&key)?.revision;
+    let stale = manager.read(&key).await?.revision;
     manager.logout("docs", resource).await?;
-    let logged_out = manager.read(&key)?;
+    let logged_out = manager.read(&key).await?;
     assert_eq!(logged_out.revision, McpCredentialRevision::Stored(1));
     assert!(logged_out.value.is_none());
     assert!(manager
@@ -60,6 +65,7 @@ async fn anonymous_access_does_not_discover_or_start_sign_in_and_logout_prevents
             stale,
             Some(credential(resource, "mcl_late")?.encode()?)
         )
+        .await
         .is_err());
     assert!(manager
         .bearer("docs", resource)
@@ -75,11 +81,13 @@ async fn committed_credentials_have_exact_alias_resource_and_login_generation() 
     let resource = "https://mcp.invalid/mcp?tenant=first";
     let key = AuthManager::key("docs", resource)?;
     let credential = credential(resource, "mcl_first")?;
-    manager.write(
-        &key,
-        McpCredentialRevision::Missing,
-        Some(credential.encode()?),
-    )?;
+    manager
+        .write(
+            &key,
+            McpCredentialRevision::Missing,
+            Some(credential.encode()?),
+        )
+        .await?;
     let held = manager
         .bearer("docs", resource)
         .acquire(None)
@@ -113,11 +121,13 @@ async fn corrupt_stored_credentials_are_errors_and_can_be_explicitly_signed_out(
     let manager = fixture(&profile)?;
     let resource = "https://mcp.invalid/mcp";
     let key = AuthManager::key("docs", resource)?;
-    manager.write(
-        &key,
-        McpCredentialRevision::Missing,
-        Some(Secret::new("not-json-private".into())),
-    )?;
+    manager
+        .write(
+            &key,
+            McpCredentialRevision::Missing,
+            Some(Secret::new("not-json-private".into())),
+        )
+        .await?;
     let error = manager
         .bearer("docs", resource)
         .acquire(None)
@@ -126,7 +136,7 @@ async fn corrupt_stored_credentials_are_errors_and_can_be_explicitly_signed_out(
         .ok_or("corrupt credential treated as absence")?;
     assert!(!error.to_string().contains("not-json-private"));
     manager.logout("docs", resource).await?;
-    assert!(manager.read(&key)?.value.is_none());
+    assert!(manager.read(&key).await?.value.is_none());
     Ok(())
 }
 
@@ -136,11 +146,13 @@ async fn a_misbound_stored_credential_never_releases_its_access_token() -> TestR
     let manager = fixture(&profile)?;
     let resource = "https://mcp.invalid/mcp";
     let key = AuthManager::key("docs", resource)?;
-    manager.write(
-        &key,
-        McpCredentialRevision::Missing,
-        Some(credential("https://other.invalid/mcp", "mcl_other")?.encode()?),
-    )?;
+    manager
+        .write(
+            &key,
+            McpCredentialRevision::Missing,
+            Some(credential("https://other.invalid/mcp", "mcl_other")?.encode()?),
+        )
+        .await?;
     assert!(manager
         .bearer("docs", resource)
         .acquire(None)
@@ -151,3 +163,5 @@ async fn a_misbound_stored_credential_never_releases_its_access_token() -> TestR
 
 #[path = "tests/flow.rs"]
 mod flow;
+
+mod contention;
