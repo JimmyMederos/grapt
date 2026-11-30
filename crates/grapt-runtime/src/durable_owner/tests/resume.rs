@@ -29,7 +29,7 @@ async fn a_resumed_owner_continues_ordinals_from_durable_truth() {
     let first_message;
     {
         let mut owner = match DurableAttemptOwner::elect(
-            Arc::clone(&store),
+            grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
             scratch.artifacts(),
             &clock,
             &ids,
@@ -37,7 +37,9 @@ async fn a_resumed_owner_continues_ordinals_from_durable_truth() {
             session(),
             step(1),
             None,
-        ) {
+        )
+        .await
+        {
             Ok(owner) => owner,
             Err(error) => panic!("the owner must elect: {error}"),
         };
@@ -80,7 +82,7 @@ async fn a_resumed_owner_continues_ordinals_from_durable_truth() {
         Err(error) => panic!("a reconciled loss admits a continuation: {error}"),
     };
     let mut resumed = match DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -88,7 +90,9 @@ async fn a_resumed_owner_continues_ordinals_from_durable_truth() {
         session(),
         step(1),
         Some(resume),
-    ) {
+    )
+    .await
+    {
         Ok(owner) => owner,
         Err(error) => panic!("the resumed owner must elect: {error}"),
     };
@@ -251,7 +255,7 @@ async fn a_resumed_owner_refuses_an_attempt_its_authority_did_not_name() {
     };
     assert_eq!(resume.continuation_attempt().as_str(), "pat_3");
     let mut owner = match DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -259,7 +263,9 @@ async fn a_resumed_owner_refuses_an_attempt_its_authority_did_not_name() {
         session(),
         step(1),
         Some(resume),
-    ) {
+    )
+    .await
+    {
         Ok(owner) => owner,
         Err(error) => panic!("the resumed owner must elect: {error}"),
     };

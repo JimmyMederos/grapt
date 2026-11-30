@@ -88,8 +88,8 @@ async fn text_step(
         Box::new(FixedClock),
     )
     .map_err(|error| error.to_string())?;
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        Arc::clone(&app.inbox),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(Arc::clone(&app.inbox)),
         artifacts,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(1000 * u64::from(step)))),
@@ -98,6 +98,7 @@ async fn text_step(
         StepNumber::new(step).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {
@@ -366,8 +367,8 @@ async fn br_h_prefetched_tool_refusals_wait_for_their_selected_row() -> Result<(
         Box::new(FixedClock),
     )
     .map_err(|error| error.to_string())?;
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        Arc::clone(&app.inbox),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(Arc::clone(&app.inbox)),
         artifacts,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(1000 * u64::from(STEPS + 1)))),
@@ -376,6 +377,7 @@ async fn br_h_prefetched_tool_refusals_wait_for_their_selected_row() -> Result<(
         StepNumber::new(STEPS + 1).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {

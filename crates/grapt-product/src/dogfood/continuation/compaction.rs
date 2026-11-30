@@ -596,6 +596,7 @@ impl ProductCompactor {
             other_items: 0,
             rejection: None,
             rejected_fragments: 0,
+            write_unknown: false,
         };
         let planned = PlannedAttempt {
             operation_mail: None,

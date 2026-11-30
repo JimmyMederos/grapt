@@ -344,8 +344,8 @@ async fn a_hosted_tool_publishes_its_committed_v2_opening_and_terminal(
     let publication = sink.publication.clone();
     let session = sink.session.clone();
     let subscriber = hub.subscribe_host()?;
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        sink.inbox.clone(),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(sink.inbox.clone()),
         open_artifacts(&profile.0)?,
         sink.clock.clone(),
         sink.ids.clone(),
@@ -353,7 +353,8 @@ async fn a_hosted_tool_publishes_its_committed_v2_opening_and_terminal(
         session.clone(),
         StepNumber::new(1).ok_or("step")?,
         None,
-    )?;
+    )
+    .await?;
     owner
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("pat_hosted_publication").ok_or("attempt")?,

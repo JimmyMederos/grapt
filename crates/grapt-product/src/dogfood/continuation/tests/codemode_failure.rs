@@ -14,8 +14,8 @@ async fn failed(
         &fixture.input,
         "run tool",
     )?;
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        Arc::clone(fixture.inbox()?),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds::default()),
@@ -24,6 +24,7 @@ async fn failed(
         StepNumber::new(1).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {

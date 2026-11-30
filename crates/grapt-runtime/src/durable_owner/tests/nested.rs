@@ -9,7 +9,7 @@ async fn nested_input_is_durable_but_not_model_content() -> Result<(), Box<dyn s
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -17,7 +17,8 @@ async fn nested_input_is_durable_but_not_model_content() -> Result<(), Box<dyn s
         session(),
         step(1),
         None,
-    )?;
+    )
+    .await?;
     let parent = ToolCallId::new("parent-execute").ok_or("parent")?;
     let child = ToolCallId::new("nested-child").ok_or("child")?;
     owner

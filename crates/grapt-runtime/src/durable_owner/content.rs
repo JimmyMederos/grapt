@@ -2,12 +2,12 @@
 use super::*;
 
 impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S> {
-    /// A close and its replay state share one synchronous database segment.
-    pub(super) fn close_block(&mut self, block: u32) -> Result<(), OwnerError> {
-        self.close_block_with_state(block, None)
+    /// A close and its replay state share one database segment.
+    pub(super) async fn close_block(&mut self, block: u32) -> Result<(), OwnerError> {
+        self.close_block_with_state(block, None).await
     }
 
-    fn close_block_with_state(
+    async fn close_block_with_state(
         &mut self,
         block: u32,
         replay: Option<&[u8]>,
@@ -19,10 +19,10 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
             });
         };
         let (_, open) = self.blocks.remove(position);
-        self.append_finished(open, replay)
+        self.append_finished(open, replay).await
     }
 
-    fn append_finished(
+    async fn append_finished(
         &mut self,
         open: OpenBlock,
         replay: Option<&[u8]>,
@@ -56,7 +56,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
                 withheld: 0,
             });
         }
-        self.append_contents(&inputs, None)
+        self.append_contents(&inputs, None).await
     }
 
     /// Accumulates a delta, refusing to grow past the named bound.
@@ -103,7 +103,11 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
         Ok(())
     }
 
-    pub(super) fn open_block(&mut self, block: u32, kind: ContentKind) -> Result<(), OwnerError> {
+    pub(super) async fn open_block(
+        &mut self,
+        block: u32,
+        kind: ContentKind,
+    ) -> Result<(), OwnerError> {
         // The normalized stream admits at most one text and one reasoning
         // block at a time. Enforce that bound at the durable owner as well.
         if self.blocks.len() >= 2
@@ -136,32 +140,26 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
         let id = self.event_id()?;
         let fact = ContentBlockOpenedFact::new(attempt, message, block, block_kind);
         let now = self.now_ms();
-        let seq = {
-            let mut guard = self.store.lock();
-            let writer = self.writer(&guard)?;
-            let tx = guard.stream_transaction().map_err(|source| OwnerError {
-                reason: source.to_string(),
-            })?;
-            let appended = grapt_store::session_message::record_block_opened(
-                &tx,
-                &self.session,
-                &id,
-                writer,
-                now,
-                &fact,
-                &mut [],
-            )
-            .map_err(write)?;
-            tx.commit()
-                .map_err(|source| OwnerError {
-                    reason: source.to_string(),
-                })?
-                .discard();
-            match appended {
-                grapt_store::Appended::Committed { seq }
-                | grapt_store::Appended::Idempotent { seq } => seq,
-            }
-        };
+        let (session, writer, event, opened) =
+            (self.session.clone(), self.writer, id.clone(), fact.clone());
+        let seq = self
+            .commit_write(Durability::Normal, move |tx| {
+                grapt_store::session_message::record_block_opened(
+                    tx,
+                    &session,
+                    &event,
+                    writer,
+                    now,
+                    &opened,
+                    &mut [],
+                )
+                .map(|appended| match appended {
+                    grapt_store::Appended::Committed { seq }
+                    | grapt_store::Appended::Idempotent { seq } => seq,
+                })
+                .map_err(write)
+            })
+            .await?;
         self.blocks.push((
             block,
             OpenBlock {
@@ -187,7 +185,11 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
     /// [`MAX_HELD_REASONING_BYTES`] or [`MAX_HELD_REASONING_BLOCKS`]. A forced
     /// commit makes the attempt visible. A block with no bytes and no replay
     /// would commit nothing, so it is not held at all.
-    fn finish_reasoning(&mut self, block: u32, replay: Option<&[u8]>) -> Result<(), OwnerError> {
+    async fn finish_reasoning(
+        &mut self,
+        block: u32,
+        replay: Option<&[u8]>,
+    ) -> Result<(), OwnerError> {
         if !self.attempt_visible {
             let position = self.blocks.iter().position(|(held, _)| *held == block);
             let Some(position) = position else {
@@ -211,46 +213,52 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
                 return Ok(());
             }
             self.attempt_visible = true;
-            return self.commit_held();
+            return self.commit_held().await;
         }
-        self.close_block_with_state(block, replay)
+        self.close_block_with_state(block, replay).await
     }
 
     /// Commit held reasoning in close order: visible output followed it, or
     /// its Step settles with it.
-    pub(super) fn commit_held(&mut self) -> Result<(), OwnerError> {
+    pub(super) async fn commit_held(&mut self) -> Result<(), OwnerError> {
         self.held_bytes = 0;
         for held in std::mem::take(&mut self.held) {
-            self.append_finished(held.block, held.replay.as_deref())?;
+            self.append_finished(held.block, held.replay.as_deref())
+                .await?;
         }
         Ok(())
     }
 
-    pub(super) fn apply_fragment(&mut self, fragment: &AttemptFragment) -> Result<(), OwnerError> {
+    pub(super) async fn apply_fragment(
+        &mut self,
+        fragment: &AttemptFragment,
+    ) -> Result<(), OwnerError> {
         // Visible output ends the hold: what was held precedes it.
         if fragment.is_visible_output() {
-            self.commit_held()?;
+            self.commit_held().await?;
         }
         match fragment {
             AttemptFragment::AttemptOpened => Ok(()),
             AttemptFragment::TextOpened { block, .. } => {
-                self.open_block(block.value(), ContentKind::Text)
+                self.open_block(block.value(), ContentKind::Text).await
             }
             AttemptFragment::TextDelta { block, text, .. } => {
                 self.accumulate(block.value(), ContentKind::Text, text)?;
-                self.checkpoint_if_due(block.value())
+                self.checkpoint_if_due(block.value()).await
             }
             AttemptFragment::TextClosed { block, state } => {
                 self.close_block_with_state(block.value(), state.capture_bytes())
+                    .await
             }
             AttemptFragment::ReasoningOpened { block, .. } => {
-                self.open_block(block.value(), ContentKind::Reasoning)
+                self.open_block(block.value(), ContentKind::Reasoning).await
             }
             AttemptFragment::ReasoningDelta { block, text, .. } => {
                 self.accumulate(block.value(), ContentKind::Reasoning, text)
             }
             AttemptFragment::ReasoningClosed { block, state } => {
                 self.finish_reasoning(block.value(), state.capture_bytes())
+                    .await
             }
             AttemptFragment::ToolCalled {
                 call,
@@ -291,7 +299,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
                         withheld: 0,
                     });
                 }
-                self.append_contents(&inputs, Some(identity))
+                self.append_contents(&inputs, Some(identity)).await
             }
             AttemptFragment::HostedToolResult { state, .. }
             | AttemptFragment::HostedToolFailed { state, .. } => {
@@ -303,15 +311,20 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
                     .ok_or_else(|| OwnerError {
                         reason: "invalid hosted replay capture bound".into(),
                     })?;
-                    self.append_content(ContentKind::Opaque, bytes, bound, 0)?;
+                    self.append_content(ContentKind::Opaque, bytes, bound, 0)
+                        .await?;
                 }
                 Ok(())
             }
             AttemptFragment::Usage { usage } => {
                 self.append_usage(usage, UsageObservationPhase::DuringStream)
+                    .await
             }
             AttemptFragment::ProviderTerminal { usage, .. } => match usage {
-                Some(usage) => self.append_usage(usage, UsageObservationPhase::Terminal),
+                Some(usage) => {
+                    self.append_usage(usage, UsageObservationPhase::Terminal)
+                        .await
+                }
                 None => Ok(()),
             },
             // Tool input assembly, invalid input and provider failures reach

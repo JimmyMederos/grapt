@@ -6,8 +6,8 @@ async fn final_files_follow_call_order_and_require_sensitive_complete_artifacts(
 ) -> Result<(), String> {
     for sensitivity in [Sensitivity::SecretBearing, Sensitivity::Ordinary] {
         let fixture = Fixture::new("final-files")?;
-        let mut owner = DurableAttemptOwner::elect_inbox_owned(
-            Arc::clone(fixture.inbox()?),
+        let mut owner = DurableAttemptOwner::elect_owned(
+            grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
             open_artifacts(&fixture.artifact_root)?,
             Arc::new(FixedClock),
             Arc::new(CountingIds::default()),
@@ -16,6 +16,7 @@ async fn final_files_follow_call_order_and_require_sensitive_complete_artifacts(
             StepNumber::new(1).ok_or("step")?,
             None,
         )
+        .await
         .map_err(|error| error.to_string())?;
         owner
             .commit(DurableFact::AttemptStarted {
@@ -130,8 +131,8 @@ async fn missing_nested_results_quarantine_continuation_but_unknown_ones_admit_i
         } else {
             "nested-recorded"
         })?;
-        let mut owner = DurableAttemptOwner::elect_inbox_owned(
-            Arc::clone(fixture.inbox()?),
+        let mut owner = DurableAttemptOwner::elect_owned(
+            grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
             open_artifacts(&fixture.artifact_root)?,
             Arc::new(FixedClock),
             Arc::new(CountingIds::default()),
@@ -140,6 +141,7 @@ async fn missing_nested_results_quarantine_continuation_but_unknown_ones_admit_i
             StepNumber::new(1).ok_or("step")?,
             None,
         )
+        .await
         .map_err(|error| error.to_string())?;
         owner
             .commit(DurableFact::AttemptStarted {
@@ -255,8 +257,8 @@ async fn nested_binary_result_never_enters_model_text_fetch() -> Result<(), Stri
         } else {
             "direct-binary"
         })?;
-        let mut owner = DurableAttemptOwner::elect_inbox_owned(
-            Arc::clone(fixture.inbox()?),
+        let mut owner = DurableAttemptOwner::elect_owned(
+            grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
             open_artifacts(&fixture.artifact_root)?,
             Arc::new(FixedClock),
             Arc::new(CountingIds::default()),
@@ -265,6 +267,7 @@ async fn nested_binary_result_never_enters_model_text_fetch() -> Result<(), Stri
             StepNumber::new(1).ok_or("step")?,
             None,
         )
+        .await
         .map_err(|error| error.to_string())?;
         let call = ToolCallId::new("binary-child").ok_or("call")?;
         owner
@@ -342,8 +345,8 @@ async fn nested_binary_result_never_enters_model_text_fetch() -> Result<(), Stri
 #[tokio::test]
 async fn shown_unknown_effects_never_crowd_out_an_older_unshown_notice() -> Result<(), String> {
     let fixture = Fixture::new("nested-unknown-bound")?;
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        Arc::clone(fixture.inbox()?),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds::default()),
@@ -352,6 +355,7 @@ async fn shown_unknown_effects_never_crowd_out_an_older_unshown_notice() -> Resu
         StepNumber::new(1).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {
@@ -459,8 +463,8 @@ impl grapt_runtime::application::Clock for ReconcileClock {
 #[tokio::test]
 async fn reconcile_settles_only_orphans_once_and_never_replaces_a_terminal() -> Result<(), String> {
     let fixture = Fixture::new("nested-reconcile")?;
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        Arc::clone(fixture.inbox()?),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds::default()),
@@ -469,6 +473,7 @@ async fn reconcile_settles_only_orphans_once_and_never_replaces_a_terminal() -> 
         StepNumber::new(1).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {
@@ -564,8 +569,8 @@ async fn reconcile_settles_only_orphans_once_and_never_replaces_a_terminal() -> 
 #[tokio::test]
 async fn a_long_completed_nested_history_stays_within_the_orphan_bound() -> Result<(), String> {
     let fixture = Fixture::new("nested-long-history")?;
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        Arc::clone(fixture.inbox()?),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds::default()),
@@ -574,6 +579,7 @@ async fn a_long_completed_nested_history_stays_within_the_orphan_bound() -> Resu
         StepNumber::new(1).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {

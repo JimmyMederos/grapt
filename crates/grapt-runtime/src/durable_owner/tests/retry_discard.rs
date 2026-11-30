@@ -61,7 +61,7 @@ async fn run(
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -69,7 +69,9 @@ async fn run(
         session(),
         step(1),
         None,
-    ) {
+    )
+    .await
+    {
         Ok(owner) => owner,
         Err(error) => panic!("the owner must elect: {error}"),
     };
@@ -281,7 +283,7 @@ async fn sc_rel_02b_a_crash_after_a_discard_folds_only_committed_items() {
     let ids = CountingIds::default();
     {
         let mut owner = match DurableAttemptOwner::elect(
-            Arc::clone(&store),
+            grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
             scratch.artifacts(),
             &clock,
             &ids,
@@ -289,7 +291,9 @@ async fn sc_rel_02b_a_crash_after_a_discard_folds_only_committed_items() {
             session(),
             step(1),
             None,
-        ) {
+        )
+        .await
+        {
             Ok(owner) => owner,
             Err(error) => panic!("the owner must elect: {error}"),
         };
@@ -313,7 +317,7 @@ async fn sc_rel_02b_a_crash_after_a_discard_folds_only_committed_items() {
         )
         .await;
     }
-    let fold = |store: &Arc<Mutex<EventStore>>| {
+    let fold = |store: &Arc<Mutex<Inbox>>| {
         let history = history(store);
         let messages = match history.messages() {
             Ok(messages) => messages,
@@ -418,7 +422,7 @@ async fn sc_rel_02c_reasoning_past_the_hold_bound_commits_and_forbids_the_retry(
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -426,7 +430,9 @@ async fn sc_rel_02c_reasoning_past_the_hold_bound_commits_and_forbids_the_retry(
         session(),
         step(1),
         None,
-    ) {
+    )
+    .await
+    {
         Ok(owner) => owner,
         Err(error) => panic!("the owner must elect: {error}"),
     };
@@ -492,7 +498,7 @@ async fn sc_rel_02c_held_reasoning_is_bounded_by_count_and_ignores_empty_blocks(
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -500,7 +506,9 @@ async fn sc_rel_02c_held_reasoning_is_bounded_by_count_and_ignores_empty_blocks(
         session(),
         step(1),
         None,
-    ) {
+    )
+    .await
+    {
         Ok(owner) => owner,
         Err(error) => panic!("the owner must elect: {error}"),
     };

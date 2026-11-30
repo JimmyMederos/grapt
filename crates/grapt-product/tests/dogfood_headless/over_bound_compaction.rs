@@ -23,10 +23,9 @@ async fn prehistory(root: &Path, session: &str, shape: (u32, u32), output: &str)
             Box::new(SystemClock),
         )
     };
-    let store = Arc::new(Mutex::new(EventStore::open(
-        &root.join("database.sqlite3"),
-        "live-headless1",
-    )?));
+    let gateway = grapt_inbox::InboxGateway::shared(Arc::new(Mutex::new(grapt_inbox::Inbox::new(
+        EventStore::open(&root.join("database.sqlite3"), "live-headless1")?,
+    )?)));
     let captured = artifacts()?.capture(
         std::io::Cursor::new(output.as_bytes()),
         CaptureBound::new(128 * 1024, 4096).ok_or("capture bound")?,
@@ -36,7 +35,7 @@ async fn prehistory(root: &Path, session: &str, shape: (u32, u32), output: &str)
     let (clock, ids) = (SystemClock, OsRandomIds::seed()?);
     for group in 0..groups {
         let mut owner = DurableAttemptOwner::elect(
-            store.clone(),
+            gateway.clone(),
             artifacts()?,
             &clock,
             &ids,
@@ -44,7 +43,8 @@ async fn prehistory(root: &Path, session: &str, shape: (u32, u32), output: &str)
             session.clone(),
             StepNumber::new(100 + group).ok_or("step")?,
             None,
-        )?;
+        )
+        .await?;
         owner
             .commit(DurableFact::AttemptStarted {
                 attempt: PhysicalAttemptId::new(format!("pat_over_{group}")).ok_or("attempt")?,

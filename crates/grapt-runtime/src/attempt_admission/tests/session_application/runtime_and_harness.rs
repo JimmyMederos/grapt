@@ -390,11 +390,12 @@ impl LocationRuntime for TestLocation {
         Ok(self.step_limit)
     }
 
-    fn open_chain(
+    async fn open_chain(
         &self,
         session: &SessionId,
         promotion: &Promotion,
         cursor: HistoryCursor,
+        gateway: grapt_inbox::InboxGateway,
     ) -> Result<StepChain<Self>, LocationError> {
         if self.refuse_chain {
             return Err(LocationError::Refused {
@@ -420,6 +421,13 @@ impl LocationRuntime for TestLocation {
             "the promotion at {} must already be in projected history (depth {depth})",
             cursor.value()
         );
+        let writer = crate::SessionWriter::elect(gateway, session.clone())
+            .await
+            .map_err(|error| LocationError::Refused {
+                location: self.location.as_str().to_owned(),
+                session: session.as_str().to_owned(),
+                reason: error.to_string(),
+            })?;
 
         Ok(StepChain {
             initial_step: StepNumber::new(1).ok_or_else(|| LocationError::Refused {
@@ -454,6 +462,7 @@ impl LocationRuntime for TestLocation {
                 notifications: Arc::clone(&self.notifications),
                 begin_gate: self.begin_gate.clone(),
             },
+            writer: writer.writer(),
         })
     }
 }

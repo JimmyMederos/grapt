@@ -27,8 +27,8 @@ async fn answer(fixture: &Fixture, marker: &str) -> TestResult {
     use grapt_provider::{AdapterState, AttemptFragment, BlockOrdinal, FinishReason};
     use grapt_runtime::{AttemptOwner, DurableAttemptOwner, DurableFact, NoLiveSubscribers};
     let step = crate::dogfood::execution::next_step(&fixture.app.inbox, &fixture.child)?;
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        fixture.app.inbox.clone(),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(fixture.app.inbox.clone()),
         fixture.app.executor.artifacts().shared_clone(),
         fixture.app.clock.clone(),
         fixture.app.ids.clone(),
@@ -36,7 +36,8 @@ async fn answer(fixture: &Fixture, marker: &str) -> TestResult {
         fixture.child.clone(),
         step,
         None,
-    )?;
+    )
+    .await?;
     let attempt =
         grapt_types::PhysicalAttemptId::new(format!("pat_{}", fixture.app.ids.mint().as_str()))
             .ok_or("attempt")?;

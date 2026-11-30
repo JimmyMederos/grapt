@@ -63,6 +63,11 @@ fn source(
         step,
     )
     .with_mail_owner(mail);
+    let writer = inbox
+        .lock()
+        .map_err(|_| "inbox lock poisoned")?
+        .store()
+        .fencing_token(&grapt_store::AggregateId::Session(session.clone()))?;
     let mut source = ProviderAttemptSource::new(
         Arc::new(opener),
         inbox,
@@ -76,6 +81,7 @@ fn source(
         step,
         "evt_preparation_terminal".parse()?,
         1760000000123,
+        writer,
     ));
     Ok(source)
 }

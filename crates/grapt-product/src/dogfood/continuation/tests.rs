@@ -399,8 +399,8 @@ async fn next_prompt_and_reopen_preserve_prior_user_and_assistant_context() -> R
         &fixture.input,
         "Remember cobalt orchard.",
     )?;
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        Arc::clone(fixture.inbox()?),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds::default()),
@@ -409,6 +409,7 @@ async fn next_prompt_and_reopen_preserve_prior_user_and_assistant_context() -> R
         StepNumber::new(1).ok_or("fixture Step invalid")?,
         None,
     )
+    .await
     .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {

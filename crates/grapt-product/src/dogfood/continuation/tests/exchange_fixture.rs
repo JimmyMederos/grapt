@@ -17,8 +17,8 @@ impl Fixture {
             .ok_or_else(|| "attempt identity was refused".to_owned())?;
         let step = StepNumber::new(1).ok_or_else(|| "step was refused".to_owned())?;
         let owner_artifacts = open_artifacts(&self.artifact_root)?;
-        let mut owner = DurableAttemptOwner::elect_inbox_owned(
-            Arc::clone(self.inbox()?),
+        let mut owner = DurableAttemptOwner::elect_owned(
+            grapt_inbox::InboxGateway::shared(Arc::clone(self.inbox()?)),
             owner_artifacts,
             Arc::new(FixedClock),
             Arc::new(CountingIds::default()),
@@ -27,6 +27,7 @@ impl Fixture {
             step,
             None,
         )
+        .await
         .map_err(|error| error.to_string())?;
         owner
             .commit(DurableFact::AttemptStarted {

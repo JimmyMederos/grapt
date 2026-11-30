@@ -170,8 +170,8 @@ fn a_latest_exchange_past_the_budget_alone_is_refused() -> Result<(), String> {
 async fn an_input_promoted_inside_an_exchange_is_no_window_start() -> Result<(), String> {
     let fixture = Fixture::new("rel10-inside")?;
     fixture.record_exchange().await?;
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        Arc::clone(fixture.inbox()?),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(200_000))),
@@ -180,6 +180,7 @@ async fn an_input_promoted_inside_an_exchange_is_no_window_start() -> Result<(),
         StepNumber::new(2).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {

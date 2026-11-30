@@ -8,6 +8,12 @@ pub(super) struct ContentCapture<'a> {
     pub(super) withheld: u64,
 }
 
+/// Committed content items with their positions, in commit order.
+type CommittedSegment = (
+    Vec<CommittedPosition>,
+    Vec<(EventId, i64, ContentAppendedFact)>,
+);
+
 impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S> {
     /// Captures bytes and appends one content item at the next ordinal.
     ///
@@ -18,7 +24,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
     /// `withheld` counts bytes dropped by a bounded producer before capture.
     /// The artifact boundary cannot observe those bytes; zero means it received
     /// everything. The persisted disposition accounts for both sources of loss.
-    pub(super) fn append_content(
+    pub(super) async fn append_content(
         &mut self,
         kind: ContentKind,
         bytes: &[u8],
@@ -26,9 +32,10 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
         withheld: u64,
     ) -> Result<(), OwnerError> {
         self.append_content_with_identity(kind, bytes, bound, withheld, None)
+            .await
     }
 
-    pub(super) fn append_content_with_identity(
+    pub(super) async fn append_content_with_identity(
         &mut self,
         kind: ContentKind,
         bytes: &[u8],
@@ -45,11 +52,12 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
             }],
             identity,
         )
+        .await
     }
 
     /// A segment holds prose or tool input and at most one opaque replay item. Capture
-    /// artifacts before taking the store lock, then commit the segment once.
-    pub(super) fn append_contents(
+    /// artifacts before the write, then commit the segment once.
+    pub(super) async fn append_contents(
         &mut self,
         inputs: &[ContentCapture<'_>],
         identity: Option<tool_input::Identity>,
@@ -106,7 +114,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
                 reason: "content ordinals are exhausted for this message".into(),
             })?;
         }
-        let positions = self.commit_contents(&prepared, identity.as_ref())?;
+        let (positions, prepared) = self.commit_contents(prepared, identity).await?;
         self.next_ordinal = ordinal;
         for ((_, _, fact), position) in prepared.iter().zip(&positions) {
             self.sink.content_captured(position, fact);
@@ -114,62 +122,54 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
         Ok(())
     }
 
-    fn commit_contents(
-        &self,
-        prepared: &[(EventId, i64, ContentAppendedFact)],
-        identity: Option<&tool_input::Identity>,
-    ) -> Result<Vec<CommittedPosition>, OwnerError> {
-        let lock_span = self.timing_context().map(|mut context| {
-            context.scope.class = grapt_types::timing::TimingClass::Content;
-            context.span(grapt_types::timing::TimingStage::StoreLock)
-        });
-        let mut guard = self.store.lock();
-        drop(lock_span);
-        let writer = self.writer(&guard)?;
-        let tx = if identity.is_some() {
-            guard.governed_transaction()
+    /// Commits the prepared items, with the tool identity when one leads
+    /// them, and hands the items back with their committed positions.
+    async fn commit_contents(
+        &mut self,
+        prepared: Vec<(EventId, i64, ContentAppendedFact)>,
+        identity: Option<tool_input::Identity>,
+    ) -> Result<CommittedSegment, OwnerError> {
+        // A tool identity is an intent; the store refuses one under `Normal`.
+        let durability = if identity.is_some() {
+            Durability::Full
         } else {
-            guard.stream_transaction()
-        }
-        .map_err(|source| OwnerError {
-            reason: source.to_string(),
-        })?;
-        // Both facts precede local tool I/O and have no asynchronous gap.
-        // A refusal of the input must roll its identity back with it.
-        if let Some(identity) = identity {
-            identity.record(&tx, &self.session, writer)?;
-        }
-        let mut positions = Vec::with_capacity(prepared.len());
-        for (id, now, fact) in prepared {
-            let appended = grapt_store::session_message::record_appended(
-                &tx,
-                &self.session,
-                id,
-                writer,
-                *now,
-                fact,
-                &mut [],
-            )
-            .map_err(write)?;
-            let seq = match appended {
-                grapt_store::Appended::Committed { seq }
-                | grapt_store::Appended::Idempotent { seq } => seq,
-            };
-            positions.push(CommittedPosition {
-                event: id.clone(),
-                seq,
-                created_ms: *now,
-            });
-        }
-        tx.commit()
-            .map_err(|source| OwnerError {
-                reason: source.to_string(),
-            })?
-            .discard();
-        Ok(positions)
+            Durability::Normal
+        };
+        let (session, writer) = (self.session.clone(), self.writer);
+        self.commit_write(durability, move |tx| {
+            // Both facts precede local tool I/O and share one transaction.
+            // A refusal of the input must roll its identity back with it.
+            if let Some(identity) = &identity {
+                identity.record(tx, &session, writer)?;
+            }
+            let mut positions = Vec::with_capacity(prepared.len());
+            for (id, now, fact) in &prepared {
+                let appended = grapt_store::session_message::record_appended(
+                    tx,
+                    &session,
+                    id,
+                    writer,
+                    *now,
+                    fact,
+                    &mut [],
+                )
+                .map_err(write)?;
+                let seq = match appended {
+                    grapt_store::Appended::Committed { seq }
+                    | grapt_store::Appended::Idempotent { seq } => seq,
+                };
+                positions.push(CommittedPosition {
+                    event: id.clone(),
+                    seq,
+                    created_ms: *now,
+                });
+            }
+            Ok((positions, prepared))
+        })
+        .await
     }
 
-    pub(super) fn append_usage(
+    pub(super) async fn append_usage(
         &mut self,
         usage: &TokenUsage,
         phase: UsageObservationPhase,
@@ -214,31 +214,20 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
         let fact = UsageObservedFact::new(attempt, observation);
         let id = self.event_id()?;
         let now = self.now_ms();
-        let lock_span = self.timing_context().map(|mut context| {
-            context.scope.class = grapt_types::timing::TimingClass::Usage;
-            context.span(grapt_types::timing::TimingStage::StoreLock)
-        });
-        let mut guard = self.store.lock();
-        drop(lock_span);
-        let writer = self.writer(&guard)?;
-        let tx = guard.stream_transaction().map_err(|source| OwnerError {
-            reason: source.to_string(),
-        })?;
-        grapt_store::session_message::record_observed(
-            &tx,
-            &self.session,
-            &id,
-            writer,
-            now,
-            &fact,
-            &mut [],
-        )
-        .map_err(write)?;
-        tx.commit()
-            .map_err(|source| OwnerError {
-                reason: source.to_string(),
-            })?
-            .discard();
-        Ok(())
+        let (session, writer) = (self.session.clone(), self.writer);
+        self.commit_write(Durability::Normal, move |tx| {
+            grapt_store::session_message::record_observed(
+                tx,
+                &session,
+                &id,
+                writer,
+                now,
+                &fact,
+                &mut [],
+            )
+            .map(drop)
+            .map_err(write)
+        })
+        .await
     }
 }

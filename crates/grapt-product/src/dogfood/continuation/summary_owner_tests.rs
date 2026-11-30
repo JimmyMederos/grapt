@@ -41,6 +41,7 @@ async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() 
         other_items: 0,
         rejection: None,
         rejected_fragments: 0,
+        write_unknown: false,
     };
     owner
         .commit(DurableFact::AttemptStarted {
@@ -133,5 +134,71 @@ async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() 
     let (_, outcome) =
         compaction_call::decode_ended(&serde_json::from_str(&ended).map_err(|e| e.to_string())?)?;
     assert_eq!(outcome, CallEnd::Failed);
+    Ok(())
+}
+
+/// Runs the first commit, then panics: the append is durable, and its answer
+/// cannot say so.
+#[derive(Debug)]
+struct PanicAfterCommit(std::sync::atomic::AtomicBool);
+
+impl grapt_store::commit_executor::CommitExecutor for PanicAfterCommit {
+    fn execute(&self, work: &mut dyn FnMut()) {
+        work();
+        if self.0.swap(false, Ordering::SeqCst) {
+            panic!("injected panic after COMMIT");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_append_with_an_unknown_outcome_leaves_the_summary_owner_spent() -> Result<(), String> {
+    let (continuation, _scratch) = DurableContinuation::empty_for_test("summary-unknown")?;
+    let fixed = Arc::new(Fixed::default());
+    let inbox = continuation.inbox.clone();
+    let mut owner = SummaryOwner {
+        gateway: grapt_inbox::InboxGateway::shared(inbox.clone()),
+        artifacts: continuation.artifacts.clone(),
+        session: continuation.session,
+        ids: fixed.clone(),
+        clock: fixed,
+        compaction: CompactionId::new("summary-unknown").ok_or("compaction")?,
+        step: StepNumber::new(1).ok_or("step")?,
+        text: String::new(),
+        coordinates: None,
+        compaction_states: Vec::new(),
+        tokens: None,
+        other_items: 0,
+        rejection: None,
+        rejected_fragments: 0,
+        write_unknown: false,
+    };
+    let fault = Arc::new(PanicAfterCommit(std::sync::atomic::AtomicBool::new(true)));
+    inbox
+        .lock()
+        .map_err(|_| "inbox lock poisoned")?
+        .store_mut()
+        .install_commit_executor(fault);
+    let started = || DurableFact::AttemptStarted {
+        attempt: grapt_types::PhysicalAttemptId::new("summary-unknown-attempt")
+            .unwrap_or_else(|| panic!("attempt identity")),
+    };
+    assert!(owner.commit(started()).await.is_err());
+    assert!(
+        owner.commit(started()).await.is_err(),
+        "an owner with an unknown append must refuse"
+    );
+    let count: i64 = inbox
+        .lock()
+        .map_err(|_| "inbox lock poisoned")?
+        .store()
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM event WHERE type LIKE 'session.compaction.call.started.%'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    assert_eq!(count, 1);
     Ok(())
 }

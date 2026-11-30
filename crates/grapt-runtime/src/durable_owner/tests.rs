@@ -8,6 +8,7 @@
 
 use super::*;
 use grapt_artifact::FilesystemArtifactStore;
+use grapt_inbox::Inbox;
 use grapt_provider::{AdapterState, BlockOrdinal, FinishReason};
 use grapt_session::{HistoryRow, MessageHistory, StepTerminal};
 use grapt_store::EventStore;
@@ -18,6 +19,7 @@ use grapt_types::{
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 /// A frozen clock. Every durable `created` stamp in these witnesses is this
 /// value, so a changed timestamp is a changed FACT rather than test noise.
@@ -96,7 +98,7 @@ impl CommittedFactSink for RecordingSink {
 
 #[derive(Debug)]
 struct CoordinateSink {
-    store: Arc<Mutex<EventStore>>,
+    store: Arc<Mutex<Inbox>>,
     notices: Vec<(CommittedPosition, serde_json::Value)>,
 }
 
@@ -107,6 +109,7 @@ impl CoordinateSink {
             .try_lock()
             .unwrap_or_else(|_| panic!("publication still holds the commit transaction"));
         let row: (i64, i64, String) = store
+            .store()
             .connection()
             .query_row(
                 "SELECT seq, created, data FROM event WHERE id = ?1",
@@ -151,7 +154,7 @@ async fn reused_normalized_block_numbers_publish_exact_distinct_commits(
         notices: Vec::new(),
     };
     let mut owner = DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -159,7 +162,8 @@ async fn reused_normalized_block_numbers_publish_exact_distinct_commits(
         session(),
         step(1),
         None,
-    )?;
+    )
+    .await?;
     owner
         .commit(DurableFact::AttemptStarted {
             attempt: attempt("pat_reused"),
@@ -203,7 +207,7 @@ async fn one_step_writes_one_message_with_ordered_content_and_one_terminal() {
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -211,7 +215,9 @@ async fn one_step_writes_one_message_with_ordered_content_and_one_terminal() {
         session(),
         step(1),
         None,
-    ) {
+    )
+    .await
+    {
         Ok(owner) => owner,
         Err(error) => panic!("the owner must elect: {error}"),
     };
@@ -281,7 +287,7 @@ async fn replaying_the_durable_log_yields_the_same_history_and_one_terminal() {
     let ids = CountingIds::default();
     {
         let mut owner = match DurableAttemptOwner::elect(
-            Arc::clone(&store),
+            grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
             scratch.artifacts(),
             &clock,
             &ids,
@@ -289,7 +295,9 @@ async fn replaying_the_durable_log_yields_the_same_history_and_one_terminal() {
             session(),
             step(1),
             None,
-        ) {
+        )
+        .await
+        {
             Ok(owner) => owner,
             Err(error) => panic!("the owner must elect: {error}"),
         };
@@ -354,7 +362,7 @@ async fn interrupted_content(closed: bool) {
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -362,7 +370,9 @@ async fn interrupted_content(closed: bool) {
         session(),
         step(1),
         None,
-    ) {
+    )
+    .await
+    {
         Ok(owner) => owner,
         Err(error) => panic!("the owner must elect: {error}"),
     };
@@ -432,7 +442,7 @@ async fn a_second_step_terminal_is_refused_by_the_owner() {
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -440,7 +450,9 @@ async fn a_second_step_terminal_is_refused_by_the_owner() {
         session(),
         step(1),
         None,
-    ) {
+    )
+    .await
+    {
         Ok(owner) => owner,
         Err(error) => panic!("the owner must elect: {error}"),
     };
@@ -489,7 +501,7 @@ async fn a_failure_shaped_finish_cannot_be_written_as_a_step_success() {
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -497,7 +509,9 @@ async fn a_failure_shaped_finish_cannot_be_written_as_a_step_success() {
         session(),
         step(1),
         None,
-    ) {
+    )
+    .await
+    {
         Ok(owner) => owner,
         Err(error) => panic!("the owner must elect: {error}"),
     };
@@ -528,7 +542,7 @@ async fn usage_observations_reach_the_log_with_their_phase_and_absent_fields() {
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -536,7 +550,9 @@ async fn usage_observations_reach_the_log_with_their_phase_and_absent_fields() {
         session(),
         step(1),
         None,
-    ) {
+    )
+    .await
+    {
         Ok(owner) => owner,
         Err(error) => panic!("the owner must elect: {error}"),
     };
@@ -604,7 +620,7 @@ async fn usage_survives_restart_before_terminal_without_duplication() {
     let ids = CountingIds::default();
     {
         let mut owner = match DurableAttemptOwner::elect(
-            Arc::clone(&store),
+            grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
             scratch.artifacts(),
             &clock,
             &ids,
@@ -612,7 +628,9 @@ async fn usage_survives_restart_before_terminal_without_duplication() {
             session(),
             step(1),
             None,
-        ) {
+        )
+        .await
+        {
             Ok(owner) => owner,
             Err(error) => panic!("the owner must elect: {error}"),
         };
@@ -673,7 +691,7 @@ async fn an_empty_block_mints_no_content_item() {
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -681,7 +699,9 @@ async fn an_empty_block_mints_no_content_item() {
         session(),
         step(1),
         None,
-    ) {
+    )
+    .await
+    {
         Ok(owner) => owner,
         Err(error) => panic!("the owner must elect: {error}"),
     };
@@ -711,7 +731,7 @@ async fn attempt_opening_is_replayable_before_content_and_retries_reuse_it() {
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -719,7 +739,9 @@ async fn attempt_opening_is_replayable_before_content_and_retries_reuse_it() {
         session(),
         step(1),
         None,
-    ) {
+    )
+    .await
+    {
         Ok(owner) => owner,
         Err(error) => panic!("the owner must elect: {error}"),
     };
@@ -777,7 +799,7 @@ async fn selected_model_commits_with_opening_before_any_content(
         Some(grapt_types::ModelVariantId::new("high").ok_or("variant")?),
     );
     let mut owner = DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -785,7 +807,8 @@ async fn selected_model_commits_with_opening_before_any_content(
         session(),
         step(1),
         None,
-    )?
+    )
+    .await?
     .with_selection(selection.clone())?;
     drive(
         &mut owner,
@@ -814,7 +837,7 @@ async fn content_before_an_attempt_opens_is_refused() {
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -822,7 +845,9 @@ async fn content_before_an_attempt_opens_is_refused() {
         session(),
         step(1),
         None,
-    ) {
+    )
+    .await
+    {
         Ok(owner) => owner,
         Err(error) => panic!("the owner must elect: {error}"),
     };
@@ -847,7 +872,7 @@ async fn every_committed_fact_is_offered_once_and_a_refused_one_never_is() {
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -855,7 +880,9 @@ async fn every_committed_fact_is_offered_once_and_a_refused_one_never_is() {
         session(),
         step(1),
         None,
-    ) {
+    )
+    .await
+    {
         Ok(owner) => owner,
         Err(error) => panic!("the owner must elect: {error}"),
     };
@@ -893,6 +920,7 @@ async fn every_committed_fact_is_offered_once_and_a_refused_one_never_is() {
     assert_eq!(owner.sink.offered.len(), before);
 }
 
+mod abandoned;
 mod capture;
 mod composition;
 mod resume;

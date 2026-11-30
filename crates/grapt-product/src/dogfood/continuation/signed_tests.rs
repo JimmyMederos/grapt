@@ -21,8 +21,8 @@ async fn signed_exchange_at(fixture: &Fixture, replay: &str, step: u32) -> Resul
         grapt_types::ModelId::new("pc-model").ok_or("model")?,
         None,
     );
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        Arc::clone(fixture.inbox()?),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(u64::from(step - 1) * 100))),
@@ -31,6 +31,7 @@ async fn signed_exchange_at(fixture: &Fixture, replay: &str, step: u32) -> Resul
         StepNumber::new(step).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|error| error.to_string())?
     .with_selection(selection)
     .map_err(|error| error.to_string())?;
@@ -118,8 +119,8 @@ async fn native_text_replaces_only_its_exact_adjacent_rendering_after_restart() 
             grapt_types::ModelId::new("pc-model").ok_or("model")?,
             None,
         );
-        let mut owner = DurableAttemptOwner::elect_inbox_owned(
-            Arc::clone(fixture.inbox()?),
+        let mut owner = DurableAttemptOwner::elect_owned(
+            grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
             open_artifacts(&fixture.artifact_root)?,
             Arc::new(FixedClock),
             Arc::new(CountingIds::default()),
@@ -128,6 +129,7 @@ async fn native_text_replaces_only_its_exact_adjacent_rendering_after_restart() 
             StepNumber::new(1).ok_or("step")?,
             None,
         )
+        .await
         .map_err(|error| error.to_string())?
         .with_selection(selection)
         .map_err(|error| error.to_string())?;
@@ -299,8 +301,8 @@ async fn fork_omits_inherited_thinking_but_keeps_its_own_across_restart() -> Res
         grapt_types::ModelId::new("pc-model").ok_or("model")?,
         None,
     );
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        Arc::clone(fixture.inbox()?),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(2_000_000))),
@@ -309,6 +311,7 @@ async fn fork_omits_inherited_thinking_but_keeps_its_own_across_restart() -> Res
         StepNumber::new(2).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|error| error.to_string())?
     .with_selection(selection)
     .map_err(|error| error.to_string())?;
@@ -381,8 +384,8 @@ async fn pc_signed_history_survives_tool_followup_restart_and_summary_without_si
     assert!(settled.text.contains("provider-replay"));
     assert!(settled.text.contains("arguments") && settled.text.contains("output"));
     assert!(!settled.text.contains("PC_SIGNATURE_NEVER_PROSE"));
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        Arc::clone(fixture.inbox()?),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(100))),
@@ -391,6 +394,7 @@ async fn pc_signed_history_survives_tool_followup_restart_and_summary_without_si
         StepNumber::new(2).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {
@@ -497,8 +501,8 @@ async fn pc_public_hydration_never_reads_or_displays_private_replay_artifacts() 
         Box::new(FixedClock),
     )
     .map_err(|error| error.to_string())?;
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        Arc::clone(&app.inbox),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(Arc::clone(&app.inbox)),
         artifacts,
         Arc::new(FixedClock),
         Arc::new(CountingIds::default()),
@@ -507,6 +511,7 @@ async fn pc_public_hydration_never_reads_or_displays_private_replay_artifacts() 
         StepNumber::new(1).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {

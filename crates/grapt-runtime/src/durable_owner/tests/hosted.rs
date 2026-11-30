@@ -8,7 +8,7 @@ async fn hosted_identity_and_captured_terminal_survive_a_fresh_history_read(
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -16,7 +16,8 @@ async fn hosted_identity_and_captured_terminal_survive_a_fresh_history_read(
         session(),
         step(1),
         None,
-    )?;
+    )
+    .await?;
     let call = ToolCallId::new("hosted-call").ok_or("call")?;
     owner
         .commit(DurableFact::AttemptStarted {
@@ -79,15 +80,15 @@ async fn hosted_identity_and_captured_terminal_survive_a_fresh_history_read(
     Ok(())
 }
 
-#[test]
-fn hosted_output_capture_keeps_its_actual_truncation_disposition(
+#[tokio::test]
+async fn hosted_output_capture_keeps_its_actual_truncation_disposition(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new("hosted-overflow");
     let store = store();
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = DurableAttemptOwner::elect(
-        store,
+        grapt_inbox::InboxGateway::shared(store),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -95,7 +96,8 @@ fn hosted_output_capture_keeps_its_actual_truncation_disposition(
         session(),
         step(1),
         None,
-    )?;
+    )
+    .await?;
     let output =
         owner.capture_hosted_output(&"x".repeat(crate::TOOL_ARTIFACT_MAX_BYTES as usize + 1))?;
     assert_eq!(output.reference().length(), crate::TOOL_ARTIFACT_MAX_BYTES);

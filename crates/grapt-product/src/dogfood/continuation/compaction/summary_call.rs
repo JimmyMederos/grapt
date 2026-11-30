@@ -66,6 +66,7 @@ impl ProductCompactor {
             other_items: 0,
             rejection: None,
             rejected_fragments: 0,
+            write_unknown: false,
         };
         let (owner, report) = match self.call.run(context.clone(), planned, owner).await {
             Ok(ran) => ran,

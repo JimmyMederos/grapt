@@ -9,7 +9,7 @@ async fn an_oversized_block_captures_truncated_rather_than_growing_without_bound
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -17,7 +17,9 @@ async fn an_oversized_block_captures_truncated_rather_than_growing_without_bound
         session(),
         step(1),
         None,
-    ) {
+    )
+    .await
+    {
         Ok(owner) => owner,
         Err(error) => panic!("the owner must elect: {error}"),
     };
@@ -93,7 +95,7 @@ async fn a_block_at_the_public_bound_is_captured_whole() {
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        Arc::clone(&store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -101,7 +103,9 @@ async fn a_block_at_the_public_bound_is_captured_whole() {
         session(),
         step(1),
         None,
-    ) {
+    )
+    .await
+    {
         Ok(owner) => owner,
         Err(error) => panic!("the owner must elect: {error}"),
     };

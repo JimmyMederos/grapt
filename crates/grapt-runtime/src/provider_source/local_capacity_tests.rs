@@ -165,6 +165,7 @@ async fn local_capacity_retained_input_does_not_cross_step_ordinal_generation_or
                         .parse()
                         .unwrap_or_else(|error| panic!("event: {error}")),
                     100,
+                    harness.writer,
                 ));
             }
             "ordinal" => ordinal = 2,

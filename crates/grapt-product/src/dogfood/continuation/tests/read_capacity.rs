@@ -326,6 +326,12 @@ async fn read_capacity_driver_waits_without_an_attempt_then_recovers_same_plan(
     );
     let ids = Arc::new(CountingIds::default());
     let step = StepNumber::new(1).ok_or("step")?;
+    let writer = fixture
+        .inbox()?
+        .lock()
+        .map_err(|_| "inbox lock poisoned")?
+        .store()
+        .fencing_token(&grapt_store::AggregateId::Session(fixture.session.clone()))?;
     let mut source = ProviderAttemptSource::new(
         Arc::new(opener),
         Arc::clone(fixture.inbox()?),
@@ -339,6 +345,7 @@ async fn read_capacity_driver_waits_without_an_attempt_then_recovers_same_plan(
         step,
         "evt_capacity_terminal".parse::<EventId>()?,
         1_788_220_800_000,
+        writer,
     ));
     let held = HeldReaders::new(readers(&fixture)?)?;
     let policy = StepPolicy::new(

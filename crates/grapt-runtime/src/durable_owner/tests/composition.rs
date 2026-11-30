@@ -17,8 +17,8 @@ async fn composed_tool_terminal_notifies_once_only_after_commit(
             "tool-committed"
         });
         let inbox = Arc::new(Mutex::new(Inbox::new(EventStore::open_in_memory()?)?));
-        let inner = DurableAttemptOwner::elect_inbox_owned(
-            Arc::clone(&inbox),
+        let inner = DurableAttemptOwner::elect_owned(
+            grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
             scratch.artifacts(),
             Arc::new(FrozenClock),
             Arc::new(CountingIds::default()),
@@ -26,7 +26,8 @@ async fn composed_tool_terminal_notifies_once_only_after_commit(
             session(),
             step(1),
             None,
-        )?;
+        )
+        .await?;
         let writer = inbox
             .lock()
             .map_err(|_| "poisoned")?
@@ -185,8 +186,8 @@ async fn composed(
     });
     let inbox = Arc::new(Mutex::new(Inbox::new(EventStore::open_in_memory()?)?));
     let captures = Arc::new(AtomicU64::new(0));
-    let mut inner = DurableAttemptOwner::elect_inbox_owned(
-        Arc::clone(&inbox),
+    let mut inner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
         CaptureFault {
             inner: scratch.artifacts(),
             fail: fail_capture,
@@ -198,7 +199,8 @@ async fn composed(
         session(),
         step(1),
         None,
-    )?;
+    )
+    .await?;
     let steps = if fail_capture { 1 } else { 2 };
     for number in 1..=steps {
         inner.begin_step(step(number)).await?;

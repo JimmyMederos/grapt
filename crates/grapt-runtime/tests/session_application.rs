@@ -16,8 +16,8 @@ use grapt_runtime::{
     BoundedProgressSink, BoundedToolInput, BoxFuture, Clock, CompactionError, CoordinatorError,
     EventIds, GovernedToolExecutor, HistoryCursor, HistoryGeneration, HistorySource, LocationError,
     LocationRuntime, LocationServiceMap, Promotion, ProviderReader, RecordingOwner,
-    RuntimeApplication, SessionCoordinator, StepAllowance, StepChain, StepPolicy, ToolCancellation,
-    ToolExecutionTerminal, ToolOutcome, ToolRunner,
+    RuntimeApplication, SessionCoordinator, SessionWriter, StepAllowance, StepChain, StepPolicy,
+    ToolCancellation, ToolExecutionTerminal, ToolOutcome, ToolRunner,
 };
 use grapt_store::{AggregateId, AppendInput, EventStore};
 use grapt_types::{
@@ -117,12 +117,20 @@ impl LocationRuntime for RefusedLocation {
     type Tools = DiscardedTools;
     type Owner = RecordingOwner;
 
-    fn open_chain(
+    async fn open_chain(
         &self,
-        _session: &SessionId,
+        session: &SessionId,
         _promotion: &Promotion,
         cursor: HistoryCursor,
+        gateway: grapt_inbox::InboxGateway,
     ) -> Result<StepChain<Self>, LocationError> {
+        let writer = SessionWriter::elect(gateway, session.clone())
+            .await
+            .map_err(|error| LocationError::Refused {
+                location: "test".to_owned(),
+                session: session.as_str().to_owned(),
+                reason: error.to_string(),
+            })?;
         Ok(StepChain {
             initial_step: StepNumber::new(1).ok_or_else(|| LocationError::Refused {
                 location: "test".to_owned(),
@@ -133,14 +141,107 @@ impl LocationRuntime for RefusedLocation {
             history: FixedHistory(HistoryGeneration::new(cursor.value())),
             tools: Arc::new(DiscardedTools),
             owner: RecordingOwner::new(),
+            writer: writer.writer(),
         })
     }
 }
 
-struct OneLocation(Arc<RefusedLocation>);
+/// Takes the Session writer from another store instance once the drain has
+/// promoted the input, then refuses the chain.
+struct SupersededLocation {
+    database: std::path::PathBuf,
+}
 
-impl LocationServiceMap for OneLocation {
-    type Runtime = RefusedLocation;
+impl LocationRuntime for SupersededLocation {
+    type Attempts = RefusedAttempts;
+    type History = FixedHistory;
+    type Tools = DiscardedTools;
+    type Owner = RecordingOwner;
+
+    fn input_step_limit(
+        &self,
+        session: &SessionId,
+    ) -> Result<Option<std::num::NonZeroU32>, LocationError> {
+        successor_takes(&self.database, session)?;
+        Ok(None)
+    }
+
+    async fn open_chain(
+        &self,
+        session: &SessionId,
+        _promotion: &Promotion,
+        _cursor: HistoryCursor,
+        _gateway: grapt_inbox::InboxGateway,
+    ) -> Result<StepChain<Self>, LocationError> {
+        Err(LocationError::Refused {
+            location: "test".to_owned(),
+            session: session.as_str().to_owned(),
+            reason: "the Location refuses this chain".to_owned(),
+        })
+    }
+}
+
+/// Another store instance on the same database takes the Session writer.
+fn successor_takes(database: &std::path::Path, session: &SessionId) -> Result<(), LocationError> {
+    let refused = |reason: String| LocationError::Refused {
+        location: "test".to_owned(),
+        session: session.as_str().to_owned(),
+        reason,
+    };
+    let mut successor =
+        EventStore::open(database, "test-engine").map_err(|e| refused(e.to_string()))?;
+    successor
+        .elect_writer(&AggregateId::Session(session.clone()))
+        .map_err(|error| refused(error.to_string()))?;
+    Ok(())
+}
+
+/// Opens a chain under its election, after which a successor takes the
+/// Session and the drain's own store instance elects again at a newer epoch.
+struct OvertakenLocation {
+    database: std::path::PathBuf,
+}
+
+impl LocationRuntime for OvertakenLocation {
+    type Attempts = RefusedAttempts;
+    type History = FixedHistory;
+    type Tools = DiscardedTools;
+    type Owner = RecordingOwner;
+
+    async fn open_chain(
+        &self,
+        session: &SessionId,
+        _promotion: &Promotion,
+        cursor: HistoryCursor,
+        gateway: grapt_inbox::InboxGateway,
+    ) -> Result<StepChain<Self>, LocationError> {
+        let refused = |reason: String| LocationError::Refused {
+            location: "test".to_owned(),
+            session: session.as_str().to_owned(),
+            reason,
+        };
+        let chain = SessionWriter::elect(gateway.clone(), session.clone())
+            .await
+            .map_err(|error| refused(error.to_string()))?;
+        successor_takes(&self.database, session)?;
+        SessionWriter::elect(gateway, session.clone())
+            .await
+            .map_err(|error| refused(error.to_string()))?;
+        Ok(StepChain {
+            initial_step: StepNumber::new(1).ok_or_else(|| refused("step one".to_owned()))?,
+            attempts: RefusedAttempts,
+            history: FixedHistory(HistoryGeneration::new(cursor.value())),
+            tools: Arc::new(DiscardedTools),
+            owner: RecordingOwner::new(),
+            writer: chain.writer(),
+        })
+    }
+}
+
+struct OneLocation<L>(Arc<L>);
+
+impl<L: LocationRuntime> LocationServiceMap for OneLocation<L> {
+    type Runtime = L;
 
     fn get(&self, _location: &LocationId) -> Result<Arc<Self::Runtime>, LocationError> {
         Ok(Arc::clone(&self.0))
@@ -265,21 +366,11 @@ fn seed_and_admit(inbox: &Arc<Mutex<Inbox>>, session: &SessionId) {
     }
 }
 
-#[tokio::test]
-async fn public_runtime_application_refusal_opens_zero_provider_streams() {
-    let store = match EventStore::open_in_memory() {
-        Ok(store) => store,
-        Err(error) => panic!("in-memory event store must open: {error}"),
-    };
-    let inbox = match Inbox::new(store) {
-        Ok(inbox) => Arc::new(Mutex::new(inbox)),
-        Err(error) => panic!("inbox must initialize: {error}"),
-    };
-    let session = session();
-    seed_and_admit(&inbox, &session);
-
-    let executor_calls = Arc::new(AtomicUsize::new(0));
-    let locations = Arc::new(OneLocation(Arc::new(RefusedLocation)));
+fn application<L: LocationRuntime>(
+    inbox: &Arc<Mutex<Inbox>>,
+    location: L,
+    executor_calls: &Arc<AtomicUsize>,
+) -> SessionCoordinator<RuntimeApplication<impl LocationServiceMap>> {
     let policy_version = match PolicyVersion::new("public-refusal/1") {
         Some(version) => version,
         None => panic!("policy version must be non-empty"),
@@ -298,18 +389,104 @@ async fn public_runtime_application_refusal_opens_zero_provider_streams() {
         Some(allowance) => allowance,
         None => panic!("step allowance must be positive"),
     };
-    let application = RuntimeApplication::new_governed(
-        Arc::clone(&inbox),
-        locations,
+    SessionCoordinator::new(Arc::new(RuntimeApplication::new_governed(
+        Arc::clone(inbox),
+        Arc::new(OneLocation(Arc::new(location))),
         Arc::new(NeverExecutor {
-            calls: Arc::clone(&executor_calls),
+            calls: Arc::clone(executor_calls),
         }),
         Arc::new(NeverArtifactStore),
         Arc::new(TestIds(AtomicU64::new(0))),
         Arc::new(FixedClock),
         (policy, Some(allowance)),
+    )))
+}
+
+/// A Location that refuses its chain leaves the Session with the writer that
+/// held it: the drain never elects on the Location's behalf.
+#[tokio::test]
+async fn a_refused_chain_keeps_the_successor_writers_epoch() {
+    let directory = match tempfile::tempdir() {
+        Ok(directory) => directory,
+        Err(error) => panic!("temp dir must create: {error}"),
+    };
+    let database = directory.path().join("store.db");
+    let inbox = match EventStore::open(&database, "test-engine").map(Inbox::new) {
+        Ok(Ok(inbox)) => Arc::new(Mutex::new(inbox)),
+        Ok(Err(error)) => panic!("inbox must initialize: {error}"),
+        Err(error) => panic!("file event store must open: {error}"),
+    };
+    let session = session();
+    seed_and_admit(&inbox, &session);
+    let executor_calls = Arc::new(AtomicUsize::new(0));
+    let coordinator = application(&inbox, SupersededLocation { database }, &executor_calls);
+    let result = tokio::time::timeout(Duration::from_secs(5), coordinator.wake(session.clone()));
+    assert!(
+        matches!(result.await, Ok(Err(CoordinatorError::Run { .. }))),
+        "the refused chain must end the wake as a run failure"
     );
-    let coordinator = SessionCoordinator::new(Arc::new(application));
+    // The drain held epoch 1 and the successor took epoch 2; any election
+    // after that would have moved it again.
+    let epoch: i64 = match lock(&inbox).store().connection().query_row(
+        "SELECT epoch FROM aggregate_writer WHERE aggregate_id = ?1",
+        [session.as_str()],
+        |row| row.get(0),
+    ) {
+        Ok(epoch) => epoch,
+        Err(error) => panic!("the Session writer must read back: {error}"),
+    };
+    assert_eq!(epoch, 2);
+}
+
+/// A chain settles under the writer it elected. Once superseded it is fenced,
+/// even though its store instance has since been elected at a newer epoch.
+#[tokio::test]
+async fn a_superseded_chain_cannot_settle_under_a_newer_epoch() {
+    let directory = match tempfile::tempdir() {
+        Ok(directory) => directory,
+        Err(error) => panic!("temp dir must create: {error}"),
+    };
+    let database = directory.path().join("store.db");
+    let inbox = match EventStore::open(&database, "test-engine").map(Inbox::new) {
+        Ok(Ok(inbox)) => Arc::new(Mutex::new(inbox)),
+        Ok(Err(error)) => panic!("inbox must initialize: {error}"),
+        Err(error) => panic!("file event store must open: {error}"),
+    };
+    let session = session();
+    seed_and_admit(&inbox, &session);
+    let executor_calls = Arc::new(AtomicUsize::new(0));
+    let coordinator = application(&inbox, OvertakenLocation { database }, &executor_calls);
+    let result = tokio::time::timeout(Duration::from_secs(5), coordinator.wake(session));
+    assert!(
+        matches!(result.await, Ok(Err(CoordinatorError::Run { .. }))),
+        "the fenced settlement must end the wake as a run failure"
+    );
+    let terminals: i64 = match lock(&inbox).store().connection().query_row(
+        "SELECT COUNT(*) FROM event WHERE type LIKE 'session.step.%'",
+        [],
+        |row| row.get(0),
+    ) {
+        Ok(count) => count,
+        Err(error) => panic!("terminal census must read: {error}"),
+    };
+    assert_eq!(terminals, 0, "a superseded chain wrote a Step terminal");
+}
+
+#[tokio::test]
+async fn public_runtime_application_refusal_opens_zero_provider_streams() {
+    let store = match EventStore::open_in_memory() {
+        Ok(store) => store,
+        Err(error) => panic!("in-memory event store must open: {error}"),
+    };
+    let inbox = match Inbox::new(store) {
+        Ok(inbox) => Arc::new(Mutex::new(inbox)),
+        Err(error) => panic!("inbox must initialize: {error}"),
+    };
+    let session = session();
+    seed_and_admit(&inbox, &session);
+
+    let executor_calls = Arc::new(AtomicUsize::new(0));
+    let coordinator = application(&inbox, RefusedLocation, &executor_calls);
     let result = tokio::time::timeout(Duration::from_secs(5), coordinator.wake(session)).await;
     let error = match result {
         Ok(Err(error)) => error,

@@ -14,8 +14,8 @@ async fn cr_mixed_v1_v2_descriptors_rebuild_after_restart() -> Result<(), String
     fixture.inbox = Some(continuation.inbox.clone());
     fixture.artifacts = Some(continuation.artifacts.clone());
     assert!(continuation.request_input("use the tool", false).is_ok());
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        fixture.inbox()?.clone(),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(fixture.inbox()?.clone()),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(100))),
@@ -24,6 +24,7 @@ async fn cr_mixed_v1_v2_descriptors_rebuild_after_restart() -> Result<(), String
         StepNumber::new(2).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {
@@ -132,8 +133,8 @@ async fn hr_c01_large_output_selection_includes_later_instruction_and_recoverabl
         .map_err(|error: grapt_types::IdError| error.to_string())?;
     let prompt = "Supersede RED with BLUE. Invoice effect UNKNOWN; do not repeat it.";
     promote_test_input(fixture.inbox()?, &fixture.session, &next, prompt)?;
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        fixture.inbox()?.clone(),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(fixture.inbox()?.clone()),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(100))),
@@ -142,6 +143,7 @@ async fn hr_c01_large_output_selection_includes_later_instruction_and_recoverabl
         StepNumber::new(2).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {
@@ -203,8 +205,8 @@ async fn scc_post_compaction_tool_history_survives_new_input_and_restart() -> Re
     for outcome in ["complete", "failed", "missing-failed", "missing-live"] {
         let mut fixture = Fixture::new(outcome)?;
         fixture.record_exchange().await?;
-        let mut owner = DurableAttemptOwner::elect_inbox_owned(
-            fixture.inbox()?.clone(),
+        let mut owner = DurableAttemptOwner::elect_owned(
+            grapt_inbox::InboxGateway::shared(fixture.inbox()?.clone()),
             open_artifacts(&fixture.artifact_root)?,
             Arc::new(FixedClock),
             Arc::new(CountingIds(AtomicU64::new(100))),
@@ -213,6 +215,7 @@ async fn scc_post_compaction_tool_history_survives_new_input_and_restart() -> Re
             StepNumber::new(2).ok_or("step")?,
             None,
         )
+        .await
         .map_err(|error| error.to_string())?;
         owner
             .commit(DurableFact::AttemptStarted {
@@ -365,8 +368,8 @@ async fn scc_review_retained_older_tool_exchange_survives_budget_cut() -> Result
         .parse()
         .map_err(|e: grapt_types::IdError| e.to_string())?;
     promote_test_input(fixture.inbox()?, &fixture.session, &next, "continue work")?;
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        fixture.inbox()?.clone(),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(fixture.inbox()?.clone()),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(100))),
@@ -375,6 +378,7 @@ async fn scc_review_retained_older_tool_exchange_survives_budget_cut() -> Result
         StepNumber::new(2).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|e| e.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {
@@ -445,8 +449,8 @@ async fn scc_summary_selection_keeps_tool_pairs_and_requires_removable_history(
     let settled = continuation.prepare_summary("use the tool", &compaction, 128_000)?;
     assert!(settled.text.contains("fixture output"));
     assert!(settled.text.contains("fixture.txt"));
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        fixture.inbox()?.clone(),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(fixture.inbox()?.clone()),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(100))),
@@ -455,6 +459,7 @@ async fn scc_summary_selection_keeps_tool_pairs_and_requires_removable_history(
         StepNumber::new(2).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {

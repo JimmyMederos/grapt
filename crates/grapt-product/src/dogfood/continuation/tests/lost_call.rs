@@ -67,8 +67,8 @@ impl Fixture {
         let attempt = PhysicalAttemptId::new("pat_d2a_read")
             .ok_or_else(|| "attempt identity was refused".to_owned())?;
         let step = StepNumber::new(1).ok_or_else(|| "step was refused".to_owned())?;
-        let mut owner = DurableAttemptOwner::elect_inbox_owned(
-            Arc::clone(self.inbox()?),
+        let mut owner = DurableAttemptOwner::elect_owned(
+            grapt_inbox::InboxGateway::shared(Arc::clone(self.inbox()?)),
             open_artifacts(&self.artifact_root)?,
             Arc::new(FixedClock),
             Arc::new(CountingIds::default()),
@@ -77,6 +77,7 @@ impl Fixture {
             step,
             None,
         )
+        .await
         .map_err(|error| error.to_string())?;
         owner
             .commit(DurableFact::AttemptStarted { attempt })

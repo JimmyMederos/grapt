@@ -1,4 +1,4 @@
-//! Tool identity and input are one synchronous intent segment.
+//! Tool identity and input are one intent segment.
 use super::*;
 
 pub(super) struct Identity {

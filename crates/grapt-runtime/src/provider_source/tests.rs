@@ -240,6 +240,7 @@ struct Harness {
     source: ProviderAttemptSource<Box<dyn AttemptPlan>>,
     owner: Option<StepSettlementOwner<RecordingOwner>>,
     step: StepNumber,
+    writer: grapt_store::FencedWriter,
 }
 
 impl Harness {
@@ -322,7 +323,12 @@ fn harness_owned(
         ceiling(),
         planner,
     );
-    source.begin_step(StepTerminalHandoff::new(step, terminal_event, created_ms));
+    source.begin_step(StepTerminalHandoff::new(
+        step,
+        terminal_event,
+        created_ms,
+        writer,
+    ));
     let owner = StepSettlementOwner::new(
         recorder,
         grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
@@ -335,6 +341,7 @@ fn harness_owned(
         source,
         owner: Some(owner),
         step,
+        writer,
     }
 }
 
@@ -428,6 +435,7 @@ async fn prepare_without_a_terminal_handoff_fails_closed() {
             Err(error) => panic!("event id must parse: {error}"),
         },
         0,
+        harness.writer,
     ));
     let (harness, report) = run(harness, policy(Duration::from_millis(5))).await;
 

@@ -3,7 +3,7 @@ use grapt_event::session_tool_nested::{self, NestedToolStartedFact};
 use grapt_types::{ToolDefinitionId, ToolSchemaVersion, ToolTerminalArtifact};
 
 impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S> {
-    pub(super) fn append_nested(
+    pub(super) async fn append_nested(
         &mut self,
         parent: &ToolCallId,
         call: &ToolCallId,
@@ -47,33 +47,27 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
         let data = session_tool_nested::encode(&fact);
         let id = self.event_id()?;
         let now = self.now_ms();
-        let mut guard = self.store.lock();
-        let writer = self.writer(&guard)?;
-        let tx = guard.governed_transaction().map_err(|error| OwnerError {
-            reason: error.to_string(),
-        })?;
         let version = grapt_types::EventVersion::new(1).ok_or_else(|| OwnerError {
             reason: "nested event version invalid".into(),
         })?;
-        grapt_store::EventStore::append_within(
-            &tx,
-            grapt_store::AppendInput {
-                id: &id,
-                aggregate: AggregateId::Session(self.session.clone()),
-                writer,
-                kind_name: "session.tool.nested.started",
-                version,
-                created_ms: now,
-                data: &data,
-            },
-            &mut [],
-        )
-        .map_err(write)?;
-        tx.commit()
-            .map_err(|error| OwnerError {
-                reason: error.to_string(),
-            })?
-            .discard();
-        Ok(())
+        let (aggregate, writer) = (AggregateId::Session(self.session.clone()), self.writer);
+        self.commit_write(Durability::Full, move |tx| {
+            grapt_store::EventStore::append_within(
+                tx,
+                grapt_store::AppendInput {
+                    id: &id,
+                    aggregate,
+                    writer,
+                    kind_name: "session.tool.nested.started",
+                    version,
+                    created_ms: now,
+                    data: &data,
+                },
+                &mut [],
+            )
+            .map(drop)
+            .map_err(write)
+        })
+        .await
     }
 }

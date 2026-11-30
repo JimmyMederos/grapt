@@ -23,7 +23,7 @@ use grapt_provider::{
     ProviderFailureClass,
 };
 use grapt_store::{
-    AggregateId, AttemptRecordCeiling, EventStore, GovernedTransaction, ReserveInput,
+    AggregateId, AttemptRecordCeiling, EventStore, FencedWriter, GovernedTransaction, ReserveInput,
     TerminalCoordinates, WriteError,
 };
 use grapt_types::{
@@ -272,7 +272,7 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
     }
 
     /// Reserve the durable receipt and commit the send permit ATOMICALLY under
-    /// the already-elected writer; the receipt names the handoff's exact
+    /// the chain's elected writer; the receipt names the handoff's exact
     /// terminal coordinates, which is what the handoff exists to carry.
     /// All-or-nothing is the load-bearing half — either a receipt reserved AND
     /// permitted, or nothing durable, with no third state to inherit.
@@ -281,7 +281,7 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         attempt: &PhysicalAttemptId,
         step: StepNumber,
         ordinal: u32,
-        terminal: &TerminalCoordinates,
+        (terminal, writer): (&TerminalCoordinates, FencedWriter),
         context: (
             Option<&grapt_types::RequestContextIdentity>,
             Option<grapt_types::request_cache::RequestCacheFingerprint>,
@@ -313,9 +313,6 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         let mut inbox = self.lock_inbox();
         let store = inbox.store_mut();
         let aggregate = AggregateId::Session(self.session.clone());
-        let writer = store
-            .fencing_token(&aggregate)
-            .map_err(|error| format!("no elected Session writer: {error}"))?;
         let permit = RequestSentMarker::new(Timestamp::from_millis(self.clock.now_ms()));
         // ONE caller-owned transaction carries BOTH writes, so a permit refusal
         // rolls the reservation back with it. Split across two transactions the
@@ -580,10 +577,11 @@ impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
             return AttemptPreparation::refused(refusal);
         }
         // 1. The terminal handoff must exist and name THIS Step.
-        let terminal = match &self.terminal {
-            Some(handoff) if handoff.step() == step => {
-                TerminalCoordinates::new(handoff.event().clone(), handoff.created_ms())
-            }
+        let (terminal, writer) = match &self.terminal {
+            Some(handoff) if handoff.step() == step => (
+                TerminalCoordinates::new(handoff.event().clone(), handoff.created_ms()),
+                handoff.writer(),
+            ),
             Some(handoff) => {
                 return AttemptPreparation::refused(AttemptAdmissionRefusal::MissingStepTerminal {
                     detail: format!(
@@ -660,7 +658,7 @@ impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
             &attempt,
             step,
             receipt_ordinal,
-            &terminal,
+            (&terminal, writer),
             (planned.context.as_ref(), opened.cache_fingerprint()),
             (planned.mail.as_ref(), planned.operation_mail.as_ref()),
         ) {

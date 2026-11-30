@@ -32,10 +32,9 @@ async fn seed(
     assert!(count <= 45 && parts <= 45);
     let mut messages = Vec::new();
     let session: SessionId = session.parse()?;
-    let store = Arc::new(Mutex::new(EventStore::open(
-        &root.join("database.sqlite3"),
-        "live-headless1",
-    )?));
+    let gateway = grapt_inbox::InboxGateway::shared(Arc::new(Mutex::new(grapt_inbox::Inbox::new(
+        EventStore::open(&root.join("database.sqlite3"), "live-headless1")?,
+    )?)));
     let artifacts = FilesystemArtifactStore::open(
         root.join("dogfood-artifacts"),
         b"secode-live-headless1-artifacts-v1".to_vec(),
@@ -57,7 +56,7 @@ async fn seed(
             Box::new(SystemClock),
         )?;
         let mut owner = DurableAttemptOwner::elect(
-            store.clone(),
+            gateway.clone(),
             owner_artifacts,
             &clock,
             &ids,
@@ -66,7 +65,8 @@ async fn seed(
             StepNumber::new(100 + 100 * u32::try_from(parts)? + u32::try_from(index)?)
                 .ok_or("step")?,
             None,
-        )?;
+        )
+        .await?;
         owner
             .commit(DurableFact::AttemptStarted {
                 attempt: PhysicalAttemptId::new(format!("pat_api01_{parts}_{index}"))

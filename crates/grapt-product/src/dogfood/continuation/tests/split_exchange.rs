@@ -13,8 +13,8 @@ const ROWS: u32 = MAX_CONTINUATION_ROWS as u32;
 /// One settled Step of `texts` text blocks and then `calls` tiny read calls,
 /// all called before any returns, as one response's parallel calls are.
 async fn exchange(fixture: &Fixture, step: u32, texts: u32, calls: u32) -> Result<(), String> {
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        Arc::clone(fixture.inbox()?),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(u64::from(step) * 100_000))),
@@ -23,6 +23,7 @@ async fn exchange(fixture: &Fixture, step: u32, texts: u32, calls: u32) -> Resul
         StepNumber::new(step).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|e| e.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {

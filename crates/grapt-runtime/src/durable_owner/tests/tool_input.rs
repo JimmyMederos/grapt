@@ -11,11 +11,32 @@ impl grapt_store::commit_executor::CommitExecutor for Commits {
     }
 }
 
+/// Counts every commit on `store` and, when `refuse`, vetoes the first event
+/// insert. The veto lasts while the returned fault is held.
+fn counted_commits(
+    store: &Arc<Mutex<Inbox>>,
+    refuse: bool,
+) -> Result<(Option<commit_fault::CommitFault>, Arc<Commits>), Box<dyn std::error::Error>> {
+    let mut inbox = store.lock().map_err(|_| "store lock poisoned")?;
+    let fault = match refuse {
+        true => Some(commit_fault::CommitFault::install(
+            inbox.store_mut(),
+            rusqlite::hooks::Action::SQLITE_INSERT,
+            "event",
+            0,
+        )?),
+        false => None,
+    };
+    let commits = Arc::new(Commits::default());
+    inbox.store_mut().install_commit_executor(commits.clone());
+    Ok((fault, commits))
+}
+
 /// An owner whose sink reads committed coordinates back from `store`, with
 /// its first attempt open.
 async fn opened<'a>(
     scratch: &Scratch,
-    store: &Arc<Mutex<EventStore>>,
+    store: &Arc<Mutex<Inbox>>,
     clock: &'a FrozenClock,
     ids: &'a CountingIds,
     name: &str,
@@ -28,7 +49,7 @@ async fn opened<'a>(
         notices: Vec::new(),
     };
     let mut owner = DurableAttemptOwner::elect(
-        Arc::clone(store),
+        grapt_inbox::InboxGateway::shared(Arc::clone(store)),
         scratch.artifacts(),
         clock,
         ids,
@@ -36,7 +57,8 @@ async fn opened<'a>(
         session(),
         step(1),
         None,
-    )?;
+    )
+    .await?;
     owner
         .commit(DurableFact::AttemptStarted {
             attempt: attempt(name),
@@ -60,22 +82,7 @@ async fn assert_tool_replay_commit(refuse: bool) -> Result<(), Box<dyn std::erro
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = opened(&scratch, &store, &clock, &ids, "native-tool-replay").await?;
-    let _fault = if refuse {
-        let mut guard = store.lock().map_err(|_| "store lock")?;
-        Some(commit_fault::CommitFault::install(
-            &mut guard,
-            rusqlite::hooks::Action::SQLITE_INSERT,
-            "event",
-            0,
-        )?)
-    } else {
-        None
-    };
-    let commits = Arc::new(Commits::default());
-    store
-        .lock()
-        .map_err(|_| "store lock")?
-        .install_commit_executor(commits.clone());
+    let (_fault, commits) = counted_commits(&store, refuse)?;
     let replay = r#"{"functionCall":{"id":"signed-call","name":"read","args":{}},"thoughtSignature":"synthetic-signature"}"#;
     let input = r#"{"path":"example.txt"}"#;
     let result = owner
@@ -170,7 +177,7 @@ async fn tool_identity_and_input_commit_together_or_neither_is_published(
         let fault = {
             let mut guard = store.lock().map_err(|_| "store lock poisoned")?;
             commit_fault::CommitFault::install(
-                &mut guard,
+                guard.store_mut(),
                 rusqlite::hooks::Action::SQLITE_INSERT,
                 "event",
                 0,
@@ -194,6 +201,7 @@ async fn tool_identity_and_input_commit_together_or_neither_is_published(
         store
             .lock()
             .map_err(|_| "store lock poisoned")?
+            .store_mut()
             .install_commit_executor(commits.clone());
         owner.commit(fact).await?;
         assert_eq!(
@@ -228,7 +236,7 @@ async fn text_and_replay_remain_atomic_when_the_commit_is_vetoed(
         let clock = FrozenClock;
         let ids = CountingIds::default();
         let mut owner = DurableAttemptOwner::elect(
-            Arc::clone(&store),
+            grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
             scratch.artifacts(),
             &clock,
             &ids,
@@ -236,7 +244,8 @@ async fn text_and_replay_remain_atomic_when_the_commit_is_vetoed(
             session(),
             step(1),
             None,
-        )?;
+        )
+        .await?;
         owner
             .commit(DurableFact::AttemptStarted {
                 attempt: attempt("text-replay"),
@@ -244,22 +253,7 @@ async fn text_and_replay_remain_atomic_when_the_commit_is_vetoed(
             .await?;
         owner.commit(text_opened(0)).await?;
         owner.commit(text_delta(0, "cited text")).await?;
-        let _fault = if refuse {
-            let mut guard = store.lock().map_err(|_| "store lock")?;
-            Some(commit_fault::CommitFault::install(
-                &mut guard,
-                rusqlite::hooks::Action::SQLITE_INSERT,
-                "event",
-                0,
-            )?)
-        } else {
-            None
-        };
-        let commits = Arc::new(Commits::default());
-        store
-            .lock()
-            .map_err(|_| "store lock")?
-            .install_commit_executor(commits.clone());
+        let (_fault, commits) = counted_commits(&store, refuse)?;
         let result = owner
             .commit(DurableFact::Fragment {
                 fragment: Box::new(AttemptFragment::TextClosed {
@@ -333,22 +327,7 @@ async fn assert_reasoning_segment(
         .commit(reasoning_delta(block, "reasoning text"))
         .await?;
     let notices_before = owner.sink.notices.len();
-    let _fault = if refuse {
-        let mut guard = store.lock().map_err(|_| "store lock poisoned")?;
-        Some(commit_fault::CommitFault::install(
-            &mut guard,
-            rusqlite::hooks::Action::SQLITE_INSERT,
-            "event",
-            0,
-        )?)
-    } else {
-        None
-    };
-    let commits = Arc::new(Commits::default());
-    store
-        .lock()
-        .map_err(|_| "store lock poisoned")?
-        .install_commit_executor(commits.clone());
+    let (_fault, commits) = counted_commits(&store, refuse)?;
     let result = owner
         .commit(DurableFact::Fragment {
             fragment: Box::new(AttemptFragment::ReasoningClosed {
@@ -366,7 +345,7 @@ async fn assert_reasoning_segment(
             1,
             "invisible reasoning must remain retryable"
         );
-        owner.commit_held()
+        owner.commit_held().await
     };
     assert_eq!(result.is_err(), refuse);
     let contents: Vec<_> = rows(&store)
@@ -404,7 +383,10 @@ async fn a_blocked_checkpoint_cannot_lose_committed_tool_input_owner_state(
     let scratch = Scratch::new("tool-reader-segment");
     std::fs::create_dir_all(&scratch.0)?;
     let path = scratch.0.join("store.db");
-    let store = Arc::new(Mutex::new(EventStore::open(&path, "tool-reader")?));
+    let store = Arc::new(Mutex::new(Inbox::new(EventStore::open(
+        &path,
+        "tool-reader",
+    )?)?));
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = opened(&scratch, &store, &clock, &ids, "tool-reader").await?;
@@ -413,6 +395,7 @@ async fn a_blocked_checkpoint_cannot_lose_committed_tool_input_owner_state(
     store
         .lock()
         .map_err(|_| "store lock poisoned")?
+        .store_mut()
         .connection()
         .busy_timeout(std::time::Duration::ZERO)?;
     let call = ToolCallId::new("reader-call").ok_or("call")?;

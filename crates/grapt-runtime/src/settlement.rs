@@ -278,7 +278,9 @@ impl<O: AttemptOwner> StepSettlementOwner<O> {
                 // The custody this write settles rides back in its answer,
                 // which the writer hands over after COMMIT or ROLLBACK, so a
                 // caller that stops waiting cannot release it before COMMIT.
-                // A panic or failed COMMIT drops it with nothing committed.
+                // A refusal drops it with nothing committed. A panic or a
+                // failed COMMIT answers as outcome unknown: the terminal may
+                // or may not be durable, so nothing here assumes either.
                 match settle_terminal(tx, record, receipts.as_ref(), writer, settled_at) {
                     Ok((appended, settled)) => Ok((appended, settled, receipts)),
                     Err(refusal) => Err((refusal, receipts)),

@@ -22,8 +22,8 @@ async fn record(
         },
         None,
     );
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        Arc::clone(fixture.inbox()?),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(u64::from(step) * 100_000))),
@@ -32,6 +32,7 @@ async fn record(
         StepNumber::new(step).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|error| error.to_string())?
     .with_selection(selection)
     .map_err(|error| error.to_string())?;

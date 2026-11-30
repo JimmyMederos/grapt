@@ -434,15 +434,29 @@ pub struct StepTerminalHandoff {
     step: StepNumber,
     event: grapt_types::EventId,
     created_ms: i64,
+    writer: grapt_store::FencedWriter,
 }
 
 impl StepTerminalHandoff {
-    pub fn new(step: StepNumber, event: grapt_types::EventId, created_ms: i64) -> Self {
+    pub fn new(
+        step: StepNumber,
+        event: grapt_types::EventId,
+        created_ms: i64,
+        writer: grapt_store::FencedWriter,
+    ) -> Self {
         Self {
             step,
             event,
             created_ms,
+            writer,
         }
+    }
+
+    /// The chain's elected writer. Receipts reserve under it, so a chain
+    /// another writer superseded is fenced rather than writing under the
+    /// newer epoch.
+    pub fn writer(&self) -> grapt_store::FencedWriter {
+        self.writer
     }
 
     pub fn step(&self) -> StepNumber {

@@ -8,17 +8,19 @@ use grapt_store::gateway::GatewayConfig;
 
 use super::*;
 
-/// Holds the next commit until the witness releases it.
+/// Holds the first commit until the witness releases it; later commits pass.
 #[derive(Debug)]
 struct CommitGate {
-    entered: Mutex<mpsc::Sender<()>>,
-    release: Mutex<mpsc::Receiver<()>>,
+    once: Mutex<Option<(mpsc::SyncSender<()>, mpsc::Receiver<()>)>>,
 }
 
 impl CommitExecutor for CommitGate {
     fn execute(&self, work: &mut dyn FnMut()) {
-        let _entered = self.entered.lock().map(|entered| entered.send(()));
-        let _released = self.release.lock().map(|release| release.recv());
+        let gate = self.once.lock().ok().and_then(|mut once| once.take());
+        if let Some((entered, release)) = gate {
+            let _entered = entered.send(());
+            let _released = release.recv();
+        }
         work();
     }
 }
@@ -45,11 +47,10 @@ async fn a_dropped_terminal_caller_keeps_receipt_custody_until_commit() {
         Ok(gateway) => gateway,
         Err(error) => panic!("the inbox gateway must start: {error}"),
     };
-    let (entered, entered_rx) = mpsc::channel();
-    let (release, release_rx) = mpsc::channel();
+    let (entered, entered_rx) = mpsc::sync_channel(1);
+    let (release, release_rx) = mpsc::sync_channel(1);
     let gate = Arc::new(CommitGate {
-        entered: Mutex::new(entered),
-        release: Mutex::new(release_rx),
+        once: Mutex::new(Some((entered, release_rx))),
     });
     let installed = Arc::clone(&gate) as Arc<dyn CommitExecutor>;
     if let Err(error) = gateway
@@ -99,7 +100,10 @@ async fn a_dropped_terminal_caller_keeps_receipt_custody_until_commit() {
         other => panic!("the terminal never reached COMMIT: {other:?}"),
     }
     caller.abort();
-    let _dropped = caller.await;
+    match caller.await {
+        Err(error) if error.is_cancelled() => {}
+        other => panic!("the caller must still be waiting on COMMIT: {other:?}"),
+    }
     assert!(
         custody.upgrade().is_some(),
         "receipt custody was released before the terminal's COMMIT"

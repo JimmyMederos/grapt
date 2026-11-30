@@ -55,7 +55,7 @@
 //!   an injected sink and nothing else; a bounded lossy fanout is the event
 //!   feed's business, downstream of this lane.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use grapt_artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
 use grapt_event::session_message::{
@@ -66,10 +66,11 @@ use grapt_event::session_step_ended::StepEndedFact;
 use grapt_event::session_step_failed::StepFailedFact;
 use grapt_event::session_tool_terminal::ToolTerminalFact;
 use grapt_event::AggregateId;
-use grapt_inbox::Inbox;
+use grapt_inbox::InboxGateway;
 use grapt_provider::{AttemptFragment, NormalizedFinish, TokenUsage};
 use grapt_session::CommittedPosition;
-use grapt_store::{EventStore, FencedWriter, WriteError};
+use grapt_store::gateway::{Durability, WriteFailure};
+use grapt_store::{EventStore, FencedWriter, GovernedTransaction, WriteError};
 use grapt_types::{
     AttemptUsage, CaptureDisposition, ClockAuthority, ContentKind, ContentOrdinal, EventId,
     IdAuthority, MessageId, NormalizedContentItem, PhysicalAttemptId, StepNumber, ToolCallId,
@@ -77,6 +78,7 @@ use grapt_types::{
 };
 
 use crate::owner::{AttemptOwner, DurableFact, Observation, OwnerError, ToolOutcome};
+use crate::session_writer::{SessionWriter, SessionWriterError};
 
 /// The hard pre-allocation bound on ONE text or reasoning block's capture.
 ///
@@ -109,12 +111,8 @@ pub const MAX_HELD_REASONING_BLOCKS: usize = 16;
 pub enum DurableOwnerError {
     #[error("the identity authority produced an unusable {what} token")]
     Identity { what: &'static str },
-    #[error("could not elect a writer for session {session}: {source}")]
-    Election {
-        session: String,
-        #[source]
-        source: WriteError,
-    },
+    #[error(transparent)]
+    Election(#[from] SessionWriterError),
 }
 
 /// Where a committed fact is offered after its transaction commits.
@@ -189,15 +187,15 @@ impl HeldReasoning {
 /// The production owner.
 ///
 /// Generic over the artifact store because [`ArtifactStore::capture`] is
-/// generic and therefore not object-safe. The event store is shared behind a
-/// `Mutex` because the inbox and the drain hold the same store; the guard is
-/// taken and released inside one synchronous helper, so it physically cannot
-/// reach an `.await`.
+/// generic and therefore not object-safe. Every write goes through the inbox
+/// gateway under the Session writer elected before the chain opened, so no
+/// store borrow or lock is ever held by this owner across an `.await`.
 #[derive(Debug)]
 pub struct DurableAttemptOwner<'a, A: ArtifactStore + Send, S: CommittedFactSink> {
     timing: Option<Arc<dyn grapt_types::timing::TimingObserver>>,
     selection: Option<grapt_event::session_message::AssistantSelection>,
-    store: DurableStore,
+    gateway: InboxGateway,
+    writer: FencedWriter,
     artifacts: A,
     clock: ClockCustody<'a>,
     ids: IdCustody<'a>,
@@ -235,16 +233,22 @@ pub struct DurableAttemptOwner<'a, A: ArtifactStore + Send, S: CommittedFactSink
     held: Vec<HeldReasoning>,
     /// The bytes `held` carries, replay included.
     held_bytes: u64,
+    /// Whether the last write's outcome is known. It is unknown while the
+    /// write awaits its answer, forever if its caller stopped waiting, and
+    /// after an answer that cannot rule out a COMMIT. Past that point the
+    /// owner's view of the Step is not known to match the store.
+    write: WriteState,
     /// On a RESUMED Step, the one attempt the continuation authority named.
     /// `None` on a fresh Step, where any first attempt is legitimate because
     /// nothing was continued.
     continuation: Option<PhysicalAttemptId>,
 }
 
-#[derive(Debug)]
-enum DurableStore {
-    Event(Arc<Mutex<EventStore>>),
-    Inbox(Arc<Mutex<Inbox>>),
+/// Where the owner's last write stands. See [`DurableAttemptOwner::write`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteState {
+    Known,
+    Unknown,
 }
 
 enum ClockCustody<'a> {
@@ -287,54 +291,18 @@ impl IdCustody<'_> {
     }
 }
 
-enum DurableStoreGuard<'a> {
-    Event(std::sync::MutexGuard<'a, EventStore>),
-    Inbox(std::sync::MutexGuard<'a, Inbox>),
-}
-
-impl std::ops::Deref for DurableStoreGuard<'_> {
-    type Target = EventStore;
-
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Event(guard) => guard,
-            Self::Inbox(guard) => guard.store(),
-        }
-    }
-}
-
-impl std::ops::DerefMut for DurableStoreGuard<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        match self {
-            Self::Event(guard) => guard,
-            Self::Inbox(guard) => guard.store_mut(),
-        }
-    }
-}
-
-impl DurableStore {
-    fn lock(&self) -> DurableStoreGuard<'_> {
-        match self {
-            Self::Event(store) => DurableStoreGuard::Event(lock_event(store)),
-            Self::Inbox(inbox) => DurableStoreGuard::Inbox(match inbox.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            }),
-        }
-    }
-}
-
 impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, A, S> {
-    /// Constructs the owner and ELECTS its writer.
+    /// Elects the Session writer through `gateway`, then constructs the owner
+    /// with borrowed authorities.
     ///
-    /// Election happens here rather than lazily on first commit because it is
-    /// an ownership act: a Step that cannot own its aggregate must fail before
-    /// a provider stream opens, not after it has produced output nobody can
-    /// store. There is deliberately no zero-argument constructor — a durable
-    /// owner that forgot its authorities does not compile.
+    /// Election happens before the first commit because it is an ownership
+    /// act: a Step that cannot own its aggregate must fail before a provider
+    /// stream opens, not after it has produced output nobody can store. There
+    /// is deliberately no zero-argument constructor — a durable owner that
+    /// forgot its authorities does not compile.
     #[allow(clippy::too_many_arguments)]
-    pub fn elect(
-        store: Arc<Mutex<EventStore>>,
+    pub async fn elect(
+        gateway: InboxGateway,
         artifacts: A,
         clock: &'a (dyn ClockAuthority + Send + Sync),
         ids: &'a (dyn IdAuthority + Send + Sync),
@@ -343,41 +311,31 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
         step: StepNumber,
         resume: Option<ResumedMessage>,
     ) -> Result<Self, DurableOwnerError> {
-        Self::elect_over(
-            DurableStore::Event(store),
+        let writer = SessionWriter::elect(gateway, session).await?;
+        Ok(Self::adopt_with(
+            writer,
             artifacts,
             ClockCustody::Borrowed(clock),
             IdCustody::Borrowed(ids),
             sink,
-            session,
             step,
             resume,
-        )
+        ))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn elect_over(
-        store: DurableStore,
+    fn adopt_with(
+        writer: SessionWriter,
         artifacts: A,
         clock: ClockCustody<'a>,
         ids: IdCustody<'a>,
         sink: S,
-        session: grapt_types::SessionId,
         step: StepNumber,
         resume: Option<ResumedMessage>,
-    ) -> Result<Self, DurableOwnerError> {
-        let aggregate = AggregateId::Session(session.clone());
-        {
-            let mut guard = store.lock();
-            guard
-                .elect_writer(&aggregate)
-                .map_err(|source| DurableOwnerError::Election {
-                    session: session.as_str().to_owned(),
-                    source,
-                })?;
-        }
-        Ok(Self {
-            store,
+    ) -> Self {
+        let (gateway, session, writer) = writer.into_parts();
+        Self {
+            gateway,
+            writer,
             selection: None,
             timing: None,
             artifacts,
@@ -405,7 +363,8 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
             retryable_failure: false,
             held: Vec::new(),
             held_bytes: 0,
-        })
+            write: WriteState::Known,
+        }
     }
 
     /// The most bytes one open block has held. See [`Self::peak_block_bytes`]'s
@@ -479,15 +438,87 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
         self.clock.authority().now().as_millis()
     }
 
-    fn writer(&self, store: &EventStore) -> Result<FencedWriter, OwnerError> {
-        store
-            .fencing_token(&AggregateId::Session(self.session.clone()))
-            .map_err(|source| OwnerError {
-                reason: source.to_string(),
-            })
+    /// Refuses every call once a write's outcome is unknown: abandoned before
+    /// its answer, or answered without ruling out a COMMIT. Continuing could
+    /// repeat a write that did commit, such as a second opening for the same
+    /// Step, or build on one that did not.
+    fn usable(&self) -> Result<(), OwnerError> {
+        if self.write == WriteState::Unknown {
+            return Err(OwnerError {
+                reason: format!(
+                    "step {} has a write whose outcome is unknown; \
+                     this owner cannot continue the Step",
+                    self.step.value()
+                ),
+            });
+        }
+        Ok(())
     }
 
-    fn open_message(&mut self, attempt: &PhysicalAttemptId) -> Result<(), OwnerError> {
+    /// Commits `work` through the gateway under `durability`: `Full` for the
+    /// Step's own facts and tool intents, `Normal` for streaming content,
+    /// block openings and usage. This lane has no feed owner, so the
+    /// committed notices take their named lossy disposition here.
+    async fn commit_write<R, F>(&mut self, durability: Durability, work: F) -> Result<R, OwnerError>
+    where
+        F: FnOnce(&GovernedTransaction<'_>) -> Result<R, OwnerError> + Send + 'static,
+        R: Send + 'static,
+    {
+        self.usable()?;
+        self.write = WriteState::Unknown;
+        let answer = match durability {
+            Durability::Full => self.gateway.write_full(work).await,
+            Durability::Normal => self.gateway.write_normal(work).await,
+        };
+        let committed = match answer {
+            Ok(committed) => committed,
+            Err(WriteFailure::Refused(error)) => {
+                self.write = WriteState::Known;
+                return Err(error);
+            }
+            Err(WriteFailure::Gateway(error)) => {
+                if error.nothing_committed() {
+                    self.write = WriteState::Known;
+                }
+                return Err(OwnerError {
+                    reason: error.to_string(),
+                });
+            }
+        };
+        self.write = WriteState::Known;
+        committed.notices.discard();
+        Ok(committed.value)
+    }
+
+    /// Admits `attempt`, committing the Step's opening on its first attempt.
+    async fn start_attempt(&mut self, attempt: &PhysicalAttemptId) -> Result<(), OwnerError> {
+        // A resumed Step admits exactly the attempt its continuation
+        // authority named. Accepting whatever arrived — as an earlier
+        // revision did — meant the Step's message silently continued
+        // under a second physical attempt, with the swap recorded
+        // nowhere: durable history showed one message and gave no way
+        // to tell which attempt produced which half of it.
+        if let Some(authorized) = &self.continuation {
+            if attempt != authorized {
+                return Err(OwnerError {
+                    reason: format!(
+                        "step {} was resumed for attempt {}, but attempt {} started; \
+                         a continuation is authorized for ONE attempt",
+                        self.step.value(),
+                        authorized.as_str(),
+                        attempt.as_str()
+                    ),
+                });
+            }
+        }
+        self.open_message(attempt).await?;
+        self.attempt = Some(attempt.clone());
+        self.attempt_visible = false;
+        self.retryable_failure = false;
+        Ok(())
+    }
+
+    async fn open_message(&mut self, attempt: &PhysicalAttemptId) -> Result<(), OwnerError> {
         if self.message.is_some() {
             return Ok(());
         }
@@ -499,34 +530,27 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
             Some(selection) => opening.with_selection(selection.clone()),
             None => opening,
         };
-        {
-            let mut guard = self.store.lock();
-            let writer = self.writer(&guard)?;
-            let tx = guard.governed_transaction().map_err(|source| OwnerError {
-                reason: source.to_string(),
-            })?;
+        let (session, writer, now) = (self.session.clone(), self.writer, self.now_ms());
+        self.commit_write(Durability::Full, move |tx| {
             grapt_store::session_message::record_opened(
-                &tx,
-                &self.session,
+                tx,
+                &session,
                 &id,
                 writer,
-                self.now_ms(),
+                now,
                 &opening,
                 &mut [],
             )
-            .map_err(write)?;
-            tx.commit()
-                .map_err(|source| OwnerError {
-                    reason: source.to_string(),
-                })?
-                .discard();
-        }
+            .map(drop)
+            .map_err(write)
+        })
+        .await?;
         // Publication and retry reuse can see this identity only after commit.
         self.message = Some(message);
         Ok(())
     }
 
-    fn append_tool_terminal(
+    async fn append_tool_terminal(
         &mut self,
         call: &ToolCallId,
         outcome: &ToolOutcome,
@@ -541,28 +565,21 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
         };
         let fact = ToolTerminalFact::new(attempt, call.clone(), outcome.clone());
         let id = self.event_id()?;
-        let now = self.now_ms();
-        let mut guard = self.store.lock();
-        let writer = self.writer(&guard)?;
-        let tx = guard.governed_transaction().map_err(|source| OwnerError {
-            reason: source.to_string(),
-        })?;
-        grapt_store::tool_terminal::record(&tx, &self.session, &id, writer, now, &fact, &mut [])
-            .map_err(write)?;
-        tx.commit()
-            .map_err(|source| OwnerError {
-                reason: source.to_string(),
-            })?
-            .discard();
-        Ok(())
+        let (session, writer, now) = (self.session.clone(), self.writer, self.now_ms());
+        self.commit_write(Durability::Full, move |tx| {
+            grapt_store::tool_terminal::record(tx, &session, &id, writer, now, &fact, &mut [])
+                .map(drop)
+                .map_err(write)
+        })
+        .await
     }
 
     /// Commit the held reasoning and close every open block, so no observed
     /// byte is left behind the Step terminal.
-    fn drain_pending(&mut self) -> Result<(), OwnerError> {
-        let mut first_failure = self.commit_held().err();
-        while let Some((block, _)) = self.blocks.first() {
-            if let Err(error) = self.close_block(*block) {
+    async fn drain_pending(&mut self) -> Result<(), OwnerError> {
+        let mut first_failure = self.commit_held().await.err();
+        while let Some(block) = self.blocks.first().map(|(block, _)| *block) {
+            if let Err(error) = self.close_block(block).await {
                 first_failure.get_or_insert(error);
             }
         }
@@ -578,7 +595,7 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
     /// place a second terminal can still be prevented. A fold that refuses one
     /// proves the log is readable; an owner that refuses one keeps the log
     /// clean.
-    fn settle(&mut self, terminal: Terminal) -> Result<(), OwnerError> {
+    async fn settle(&mut self, terminal: Terminal) -> Result<(), OwnerError> {
         if self.settled {
             return Err(OwnerError {
                 reason: format!(
@@ -590,7 +607,7 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
         // Cancellation can arrive between deltas and the provider's close.
         // Capture those already observed bytes before committing the terminal,
         // so reconnecting cannot erase output the user saw while streaming.
-        let capture_failure = self.drain_pending().err();
+        let capture_failure = self.drain_pending().await.err();
         let terminal = if capture_failure.is_some() {
             Terminal::Failed(
                 StepFailedFact::new(
@@ -605,45 +622,20 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
             terminal
         };
         let id = self.event_id()?;
-        let now = self.now_ms();
-        {
-            let mut guard = self.store.lock();
-            let writer = self.writer(&guard)?;
-            let tx = guard.governed_transaction().map_err(|source| OwnerError {
-                reason: source.to_string(),
-            })?;
+        let (session, writer, now) = (self.session.clone(), self.writer, self.now_ms());
+        self.commit_write(Durability::Full, move |tx| {
             match &terminal {
                 Terminal::Ended(fact) => {
-                    grapt_store::step_ended::record(
-                        &tx,
-                        &self.session,
-                        &id,
-                        writer,
-                        now,
-                        fact,
-                        &mut [],
-                    )
-                    .map_err(write)?;
+                    grapt_store::step_ended::record(tx, &session, &id, writer, now, fact, &mut [])
                 }
                 Terminal::Failed(fact) => {
-                    grapt_store::step_failed::record(
-                        &tx,
-                        &self.session,
-                        &id,
-                        writer,
-                        now,
-                        fact,
-                        &mut [],
-                    )
-                    .map_err(write)?;
+                    grapt_store::step_failed::record(tx, &session, &id, writer, now, fact, &mut [])
                 }
             }
-            tx.commit()
-                .map_err(|source| OwnerError {
-                    reason: source.to_string(),
-                })?
-                .discard();
-        }
+            .map(drop)
+            .map_err(write)
+        })
+        .await?;
         self.settled = true;
         match capture_failure {
             Some(error) => Err(error),
@@ -653,12 +645,33 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
 }
 
 impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'static, A, S> {
-    /// Production composition with owned authorities and the one Inbox-owned
-    /// store. Owning the adapters lets a Location return this owner without a
-    /// self-borrow escaping `open_chain`.
+    /// Production composition: owned authorities and the Session writer the
+    /// drain elected before it opened the chain. Owning the adapters lets a
+    /// Location return this owner without a self-borrow escaping `open_chain`.
+    pub fn adopt(
+        writer: SessionWriter,
+        artifacts: A,
+        clock: Arc<dyn ClockAuthority + Send + Sync>,
+        ids: Arc<dyn IdAuthority + Send + Sync>,
+        sink: S,
+        step: StepNumber,
+        resume: Option<ResumedMessage>,
+    ) -> Self {
+        Self::adopt_with(
+            writer,
+            artifacts,
+            ClockCustody::Owned(clock),
+            IdCustody::Owned(ids),
+            sink,
+            step,
+            resume,
+        )
+    }
+
+    /// [`Self::elect`] with owned authorities.
     #[allow(clippy::too_many_arguments)]
-    pub fn elect_inbox_owned(
-        inbox: Arc<Mutex<Inbox>>,
+    pub async fn elect_owned(
+        gateway: InboxGateway,
         artifacts: A,
         clock: Arc<dyn ClockAuthority + Send + Sync>,
         ids: Arc<dyn IdAuthority + Send + Sync>,
@@ -667,16 +680,10 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'static,
         step: StepNumber,
         resume: Option<ResumedMessage>,
     ) -> Result<Self, DurableOwnerError> {
-        Self::elect_over(
-            DurableStore::Inbox(inbox),
-            artifacts,
-            ClockCustody::Owned(clock),
-            IdCustody::Owned(ids),
-            sink,
-            session,
-            step,
-            resume,
-        )
+        let writer = SessionWriter::elect(gateway, session).await?;
+        Ok(Self::adopt(
+            writer, artifacts, clock, ids, sink, step, resume,
+        ))
     }
 }
 
@@ -700,6 +707,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
     }
 
     async fn begin_step(&mut self, step: StepNumber) -> Result<(), OwnerError> {
+        self.usable()?;
         if step == self.step {
             return Ok(());
         }
@@ -726,7 +734,8 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
     }
 
     async fn prepare_step_terminal(&mut self) -> Result<(), OwnerError> {
-        self.drain_pending()
+        self.usable()?;
+        self.drain_pending().await
     }
 
     fn step_terminal_committed(
@@ -757,6 +766,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
     }
 
     async fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
+        self.usable()?;
         if self.settled
             && !matches!(
                 fact,
@@ -768,32 +778,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
             });
         }
         match &fact {
-            DurableFact::AttemptStarted { attempt } => {
-                // A resumed Step admits exactly the attempt its continuation
-                // authority named. Accepting whatever arrived — as an earlier
-                // revision did — meant the Step's message silently continued
-                // under a second physical attempt, with the swap recorded
-                // nowhere: durable history showed one message and gave no way
-                // to tell which attempt produced which half of it.
-                if let Some(authorized) = &self.continuation {
-                    if attempt != authorized {
-                        return Err(OwnerError {
-                            reason: format!(
-                                "step {} was resumed for attempt {}, but attempt {} started; \
-                                 a continuation is authorized for ONE attempt",
-                                self.step.value(),
-                                authorized.as_str(),
-                                attempt.as_str()
-                            ),
-                        });
-                    }
-                }
-                self.open_message(attempt)?;
-                self.attempt = Some(attempt.clone());
-                self.attempt_visible = false;
-                self.retryable_failure = false;
-                Ok(())
-            }
+            DurableFact::AttemptStarted { attempt } => self.start_attempt(attempt).await,
             DurableFact::Fragment { fragment } => {
                 let stage = match fragment.as_ref() {
                     AttemptFragment::TextDelta { .. } => {
@@ -812,7 +797,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
                 }
                 self.attempt_visible |= fragment.is_visible_output();
                 self.retryable_failure |= fragment.may_retry();
-                self.apply_fragment(fragment)
+                self.apply_fragment(fragment).await
             }
             DurableFact::NestedToolCalled {
                 parent,
@@ -820,8 +805,10 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
                 tool,
                 catalog,
                 input,
-            } => self.append_nested(parent, call, tool, catalog, input),
-            DurableFact::ToolTerminal { call, outcome } => self.append_tool_terminal(call, outcome),
+            } => self.append_nested(parent, call, tool, catalog, input).await,
+            DurableFact::ToolTerminal { call, outcome } => {
+                self.append_tool_terminal(call, outcome).await
+            }
             // Attempt terminals belong to the operational attempt receipt, not
             // to the Session's transcript.
             DurableFact::AttemptEnded { .. } => Ok(()),
@@ -854,6 +841,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
                     }
                 };
                 self.settle(Terminal::Ended(StepEndedFact::new(self.step, completion)))
+                    .await
             }
             DurableFact::StepFailed { failure } => {
                 // The detail is in hand HERE and the durable fact drops it, so
@@ -865,7 +853,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
                             reason: source.to_string(),
                         }
                     })?;
-                self.settle(Terminal::Failed(fact))
+                self.settle(Terminal::Failed(fact)).await
             }
         }
         .map(|()| {
@@ -885,19 +873,6 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
 fn write(source: WriteError) -> OwnerError {
     OwnerError {
         reason: source.to_string(),
-    }
-}
-
-/// Takes the store lock, recovering a poisoned one.
-///
-/// A poisoned mutex means another thread panicked while holding it. The store
-/// itself is transaction-protected — an aborted transaction rolled back — so
-/// the DATA is not in doubt, and refusing every subsequent commit because a
-/// sibling panicked would turn one failure into a permanently dead Session.
-fn lock_event(store: &Arc<Mutex<EventStore>>) -> std::sync::MutexGuard<'_, EventStore> {
-    match store.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
     }
 }
 

@@ -68,8 +68,8 @@ pub(super) async fn step_owner(
     fixture: &Fixture,
     step: u32,
 ) -> Result<DurableAttemptOwner<'static, FilesystemArtifactStore, NoLiveSubscribers>, String> {
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        Arc::clone(fixture.inbox()?),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(u64::from(step) * 100_000))),
@@ -78,6 +78,7 @@ pub(super) async fn step_owner(
         StepNumber::new(step).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|e| e.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {
@@ -662,8 +663,8 @@ async fn swr_d1_history_lists_with_a_cursor_and_refuses_foreign_calls() -> Resul
             .session
     };
     let foreign = ToolCallId::new("call_from_another_session").ok_or("call")?;
-    let mut other = DurableAttemptOwner::elect_inbox_owned(
-        fixture.inbox()?.clone(),
+    let mut other = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(fixture.inbox()?.clone()),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(0x7300_0000))),
@@ -672,6 +673,7 @@ async fn swr_d1_history_lists_with_a_cursor_and_refuses_foreign_calls() -> Resul
         StepNumber::new(1).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|error| format!("other owner election: {error}"))?;
     other
         .commit(DurableFact::AttemptStarted {

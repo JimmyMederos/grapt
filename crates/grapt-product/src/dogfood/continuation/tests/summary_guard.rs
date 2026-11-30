@@ -9,8 +9,8 @@ use crate::dogfood::continuation::summarization::{
 
 /// Commit one assistant text Step to the fixture's Session.
 async fn text_step(fixture: &Fixture, step: u32, text: String) -> Result<(), String> {
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        fixture.inbox()?.clone(),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(fixture.inbox()?.clone()),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(100 * u64::from(step)))),
@@ -19,6 +19,7 @@ async fn text_step(fixture: &Fixture, step: u32, text: String) -> Result<(), Str
         StepNumber::new(step).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {

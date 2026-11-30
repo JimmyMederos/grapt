@@ -191,8 +191,9 @@ async fn run_step(
             None => panic!("the witness store is on disk"),
         }
     };
-    let opened = match EventStore::open(&store, "df0-test") {
-        Ok(store) => Arc::new(Mutex::new(store)),
+    let opened = match EventStore::open(&store, "df0-test").map(Inbox::new) {
+        Ok(Ok(inbox)) => Arc::new(Mutex::new(inbox)),
+        Ok(Err(error)) => panic!("the owner's inbox must open: {error}"),
         Err(error) => panic!("the owner's store handle must open: {error}"),
     };
     let attempt = match PhysicalAttemptId::new("pat_1") {
@@ -204,7 +205,7 @@ async fn run_step(
         None => panic!("1 is a positive step number"),
     };
     let mut owner = match DurableAttemptOwner::elect(
-        opened,
+        grapt_inbox::InboxGateway::shared(opened),
         scratch.artifacts(),
         clock,
         ids,
@@ -212,7 +213,9 @@ async fn run_step(
         session.clone(),
         step,
         None,
-    ) {
+    )
+    .await
+    {
         Ok(owner) => owner,
         Err(error) => panic!("the owner must elect: {error}"),
     };

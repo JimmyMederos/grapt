@@ -57,7 +57,7 @@ impl Checkpointed {
 
 impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S> {
     /// Checkpoint the open text block `block` when its cadence says so.
-    pub(super) fn checkpoint_if_due(&mut self, block: u32) -> Result<(), OwnerError> {
+    pub(super) async fn checkpoint_if_due(&mut self, block: u32) -> Result<(), OwnerError> {
         let now = self.now_ms();
         let Some((_, open)) = self
             .blocks
@@ -94,28 +94,21 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
         let fact =
             ContentCheckpointedFact::new(attempt, message, block, captured.reference().clone());
         let id = self.event_id()?;
-        {
-            let mut guard = self.store.lock();
-            let writer = self.writer(&guard)?;
-            let tx = guard.stream_transaction().map_err(|source| OwnerError {
-                reason: source.to_string(),
-            })?;
+        let (session, writer) = (self.session.clone(), self.writer);
+        self.commit_write(Durability::Normal, move |tx| {
             grapt_store::session_message::record_checkpointed(
-                &tx,
-                &self.session,
+                tx,
+                &session,
                 &id,
                 writer,
                 now,
                 &fact,
                 &mut [],
             )
-            .map_err(write)?;
-            tx.commit()
-                .map_err(|source| OwnerError {
-                    reason: source.to_string(),
-                })?
-                .discard();
-        }
+            .map(drop)
+            .map_err(write)
+        })
+        .await?;
         if let Some((_, open)) = self.blocks.iter_mut().find(|(held, _)| *held == block) {
             open.checkpoint = Checkpointed {
                 bytes: held,

@@ -38,6 +38,11 @@ pub(super) struct SummaryOwner {
     /// Stop a malformed response that keeps emitting after rejection, while
     /// allowing its already-following usage and terminal fragments to settle.
     pub rejected_fragments: u16,
+    /// Set while an append's outcome is unknown: awaiting its answer, forever
+    /// if its caller stopped waiting, and after an answer that cannot rule out
+    /// a COMMIT. Every later call refuses: repeating that append could record
+    /// the call twice.
+    pub write_unknown: bool,
 }
 
 impl SummaryOwner {
@@ -53,7 +58,11 @@ impl SummaryOwner {
         }
     }
 
-    async fn append(&self, kind: &'static str, data: serde_json::Value) -> Result<(), OwnerError> {
+    async fn append(
+        &mut self,
+        kind: &'static str,
+        data: serde_json::Value,
+    ) -> Result<(), OwnerError> {
         let id: EventId = format!("evt_{}", self.ids.mint().as_str())
             .parse()
             .map_err(|error| OwnerError {
@@ -64,7 +73,9 @@ impl SummaryOwner {
         })?;
         let session = self.session.clone();
         let created_ms = self.clock.now().as_millis();
-        self.gateway
+        self.write_unknown = true;
+        let answer = self
+            .gateway
             .exclusive(move |inbox| {
                 let aggregate = grapt_store::AggregateId::Session(session);
                 let writer = inbox
@@ -89,12 +100,21 @@ impl SummaryOwner {
                 notices.discard();
                 Ok(())
             })
-            .await
-            .map_err(owner_error)?
+            .await;
+        match answer {
+            Ok(appended) => {
+                self.write_unknown = false;
+                appended
+            }
+            Err(error) => {
+                self.write_unknown = !error.nothing_committed();
+                Err(owner_error(error))
+            }
+        }
     }
 
     async fn usage(
-        &self,
+        &mut self,
         usage: &TokenUsage,
         phase: UsageObservationPhase,
     ) -> Result<(), OwnerError> {
@@ -123,15 +143,12 @@ impl SummaryOwner {
         .await
     }
 
-    async fn end(&self, outcome: CallEnd) -> Result<(), OwnerError> {
+    async fn end(&mut self, outcome: CallEnd) -> Result<(), OwnerError> {
         let coordinates = self.coordinates.as_ref().ok_or_else(|| OwnerError {
             reason: "summary terminal precedes its attempt".to_owned(),
         })?;
-        self.append(
-            "session.compaction.call.ended",
-            compaction_call::encode_ended(coordinates, outcome),
-        )
-        .await
+        let ended = compaction_call::encode_ended(coordinates, outcome);
+        self.append("session.compaction.call.ended", ended).await
     }
 
     /// Folds one streamed fragment into the summary, draining a rejected
@@ -234,6 +251,11 @@ impl AttemptOwner for SummaryOwner {
     }
 
     async fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
+        if self.write_unknown {
+            return Err(owner_error(
+                "summary call has an append whose outcome is unknown",
+            ));
+        }
         match fact {
             DurableFact::AttemptStarted { attempt } => {
                 if self.coordinates.is_some() {

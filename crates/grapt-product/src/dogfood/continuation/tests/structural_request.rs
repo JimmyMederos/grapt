@@ -63,8 +63,8 @@ async fn a_structural_refusal_hands_the_compactor_the_request_last_sent() -> Res
 
 /// A settled response of one text block, `text`, at `step`.
 async fn answer(fixture: &Fixture, step: u32, text: &str) -> Result<(), String> {
-    let mut owner = DurableAttemptOwner::elect_inbox_owned(
-        Arc::clone(fixture.inbox()?),
+    let mut owner = DurableAttemptOwner::elect_owned(
+        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(u64::from(step) * 100_000))),
@@ -73,6 +73,7 @@ async fn answer(fixture: &Fixture, step: u32, text: &str) -> Result<(), String> 
         StepNumber::new(step).ok_or("step")?,
         None,
     )
+    .await
     .map_err(|e| e.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {
