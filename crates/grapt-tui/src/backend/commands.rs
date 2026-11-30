@@ -8,6 +8,7 @@ use grapt_client::{
     view, Client, Connection,
 };
 mod export;
+pub(super) mod inspection;
 pub(super) mod mcp;
 mod permissions;
 mod plugin;
@@ -47,6 +48,8 @@ pub struct Completion {
     pub prepared_files: Vec<grapt_api::u3a::PromptInputFileAttachmentDto>,
     /// The service accepted the prompt this command expanded to.
     pub sent: bool,
+    /// The read the command lane runs before this completion settles.
+    pub read: Option<inspection::Read>,
 }
 impl Completion {
     pub(super) fn new(text: &str) -> Self {
@@ -60,6 +63,7 @@ impl Completion {
             prepared_prompt: None,
             prepared_files: Vec::new(),
             sent: false,
+            read: None,
         }
     }
     /// A queued session selection may follow the command before publication.
@@ -302,21 +306,17 @@ fn dispatch_normalized<C: Connection>(
     let command = text.trim();
     let mut done = Completion::new(text);
     match parsed {
-        Parsed::Export => export::execute(
-            client,
-            argument(text, "/export").unwrap_or_default(),
-            &mut done,
-        ),
+        Parsed::Export => match export::plan(client, argument(text, "/export").unwrap_or_default())
+        {
+            Ok(target) => done.read = Some(inspection::Read::Export(target)),
+            Err(error) => export::refused(&mut done, &error),
+        },
         Parsed::Commands => list_commands(client, &mut done),
         Parsed::Help => {
             done.view = Some(View::Text(help_lines()));
             done.consume = true;
         }
-        Parsed::Status => {
-            client.refresh_status();
-            done.view = Some(View::Status);
-            done.consume = true;
-        }
+        Parsed::Status => done.read = Some(inspection::Read::Status),
         Parsed::Model => {
             selection::model(
                 client,
@@ -346,8 +346,13 @@ fn dispatch_normalized<C: Connection>(
                 &mut done,
             );
         }
-        Parsed::Diff => inspect_diff(client, command, &mut done),
-        Parsed::Context => inspect_context(client, command, &mut done),
+        Parsed::Diff if command == "/diff" => done.read = Some(inspection::Read::Diff),
+        Parsed::Diff => done.notice = "Use /diff to inspect the current workspace.".into(),
+        Parsed::Context if command == "/context" => done.read = Some(inspection::Read::Context),
+        Parsed::Context => {
+            done.notice =
+                "Use /context to inspect last-captured instructions; no disk refresh.".into();
+        }
         Parsed::Init => prepare_init(client, command, &mut done),
         Parsed::Plugin => {
             plugin::run(client, text, &mut done);
@@ -381,30 +386,6 @@ fn dispatch_normalized<C: Connection>(
     }
     done.session = client.selected().cloned();
     Some(done)
-}
-
-fn inspect_diff<C: Connection>(client: &mut Client<C>, command: &str, done: &mut Completion) {
-    if command == "/diff" {
-        client.refresh_workspace_diff();
-        done.view = Some(View::Text(view::workspace_diff_lines(client, 120)));
-        done.consume = true;
-    } else {
-        done.notice = "Use /diff to inspect the current workspace.".into();
-    }
-}
-
-fn inspect_context<C: Connection>(client: &mut Client<C>, command: &str, done: &mut Completion) {
-    if command != "/context" {
-        done.notice = "Use /context to inspect last-captured instructions; no disk refresh.".into();
-    } else {
-        match client.instruction_context() {
-            Ok(lines) => {
-                done.view = Some(View::Text(lines));
-                done.consume = true;
-            }
-            Err(error) => done.notice = error.to_string(),
-        }
-    }
 }
 
 fn prepare_init<C: Connection>(client: &Client<C>, command: &str, done: &mut Completion) {

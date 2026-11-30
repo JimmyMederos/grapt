@@ -401,6 +401,60 @@ fn a_followup_sent_on_the_lane_leaves_the_loop_live_until_it_is_accepted() -> Re
 }
 
 #[test]
+fn a_slash_read_held_at_the_service_leaves_the_loop_live_until_it_settles() -> Result {
+    let fixture = Fixture::ready()?;
+    fixture.gate.hold(Operation::WorkspaceDiff)?;
+    let diff = fixture.command(Command::Submit("/diff".into()))?;
+    until(|| fixture.gate.waiting(Operation::WorkspaceDiff))?;
+    // The loop takes and publishes a frame while the service holds the read.
+    fixture.frame(FramePoll::Gap)?;
+    fixture.take_until(|update| update.connection.stream_gap)?;
+    fixture.gate.release();
+    let update =
+        fixture.take_until(|update| update.outcomes.iter().any(|settled| settled.id == diff))?;
+    assert!(update.outcomes.iter().any(|settled| settled.id == diff
+        && matches!(&settled.outcome, Outcome::Command(done) if done.consume)));
+    Ok(())
+}
+
+#[test]
+fn an_export_held_when_quit_is_acknowledged_reads_and_writes_nothing_more() -> Result {
+    let fixture = Fixture::ready()?;
+    {
+        // More history than one export page holds, so the export has a
+        // continuation still to read when the quit arrives.
+        let mut source = fixture.source.lock().map_err(|_| "source lock")?;
+        for turn in 0..110 {
+            source.run_turn(
+                &fixture.session,
+                "earlier request",
+                &format!("reply {turn}"),
+            );
+            while !matches!(source.poll_frame()?, FramePoll::Idle) {}
+        }
+    }
+    let private = crate::test_support::Profile::new()?;
+    let path = private.0.join("after-quit.json");
+    fixture.gate.hold(Operation::MessageList)?;
+    let export = fixture.command(Command::Submit(format!(
+        "/export json \"{}\"",
+        path.display()
+    )))?;
+    until(|| fixture.gate.waiting(Operation::MessageList))?;
+    let pages = fixture.gate.calls(Operation::MessageList)?;
+    fixture.barrier()?;
+    fixture.gate.release();
+    let update =
+        fixture.take_until(|update| update.outcomes.iter().any(|settled| settled.id == export))?;
+    assert!(update.outcomes.iter().any(|settled| settled.id == export
+        && matches!(&settled.outcome, Outcome::Command(done)
+            if !done.consume && done.notice.contains("Closing"))));
+    assert_eq!(fixture.gate.calls(Operation::MessageList)?, pages);
+    assert!(!path.exists(), "the export was written after the quit");
+    Ok(())
+}
+
+#[test]
 fn frames_that_change_no_view_still_free_a_parked_prompt() -> Result {
     let fixture = Fixture::ready()?;
     let inputs = || -> Result<usize> {

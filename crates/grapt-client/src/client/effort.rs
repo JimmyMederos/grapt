@@ -52,7 +52,13 @@ impl<C: Connection> Client<C> {
     ) -> Result<(), ClientError> {
         self.model = None;
         let bytes = self.ingest(Operation::SessionGet, Some(session), None, None, None, None)?;
-        let selected = crate::wire::decode_session_model(&bytes)?;
+        self.install_session_model(&bytes)
+    }
+
+    /// Adopt the model a Session read names, as the catalog offers it, or
+    /// the default when it names none.
+    pub(super) fn install_session_model(&mut self, bytes: &[u8]) -> Result<(), ClientError> {
+        let selected = crate::wire::decode_session_model(bytes)?;
         self.model = selected
             .map(|model| {
                 self.models

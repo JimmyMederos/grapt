@@ -14,6 +14,8 @@ pub(super) struct Dispatch {
     pub notice: String,
     pub navigation: Option<Navigation>,
     pub models: Option<Vec<grapt_client::wire::ModelRow>>,
+    /// A command whose read the command lane runs before it settles.
+    pub inspection: Option<commands::Completion>,
 }
 
 struct OperatorCommand {
@@ -95,6 +97,7 @@ impl Submissions {
             notice: "Preparing launch permissions; draft kept".into(),
             navigation: None,
             models: None,
+            inspection: None,
         };
         if self.preparing() {
             return dispatched;
@@ -124,6 +127,12 @@ impl Submissions {
                 commands::execute(client, &text)
             };
             if let Some(mut done) = done {
+                if done.read.is_some() {
+                    self.image_result = rejected(image, origin);
+                    dispatched.notice = "Reading from the service; draft kept".into();
+                    dispatched.inspection = Some(done);
+                    return dispatched;
+                }
                 if let Some(prompt) = done.prepared_prompt.take() {
                     if image && self.images_blocked(client) {
                         done.notice = image_conflict();
@@ -566,14 +575,22 @@ impl Submissions {
         Some(self.delivered(client, delivered).0)
     }
 
-    /// Settle a composer command's staged prompt as a submission would: how
-    /// a test runs a command to its end without the lane. A prompt held for
-    /// its launch permissions leaves the command unsent.
+    /// Settle a composer command's read or staged prompt as the command lane
+    /// would: how a test runs a command to its end without the lane. A
+    /// prompt held for its launch permissions leaves the command unsent.
     #[cfg(test)]
     pub fn send_staged<C: Connection>(
         client: &mut Client<C>,
         mut done: commands::Completion,
     ) -> Option<commands::Completion> {
+        if done.read.is_some() {
+            let first = commands::inspection::begin(client, done);
+            return Some(super::step::run(
+                client,
+                first,
+                |inspection, client, result| inspection.advance(client, result),
+            ));
+        }
         let Some(prompt) = done.prepared_prompt.take() else {
             return Some(done);
         };

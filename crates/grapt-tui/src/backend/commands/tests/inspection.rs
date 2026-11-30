@@ -75,3 +75,52 @@ fn only_prompts_and_valid_init_leave_the_reading_window() {
         assert!(submits_prompt(text), "{text}");
     }
 }
+
+#[test]
+fn a_status_or_diff_answer_read_after_the_session_moved_is_not_kept() -> TestResult {
+    use crate::backend::step::Turn;
+    for (command, last) in [
+        ("/status", Operation::ProviderList),
+        ("/diff", Operation::WorkspaceDiff),
+    ] {
+        let mut client = prepared(true)?;
+        let done = execute(&mut client, command).ok_or("inspection")?;
+        let Turn::Step(inspection, mut next) =
+            crate::backend::commands::inspection::begin(&mut client, done)
+        else {
+            return Err("the inspection settled before reading".into());
+        };
+        let result = loop {
+            let call = match next {
+                Ok(grapt_client::Accepted::Next(call)) => call,
+                Ok(grapt_client::Accepted::Done(done)) => break Ok(done),
+                Err(error) => break Err(error),
+            };
+            let response = client.peer_mut().call(&call.request);
+            if call.request.operation() == last {
+                // Another Session is selected before the answer is applied.
+                client.create_session()?;
+                let kept = format!("{:?}{:?}", client.status_account(), client.workspace_diff());
+                let result = client.accept(call, response);
+                let now = format!("{:?}{:?}", client.status_account(), client.workspace_diff());
+                assert_eq!(kept, now, "{command} kept an answer for another Session");
+                next = result;
+            } else {
+                next = client.accept(call, response);
+            }
+        };
+        assert!(
+            result.is_err(),
+            "{command} settled for a Session no longer selected"
+        );
+        let Turn::Settle(done) = inspection.advance(&client, result) else {
+            return Err("the inspection read on".into());
+        };
+        assert!(
+            !done.consume && done.notice.contains("Session changed"),
+            "{}",
+            done.notice
+        );
+    }
+    Ok(())
+}

@@ -12,7 +12,7 @@ fn status_waits_for_held_commands_without_replacing_the_catalog_reader() -> Resu
     client.enable_commands();
     client.advance_commands();
     client.connection.blocked = true;
-    client.refresh_status();
+    let _status = client.prepare_status()?;
     let starts = client.connection.catalog_starts;
     for _ in 0..8 {
         client.advance_catalog();
@@ -84,7 +84,7 @@ fn saved_session_startup_defers_optional_git_until_status_and_failure_keeps_choi
     assert!(client.ready_to_chat());
     assert_eq!(client.model(), model.as_ref());
     // The ordinary status flow opts in to metadata; idle startup never does.
-    client.refresh_status();
+    let _status = client.prepare_status()?;
     client.advance_catalog();
     let request = client
         .connection
@@ -119,7 +119,7 @@ fn project_switch_cancels_optional_metadata_and_drops_session_coordinate() -> Re
     for _ in 0..6 {
         client.advance_catalog();
     }
-    client.refresh_status();
+    let _status = client.prepare_status()?;
     client.advance_catalog();
     assert_eq!(
         client

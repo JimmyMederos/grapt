@@ -7,7 +7,10 @@
 //! was sent on: an answer from a revoked attachment is never applied.
 use super::{
     closing::Holders,
-    commands,
+    commands::{
+        self,
+        inspection::{self, Inspection},
+    },
     delivery::{self, Delivery, Draft, Followup, Retry, Submitted},
     forms,
     reads::Reads,
@@ -66,6 +69,7 @@ enum Job {
     Manage(CommandId, sessions::Manage),
     Form(CommandId, Box<forms::Flow>),
     Grant(CommandId, commands::Withdrawal),
+    Inspect(CommandId, Box<Inspection>),
     Draft(Box<Draft>),
     Deliver(Box<delivery::Flow>),
     Retry(Box<Retry>),
@@ -316,6 +320,22 @@ impl Lane {
         self.drive((client, reads), job, first, Fence::default());
     }
 
+    /// Run the read a composer command was planned with, then settle it.
+    pub(super) fn inspect(
+        &mut self,
+        (client, reads): (&mut Client<Bridge>, &mut Reads),
+        id: CommandId,
+        done: commands::Completion,
+    ) {
+        match inspection::begin(client, done) {
+            Turn::Step(inspection, call) => {
+                let job = Job::Inspect(id, Box::new(inspection));
+                self.drive((client, reads), job, call, Fence::default());
+            }
+            Turn::Settle(done) => self.completion(id, done),
+        }
+    }
+
     /// Create the Session a prompt's draft needs, if it has none yet.
     pub(super) fn draft(
         &mut self,
@@ -413,7 +433,11 @@ impl Lane {
         // stays unsent rather than trust it.
         let interrupted = bridge.stream_interruptions() != interruptions;
         let checking = matches!(&job, Job::Deliver(flow) if flow.checking());
-        if current && interrupted && checking {
+        // A read whose result only the closing UI would show is stopped:
+        // its answer is not applied and nothing it would write is written.
+        if current && fence.closing && matches!(job, Job::Inspect(..)) {
+            self.drive((client, reads), job, Err(closing_read()), fence);
+        } else if current && interrupted && checking {
             self.drive((client, reads), job, Err(stream_interrupted()), fence);
         } else if current {
             // An answer on the live attachment counts toward its read health,
@@ -486,6 +510,9 @@ impl Lane {
                         return self.form(id, flow.closed());
                     }
                     Err(ClientError::InvalidInput("Closing; not sent"))
+                }
+                Ok(Accepted::Next(_)) if fence.closing && matches!(job, Job::Inspect(..)) => {
+                    Err(closing_read())
                 }
                 Ok(Accepted::Next(call)) => match (
                     client.peer_mut().stream_interruptions(),
@@ -615,6 +642,12 @@ impl Lane {
                 Turn::Step(withdrawal, next) => return Some((Job::Grant(id, withdrawal), next)),
                 Turn::Settle(done) => self.completion(id, done),
             },
+            Job::Inspect(id, inspection) => match inspection.advance(client, done) {
+                Turn::Step(inspection, next) => {
+                    return Some((Job::Inspect(id, Box::new(inspection)), next))
+                }
+                Turn::Settle(done) => self.completion(id, done),
+            },
             Job::Draft(draft) => self.submitted.drafts.push(draft.settle(done)),
             Job::Deliver(flow) => match flow.advance(client, done) {
                 Turn::Step(flow, next) => return Some((Job::Deliver(Box::new(flow)), next)),
@@ -660,6 +693,11 @@ fn stream_interrupted() -> ClientError {
     ClientError::InvalidInput(
         "Live updates were interrupted while the prompt was checked; draft kept, send it again",
     )
+}
+
+/// An inspection a quit overtook.
+fn closing_read() -> ClientError {
+    ClientError::InvalidInput("Closing; the read was stopped")
 }
 
 /// The failure every step of a command on a revoked attachment reports.

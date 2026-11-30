@@ -3,10 +3,7 @@
 //! another connection and hands the answer to [`Client::accept`], which
 //! applies it and returns the command's next step or what it settled.
 //! Nothing a step would change is applied before its answer is accepted.
-use super::{
-    offloop, Client, ClientError, Connection, Operation, Page, SessionSearch, WireRequest,
-};
-use crate::transport::{TransportError, WireResponse};
+use super::{Client, ClientError, Connection, Operation, Page, SessionSearch, WireRequest};
 use crate::wire::{PermissionWireId, SessionWireId};
 
 /// One step of a command: send `request`, then hand its answer to
@@ -14,8 +11,8 @@ use crate::wire::{PermissionWireId, SessionWireId};
 #[derive(Debug)]
 pub struct PreparedCall {
     pub request: WireRequest,
-    operation: Operation,
-    step: Step,
+    pub(super) operation: Operation,
+    pub(super) step: Step,
 }
 
 impl PreparedCall {
@@ -51,6 +48,14 @@ pub(super) enum Step {
     Created(SessionWireId),
     /// The created Session's subagent model, read before it is entered.
     CreatedSubagents(SessionWireId),
+    /// `/status`: the Session's model, then the provider account.
+    StatusModel(SessionWireId),
+    /// The account read, and the Session selected when `/status` began.
+    StatusAccount(Option<SessionWireId>, crate::wire::ProviderWireId),
+    /// The diff read, and the Session selected when `/diff` began.
+    WorkspaceDiff(Option<SessionWireId>),
+    Context(SessionWireId),
+    Export(Box<super::session_export::Reading>),
 }
 
 /// A permission reply: the ask its acknowledgement settles.
@@ -158,6 +163,10 @@ pub enum Done {
     /// An exact retry took effect, and whether it may clear the composer
     /// that asked for it.
     Retried(bool),
+    /// The selected Session's last-captured instructions.
+    Context(Vec<String>),
+    /// A Session's complete history, read for export.
+    Exported(Box<super::session_export::SessionExport>),
 }
 
 /// How a step addresses the service.
@@ -207,58 +216,5 @@ impl<C: Connection> Client<C> {
             operation,
             step,
         })
-    }
-
-    /// Apply a step's answer: the command's next step, or what it settled.
-    /// An answer from a service refused since the step was built is not
-    /// applied.
-    pub fn accept(
-        &mut self,
-        call: PreparedCall,
-        response: Result<WireResponse, TransportError>,
-    ) -> Result<Accepted, ClientError> {
-        self.refused()?;
-        let PreparedCall {
-            operation, step, ..
-        } = call;
-        let answer = response
-            .map_err(ClientError::from)
-            .and_then(|response| self.accept_response(operation, response));
-        if answer.is_ok() && offloop::acknowledges(operation) {
-            self.acknowledged = self.acknowledged.wrapping_add(1);
-        }
-        match step {
-            Step::Reply(reply) => self.accept_reply(reply, answer),
-            Step::Open(open) => self.accept_open(*open, answer),
-            Step::Browse(browse) => self.accept_browse(browse, answer),
-            Step::Agent(agent) => answer.map(|_| self.chose_agent(agent)),
-            Step::Model(model) => answer.map(|_| self.chose_model(*model)),
-            Step::Search => self.accept_search(answer),
-            Step::Rename => answer.map(|_| Accepted::Done(Done::Applied)),
-            Step::Delete(session) => answer.map(|_| {
-                self.forget_session(&session);
-                Accepted::Done(Done::Applied)
-            }),
-            Step::Sessions => self
-                .accept_sessions(&answer?)
-                .map(|()| Accepted::Done(Done::Applied)),
-            Step::Form(form) => self.accept_form(form, answer),
-            Step::Revoke(revoke) => self.accept_revoke(revoke, answer),
-            Step::Grants(session) => Ok(self.accept_grants(session, answer)),
-            Step::Permissions => {
-                self.accept_permissions(answer?)?;
-                // An older periodic snapshot must not undo this fresher read.
-                self.acknowledged = self.acknowledged.wrapping_add(1);
-                Ok(Accepted::Done(Done::Applied))
-            }
-            Step::SessionForms(session, hints) => {
-                self.accept_forms_refresh(&session, hints, answer)
-            }
-            Step::Prompt(prompt) => self.accept_prompt(*prompt, answer),
-            Step::Confirm(confirm) => self.accept_confirm(*confirm, answer),
-            Step::Create => self.accept_create(answer),
-            Step::Created(session) => self.accept_created(&session, answer),
-            Step::CreatedSubagents(session) => self.accept_created_subagents(&session, answer),
-        }
     }
 }

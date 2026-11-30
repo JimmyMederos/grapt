@@ -551,21 +551,19 @@ fn uncertain_image_retry_settles_only_the_original_images_after_an_edited_enter(
     assert!(!images.settle(ticket, result));
     assert_eq!(client.peer_mut().prompts, ["original"]);
     for command in ["/status", "/new"] {
-        submit_image_now(
+        let dispatched = submit_image_now(
             &mut submissions,
             &mut client,
             images.submission(command.into())?,
             CommandId::TEST,
         );
         images.sent(CommandId::TEST);
-        assert!(
-            submissions
-                .command
-                .take()
-                .map(|(_, done)| done)
-                .ok_or("read-only command")?
-                .consume
-        );
+        // A read settles on the lane; any other command in the holder.
+        let done = match dispatched.inspection {
+            Some(done) => Submissions::send_staged(&mut client, done),
+            None => submissions.command.take().map(|(_, done)| done),
+        };
+        assert!(done.ok_or("read-only command")?.consume);
         let (ticket, result) = submissions
             .image_result
             .take()

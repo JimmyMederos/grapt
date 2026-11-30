@@ -1,19 +1,30 @@
 //! Native composer commands share the selected-session client.
+use super::prepared::{Accepted, Done, PreparedCall, Route, Step};
 use super::*;
 
 impl<C: Connection> Client<C> {
-    /// Inspect the selected Session's last capture; never refresh instructions from disk.
-    pub fn instruction_context(&mut self) -> Result<Vec<String>, ClientError> {
+    /// Inspect the selected Session's last capture as a prepared step; never
+    /// refresh instructions from disk. Settles as [`Done::Context`].
+    pub fn prepare_instruction_context(&mut self) -> Result<PreparedCall, ClientError> {
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
-        let bytes = self.ingest(
-            Operation::InstructionInspect,
-            Some(&session),
-            None,
-            None,
-            None,
-            None,
-        )?;
-        Ok(crate::wire::decode_instruction_context(&bytes)?)
+        let route = Route::new(Operation::InstructionInspect, Some(&session));
+        self.prepare_call(Step::Context(session.clone()), route)
+    }
+
+    /// The capture belongs to the Session it was read for: refused if the
+    /// selection has moved since.
+    pub(super) fn accept_context(
+        &mut self,
+        session: &SessionWireId,
+        answer: Result<Vec<u8>, ClientError>,
+    ) -> Result<Accepted, ClientError> {
+        let lines = crate::wire::decode_instruction_context(&answer?)?;
+        if self.selected.as_ref() != Some(session) {
+            return Err(ClientError::InvalidInput(
+                "The Session changed before its context was read; run /context again.",
+            ));
+        }
+        Ok(Accepted::Done(Done::Context(lines)))
     }
 
     /// Save the selected Session name; picker refresh is a separate read.

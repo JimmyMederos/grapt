@@ -1,13 +1,13 @@
 // Copyright 2023-2026 SpaceXAI. Licensed under Apache-2.0.
 // Modified by Grapt: public DTO pages, JSON, bounded output and no-overwrite publication.
 use super::Completion;
-use grapt_client::{wire::Spelled, Client, Connection};
+use grapt_client::{client::SessionExport, wire::Spelled, Client, Connection};
 use std::path::PathBuf;
 
 mod file;
 mod markdown;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Format {
     Markdown,
     Json,
@@ -21,17 +21,16 @@ impl Format {
     }
 }
 
-pub(super) fn execute<C: Connection>(client: &mut Client<C>, args: &str, done: &mut Completion) {
-    match save(client, args) {
-        Ok(path) => {
-            done.consume = true;
-            done.notice = format!("Session exported to {}", path.display());
-        }
-        Err(error) => done.notice = format!("Export refused: {error}"),
-    }
+/// Where an export is written, settled before its history is read.
+#[derive(Debug)]
+pub struct Target {
+    format: Format,
+    path: PathBuf,
 }
 
-fn save<C: Connection>(client: &mut Client<C>, args: &str) -> Result<PathBuf, String> {
+/// Plan `/export [markdown|json] [path]` for the selected Session: refused
+/// before anything is read when the arguments or the path will not do.
+pub(super) fn plan<C: Connection>(client: &Client<C>, args: &str) -> Result<Target, String> {
     let args = args.trim();
     let (format, path) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
     let format = match format {
@@ -72,7 +71,23 @@ fn save<C: Connection>(client: &mut Client<C>, args: &str) -> Result<PathBuf, St
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.to_string()),
     }
-    let history = client.export_history().map_err(|error| error.to_string())?;
-    file::publish(&history, format, &path)?;
-    Ok(path)
+    Ok(Target { format, path })
+}
+
+impl Target {
+    /// Write the complete history; the file is never replaced.
+    pub(super) fn publish(&self, history: &SessionExport, done: &mut Completion) {
+        match file::publish(history, self.format, &self.path) {
+            Ok(()) => {
+                done.consume = true;
+                done.notice = format!("Session exported to {}", self.path.display());
+            }
+            Err(error) => refused(done, &error),
+        }
+    }
+}
+
+/// An export that will not be written, and why.
+pub(super) fn refused(done: &mut Completion, error: &str) {
+    done.notice = format!("Export refused: {error}");
 }

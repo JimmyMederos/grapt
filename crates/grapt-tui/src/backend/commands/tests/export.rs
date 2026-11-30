@@ -202,3 +202,52 @@ fn export_refuses_incomplete_walks_and_publication_failures_without_success_file
     assert!(!run(&mut no_session, "/export yaml")?.consume);
     Ok(())
 }
+
+#[test]
+fn export_writes_no_file_once_the_session_changes() -> TestResult {
+    use crate::backend::step::Turn;
+    let directory = Directory::new()?;
+    // The selection moves before a page is applied, then after every page
+    // was read but before the file is written.
+    for before_write in [false, true] {
+        let mut client = prepared(true)?;
+        let path = directory.0.join(format!("moved-{before_write}.json"));
+        let command = format!("/export json \"{}\"", path.display());
+        let done = execute(&mut client, &command).ok_or("export")?;
+        let Turn::Step(inspection, mut next) =
+            crate::backend::commands::inspection::begin(&mut client, done)
+        else {
+            return Err("the export settled before reading".into());
+        };
+        client.peer_mut().export_pages = Some(history()?.into());
+        let result = loop {
+            let call = match next {
+                Ok(grapt_client::Accepted::Next(call)) => call,
+                Ok(grapt_client::Accepted::Done(done)) => break Ok(done),
+                Err(error) => break Err(error),
+            };
+            let response = client.peer_mut().call(&call.request);
+            if !before_write {
+                client.peer_mut().export_pages = None;
+                client.create_session()?;
+                client.peer_mut().export_pages = Some(history()?.into());
+            }
+            next = client.accept(call, response);
+        };
+        if before_write {
+            client.peer_mut().export_pages = None;
+            client.create_session()?;
+        }
+        let done = match inspection.advance(&client, result) {
+            Turn::Settle(done) => done,
+            Turn::Step(..) => return Err("the export read on".into()),
+        };
+        assert!(!done.consume, "{}", done.notice);
+        assert!(done.notice.contains("Session changed"), "{}", done.notice);
+        assert!(
+            !path.exists(),
+            "an export was written for a Session no longer selected"
+        );
+    }
+    Ok(())
+}

@@ -103,7 +103,14 @@ fn request(
             serde_json::from_slice(&response.body)?;
         let mut rows = page.data().get().as_slice().to_vec();
         with_tool(&mut rows)?;
-        response.body = grapt_client::wire::encode_messages(rows, None)?;
+        // A page keeps its continuation, so a paged read goes on as served.
+        let next = page
+            .cursor()
+            .get()
+            .next()
+            .as_value()
+            .map(|next| next.as_str().to_owned());
+        response.body = grapt_client::wire::encode_messages(rows, next.as_deref())?;
     }
     if wire.operation() == Operation::SessionSnapshot && response.status == 200 {
         response.body = snapshot_with_tool(&response.body)?;
@@ -115,9 +122,13 @@ fn request(
     reply(socket, response, allow_expired)
 }
 
+/// The most rows one message page carries.
+const PAGE_ROWS: usize = 200;
+
 /// One mixed tool row beside the newest durable rows, as both reads serve it.
 fn with_tool(rows: &mut Vec<grapt_api::u3a::SessionMessageInfoDto>) -> Result {
-    if !rows.is_empty() {
+    // A full page has no room for it.
+    if !rows.is_empty() && rows.len() < PAGE_ROWS {
         let tool = grapt_client::wire::assistant_tool_message_in(
             "msg_boundary_tool",
             "shell",

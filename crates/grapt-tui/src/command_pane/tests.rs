@@ -27,6 +27,7 @@ fn completion(
         view,
         notice: "test".into(),
         sent: false,
+        read: None,
     }
 }
 #[test]

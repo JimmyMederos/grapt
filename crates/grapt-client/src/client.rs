@@ -917,7 +917,8 @@ mod tests;
 
 mod activity;
 mod export;
-pub use export::SessionExport;
+mod session_export;
+pub use session_export::SessionExport;
 mod history_install;
 mod history_move;
 mod observation;
@@ -971,6 +972,7 @@ mod offloop_commands;
 mod offloop_forms;
 pub use offloop_forms::FormCall;
 mod prepared;
+mod step_answers;
 pub use prepared::{Accepted, Done, FormAt, PreparedCall};
 mod refusal;
 mod response;
