@@ -3,6 +3,7 @@ use super::*;
 use crate::dogfood::tools;
 
 impl DurableContinuation {
+    #[cfg(test)]
     pub(super) fn request_context(
         &self,
         prompt: &str,
@@ -11,10 +12,30 @@ impl DurableContinuation {
         provider_summaries: bool,
     ) -> Result<RequestContext, ContextError> {
         self.read_projection(|reader| {
-            reader.request_context_at(prompt, continuation_required, until, provider_summaries)
+            reader.request_context(prompt, continuation_required, until, provider_summaries)
         })
     }
+}
 
+impl ContinuationRead<'_> {
+    pub(super) fn request_context(
+        &self,
+        prompt: &str,
+        continuation_required: bool,
+        until: Option<grapt_types::EventSeq>,
+        provider_summaries: bool,
+    ) -> Result<RequestContext, ContextError> {
+        self.continuation.request_context_at(
+            self.inbox,
+            prompt,
+            continuation_required,
+            until,
+            provider_summaries,
+        )
+    }
+}
+
+impl DurableContinuation {
     /// `provider_summaries`: whether a provider compaction may stand for the
     /// history it covered. SE's own summarizer, which needs text, and a target
     /// that cannot redeem it rebuild from that durable history instead.
@@ -22,15 +43,15 @@ impl DurableContinuation {
     #[expect(clippy::too_many_lines, reason = "legacy")]
     fn request_context_at(
         &self,
+        inbox: &Inbox,
         prompt: &str,
         continuation_required: bool,
         until: Option<grapt_types::EventSeq>,
         provider_summaries: bool,
     ) -> Result<RequestContext, ContextError> {
-        let inbox = lock(&self.inbox);
         require_resolved_effects(inbox.store(), &self.session)?;
         let retained =
-            retained::RetainedContext::load(&inbox, &self.artifacts, &self.session, &self.input)?
+            retained::RetainedContext::load(inbox, &self.artifacts, &self.session, &self.input)?
                 .filter(|context| match &context.summary {
                     retained::RetainedSummary::Provider(items) => {
                         provider_summaries && self.redeems(items)
@@ -69,7 +90,7 @@ impl DurableContinuation {
         }
         .map_err(|error| format!("conversation user history is unreadable: {error}"))?;
         self.include_current_inputs(
-            &inbox,
+            inbox,
             &mut users,
             retained.as_ref().map(|context| &context.input),
         )?;
@@ -88,7 +109,7 @@ impl DurableContinuation {
             .unwrap_or(u64::MAX);
         let current_input = users[current].seq;
         let users = &users[..=current];
-        self.refuse_declared_overflow(&inbox, from, until)?;
+        self.refuse_declared_overflow(inbox, from, until)?;
         let permissions = permission_calls(inbox.store(), &self.session, from, until)?;
         let calls = stored_calls(inbox.store(), &self.session, &self.artifacts, from, until)?;
         let outputs = stored_outputs_projected(
@@ -422,7 +443,7 @@ impl DurableContinuation {
                     Some(original) => original.clone(),
                     None => {
                         let original = queries::execution_input_before(
-                            &inbox,
+                            inbox,
                             &self.session,
                             message.opened_at_seq,
                         )?;
@@ -587,7 +608,7 @@ impl DurableContinuation {
                 }),
             )?;
         }
-        for (seq, item) in output_recovery::rows(&inbox, &self.session, &messages, from, ceiling)? {
+        for (seq, item) in output_recovery::rows(inbox, &self.session, &messages, from, ceiling)? {
             push_context(&mut rows, &mut bytes, seq, item)?;
         }
         rows.sort_by_key(|(seq, _)| *seq);
@@ -622,7 +643,7 @@ impl DurableContinuation {
         let identity = retained.as_ref().map(|retained| retained.identity.clone());
         let mut prefix = match &retained {
             Some(retained) => retained_users::prefix(
-                &inbox,
+                inbox,
                 &self.artifacts,
                 &self.session,
                 &retained.input,
@@ -633,7 +654,7 @@ impl DurableContinuation {
         };
         if let Some(retained) = &retained {
             prefix.push(recovery_reference::item(
-                &inbox,
+                inbox,
                 &self.session,
                 &retained.compaction,
                 retained.from,

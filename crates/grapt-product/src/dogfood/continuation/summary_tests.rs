@@ -11,7 +11,7 @@ async fn cr_mixed_v1_v2_descriptors_rebuild_after_restart() -> Result<(), String
     drop(continuation);
     fixture.close();
     let continuation = fixture.reopen(fixture.input.clone())?;
-    fixture.inbox = Some(continuation.inbox.clone());
+    fixture.inbox = Some(continuation.test_inbox()?.clone());
     fixture.artifacts = Some(continuation.artifacts.clone());
     assert!(continuation.request_input("use the tool", false).is_ok());
     let mut owner = DurableAttemptOwner::elect_owned(
@@ -85,7 +85,7 @@ async fn cr_mixed_v1_v2_descriptors_rebuild_after_restart() -> Result<(), String
     );
     let old_call = ToolCallId::new("call_d2a_read").ok_or("old call")?;
     let recovered: serde_json::Value = serde_json::from_slice(&super::history(
-        &reopened.inbox,
+        reopened.test_inbox()?,
         reopened.artifacts.as_ref(),
         &reopened.session,
         Some(&old_call),

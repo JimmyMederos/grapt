@@ -30,7 +30,8 @@ impl LiveExecutor {
             let Some(mut wake) = wake.enter(&session, &started, shutdown).await? else {
                 return Ok(None);
             };
-            if task_application::already_promoted(&self.inbox, &session, &input)? {
+            let gateway = InboxGateway::shared(Arc::clone(&self.inbox));
+            if task_application::already_promoted(&gateway, &session, &input).await? {
                 return Ok(None);
             }
             let max = crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS;

@@ -158,7 +158,8 @@ impl LiveExecutor {
             );
         }
         if ephemeral {
-            Self::require_memory_inbox(&inbox).map_err(ExecutionRefusal::Compose)?;
+            let gateway = InboxGateway::shared(Arc::clone(&inbox));
+            Self::require_memory_inbox(&gateway).map_err(ExecutionRefusal::Compose)?;
         }
         let receipt_bytes = NonZeroU32::new(crate::dogfood::execution_types::ATTEMPT_RECEIPT_BYTES)
             .ok_or_else(|| ExecutionRefusal::Compose("attempt receipt bound is zero".to_owned()))?;

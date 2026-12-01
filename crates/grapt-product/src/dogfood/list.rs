@@ -5,18 +5,16 @@ use base64::Engine;
 use grapt_api::u3a::{
     OpenObject, SessionListApplicationError, SessionListQueryDto, SessionsResponseDto,
 };
-use grapt_runtime::SessionPorts;
 use grapt_session::{
     BoundaryKey, BoundedSearch, KeyDigest, NonNegativeMs, ParentFilter, SessionListBoundary,
     SessionListCriteria, SessionListDirection, SessionListKey, SessionListLimits, SessionListOrder,
     SessionListScope,
 };
-use grapt_types::{DeterministicAuthorities, LocationRef, ProjectId, SessionId, WorkspaceId};
+use grapt_types::{LocationRef, ProjectId, SessionId, WorkspaceId};
 use serde_json::{json, Value};
-use std::sync::Arc;
 
+use super::application_read::ApplicationRead;
 use super::support::{decode, invalid};
-use super::ServerApplication;
 
 const MAX_CURSOR_BYTES: usize = 16_384;
 const DEFAULT_ROWS: usize = 50;
@@ -251,20 +249,19 @@ fn degraded_reason(row: &grapt_session::SessionListDegradedRow) -> String {
 }
 
 pub(crate) fn response(
-    application: &ServerApplication,
+    application: &ApplicationRead<'_>,
     query: SessionListQueryDto,
 ) -> Result<SessionsResponseDto, SessionListApplicationError> {
     let request = PageRequest::parse(query)?;
-    let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
-    let ports = SessionPorts::new(Arc::clone(&application.inbox), &authorities);
     let list = |criteria: &SessionListCriteria| {
-        ports.list(criteria).map_err(|error| match error {
-            // The cursor, not the service, is at fault: retrying it cannot help.
-            grapt_runtime::SessionPortError::List {
-                source: source @ grapt_session::SessionListError::StaleCursor,
-            } => cursor_refusal(&source.to_string()),
-            _ => SessionListApplicationError::Unavailable,
-        })
+        let mut inbox = application.lock_inbox();
+        grapt_session::SessionListStore::over(inbox.store_mut())
+            .list(criteria)
+            .map_err(|error| match error {
+                // A stale cursor is invalid rather than transiently unavailable.
+                grapt_session::SessionListError::StaleCursor => cursor_refusal(&error.to_string()),
+                _ => SessionListApplicationError::Unavailable,
+            })
     };
     let mut degraded = Vec::new();
     let mut data = Vec::new();
@@ -280,7 +277,9 @@ pub(crate) fn response(
         for item in page.items() {
             // One session whose metadata cannot be read is left out and
             // named; it never takes the rest of the page with it.
-            match super::list_metadata::row(&ports, item) {
+            let inbox = application.lock_inbox();
+            let sessions = grapt_session::SessionStore::over(inbox.store());
+            match super::list_metadata::row(&sessions, item) {
                 Ok(row) => data.push(row),
                 Err(error) => degraded.push(format!("{}: {error}", item.key.session_id())),
             }

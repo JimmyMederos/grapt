@@ -79,8 +79,8 @@ impl LiveApplication {
         let single_task = self
             .runtime
             .inbox_gateway()
-            .read_store(move |store| {
-                grapt_subagent::SubagentService::child_context_on(store, &child)
+            .exclusive(move |inbox| {
+                grapt_subagent::SubagentService::child_context_on(inbox.store(), &child)
                     .map(|context| context.is_some())
                     .map_err(|error| error.to_string())
             })
@@ -154,24 +154,28 @@ impl LiveApplication {
 
 /// A Steer already consumed by the preceding task has no independent drain.
 /// Its waiting wake cannot take ownership of a later human Queue.
-pub(super) fn already_promoted(
-    inbox: &Mutex<Inbox>,
+pub(super) async fn already_promoted(
+    gateway: &InboxGateway,
     session: &SessionId,
     input: &MessageId,
 ) -> Result<bool, String> {
-    let inbox = inbox
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if grapt_subagent::SubagentService::child_context_on(inbox.store(), session)
+    let session = session.clone();
+    let input = input.clone();
+    gateway
+        .exclusive(move |inbox| {
+            if grapt_subagent::SubagentService::child_context_on(inbox.store(), &session)
+                .map_err(|error| error.to_string())?
+                .is_none()
+            {
+                return Ok(false);
+            }
+            inbox
+                .promoted_cursor(&session, &input)
+                .map(|cursor| cursor.is_some())
+                .map_err(|error| error.to_string())
+        })
+        .await
         .map_err(|error| error.to_string())?
-        .is_none()
-    {
-        return Ok(false);
-    }
-    inbox
-        .promoted_cursor(session, input)
-        .map(|cursor| cursor.is_some())
-        .map_err(|error| error.to_string())
 }
 
 impl LiveExecutor {

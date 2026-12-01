@@ -25,6 +25,7 @@ use crate::read_pool::{ReadPoolError, READ_CAPACITY};
 use crate::{EventStore, GovernedTransaction};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, ThreadId};
 use tokio::sync::{mpsc, oneshot};
 
 mod checkpoint;
@@ -36,8 +37,8 @@ mod writer;
 mod tests;
 
 pub use checkpoint::CheckpointStats;
-pub use job::{exclusive_on, write_on};
-use job::{Exclusive, Job, Write};
+pub use job::{exclusive_on, project_read_only, write_on};
+use job::{Exclusive, ExclusiveReply, Job, Write};
 pub use read::PooledReads;
 use read::Readers;
 
@@ -88,6 +89,9 @@ pub enum GatewayError {
     /// never ran.
     #[error("the store gateway is closed")]
     Closed,
+    /// A job tried to submit work to the writer thread it already occupies.
+    #[error("cannot submit work to the store gateway from its own writer thread")]
+    WriterReentry,
     /// The work panicked. A write's transaction was rolled back; a read
     /// changed nothing.
     #[error("the work panicked and was rolled back")]
@@ -134,7 +138,11 @@ impl GatewayError {
     pub fn nothing_committed(&self) -> bool {
         matches!(
             self,
-            Self::StorageStalled | Self::Busy | Self::Closed | Self::Storage(_)
+            Self::StorageStalled
+                | Self::Busy
+                | Self::Closed
+                | Self::WriterReentry
+                | Self::Storage(_)
         )
     }
 
@@ -187,6 +195,7 @@ pub struct StoreGateway {
 #[derive(Debug, Clone)]
 pub struct GatewayHandle {
     jobs: mpsc::Sender<Job>,
+    writer: ThreadId,
     readers: Option<Readers>,
     checkpoints: Arc<checkpoint::State>,
     admission: Arc<Admission>,
@@ -257,6 +266,7 @@ impl StoreGateway {
         Ok(Self {
             handle: GatewayHandle {
                 jobs,
+                writer: writer.id(),
                 readers,
                 checkpoints,
                 admission,
@@ -341,8 +351,26 @@ impl GatewayHandle {
         R: Send + 'static,
     {
         let (reply, answer) = oneshot::channel();
-        self.admit(Job::Run(Box::new(Exclusive::new(work, reply))))?;
+        self.admit(Job::Run(Box::new(Exclusive::new(
+            work,
+            ExclusiveReply::Async(reply),
+        ))))?;
         answer.await.map_err(|_| GatewayError::Closed)?
+    }
+
+    /// Run an exclusive job from a synchronous port. The caller blocks until
+    /// the dedicated writer replies, using the same bounded job queue.
+    pub fn exclusive_blocking<R, F>(&self, work: F) -> Result<R, GatewayError>
+    where
+        F: FnOnce(&mut EventStore) -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        self.admit(Job::Run(Box::new(Exclusive::new(
+            work,
+            ExclusiveReply::Blocking(reply),
+        ))))?;
+        answer.recv().map_err(|_| GatewayError::Closed)?
     }
 
     /// Run `work` against an independent WAL snapshot on Tokio's blocking
@@ -362,6 +390,18 @@ impl GatewayHandle {
         }
     }
 
+    /// Admit a synchronous projection on a WAL reader. The slot is held
+    /// until the callback has returned and the lease is finished or dropped.
+    pub fn project_pooled<R>(
+        &self,
+        project: impl FnOnce(crate::read_pool::ReadLease) -> R,
+    ) -> Result<R, GatewayError> {
+        self.readers
+            .as_ref()
+            .ok_or_else(|| GatewayError::Read("no independent read snapshot is available".into()))?
+            .project(project)
+    }
+
     /// What the checkpoint thread has done so far.
     pub fn checkpoints(&self) -> CheckpointStats {
         self.checkpoints.stats()
@@ -373,6 +413,9 @@ impl GatewayHandle {
     }
 
     fn admit(&self, job: Job) -> Result<(), GatewayError> {
+        if thread::current().id() == self.writer {
+            return Err(GatewayError::WriterReentry);
+        }
         let admitted = self.admission.admit(job, |job| {
             self.jobs.try_send(job).map_err(|error| match error {
                 mpsc::error::TrySendError::Full(job) => (GatewayError::StorageStalled, job),

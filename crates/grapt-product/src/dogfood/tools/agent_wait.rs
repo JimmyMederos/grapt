@@ -47,13 +47,14 @@ pub(in crate::dogfood) async fn run(
     // read or remains an unseen advisory. Advisories never own mailbox truth.
     let mut activity = application.agent_activity.subscribe();
     let mut cancellation = cancellation.clone();
+    let gateway = InboxGateway::shared(Arc::clone(&application.inbox));
     let deadline = tokio::time::sleep(Duration::from_millis(timeout_ms));
     tokio::pin!(deadline);
     let (message, timed_out) = loop {
         if cancellation.cancelled_by().is_some() {
             return Err("agent wait cancelled".into());
         }
-        if crate::dogfood::agent_mail::reconcile(&application.inbox, parent)? {
+        if crate::dogfood::agent_mail::reconcile(&gateway, parent).await? {
             break ("Wait completed.", false);
         }
         if !application

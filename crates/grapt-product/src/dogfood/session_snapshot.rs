@@ -25,6 +25,7 @@ use grapt_types::SessionId;
 use serde_json::{json, Value};
 
 use super::{
+    application_read::ApplicationRead,
     history, permission,
     wire_dto::{decode, not_found, ready, unknown},
     ServerApplication,
@@ -73,7 +74,7 @@ impl grapt_api::u3a::SessionSnapshotApplicationPort for ServerApplication {
 
 /// Every durable section, on the pinned lease, at the position read first.
 fn sections(
-    application: &ServerApplication,
+    application: &ApplicationRead<'_>,
     principal: &SealedPrincipal,
     session: &SessionId,
 ) -> Result<Sections, Error> {
@@ -85,7 +86,7 @@ fn sections(
     let query: MessageListQueryDto =
         serde_json::from_str(WINDOW).map_err(|error| Error::Unknown(unknown(error)))?;
     let page = history::MessagePage::parse(query)?;
-    let (rows, cursor) = history::History::new(application)
+    let (rows, cursor) = history::History::from_read(*application)
         .history_typed(session, &page, MessageListView::Durable)
         .map_err(history::PageRefusal::into_application)?;
     let inbox = application.lock_inbox();
@@ -94,6 +95,7 @@ fn sections(
     let permissions = permission::pinned_rows(store, principal, session).map_err(failed)?;
     let forms = pending_forms(store, session).map_err(failed)?;
     let fields = application
+        .app()
         .executor
         .session_state_fields(store.connection(), session);
     let execution = decode(Value::Object(fields)).map_err(failed)?;

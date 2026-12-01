@@ -3,7 +3,7 @@ use super::*;
 
 fn compare(continuation: &DurableContinuation, targets: &[ToolCallId]) -> Result<(), String> {
     let mut shared = ToolProjection::read_batches(
-        &continuation.inbox,
+        continuation.test_inbox()?,
         &continuation.artifacts,
         &continuation.session,
         targets,
@@ -13,7 +13,7 @@ fn compare(continuation: &DurableContinuation, targets: &[ToolCallId]) -> Result
             .remove(target)
             .ok_or("selected projection disappeared")?;
         let expected = tool_projection(
-            &continuation.inbox,
+            continuation.test_inbox()?,
             &continuation.artifacts,
             &continuation.session,
             target,
@@ -89,7 +89,7 @@ async fn br_h_batch_keeps_outcome_arguments_withholding_capture_and_restart_trut
             };
             compare(&continuation, std::slice::from_ref(&target))?;
             let mut page = ToolProjection::read_batch(
-                &continuation.inbox,
+                continuation.test_inbox()?,
                 &continuation.artifacts,
                 &continuation.session,
                 std::iter::once(&target),
@@ -135,7 +135,7 @@ async fn br_h_batch_retains_nested_progress_files_order_and_restart() -> Result<
         };
         compare(&continuation, &targets)?;
         let shared = ToolProjection::read_batch(
-            &continuation.inbox,
+            continuation.test_inbox()?,
             &continuation.artifacts,
             &continuation.session,
             targets.iter(),
@@ -212,7 +212,7 @@ async fn br_h_public_batch_preserves_eight_views_with_comparable_work_measuremen
             if variant == 0 {
                 for target in &targets {
                     let projection = tool_projection(
-                        &continuation.inbox,
+                        continuation.test_inbox()?,
                         &continuation.artifacts,
                         &continuation.session,
                         target,
@@ -221,7 +221,7 @@ async fn br_h_public_batch_preserves_eight_views_with_comparable_work_measuremen
                 }
             } else {
                 let page = ToolProjection::read_batch(
-                    &continuation.inbox,
+                    continuation.test_inbox()?,
                     &continuation.artifacts,
                     &continuation.session,
                     targets.iter(),
@@ -260,7 +260,7 @@ async fn a_render_batch_past_one_group_projects_every_call_through_shared_reads(
     compare(&continuation, &targets(17)?)?;
     let capped = targets(65)?;
     let shared = ToolProjection::read_batch(
-        &continuation.inbox,
+        continuation.test_inbox()?,
         &continuation.artifacts,
         &continuation.session,
         capped.iter(),
@@ -284,7 +284,7 @@ async fn br_h_grouped_calls_cross_the_eight_call_bound_without_individual_fallba
             .map(|index| ToolCallId::new(format!("prior-{index}")).ok_or("target"))
             .collect::<Result<Vec<_>, _>>()?;
         let projections = ToolProjection::read_batches(
-            &continuation.inbox,
+            continuation.test_inbox()?,
             &continuation.artifacts,
             &continuation.session,
             &targets,

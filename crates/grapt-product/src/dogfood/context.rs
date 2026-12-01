@@ -85,13 +85,31 @@ pub(crate) fn session_record(
 /// A read route's lookup: the record, with the structural carry check only.
 /// Every carried byte the route serves is digested by the fetch that reads it.
 pub(crate) fn require_readable_session(
-    application: &ServerApplication,
+    application: &super::application_read::ApplicationRead<'_>,
     session: &SessionId,
 ) -> Result<(), SessionLookupApplicationError> {
-    stored_record(application, session)?;
+    projected_record(application, session)?;
     application
         .verify_session_carry_for_read(session)
         .map_err(refused)
+}
+
+pub(super) fn projected_record(
+    application: &super::application_read::ApplicationRead<'_>,
+    session: &SessionId,
+) -> Result<grapt_session::SessionRecord, SessionLookupApplicationError> {
+    grapt_session::SessionStore::over(application.lock_inbox().store())
+        .record(session)
+        .map_err(|source| record_refusal(SessionPortError::Read { source }, session))
+}
+
+fn record_refusal(error: SessionPortError, session: &SessionId) -> SessionLookupApplicationError {
+    match error {
+        SessionPortError::Read {
+            source: SessionStoreError::Unknown { .. },
+        } => SessionLookupApplicationError::SessionNotFound(not_found(session)),
+        other => refused(other),
+    }
 }
 
 fn stored_record(
@@ -101,12 +119,7 @@ fn stored_record(
     let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
     SessionPorts::new(Arc::clone(&application.inbox), &authorities)
         .get(session)
-        .map_err(|error| match error {
-            SessionPortError::Read {
-                source: SessionStoreError::Unknown { .. },
-            } => SessionLookupApplicationError::SessionNotFound(not_found(session)),
-            other => refused(other),
-        })
+        .map_err(|error| record_refusal(error, session))
 }
 
 pub(crate) fn capability(

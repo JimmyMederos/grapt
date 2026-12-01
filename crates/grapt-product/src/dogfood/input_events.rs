@@ -3,14 +3,14 @@
 //! it cannot turn a successful durable admission into a retryable write failure.
 use grapt_api::u3a::{AggregateIdDto, DogfoodEvent, DurableEvent, DurableEventRef, FiniteF64};
 use grapt_api::DogfoodEventHub;
-use grapt_inbox::Inbox;
+use grapt_inbox::{ExposedStore, Inbox};
 use grapt_types::SessionId;
 
 #[cfg(test)]
 mod tests;
 
-pub(super) fn publish_promoted(
-    inbox: &Inbox,
+pub(super) fn publish_promoted<S: ExposedStore>(
+    inbox: &Inbox<S>,
     hub: &DogfoodEventHub,
     session: &SessionId,
     input: &grapt_types::MessageId,
@@ -24,8 +24,8 @@ pub(super) fn publish_promoted(
     }
 }
 
-pub(super) fn publish_id(
-    inbox: &Inbox,
+pub(super) fn publish_id<S: ExposedStore>(
+    inbox: &Inbox<S>,
     hub: &DogfoodEventHub,
     session: &SessionId,
     event: &grapt_types::EventId,
@@ -48,7 +48,12 @@ pub(super) fn publish_id(
     }
 }
 
-pub(super) fn publish(inbox: &Inbox, hub: &DogfoodEventHub, session: &SessionId, seq: u64) {
+pub(super) fn publish<S: ExposedStore>(
+    inbox: &Inbox<S>,
+    hub: &DogfoodEventHub,
+    session: &SessionId,
+    seq: u64,
+) {
     if let Err(error) = project(inbox, session, seq).and_then(|event| {
         hub.publish(&event)
             .map(|_| ())
@@ -64,8 +69,8 @@ pub(super) fn publish(inbox: &Inbox, hub: &DogfoodEventHub, session: &SessionId,
 }
 
 #[expect(clippy::too_many_lines, reason = "legacy")]
-pub(super) fn project(
-    inbox: &Inbox,
+pub(super) fn project<S: ExposedStore>(
+    inbox: &Inbox<S>,
     session: &SessionId,
     seq: u64,
 ) -> Result<DogfoodEvent, String> {

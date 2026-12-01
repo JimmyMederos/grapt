@@ -2,15 +2,13 @@
 //! with the Session's event log, and compaction runs through the product
 //! compactor inside the owning Step's cancellation context.
 
-use std::sync::{Arc, Mutex};
-
-use grapt_inbox::Inbox;
+use grapt_inbox::InboxGateway;
 use grapt_runtime::{CompactionError, HistoryGeneration, HistorySource};
 use grapt_types::SessionId;
 
 #[derive(Debug)]
 pub(super) struct DurableHistory {
-    pub(super) inbox: Arc<Mutex<Inbox>>,
+    pub(super) gateway: InboxGateway,
     pub(super) session: SessionId,
     pub(super) generation: HistoryGeneration,
     pub(super) compactor: super::super::continuation::ProductCompactor,
@@ -35,11 +33,14 @@ impl HistorySource for DurableHistory {
     }
 
     fn reload(&mut self) -> Result<HistoryGeneration, CompactionError> {
-        let inbox = match self.inbox.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let reloaded = head_generation(inbox.store(), &self.session)?;
+        let session = self.session.clone();
+        let reloaded = crate::dogfood::read_projection::blocking(|| {
+            self.gateway
+                .exclusive_blocking(move |inbox| head_generation(inbox.store(), &session))
+        })
+        .map_err(|error| CompactionError {
+            reason: error.to_string(),
+        })??;
         if reloaded <= self.generation {
             return Err(CompactionError {
                 reason: format!(

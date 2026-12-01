@@ -1,4 +1,5 @@
 //! Session information projection, separate from application composition.
+use super::application_read::ApplicationRead;
 use super::usage::{aggregate_usage, CompleteUsage};
 use super::{session_cost, usage::usage_float, ServerApplication, SessionMetrics};
 use grapt_types::SessionId;
@@ -6,7 +7,7 @@ use serde_json::{json, Value};
 
 /// Keep metadata storage failures typed while refusing structurally incomplete carry.
 pub(crate) fn lookup(
-    application: &ServerApplication,
+    application: &ApplicationRead<'_>,
     session: &SessionId,
 ) -> Result<grapt_api::u3a::SessionResponseDto, grapt_api::u3a::SessionLookupApplicationError> {
     use grapt_api::u3a::SessionLookupApplicationError as Error;
@@ -23,35 +24,48 @@ pub(crate) fn lookup(
     application
         .verify_session_carry_for_read(session)
         .map_err(|error| Error::InvalidRequest(super::invalid(error)))?;
-    application
-        .session_response(&record)
-        .map_err(|_| Error::Unavailable)
+    let info = application
+        .session_info(&record)
+        .map_err(|_| Error::Unavailable)?;
+    super::decode(json!({"data": info})).map_err(|_| Error::Unavailable)
 }
 
-impl ServerApplication {
+impl ApplicationRead<'_> {
     pub(crate) fn active_session_response(
         &self,
     ) -> Result<grapt_api::u3a::SessionActiveResponseDto, String> {
         let inbox = self.lock_inbox();
         let data: std::collections::BTreeMap<String, Value> = self
+            .app()
             .executor
             .active_executions()
             .iter()
             .map(|(session, execution)| {
                 (
                     session.as_str().to_owned(),
-                    self.executor
-                        .active_state_row(inbox.store().connection(), session, execution),
+                    self.app().executor.active_state_row(
+                        inbox.store().connection(),
+                        session,
+                        execution,
+                    ),
                 )
             })
             .collect();
         super::decode(json!({"data": data}))
     }
+}
 
-    pub(in crate::dogfood) fn session_metrics(
+impl ServerApplication {
+    pub(crate) fn session_info(
         &self,
-        session: &SessionId,
-    ) -> Result<SessionMetrics, String> {
+        record: &grapt_session::SessionRecord,
+    ) -> Result<Value, String> {
+        ApplicationRead::live(self).session_info(record)
+    }
+}
+
+impl ApplicationRead<'_> {
+    fn session_metrics(&self, session: &SessionId) -> Result<SessionMetrics, String> {
         use grapt_session::history::HistoryReadError;
         let record = self.get_record(session)?;
         // A metrics shortfall never decides whether the row exists: past the
@@ -59,7 +73,11 @@ impl ServerApplication {
         let history = {
             let inbox = self.lock_inbox();
             let store = grapt_session::SessionHistoryStore::over(inbox.store());
-            match store.fold_bounded(session, self.metrics_bound.rows, self.metrics_bound.bytes) {
+            match store.fold_bounded(
+                session,
+                self.app().metrics_bound.rows,
+                self.app().metrics_bound.bytes,
+            ) {
                 Ok(history) => history,
                 Err(HistoryReadError::WindowTooLong { .. })
                 | Err(HistoryReadError::WindowDataTooLong { .. }) => {
@@ -118,11 +136,12 @@ impl ServerApplication {
             .ok_or_else(|| "session projection is not an object".to_owned())?;
         object.extend({
             let inbox = self.lock_inbox();
-            self.executor
+            self.app()
+                .executor
                 .session_state_fields(inbox.store().connection(), &record.session)
         });
         object.extend(session_cost::project(
-            self,
+            self.app(),
             match &metrics {
                 SessionMetrics::Known { accounting, .. } => accounting.as_ref(),
                 SessionMetrics::ExceedsBound { .. } => None,
@@ -152,8 +171,8 @@ impl ServerApplication {
                     "metrics".to_owned(),
                     json!({
                         "state": "exceeds-bound",
-                        "rows": self.metrics_bound.rows,
-                        "bytes": self.metrics_bound.bytes,
+                        "rows": self.app().metrics_bound.rows,
+                        "bytes": self.app().metrics_bound.bytes,
                     }),
                 );
             }

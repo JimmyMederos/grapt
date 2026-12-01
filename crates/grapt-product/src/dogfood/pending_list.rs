@@ -1,11 +1,21 @@
 //! `v2.session.pending.list`: admitted work not yet in projected history, in
 //! admission order, including a pending compaction barrier.
-use super::{context, decode, invalid, ServerApplication};
+use super::{application_read::ApplicationRead, context, decode, invalid};
 use grapt_api::u3a::{SessionLookupApplicationError, SessionPendingListResponseDto, WireId};
 use grapt_types::{DeliveryMode, SessionId};
 use serde_json::json;
 
-impl ServerApplication {
+#[cfg(test)]
+impl super::ServerApplication {
+    pub(crate) fn pending_list(
+        &self,
+        session_id: WireId<SessionId>,
+    ) -> Result<SessionPendingListResponseDto, SessionLookupApplicationError> {
+        ApplicationRead::live(self).pending_list(session_id)
+    }
+}
+
+impl ApplicationRead<'_> {
     /// Reads whatever inbox `self` holds; the route runs it in a read
     /// projection, so the session's admissions come from one pooled snapshot.
     pub(crate) fn pending_list(
@@ -13,7 +23,9 @@ impl ServerApplication {
         session_id: WireId<SessionId>,
     ) -> Result<SessionPendingListResponseDto, SessionLookupApplicationError> {
         let session = &session_id.into_inner();
-        context::require_session(self, session)?;
+        context::projected_record(self, session)?;
+        self.verify_carry(session, super::carry::Depth::Digest)
+            .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
         let held = self.lock_inbox();
         let pending = held
             .pending_inputs(session)

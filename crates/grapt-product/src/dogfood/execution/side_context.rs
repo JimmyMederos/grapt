@@ -33,7 +33,7 @@ impl LiveExecutor {
             (head(&inbox, session)?, input, instructions)
         };
         let continuation = DurableContinuation::new(
-            Arc::clone(&self.inbox),
+            InboxGateway::shared(Arc::clone(&self.inbox)),
             Arc::clone(&self.location.tool_artifacts),
             session.clone(),
             input.input,

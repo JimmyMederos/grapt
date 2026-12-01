@@ -160,7 +160,7 @@ impl Fixture {
     }
 
     fn continuation(&self, input: MessageId) -> Result<DurableContinuation, String> {
-        Ok(DurableContinuation::new(
+        Ok(DurableContinuation::from_test_inbox(
             Arc::clone(self.inbox()?),
             Arc::clone(self.artifacts()?),
             self.session.clone(),
@@ -343,7 +343,7 @@ impl Fixture {
             Inbox::new(store).map_err(|error| error.to_string())?,
         ));
         let artifacts = Arc::new(open_artifacts(&self.artifact_root)?);
-        Ok(DurableContinuation::new(
+        Ok(DurableContinuation::from_test_inbox(
             inbox,
             artifacts,
             self.session.clone(),
@@ -765,7 +765,7 @@ async fn unreadable_terminal_row_degrades_with_notice() -> Result<(), String> {
         // A row that still names its call keeps that call listed, as failed.
         let reopened = fixture.reopen(next)?;
         let listed = history(
-            &reopened.inbox,
+            reopened.test_inbox()?,
             &reopened.artifacts,
             &fixture.session,
             None,

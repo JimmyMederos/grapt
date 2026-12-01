@@ -13,7 +13,6 @@ use grapt_types::{CaptureDisposition, CompactionSummary, CompactionTrigger, Sess
 use serde_json::json;
 
 use super::continuation::recent::MAX_RECENT_ID_BYTES;
-use super::ServerApplication;
 
 pub(super) struct ReportedCompaction {
     recent: serde_json::Value,
@@ -37,7 +36,7 @@ pub(super) struct CommittedCompaction {
 
 /// One selected descriptor, independent of the number of prior compactions.
 pub(super) fn compaction_at(
-    application: &ServerApplication,
+    application: &super::application_read::ApplicationRead<'_>,
     session: &SessionId,
     sequence: u64,
 ) -> Result<Option<CommittedCompaction>, String> {
@@ -106,7 +105,7 @@ pub(super) fn compaction_at(
 
 /// One committed compaction as its public `compaction` row.
 pub(super) fn compaction_json(
-    application: &ServerApplication,
+    application: &super::application_read::ApplicationRead<'_>,
     session: &SessionId,
     committed: &CommittedCompaction,
     recent: &std::collections::HashMap<String, ReportedCompaction>,
@@ -131,7 +130,7 @@ pub(super) fn compaction_json(
                 return Err("compaction summary exceeds its public bound".to_owned());
             }
             let text = super::continuation::read_text(
-                application.executor.artifacts(),
+                application.app().executor.artifacts(),
                 artifact,
                 CaptureDisposition::Complete,
                 "compaction summary",
@@ -139,7 +138,7 @@ pub(super) fn compaction_json(
             super::continuation::se_summary_notice(text.as_str())
         }
         CompactionSummary::ProviderBound { .. } => super::continuation::provider_compaction_notice(
-            application.executor.artifacts(),
+            application.app().executor.artifacts(),
             &descriptor,
         )?,
     };
@@ -217,7 +216,7 @@ impl PageRecent {
 
     pub(super) fn through(
         &mut self,
-        application: &ServerApplication,
+        application: &super::application_read::ApplicationRead<'_>,
         session: &SessionId,
         through: u64,
     ) -> Result<&std::collections::HashMap<String, ReportedCompaction>, String> {
@@ -226,7 +225,7 @@ impl PageRecent {
             self.cursor
                 .selected_through(
                     &inbox,
-                    application.executor.artifacts(),
+                    application.app().executor.artifacts(),
                     session,
                     &self.selected,
                     through,

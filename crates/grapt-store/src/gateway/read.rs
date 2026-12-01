@@ -4,10 +4,10 @@
 //! checked before it waits for a reader and again once it holds one.
 //! Closing waits for every admitted read, so none runs after `close` returns.
 use super::{Admission, GatewayError};
-use crate::read_pool::ReadPool;
+use crate::read_pool::{ReadLease, ReadPool};
 use crate::EventStore;
 use std::sync::Arc;
-use tokio::sync::{oneshot, Semaphore};
+use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
 
 #[derive(Debug, Clone)]
 pub(super) struct Readers {
@@ -46,6 +46,15 @@ impl Readers {
         &self.pool
     }
 
+    pub(super) fn project<R>(&self, work: impl FnOnce(ReadLease) -> R) -> Result<R, GatewayError> {
+        let permit = Arc::new(self.bound.admit()?);
+        let lease = self.pool.checkout()?.hold_admission(Arc::clone(&permit));
+        if self.bound.admission.closing() {
+            return Err(GatewayError::Closed);
+        }
+        Ok(work(lease))
+    }
+
     pub(super) async fn fence(&self) {
         self.bound.fence().await;
     }
@@ -81,19 +90,22 @@ impl ReadBound {
         self.permits.close();
     }
 
-    async fn read<R, F>(&self, pool: ReadPool, work: F) -> Result<R, GatewayError>
-    where
-        F: FnOnce(&mut EventStore) -> R + Send + 'static,
-        R: Send + 'static,
-    {
-        let permit = self
-            .admission
+    fn admit(&self) -> Result<OwnedSemaphorePermit, GatewayError> {
+        self.admission
             .admit((), |()| {
                 Arc::clone(&self.permits)
                     .try_acquire_owned()
                     .map_err(|_| (GatewayError::StorageStalled, ()))
             })
-            .map_err(|(error, ())| error)?;
+            .map_err(|(error, ())| error)
+    }
+
+    async fn read<R, F>(&self, pool: ReadPool, work: F) -> Result<R, GatewayError>
+    where
+        F: FnOnce(&mut EventStore) -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        let permit = self.admit()?;
         let (reply, answer) = oneshot::channel();
         let admission = Arc::clone(&self.admission);
         tokio::task::spawn_blocking(move || {

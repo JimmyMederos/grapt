@@ -137,13 +137,18 @@ fn lifetime_history_beyond_one_page_continues_after_compacted_restart() -> Resul
     let reopened = fixture.reopen(current)?;
     assert_eq!(reopened.request_input("current objective", false)?, before);
     let next: MessageId = "msg_lifetime_next".parse().map_err(|_| "next")?;
-    lock(&reopened.inbox)
+    lock(reopened.test_inbox()?)
         .store_mut()
         .elect_writer(&AggregateId::Session(fixture.session.clone()))
         .map_err(|error| error.to_string())?;
-    promote_test_input(&reopened.inbox, &fixture.session, &next, "later objective")?;
-    let next = DurableContinuation::new(
-        reopened.inbox.clone(),
+    promote_test_input(
+        reopened.test_inbox()?,
+        &fixture.session,
+        &next,
+        "later objective",
+    )?;
+    let next = DurableContinuation::from_test_inbox(
+        reopened.test_inbox()?.clone(),
         reopened.artifacts.clone(),
         fixture.session.clone(),
         next,
@@ -265,13 +270,18 @@ async fn original_seed_summary_precedence_and_tool_pairs_survive_commit_and_rest
     );
     // A later input cannot migrate the selected current input into the prefix.
     let next: MessageId = "msg_original_later".parse().map_err(|_| "next")?;
-    lock(&reopened.inbox)
+    lock(reopened.test_inbox()?)
         .store_mut()
         .elect_writer(&AggregateId::Session(fixture.session.clone()))
         .map_err(|error| error.to_string())?;
-    promote_test_input(&reopened.inbox, &fixture.session, &next, "new objective")?;
-    let next = DurableContinuation::new(
-        reopened.inbox.clone(),
+    promote_test_input(
+        reopened.test_inbox()?,
+        &fixture.session,
+        &next,
+        "new objective",
+    )?;
+    let next = DurableContinuation::from_test_inbox(
+        reopened.test_inbox()?.clone(),
         reopened.artifacts.clone(),
         fixture.session.clone(),
         next,
@@ -369,7 +379,7 @@ async fn fork_and_history_inheriting_child_keep_originals_after_compaction() -> 
             .parse()
             .map_err(|_| "input")?;
         promote_test_input(fixture.inbox()?, &session, &input, "child objective")?;
-        let inherited = DurableContinuation::new(
+        let inherited = DurableContinuation::from_test_inbox(
             fixture.inbox()?.clone(),
             fixture.artifacts()?.clone(),
             session,

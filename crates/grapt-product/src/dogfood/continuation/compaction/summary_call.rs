@@ -52,7 +52,7 @@ impl ProductCompactor {
         planned: PlannedAttempt,
     ) -> Result<SummaryOwner, CompactionFailure> {
         let owner = SummaryOwner {
-            gateway: grapt_inbox::InboxGateway::shared(self.continuation.inbox.clone()),
+            gateway: self.continuation.gateway.as_ref().clone(),
             artifacts: self.continuation.artifacts.clone(),
             session: self.continuation.session.clone(),
             ids: self.ids.clone(),

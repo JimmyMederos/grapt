@@ -24,7 +24,10 @@ pub use admission::{
 };
 pub use event::{InboxEvent, InboxEventError, OperationDeliverySettlement};
 pub use fold::{InboxFold, OperationDeliveryRow, PendingRow};
-pub use gateway::{InboxGateway, InboxGatewayOwner, InboxGatewayStartError, LentInbox, ReadInbox};
+pub use gateway::{
+    InboxGateway, InboxGatewayOwner, InboxGatewayStartError, InboxSnapshotSource, LentInbox,
+    ReadInbox,
+};
 
 /// Canonical user image references, decoded by the admission owner.
 pub use admission::images::references as user_image_references;

@@ -1,5 +1,5 @@
 //! Session cost is a bounded read projection; no estimated bill is persisted.
-use super::{ServerApplication, SessionId};
+use super::{application_read::ApplicationRead, ServerApplication, SessionId};
 use crate::{cache_accounting::CostTruth, usage_accounting::pricing};
 use grapt_session::history::{accounting::AccountingSnapshot, SessionHistoryStore};
 use grapt_types::MoneyUsd;
@@ -35,10 +35,15 @@ pub(crate) fn project(
 }
 
 pub(crate) fn accounting(
-    application: &ServerApplication,
+    application: &ApplicationRead<'_>,
     session: &SessionId,
 ) -> Result<AccountingSnapshot, String> {
-    if let Some(pool) = &application.readers {
+    if let Some(pool) = application
+        .app()
+        .readers
+        .as_ref()
+        .filter(|_| !application.is_pinned())
+    {
         let mut read = pool.checkout().map_err(|error| error.to_string())?;
         let result = read
             .store_mut()

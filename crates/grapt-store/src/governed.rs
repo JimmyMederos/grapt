@@ -106,6 +106,7 @@ use std::sync::Arc;
 /// Zero is deliberately the denial value, so a zeroed or freshly allocated gate
 /// denies rather than permits.
 const DENIED: u8 = 0;
+const READ_ONLY: u8 = u8::MAX;
 
 /// A table only the store's own statements may write.
 ///
@@ -303,21 +304,27 @@ impl WriteGate {
     /// the regression this design exists to prevent — a lift held across the
     /// projector loop. It is still unnameable outside this crate, and
     /// [`Self::execute`] remains the only caller in the store.
-    pub(crate) fn lift(&self, table: GovernedTable) -> LiftGuard<'_> {
+    pub(crate) fn lift(&self, table: GovernedTable) -> GateScope<'_> {
         self.0.store(table.code(), Ordering::SeqCst);
-        LiftGuard { gate: &self.0 }
+        GateScope { gate: &self.0 }
+    }
+
+    pub(crate) fn read_only(&self) -> Option<GateScope<'_>> {
+        if self.0.swap(READ_ONLY, Ordering::SeqCst) == READ_ONLY {
+            return None;
+        }
+        Some(GateScope { gate: &self.0 })
     }
 }
 
-/// Lowers the gate when it drops. Restoring [`DENIED`] rather than a saved
-/// previous value is the fail-closed choice: lifts in this crate never nest,
-/// and a future one that did would end denied rather than open.
+/// Restores the default denial when a governed statement or the outermost
+/// read-only projection ends.
 #[derive(Debug)]
-pub(crate) struct LiftGuard<'a> {
+pub(crate) struct GateScope<'a> {
     gate: &'a AtomicU8,
 }
 
-impl Drop for LiftGuard<'_> {
+impl Drop for GateScope<'_> {
     fn drop(&mut self) {
         self.gate.store(DENIED, Ordering::SeqCst);
     }
@@ -330,6 +337,20 @@ fn decide(
     indexes: &BTreeMap<String, GovernedTable>,
     context: AuthContext<'_>,
 ) -> Authorization {
+    let mode = gate.load(Ordering::SeqCst);
+    if mode == READ_ONLY {
+        return match context.action {
+            AuthAction::Read { .. }
+            | AuthAction::Select
+            | AuthAction::Recursive
+            | AuthAction::Function { .. } => Authorization::Allow,
+            AuthAction::Pragma {
+                pragma_name,
+                pragma_value: None,
+            } if pragma_name.eq_ignore_ascii_case("query_only") => Authorization::Allow,
+            _ => Authorization::Deny,
+        };
+    }
     let governed = match context.action {
         AuthAction::Attach { .. } | AuthAction::Detach { .. } => return Authorization::Deny,
         AuthAction::Pragma {
@@ -386,7 +407,7 @@ fn decide(
     let Some(governed) = governed else {
         return Authorization::Allow;
     };
-    match GovernedTable::from_code(gate.load(Ordering::SeqCst)) {
+    match GovernedTable::from_code(mode) {
         Some(lifted) if lifted == governed => Authorization::Allow,
         _ => Authorization::Deny,
     }

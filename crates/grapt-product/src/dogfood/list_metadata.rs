@@ -1,27 +1,24 @@
 //! Isolate metadata hydration failures without changing the indexed page.
 use super::support::decode;
 use grapt_api::u3a::{SessionInfoDto, SessionInfoDtoMetadataStatus as Status};
-use grapt_runtime::{SessionPortError, SessionPorts};
-use grapt_session::{SessionListItem, SessionStoreError};
+use grapt_session::{SessionListItem, SessionStore, SessionStoreError};
 use serde_json::json;
 
 pub(super) fn row(
-    ports: &SessionPorts<'_>,
+    sessions: &SessionStore<'_>,
     item: &SessionListItem,
 ) -> Result<SessionInfoDto, String> {
-    match hydrate(ports, item) {
+    match hydrate(sessions, item) {
         Ok(row) => Ok(row),
         Err(status) => fallback(item, status),
     }
 }
 
-fn hydrate(ports: &SessionPorts<'_>, item: &SessionListItem) -> Result<SessionInfoDto, Status> {
-    let record = ports
-        .get(item.key.session_id())
+fn hydrate(sessions: &SessionStore<'_>, item: &SessionListItem) -> Result<SessionInfoDto, Status> {
+    let record = sessions
+        .record(item.key.session_id())
         .map_err(|error| match error {
-            SessionPortError::Read {
-                source: SessionStoreError::Store { .. },
-            } => Status::Unavailable,
+            SessionStoreError::Store { .. } => Status::Unavailable,
             _ => Status::Quarantined,
         })?;
     let value = super::session_info::metadata(

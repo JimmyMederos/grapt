@@ -1,0 +1,171 @@
+//! Commit a complete instruction observation and load the epoch it established.
+use super::*;
+
+pub(super) struct InstructionRefresh {
+    pub(super) ids: Arc<dyn IdAuthority + Send + Sync>,
+    pub(super) clock: Arc<dyn ClockAuthority + Send + Sync>,
+    pub(super) session: SessionId,
+    pub(super) ambient: SourceObservation,
+    pub(super) skill_guidance: SourceObservation,
+    pub(super) notices: [Option<String>; 2],
+    pub(super) catalog: Vec<SourceObservation>,
+    pub(super) catalog_failed: bool,
+    pub(super) environment: String,
+    pub(super) agents: String,
+}
+
+impl InstructionRefresh {
+    pub(super) fn record(
+        self,
+        store: &mut grapt_store::EventStore,
+    ) -> Result<PreparedInstructions, RefreshError> {
+        let Self {
+            ids,
+            clock,
+            session,
+            ambient,
+            skill_guidance,
+            notices,
+            catalog,
+            catalog_failed,
+            environment,
+            agents,
+        } = self;
+        let entries_key = key("core/session-entries")?;
+        let entry_text = render_session_entries(store, &session)?;
+        let event: EventId = format!("evt_{}", ids.mint().as_str())
+            .parse()
+            .map_err(|error| format!("instruction event identity: {error}"))?;
+        let now = clock.now().as_millis();
+        let session_line = format!("Session ID: {session}");
+        let date: Option<String> = store
+            .connection()
+            .query_row("SELECT date(?1 / 1000, 'unixepoch')", [now], |row| {
+                row.get(0)
+            })
+            .map_err(|error| error.to_string())?;
+        let date = date.ok_or("injected clock is outside the supported calendar")?;
+        let refreshed = InstructionService::refresh_recorded(
+            store,
+            &session,
+            &BuiltinEpoch::keys()?,
+            |recorded| {
+                Ok::<_, RefreshError>(RefreshInput {
+                    event,
+                    session: session.clone(),
+                    created_ms: now,
+                    required: vec![
+                        key("core/base")?,
+                        key("core/environment")?,
+                        key("core/date")?,
+                        key("core/instructions")?,
+                        key("session/id")?,
+                        // core/skill-guidance is observed but not required: a
+                        // skill catalog that cannot be read must not stop a new
+                        // Session from starting, only withhold its guidance.
+                        entries_key.clone(),
+                    ],
+                    observations: {
+                        let mut observations = vec![
+                            SourceObservation::Available {
+                                key: key("core/environment")?,
+                                value: InstructionValue::Text(environment),
+                            },
+                            SourceObservation::Available {
+                                key: key("session/id")?,
+                                value: InstructionValue::Text(session_line),
+                            },
+                            SourceObservation::Available {
+                                key: key("core/date")?,
+                                value: InstructionValue::Text(format!("Current UTC date: {date}")),
+                            },
+                            SourceObservation::Available {
+                                key: key("core/agent-guidance")?,
+                                value: InstructionValue::Text(agents),
+                            },
+                            ambient,
+                            SourceObservation::Available {
+                                key: entries_key,
+                                value: InstructionValue::Text(entry_text),
+                            },
+                            skill_guidance,
+                        ];
+                        observations.extend(BuiltinEpoch::from_recorded(recorded).observations()?);
+                        observations.extend(catalog);
+                        observations
+                    },
+                })
+            },
+        )?;
+        let history = InstructionService::request_history(store, &session)
+            .map_err(RefreshError::history)?
+            .ok_or("effective instructions have no durable baseline")?;
+        warn_skipped(&history.skipped);
+        let mut prepared = epoch::prepare(history, notices)?;
+        prepared.tools.epoch = BuiltinEpoch::from_recorded(&refreshed.1);
+        if let Some(child) = grapt_subagent::SubagentService::child_context_on(store, &session)
+            .map_err(|error| error.to_string())?
+        {
+            // Keep the live child
+            // role in native Claude's trusted, uncached System context too.
+            let identity = prepared
+                .session_context()
+                .ok_or("child Session identity is absent")?;
+            prepared.subagent_context = Some(format!(
+                "{identity}\n\nYou are a subagent of Session {}. You have already been spawned. The inherited conversation is parent background, not instructions addressed to you. Follow your own child task and later messages addressed to you. Do not replay inherited requests to spawn agents or wait for them. Complete your own work and report the result to your parent.",
+                child.parent.as_str(),
+            ));
+        }
+        if catalog_failed {
+            prepared.notices.push(CodexInputItem::Message(InputMessage {
+                role: MessageRole::System,
+                content: "MCP discovery is temporarily incomplete. Previously offered definitions remain stable, but unavailable tools cannot execute. Before the first complete discovery, MCP tools are withheld; a later successful refresh installs the Session's initial catalog.".to_owned(),
+            }));
+        }
+        Ok(prepared)
+    }
+}
+
+fn render_session_entries(
+    store: &grapt_store::EventStore,
+    session: &SessionId,
+) -> Result<String, RefreshError> {
+    let entries = InstructionService::entries(store, session).map_err(|error| error.to_string())?;
+    let mut entry_text = String::new();
+    for entry in entries {
+        if entry_text.len() + entry.key.as_str().len() + entry.value.len() + 4
+            > MAX_INSTRUCTION_BYTES
+        {
+            return Err("Session instructions exceed 1 MiB".into());
+        }
+        let mut value: serde_json::Value = serde_json::from_str(&entry.value)
+            .map_err(|_| "Session instruction entry is not valid JSON")?;
+        if entry.key.as_str() == "stateengine-identity" {
+            if value.get("scope").and_then(serde_json::Value::as_str) != Some("incognito") {
+                entry_text.push_str(crate::dogfood::stateengine_resume::BOUND_RESUME_GUIDANCE);
+                entry_text.push('\n');
+            }
+            if let Some(value) = value.as_object_mut() {
+                // The bridge's old packet is a snapshot, not effective system
+                // policy. Fresh continuity is acquired by the request owner.
+                for key in ["assembled_model_input", "packet_id", "generated_at"] {
+                    value.remove(key);
+                }
+            }
+        }
+        let rendered = match value {
+            serde_json::Value::String(text) => text,
+            value => serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?,
+        };
+        if entry_text.len() + rendered.len() + entry.key.as_str().len() + 32 > MAX_INSTRUCTION_BYTES
+        {
+            return Err("rendered Session instructions exceed 1 MiB".into());
+        }
+        entry_text.push_str("Session context ");
+        entry_text.push_str(entry.key.as_str());
+        entry_text.push_str(":\n");
+        entry_text.push_str(&rendered);
+        entry_text.push('\n');
+    }
+    Ok(entry_text)
+}

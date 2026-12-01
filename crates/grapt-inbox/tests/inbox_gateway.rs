@@ -147,11 +147,19 @@ async fn a_refused_write_rolls_back_and_close_refuses_handles() -> TestResult {
         .await??
         .is_empty());
 
+    let read = session.clone();
+    assert!(gateway
+        .exclusive_blocking(move |inbox| inbox.pending_inputs(&read))??
+        .is_empty());
     let store = owner.close().await?;
     let after = gateway
         .exclusive(|inbox| inbox.store().held_writers())
         .await;
     assert!(matches!(after, Err(GatewayError::Closed)), "{after:?}");
+    assert!(matches!(
+        gateway.exclusive_blocking(|_| ()),
+        Err(GatewayError::Closed)
+    ));
     assert!(Inbox::new(store)?.pending_inputs(&session)?.is_empty());
     Ok(())
 }
@@ -356,5 +364,48 @@ async fn a_shared_read_follows_a_replaced_store() -> TestResult {
         .await?;
     assert_eq!(read, expected, "the read stayed on the replaced store");
     assert!(read_only, "a file read ran on a writable connection");
+    Ok(())
+}
+
+#[test]
+fn a_shared_memory_projection_cannot_write_or_leave_a_transaction() -> TestResult {
+    let mut store = EventStore::open_in_memory()?;
+    let tx = store.governed_transaction()?;
+    tx.execute_batch("CREATE TABLE snapshot_probe (value INTEGER)")?;
+    tx.commit()?.discard();
+    let inbox = Inbox::new(store)?;
+    let insert = "INSERT INTO snapshot_probe VALUES (1)";
+    // Prepare on the writer first, then try to reuse the exact same cache key.
+    drop(inbox.store().connection().prepare_cached(insert)?);
+    let shared = Arc::new(Mutex::new(inbox));
+    let snapshot = InboxGateway::shared(shared.clone()).snapshot_source()?;
+    let count = "SELECT count(*) FROM snapshot_probe";
+    let (rows, write, begin) = snapshot.project(|inbox| {
+        let connection = inbox.store().connection();
+        let rows = grapt_store::gateway::project_read_only(inbox.store(), || {
+            connection.query_row(count, [], |row| row.get::<_, i64>(0))
+        })??;
+        Ok::<_, Box<dyn std::error::Error>>((
+            rows,
+            connection
+                .prepare_cached(insert)
+                .and_then(|mut stmt| stmt.execute([])),
+            connection.execute_batch("BEGIN"),
+        ))
+    })??;
+    assert_eq!(rows, 0);
+    assert!(write.is_err(), "{write:?}");
+    assert!(begin.is_err(), "{begin:?}");
+
+    let mut inbox = shared.lock().map_err(|error| error.to_string())?;
+    let connection = inbox.store().connection();
+    assert!(connection.is_autocommit());
+    assert_eq!(
+        connection.query_row(count, [], |row| row.get::<_, i64>(0))?,
+        0
+    );
+    let tx = inbox.store_mut().governed_transaction()?;
+    assert_eq!(tx.execute(insert, [])?, 1);
+    tx.commit()?.discard();
     Ok(())
 }

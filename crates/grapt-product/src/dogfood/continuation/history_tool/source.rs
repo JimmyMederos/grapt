@@ -4,6 +4,9 @@ use crate::context::history::{CallRow, ListMetadata, Outcome, Source};
 use grapt_types::EventSeq;
 
 #[cfg(test)]
+mod tests;
+
+#[cfg(test)]
 pub(in crate::dogfood) fn history(
     inbox: &Arc<Mutex<Inbox>>,
     artifacts: &FilesystemArtifactStore,

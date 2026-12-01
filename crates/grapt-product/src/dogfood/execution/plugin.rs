@@ -62,7 +62,7 @@ impl LiveExecutor {
             self.location
                 .load_hooks(&root)?
                 .with_notices(super::super::hooks::NoticeContext {
-                    inbox: Arc::clone(&self.inbox),
+                    gateway: grapt_inbox::InboxGateway::shared(Arc::clone(&self.inbox)),
                     ids: Arc::clone(&self.ids),
                     clock: Arc::clone(&self.clock),
                     scope: grapt_session::notice::LifecycleHookScope::Session,
@@ -77,7 +77,7 @@ impl LiveExecutor {
     ) -> Result<Arc<super::super::hooks::HookRuntime>, String> {
         Ok(Arc::new(self.location.load_hooks(root)?.with_notices(
             super::super::hooks::NoticeContext {
-                inbox: Arc::clone(&self.inbox),
+                gateway: grapt_inbox::InboxGateway::shared(Arc::clone(&self.inbox)),
                 ids: Arc::clone(&self.ids),
                 clock: Arc::clone(&self.clock),
                 scope: grapt_session::notice::LifecycleHookScope::Input(input.clone()),

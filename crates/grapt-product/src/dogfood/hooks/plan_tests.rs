@@ -338,7 +338,7 @@ fn warning_runtime(fixture: &Fixture, value: &serde_json::Value) -> Result<Warne
         environment: Some(Environment::parent()?),
         workspace: fixture.root.clone(),
         notices: Some(crate::dogfood::hooks::NoticeContext {
-            inbox: grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+            gateway: grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
             ids,
             clock,
             scope: grapt_session::notice::LifecycleHookScope::Session,

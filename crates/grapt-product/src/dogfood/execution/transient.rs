@@ -121,7 +121,7 @@ impl LiveExecutor {
                 )
                 .with_instructions(super::super::instructions::EffectiveInstructions {
                     roots,
-                    inbox: Arc::clone(&self.inbox),
+                    gateway: grapt_inbox::InboxGateway::shared(Arc::clone(&self.inbox)),
                     session: session.clone(),
                     ids: Arc::clone(&self.ids) as Arc<dyn IdAuthority + Send + Sync>,
                     clock: Arc::clone(&self.clock) as Arc<dyn ClockAuthority + Send + Sync>,

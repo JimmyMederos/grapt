@@ -2,7 +2,8 @@
 //! durability split, unit isolation inside a grouped transaction, a full
 //! queue, and a caller that stops waiting.
 use grapt_store::gateway::{
-    Committed, Durability, GatewayConfig, GatewayError, GatewayHandle, StoreGateway, WriteFailure,
+    project_read_only, Committed, Durability, GatewayConfig, GatewayError, GatewayHandle,
+    StoreGateway, WriteFailure,
 };
 use grapt_store::{AggregateId, AppendInput, EventStore, GovernedTransaction, OsRandomIds};
 use grapt_types::{EventId, EventVersion, IdAuthority};
@@ -677,6 +678,106 @@ async fn a_file_uri_store_reads_through_independent_readers() -> TestResult {
     let wrote = gateway.write_full(|tx| insert(tx, "uri")).await;
     assert!(matches!(wrote, Ok(Committed { value: 1, .. })), "{wrote:?}");
     assert_eq!(names(&gateway).await?, ["uri"]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_returned_projection_lease_holds_admission_and_fences_close() -> TestResult {
+    let root = Root::new()?;
+    let owner = root.start(GatewayConfig {
+        reads: 1,
+        ..GatewayConfig::default()
+    })?;
+    let gateway = owner.handle();
+    let lease = gateway.project_pooled(std::convert::identity)?;
+    let (release, wait) = mpsc::channel::<()>();
+    let reader = tokio::task::spawn_blocking(move || {
+        let _ = wait.recv();
+        drop(lease);
+    });
+    assert_projection_fenced(owner, release).await?;
+    reader.await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_projection_callback_holds_admission_after_dropping_its_lease() -> TestResult {
+    let root = Root::new()?;
+    let owner = root.start(GatewayConfig {
+        reads: 1,
+        ..GatewayConfig::default()
+    })?;
+    let gateway = owner.handle();
+    let (running, ready) = tokio::sync::oneshot::channel();
+    let (release, wait) = mpsc::channel::<()>();
+    let callback = tokio::task::spawn_blocking(move || {
+        gateway.project_pooled(|lease| {
+            drop(lease);
+            let _ = running.send(());
+            let _ = wait.recv();
+        })
+    });
+    ready.await?;
+    assert_projection_fenced(owner, release).await?;
+    callback.await??;
+    Ok(())
+}
+
+async fn assert_projection_fenced(owner: StoreGateway, release: mpsc::Sender<()>) -> TestResult {
+    let gateway = owner.handle();
+    assert!(matches!(
+        gateway.project_pooled(|_| ()),
+        Err(GatewayError::StorageStalled)
+    ));
+    let mut closing = std::pin::pin!(owner.close());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), closing.as_mut())
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        gateway.project_pooled(|_| ()),
+        Err(GatewayError::Closed)
+    ));
+    release.send(())?;
+    tokio::time::timeout(Duration::from_secs(2), closing).await??;
+    Ok(())
+}
+
+#[test]
+fn a_read_only_projection_refuses_a_prepared_write() -> TestResult {
+    let store = EventStore::open_in_memory()?;
+    let conn = store.connection();
+    conn.execute_batch("CREATE TABLE probe (name TEXT PRIMARY KEY)")?;
+    let mut insert = conn.prepare("INSERT INTO probe VALUES ('prepared')")?;
+    let refusal = project_read_only(&store, || insert.execute([]))?;
+    assert!(refusal.is_err(), "{refusal:?}");
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM probe", [], |row| row.get::<_, i64>(0))?,
+        0
+    );
+    assert_eq!(insert.execute([])?, 1);
+
+    conn.pragma_update(None, "query_only", true)?;
+    project_read_only(&store, || ())?;
+    assert!(conn.pragma_query_value(None, "query_only", |row| row.get::<_, bool>(0))?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn nested_exclusive_blocking_refuses_its_own_writer() -> TestResult {
+    let owner = StoreGateway::start(EventStore::open_in_memory()?, GatewayConfig::default())?;
+    let gateway = owner.handle();
+    let nested = gateway.clone();
+    let answer = tokio::time::timeout(
+        Duration::from_secs(2),
+        gateway.exclusive(move |_| nested.exclusive_blocking(|_| ())),
+    )
+    .await??;
+    assert_eq!(answer, Err(GatewayError::WriterReentry));
+    assert!(GatewayError::WriterReentry.nothing_committed());
+    assert_eq!(gateway.exclusive(|_| 1).await?, 1);
+    owner.close().await?;
     Ok(())
 }
 

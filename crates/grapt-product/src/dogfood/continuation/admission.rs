@@ -706,18 +706,15 @@ pub(in crate::dogfood) fn input_mut(request: &mut ProviderRequest) -> &mut Vec<C
     }
 }
 
-impl super::DurableContinuation {
+impl super::ContinuationRead<'_> {
     /// Whether a user-requested `/compact` is pending. It runs as the first
     /// compaction of the next input's first Step (CODING-QUALITY-01 /compact,
     /// option iii), whatever the context size.
     pub(in crate::dogfood) fn compaction_requested(&self) -> Result<bool, ContextFailure> {
-        self.read_projection(|reader| {
-            super::lock(&reader.inbox)
-                .pending_compaction(&reader.session)
-                .map(|pending| pending.is_some())
-                .map_err(|error| error.to_string())
-        })
-        .map_err(|_: String| ContextFailure::CompactionFailed)
+        self.inbox
+            .pending_compaction(&self.continuation.session)
+            .map(|pending| pending.is_some())
+            .map_err(|_| ContextFailure::CompactionFailed)
     }
 }
 

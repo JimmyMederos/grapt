@@ -10,6 +10,7 @@ const MAX_BATCH_GROUPS: usize = 8;
 impl ToolProjection {
     /// A render group can contain several tools in each message. Chunk calls,
     /// not messages, so every selected tool uses the same bounded shared path.
+    #[cfg(test)]
     pub(in crate::dogfood) fn read_batches(
         inbox: &Arc<Mutex<Inbox>>,
         artifacts: &FilesystemArtifactStore,
@@ -24,7 +25,7 @@ impl ToolProjection {
             .collect()
     }
 
-    pub(in crate::dogfood::continuation) fn read_batches_from(
+    pub(in crate::dogfood) fn read_batches_from(
         store: &EventStore,
         artifacts: &FilesystemArtifactStore,
         session: &SessionId,

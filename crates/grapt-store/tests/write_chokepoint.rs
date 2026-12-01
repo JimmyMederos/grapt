@@ -117,7 +117,8 @@ const AUTOCOMMIT_SITES: &[(&str, usize)] = &[
     // both in-memory corruption writes are bound to their exact fixture below.
     // The shared gateway backend's cleanup witness leaves two raw BEGINs open
     // in an in-memory store to prove the next job gets autocommit back.
-    ("grapt-inbox", 20),
+    // Its in-memory projection witness also attempts one raw BEGIN.
+    ("grapt-inbox", 21),
     // REL-15 fork_sequence_restart fixtures delete a projection to prove rebuild,
     // seed the exact legacy fork cache, and corrupt its through-sequence to prove
     // refusal. These three test-only projection writes add no production writer.
@@ -800,6 +801,15 @@ fn autocommit_writes_through_the_read_accessor_are_exactly_inventoried() {
     assert!(rollback.contains("CREATE TEMP TRIGGER refuse_presented"));
     assert!(rollback.contains("DROP TRIGGER refuse_presented"));
     assert_eq!(autocommit_hits(&read(&form.join("src/service.rs"))), 0);
+
+    let fixture = read(&crates.join("grapt-inbox/tests/inbox_gateway.rs"));
+    let projection = named_test_body(
+        &fixture,
+        "fn a_shared_memory_projection_cannot_write_or_leave_a_transaction()",
+    );
+    assert_eq!(autocommit_hits(projection), 1);
+    assert!(projection.contains("EventStore::open_in_memory()?"));
+    assert!(projection.contains(".execute_batch(\"BEGIN\")"));
     let drift = inventory_drift(&crates, AUTOCOMMIT_SITES);
     assert!(
         drift.is_empty(),

@@ -13,11 +13,12 @@ use grapt_types::{
     InterruptionSource, NextRequestRef, RetainedHistory, RetentionPolicyVersion,
 };
 
+mod descriptor_commit;
 mod fallback;
 mod plans;
 mod public_event;
 mod summary_call;
-use public_event::public_ended;
+use descriptor_commit::DescriptorCommit;
 pub(in crate::dogfood) use summary_call::REFUSED_SUMMARY;
 
 /// The most compaction items one provider compaction may commit.
@@ -128,12 +129,19 @@ impl ProductCompactor {
 
     pub(in crate::dogfood) fn promote_input(&mut self, input: &MessageId) -> Result<(), String> {
         self.prompt = self.continuation.promote_input(input)?;
-        super::super::input_events::publish_promoted(
-            &lock(&self.continuation.inbox),
-            &self.hub,
-            &self.continuation.session,
-            input,
-        );
+        let hub = self.hub.clone();
+        let session = self.continuation.session.clone();
+        let input = input.clone();
+        if let Err(error) = crate::dogfood::read_projection::blocking(|| {
+            self.continuation.gateway.exclusive_blocking(move |inbox| {
+                crate::dogfood::input_events::publish_promoted(inbox, &hub, &session, &input);
+            })
+        }) {
+            self.hub.invalidate_session_because(
+                &self.continuation.session,
+                &format!("promoted input publication is unavailable: {error}"),
+            );
+        }
         Ok(())
     }
 
@@ -214,7 +222,7 @@ impl ProductCompactor {
             }
         };
         if trigger == CompactionTrigger::UserRequested {
-            return self.settle_requested(settled);
+            return self.settle_requested(settled).await;
         }
         settled
     }
@@ -224,7 +232,7 @@ impl ProductCompactor {
     /// message failing: once settled, the Step continues on the uncompacted
     /// context (the failure is durable, which advances the generation the
     /// Step reloads). An interrupt still ends the Step.
-    fn settle_requested(
+    async fn settle_requested(
         &self,
         settled: Result<Result<(), CompactionFailure>, InterruptionSource>,
     ) -> Result<Result<(), CompactionFailure>, InterruptionSource> {
@@ -238,21 +246,34 @@ impl ProductCompactor {
             )) => reason.clone(),
             Err(_) => String::new(),
         };
-        let failure = match settled {
-            Err(_) => grapt_inbox::CompactionFailure::Aborted,
-            Ok(_) => grapt_inbox::CompactionFailure::Failed(&reason),
-        };
+        let session = self.continuation.session.clone();
+        let clock = self.clock.clone();
+        let aborted = settled.is_err();
         let event: Result<EventId, _> = format!("evt_{}", self.ids.mint().as_str()).parse();
-        let written = event.map_err(|error| format!("{error}")).and_then(|event| {
-            lock(&self.continuation.inbox)
-                .fail_compaction(grapt_inbox::CompactionFailRequest {
-                    event_id: &event,
-                    session: &self.continuation.session,
-                    failure,
-                    created_ms: self.clock.now().as_millis(),
+        let written = match event {
+            Ok(event) => self
+                .continuation
+                .gateway
+                .exclusive(move |inbox| {
+                    let failure = if aborted {
+                        grapt_inbox::CompactionFailure::Aborted
+                    } else {
+                        grapt_inbox::CompactionFailure::Failed(&reason)
+                    };
+                    inbox
+                        .fail_compaction(grapt_inbox::CompactionFailRequest {
+                            event_id: &event,
+                            session: &session,
+                            failure,
+                            created_ms: clock.now().as_millis(),
+                        })
+                        .map_err(|error| error.to_string())
                 })
+                .await
                 .map_err(|error| error.to_string())
-        });
+                .and_then(std::convert::identity),
+            Err(error) => Err(error.to_string()),
+        };
         match (settled, written) {
             (Err(by), _) => Err(by),
             (Ok(_), Ok(Some(_))) => Ok(Ok(())),
@@ -266,8 +287,12 @@ impl ProductCompactor {
     #[expect(clippy::too_many_lines, reason = "legacy")]
     async fn run(&mut self, context: CompactionContext) -> Result<(), CompactionFailure> {
         self.manual_instructions = if context.trigger == CompactionTrigger::UserRequested {
-            lock(&self.continuation.inbox)
-                .pending_compaction(&self.continuation.session)
+            let session = self.continuation.session.clone();
+            self.continuation
+                .gateway
+                .exclusive(move |inbox| inbox.pending_compaction(&session))
+                .await
+                .map_err(|error| failed(error.to_string()))?
                 .map_err(|error| failed(error.to_string()))?
                 .and_then(|pending| pending.instructions)
         } else {
@@ -582,7 +607,7 @@ impl ProductCompactor {
         // survive a failed provider call. Earlier refusals restore the plan.
         *retained_prefix = true;
         let owner = super::summary_owner::SummaryOwner {
-            gateway: grapt_inbox::InboxGateway::shared(self.continuation.inbox.clone()),
+            gateway: self.continuation.gateway.as_ref().clone(),
             artifacts: self.continuation.artifacts.clone(),
             session: self.continuation.session.clone(),
             ids: self.ids.clone(),
@@ -737,7 +762,6 @@ impl ProductCompactor {
         clippy::too_many_arguments,
         reason = "one commit for both summary kinds keeps a single descriptor transaction"
     )]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn commit(
         &self,
         id: CompactionId,
@@ -821,56 +845,22 @@ impl ProductCompactor {
         let event: EventId = format!("evt_{}", self.ids.mint().as_str())
             .parse()
             .map_err(|error| format!("descriptor event identity: {error}"))?;
-        let mut inbox = lock(&self.continuation.inbox);
-        let aggregate = grapt_store::AggregateId::Session(self.continuation.session.clone());
-        let held = inbox.store().held_writers();
-        let tx = inbox
-            .store_mut()
-            .governed_transaction()
-            .map_err(|error| error.to_string())?;
-        let current = grapt_store::compaction::latest_descriptor(&tx, &self.continuation.session)
-            .map_err(|error| error.to_string())?;
-        if current.map(|(event, _, _)| event) != prepared.previous_generation {
-            return Err("compaction source generation changed before commit".to_owned());
-        }
-        let mut instructions = grapt_instruction::InstructionProjector;
-        // A user-requested descriptor settles its pending request in the same
-        // transaction; the inbox projector ignores every other trigger.
-        let mut inbox_projector = grapt_inbox::InboxProjector;
-        let created = self.clock.now().as_millis();
-        let outcome = grapt_store::compaction::record(
-            &tx,
-            &event,
-            held.token(&aggregate).map_err(|error| error.to_string())?,
-            created,
-            grapt_store::compaction::CompactionAttempt::Settled(&descriptor),
-            &mut [&mut instructions, &mut inbox_projector],
-        )
-        .map_err(|error| error.to_string())?;
-        let grapt_store::compaction::CompactionOutcome::Settled { seq } = outcome else {
-            return Err("a settled compaction descriptor was refused".to_owned());
+        let commit = DescriptorCommit {
+            session: self.continuation.session.clone(),
+            event,
+            clock: self.clock.clone(),
+            descriptor,
+            previous_generation: prepared.previous_generation,
+            recent: prepared.recent,
+            text,
+            hub: self.hub.clone(),
         };
-        tx.commit().map_err(|error| error.to_string())?.discard();
-        // Commit before notify, and notify before releasing the store: the
-        // live notice follows durable truth, and no later durable event of this
-        // Session can be announced ahead of it, so live sequences never move
-        // backwards. A subscriber that misses it re-reads history.
-        match public_ended(&event, created, seq, &descriptor, &text, &prepared.recent) {
-            Ok(notice) => {
-                if let Err(error) = self.hub.publish(&notice) {
-                    self.hub.invalidate_session_because(
-                        &self.continuation.session,
-                        &format!("compaction notice could not be published: {error}"),
-                    );
-                }
-            }
-            Err(error) => self.hub.invalidate_session_because(
-                &self.continuation.session,
-                &format!("compaction notice could not be projected: {error}"),
-            ),
-        }
-        drop(inbox);
-        Ok(())
+        crate::dogfood::read_projection::blocking(|| {
+            self.continuation
+                .gateway
+                .exclusive_blocking(move |inbox| commit.record(inbox))
+        })
+        .map_err(|error| error.to_string())?
     }
 }
 

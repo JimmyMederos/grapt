@@ -310,8 +310,8 @@ fn successful_background_work_can_complete_without_a_text_answer() -> TestResult
     Ok(())
 }
 
-#[test]
-fn queued_messages_do_not_hold_back_a_new_child_result() -> TestResult {
+#[tokio::test]
+async fn queued_messages_do_not_hold_back_a_new_child_result() -> TestResult {
     use grapt_inbox::operation_mail::OperationMailBatch;
     use grapt_store::{AggregateId, AppendInput};
     use grapt_types::{EventId, EventVersion, StepNumber};
@@ -355,10 +355,8 @@ fn queued_messages_do_not_hold_back_a_new_child_result() -> TestResult {
         )?;
     }
     drop(guard);
-    assert!(crate::dogfood::agent_mail::reconcile(
-        &fixture.app.inbox,
-        &fixture.parent
-    )?);
+    let gateway = grapt_inbox::InboxGateway::shared(fixture.app.inbox.clone());
+    assert!(crate::dogfood::agent_mail::reconcile(&gateway, &fixture.parent).await?);
     let held = fixture.app.lock_inbox();
     let batch = OperationMailBatch::prepare(
         held.store(),

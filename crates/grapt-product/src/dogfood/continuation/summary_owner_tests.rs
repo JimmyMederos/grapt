@@ -27,9 +27,9 @@ async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() 
     let (continuation, _scratch) = DurableContinuation::empty_for_test("summary-rejection")?;
     let fixed = Arc::new(Fixed::default());
     let mut owner = SummaryOwner {
-        gateway: grapt_inbox::InboxGateway::shared(continuation.inbox.clone()),
+        gateway: grapt_inbox::InboxGateway::shared(continuation.test_inbox()?.clone()),
         artifacts: continuation.artifacts.clone(),
-        session: continuation.session,
+        session: continuation.session.clone(),
         ids: fixed.clone(),
         clock: fixed,
         compaction: CompactionId::new("summary-rejection").ok_or("compaction")?,
@@ -106,7 +106,7 @@ async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() 
         })
         .await
         .map_err(|e| e.reason)?;
-    let inbox = lock(&continuation.inbox);
+    let inbox = lock(continuation.test_inbox()?);
     let raw: String = inbox
         .store()
         .connection()
@@ -155,7 +155,7 @@ impl grapt_store::commit_executor::CommitExecutor for PanicAfterCommit {
 async fn an_append_with_an_unknown_outcome_leaves_the_summary_owner_spent() -> Result<(), String> {
     let (continuation, _scratch) = DurableContinuation::empty_for_test("summary-unknown")?;
     let fixed = Arc::new(Fixed::default());
-    let inbox = continuation.inbox.clone();
+    let inbox = continuation.test_inbox()?.clone();
     let mut owner = SummaryOwner {
         gateway: grapt_inbox::InboxGateway::shared(inbox.clone()),
         artifacts: continuation.artifacts.clone(),

@@ -6,7 +6,7 @@ use super::{Admission, GatewayError};
 use crate::read_pool::ReadPool;
 use crate::EventStore;
 use std::sync::Arc;
-use std::thread::JoinHandle;
+use std::thread::{JoinHandle, ThreadId};
 use tokio::sync::mpsc;
 
 /// The running writer thread. It ends once the gateway is closing, or every
@@ -55,6 +55,10 @@ impl Thread {
 
     pub(super) fn join(self) -> Result<EventStore, GatewayError> {
         self.0.join().map_err(|_| GatewayError::Panicked)?
+    }
+
+    pub(super) fn id(&self) -> ThreadId {
+        self.0.thread().id()
     }
 }
 

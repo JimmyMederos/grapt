@@ -1,17 +1,18 @@
 //! Reconcile through the existing subagent and inbox owners at safe boundaries.
-use std::sync::{Arc, Mutex};
-
 use grapt_inbox::operation_mail::OperationMailBatch;
-use grapt_inbox::Inbox;
+use grapt_inbox::InboxGateway;
 use grapt_subagent::{DeliveryLimits, SubagentService};
 use grapt_types::SessionId;
 
-pub(super) fn reconcile(inbox: &Arc<Mutex<Inbox>>, parent: &SessionId) -> Result<bool, String> {
-    let mut held = match inbox.lock() {
-        Ok(held) => held,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let store = held.store_mut();
+pub(super) async fn reconcile(gateway: &InboxGateway, parent: &SessionId) -> Result<bool, String> {
+    let parent = parent.clone();
+    gateway
+        .exclusive(move |inbox| reconcile_on(inbox.store_mut(), &parent))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn reconcile_on(store: &mut grapt_store::EventStore, parent: &SessionId) -> Result<bool, String> {
     SubagentService::acknowledge_presented_on(store, parent).map_err(|error| error.to_string())?;
     if OperationMailBatch::has_unpresented_results(store, parent)? {
         return Ok(true);
@@ -23,23 +24,33 @@ pub(super) fn reconcile(inbox: &Arc<Mutex<Inbox>>, parent: &SessionId) -> Result
 }
 
 pub(super) fn prepare(
-    inbox: &Arc<Mutex<Inbox>>,
+    gateway: &InboxGateway,
     parent: &SessionId,
     step: grapt_types::StepNumber,
 ) -> Result<Option<OperationMailBatch>, String> {
-    reconcile(inbox, parent)?;
-    let held = match inbox.lock() {
-        Ok(held) => held,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let cause = match SubagentService::child_context_on(held.store(), parent)
+    let parent = parent.clone();
+    super::read_projection::blocking(|| {
+        gateway.exclusive_blocking(move |inbox| {
+            reconcile_on(inbox.store_mut(), &parent)?;
+            prepare_on(inbox.store(), &parent, step)
+        })
+    })
+    .map_err(|error| error.to_string())?
+}
+
+fn prepare_on(
+    store: &grapt_store::EventStore,
+    parent: &SessionId,
+    step: grapt_types::StepNumber,
+) -> Result<Option<OperationMailBatch>, String> {
+    let cause = match SubagentService::child_context_on(store, parent)
         .map_err(|error| error.to_string())?
     {
         Some(context) if matches!(context.status, grapt_subagent::OperationStatus::Running(_)) => {
-            SubagentService::followup_cause_on(held.store(), &context.operation)
+            SubagentService::followup_cause_on(store, &context.operation)
                 .map_err(|error| error.to_string())?
         }
         _ => None,
     };
-    OperationMailBatch::prepare_with_priority(held.store(), parent, step, cause.as_ref())
+    OperationMailBatch::prepare_with_priority(store, parent, step, cause.as_ref())
 }

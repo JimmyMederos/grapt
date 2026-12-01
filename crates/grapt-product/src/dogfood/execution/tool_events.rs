@@ -34,12 +34,7 @@ impl LiveSink {
         if self.tools.len() >= 128 {
             return Err("live parent tool bound exceeded".into());
         }
-        let projection = super::super::continuation::tool_projection(
-            &self.inbox,
-            &self.artifacts,
-            &self.session,
-            call,
-        )?;
+        let projection = self.project_tool(call)?;
         if projection.settled {
             return Err("tool opening arrived after its terminal".into());
         }
@@ -94,12 +89,7 @@ impl LiveSink {
             .message
             .as_ref()
             .ok_or("tool terminal has no assistant")?;
-        let projection = super::super::continuation::tool_projection(
-            &self.inbox,
-            &self.artifacts,
-            &self.session,
-            call,
-        )?;
+        let projection = self.project_tool(call)?;
         if !projection.settled {
             return Err("tool terminal is not committed".into());
         }
@@ -120,6 +110,27 @@ impl LiveSink {
         self.hub.publish(&event).map_err(|e| e.to_string())?;
         self.tools.insert(call.clone(), true);
         Ok(())
+    }
+
+    fn project_tool(
+        &self,
+        call: &ToolCallId,
+    ) -> Result<crate::dogfood::continuation::ToolProjection, String> {
+        let gateway = InboxGateway::shared(Arc::clone(&self.inbox));
+        let artifacts = self.artifacts.clone();
+        let session = self.session.clone();
+        let call = call.clone();
+        crate::dogfood::read_projection::blocking(|| {
+            gateway.exclusive_blocking(move |inbox| {
+                crate::dogfood::continuation::project_tool(
+                    inbox.store(),
+                    &artifacts,
+                    &session,
+                    &call,
+                )
+            })
+        })
+        .map_err(|error| error.to_string())?
     }
 
     fn tool_position(

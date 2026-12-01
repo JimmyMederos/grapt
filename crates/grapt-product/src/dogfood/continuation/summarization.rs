@@ -176,35 +176,6 @@ impl DurableContinuation {
         self
     }
 
-    /// What a request planned now can carry: the Session's newest durable
-    /// row, read before the plan reads its history, and the first input
-    /// promoted after this one, where the request's own context stops.
-    pub(in crate::dogfood) fn planned_coverage(
-        &self,
-    ) -> Result<Option<admission::PlannedCoverage>, String> {
-        self.read_projection(Self::planned_coverage_at)
-    }
-
-    fn planned_coverage_at(&self) -> Result<Option<admission::PlannedCoverage>, String> {
-        let inbox = lock(&self.inbox);
-        let head = grapt_store::session_event_queries::bounds::head(inbox.store(), &self.session)?;
-        let Some(head) = head else {
-            return Ok(None);
-        };
-        let current = inbox
-            .promoted_input(&self.session, &self.input)
-            .map_err(|error| error.to_string())?;
-        let ceiling = grapt_store::session_event_queries::bounds::promoted_after(
-            inbox.store(),
-            &self.session,
-            grapt_types::EventSeq::new(current.seq),
-        )?;
-        Ok(Some(admission::PlannedCoverage {
-            head: head.value(),
-            ceiling: ceiling.map(grapt_types::EventSeq::value),
-        }))
-    }
-
     /// [`Self::prepare_summary`] with the quoted history held to
     /// `history_bytes`, as admission's calibrated charge allows it.
     pub(super) fn prepare_summary_within(
@@ -240,13 +211,46 @@ impl DurableContinuation {
         coverage: Coverage,
     ) -> Result<SummaryPreparation, PreparationError> {
         self.read_projection(|reader| {
-            reader.prepare_at(prompt, compaction, history_bytes, coverage)
+            self.prepare_at(reader, prompt, compaction, history_bytes, coverage)
         })
     }
+}
 
+impl ContinuationRead<'_> {
+    /// What a request planned now can carry: the Session's newest durable
+    /// row, read before the plan reads its history, and the first input
+    /// promoted after this one, where the request's own context stops.
+    pub(in crate::dogfood) fn planned_coverage(
+        &self,
+    ) -> Result<Option<admission::PlannedCoverage>, String> {
+        let inbox = self.inbox;
+        let head = grapt_store::session_event_queries::bounds::head(
+            inbox.store(),
+            &self.continuation.session,
+        )?;
+        let Some(head) = head else {
+            return Ok(None);
+        };
+        let current = inbox
+            .promoted_input(&self.continuation.session, &self.continuation.input)
+            .map_err(|error| error.to_string())?;
+        let ceiling = grapt_store::session_event_queries::bounds::promoted_after(
+            inbox.store(),
+            &self.continuation.session,
+            grapt_types::EventSeq::new(current.seq),
+        )?;
+        Ok(Some(admission::PlannedCoverage {
+            head: head.value(),
+            ceiling: ceiling.map(grapt_types::EventSeq::value),
+        }))
+    }
+}
+
+impl DurableContinuation {
     #[expect(clippy::too_many_lines, reason = "legacy")]
     fn prepare_at(
         &self,
+        reader: &ContinuationRead<'_>,
         prompt: &str,
         compaction: &grapt_types::CompactionId,
         history_bytes: u64,
@@ -265,13 +269,13 @@ impl DurableContinuation {
         // history is neither read back nor summarized again. SE's own summary
         // needs text and rebuilds it from the durable rows.
         let provider_summaries = coverage == Coverage::Provider;
-        let mut until = self.summary_boundary()?;
+        let mut until = reader.summary_boundary()?;
         let mut shrink_attempts = 0usize;
         let context = loop {
-            match self.request_context(prompt, false, until, provider_summaries) {
+            match reader.request_context(prompt, false, until, provider_summaries) {
                 Ok(context) => break context,
                 Err(error @ super::ContextError::Capacity(_)) if shrink_attempts < 16 => {
-                    let Some(previous) = self.preceding_summary_cut(until)? else {
+                    let Some(previous) = reader.preceding_summary_cut(until)? else {
                         return Err(error.into());
                     };
                     if Some(previous) == until {
@@ -284,15 +288,15 @@ impl DurableContinuation {
             }
         };
         let promoted_boundary = until
-            .map(|until| self.is_promoted_boundary(until))
+            .map(|until| reader.is_promoted_boundary(until))
             .transpose()?
             .unwrap_or(false);
-        let inbox = lock(&self.inbox);
+        let inbox = reader.inbox;
         let previous =
             grapt_store::compaction::latest_descriptor(inbox.store().connection(), &self.session)
                 .map_err(|error| error.to_string())?;
         let loaded =
-            retained::RetainedContext::load(&inbox, &self.artifacts, &self.session, &self.input)?;
+            retained::RetainedContext::load(inbox, &self.artifacts, &self.session, &self.input)?;
         // A provider compaction retains from past the prior compaction's
         // cut, whichever kind that was.
         // Where the quoted history begins: the retained cut, or a later
@@ -312,7 +316,7 @@ impl DurableContinuation {
             grapt_store::session_event_queries::bounds::head(inbox.store(), &self.session)?
                 .ok_or("summary source head is invalid")?;
         let head = source_head.value();
-        let recent = recent::prepare_recent(&inbox, &self.artifacts, &self.session, head)
+        let recent = recent::prepare_recent(inbox, &self.artifacts, &self.session, head)
             .map_err(|error| format!("compaction recent projection failed: {error}"))?;
         let current = inbox
             .promoted_input(&self.session, &self.input)
@@ -344,7 +348,7 @@ impl DurableContinuation {
             })
             .min(history_bytes / 4);
         let exact_tail = working_set::cut(
-            (&inbox, &self.session),
+            (inbox, &self.session),
             &context,
             (current.seq, head),
             messages
@@ -387,7 +391,7 @@ impl DurableContinuation {
             .and_then(admission::DiagnosisSlot::covered)
         {
             Some(covered) => {
-                let after = first_content_after(&inbox, &self.session, covered.head)?;
+                let after = first_content_after(inbox, &self.session, covered.head)?;
                 after.into_iter().chain(covered.ceiling).min()
             }
             None => None,
@@ -456,7 +460,7 @@ impl DurableContinuation {
             .map(|(_, item)| item.clone())
             .collect();
         let mut prefix = super::retained_users::prefix(
-            &inbox,
+            inbox,
             &self.artifacts,
             &self.session,
             &self.input,
@@ -464,7 +468,7 @@ impl DurableContinuation {
             true,
         )?;
         prefix.push(super::recovery_reference::item(
-            &inbox,
+            inbox,
             &self.session,
             compaction,
             grapt_types::EventSeq::new(from),
