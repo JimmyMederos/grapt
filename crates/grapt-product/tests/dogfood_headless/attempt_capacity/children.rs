@@ -147,7 +147,179 @@ fn task(address: SocketAddr, session: &str) -> String {
         .to_string()
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
+/// The three children's provider turns: each enters, then holds the slot
+/// until released, or drops its response when told to disconnect.
+struct ChildTurns {
+    entered: Vec<Arc<Phase>>,
+    release: Vec<Arc<Phase>>,
+    disconnect: Vec<Arc<AtomicBool>>,
+}
+
+impl ChildTurns {
+    fn new() -> Self {
+        Self {
+            entered: (0..3).map(|_| Arc::new(Phase::new())).collect(),
+            release: (0..3).map(|_| Arc::new(Phase::new())).collect(),
+            disconnect: (0..3).map(|_| Arc::new(AtomicBool::new(false))).collect(),
+        }
+    }
+
+    /// The parent's delegation, one controlled turn per child, then the
+    /// parent's final answer.
+    fn scripts(&self) -> Vec<Script> {
+        let mut scripts = vec![delegated()];
+        for index in 0..3 {
+            scripts.push(Script::ControlledTerminalOutput {
+                bytes: 64,
+                entered: self.entered[index].clone(),
+                release: self.release[index].clone(),
+                disconnect: self.disconnect[index].clone(),
+            });
+        }
+        scripts.push(Script::SuccessText("all three children answered"));
+        scripts
+    }
+}
+
+/// Approve the three delegations one at a time, so the slot holder and the
+/// queue order are fixed before the next child is admitted.
+fn approve_in_order(
+    address: SocketAddr,
+    parent: &str,
+    turns: &ChildTurns,
+    provider: &ProviderFixture,
+    notices: &mut Notices,
+) {
+    for index in 0..3 {
+        let ask = permission_boundaries::pending(
+            address,
+            parent,
+            &format!("call_capacity_child_{index}"),
+        );
+        permission_boundaries::reply(address, parent, &ask, "once");
+        if index == 0 {
+            turns.entered[0]
+                .wait("the first child before admitting another", &provider.stop)
+                .unwrap_or_else(|e| panic!("{e}"));
+        } else if index == 1 {
+            // This status is emitted after registering the first waiter.
+            // Observe it before granting the third child, making both the
+            // queue order and its UI publication order unambiguous.
+            wait_first_waiter(address, parent, notices);
+        }
+    }
+}
+
+fn wait_first_waiter(address: SocketAddr, parent: &str, notices: &mut Notices) {
+    let mut observed = false;
+    let wait = PollDeadline::new();
+    while wait.pending() {
+        if notices.waits(&children(address, parent)).len() == 1 {
+            observed = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        observed,
+        "the second child never queued for the slot ({wait})"
+    );
+}
+
+/// Interrupting the parent cancels both queued children without a provider
+/// call, and frees their reservations for an independent successor.
+fn cancel_queued(
+    root: &Path,
+    address: SocketAddr,
+    parent: &str,
+    children: &[String],
+    turns: &ChildTurns,
+    provider: &ProviderFixture,
+) {
+    // The product will close its held request. Release the fixture worker
+    // without writing a response onto that deliberately cancelled socket.
+    turns.disconnect[0].store(true, Ordering::SeqCst);
+    let (status, _) = request(
+        address,
+        "POST",
+        &format!("/api/session/{parent}/interrupt"),
+        "{}",
+    );
+    assert_eq!(status, 204, "parent interrupt was refused");
+    permission_residuals::wait_session_idle(address, parent);
+    for child in children {
+        permission_residuals::wait_session_idle(address, child);
+    }
+    turns.release[0].release();
+    assert_eq!(
+        provider.calls.load(Ordering::SeqCst),
+        2,
+        "cancelled children bought a provider call"
+    );
+    // Cancellation removes both queued reservations: a new session can run.
+    let successor = create(address);
+    prompt(
+        address,
+        &successor,
+        "msg_capacity_successor",
+        "continue independent work",
+    );
+    turns.entered[1]
+        .wait(
+            "a successor after cancelling the queued children",
+            &provider.stop,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    turns.release[1].release();
+    manual_compaction::assert_carried(
+        root,
+        "msg_capacity_successor",
+        "session.execution.succeeded.1",
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+}
+
+/// Each queued child gets the slot in its published wait order, and every
+/// child delivers a completed result to the parent.
+fn complete_in_wait_order(
+    root: &Path,
+    address: SocketAddr,
+    parent: &str,
+    children: &[String],
+    waiting: &[String],
+    turns: &ChildTurns,
+    provider: &ProviderFixture,
+) {
+    for (index, child) in waiting.iter().enumerate() {
+        turns.release[index].release();
+        turns.entered[index + 1]
+            .wait("the next queued child", &provider.stop)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let body = {
+            let bodies = locked(&provider.bodies);
+            assert_eq!(bodies.len(), index + 3);
+            bodies[index + 2].clone()
+        };
+        assert!(
+            body.contains(&task(address, child)),
+            "a later child overtook {child}"
+        );
+    }
+    turns.release[2].release();
+    manual_compaction::assert_carried(root, "msg_capacity_three", "session.execution.succeeded.1");
+    for child in children {
+        permission_residuals::wait_session_idle(address, child);
+    }
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 5);
+    let db = rusqlite::Connection::open_with_flags(
+        root.join("database.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let completed: i64 = db.query_row("SELECT COUNT(*) FROM subagent_operation WHERE parent_session_id=?1 AND status='completed'", [parent], |row| row.get(0)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(completed, 3, "a child did not deliver its completed result");
+}
+
 fn exercise(cancel_parent: bool) {
     let _journey = process_journey_custody();
     let root = root(if cancel_parent {
@@ -159,19 +331,8 @@ fn exercise(cancel_parent: bool) {
     prepare(&root, 200_000);
     attended(&root);
     one_slot(&root);
-    let entered: Vec<_> = (0..3).map(|_| Arc::new(Phase::new())).collect();
-    let release: Vec<_> = (0..3).map(|_| Arc::new(Phase::new())).collect();
-    let disconnect: Vec<_> = (0..3).map(|_| Arc::new(AtomicBool::new(false))).collect();
-    let mut scripts = vec![delegated()];
-    for index in 0..3 {
-        scripts.push(Script::ControlledTerminalOutput {
-            bytes: 64,
-            entered: entered[index].clone(),
-            release: release[index].clone(),
-            disconnect: disconnect[index].clone(),
-        });
-    }
-    scripts.push(Script::SuccessText("all three children answered"));
+    let turns = ChildTurns::new();
+    let scripts = turns.scripts();
     let provider = if cancel_parent {
         ProviderFixture::start_tolerating_cuts(scripts)
     } else {
@@ -188,116 +349,18 @@ fn exercise(cancel_parent: bool) {
         "msg_capacity_three",
         "delegate three tasks",
     );
-    for index in 0..3 {
-        let ask = permission_boundaries::pending(
-            address,
-            &parent,
-            &format!("call_capacity_child_{index}"),
-        );
-        permission_boundaries::reply(address, &parent, &ask, "once");
-        if index == 0 {
-            entered[0]
-                .wait("the first child before admitting another", &provider.stop)
-                .unwrap_or_else(|e| panic!("{e}"));
-        } else if index == 1 {
-            // This status is emitted after registering the first waiter.
-            // Observe it before granting the third child, making both the
-            // queue order and its UI publication order unambiguous.
-            let mut observed = false;
-            let wait = PollDeadline::new();
-            while wait.pending() {
-                if notices.waits(&children(address, &parent)).len() == 1 {
-                    observed = true;
-                    break;
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-            assert!(
-                observed,
-                "the second child never queued for the slot ({wait})"
-            );
-        }
-    }
-    entered[0]
+    approve_in_order(address, &parent, &turns, &provider, &mut notices);
+    turns.entered[0]
         .wait("the first child holding the only slot", &provider.stop)
         .unwrap_or_else(|e| panic!("{e}"));
     let (children, waiting) = wait_for_three(address, &parent, &mut notices);
     assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
     if cancel_parent {
-        // The product will close its held request. Release the fixture worker
-        // without writing a response onto that deliberately cancelled socket.
-        disconnect[0].store(true, Ordering::SeqCst);
-        let (status, _) = request(
-            address,
-            "POST",
-            &format!("/api/session/{parent}/interrupt"),
-            "{}",
-        );
-        assert_eq!(status, 204, "parent interrupt was refused");
-        permission_residuals::wait_session_idle(address, &parent);
-        for child in &children {
-            permission_residuals::wait_session_idle(address, child);
-        }
-        release[0].release();
-        assert_eq!(
-            provider.calls.load(Ordering::SeqCst),
-            2,
-            "cancelled children bought a provider call"
-        );
-        // Cancellation removes both queued reservations: a new session can run.
-        let successor = create(address);
-        prompt(
-            address,
-            &successor,
-            "msg_capacity_successor",
-            "continue independent work",
-        );
-        entered[1]
-            .wait(
-                "a successor after cancelling the queued children",
-                &provider.stop,
-            )
-            .unwrap_or_else(|e| panic!("{e}"));
-        release[1].release();
-        manual_compaction::assert_carried(
-            &root,
-            "msg_capacity_successor",
-            "session.execution.succeeded.1",
-        );
-        assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+        cancel_queued(&root, address, &parent, &children, &turns, &provider);
     } else {
-        for (index, child) in waiting.iter().enumerate() {
-            release[index].release();
-            entered[index + 1]
-                .wait("the next queued child", &provider.stop)
-                .unwrap_or_else(|e| panic!("{e}"));
-            let body = {
-                let bodies = locked(&provider.bodies);
-                assert_eq!(bodies.len(), index + 3);
-                bodies[index + 2].clone()
-            };
-            assert!(
-                body.contains(&task(address, child)),
-                "a later child overtook {child}"
-            );
-        }
-        release[2].release();
-        manual_compaction::assert_carried(
-            &root,
-            "msg_capacity_three",
-            "session.execution.succeeded.1",
+        complete_in_wait_order(
+            &root, address, &parent, &children, &waiting, &turns, &provider,
         );
-        for child in &children {
-            permission_residuals::wait_session_idle(address, child);
-        }
-        assert_eq!(provider.calls.load(Ordering::SeqCst), 5);
-        let db = rusqlite::Connection::open_with_flags(
-            root.join("database.sqlite3"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap_or_else(|e| panic!("{e}"));
-        let completed: i64 = db.query_row("SELECT COUNT(*) FROM subagent_operation WHERE parent_session_id=?1 AND status='completed'", [&parent], |row| row.get(0)).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(completed, 3, "a child did not deliver its completed result");
     }
     provider
         .settle_terminal_workers()

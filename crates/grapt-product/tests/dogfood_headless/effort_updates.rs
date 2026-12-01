@@ -2,8 +2,6 @@
 use super::*;
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn selected_effort_changes_append_controls_and_recover_from_durable_history(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
@@ -14,51 +12,15 @@ fn selected_effort_changes_append_controls_and_recover_from_durable_history(
             "codex-effort-updates"
         });
         prepare(&root, 120_000);
-        let (vendor, model) = if native {
-            context_quality::configure_anthropic(&root, 200_000);
-            for name in ["model-catalog.json", "anthropic-account-models.json"] {
-                let path = root.join(name);
-                fs::write(
-                    &path,
-                    fs::read_to_string(&path)?.replace("claude-live", "claude-opus-5-5"),
-                )?;
-            }
-            let path = root.join("anthropic-account-models.json");
-            let mut inventory: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-            inventory["models"][0]["supported_reasoning_levels"] = serde_json::json!([
-                {"effort":"low"}, {"effort":"medium"}, {"effort":"high"}
-            ]);
-            fs::write(path, serde_json::to_vec(&inventory)?)?;
-            ("anthropic", "claude-opus-5-5")
+        let (vendor, model, scripts) = if native {
+            configure_native_effort(&root)?;
+            ("anthropic", "claude-opus-5-5", native_scripts())
         } else {
             configure_codex_effort(&root, Some("medium"))?;
-            ("openai", "gpt-live")
-        };
-        let scripts = if native {
-            vec![
-                Script::Raw(context_quality::anthropic_stream(
-                    &[
-                        serde_json::json!({"type":"thinking","thinking":"first analysis","signature":"EFFORT-SIGNATURE"}),
-                        serde_json::json!({"type":"text","text":"first answer"}),
-                    ],
-                    "end_turn",
-                    serde_json::json!({"input_tokens":20}),
-                )),
-                context_quality::anthropic_text(
-                    "second answer",
-                    serde_json::json!({"input_tokens":30}),
-                ),
-                context_quality::anthropic_text(
-                    "third answer",
-                    serde_json::json!({"input_tokens":40}),
-                ),
-            ]
-        } else {
-            vec![
-                Script::SuccessText("first answer"),
-                Script::SuccessText("second answer"),
-                Script::SuccessText("third answer"),
-            ]
+            let scripts = Vec::from(
+                ["first answer", "second answer", "third answer"].map(Script::SuccessText),
+            );
+            ("openai", "gpt-live", scripts)
         };
         let provider = ProviderFixture::start(scripts);
         let mut child = spawn(&root, provider.address);
@@ -102,46 +64,96 @@ fn selected_effort_changes_append_controls_and_recover_from_durable_history(
             }
         }
         if native {
-            let messages = bodies[2]["messages"].as_array().ok_or("native messages")?;
-            let controls: Vec<_> = messages
-                .iter()
-                .filter(|message| {
-                    message["role"] == "system" && message["content"] == serde_json::json!([])
-                })
-                .collect();
-            assert_eq!(controls.len(), 2);
-            assert_eq!(controls[0]["output_config"]["effort"], "high");
-            assert_eq!(controls[1]["output_config"]["effort"], "low");
-            assert!(messages
-                .iter()
-                .flat_map(|message| message["content"].as_array().into_iter().flatten())
-                .any(
-                    |block| block["type"] == "thinking" && block["signature"] == "EFFORT-SIGNATURE"
-                ));
-            assert!(locked(&provider.heads).iter().all(|head| head
-                .to_ascii_lowercase()
-                .contains("anthropic-beta: mid-conversation-output-config-2026-07-01")));
-            assert_eq!(bodies[0]["system"], bodies[2]["system"]);
+            assert_native_controls(&bodies, &provider)?;
         } else {
-            for pair in bodies.windows(2) {
-                let earlier = pair[0]["input"].as_array().ok_or("earlier input")?;
-                let later = pair[1]["input"].as_array().ok_or("later input")?;
-                assert_eq!(&later[..earlier.len()], earlier);
-            }
-            let controls: Vec<_> = bodies[2]["input"]
-                .as_array()
-                .ok_or("input")?
-                .iter()
-                .filter(|item| item["type"] == "configuration_update")
-                .collect();
-            assert_eq!(controls.len(), 2);
-            assert_eq!(controls[0]["reasoning"]["effort"], "high");
-            assert_eq!(controls[1]["reasoning"]["effort"], "low");
+            assert_codex_controls(&bodies)?;
         }
         child.stop_after_witness(&root);
         drop(child);
         process_fixture::cleanup(&root);
     }
+    Ok(())
+}
+
+/// An Anthropic account whose live model offers three effort levels.
+fn configure_native_effort(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    context_quality::configure_anthropic(root, 200_000);
+    for name in ["model-catalog.json", "anthropic-account-models.json"] {
+        let path = root.join(name);
+        fs::write(
+            &path,
+            fs::read_to_string(&path)?.replace("claude-live", "claude-opus-5-5"),
+        )?;
+    }
+    let path = root.join("anthropic-account-models.json");
+    let mut inventory: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    inventory["models"][0]["supported_reasoning_levels"] = serde_json::json!([
+        {"effort":"low"}, {"effort":"medium"}, {"effort":"high"}
+    ]);
+    fs::write(path, serde_json::to_vec(&inventory)?)?;
+    Ok(())
+}
+
+/// Three Anthropic answers, the first carrying a signed thinking block.
+fn native_scripts() -> Vec<Script> {
+    vec![
+        Script::Raw(context_quality::anthropic_stream(
+            &[
+                serde_json::json!({"type":"thinking","thinking":"first analysis","signature":"EFFORT-SIGNATURE"}),
+                serde_json::json!({"type":"text","text":"first answer"}),
+            ],
+            "end_turn",
+            serde_json::json!({"input_tokens":20}),
+        )),
+        context_quality::anthropic_text("second answer", serde_json::json!({"input_tokens":30})),
+        context_quality::anthropic_text("third answer", serde_json::json!({"input_tokens":40})),
+    ]
+}
+
+/// The third native request appends one empty system control per later
+/// effort, keeps the signed thinking and the beta header, and its system.
+fn assert_native_controls(
+    bodies: &[serde_json::Value],
+    provider: &ProviderFixture,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let messages = bodies[2]["messages"].as_array().ok_or("native messages")?;
+    let controls: Vec<_> = messages
+        .iter()
+        .filter(|message| {
+            message["role"] == "system" && message["content"] == serde_json::json!([])
+        })
+        .collect();
+    assert_eq!(controls.len(), 2);
+    assert_eq!(controls[0]["output_config"]["effort"], "high");
+    assert_eq!(controls[1]["output_config"]["effort"], "low");
+    assert!(messages
+        .iter()
+        .flat_map(|message| message["content"].as_array().into_iter().flatten())
+        .any(|block| block["type"] == "thinking" && block["signature"] == "EFFORT-SIGNATURE"));
+    assert!(locked(&provider.heads).iter().all(|head| head
+        .to_ascii_lowercase()
+        .contains("anthropic-beta: mid-conversation-output-config-2026-07-01")));
+    assert_eq!(bodies[0]["system"], bodies[2]["system"]);
+    Ok(())
+}
+
+/// Each Responses input extends the previous one, and the third carries one
+/// configuration update per later effort.
+fn assert_codex_controls(bodies: &[serde_json::Value]) -> Result<(), Box<dyn std::error::Error>> {
+    for pair in bodies.windows(2) {
+        let earlier = pair[0]["input"].as_array().ok_or("earlier input")?;
+        let later = pair[1]["input"].as_array().ok_or("later input")?;
+        assert_eq!(&later[..earlier.len()], earlier);
+    }
+    let controls: Vec<_> = bodies[2]["input"]
+        .as_array()
+        .ok_or("input")?
+        .iter()
+        .filter(|item| item["type"] == "configuration_update")
+        .collect();
+    assert_eq!(controls.len(), 2);
+    assert_eq!(controls[0]["reasoning"]["effort"], "high");
+    assert_eq!(controls[1]["reasoning"]["effort"], "low");
     Ok(())
 }
 

@@ -62,8 +62,6 @@ fn wait_method(base: &Path, method: &str, count: usize) -> Result<(), Box<dyn st
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn resource_updates_need_explicit_reads_and_interests_end_with_their_session(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
@@ -90,113 +88,11 @@ fn resource_updates_need_explicit_reads_and_interests_end_with_their_session(
     let address = await_ready(&root, &mut child);
     let a = stateengine_binding::create_native(address, &root);
     let b = stateengine_binding::create_native(address, &root);
-    let inspect = |session: &str| {
-        json(
-            address,
-            "GET",
-            &format!("/api/mcp/inspect?session={session}"),
-            "",
-        )
-    };
-    let pin = |server: &str, session: &str, uri: &str, pinned: bool| {
-        request(
-            address,
-            "POST",
-            &format!("/api/mcp/{server}/content?session={session}"),
-            &serde_json::json!({"action":"pin_resource","uri":uri,"pinned":pinned}).to_string(),
-        )
-    };
-    let read = |session: &str| {
-        json(
-            address,
-            "POST",
-            &format!("/api/mcp/book/content?session={session}"),
-            r#"{"action":"read_resource","uri":"memo://guide"}"#,
-        )
-    };
-    assert!(inspect(&a)["subscriptions"]
-        .as_array()
-        .ok_or("subscriptions absent")?
-        .is_empty());
-    assert_eq!(pin("book", &a, "memo://guide", true).0, 200);
-    assert_eq!(pin("book", &b, "memo://guide", true).0, 200);
-    assert_eq!(pin("book", &a, "memo://refused", true).0, 400);
-    for session in [&a, &b] {
-        let rows = inspect(session)["subscriptions"].clone();
-        assert_eq!(rows.as_array().ok_or("subscriptions absent")?.len(), 1);
-        assert_eq!(rows[0]["uri"], "memo://guide");
-    }
-    wait_method(&peer, "resources/subscribe", 1)?;
-    let history = json(address, "GET", &format!("/api/session/{a}/message"), "");
-    fs::write(peer.with_extension("update"), b"change")?;
-    let wait = PollDeadline::within(Duration::from_secs(5));
-    loop {
-        if inspect(&a)["subscriptions"][0]["updated"] == true {
-            break;
-        }
-        if !wait.pending() {
-            return Err("subscribed resource did not become updated".into());
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(inspect(&b)["subscriptions"][0]["updated"], true);
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        json(address, "GET", &format!("/api/session/{a}/message"), ""),
-        history,
-        "resource notification changed conversation history"
-    );
-    assert!(!messages(&peer)?
-        .iter()
-        .any(|row| row["method"] == "resources/read"));
-    let content = read(&a);
-    assert!(content["content"]["text"]
-        .as_str()
-        .ok_or("resource text absent")?
-        .contains("explicit resource content"));
-    assert_eq!(inspect(&a)["subscriptions"][0]["updated"], false);
-    assert_eq!(inspect(&b)["subscriptions"][0]["updated"], true);
-    assert_eq!(
-        messages(&peer)?
-            .iter()
-            .filter(|row| {
-                row["method"] == "resources/subscribe" && row["params"]["uri"] == "memo://guide"
-            })
-            .count(),
-        1,
-        "shared Session interests duplicated the wire subscription"
-    );
-    assert_eq!(pin("book", &a, "memo://guide", false).0, 200);
-    assert!(inspect(&a)["subscriptions"]
-        .as_array()
-        .ok_or("subscriptions absent")?
-        .is_empty());
-    assert!(
-        !messages(&peer)?
-            .iter()
-            .any(|row| row["method"] == "resources/unsubscribe"),
-        "one Session unpinned another's resource"
-    );
-    assert_eq!(
-        request(address, "DELETE", &format!("/api/session/{b}"), "").0,
-        204
-    );
-    wait_method(&peer, "resources/unsubscribe", 1)?;
-    for ordinal in 0..32 {
-        assert_eq!(pin("book", &a, &format!("memo://{ordinal}"), true).0, 200);
-    }
-    assert_eq!(pin("book", &a, "memo://overflow", true).0, 400);
-    assert_eq!(pin("quiet", &a, "memo://guide", true).0, 400);
-    let response = json(
-        address,
-        "POST",
-        &format!("/api/mcp/quiet/content?session={a}"),
-        r#"{"action":"read_resource","uri":"memo://guide"}"#,
-    );
-    assert_eq!(response["kind"], "user_content");
-    assert!(!messages(&quiet)?
-        .iter()
-        .any(|row| row["method"] == "resources/subscribe"));
+    let api = ResourceApi { address };
+    assert_shared_interest(api, &a, &b)?;
+    assert_update_waits_for_explicit_read(api, &peer, &a, &b, &provider)?;
+    assert_interest_ends_with_its_session(api, &peer, &a, &b)?;
+    assert_interest_bounds(api, &quiet, &a)?;
     let output = child.wait_with_output()?;
     assert!(
         output.status.success(),
@@ -205,5 +101,169 @@ fn resource_updates_need_explicit_reads_and_interests_end_with_their_session(
     );
     wait_method(&peer, "resources/unsubscribe", 33)?;
     process_fixture::cleanup(&root);
+    Ok(())
+}
+
+/// Resource interest controls for one service, addressed by Session.
+#[derive(Clone, Copy)]
+struct ResourceApi {
+    address: SocketAddr,
+}
+
+impl ResourceApi {
+    fn inspect(self, session: &str) -> serde_json::Value {
+        json(
+            self.address,
+            "GET",
+            &format!("/api/mcp/inspect?session={session}"),
+            "",
+        )
+    }
+
+    fn pin(self, server: &str, session: &str, uri: &str, pinned: bool) -> (u16, Vec<u8>) {
+        request(
+            self.address,
+            "POST",
+            &format!("/api/mcp/{server}/content?session={session}"),
+            &serde_json::json!({"action":"pin_resource","uri":uri,"pinned":pinned}).to_string(),
+        )
+    }
+
+    fn read(self, session: &str) -> serde_json::Value {
+        json(
+            self.address,
+            "POST",
+            &format!("/api/mcp/book/content?session={session}"),
+            r#"{"action":"read_resource","uri":"memo://guide"}"#,
+        )
+    }
+}
+
+/// Two Sessions pin the same resource; a refused subscription is not kept.
+fn assert_shared_interest(
+    api: ResourceApi,
+    a: &str,
+    b: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    assert!(api.inspect(a)["subscriptions"]
+        .as_array()
+        .ok_or("subscriptions absent")?
+        .is_empty());
+    assert_eq!(api.pin("book", a, "memo://guide", true).0, 200);
+    assert_eq!(api.pin("book", b, "memo://guide", true).0, 200);
+    assert_eq!(api.pin("book", a, "memo://refused", true).0, 400);
+    for session in [a, b] {
+        let rows = api.inspect(session)["subscriptions"].clone();
+        assert_eq!(rows.as_array().ok_or("subscriptions absent")?.len(), 1);
+        assert_eq!(rows[0]["uri"], "memo://guide");
+    }
+    Ok(())
+}
+
+/// An update marks both interests without a provider call or history change;
+/// only an explicit read clears it, for the reading Session alone, and the
+/// shared interest uses one wire subscription.
+fn assert_update_waits_for_explicit_read(
+    api: ResourceApi,
+    peer: &Path,
+    a: &str,
+    b: &str,
+    provider: &ProviderFixture,
+) -> Result<(), Box<dyn std::error::Error>> {
+    wait_method(peer, "resources/subscribe", 1)?;
+    let history = json(api.address, "GET", &format!("/api/session/{a}/message"), "");
+    fs::write(peer.with_extension("update"), b"change")?;
+    let wait = PollDeadline::within(Duration::from_secs(5));
+    loop {
+        if api.inspect(a)["subscriptions"][0]["updated"] == true {
+            break;
+        }
+        if !wait.pending() {
+            return Err("subscribed resource did not become updated".into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(api.inspect(b)["subscriptions"][0]["updated"], true);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        json(api.address, "GET", &format!("/api/session/{a}/message"), ""),
+        history,
+        "resource notification changed conversation history"
+    );
+    assert!(!messages(peer)?
+        .iter()
+        .any(|row| row["method"] == "resources/read"));
+    let content = api.read(a);
+    assert!(content["content"]["text"]
+        .as_str()
+        .ok_or("resource text absent")?
+        .contains("explicit resource content"));
+    assert_eq!(api.inspect(a)["subscriptions"][0]["updated"], false);
+    assert_eq!(api.inspect(b)["subscriptions"][0]["updated"], true);
+    assert_eq!(
+        messages(peer)?
+            .iter()
+            .filter(|row| {
+                row["method"] == "resources/subscribe" && row["params"]["uri"] == "memo://guide"
+            })
+            .count(),
+        1,
+        "shared Session interests duplicated the wire subscription"
+    );
+    Ok(())
+}
+
+/// Unpinning affects only its Session; the wire unsubscribe waits for the
+/// last interested Session to end.
+fn assert_interest_ends_with_its_session(
+    api: ResourceApi,
+    peer: &Path,
+    a: &str,
+    b: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(api.pin("book", a, "memo://guide", false).0, 200);
+    assert!(api.inspect(a)["subscriptions"]
+        .as_array()
+        .ok_or("subscriptions absent")?
+        .is_empty());
+    assert!(
+        !messages(peer)?
+            .iter()
+            .any(|row| row["method"] == "resources/unsubscribe"),
+        "one Session unpinned another's resource"
+    );
+    assert_eq!(
+        request(api.address, "DELETE", &format!("/api/session/{b}"), "").0,
+        204
+    );
+    wait_method(peer, "resources/unsubscribe", 1)?;
+    Ok(())
+}
+
+/// A Session holds at most 32 interests, and a server without subscription
+/// support refuses pins but still serves explicit reads.
+fn assert_interest_bounds(
+    api: ResourceApi,
+    quiet: &Path,
+    a: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for ordinal in 0..32 {
+        assert_eq!(
+            api.pin("book", a, &format!("memo://{ordinal}"), true).0,
+            200
+        );
+    }
+    assert_eq!(api.pin("book", a, "memo://overflow", true).0, 400);
+    assert_eq!(api.pin("quiet", a, "memo://guide", true).0, 400);
+    let response = json(
+        api.address,
+        "POST",
+        &format!("/api/mcp/quiet/content?session={a}"),
+        r#"{"action":"read_resource","uri":"memo://guide"}"#,
+    );
+    assert_eq!(response["kind"], "user_content");
+    assert!(!messages(quiet)?
+        .iter()
+        .any(|row| row["method"] == "resources/subscribe"));
     Ok(())
 }

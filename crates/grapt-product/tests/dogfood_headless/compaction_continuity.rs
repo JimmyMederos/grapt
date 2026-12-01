@@ -278,13 +278,9 @@ fn expected_second_recent() -> String {
     format!("[User]: read the second window\n\n{}", parts.join("\n"))
 }
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn successive_compactions_refresh_instructions_and_replay_exactly() {
-    let _journey = process_journey_custody();
-    let root = root("j01-compaction-continuity");
-    prepare(&root, 500_000);
-    prepare_model_inventory(&root, 128_000);
+/// Seed the large reads and the project instructions; returns the
+/// instruction file the test later edits.
+fn write_fixtures(root: &Path) -> PathBuf {
     fs::write(root.join("seed.txt"), text_lines(b's', 7_524))
         .unwrap_or_else(|error| panic!("seed fixture write failed: {error}"));
     for (_, path) in FIRST_WINDOW {
@@ -294,6 +290,84 @@ fn successive_compactions_refresh_instructions_and_replay_exactly() {
     let instructions = root.join("AGENTS.md");
     fs::write(&instructions, format!("Follow {FIRST_INSTRUCTION}.\n"))
         .unwrap_or_else(|error| panic!("instruction fixture write failed: {error}"));
+    instructions
+}
+
+/// Every request after the first compaction, other than the second summary
+/// request, carries the second instruction value as the effective one.
+fn assert_second_instruction_effective(bodies: &[String]) {
+    for (index, body) in bodies.iter().enumerate().skip(3) {
+        if index == 4 {
+            continue;
+        }
+        let request: serde_json::Value = serde_json::from_str(body)
+            .unwrap_or_else(|error| panic!("request {index} is not JSON: {error}"));
+        let input = request["input"]
+            .as_array()
+            .unwrap_or_else(|| panic!("request {index} has no input array"));
+        let latest = input
+            .iter()
+            .filter(|item| item["role"] == "system")
+            .filter_map(|item| item["content"].as_str())
+            .rfind(|text| text.contains(FIRST_INSTRUCTION) || text.contains(SECOND_INSTRUCTION))
+            .unwrap_or_else(|| panic!("request {index} lost its project instructions"));
+        assert!(
+            latest.contains(SECOND_INSTRUCTION) && !latest.contains(FIRST_INSTRUCTION),
+            "request {index} did not make the new instruction value effective"
+        );
+        if body.contains(FIRST_INSTRUCTION) {
+            assert!(
+                latest.starts_with(
+                    "Instruction source core/instructions replaces its previously supplied value:"
+                ),
+                "a retained baseline must have an explicit later replacement"
+            );
+        }
+    }
+}
+
+/// Each public compaction row matches its live notice and the frozen oracle
+/// recent.
+fn assert_rows_match_notices(
+    rows: &[serde_json::Value],
+    notices: [&serde_json::Value; 2],
+    session: &str,
+) {
+    let expected = [String::new(), expected_second_recent()];
+    for (index, (row, notice)) in rows.iter().zip(notices).enumerate() {
+        assert_eq!(row["status"], "completed");
+        assert_eq!(row["reason"], "auto");
+        assert_eq!(
+            row["recent"].as_str(),
+            Some(expected[index].as_str()),
+            "the public history row diverges from the frozen oracle recent"
+        );
+        assert!(row["summary"].as_str().is_some_and(|text| !text.is_empty()));
+        assert_eq!(
+            notice["data"]["text"], row["summary"],
+            "the live notice and public history disagree on the summary"
+        );
+        assert_eq!(
+            notice["data"]["recent"].as_str(),
+            Some(expected[index].as_str()),
+            "the live notice and public history disagree on recent"
+        );
+        assert_eq!(
+            notice["id"].as_str().and_then(|id| id.strip_prefix("evt_")),
+            row["id"].as_str().and_then(|id| id.strip_prefix("msg_")),
+            "the live notice and public history name different compactions"
+        );
+        assert_eq!(notice["data"]["sessionID"], session);
+    }
+}
+
+#[test]
+fn successive_compactions_refresh_instructions_and_replay_exactly() {
+    let _journey = process_journey_custody();
+    let root = root("j01-compaction-continuity");
+    prepare(&root, 500_000);
+    prepare_model_inventory(&root, 128_000);
+    let instructions = write_fixtures(&root);
     let provider = ProviderFixture::start(vec![
         Script::ToolReads {
             calls: FIRST_WINDOW.to_vec(),
@@ -336,34 +410,7 @@ fn successive_compactions_refresh_instructions_and_replay_exactly() {
         bodies[2].contains(FIRST_INSTRUCTION),
         "the first rebuilt request lost its current instructions"
     );
-    for (index, body) in bodies.iter().enumerate().skip(3) {
-        if index == 4 {
-            continue;
-        }
-        let request: serde_json::Value = serde_json::from_str(body)
-            .unwrap_or_else(|error| panic!("request {index} is not JSON: {error}"));
-        let input = request["input"]
-            .as_array()
-            .unwrap_or_else(|| panic!("request {index} has no input array"));
-        let latest = input
-            .iter()
-            .filter(|item| item["role"] == "system")
-            .filter_map(|item| item["content"].as_str())
-            .rfind(|text| text.contains(FIRST_INSTRUCTION) || text.contains(SECOND_INSTRUCTION))
-            .unwrap_or_else(|| panic!("request {index} lost its project instructions"));
-        assert!(
-            latest.contains(SECOND_INSTRUCTION) && !latest.contains(FIRST_INSTRUCTION),
-            "request {index} did not make the new instruction value effective"
-        );
-        if body.contains(FIRST_INSTRUCTION) {
-            assert!(
-                latest.starts_with(
-                    "Instruction source core/instructions replaces its previously supplied value:"
-                ),
-                "a retained baseline must have an explicit later replacement"
-            );
-        }
-    }
+    assert_second_instruction_effective(&bodies);
 
     let path = format!("/api/session/{session}/message");
     let page = json(address, "GET", &path, "");
@@ -373,32 +420,7 @@ fn successive_compactions_refresh_instructions_and_replay_exactly() {
         2,
         "public history omitted a committed compaction: {page}"
     );
-    let expected = [String::new(), expected_second_recent()];
-    for (index, (row, notice)) in rows.iter().zip([&first, &second]).enumerate() {
-        assert_eq!(row["status"], "completed");
-        assert_eq!(row["reason"], "auto");
-        assert_eq!(
-            row["recent"].as_str(),
-            Some(expected[index].as_str()),
-            "the public history row diverges from the frozen oracle recent"
-        );
-        assert!(row["summary"].as_str().is_some_and(|text| !text.is_empty()));
-        assert_eq!(
-            notice["data"]["text"], row["summary"],
-            "the live notice and public history disagree on the summary"
-        );
-        assert_eq!(
-            notice["data"]["recent"].as_str(),
-            Some(expected[index].as_str()),
-            "the live notice and public history disagree on recent"
-        );
-        assert_eq!(
-            notice["id"].as_str().and_then(|id| id.strip_prefix("evt_")),
-            row["id"].as_str().and_then(|id| id.strip_prefix("msg_")),
-            "the live notice and public history name different compactions"
-        );
-        assert_eq!(notice["data"]["sessionID"], session.as_str());
-    }
+    assert_rows_match_notices(&rows, [&first, &second], &session);
     assert_ne!(
         rows[0]["metadata"]["contextWindowID"], rows[1]["metadata"]["contextWindowID"],
         "successive compactions reused one context window"

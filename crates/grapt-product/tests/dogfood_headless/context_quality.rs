@@ -178,19 +178,9 @@ fn assistants(messages: &serde_json::Value) -> Vec<serde_json::Value> {
         .collect()
 }
 
-#[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn cq_anthropic_coding_chain_marks_a_stable_growing_prefix_and_reports_cache_usage(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let _journey = process_journey_custody();
-    let root = root("cq-anthropic-cache");
-    prepare(&root, 120_000);
-    configure_anthropic(&root, 200_000);
-    fs::write(root.join("cq-a.txt"), "alpha contents")?;
-    fs::write(root.join("cq-b.txt"), "beta contents")?;
-    fs::write(root.join("cq-c.txt"), "gamma contents")?;
-    let provider = ProviderFixture::start(vec![
+/// A retried overload, three reads with reported cache usage, then text.
+fn cache_chain() -> Vec<Script> {
+    vec![
         // Retryable before any visible output: the retry must resend the
         // identical body, so a provider prefix cached by the first send stays valid.
         Script::Raw(
@@ -216,7 +206,104 @@ fn cq_anthropic_coding_chain_marks_a_stable_growing_prefix_and_reports_cache_usa
                 "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}),
         ),
         anthropic_text("Both files read.", serde_json::json!({"input_tokens": 30})),
-    ]);
+    ]
+}
+
+/// Request `index` marks the last tool and the stable system block for one
+/// hour, its message tail, and the previous request's final input.
+fn assert_breakpoints(
+    index: usize,
+    body: &serde_json::Value,
+    bodies: &[serde_json::Value],
+) -> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(body["model"], "claude-live");
+    assert!(body.get("prompt_cache_key").is_none());
+    let text = body.to_string();
+    assert_eq!(
+        text.matches(MARKER).count(),
+        if index == 0 { 3 } else { 4 },
+        "{text}"
+    );
+    let tools = body["tools"].as_array().ok_or("tools")?;
+    let tool_marker = &tools.last().ok_or("tool")?["cache_control"]["type"];
+    assert_eq!(tool_marker, "ephemeral");
+    assert_eq!(tools.last().ok_or("tool")?["cache_control"]["ttl"], "1h");
+    assert!(tools[..tools.len() - 1]
+        .iter()
+        .all(|tool| tool.get("cache_control").is_none()));
+    let system = body["system"].as_array().ok_or("system blocks")?;
+    assert_eq!(system.len(), 2);
+    assert_eq!(
+        system[0]["cache_control"],
+        serde_json::json!({"type":"ephemeral","ttl":"1h"})
+    );
+    assert!(system[1].get("cache_control").is_none());
+    let messages = body["messages"].as_array().ok_or("messages")?;
+    let tail = messages
+        .last()
+        .and_then(|message| message["content"].as_array())
+        .and_then(|content| content.last())
+        .ok_or("tail block")?;
+    assert_eq!(tail["cache_control"]["type"], "ephemeral");
+    if let Some(previous) = index.checked_sub(1).and_then(|index| bodies.get(index)) {
+        let previous_messages = previous["messages"].as_array().ok_or("previous messages")?;
+        let anchor = messages
+            .get(previous_messages.len() - 1)
+            .and_then(|message| message["content"].as_array())
+            .and_then(|content| content.last())
+            .ok_or("previous input anchor")?;
+        assert_eq!(anchor["cache_control"]["type"], "ephemeral");
+    }
+    Ok(())
+}
+
+/// Tools and system instructions retain the same content across the chain, and
+/// every earlier request's messages are a prefix of the next request's.
+fn assert_stable_growing_prefix(
+    bodies: &[serde_json::Value],
+) -> Result<(), Box<dyn std::error::Error>> {
+    for pair in bodies.windows(2) {
+        assert_eq!(
+            unmarked(pair[0]["tools"].clone()),
+            unmarked(pair[1]["tools"].clone())
+        );
+        assert_eq!(pair[0]["system"].to_string(), pair[1]["system"].to_string());
+        let before = unmarked(pair[0]["messages"].clone());
+        let after = unmarked(pair[1]["messages"].clone());
+        let before = before.as_array().ok_or("before")?;
+        let after = after.as_array().ok_or("after")?;
+        assert!(after.len() > before.len());
+        assert_eq!(after[..before.len()], before[..]);
+    }
+    Ok(())
+}
+
+/// Every durable usage observation's data, in commit order.
+pub(super) fn observed_usage(
+    root: &Path,
+    label: &str,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let store = EventStore::open(&root.join("database.sqlite3"), label)?;
+    let mut statement = store
+        .connection()
+        .prepare("SELECT data FROM event WHERE type = 'session.usage.observed.2' ORDER BY seq")?;
+    let observed = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(observed)
+}
+
+#[test]
+fn cq_anthropic_coding_chain_marks_a_stable_growing_prefix_and_reports_cache_usage(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("cq-anthropic-cache");
+    prepare(&root, 120_000);
+    configure_anthropic(&root, 200_000);
+    fs::write(root.join("cq-a.txt"), "alpha contents")?;
+    fs::write(root.join("cq-b.txt"), "beta contents")?;
+    fs::write(root.join("cq-c.txt"), "gamma contents")?;
+    let provider = ProviderFixture::start(cache_chain());
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let session = create(address);
@@ -245,60 +332,9 @@ fn cq_anthropic_coding_chain_marks_a_stable_growing_prefix_and_reports_cache_usa
     assert_eq!(bodies.len(), 4);
     for (index, (head, body)) in heads.iter().zip(&bodies).enumerate() {
         assert!(head.starts_with("POST /messages "), "{head}");
-        assert_eq!(body["model"], "claude-live");
-        assert!(body.get("prompt_cache_key").is_none());
-        let text = body.to_string();
-        assert_eq!(
-            text.matches(MARKER).count(),
-            if index == 0 { 3 } else { 4 },
-            "{text}"
-        );
-        let tools = body["tools"].as_array().ok_or("tools")?;
-        let tool_marker = &tools.last().ok_or("tool")?["cache_control"]["type"];
-        assert_eq!(tool_marker, "ephemeral");
-        assert_eq!(tools.last().ok_or("tool")?["cache_control"]["ttl"], "1h");
-        assert!(tools[..tools.len() - 1]
-            .iter()
-            .all(|tool| tool.get("cache_control").is_none()));
-        let system = body["system"].as_array().ok_or("system blocks")?;
-        assert_eq!(system.len(), 2);
-        assert_eq!(
-            system[0]["cache_control"],
-            serde_json::json!({"type":"ephemeral","ttl":"1h"})
-        );
-        assert!(system[1].get("cache_control").is_none());
-        let messages = body["messages"].as_array().ok_or("messages")?;
-        let tail = messages
-            .last()
-            .and_then(|message| message["content"].as_array())
-            .and_then(|content| content.last())
-            .ok_or("tail block")?;
-        assert_eq!(tail["cache_control"]["type"], "ephemeral");
-        if let Some(previous) = index.checked_sub(1).and_then(|index| bodies.get(index)) {
-            let previous_messages = previous["messages"].as_array().ok_or("previous messages")?;
-            let anchor = messages
-                .get(previous_messages.len() - 1)
-                .and_then(|message| message["content"].as_array())
-                .and_then(|content| content.last())
-                .ok_or("previous input anchor")?;
-            assert_eq!(anchor["cache_control"]["type"], "ephemeral");
-        }
+        assert_breakpoints(index, body, &bodies)?;
     }
-    // Tools and system instructions retain the same content across the chain, and
-    // every earlier request's messages are a prefix of the next request's.
-    for pair in bodies.windows(2) {
-        assert_eq!(
-            unmarked(pair[0]["tools"].clone()),
-            unmarked(pair[1]["tools"].clone())
-        );
-        assert_eq!(pair[0]["system"].to_string(), pair[1]["system"].to_string());
-        let before = unmarked(pair[0]["messages"].clone());
-        let after = unmarked(pair[1]["messages"].clone());
-        let before = before.as_array().ok_or("before")?;
-        let after = after.as_array().ok_or("after")?;
-        assert!(after.len() > before.len());
-        assert_eq!(after[..before.len()], before[..]);
-    }
+    assert_stable_growing_prefix(&bodies)?;
 
     // Provider-reported cache reads/writes reach the public message usage; a
     // reported zero stays zero and an absent cache report stays absent. The
@@ -329,13 +365,7 @@ fn cq_anthropic_coding_chain_marks_a_stable_growing_prefix_and_reports_cache_usa
     );
     child.stop_after_witness(&root);
     drop(child);
-    let store = EventStore::open(&root.join("database.sqlite3"), "cq-anthropic-usage")?;
-    let mut statement = store
-        .connection()
-        .prepare("SELECT data FROM event WHERE type = 'session.usage.observed.2' ORDER BY seq")?;
-    let observed = statement
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
+    let observed = observed_usage(&root, "cq-anthropic-usage")?;
     assert_eq!(observed.len(), 4, "{observed:?}");
     let retried: serde_json::Value = serde_json::from_str(&observed[0])?;
     for (key, count, provenance) in [
@@ -348,8 +378,6 @@ fn cq_anthropic_coding_chain_marks_a_stable_growing_prefix_and_reports_cache_usa
         assert_eq!(field["count"], count, "{key}: {retried}");
         assert_eq!(field["provenance"], provenance, "{key}: {retried}");
     }
-    drop(statement);
-    drop(store);
     process_fixture::cleanup(&root);
     Ok(())
 }
@@ -489,22 +517,10 @@ fn export_evaluation_trace(
     Ok(())
 }
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn cq_repository_task_keeps_user_words_and_effects_across_compactions_and_restart(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let _journey = process_journey_custody();
-    let root = root("cq-repository-task");
-    prepare(&root, 500_000);
-    prepare_model_inventory(&root, 128_000);
-    fs::create_dir_all(root.join("src"))?;
-    fs::write(root.join("src/lib.rs"), "pub fn alpha() {}\n")?;
-    fs::write(root.join("src/util.rs"), "pub use crate::alpha;\n")?;
-    fs::write(root.join("NOTES.md"), "release notes\n")?;
-    for (_, path) in FIRST_READS {
-        fs::write(root.join(path), text_lines(b'x', LARGE_READ))?;
-    }
-    let provider = ProviderFixture::start(vec![
+/// Two compacting read windows around an edit, a correction, and a status
+/// report on each side of a restart.
+fn repository_task() -> Vec<Script> {
+    vec![
         Script::ToolReads {
             calls: FIRST_READS.to_vec(),
         },
@@ -518,7 +534,112 @@ fn cq_repository_task_keeps_user_words_and_effects_across_compactions_and_restar
         Script::SuccessText("switching to gamma"),
         Script::SuccessText("status before restart"),
         Script::SuccessText("status after restart"),
-    ]);
+    ]
+}
+
+/// A one-shot compaction summary request.
+fn is_summary(body: &serde_json::Value) -> bool {
+    body.to_string().contains(SUMMARY_REQUEST)
+}
+
+/// J01 across compaction and restart: coding requests keep one tool list and
+/// one session cache key, so the cacheable tool prefix is not invalidated by
+/// either; the one-shot summary requests carry no key.
+fn assert_one_coding_affinity(bodies: &[serde_json::Value]) {
+    let coding = bodies
+        .iter()
+        .filter(|body| !is_summary(body))
+        .collect::<Vec<_>>();
+    assert_eq!(coding.len(), 7);
+    for body in &coding {
+        assert_eq!(body["tools"].to_string(), coding[0]["tools"].to_string());
+        assert_eq!(body["prompt_cache_key"], coding[0]["prompt_cache_key"]);
+        assert!(body["prompt_cache_key"].is_string());
+    }
+    for body in bodies.iter().filter(|body| is_summary(body)) {
+        assert!(body.get("prompt_cache_key").is_none());
+    }
+}
+
+/// Every coding request after the first compaction carries the facts; the
+/// objective's exact words survive both summaries.
+fn assert_objective_survives(
+    bodies: &[serde_json::Value],
+) -> Result<(), Box<dyn std::error::Error>> {
+    for (index, body) in bodies.iter().enumerate().skip(2) {
+        if is_summary(body) {
+            continue;
+        }
+        let retained = originals(body)
+            .ok_or_else(|| format!("request {index} lost its original-user prefix"))?;
+        assert!(
+            body["input"].as_array().is_some_and(|items| items
+                .iter()
+                .any(|item| item["role"] == "user" && item["content"] == OBJECTIVE)),
+            "request {index} lost the objective's exact original words: {retained:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The requests before and after restart carry the same originals and tool
+/// ledger, the completed edit, and the verbatim correction after the
+/// objective it supersedes.
+fn assert_restart_keeps_task_state(
+    before: &serde_json::Value,
+    after: &serde_json::Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let retained = originals(after).ok_or("the post-restart request lost its originals")?;
+    assert_eq!(
+        originals(before),
+        Some(retained.clone()),
+        "restart changed original-user prefix"
+    );
+    assert!(retained.iter().any(|content| content == OBJECTIVE));
+    let effects = ledger(after).ok_or("the post-restart request lost its tool ledger")?;
+    assert_eq!(
+        ledger(before),
+        Some(effects.clone()),
+        "restart changed the tool ledger"
+    );
+    assert!(
+        effects.contains(&format!("- edit {EDIT_ARGUMENTS} -> completed")),
+        "the completed edit is not recorded: {effects}"
+    );
+    assert!(
+        after["input"].as_array().is_some_and(|items| items
+            .iter()
+            .any(|item| item["role"] == "user" && item["content"] == CORRECTION)),
+        "the delayed correction is not verbatim in the request"
+    );
+    let text = after.to_string();
+    let (Some(objective_at), Some(correction_at)) =
+        (text.find(&OBJECTIVE[..24]), text.find(&CORRECTION[..24]))
+    else {
+        return Err("the objective or its correction is missing".into());
+    };
+    assert!(
+        objective_at < correction_at,
+        "the correction does not follow the objective it supersedes"
+    );
+    Ok(())
+}
+
+#[test]
+fn cq_repository_task_keeps_user_words_and_effects_across_compactions_and_restart(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("cq-repository-task");
+    prepare(&root, 500_000);
+    prepare_model_inventory(&root, 128_000);
+    fs::create_dir_all(root.join("src"))?;
+    fs::write(root.join("src/lib.rs"), "pub fn alpha() {}\n")?;
+    fs::write(root.join("src/util.rs"), "pub use crate::alpha;\n")?;
+    fs::write(root.join("NOTES.md"), "release notes\n")?;
+    for (_, path) in FIRST_READS {
+        fs::write(root.join(path), text_lines(b'x', LARGE_READ))?;
+    }
+    let provider = ProviderFixture::start(repository_task());
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let session = create(address);
@@ -557,92 +678,12 @@ fn cq_repository_task_keeps_user_words_and_effects_across_compactions_and_restar
         .iter()
         .map(|body| serde_json::from_str::<serde_json::Value>(body))
         .collect::<Result<Vec<_>, _>>()?;
-    let summaries = bodies
-        .iter()
-        .filter(|body| {
-            body.to_string()
-                .contains("Output exactly the Markdown structure shown inside <template>")
-        })
-        .count();
+    let summaries = bodies.iter().filter(|body| is_summary(body)).count();
     assert_eq!(summaries, 2, "the task did not compact twice");
+    assert_one_coding_affinity(&bodies);
 
-    // J01 across compaction and restart: coding requests keep one tool list and
-    // one session cache key, so the cacheable tool prefix is not invalidated by
-    // either; the one-shot summary requests carry no key.
-    let coding = bodies
-        .iter()
-        .filter(|body| {
-            !body
-                .to_string()
-                .contains("Output exactly the Markdown structure shown inside <template>")
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(coding.len(), 7);
-    for body in &coding {
-        assert_eq!(body["tools"].to_string(), coding[0]["tools"].to_string());
-        assert_eq!(body["prompt_cache_key"], coding[0]["prompt_cache_key"]);
-        assert!(body["prompt_cache_key"].is_string());
-    }
-    for body in bodies.iter().filter(|body| {
-        body.to_string()
-            .contains("Output exactly the Markdown structure shown inside <template>")
-    }) {
-        assert!(body.get("prompt_cache_key").is_none());
-    }
-
-    // Every coding request after the first compaction carries the facts; the
-    // objective's exact words survive both summaries.
-    for (index, body) in bodies.iter().enumerate().skip(2) {
-        if body
-            .to_string()
-            .contains("Output exactly the Markdown structure shown inside <template>")
-        {
-            continue;
-        }
-        let retained = originals(body)
-            .ok_or_else(|| format!("request {index} lost its original-user prefix"))?;
-        assert!(
-            body["input"].as_array().is_some_and(|items| items
-                .iter()
-                .any(|item| item["role"] == "user" && item["content"] == OBJECTIVE)),
-            "request {index} lost the objective's exact original words: {retained:?}"
-        );
-    }
-    let before = &bodies[7];
-    let after = &bodies[8];
-    let retained = originals(after).ok_or("the post-restart request lost its originals")?;
-    assert_eq!(
-        originals(before),
-        Some(retained.clone()),
-        "restart changed original-user prefix"
-    );
-    assert!(retained.iter().any(|content| content == OBJECTIVE));
-    let effects = ledger(after).ok_or("the post-restart request lost its tool ledger")?;
-    assert_eq!(
-        ledger(before),
-        Some(effects.clone()),
-        "restart changed the tool ledger"
-    );
-    assert!(
-        effects.contains(&format!("- edit {EDIT_ARGUMENTS} -> completed")),
-        "the completed edit is not recorded: {effects}"
-    );
-    assert!(
-        after["input"].as_array().is_some_and(|items| items
-            .iter()
-            .any(|item| item["role"] == "user" && item["content"] == CORRECTION)),
-        "the delayed correction is not verbatim in the request"
-    );
-    let text = after.to_string();
-    let (Some(objective_at), Some(correction_at)) =
-        (text.find(&OBJECTIVE[..24]), text.find(&CORRECTION[..24]))
-    else {
-        return Err("the objective or its correction is missing".into());
-    };
-    assert!(
-        objective_at < correction_at,
-        "the correction does not follow the objective it supersedes"
-    );
+    assert_objective_survives(&bodies)?;
+    assert_restart_keeps_task_state(&bodies[7], &bodies[8])?;
 
     // The effect happened once and nothing replayed it.
     assert_eq!(

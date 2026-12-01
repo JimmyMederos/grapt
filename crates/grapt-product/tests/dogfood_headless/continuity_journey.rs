@@ -80,8 +80,69 @@ fn compaction_rows(history: &serde_json::Value) -> usize {
         .count()
 }
 
+/// A background `run` of `prompt` in the existing `session`.
+fn run_in_session(
+    root: &Path,
+    service: &str,
+    session: &str,
+    prompt: &str,
+) -> thread::JoinHandle<CliRun> {
+    cli_in_background(
+        root,
+        [
+            "run",
+            "--service",
+            service,
+            "--session",
+            session,
+            "--prompt",
+            prompt,
+            "--jsonl",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    )
+}
+
+/// The finished CLI run of a background `label` thread.
+fn joined(handle: thread::JoinHandle<CliRun>, label: &str) -> CliRun {
+    handle
+        .join()
+        .unwrap_or_else(|_| panic!("{label} CLI thread panicked"))
+}
+
+fn assert_succeeded(run: &CliRun, what: &str) {
+    assert_eq!(run.code, Some(0), "{what} failed: {}", run.stderr);
+}
+
+/// The provider turns of the journey: one compacting window, a child held
+/// while the product is lost, then a successor child and the parent's end.
+fn journey_script(entered: &Arc<Barrier>, release: &Arc<Barrier>) -> Vec<Script> {
+    vec![
+        Script::ToolReads {
+            calls: WINDOW.to_vec(),
+        },
+        Script::Output(5_645),
+        Script::SuccessText("the compacted window continued"),
+        Script::ToolSubagent {
+            call: "call_journey_lost_child",
+            task: "delegate while the product is lost",
+        },
+        Script::HeldOutput {
+            bytes: 16,
+            entered: Arc::clone(entered),
+            release: Arc::clone(release),
+        },
+        Script::ToolSubagent {
+            call: "call_journey_successor_child",
+            task: "delegate again after restart",
+        },
+        Script::SuccessText("journey successor child answer"),
+        Script::SuccessText("journey parent finished"),
+    ]
+}
+
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn create_work_compact_crash_resume_and_delegate_through_one_product_root() {
     let _journey = process_journey_custody();
     let root = root("j04-continuity-journey");
@@ -95,28 +156,7 @@ fn create_work_compact_crash_resume_and_delegate_through_one_product_root() {
     let service = root.to_string_lossy().into_owned();
     let entered = Arc::new(Barrier::new(2));
     let release = Arc::new(Barrier::new(2));
-    let provider = ProviderFixture::start(vec![
-        Script::ToolReads {
-            calls: WINDOW.to_vec(),
-        },
-        Script::Output(5_645),
-        Script::SuccessText("the compacted window continued"),
-        Script::ToolSubagent {
-            call: "call_journey_lost_child",
-            task: "delegate while the product is lost",
-        },
-        Script::HeldOutput {
-            bytes: 16,
-            entered: Arc::clone(&entered),
-            release: Arc::clone(&release),
-        },
-        Script::ToolSubagent {
-            call: "call_journey_successor_child",
-            task: "delegate again after restart",
-        },
-        Script::SuccessText("journey successor child answer"),
-        Script::SuccessText("journey parent finished"),
-    ]);
+    let provider = ProviderFixture::start(journey_script(&entered, &release));
 
     let mut product = spawn(&root, provider.address);
     let address = await_ready(&root, &mut product);
@@ -138,15 +178,8 @@ fn create_work_compact_crash_resume_and_delegate_through_one_product_root() {
     let (session, working) = created_session(address, working);
     let calls: Vec<_> = WINDOW.iter().map(|(call, _)| *call).collect();
     super::compaction_continuity::approve_batch(address, &session, &calls);
-    let worked = working
-        .join()
-        .unwrap_or_else(|_| panic!("working CLI thread panicked"));
-    assert_eq!(
-        worked.code,
-        Some(0),
-        "working CLI run failed: {}",
-        worked.stderr
-    );
+    let worked = joined(working, "working");
+    assert_succeeded(&worked, "working CLI run");
     assert_eq!(worked.receipt()["session"], session.as_str());
     assert_eq!(
         compaction_rows(&history(address, &session)),
@@ -154,29 +187,13 @@ fn create_work_compact_crash_resume_and_delegate_through_one_product_root() {
         "the worked Session did not compact through the production path"
     );
 
-    let delegating = cli_in_background(
-        &root,
-        [
-            "run",
-            "--service",
-            &service,
-            "--session",
-            &session,
-            "--prompt",
-            "delegate",
-            "--jsonl",
-        ]
-        .map(str::to_owned)
-        .to_vec(),
-    );
+    let delegating = run_in_session(&root, &service, &session, "delegate");
     approve_the_subagent_ask(address, &session);
     let _ = entered.wait();
     product.stop_after_witness(&root);
     drop(product);
     let _ = release.wait();
-    let lost = delegating
-        .join()
-        .unwrap_or_else(|_| panic!("delegating CLI thread panicked"));
+    let lost = joined(delegating, "delegating");
     assert_ne!(
         lost.code,
         Some(0),
@@ -190,12 +207,7 @@ fn create_work_compact_crash_resume_and_delegate_through_one_product_root() {
         &root,
         &["attach", "--service", &service, "--resume", "--jsonl"],
     );
-    assert_eq!(
-        attached.code,
-        Some(0),
-        "attach --resume failed: {}",
-        attached.stderr
-    );
+    assert_succeeded(&attached, "attach --resume");
     assert_eq!(
         attached.receipt()["session"],
         session.as_str(),
@@ -208,31 +220,10 @@ fn create_work_compact_crash_resume_and_delegate_through_one_product_root() {
         "the compaction did not survive the restart in public history"
     );
 
-    let resumed = cli_in_background(
-        &root,
-        [
-            "run",
-            "--service",
-            &service,
-            "--session",
-            &session,
-            "--prompt",
-            "delegate again",
-            "--jsonl",
-        ]
-        .map(str::to_owned)
-        .to_vec(),
-    );
+    let resumed = run_in_session(&root, &service, &session, "delegate again");
     approve_the_subagent_ask(address, &session);
-    let resumed = resumed
-        .join()
-        .unwrap_or_else(|_| panic!("resumed CLI thread panicked"));
-    assert_eq!(
-        resumed.code,
-        Some(0),
-        "resumed CLI run failed: {}",
-        resumed.stderr
-    );
+    let resumed = joined(resumed, "resumed");
+    assert_succeeded(&resumed, "resumed CLI run");
     assert_eq!(provider.calls.load(Ordering::SeqCst), 8);
     let finished = history(address, &session);
     let text = finished.to_string();

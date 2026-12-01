@@ -28,7 +28,6 @@ fn codex_local_image_reaches_the_provider_and_reopens() -> Result<(), Box<dyn st
     image_roundtrip("chatgpt-codex", true, true)
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn image_roundtrip(
     family: &str,
     original_supported: bool,
@@ -41,19 +40,7 @@ fn image_roundtrip(
         "view-image-native-high"
     });
     prepare(&root, 200_000);
-    let config_path = root.join("grapt.jsonc");
-    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&config_path)?)?;
-    config["provider"]["family"] = serde_json::json!(family);
-    fs::write(config_path, serde_json::to_vec(&config)?)?;
-    let catalog_path = root.join("model-catalog.json");
-    let mut catalog: serde_json::Value = serde_json::from_slice(&fs::read(&catalog_path)?)?;
-    catalog["openai"]["models"]["gpt-live"]["modalities"]["input"] =
-        serde_json::json!(["text", "image"]);
-    fs::write(catalog_path, serde_json::to_vec(&catalog)?)?;
-    let account_path = root.join("account-models.json");
-    let mut account: serde_json::Value = serde_json::from_slice(&fs::read(&account_path)?)?;
-    account["models"][0]["supports_image_detail_original"] = serde_json::json!(original_supported);
-    fs::write(account_path, serde_json::to_vec(&account)?)?;
+    configure_responses(&root, family, original_supported)?;
     let path = root.join("pixels.png");
     image::RgbaImage::from_pixel(8, 6, image::Rgba([22, 132, 245, 255])).save(&path)?;
     let original = fs::read(&path)?;
@@ -84,13 +71,7 @@ fn image_roundtrip(
         json(address, "GET", &format!("/api/session/{session}"), "")["data"]["preset"],
         "inspect"
     );
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        r#"{"text":"look at pixels.png"}"#,
-    );
-    permission_residuals::wait_session_idle(address, &session);
+    prompt_and_settle(address, &session, "look at pixels.png");
     let history = json(
         address,
         "GET",
@@ -107,44 +88,101 @@ fn image_roundtrip(
     drop(child);
     fs::remove_file(path)?;
     if !reopened_supports_images {
-        let path = root.join("model-catalog.json");
-        let mut catalog: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-        catalog["openai"]["models"]["gpt-live"]["modalities"]["input"] =
-            serde_json::json!(["text"]);
-        fs::write(path, serde_json::to_vec(&catalog)?)?;
+        set_input_modalities(&root, "openai", "gpt-live", serde_json::json!(["text"]))?;
     }
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        r#"{"text":"continue after reopening"}"#,
-    );
-    permission_residuals::wait_session_idle(address, &session);
+    prompt_and_settle(address, &session, "continue after reopening");
     if !reopened_supports_images {
         child.stop_after_witness(&root);
         drop(child);
-        let path = root.join("model-catalog.json");
-        let mut catalog: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-        catalog["openai"]["models"]["gpt-live"]["modalities"]["input"] =
-            serde_json::json!(["text", "image"]);
-        fs::write(path, serde_json::to_vec(&catalog)?)?;
+        set_input_modalities(
+            &root,
+            "openai",
+            "gpt-live",
+            serde_json::json!(["text", "image"]),
+        )?;
         child = spawn(&root, provider.address);
         let address = await_ready(&root, &mut child);
-        json(
+        prompt_and_settle(
             address,
-            "POST",
-            &format!("/api/session/{session}/prompt"),
-            r#"{"text":"use the image again after restoring vision"}"#,
+            &session,
+            "use the image again after restoring vision",
         );
-        permission_residuals::wait_session_idle(address, &session);
     }
     assert_eq!(
         provider.calls.load(Ordering::SeqCst),
         if reopened_supports_images { 3 } else { 4 }
     );
-    let bodies = locked(&provider.bodies).clone();
+    assert_responses_images(
+        &locked(&provider.bodies).clone(),
+        &original,
+        original_supported,
+        reopened_supports_images,
+    )?;
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&root);
+    Ok(())
+}
+
+/// Select the Responses family, advertise image input, and set whether the
+/// account model supports original detail.
+fn configure_responses(
+    root: &Path,
+    family: &str,
+    original_supported: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let config_path = root.join("grapt.jsonc");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&config_path)?)?;
+    config["provider"]["family"] = serde_json::json!(family);
+    fs::write(config_path, serde_json::to_vec(&config)?)?;
+    set_input_modalities(
+        root,
+        "openai",
+        "gpt-live",
+        serde_json::json!(["text", "image"]),
+    )?;
+    let account_path = root.join("account-models.json");
+    let mut account: serde_json::Value = serde_json::from_slice(&fs::read(&account_path)?)?;
+    account["models"][0]["supports_image_detail_original"] = serde_json::json!(original_supported);
+    fs::write(account_path, serde_json::to_vec(&account)?)?;
+    Ok(())
+}
+
+/// Replace the catalog's advertised input modalities for one model.
+fn set_input_modalities(
+    root: &Path,
+    provider: &str,
+    model: &str,
+    input: serde_json::Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let catalog_path = root.join("model-catalog.json");
+    let mut catalog: serde_json::Value = serde_json::from_slice(&fs::read(&catalog_path)?)?;
+    catalog[provider]["models"][model]["modalities"]["input"] = input;
+    fs::write(catalog_path, serde_json::to_vec(&catalog)?)?;
+    Ok(())
+}
+
+fn prompt_and_settle(address: SocketAddr, session: &str, text: &str) {
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        &serde_json::json!({ "text": text }).to_string(),
+    );
+    permission_residuals::wait_session_idle(address, session);
+}
+
+/// Every continuation carries the exact stored pixels at the expected detail;
+/// after a switch to a text model, the second carries an explicit text result
+/// and no image tool.
+fn assert_responses_images(
+    bodies: &[String],
+    original: &[u8],
+    original_supported: bool,
+    reopened_supports_images: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     for (index, body) in bodies.iter().enumerate().skip(1) {
         let body: serde_json::Value = serde_json::from_str(body)?;
         let result = body["input"]
@@ -192,9 +230,6 @@ fn image_roundtrip(
             }
         );
     }
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
     Ok(())
 }
 
@@ -210,7 +245,6 @@ fn compatible_local_image_reaches_the_provider_and_reopens(
     messages_image_roundtrip(false)
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn messages_image_roundtrip(anthropic: bool) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
     let root = root(if anthropic {
@@ -226,16 +260,56 @@ fn messages_image_roundtrip(anthropic: bool) -> Result<(), Box<dyn std::error::E
         compatible_cache::configure_openrouter(&root, "vision-live");
         ("openrouter", "vision-live")
     };
-    let catalog_path = root.join("model-catalog.json");
-    let mut catalog: serde_json::Value = serde_json::from_slice(&fs::read(&catalog_path)?)?;
-    catalog[provider_id]["models"][model]["modalities"]["input"] =
-        serde_json::json!(["text", "image"]);
-    fs::write(catalog_path, serde_json::to_vec(&catalog)?)?;
+    set_input_modalities(
+        &root,
+        provider_id,
+        model,
+        serde_json::json!(["text", "image"]),
+    )?;
     let path = root.join("pixels.png");
     image::RgbImage::from_pixel(8, 6, image::Rgb([22, 132, 245])).save(&path)?;
     let original = fs::read(&path)?;
+    let provider = ProviderFixture::start(messages_script(anthropic));
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = create(address);
+    let (status, body) = request(
+        address,
+        "POST",
+        &format!("/api/session/{session}/model"),
+        &serde_json::json!({"model":{"providerID":provider_id,"id":model}}).to_string(),
+    );
+    assert_eq!(status, 204, "{}", String::from_utf8_lossy(&body));
+    let (status, body) = request(
+        address,
+        "POST",
+        &format!("/api/session/{session}/preset"),
+        r#"{"preset":"inspect"}"#,
+    );
+    assert_eq!(status, 204, "{}", String::from_utf8_lossy(&body));
+    prompt_and_settle(address, &session, "view pixels.png");
+    child.stop_after_witness(&root);
+    drop(child);
+    fs::remove_file(path)?;
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    prompt_and_settle(address, &session, "inspect the saved image again");
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+    for body in locked(&provider.bodies).iter().skip(1) {
+        let body: serde_json::Value = serde_json::from_str(body)?;
+        assert_eq!(messages_image(&body, anthropic)?, original);
+    }
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&root);
+    Ok(())
+}
+
+/// One `view_image` tool call in the provider's own stream shape, then two
+/// text replies.
+fn messages_script(anthropic: bool) -> Vec<Script> {
     let arguments = serde_json::json!({"path":"pixels.png", "detail":"original"});
-    let script = if anthropic {
+    if anthropic {
         vec![
             Script::Raw(context_quality::anthropic_stream(
                 &[serde_json::json!({
@@ -254,91 +328,52 @@ fn messages_image_roundtrip(anthropic: bool) -> Result<(), Box<dyn std::error::E
         }]},"finish_reason":null}]});
         vec![Script::Raw(format!("data: {delta}\n\ndata: {{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\ndata: [DONE]\n\n")),
             Script::CompatibleSuccess, Script::CompatibleSuccess]
-    };
-    let provider = ProviderFixture::start(script);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
-    let session = create(address);
-    let (status, body) = request(
-        address,
-        "POST",
-        &format!("/api/session/{session}/model"),
-        &serde_json::json!({"model":{"providerID":provider_id,"id":model}}).to_string(),
-    );
-    assert_eq!(status, 204, "{}", String::from_utf8_lossy(&body));
-    let (status, body) = request(
-        address,
-        "POST",
-        &format!("/api/session/{session}/preset"),
-        r#"{"preset":"inspect"}"#,
-    );
-    assert_eq!(status, 204, "{}", String::from_utf8_lossy(&body));
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        r#"{"text":"view pixels.png"}"#,
-    );
-    permission_residuals::wait_session_idle(address, &session);
-    child.stop_after_witness(&root);
-    drop(child);
-    fs::remove_file(path)?;
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        r#"{"text":"inspect the saved image again"}"#,
-    );
-    permission_residuals::wait_session_idle(address, &session);
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
-    for body in locked(&provider.bodies).iter().skip(1) {
-        let body: serde_json::Value = serde_json::from_str(body)?;
-        let messages = body["messages"]
-            .as_array()
-            .ok_or("provider messages absent")?;
-        let encoded = if anthropic {
-            let result = messages
-                .iter()
-                .filter_map(|m| m["content"].as_array())
-                .flatten()
-                .find(|c| c["type"] == "tool_result" && c["tool_use_id"] == "call_image")
-                .ok_or("image tool result absent")?;
-            let image = result["content"]
-                .as_array()
-                .ok_or("image result flattened")?
-                .iter()
-                .find(|c| c["type"] == "image")
-                .ok_or("binary image absent")?;
-            assert_eq!(image["source"]["media_type"], "image/png");
-            image["source"]["data"]
-                .as_str()
-                .ok_or("image bytes absent")?
-        } else {
-            assert!(messages
-                .iter()
-                .any(|m| m["role"] == "tool" && m["tool_call_id"] == "call_image"));
-            let image = messages
-                .iter()
-                .filter(|m| m["role"] == "user")
-                .filter_map(|m| m["content"].as_array())
-                .flatten()
-                .find(|c| c["type"] == "image_url")
-                .ok_or("image user block absent")?;
-            assert_eq!(image["image_url"]["detail"], "high");
-            image["image_url"]["url"]
-                .as_str()
-                .and_then(|s| s.strip_prefix("data:image/png;base64,"))
-                .ok_or("binary image URL absent")?
-        };
-        assert_eq!(
-            base64::engine::general_purpose::STANDARD.decode(encoded)?,
-            original
-        );
     }
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
-    Ok(())
+}
+
+/// The decoded image bytes a Messages continuation carries: an Anthropic
+/// tool-result image block, or a compatible tool message followed by a
+/// high-detail user image.
+fn messages_image(
+    body: &serde_json::Value,
+    anthropic: bool,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let messages = body["messages"]
+        .as_array()
+        .ok_or("provider messages absent")?;
+    let encoded = if anthropic {
+        let result = messages
+            .iter()
+            .filter_map(|m| m["content"].as_array())
+            .flatten()
+            .find(|c| c["type"] == "tool_result" && c["tool_use_id"] == "call_image")
+            .ok_or("image tool result absent")?;
+        let image = result["content"]
+            .as_array()
+            .ok_or("image result flattened")?
+            .iter()
+            .find(|c| c["type"] == "image")
+            .ok_or("binary image absent")?;
+        assert_eq!(image["source"]["media_type"], "image/png");
+        image["source"]["data"]
+            .as_str()
+            .ok_or("image bytes absent")?
+    } else {
+        assert!(messages
+            .iter()
+            .any(|m| m["role"] == "tool" && m["tool_call_id"] == "call_image"));
+        let image = messages
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .filter_map(|m| m["content"].as_array())
+            .flatten()
+            .find(|c| c["type"] == "image_url")
+            .ok_or("image user block absent")?;
+        assert_eq!(image["image_url"]["detail"], "high");
+        image["image_url"]["url"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("data:image/png;base64,"))
+            .ok_or("binary image URL absent")?
+    };
+    Ok(base64::engine::general_purpose::STANDARD.decode(encoded)?)
 }

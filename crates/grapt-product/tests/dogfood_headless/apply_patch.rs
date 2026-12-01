@@ -13,55 +13,17 @@ fn codex_offered_text_patch_edits_and_undo_restores_files() -> Result<(), Box<dy
     offered_text_patch_and_undo("chatgpt-codex")
 }
 
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn offered_text_patch_and_undo(family: &str) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
     let root = root(&format!("apply-patch-{family}"));
-    prepare(&root, 200_000);
-    attended(&root);
-    let path = root.join("grapt.jsonc");
-    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-    config["provider"]["protocol_family"] = serde_json::json!(family);
-    if family == "openai-responses" {
-        config["catalog"]["source"] = serde_json::json!("models.dev-openai");
-        let inventory_path = root.join("model-catalog.json");
-        let mut inventory: serde_json::Value = serde_json::from_slice(&fs::read(&inventory_path)?)?;
-        inventory["openai"]["models"]["gpt-live"]["limit"]["context"] = serde_json::json!(128_000);
-        fs::write(inventory_path, serde_json::to_vec(&inventory)?)?;
-        fs::write(
-            root.join("account-models.json"),
-            serde_json::to_vec(&serde_json::json!({"data":[{"id":"gpt-live"}]}))?,
-        )?;
-    }
-    fs::write(path, serde_json::to_vec(&config)?)?;
+    configure_family(&root, family)?;
     // Outside the service root, so its journal stays out of the undo capture.
     let workspace = super::root(&format!("apply-patch-{family}-workspace"));
     process_fixture::cleanup(&workspace);
     fs::create_dir_all(&workspace)?;
-    let create_at = |address| {
-        json(
-            address,
-            "POST",
-            "/api/session",
-            &serde_json::json!({"location":{"directory":workspace}}).to_string(),
-        )["data"]["id"]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or("created workspace Session has no identity")
-    };
     fs::write(workspace.join("source.txt"), "old\n")?;
     let patch="*** Begin Patch\n*** Update File: source.txt\n@@\n-old\n+new\n*** Update File: source.txt\n@@\n-new\n+newer\n*** Add File: added.txt\n+added\n*** Add File: deep/new.txt\n+new parent\n*** End Patch";
-    let frames = [
-        serde_json::json!({"type":"response.output_item.added","item":{"type":"custom_tool_call","id":"patch_item","call_id":"call_apply_patch_native","name":"apply_patch"}}),
-        serde_json::json!({"type":"response.custom_tool_call_input.delta","item_id":"patch_item","delta":patch}),
-        serde_json::json!({"type":"response.custom_tool_call_input.done","item_id":"patch_item","input":patch}),
-        serde_json::json!({"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}),
-    ];
-    let body = frames
-        .iter()
-        .map(|value| format!("data: {value}\n\n"))
-        .collect::<String>();
+    let body = custom_patch_stream(patch);
     fs::write(workspace.join("added.txt"), "previous content\n")?;
     let provider = ProviderFixture::start(vec![
         Script::Raw(body),
@@ -78,14 +40,93 @@ fn offered_text_patch_and_undo(family: &str) -> Result<(), Box<dyn std::error::E
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let _approver = approval::Attachment::open(address, "*");
-    let session = create_at(address)?;
+    let session = create_in_workspace(address, &workspace)?;
     json(
         address,
         "POST",
         &format!("/api/session/{session}/prompt"),
         r#"{"text":"apply the change"}"#,
     );
-    let overwrite = write_overwrite::asked(address, &session, "call_apply_patch_native");
+    apply_after_overwrite_approval(address, &session, &workspace)?;
+    let messages = json(
+        address,
+        "GET",
+        &format!("/api/session/{session}/message"),
+        "",
+    );
+    assert!(messages.to_string().contains("apply_patch"));
+    assert_undo_restores(address, &session, &workspace, &messages)?;
+    child.stop_after_witness(&root);
+    drop(child);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let _approver = approval::Attachment::open(address, "*");
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"text":"continue after reopening"}"#,
+    );
+    permission_residuals::wait_session_idle(address, &session);
+    assert_eq!(fs::read_to_string(workspace.join("source.txt"))?, "old\n");
+    run_inspect_session(address, &workspace)?;
+    assert!(!workspace.join("denied.txt").exists());
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 5);
+    let bodies = locked(&provider.bodies).clone();
+    assert_offered_interfaces(&bodies)?;
+    assert_patch_continued(&bodies, patch)?;
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&root);
+    process_fixture::cleanup(&workspace);
+    Ok(())
+}
+
+/// An attended root speaking `family`; the Responses family gets a
+/// models.dev catalog with a bounded context.
+fn configure_family(root: &Path, family: &str) -> Result<(), Box<dyn std::error::Error>> {
+    prepare(root, 200_000);
+    attended(root);
+    let path = root.join("grapt.jsonc");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["provider"]["protocol_family"] = serde_json::json!(family);
+    if family == "openai-responses" {
+        config["catalog"]["source"] = serde_json::json!("models.dev-openai");
+        let inventory_path = root.join("model-catalog.json");
+        let mut inventory: serde_json::Value = serde_json::from_slice(&fs::read(&inventory_path)?)?;
+        inventory["openai"]["models"]["gpt-live"]["limit"]["context"] = serde_json::json!(128_000);
+        fs::write(inventory_path, serde_json::to_vec(&inventory)?)?;
+        fs::write(
+            root.join("account-models.json"),
+            serde_json::to_vec(&serde_json::json!({"data":[{"id":"gpt-live"}]}))?,
+        )?;
+    }
+    fs::write(path, serde_json::to_vec(&config)?)?;
+    Ok(())
+}
+
+/// A streamed Responses turn whose custom `apply_patch` call carries `patch`.
+fn custom_patch_stream(patch: &str) -> String {
+    let frames = [
+        serde_json::json!({"type":"response.output_item.added","item":{"type":"custom_tool_call","id":"patch_item","call_id":"call_apply_patch_native","name":"apply_patch"}}),
+        serde_json::json!({"type":"response.custom_tool_call_input.delta","item_id":"patch_item","delta":patch}),
+        serde_json::json!({"type":"response.custom_tool_call_input.done","item_id":"patch_item","input":patch}),
+        serde_json::json!({"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}),
+    ];
+    frames
+        .iter()
+        .map(|value| format!("data: {value}\n\n"))
+        .collect::<String>()
+}
+
+/// No effect runs while the overwrite approval is pending; once approved
+/// the whole patch lands.
+fn apply_after_overwrite_approval(
+    address: SocketAddr,
+    session: &str,
+    workspace: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let overwrite = write_overwrite::asked(address, session, "call_apply_patch_native");
     assert!(
         overwrite.to_string().contains("fs.overwrite"),
         "{overwrite}"
@@ -99,23 +140,25 @@ fn offered_text_patch_and_undo(family: &str) -> Result<(), Box<dyn std::error::E
         "old\n",
         "no earlier effect may run while overwrite approval is pending"
     );
-    write_overwrite::reply(address, &session, &overwrite, "once");
-    permission_residuals::wait_session_idle(address, &session);
+    write_overwrite::reply(address, session, &overwrite, "once");
+    permission_residuals::wait_session_idle(address, session);
     assert_eq!(fs::read_to_string(workspace.join("source.txt"))?, "newer\n");
     assert_eq!(fs::read_to_string(workspace.join("added.txt"))?, "added\n");
     assert_eq!(
         fs::read_to_string(workspace.join("deep/new.txt"))?,
         "new parent\n"
     );
-    let messages = json(
-        address,
-        "GET",
-        &format!("/api/session/{session}/message"),
-        "",
-    );
-    assert!(messages.to_string().contains("apply_patch"));
-    // The offered text patch is attributable: undo restores the overwritten
-    // file and the twice-updated source, and removes the added file.
+    Ok(())
+}
+
+/// The offered text patch is attributable: undo restores the overwritten
+/// file and the twice-updated source, and removes the added file.
+fn assert_undo_restores(
+    address: SocketAddr,
+    session: &str,
+    workspace: &Path,
+    messages: &serde_json::Value,
+) -> Result<(), Box<dyn std::error::Error>> {
     let preview = json(
         address,
         "POST",
@@ -150,23 +193,18 @@ fn offered_text_patch_and_undo(family: &str) -> Result<(), Box<dyn std::error::E
             &format!("/api/session/{session}/message"),
             "",
         ),
-        messages,
+        *messages,
         "file undo changed conversation history"
     );
-    child.stop_after_witness(&root);
-    drop(child);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
-    let _approver = approval::Attachment::open(address, "*");
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        r#"{"text":"continue after reopening"}"#,
-    );
-    permission_residuals::wait_session_idle(address, &session);
-    assert_eq!(fs::read_to_string(workspace.join("source.txt"))?, "old\n");
-    let inspect = create_at(address)?;
+    Ok(())
+}
+
+/// An inspect-preset Session in the workspace runs one prompt.
+fn run_inspect_session(
+    address: SocketAddr,
+    workspace: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let inspect = create_in_workspace(address, workspace)?;
     let (status, body) = request(
         address,
         "POST",
@@ -181,9 +219,12 @@ fn offered_text_patch_and_undo(family: &str) -> Result<(), Box<dyn std::error::E
         r#"{"text":"inspect only"}"#,
     );
     permission_residuals::wait_session_idle(address, &inspect);
-    assert!(!workspace.join("denied.txt").exists());
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 5);
-    let bodies = locked(&provider.bodies).clone();
+    Ok(())
+}
+
+/// Only `apply_patch` is offered as a custom tool, never a duplicate patch
+/// interface, and inspect withholds it.
+fn assert_offered_interfaces(bodies: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     for body in bodies.iter().take(3) {
         let body: serde_json::Value = serde_json::from_str(body)?;
         let tools = body["tools"].as_array().ok_or("offered tools are absent")?;
@@ -218,6 +259,15 @@ fn offered_text_patch_and_undo(family: &str) -> Result<(), Box<dyn std::error::E
             .map(|tool| &tool["type"]),
         Some(&serde_json::json!("custom"))
     );
+    Ok(())
+}
+
+/// The reopened request replays the patch text, and the continuation
+/// carries its complete, undoable result.
+fn assert_patch_continued(
+    bodies: &[String],
+    patch: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let reopened: serde_json::Value = serde_json::from_str(&bodies[2])?;
     assert!(reopened["input"]
         .as_array()
@@ -245,10 +295,6 @@ fn offered_text_patch_and_undo(family: &str) -> Result<(), Box<dyn std::error::E
             .is_none(),
         "{output}"
     );
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
-    process_fixture::cleanup(&workspace);
     Ok(())
 }
 
@@ -323,4 +369,20 @@ fn malformed_native_text_patch_stays_text_in_continuation_and_restart(
     drop(child);
     process_fixture::cleanup(&root);
     Ok(())
+}
+
+/// A Session located in the workspace outside the service root.
+fn create_in_workspace(
+    address: SocketAddr,
+    workspace: &Path,
+) -> Result<String, Box<dyn std::error::Error>> {
+    Ok(json(
+        address,
+        "POST",
+        "/api/session",
+        &serde_json::json!({"location":{"directory":workspace}}).to_string(),
+    )["data"]["id"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or("created workspace Session has no identity")?)
 }

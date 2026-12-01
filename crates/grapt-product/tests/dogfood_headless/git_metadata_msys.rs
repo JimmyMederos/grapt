@@ -1,7 +1,6 @@
 use super::*;
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn session_msys_consent_cannot_bypass_git_protection_in_real_tools(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
@@ -37,24 +36,7 @@ fn session_msys_consent_cannot_bypass_git_protection_in_real_tools(
         "grapt-server"
     });
     fs::copy(shipped_cli::product_binary(), &binary)?;
-    let provider = ProviderFixture::start(vec![
-        Script::ToolInput {
-            call: "call_msys_git_shell",
-            tool: "shell",
-            arguments: serde_json::json!({"command":source}),
-        },
-        Script::ToolInput {
-            call: "call_msys_git_pipe",
-            tool: "exec_command",
-            arguments: serde_json::json!({"cmd":source,"tty":false,"yield_time_ms":10000}),
-        },
-        Script::ToolInput {
-            call: "call_msys_git_pty",
-            tool: "exec_command",
-            arguments: serde_json::json!({"cmd":source,"tty":true,"yield_time_ms":10000}),
-        },
-        Script::Success,
-    ]);
+    let provider = ProviderFixture::start(shell_pipe_and_pty(source));
     let mut command = grapt_service::launcher_environment::command(binary);
     command
         .args(["serve-terminal", "--service"])
@@ -81,6 +63,50 @@ fn session_msys_consent_cannot_bypass_git_protection_in_real_tools(
         .as_str()
         .ok_or("Session absent")?
         .to_owned();
+    retain_session_consent(address, &session);
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"text":"exercise protected commands with retained compatibility consent"}"#,
+    );
+    answer_shell_prompts(address, &session, &provider.calls);
+    wait_calls(&provider.calls, 4);
+    permission_residuals::wait_session_idle(address, &session);
+    assert_finished_receipts(&locked(&provider.bodies).clone())?;
+    assert!(fs::read_to_string(workspace.join("ordinary.txt"))?.contains("WORKSPACE_WRITE"));
+    assert_eq!(fs::read(workspace.join(".git/HEAD"))?, before);
+    child.stop_after_witness(&service);
+    drop(child);
+    process_fixture::cleanup(&base);
+    Ok(())
+}
+
+/// The same command through the shell tool, a pipe and a PTY, then success.
+fn shell_pipe_and_pty(source: &str) -> Vec<Script> {
+    vec![
+        Script::ToolInput {
+            call: "call_msys_git_shell",
+            tool: "shell",
+            arguments: serde_json::json!({"command":source}),
+        },
+        Script::ToolInput {
+            call: "call_msys_git_pipe",
+            tool: "exec_command",
+            arguments: serde_json::json!({"cmd":source,"tty":false,"yield_time_ms":10000}),
+        },
+        Script::ToolInput {
+            call: "call_msys_git_pty",
+            tool: "exec_command",
+            arguments: serde_json::json!({"cmd":source,"tty":true,"yield_time_ms":10000}),
+        },
+        Script::Success,
+    ]
+}
+
+/// Grant MSYS compatibility for the Session and prove a later request reuses
+/// the grant without asking.
+fn retain_session_consent(address: SocketAddr, session: &str) {
     // Seed consent through the supported permission API before asking the
     // production dispatcher to prepare any of the protected command trees.
     let permission = json(
@@ -118,14 +144,13 @@ fn session_msys_consent_cannot_bypass_git_protection_in_real_tools(
         reused["data"]["effect"], "allow",
         "Session grant was not retained"
     );
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        r#"{"text":"exercise protected commands with retained compatibility consent"}"#,
-    );
+}
+
+/// Answer each shell prompt once until the provider sees every call; a
+/// re-prompt for the retained MSYS consent is a failure.
+fn answer_shell_prompts(address: SocketAddr, session: &str, calls: &AtomicUsize) {
     let wait = PollDeadline::new();
-    while wait.pending() && provider.calls.load(Ordering::SeqCst) < 4 {
+    while wait.pending() && calls.load(Ordering::SeqCst) < 4 {
         let asked = json(
             address,
             "GET",
@@ -153,9 +178,10 @@ fn session_msys_consent_cannot_bypass_git_protection_in_real_tools(
         }
         thread::sleep(Duration::from_millis(20));
     }
-    wait_calls(&provider.calls, 4);
-    permission_residuals::wait_session_idle(address, &session);
-    let bodies = locked(&provider.bodies).clone();
+}
+
+/// Each tool result ran under the platform sandbox and finished its command.
+fn assert_finished_receipts(bodies: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     for (index, call) in [
         "call_msys_git_shell",
         "call_msys_git_pipe",
@@ -186,10 +212,5 @@ fn session_msys_consent_cannot_bypass_git_protection_in_real_tools(
             "{call}: {raw}"
         );
     }
-    assert!(fs::read_to_string(workspace.join("ordinary.txt"))?.contains("WORKSPACE_WRITE"));
-    assert_eq!(fs::read(workspace.join(".git/HEAD"))?, before);
-    child.stop_after_witness(&service);
-    drop(child);
-    process_fixture::cleanup(&base);
     Ok(())
 }

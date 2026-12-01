@@ -14,30 +14,11 @@ fn acp_workspace(root: &Path) -> PathBuf {
 }
 
 #[test]
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 fn a_real_publication_gap_backfills_without_an_extra_terminal_close() {
     let observed = witness_observed_checked(
         "gap-terminal",
         1024,
-        vec![
-            Script::Raw({
-                let arguments = value!({"command":r#"python3 -c 'from pathlib import Path; import time; gate=Path("gap-prefix-seen")
-deadline=time.monotonic()+15
-while not gate.exists() and time.monotonic()<deadline:
-    time.sleep(0.01)
-assert gate.exists(), "ACP prefix was not observed"
-p=Path("gap-executions.log"); p.write_text(p.read_text()+"run\n"); print("z" * 300000)'"#, "timeout_ms":20_000});
-                [
-                    value!({"type":"response.output_text.delta","delta":"before tool\n"}),
-                    value!({"type":"response.output_text.done"}),
-                    value!({"type":"response.output_item.added","item":{"type":"function_call","id":"item_gap","call_id":"call_gap_output","name":"shell"}}),
-                    value!({"type":"response.function_call_arguments.delta","item_id":"item_gap","delta":arguments.to_string()}),
-                    value!({"type":"response.function_call_arguments.done","item_id":"item_gap"}),
-                    value!({"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}),
-                ].iter().map(|event|format!("data: {event}\n\n")).collect()
-            }),
-            Script::Output(1024),
-        ],
+        vec![Script::Raw(gap_shell_stream()), Script::Output(1024)],
         Outcome::Completed,
         // Isolate publication loss from context compaction: the large tool
         // result remains legal input for this explicitly bounded test model.
@@ -77,6 +58,36 @@ p=Path("gap-executions.log"); p.write_text(p.read_text()+"run\n"); print("z" * 3
         format!("before tool\n{}", scripted_output(1024)),
         "gap backfill lost or duplicated assistant text"
     );
+    let final_text = assert_one_completed_tool(&observed);
+    assert_truncated_receipt(&final_text);
+    assert_only_refusals_closed_streams(&observed);
+}
+
+/// A turn that streams text, then a shell call whose 300 KB output is only
+/// produced after the ACP client has observed the prefix.
+fn gap_shell_stream() -> String {
+    let arguments = value!({"command":r#"python3 -c 'from pathlib import Path; import time; gate=Path("gap-prefix-seen")
+deadline=time.monotonic()+15
+while not gate.exists() and time.monotonic()<deadline:
+    time.sleep(0.01)
+assert gate.exists(), "ACP prefix was not observed"
+p=Path("gap-executions.log"); p.write_text(p.read_text()+"run\n"); print("z" * 300000)'"#, "timeout_ms":20_000});
+    [
+        value!({"type":"response.output_text.delta","delta":"before tool\n"}),
+        value!({"type":"response.output_text.done"}),
+        value!({"type":"response.output_item.added","item":{"type":"function_call","id":"item_gap","call_id":"call_gap_output","name":"shell"}}),
+        value!({"type":"response.function_call_arguments.delta","item_id":"item_gap","delta":arguments.to_string()}),
+        value!({"type":"response.function_call_arguments.done","item_id":"item_gap"}),
+        value!({"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}),
+    ]
+    .iter()
+    .map(|event| format!("data: {event}\n\n"))
+    .collect()
+}
+
+/// The gap tool is announced once and reaches one completed state; returns
+/// that state's text.
+fn assert_one_completed_tool(observed: &AcpObserved) -> String {
     let tools = observed
         .update_values
         .iter()
@@ -104,6 +115,12 @@ p=Path("gap-executions.log"); p.write_text(p.read_text()+"run\n"); print("z" * 3
         .and_then(|update| update.pointer("/content/0/content/text"))
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("recovered final tool result missing"));
+    final_text.to_owned()
+}
+
+/// The recovered snapshot is a valid, marked prefix of the shell receipt,
+/// and its truncation counts describe that prefix.
+fn assert_truncated_receipt(final_text: &str) {
     let (prefix, notice) = final_text
         .rsplit_once("\n[output truncated:")
         .unwrap_or_else(|| panic!("final tool snapshot omitted the truncation marker"));
@@ -165,6 +182,11 @@ p=Path("gap-executions.log"); p.write_text(p.read_text()+"run\n"); print("z" * 3
         kept < total,
         "truncation marker did not describe truncation"
     );
+}
+
+/// Every stream close came from a refused tool publication, never from the
+/// normal terminal.
+fn assert_only_refusals_closed_streams(observed: &AcpObserved) {
     let ends = observed
         .stream_ends
         .lines()

@@ -2,7 +2,6 @@
 use super::*;
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn requested_anthropic_summary_reuses_the_coding_prefix_and_its_replacement_stays_stable(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
@@ -58,31 +57,30 @@ fn requested_anthropic_summary_reuses_the_coding_prefix_and_its_replacement_stay
         .iter()
         .map(|body| serde_json::from_str::<serde_json::Value>(body))
         .collect::<Result<Vec<_>, _>>()?;
+    assert_prefix_survives(&bodies)?;
+    let ended = events(&root, "session.compaction.ended.2");
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0]["trigger"], "userRequested");
+    assert_eq!(pending(&root), 0);
+    process_fixture::cleanup(&root);
+    Ok(())
+}
+
+/// The summary and both continuations keep the coding head byte-for-byte, and
+/// each request's messages extend the previous request's content.
+fn assert_prefix_survives(bodies: &[serde_json::Value]) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(
         bodies.len(),
         4,
         "one summary, two continuations, no extra calls"
     );
-    let fixed = |body: &serde_json::Value| {
-        let mut body = body.clone();
-        if let Some(body) = body.as_object_mut() {
-            body.remove("messages");
-        }
-        body
-    };
     assert_eq!(
-        fixed(&bodies[0]),
-        fixed(&bodies[1]),
+        options(&bodies[0]),
+        options(&bodies[1]),
         "summary rewrote the coding head"
     );
-    assert_eq!(fixed(&bodies[1]), fixed(&bodies[2]));
-    assert_eq!(fixed(&bodies[2]), fixed(&bodies[3]));
-    let messages = |body: &serde_json::Value| -> Result<Vec<serde_json::Value>, &'static str> {
-        body["messages"]
-            .as_array()
-            .cloned()
-            .ok_or("missing messages")
-    };
+    assert_eq!(options(&bodies[1]), options(&bodies[2]));
+    assert_eq!(options(&bodies[2]), options(&bodies[3]));
     let seed = messages(&bodies[0])?;
     let summary = messages(&bodies[1])?;
     let last = summary.last().ok_or("empty summary input")?;
@@ -90,23 +88,6 @@ fn requested_anthropic_summary_reuses_the_coding_prefix_and_its_replacement_stay
     assert!(last.to_string().contains(SUMMARY_REQUEST));
     // Cache markers move as the tail grows; all content before that tail must
     // survive exactly. Keep the raw head/options assertions above unnormalized.
-    fn content(mut value: serde_json::Value) -> serde_json::Value {
-        match &mut value {
-            serde_json::Value::Object(object) => {
-                object.remove("cache_control");
-                for child in object.values_mut() {
-                    *child = content(child.take());
-                }
-            }
-            serde_json::Value::Array(items) => {
-                for child in items {
-                    *child = content(child.take());
-                }
-            }
-            _ => {}
-        }
-        value
-    }
     assert_eq!(
         content(serde_json::json!(&summary[..seed.len()])),
         content(serde_json::json!(seed))
@@ -131,10 +112,40 @@ fn requested_anthropic_summary_reuses_the_coding_prefix_and_its_replacement_stay
         content(serde_json::json!(&later[..resumed.len()])),
         content(serde_json::json!(resumed))
     );
-    let ended = events(&root, "session.compaction.ended.2");
-    assert_eq!(ended.len(), 1);
-    assert_eq!(ended[0]["trigger"], "userRequested");
-    assert_eq!(pending(&root), 0);
-    process_fixture::cleanup(&root);
     Ok(())
+}
+
+/// A request without its messages: the head and options.
+fn options(body: &serde_json::Value) -> serde_json::Value {
+    let mut body = body.clone();
+    if let Some(body) = body.as_object_mut() {
+        body.remove("messages");
+    }
+    body
+}
+
+fn messages(body: &serde_json::Value) -> Result<Vec<serde_json::Value>, &'static str> {
+    body["messages"]
+        .as_array()
+        .cloned()
+        .ok_or("missing messages")
+}
+
+/// Content with every cache marker removed.
+fn content(mut value: serde_json::Value) -> serde_json::Value {
+    match &mut value {
+        serde_json::Value::Object(object) => {
+            object.remove("cache_control");
+            for child in object.values_mut() {
+                *child = content(child.take());
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for child in items {
+                *child = content(child.take());
+            }
+        }
+        _ => {}
+    }
+    value
 }

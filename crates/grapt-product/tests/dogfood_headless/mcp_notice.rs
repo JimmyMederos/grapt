@@ -751,7 +751,6 @@ fn a_refused_mcp_config_names_its_file_on_the_status_route() {
 }
 
 #[test]
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 fn project_mcp_approval_binds_the_reviewed_declaration_and_can_be_withdrawn(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
@@ -760,15 +759,8 @@ fn project_mcp_approval_binds_the_reviewed_declaration_and_can_be_withdrawn(
     let directory = PathBuf::from(format!("{}-project", root.display()));
     fs::create_dir_all(&directory)?;
     fs::write(directory.join("generation"), "old")?;
-    let peer =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/mcp-producer-version-peer.py");
     let project_path = directory.join("grapt.jsonc");
-    let mut declaration = serde_json::json!({"mcp":{"servers":{"repo":{
-        "type":"local","command":["python3",peer,directory]
-    }}}});
-    declaration["mcpProjectApprovals"] = serde_json::json!({});
-    declaration["mcpProjectApprovals"][directory.to_string_lossy().as_ref()] =
-        serde_json::json!({"repo":{"fingerprint":"0".repeat(64),"enabled":true}});
+    let mut declaration = self_approved_declaration(&directory);
     fs::write(&project_path, serde_json::to_vec(&declaration)?)?;
     let config = root.join("global-config");
     fs::create_dir_all(&config)?;
@@ -786,28 +778,10 @@ fn project_mcp_approval_binds_the_reviewed_declaration_and_can_be_withdrawn(
     let catalog_route = format!("/api/mcp?session={session}");
     let preview_route = format!("/api/mcp/repo/approval?session={session}");
     let write_route = format!("/api/mcp/repo/configuration?session={session}");
-    let state = |expected: &str| {
-        let catalog = json(address, "GET", &catalog_route, "");
-        assert!(
-            catalog["data"].as_array().is_some_and(|rows| rows
-                .iter()
-                .any(|row| row["name"] == "repo" && row["status"]["status"] == expected)),
-            "{catalog}"
-        );
-    };
+    let state = |expected: &str| assert_repo_status(address, &catalog_route, expected);
     state("failed");
     assert!(!directory.join("starts").exists());
-    let before = fs::read(&user_path)?;
-    for body in [
-        serde_json::json!({"action":"set_enabled","enabled":true}),
-        serde_json::json!({"action":"approve_project","fingerprint":"0".repeat(64)}),
-    ] {
-        assert_eq!(
-            request(address, "POST", &write_route, &body.to_string()).0,
-            400
-        );
-        assert_eq!(fs::read(&user_path)?, before);
-    }
+    assert_unreviewed_writes_refused(address, &write_route, &user_path)?;
     let preview = json(address, "GET", &preview_route, "");
     assert_eq!(preview["approved"], false);
     let old_fingerprint = preview["fingerprint"]
@@ -848,34 +822,8 @@ fn project_mcp_approval_binds_the_reviewed_declaration_and_can_be_withdrawn(
     assert_ne!(fingerprint, old_fingerprint);
     assert_eq!(approve(fingerprint).0, 204);
     state("connected");
-    for (enabled, expected) in [(false, "disabled"), (true, "connected")] {
-        assert_eq!(
-            request(
-                address,
-                "POST",
-                &write_route,
-                &serde_json::json!({"action":"set_enabled","enabled":enabled}).to_string()
-            )
-            .0,
-            204
-        );
-        state(expected);
-    }
-    let profile_path = root.join("grapt.jsonc");
-    let mut profile: serde_json::Value = serde_json::from_slice(&fs::read(&profile_path)?)?;
-    let user: serde_json::Value = serde_json::from_slice(&fs::read(&user_path)?)?;
-    profile["mcpProjectApprovals"] = user["mcpProjectApprovals"].clone();
-    fs::write(&profile_path, serde_json::to_vec(&profile)?)?;
-    assert_eq!(
-        request(
-            address,
-            "POST",
-            &write_route,
-            r#"{"action":"revoke_project_approval"}"#
-        )
-        .0,
-        204
-    );
+    assert_enable_toggles_status(address, &write_route, &catalog_route);
+    revoke_beside_profile_copy(address, &write_route, &root, &user_path)?;
     state("failed");
     assert!(!directory.join("calls").exists());
     child.stop_after_witness(&root);
@@ -893,5 +841,93 @@ fn project_mcp_approval_binds_the_reviewed_declaration_and_can_be_withdrawn(
     drop(child);
     process_fixture::cleanup(&root);
     fs::remove_dir_all(directory)?;
+    Ok(())
+}
+
+/// The catalog lists the project server with `expected` status.
+fn assert_repo_status(address: SocketAddr, catalog_route: &str, expected: &str) {
+    let catalog = json(address, "GET", catalog_route, "");
+    assert!(
+        catalog["data"].as_array().is_some_and(|rows| rows
+            .iter()
+            .any(|row| row["name"] == "repo" && row["status"]["status"] == expected)),
+        "{catalog}"
+    );
+}
+
+/// An approved server can be disabled and enabled again.
+fn assert_enable_toggles_status(address: SocketAddr, write_route: &str, catalog_route: &str) {
+    for (enabled, expected) in [(false, "disabled"), (true, "connected")] {
+        assert_eq!(
+            request(
+                address,
+                "POST",
+                write_route,
+                &serde_json::json!({"action":"set_enabled","enabled":enabled}).to_string()
+            )
+            .0,
+            204
+        );
+        assert_repo_status(address, catalog_route, expected);
+    }
+}
+
+/// Copy the user's approval into the service profile, then revoke it through
+/// the user layer; the older profile copy must not resurrect it later.
+fn revoke_beside_profile_copy(
+    address: SocketAddr,
+    write_route: &str,
+    root: &Path,
+    user_path: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let profile_path = root.join("grapt.jsonc");
+    let mut profile: serde_json::Value = serde_json::from_slice(&fs::read(&profile_path)?)?;
+    let user: serde_json::Value = serde_json::from_slice(&fs::read(user_path)?)?;
+    profile["mcpProjectApprovals"] = user["mcpProjectApprovals"].clone();
+    fs::write(&profile_path, serde_json::to_vec(&profile)?)?;
+    assert_eq!(
+        request(
+            address,
+            "POST",
+            write_route,
+            r#"{"action":"revoke_project_approval"}"#
+        )
+        .0,
+        204
+    );
+    Ok(())
+}
+
+/// A project server declaration that also claims its own approval.
+fn self_approved_declaration(directory: &Path) -> serde_json::Value {
+    let peer =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/mcp-producer-version-peer.py");
+    let mut declaration = serde_json::json!({"mcp":{"servers":{"repo":{
+        "type":"local","command":["python3",peer,directory]
+    }}}});
+    declaration["mcpProjectApprovals"] = serde_json::json!({});
+    declaration["mcpProjectApprovals"][directory.to_string_lossy().as_ref()] =
+        serde_json::json!({"repo":{"fingerprint":"0".repeat(64),"enabled":true}});
+    declaration
+}
+
+/// Before a reviewed approval, enabling the server or approving an unreviewed
+/// fingerprint is refused and leaves the user file unchanged.
+fn assert_unreviewed_writes_refused(
+    address: SocketAddr,
+    write_route: &str,
+    user_path: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let before = fs::read(user_path)?;
+    for body in [
+        serde_json::json!({"action":"set_enabled","enabled":true}),
+        serde_json::json!({"action":"approve_project","fingerprint":"0".repeat(64)}),
+    ] {
+        assert_eq!(
+            request(address, "POST", write_route, &body.to_string()).0,
+            400
+        );
+        assert_eq!(fs::read(user_path)?, before);
+    }
     Ok(())
 }

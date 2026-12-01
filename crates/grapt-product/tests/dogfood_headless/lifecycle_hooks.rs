@@ -81,7 +81,6 @@ fn events(log: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
         .collect()
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn journey(mode: &str) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
     let root = root(&format!("lifecycle-hooks-{mode}"));
@@ -132,8 +131,39 @@ fn journey(mode: &str) -> Result<(), Box<dyn std::error::Error>> {
         "{response}"
     );
     permission_residuals::wait_session_idle(address, &session);
-    let event_names = events(&log)?;
-    let expected = if matches!(mode, "success" | "post-crash") {
+    assert_eq!(events(&log)?, expected_events(mode), "{mode}");
+    assert_private_values_absent(&log)?;
+    let changed = matches!(mode, "success" | "post-crash");
+    assert_eq!(
+        fs::read_to_string(workspace.join("source.txt"))?,
+        if changed { "changed" } else { "original" }
+    );
+    let expected_detail = assert_model_result(mode, changed, &locked(&provider.bodies).clone())?;
+    let transcript = json(
+        address,
+        "GET",
+        &format!("/api/session/{session}/message"),
+        "",
+    )
+    .to_string();
+    assert!(
+        transcript.contains(expected_detail),
+        "hook reason missing from transcript: {transcript}"
+    );
+    assert!(
+        transcript.contains("lifecycleHook"),
+        "hook outcomes not durable"
+    );
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&workspace);
+    process_fixture::cleanup(&root);
+    Ok(())
+}
+
+/// Refused and timed-out tools never emit PostToolUse.
+fn expected_events(mode: &str) -> Vec<&'static str> {
+    if matches!(mode, "success" | "post-crash") {
         vec![
             "SessionStart",
             "UserPromptSubmit",
@@ -150,9 +180,13 @@ fn journey(mode: &str) -> Result<(), Box<dyn std::error::Error>> {
             "Stop",
             "Notification",
         ]
-    };
-    assert_eq!(event_names, expected, "{mode}");
-    let log_text = fs::read_to_string(&log)?;
+    }
+}
+
+/// Hook stdin carries event metadata only: no prompt, credential, identity or
+/// file content.
+fn assert_private_values_absent(log: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let log_text = fs::read_to_string(log)?;
     for private in [
         "private-prompt-sentinel",
         "credential-sentinel",
@@ -163,12 +197,16 @@ fn journey(mode: &str) -> Result<(), Box<dyn std::error::Error>> {
     ] {
         assert!(!log_text.contains(private), "hook stdin leaked {private}");
     }
-    let changed = matches!(mode, "success" | "post-crash");
-    assert_eq!(
-        fs::read_to_string(workspace.join("source.txt"))?,
-        if changed { "changed" } else { "original" }
-    );
-    let bodies = locked(&provider.bodies).clone();
+    Ok(())
+}
+
+/// The model receives the hook's outcome as the tool result; returns the
+/// detail the transcript must also carry.
+fn assert_model_result(
+    mode: &str,
+    changed: bool,
+    bodies: &[String],
+) -> Result<&'static str, Box<dyn std::error::Error>> {
     assert_eq!(
         bodies.len(),
         2,
@@ -198,26 +236,7 @@ fn journey(mode: &str) -> Result<(), Box<dyn std::error::Error>> {
         assert!(bodies[0].contains("SessionStart annotation"));
         assert!(bodies[0].contains("UserPromptSubmit annotation"));
     }
-    let transcript = json(
-        address,
-        "GET",
-        &format!("/api/session/{session}/message"),
-        "",
-    )
-    .to_string();
-    assert!(
-        transcript.contains(expected_detail),
-        "hook reason missing from transcript: {transcript}"
-    );
-    assert!(
-        transcript.contains("lifecycleHook"),
-        "hook outcomes not durable"
-    );
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&workspace);
-    process_fixture::cleanup(&root);
-    Ok(())
+    Ok(expected_detail)
 }
 
 #[test]
@@ -249,7 +268,6 @@ fn lifecycle_post_crash_preserves_completed_effect_and_warns_against_retry(
     journey("post-crash")
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn v2_tool_call(mode: &str) -> Result<(String, String, bool), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
     let root = root(&format!("hooks-v2-{mode}"));
@@ -257,11 +275,71 @@ fn v2_tool_call(mode: &str) -> Result<(String, String, bool), Box<dyn std::error
     let workspace = root.join("workspace");
     fs::create_dir_all(&workspace)?;
     fs::write(workspace.join("source.txt"), "original")?;
-    let script = root.join("v2.py");
-    let log = root.join("v2-called");
-    fs::write(
-        &script,
-        r#"import json, sys
+    let hook = V2Hook::write(&root)?;
+    let mut config = v2_config(&root, &workspace, mode, &hook)?;
+    let provider = ProviderFixture::start(v2_scripts(mode));
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = json(
+        address,
+        "POST",
+        "/api/session",
+        &value!({"location":{"directory":workspace}}).to_string(),
+    )["data"]["id"]
+        .as_str()
+        .ok_or("missing Session")?
+        .to_owned();
+    let _approver = (mode == "attended-ask").then(|| approval::Attachment::open(address, &session));
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"text":"edit the file"}"#,
+    );
+    if mode == "attended-ask" {
+        answer_beside_failing_notifier(&root, address, &session)?;
+    }
+    permission_residuals::wait_session_idle(address, &session);
+    let output = permission_boundaries::output(&provider, "call_hooks_v2");
+    let text = fs::read_to_string(workspace.join("source.txt"))?;
+    let called = hook.log.is_file();
+    let transcript = json(
+        address,
+        "GET",
+        &format!("/api/session/{session}/message"),
+        "",
+    )
+    .to_string();
+    if called {
+        assert!(
+            transcript.contains("lifecycleHook"),
+            "hook result was not retained"
+        );
+    }
+    child.stop_after_witness(&root);
+    drop(child);
+    if matches!(mode, "allow" | "request-allow") {
+        config["hooks"] = value!({});
+        assert_hook_allow_lapses_on_restart(&root, &workspace, &provider, &session, &config)?;
+    }
+    process_fixture::cleanup(&root);
+    Ok((output, text, called))
+}
+
+/// The v2 hook script, its interpreter, and the file it writes when called.
+struct V2Hook {
+    python: String,
+    script: PathBuf,
+    log: PathBuf,
+}
+
+impl V2Hook {
+    fn write(root: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        let script = root.join("v2.py");
+        let log = root.join("v2-called");
+        fs::write(
+            &script,
+            r#"import json, sys
 v = json.load(sys.stdin)
 if v['hook_event_name'] == 'WaitingForInput':
     if v['cwd'].endswith('notifier-workspace'):
@@ -291,24 +369,41 @@ else:
     result = {'permissionDecision': decision, 'permissionDecisionReason': 'hook policy refused this edit'}
 print(json.dumps({'hookSpecificOutput': dict(hookEventName='PreToolUse', **result)}))
 "#,
-    )?;
-    let python = python()?;
-    let invoke = |mode: &str| {
+        )?;
+        Ok(Self {
+            python: python()?,
+            script,
+            log,
+        })
+    }
+
+    /// The shell command line that runs the hook in `mode`.
+    fn invoke(&self, mode: &str) -> String {
         format!(
             "{}'{}' -I '{}' '{}' '{}'",
             if cfg!(windows) { "& " } else { "" },
-            python,
-            script.display(),
+            self.python,
+            self.script.display(),
             mode,
-            log.display()
+            self.log.display()
         )
-    };
+    }
+}
+
+/// Install the hooks and permission rules `mode` exercises, including a
+/// project layer for the project modes. Returns the written user profile.
+fn v2_config(
+    root: &Path,
+    workspace: &Path,
+    mode: &str,
+    hook: &V2Hook,
+) -> Result<Value, Box<dyn std::error::Error>> {
     let mut hooks = Vec::new();
     if mode == "replaced" {
-        hooks.push(value!({"type":"command", "command":invoke("allow")}));
+        hooks.push(value!({"type":"command", "command":hook.invoke("allow")}));
     }
     hooks.push(
-        value!({"type":"command", "command":invoke(if mode == "project" {"allow"} else if mode == "attended-ask" {"ask"} else {mode})}),
+        value!({"type":"command", "command":hook.invoke(if mode == "project" {"allow"} else if mode == "attended-ask" {"ask"} else {mode})}),
     );
     let profile = root.join("grapt.jsonc");
     let mut config: Value = serde_json::from_slice(&fs::read(&profile)?)?;
@@ -318,18 +413,18 @@ print(json.dumps({'hookSpecificOutput': dict(hookEventName='PreToolUse', **resul
     }]});
     if mode.starts_with("request-") {
         config["hooks"] = value!({"PermissionRequest":[{
-            "matcher":"Edit", "hooks":[{"type":"command", "command":invoke(mode), "timeout":1}]
+            "matcher":"Edit", "hooks":[{"type":"command", "command":hook.invoke(mode), "timeout":1}]
         }]});
         config["permission"] = value!({"edit":if mode == "request-ceiling" {"deny"} else {"ask"}});
         if mode == "request-pre-ask" {
             config["hooks"]["PreToolUse"] = value!([{
-                "matcher":"Edit", "hooks":[{"type":"command", "command":invoke("ask")}]
+                "matcher":"Edit", "hooks":[{"type":"command", "command":hook.invoke("ask")}]
             }]);
         }
         if mode == "request-project" {
             config["hooks"] = value!({});
             config["hook_commands"] = value!({"approval": {
-                "command":[python.clone(), "-I".to_owned(), script.display().to_string(), mode.to_owned(), log.display().to_string()]
+                "command":[hook.python.clone(), "-I".to_owned(), hook.script.display().to_string(), mode.to_owned(), hook.log.display().to_string()]
             }});
             let directory = workspace.join(".grapt");
             fs::create_dir(&directory)?;
@@ -343,7 +438,7 @@ print(json.dumps({'hookSpecificOutput': dict(hookEventName='PreToolUse', **resul
     }
     if mode == "attended-ask" {
         config["hooks"]["WaitingForInput"] = value!([{
-            "matcher":"NeverATool", "hooks":[{"type":"command", "command":invoke("notifier")}]
+            "matcher":"NeverATool", "hooks":[{"type":"command", "command":hook.invoke("notifier")}]
         }]);
     }
     if matches!(mode, "allow" | "ceiling" | "replaced") {
@@ -351,7 +446,7 @@ print(json.dumps({'hookSpecificOutput': dict(hookEventName='PreToolUse', **resul
     }
     if mode == "project" {
         config["hook_commands"] = value!({"modifier": {
-            "command":[python, "-I", script, "modify", log], "timeout_ms":10000
+            "command":[&hook.python, "-I", &hook.script, "modify", &hook.log], "timeout_ms":10000
         }});
         let directory = workspace.join(".grapt");
         fs::create_dir(&directory)?;
@@ -363,6 +458,11 @@ print(json.dumps({'hookSpecificOutput': dict(hookEventName='PreToolUse', **resul
         )?;
     }
     fs::write(profile, serde_json::to_vec(&config)?)?;
+    Ok(config)
+}
+
+/// One edit, then success; allow modes add a second edit after restart.
+fn v2_scripts(mode: &str) -> Vec<Script> {
     let mut scripts = vec![
         Script::ToolInput {
             call: "call_hooks_v2",
@@ -385,105 +485,82 @@ print(json.dumps({'hookSpecificOutput': dict(hookEventName='PreToolUse', **resul
             Script::Success,
         ]);
     }
-    let provider = ProviderFixture::start(scripts);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
-    let session = json(
+    scripts
+}
+
+/// While the edit waits for attendance, an unrelated Session's failing
+/// notifier stays advisory; then approve the edit once.
+fn answer_beside_failing_notifier(
+    root: &Path,
+    address: SocketAddr,
+    session: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let row = permission_boundaries::pending(address, session, "call_hooks_v2");
+    let other_workspace = root.join("notifier-workspace");
+    fs::create_dir(&other_workspace)?;
+    let other = json(
         address,
         "POST",
         "/api/session",
-        &value!({"location":{"directory":workspace}}).to_string(),
+        &value!({"location":{"directory":other_workspace}}).to_string(),
     )["data"]["id"]
         .as_str()
-        .ok_or("missing Session")?
+        .ok_or("notifier Session missing")?
         .to_owned();
-    let _approver = (mode == "attended-ask").then(|| approval::Attachment::open(address, &session));
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{other}/form"),
+        r#"{"title":"Name","fields":[{"key":"name","type":"string","required":true}]}"#,
+    );
+    let other_history =
+        json(address, "GET", &format!("/api/session/{other}/message"), "").to_string();
+    assert!(
+        other_history.contains("hook failed with exit code 7"),
+        "{other_history}"
+    );
+    let id = row["id"].as_str().ok_or("pending permission ID missing")?;
+    let (status, _) = request(
+        address,
+        "POST",
+        &format!("/api/session/{session}/permission/{id}/reply"),
+        r#"{"reply":"once"}"#,
+    );
+    assert_eq!(status, 204);
+    Ok(())
+}
+
+/// With the hook removed, a restarted service must not reuse its earlier allow.
+fn assert_hook_allow_lapses_on_restart(
+    root: &Path,
+    workspace: &Path,
+    provider: &ProviderFixture,
+    session: &str,
+    config: &Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    fs::write(root.join("grapt.jsonc"), serde_json::to_vec(config)?)?;
+    let mut restarted = spawn(root, provider.address);
+    let address = await_ready(root, &mut restarted);
     json(
         address,
         "POST",
         &format!("/api/session/{session}/prompt"),
-        r#"{"text":"edit the file"}"#,
+        r#"{"text":"continue after restart"}"#,
     );
-    if mode == "attended-ask" {
-        let row = permission_boundaries::pending(address, &session, "call_hooks_v2");
-        let other_workspace = root.join("notifier-workspace");
-        fs::create_dir(&other_workspace)?;
-        let other = json(
-            address,
-            "POST",
-            "/api/session",
-            &value!({"location":{"directory":other_workspace}}).to_string(),
-        )["data"]["id"]
-            .as_str()
-            .ok_or("notifier Session missing")?
-            .to_owned();
-        json(
-            address,
-            "POST",
-            &format!("/api/session/{other}/form"),
-            r#"{"title":"Name","fields":[{"key":"name","type":"string","required":true}]}"#,
-        );
-        let other_history =
-            json(address, "GET", &format!("/api/session/{other}/message"), "").to_string();
-        assert!(
-            other_history.contains("hook failed with exit code 7"),
-            "{other_history}"
-        );
-        let id = row["id"].as_str().ok_or("pending permission ID missing")?;
-        let (status, _) = request(
-            address,
-            "POST",
-            &format!("/api/session/{session}/permission/{id}/reply"),
-            r#"{"reply":"once"}"#,
-        );
-        assert_eq!(status, 204);
-    }
-    permission_residuals::wait_session_idle(address, &session);
-    let output = permission_boundaries::output(&provider, "call_hooks_v2");
-    let text = fs::read_to_string(workspace.join("source.txt"))?;
-    let called = log.is_file();
-    let transcript = json(
-        address,
-        "GET",
-        &format!("/api/session/{session}/message"),
-        "",
-    )
-    .to_string();
-    if called {
-        assert!(
-            transcript.contains("lifecycleHook"),
-            "hook result was not retained"
-        );
-    }
-    child.stop_after_witness(&root);
-    drop(child);
-    if matches!(mode, "allow" | "request-allow") {
-        config["hooks"] = value!({});
-        fs::write(root.join("grapt.jsonc"), serde_json::to_vec(&config)?)?;
-        let mut restarted = spawn(&root, provider.address);
-        let address = await_ready(&root, &mut restarted);
-        json(
-            address,
-            "POST",
-            &format!("/api/session/{session}/prompt"),
-            r#"{"text":"continue after restart"}"#,
-        );
-        permission_residuals::wait_session_idle(address, &session);
-        let after = permission_boundaries::output(&provider, "call_hooks_after_restart");
-        assert!(
-            after.contains("approval unavailable"),
-            "hook allow survived removal/restart: {after}"
-        );
-        assert_eq!(
-            fs::read_to_string(workspace.join("source.txt"))?,
-            "changed",
-            "old allow resurrected after restart"
-        );
-        restarted.stop_after_witness(&root);
-        drop(restarted);
-    }
-    process_fixture::cleanup(&root);
-    Ok((output, text, called))
+    permission_residuals::wait_session_idle(address, session);
+    let after = permission_boundaries::output(provider, "call_hooks_after_restart");
+    assert!(
+        after.contains("approval unavailable"),
+        "hook allow survived removal/restart: {after}"
+    );
+    assert_eq!(
+        fs::read_to_string(workspace.join("source.txt"))?,
+        "changed",
+        "old allow resurrected after restart"
+    );
+    restarted.stop_after_witness(root);
+    drop(restarted);
+    Ok(())
 }
 
 #[test]
@@ -587,7 +664,6 @@ print(json.dumps({'hookSpecificOutput': {'hookEventName': v['hook_event_name']}}
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn session_wait_and_subagent_events_use_their_real_lifetimes(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
@@ -632,33 +708,7 @@ fn session_wait_and_subagent_events_use_their_real_lifetimes(
         .as_str()
         .ok_or("Session missing")?
         .to_owned();
-    let form = json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/form"),
-        r#"{"title":"Name","fields":[{"key":"name","type":"string","required":true}]}"#,
-    )["data"]["id"]
-        .as_str()
-        .ok_or("Form missing")?
-        .to_owned();
-    let transcript = json(
-        address,
-        "GET",
-        &format!("/api/session/{session}/message"),
-        "",
-    )
-    .to_string();
-    assert!(
-        transcript.contains("WaitingForInput") && transcript.contains("\"sessionOnly\":true"),
-        "{transcript}"
-    );
-    let (status, _) = request(
-        address,
-        "POST",
-        &format!("/api/session/{session}/form/{form}/reply"),
-        r#"{"answer":{"name":"Ada"}}"#,
-    );
-    assert_eq!(status, 204);
+    assert_form_wait_is_session_only(address, &session)?;
     json(
         address,
         "POST",
@@ -688,6 +738,52 @@ fn session_wait_and_subagent_events_use_their_real_lifetimes(
         .lines()
         .map(serde_json::from_str)
         .collect::<Result<_, _>>()?;
+    assert_child_and_session_lifetimes(&observed, &session)?;
+    process_fixture::cleanup(&root);
+    Ok(())
+}
+
+/// A pending form raises a Session-only WaitingForInput notice; then answer it.
+fn assert_form_wait_is_session_only(
+    address: SocketAddr,
+    session: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let form = json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/form"),
+        r#"{"title":"Name","fields":[{"key":"name","type":"string","required":true}]}"#,
+    )["data"]["id"]
+        .as_str()
+        .ok_or("Form missing")?
+        .to_owned();
+    let transcript = json(
+        address,
+        "GET",
+        &format!("/api/session/{session}/message"),
+        "",
+    )
+    .to_string();
+    assert!(
+        transcript.contains("WaitingForInput") && transcript.contains("\"sessionOnly\":true"),
+        "{transcript}"
+    );
+    let (status, _) = request(
+        address,
+        "POST",
+        &format!("/api/session/{session}/form/{form}/reply"),
+        r#"{"answer":{"name":"Ada"}}"#,
+    );
+    assert_eq!(status, 204);
+    Ok(())
+}
+
+/// Each child, failed or not, starts and stops under its own Session; the
+/// parent Session ends exactly once, at service shutdown.
+fn assert_child_and_session_lifetimes(
+    observed: &[Value],
+    session: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let started = observed
         .iter()
         .find(|row| row["hook_event_name"] == "SubagentStart")
@@ -724,7 +820,6 @@ fn session_wait_and_subagent_events_use_their_real_lifetimes(
         "SessionEnd must be service-scoped, not emitted per Step or child"
     );
     assert_eq!(ends[0]["session_id"], session);
-    process_fixture::cleanup(&root);
     Ok(())
 }
 
