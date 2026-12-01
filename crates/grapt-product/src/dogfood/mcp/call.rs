@@ -65,7 +65,6 @@ impl McpRegistry {
         clippy::too_many_arguments,
         reason = "existing call coordinates plus the nested request consumer"
     )]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(in super::super) async fn call_with(
         &self,
         location: &str,
@@ -88,7 +87,7 @@ impl McpRegistry {
         // was previously charged nothing for that wait and could outlive the
         // deadline it was given before its own work began.
         let mut admitted = tokio::time::Instant::now();
-        let bound_producer = server == "stateengine" && metadata.is_some();
+        let bound_producer = binds_producer(server, metadata.as_ref());
         let retry_read =
             bound_producer && super::producer_version::replayable_read(tool, &arguments);
         let mut arguments = arguments;
@@ -104,212 +103,339 @@ impl McpRegistry {
                     deadline.saturating_sub(admitted.elapsed()),
                 )
                 .await?;
-                admitted = admitted
-                    .checked_add(human_paused)
-                    .ok_or(McpCallRefusal::TimedOut)?;
+                charge_human_pause(&mut admitted, human_paused)?;
             }
-            let io = {
-                let Ok(mut locations) = tokio::time::timeout(
-                    deadline.saturating_sub(admitted.elapsed()),
-                    self.entries.lock(),
-                )
-                .await
-                else {
-                    return Err(McpCallRefusal::TimedOut);
-                };
-                // A MISSING LOCATION AND A MISSING SERVER ARE DIFFERENT FAULTS.
-                // Reporting both as `NoSuchServer` sent a location-keying defect
-                // to be investigated as a publication one.
-                let held = locations.get_mut(location).ok_or_else(|| {
-                    if binding == 0 {
-                        McpCallRefusal::NoSuchLocation(location.to_owned())
-                    } else {
-                        retired_while_queued(approved)
-                    }
-                })?;
-                let entry = held.entries.get_mut(server).ok_or_else(|| {
-                    if binding == 0 {
-                        McpCallRefusal::NoSuchServer(server.to_owned())
-                    } else {
-                        retired_while_queued(approved)
-                    }
-                })?;
-                let live = match entry {
-                    ServerEntry::Live(live) => live,
-                    ServerEntry::Disabled => {
-                        return Err(McpCallRefusal::NotConnected(Unusable::Disabled))
-                    }
-                    ServerEntry::Unusable(reason, _, _) => {
-                        return Err(McpCallRefusal::NotConnected(reason.clone()))
-                    }
-                };
-
-                // Reconnection alone keeps the grant. Configuration and the
-                // resolved launch must still match before taking any I/O handle.
-                if !live.launch().matches_approval(approved) {
-                    return Err(McpCallRefusal::ConnectionReplaced {
-                        approved: describe_launch(approved),
-                        current: describe_launch(live.launch()),
-                    });
-                }
-                (
-                    Arc::clone(&live.io),
-                    live.stderr.clone(),
-                    super::producer_version::accepts_send_key(tool, live.catalog()),
-                )
+            let target = CallTarget {
+                location,
+                server,
+                tool,
+                approved,
             };
-            if bound_producer && binding == 0 && io.2 {
+            let bound = bind(
+                self,
+                &target,
+                binding,
+                deadline.saturating_sub(admitted.elapsed()),
+            )
+            .await?;
+            if bound_producer && binding == 0 && bound.accepts_send_key {
                 retry_send = super::producer_version::prepare_send(
                     &mut arguments,
                     location,
                     call_id,
                     attempt,
                 );
-            } else if retry_send && !io.2 {
+            } else if retry_send && !bound.accepts_send_key {
                 // A replacement that no longer advertises the contract cannot
                 // receive an uncertain write, even with its original key.
                 return Err(McpCallRefusal::ProducerVersionChanged { recovered: true });
             }
-            if metadata.is_some() {
-                if let Some(capture) = &io.1 {
-                    for value in arguments
-                        .as_object()
-                        .into_iter()
-                        .flat_map(|values| values.values())
-                        .chain(
-                            metadata
-                                .as_ref()
-                                .and_then(Value::as_object)
-                                .into_iter()
-                                .flat_map(|values| values.values()),
-                        )
-                        .filter_map(Value::as_str)
-                    {
-                        capture.protect(value);
-                    }
-                }
+            if let (Some(metadata), Some(capture)) = (&metadata, &bound.stderr) {
+                protect_private_values(capture, &arguments, metadata);
             }
-            let held = io.0;
-
-            // WAITING IS INSIDE THE BUDGET. One caller at a time per connection is
-            // a real constraint — the channel is a single correlated stream — but
-            // a caller queued behind another call must not wait past its own
-            // deadline and then still start. The lock wait is covered by the same
-            // deadline as the exchange, so a caller times out rather than
-            // silently outliving the budget it was given.
-            // ADMITTED TO THE QUEUE, or refused. A deadline bounds how LONG one
-            // caller waits, not how MANY do, and each waiter holds a reference
-            // that keeps the child alive past any eviction. The ticket is released
-            // however this caller leaves, including by timing out.
-            let Some(_ticket) = held.enqueue(MAX_QUEUED_CALLERS) else {
-                return Err(McpCallRefusal::Busy {
-                    waiting: MAX_QUEUED_CALLERS,
-                });
-            };
-            let remaining = deadline.saturating_sub(admitted.elapsed());
-            let mut guard = tokio::select! {
-                biased;
-                () = held.retired() => continue,
-                acquired = tokio::time::timeout(remaining, held.io().lock()) => acquired,
-            }
-            .map_err(|_| McpCallRefusal::TimedOut)?;
-            // Nothing was written while queued. Resolve the current connection
-            // again if this one retired, under the original deadline and grant.
-            if held.is_retired() {
-                continue;
-            }
-            let remaining = deadline.saturating_sub(admitted.elapsed());
-            let io = &mut *guard;
-            let mut private_exchange = metadata.as_ref().map(|_| PrivateExchange {
-                held: held.as_ref(),
-                completed: false,
-            });
-            let mut channel_reusable = false;
-            // Only bound StateEngine reads and a send keyed before its first
-            // attempt may replay, and only after an explicit producer refusal.
-            let outcome = tokio::select! {
-                biased;
-                () = held.retired() => Err(McpCallRefusal::ConnectionReplaced {
-                    approved: describe_launch(approved), current: "connection retired during the call".into(),
-                }),
-                outcome = run_call_with(
-                &mut io.channel,
-                &mut io.session,
-                self.bounds,
-                tool,
+            let budget = Budget { deadline, admitted };
+            let request = CallRequest {
+                target: &target,
                 call_id,
-                arguments.clone(),
-                remaining,
-                handler.as_mut().map(|consumer| &mut **consumer as &mut dyn channel::ServerRequestHandler),
                 attempt,
-                metadata.clone(),
-                &mut channel_reusable,
-                ) => outcome,
+                metadata: metadata.as_ref(),
             };
-            // Validation of an already consumed result cannot poison its channel.
-            if channel_reusable {
-                if let Some(exchange) = &mut private_exchange {
-                    exchange.completed = true;
-                }
-            }
-            // A hangup this call SAW is knowledge the next status read needs. It is
-            // published without waiting on anything, so a list can report the
-            // present rather than repeating that startup once succeeded.
-            if let Err(McpCallRefusal::Disconnected(_)) = &outcome {
-                held.observe(Unusable::Disconnected);
-            }
-            if bound_producer && super::producer_version::refused(&outcome) {
-                // A refusal cannot prove that a write had no effect. A keyed
-                // send instead relies on the server's advertised deduplication.
-                // Unsent callers retain ordinary bounded queued recovery.
-                held.observe(Unusable::Disconnected);
-                held.retire();
-                if let Some(exchange) = &mut private_exchange {
-                    exchange.completed = true;
-                }
-                drop(private_exchange);
-                drop(guard);
-                drop(_ticket);
-                drop(held);
-                self.changed.notify_waiters();
-                let retryable = retry_read || retry_send;
-                let replay = retryable && binding + 1 < MAX_CONNECTION_BINDS;
-                let recovered = if retryable && !replay {
-                    false
-                } else {
-                    match super::admission::recover_queued(
-                        self,
-                        location,
-                        server,
-                        approved,
-                        deadline.saturating_sub(admitted.elapsed()),
-                    )
-                    .await
-                    {
-                        Ok(human_paused) => {
-                            admitted = admitted
-                                .checked_add(human_paused)
-                                .ok_or(McpCallRefusal::TimedOut)?;
-                            true
+            let consumer = handler
+                .as_mut()
+                .map(|consumer| &mut **consumer as &mut dyn channel::ServerRequestHandler);
+            let exchanged =
+                exchange(self, bound.held, &request, &arguments, consumer, budget).await?;
+            match exchanged {
+                Exchange::Rebind => continue,
+                Exchange::Finished(outcome) => return outcome,
+                Exchange::ProducerRefused => {
+                    self.changed.notify_waiters();
+                    let retryable = retry_read || retry_send;
+                    let replay = retryable && binding + 1 < MAX_CONNECTION_BINDS;
+                    let recovered = if retryable && !replay {
+                        false
+                    } else {
+                        match super::admission::recover_queued(
+                            self,
+                            location,
+                            server,
+                            approved,
+                            deadline.saturating_sub(admitted.elapsed()),
+                        )
+                        .await
+                        {
+                            Ok(human_paused) => {
+                                charge_human_pause(&mut admitted, human_paused)?;
+                                true
+                            }
+                            Err(_) => false,
                         }
-                        Err(_) => false,
+                    };
+                    if replay && recovered {
+                        replayed = true;
+                        continue;
                     }
-                };
-                if replay && recovered {
-                    replayed = true;
-                    continue;
+                    return Err(producer_refusal(replayed, retry_send, recovered));
                 }
-                return Err(if replayed && retry_send {
-                    McpCallRefusal::ProducerWriteRetryRefused
-                } else if replayed {
-                    McpCallRefusal::ProducerReadRetryRefused
-                } else {
-                    McpCallRefusal::ProducerVersionChanged { recovered }
-                });
             }
-            return outcome;
         }
         Err(retired_while_queued(approved))
+    }
+}
+
+/// Queue for one bound connection and run the call on it, all inside the
+/// call's budget. A producer refusal retires the connection and releases
+/// every hold on it before returning.
+async fn exchange(
+    registry: &McpRegistry,
+    held: Arc<channel::HeldIo<super::LiveIo>>,
+    request: &CallRequest<'_>,
+    arguments: &Value,
+    handler: Option<&mut dyn channel::ServerRequestHandler>,
+    budget: Budget,
+) -> Result<Exchange, McpCallRefusal> {
+    // WAITING IS INSIDE THE BUDGET. One caller at a time per connection is
+    // a real constraint — the channel is a single correlated stream — but
+    // a caller queued behind another call must not wait past its own
+    // deadline and then still start. The lock wait is covered by the same
+    // deadline as the exchange, so a caller times out rather than
+    // silently outliving the budget it was given.
+    // ADMITTED TO THE QUEUE, or refused. A deadline bounds how LONG one
+    // caller waits, not how MANY do, and each waiter holds a reference
+    // that keeps the child alive past any eviction. The ticket is released
+    // however this caller leaves, including by timing out.
+    let Some(_ticket) = held.enqueue(MAX_QUEUED_CALLERS) else {
+        return Err(McpCallRefusal::Busy {
+            waiting: MAX_QUEUED_CALLERS,
+        });
+    };
+    let mut guard = tokio::select! {
+        biased;
+        () = held.retired() => return Ok(Exchange::Rebind),
+        acquired = tokio::time::timeout(budget.remaining(), held.io().lock()) => acquired,
+    }
+    .map_err(|_| McpCallRefusal::TimedOut)?;
+    // Nothing was written while queued. Resolve the current connection
+    // again if this one retired, under the original deadline and grant.
+    if held.is_retired() {
+        return Ok(Exchange::Rebind);
+    }
+    let remaining = budget.remaining();
+    let io = &mut *guard;
+    let mut private_exchange = request.metadata.map(|_| PrivateExchange {
+        held: held.as_ref(),
+        completed: false,
+    });
+    let mut channel_reusable = false;
+    // Only bound StateEngine reads and a send keyed before its first
+    // attempt may replay, and only after an explicit producer refusal.
+    let outcome = tokio::select! {
+        biased;
+        () = held.retired() => Err(McpCallRefusal::ConnectionReplaced {
+            approved: describe_launch(request.target.approved), current: "connection retired during the call".into(),
+        }),
+        outcome = run_call_with(
+        &mut io.channel,
+        &mut io.session,
+        registry.bounds,
+        request.target.tool,
+        request.call_id,
+        arguments.clone(),
+        remaining,
+        handler,
+        request.attempt,
+        request.metadata.cloned(),
+        &mut channel_reusable,
+        ) => outcome,
+    };
+    // Validation of an already consumed result cannot poison its channel.
+    if channel_reusable {
+        if let Some(exchange) = &mut private_exchange {
+            exchange.completed = true;
+        }
+    }
+    // A hangup this call SAW is knowledge the next status read needs. It is
+    // published without waiting on anything, so a list can report the
+    // present rather than repeating that startup once succeeded.
+    if let Err(McpCallRefusal::Disconnected(_)) = &outcome {
+        held.observe(Unusable::Disconnected);
+    }
+    if !(request.bound_producer() && super::producer_version::refused(&outcome)) {
+        return Ok(Exchange::Finished(outcome));
+    }
+    // A refusal cannot prove that a write had no effect. A keyed
+    // send instead relies on the server's advertised deduplication.
+    // Unsent callers retain ordinary bounded queued recovery.
+    held.observe(Unusable::Disconnected);
+    held.retire();
+    if let Some(exchange) = &mut private_exchange {
+        exchange.completed = true;
+    }
+    drop(private_exchange);
+    drop(guard);
+    drop(_ticket);
+    drop(held);
+    Ok(Exchange::ProducerRefused)
+}
+
+/// Resolve the current connection for one binding and clone its I/O
+/// handle. The registry lock is held only for this lookup, under the
+/// call's remaining budget.
+async fn bind(
+    registry: &McpRegistry,
+    target: &CallTarget<'_>,
+    binding: usize,
+    remaining: Duration,
+) -> Result<Bound, McpCallRefusal> {
+    let CallTarget {
+        location,
+        server,
+        tool,
+        approved,
+    } = *target;
+    let Ok(mut locations) = tokio::time::timeout(remaining, registry.entries.lock()).await else {
+        return Err(McpCallRefusal::TimedOut);
+    };
+    // A MISSING LOCATION AND A MISSING SERVER ARE DIFFERENT FAULTS.
+    // Reporting both as `NoSuchServer` sent a location-keying defect
+    // to be investigated as a publication one.
+    let held = locations.get_mut(location).ok_or_else(|| {
+        if binding == 0 {
+            McpCallRefusal::NoSuchLocation(location.to_owned())
+        } else {
+            retired_while_queued(approved)
+        }
+    })?;
+    let entry = held.entries.get_mut(server).ok_or_else(|| {
+        if binding == 0 {
+            McpCallRefusal::NoSuchServer(server.to_owned())
+        } else {
+            retired_while_queued(approved)
+        }
+    })?;
+    let live = match entry {
+        ServerEntry::Live(live) => live,
+        ServerEntry::Disabled => return Err(McpCallRefusal::NotConnected(Unusable::Disabled)),
+        ServerEntry::Unusable(reason, _, _) => {
+            return Err(McpCallRefusal::NotConnected(reason.clone()))
+        }
+    };
+
+    // Reconnection alone keeps the grant. Configuration and the
+    // resolved launch must still match before taking any I/O handle.
+    if !live.launch().matches_approval(approved) {
+        return Err(McpCallRefusal::ConnectionReplaced {
+            approved: describe_launch(approved),
+            current: describe_launch(live.launch()),
+        });
+    }
+    Ok(Bound {
+        held: Arc::clone(&live.io),
+        stderr: live.stderr.clone(),
+        accepts_send_key: super::producer_version::accepts_send_key(tool, live.catalog()),
+    })
+}
+
+/// Where one call is addressed: a server by location and name, and the tool
+/// that connection published, under the approved launch.
+#[derive(Clone, Copy)]
+struct CallTarget<'a> {
+    location: &'a str,
+    server: &'a str,
+    tool: &'a McpToolName,
+    approved: &'a LaunchIdentity,
+}
+
+/// One call's identity: its target, call id, physical attempt and private
+/// metadata.
+struct CallRequest<'a> {
+    target: &'a CallTarget<'a>,
+    call_id: &'a str,
+    attempt: Option<&'a grapt_types::PhysicalAttemptId>,
+    metadata: Option<&'a Value>,
+}
+
+impl CallRequest<'_> {
+    fn bound_producer(&self) -> bool {
+        binds_producer(self.target.server, self.metadata)
+    }
+}
+
+/// A StateEngine call carrying producer metadata is bound to the producer
+/// contract.
+fn binds_producer(server: &str, metadata: Option<&Value>) -> bool {
+    server == "stateengine" && metadata.is_some()
+}
+
+/// The deadline of one call, measured from its admission.
+#[derive(Clone, Copy)]
+struct Budget {
+    deadline: Duration,
+    admitted: tokio::time::Instant,
+}
+
+impl Budget {
+    fn remaining(self) -> Duration {
+        self.deadline.saturating_sub(self.admitted.elapsed())
+    }
+}
+
+/// How one exchange on a bound connection ended.
+enum Exchange {
+    /// The connection retired before anything was written: bind again.
+    Rebind,
+    /// The call reached its outcome on this connection.
+    Finished(Result<ToolCallOutcome, McpCallRefusal>),
+    /// The producer refused; the connection is retired and released.
+    ProducerRefused,
+}
+
+/// The connection one binding resolved, cloned out from under the registry
+/// lock.
+struct Bound {
+    held: Arc<channel::HeldIo<super::LiveIo>>,
+    stderr: Option<super::stderr::Capture>,
+    accepts_send_key: bool,
+}
+
+/// Keep every string argument and metadata value of a private exchange out of
+/// the server's captured stderr.
+fn protect_private_values(capture: &super::stderr::Capture, arguments: &Value, metadata: &Value) {
+    for value in arguments
+        .as_object()
+        .into_iter()
+        .flat_map(|values| values.values())
+        .chain(
+            metadata
+                .as_object()
+                .into_iter()
+                .flat_map(|values| values.values()),
+        )
+        .filter_map(Value::as_str)
+    {
+        capture.protect(value);
+    }
+}
+
+/// Time a human spent answering a startup prompt is not charged to the call.
+fn charge_human_pause(
+    admitted: &mut tokio::time::Instant,
+    human_paused: Duration,
+) -> Result<(), McpCallRefusal> {
+    *admitted = admitted
+        .checked_add(human_paused)
+        .ok_or(McpCallRefusal::TimedOut)?;
+    Ok(())
+}
+
+/// The refusal reported once a producer refusal ends the call.
+fn producer_refusal(replayed: bool, retry_send: bool, recovered: bool) -> McpCallRefusal {
+    if replayed && retry_send {
+        McpCallRefusal::ProducerWriteRetryRefused
+    } else if replayed {
+        McpCallRefusal::ProducerReadRetryRefused
+    } else {
+        McpCallRefusal::ProducerVersionChanged { recovered }
     }
 }
 

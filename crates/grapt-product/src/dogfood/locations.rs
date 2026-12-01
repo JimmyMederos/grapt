@@ -483,8 +483,42 @@ mod tests {
         assert!(remote_identity("/tmp/local").is_none());
     }
 
+    /// A configured catalog projection naming `project` at `directory`.
+    fn projection(project: &str, directory: &str) -> CatalogProjection {
+        CatalogProjection {
+            accounts: Default::default(),
+            protocols: Default::default(),
+            inventory: None,
+            project: ProjectId::new(project)
+                .unwrap_or_else(|| panic!("fixture project {project} is invalid")),
+            directory: directory.to_owned(),
+            provider: "openai".to_owned(),
+            model: "fixture".to_owned(),
+            default_effort: None,
+            credential_record: None,
+        }
+    }
+
+    /// The project discovery selects for `directory`; `stage` names the
+    /// fixture step in a refusal.
+    async fn discovered(directory: &str, stage: &str) -> String {
+        discover(directory)
+            .await
+            .unwrap_or_else(|error| panic!("{stage} discovery refused: {error}"))
+            .project
+            .as_str()
+            .to_owned()
+    }
+
+    fn assert_same_directory(observed: &str, expected: &std::path::Path) {
+        let observed = std::fs::canonicalize(observed)
+            .unwrap_or_else(|error| panic!("resolved root is unreadable: {error}"));
+        let expected = std::fs::canonicalize(expected)
+            .unwrap_or_else(|error| panic!("fixture root is unreadable: {error}"));
+        assert_eq!(observed, expected);
+    }
+
     #[tokio::test]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     async fn selected_git_project_is_read_only_and_corrupt_identity_never_becomes_global() {
         let root =
             std::env::temp_dir().join(format!("grapt-retained-location-{}", std::process::id()));
@@ -522,23 +556,8 @@ mod tests {
             "0045578201ae0bc52e0933e712cb46649a491c1a"
         );
         assert_eq!(selected.directory, directory.replace('\\', "/"));
-        let observed_root = std::fs::canonicalize(&selected.project_directory)
-            .unwrap_or_else(|error| panic!("resolved root is unreadable: {error}"));
-        let fixture_root = std::fs::canonicalize(&root)
-            .unwrap_or_else(|error| panic!("fixture root is unreadable: {error}"));
-        assert_eq!(observed_root, fixture_root);
-        let configured = CatalogProjection {
-            accounts: Default::default(),
-            protocols: Default::default(),
-            inventory: None,
-            project: ProjectId::new("untrusted-configured-project")
-                .unwrap_or_else(|| panic!("fixture project invalid")),
-            directory: directory.to_owned(),
-            provider: "openai".to_owned(),
-            model: "fixture".to_owned(),
-            default_effort: None,
-            credential_record: None,
-        };
+        assert_same_directory(&selected.project_directory, &root);
+        let configured = projection("untrusted-configured-project", directory);
         for value in [json!({}), json!({"location":{"directory":directory}})] {
             let query = decode(value).unwrap_or_else(|error| panic!("query fixture: {error}"));
             let resolved = resolve(&configured, &query)
@@ -555,18 +574,7 @@ mod tests {
             !root.join(".git/secode").exists(),
             "discovery wrote oracle metadata"
         );
-        let default = std::sync::Arc::new(CatalogProjection {
-            accounts: Default::default(),
-            protocols: Default::default(),
-            inventory: None,
-            project: ProjectId::new("different-project")
-                .unwrap_or_else(|| panic!("default fixture identity is invalid")),
-            directory: "/different-location".to_owned(),
-            provider: "openai".to_owned(),
-            model: "fixture".to_owned(),
-            default_effort: None,
-            credential_record: None,
-        });
+        let default = std::sync::Arc::new(projection("different-project", "/different-location"));
         let query: grapt_api::u3a::ProviderLocationQueryDto =
             decode(json!({"location": {"directory": directory}}))
                 .unwrap_or_else(|error| panic!("catalog query evidence failed: {error}"));
@@ -592,11 +600,7 @@ mod tests {
         std::fs::write(&identity, "cached-project")
             .unwrap_or_else(|error| panic!("cached fixture failed: {error}"));
         assert_eq!(
-            discover(directory)
-                .await
-                .unwrap_or_else(|error| panic!("cached identity refused: {error}"))
-                .project
-                .as_str(),
+            discovered(directory, "cached identity").await,
             "cached-project"
         );
         std::fs::write(&identity, [0xff])
@@ -616,7 +620,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     async fn batched_discovery_preserves_unborn_history_rewrites_and_linked_worktrees() {
         let fixture =
             std::env::temp_dir().join(format!("grapt-batched-location-{}", std::process::id()));
@@ -637,14 +640,7 @@ mod tests {
         let directory = root
             .to_str()
             .unwrap_or_else(|| panic!("fixture root is not UTF-8"));
-        assert_eq!(
-            discover(directory)
-                .await
-                .unwrap_or_else(|error| panic!("unborn discovery: {error}"))
-                .project
-                .as_str(),
-            "global"
-        );
+        assert_eq!(discovered(directory, "unborn").await, "global");
         for message in ["first", "second"] {
             run(vec![
                 "-c",
@@ -661,11 +657,7 @@ mod tests {
         }
         let first = run(vec!["rev-parse", "HEAD~1"]).await;
         assert_eq!(
-            discover(directory)
-                .await
-                .unwrap_or_else(|error| panic!("history discovery: {error}"))
-                .project
-                .as_str(),
+            discovered(directory, "history").await,
             first.trim(),
             "identity must remain the first commit, not the current HEAD"
         );
@@ -684,11 +676,7 @@ mod tests {
         let config = std::fs::read(root.join(".git/config"))
             .unwrap_or_else(|error| panic!("config evidence: {error}"));
         assert_eq!(
-            discover(directory)
-                .await
-                .unwrap_or_else(|error| panic!("rewritten remote discovery: {error}"))
-                .project
-                .as_str(),
+            discovered(directory, "rewritten remote").await,
             "0045578201ae0bc52e0933e712cb46649a491c1a"
         );
         assert_eq!(

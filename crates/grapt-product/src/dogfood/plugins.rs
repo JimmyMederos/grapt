@@ -312,7 +312,6 @@ impl PluginRuntime {
     /// Reconcile declarations with the running generation. Refreshes are
     /// serialized; a candidate that fails to start or materialize is retired
     /// and the published predecessor keeps serving unchanged.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(crate) fn refresh_blocking(&self, handle: tokio::runtime::Handle) -> Result<bool, String> {
         let _serial = self
             .refresh
@@ -346,20 +345,7 @@ impl PluginRuntime {
             state.supervisor.as_ref().map(Arc::clone)
         };
         if resolved.active.is_empty() {
-            if let Some(supervisor) = &existing {
-                supervisor.shutdown().map_err(|error| error.to_string())?;
-            }
-            let mut state = self
-                .state
-                .write()
-                .map_err(|_| "plugin runtime state is poisoned".to_owned())?;
-            state.generation = None;
-            state.declarations = resolved.active;
-            state.blocked = blocked;
-            state.skipped = Vec::new();
-            state.websearch = WebSearchRegistry::default();
-            state.integrations = IntegrationRegistry::default();
-            state.commands = CommandRegistry::default();
+            self.retire_generation(existing.as_ref(), blocked)?;
             return Ok(true);
         }
         let application = self
@@ -369,21 +355,7 @@ impl PluginRuntime {
             .clone();
         let supervisor = match existing {
             Some(supervisor) => supervisor,
-            None => {
-                let supervisor = Arc::new(
-                    PluginSupervisor::with_host(
-                        runtime(&self.service_root)?,
-                        DEFAULT_BRIDGE_LIMITS,
-                        Arc::new(ProductPluginHost::new(application.clone(), handle)),
-                    )
-                    .map_err(|error| error.to_string())?,
-                );
-                self.state
-                    .write()
-                    .map_err(|_| "plugin runtime state is poisoned".to_owned())?
-                    .supervisor = Some(Arc::clone(&supervisor));
-                supervisor
-            }
+            None => self.start_supervisor(&application, handle)?,
         };
         let candidate = supervisor
             .prepare(
@@ -417,6 +389,51 @@ impl PluginRuntime {
         state.integrations = materialized.integrations;
         state.commands = materialized.commands;
         Ok(true)
+    }
+
+    /// No plugin is declared: stop the supervisor and publish an empty state.
+    fn retire_generation(
+        &self,
+        existing: Option<&Arc<PluginSupervisor>>,
+        blocked: Vec<Value>,
+    ) -> Result<(), String> {
+        if let Some(supervisor) = existing {
+            supervisor.shutdown().map_err(|error| error.to_string())?;
+        }
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| "plugin runtime state is poisoned".to_owned())?;
+        state.generation = None;
+        state.declarations = Vec::new();
+        state.blocked = blocked;
+        state.skipped = Vec::new();
+        state.websearch = WebSearchRegistry::default();
+        state.integrations = IntegrationRegistry::default();
+        state.commands = CommandRegistry::default();
+        Ok(())
+    }
+
+    /// The first declared plugin starts the supervisor every later generation
+    /// reuses.
+    fn start_supervisor(
+        &self,
+        application: &Weak<super::ServerApplication>,
+        handle: tokio::runtime::Handle,
+    ) -> Result<Arc<PluginSupervisor>, String> {
+        let supervisor = Arc::new(
+            PluginSupervisor::with_host(
+                runtime(&self.service_root)?,
+                DEFAULT_BRIDGE_LIMITS,
+                Arc::new(ProductPluginHost::new(application.clone(), handle)),
+            )
+            .map_err(|error| error.to_string())?,
+        );
+        self.state
+            .write()
+            .map_err(|_| "plugin runtime state is poisoned".to_owned())?
+            .supervisor = Some(Arc::clone(&supervisor));
+        Ok(supervisor)
     }
 
     fn materialize(

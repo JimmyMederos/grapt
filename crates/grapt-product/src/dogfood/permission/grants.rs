@@ -66,7 +66,6 @@ pub(crate) fn list(
     decode(json!({"data":data})).map_err(failure)
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(crate) fn revoke(
     application: &ServerApplication,
     principal: SealedPrincipal,
@@ -94,80 +93,14 @@ pub(crate) fn revoke(
         application
             .ensure_session_writer(&session)
             .map_err(failure)?;
-        let owner = permission_owner(&principal);
-        let withdrawal = (|| -> Result<bool, PermissionApplicationError> {
-            let mut permissions = application.lock_permissions();
-            let mut inbox = application.lock_inbox();
-            let mut more = false;
-            match scope {
-                SandboxGrantScopeDto::Session => {
-                    permissions.revoke_session_rule(&session, SANDBOX_WRITE_ACTION, resource)
-                }
-                SandboxGrantScopeDto::Project => {
-                    let event = application.mint_event().map_err(failure)?;
-                    let rule = SavedPermissionRule {
-                        project: record.project.clone(),
-                        action: SANDBOX_WRITE_ACTION.into(),
-                        resource: resource.into(),
-                    };
-                    let withdrawal = permissions
-                        .revoke_saved_rule(
-                            inbox.store_mut(),
-                            PermissionRevokeRuleCommand {
-                                owner: permission_owner(&principal),
-                                session: &session,
-                                rule: &rule,
-                                event: &event,
-                                created_ms: application.clock.now().as_millis(),
-                            },
-                        )
-                        .map_err(failure)?;
-                    more = withdrawal == PermissionRuleWithdrawal::Pending;
-                    if withdrawal != PermissionRuleWithdrawal::Absent {
-                        super::super::input_events::publish_id(
-                            &inbox,
-                            &application.hub,
-                            &session,
-                            &event,
-                        );
-                    }
-                }
-                SandboxGrantScopeDto::Run => {}
-            }
-            let asks = permissions
-                .pending_sandbox_grants(
-                    inbox.store(),
-                    &owner,
-                    &record.project,
-                    (scope != SandboxGrantScopeDto::Project).then_some(&session),
-                    resource,
-                )
-                .map_err(failure)?;
-            more |= asks.len() == 128;
-            for (permission, held_session) in asks {
-                let event = application.mint_event().map_err(failure)?;
-                if let Some(cancelled) = permissions
-                    .cancel_tool(
-                        inbox.store_mut(),
-                        &owner,
-                        &held_session,
-                        &permission,
-                        &event,
-                        application.clock.now().as_millis(),
-                    )
-                    .map_err(failure)?
-                {
-                    application.tool_permissions.cancel(cancelled);
-                    super::super::input_events::publish_id(
-                        &inbox,
-                        &application.hub,
-                        &held_session,
-                        &event,
-                    );
-                }
-            }
-            Ok(more)
-        })();
+        let withdrawal = withdraw(
+            &application,
+            &principal,
+            &session,
+            &record.project,
+            scope,
+            resource,
+        );
         let cleanup = application
             .executor
             .revoke_write_grant(
@@ -184,4 +117,78 @@ pub(crate) fn revoke(
             "message":if pending {"Withdrawal is pending; consent may remain active. Continue revocation."}
                 else {"Consent withdrawn; affected commands stopped."}})).map_err(failure)
     })
+}
+
+/// Withdraw the stored consent and cancel the pending asks it would have
+/// answered. Returns whether more withdrawal work remains.
+fn withdraw(
+    application: &ServerApplication,
+    principal: &SealedPrincipal,
+    session: &SessionId,
+    project: &grapt_types::ProjectId,
+    scope: SandboxGrantScopeDto,
+    resource: &str,
+) -> Result<bool, PermissionApplicationError> {
+    let owner = permission_owner(principal);
+    let mut permissions = application.lock_permissions();
+    let mut inbox = application.lock_inbox();
+    let mut more = false;
+    match scope {
+        SandboxGrantScopeDto::Session => {
+            permissions.revoke_session_rule(session, SANDBOX_WRITE_ACTION, resource)
+        }
+        SandboxGrantScopeDto::Project => {
+            let event = application.mint_event().map_err(failure)?;
+            let rule = SavedPermissionRule {
+                project: project.clone(),
+                action: SANDBOX_WRITE_ACTION.into(),
+                resource: resource.into(),
+            };
+            let withdrawal = permissions
+                .revoke_saved_rule(
+                    inbox.store_mut(),
+                    PermissionRevokeRuleCommand {
+                        owner: permission_owner(principal),
+                        session,
+                        rule: &rule,
+                        event: &event,
+                        created_ms: application.clock.now().as_millis(),
+                    },
+                )
+                .map_err(failure)?;
+            more = withdrawal == PermissionRuleWithdrawal::Pending;
+            if withdrawal != PermissionRuleWithdrawal::Absent {
+                super::super::input_events::publish_id(&inbox, &application.hub, session, &event);
+            }
+        }
+        SandboxGrantScopeDto::Run => {}
+    }
+    let asks = permissions
+        .pending_sandbox_grants(
+            inbox.store(),
+            &owner,
+            project,
+            (scope != SandboxGrantScopeDto::Project).then_some(session),
+            resource,
+        )
+        .map_err(failure)?;
+    more |= asks.len() == 128;
+    for (permission, held_session) in asks {
+        let event = application.mint_event().map_err(failure)?;
+        if let Some(cancelled) = permissions
+            .cancel_tool(
+                inbox.store_mut(),
+                &owner,
+                &held_session,
+                &permission,
+                &event,
+                application.clock.now().as_millis(),
+            )
+            .map_err(failure)?
+        {
+            application.tool_permissions.cancel(cancelled);
+            super::super::input_events::publish_id(&inbox, &application.hub, &held_session, &event);
+        }
+    }
+    Ok(more)
 }

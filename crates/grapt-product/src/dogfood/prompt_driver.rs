@@ -255,29 +255,12 @@ impl PromptDriver {
         })
         .await
     }
-    #[expect(clippy::cognitive_complexity, reason = "legacy")]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(crate) async fn run_until_shutdown(
         &mut self,
         stop: impl Future<Output = super::lifecycle::StopReason>,
     ) -> Result<(), String> {
         tokio::pin!(stop);
-        if let Some(inbox) = self.scan_indexes.take() {
-            // The driver starts after readiness, so this build is outside the
-            // launch window. Detached: the reads work without the indexes.
-            drop(tokio::task::spawn_blocking(move || {
-                build_scan_indexes(&inbox)
-            }));
-        }
-        let auto_resume_task = match (
-            self.auto_resume_app.take(),
-            self.auto_resume_principal.take(),
-        ) {
-            (Some(application), Some(principal)) => Some(tokio::task::spawn(async move {
-                super::prompt_submission::auto_resume::drive(application, principal).await;
-            })),
-            _ => None,
-        };
+        let auto_resume_task = self.start_after_readiness();
         let mut stopping = super::lifecycle::StopReason::ServiceStopped;
         let native = self.native_mail.clone();
         let mut mail_drive = native
@@ -317,34 +300,11 @@ impl PromptDriver {
                 },
                 _ = &mut skills_work => break Err("skill watcher driver ended unexpectedly".into()),
                 result = self.tasks.join_next_with_id(), if !self.tasks.is_empty() => {
-                    match result {
-                        Some(Ok((task, _))) => self.cancellations.retain(|held| held.task != task),
-                        Some(Err(error)) => {
-                            // A failed task cannot stop unrelated Sessions. Task IDs
-                            // identify failures even when the future never returned.
-                            if let Some(index) = self.cancellations.iter().position(|held| held.task == error.id()) {
-                                let held = self.cancellations.swap_remove(index);
-                                (held.failed)();
-                            } else {
-                                break Err("failed prompt task lost its custody record".into());
-                            }
-                        }
-                        None => break Err("owned prompt task disappeared".into()),
-                    }
+                    if let Err(reason) = self.settle_task(result) { break Err(reason); }
                 }
                 job = self.receiver.recv() => {
                     let Some(job) = job else { break Ok(()); };
-                    if self.cancellations.len() >= 2 * crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS {
-                        (job.failed)();
-                        continue;
-                    }
-                    let Job { execution, work, cancel, failed, capacity } = job;
-                    let task = self.tasks.spawn(async move {
-                        let _capacity = capacity;
-                        work.await;
-                        execution
-                    });
-                    self.cancellations.push(TaskCustody { task: task.id(), cancel, failed });
+                    self.admit(job);
                 }
                 _ = async { if let Some(native) = &native { native.capacity_available(&self.capacity).await; } },
                     if native.as_ref().is_some_and(|native| native.capacity_waiting()) => {},
@@ -363,6 +323,87 @@ impl PromptDriver {
         }
         // Drop each session coordinator before joining native transport cleanup.
         drop(mail_drive);
+        self.close_admission(stopping);
+        if let Err(reason) = self.drain_tasks().await {
+            result = Err(reason);
+        }
+        self.cancellations.clear();
+        self.close_owners(native.as_deref(), stopping, result).await
+    }
+
+    /// Start the post-readiness work: the detached scan index build and the
+    /// automatic resume driver, whose handle the caller stops at shutdown.
+    fn start_after_readiness(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        if let Some(inbox) = self.scan_indexes.take() {
+            // The driver starts after readiness, so this build is outside the
+            // launch window. Detached: the reads work without the indexes.
+            drop(tokio::task::spawn_blocking(move || {
+                build_scan_indexes(&inbox)
+            }));
+        }
+        match (
+            self.auto_resume_app.take(),
+            self.auto_resume_principal.take(),
+        ) {
+            (Some(application), Some(principal)) => Some(tokio::task::spawn(async move {
+                super::prompt_submission::auto_resume::drive(application, principal).await;
+            })),
+            _ => None,
+        }
+    }
+
+    /// Release a finished task's custody record, or run its failure hook.
+    fn settle_task(
+        &mut self,
+        result: Option<Result<(Id, Option<ExecutionId>), tokio::task::JoinError>>,
+    ) -> Result<(), String> {
+        match result {
+            Some(Ok((task, _))) => self.cancellations.retain(|held| held.task != task),
+            Some(Err(error)) => {
+                // A failed task cannot stop unrelated Sessions. Task IDs
+                // identify failures even when the future never returned.
+                let Some(index) = self
+                    .cancellations
+                    .iter()
+                    .position(|held| held.task == error.id())
+                else {
+                    return Err("failed prompt task lost its custody record".into());
+                };
+                let held = self.cancellations.swap_remove(index);
+                (held.failed)();
+            }
+            None => return Err("owned prompt task disappeared".into()),
+        }
+        Ok(())
+    }
+
+    /// Spawn an admitted job under custody, or fail it when custody is full.
+    fn admit(&mut self, job: Job) {
+        if self.cancellations.len() >= 2 * crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS {
+            (job.failed)();
+            return;
+        }
+        let Job {
+            execution,
+            work,
+            cancel,
+            failed,
+            capacity,
+        } = job;
+        let task = self.tasks.spawn(async move {
+            let _capacity = capacity;
+            work.await;
+            execution
+        });
+        self.cancellations.push(TaskCustody {
+            task: task.id(),
+            cancel,
+            failed,
+        });
+    }
+
+    /// Refuse new work, then cancel queued and running work with the reason.
+    fn close_admission(&mut self, stopping: super::lifecycle::StopReason) {
         self.capacity.close();
         {
             let mut admission = match self.admission.lock() {
@@ -384,6 +425,10 @@ impl PromptDriver {
         for held in &self.cancellations {
             (held.cancel)(stopping);
         }
+    }
+
+    /// Join every task within the drain allowance, aborting the rest.
+    async fn drain_tasks(&mut self) -> Result<(), String> {
         let drained = tokio::time::timeout(Duration::from_secs(10), async {
             while self.tasks.join_next().await.is_some() {}
         })
@@ -393,9 +438,19 @@ impl PromptDriver {
             // Join forced abandonment before releasing service-owned native
             // context custody. A task drop is not an asynchronous close.
             while self.tasks.join_next().await.is_some() {}
-            result = Err("prompt execution shutdown exceeded its drain allowance".into());
+            return Err("prompt execution shutdown exceeded its drain allowance".into());
         }
-        self.cancellations.clear();
+        Ok(())
+    }
+
+    /// Close the service-owned resources after every task is joined. A later
+    /// close failure replaces an earlier result.
+    async fn close_owners(
+        &self,
+        native: Option<&super::native_mail::custody::NativeMailOwners>,
+        stopping: super::lifecycle::StopReason,
+        mut result: Result<(), String>,
+    ) -> Result<(), String> {
         if let Some(mcp) = &self.mcp {
             if let Err(reason) = mcp.close_resource_subscriptions().await {
                 result = Err(reason);
@@ -406,7 +461,7 @@ impl PromptDriver {
                 result = Err(reason);
             }
         }
-        if let Some(native) = &native {
+        if let Some(native) = native {
             if !matches!(
                 tokio::time::timeout(Duration::from_secs(6), native.close()).await,
                 Ok(Ok(()))

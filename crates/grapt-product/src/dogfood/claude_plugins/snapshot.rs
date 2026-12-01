@@ -37,8 +37,93 @@ pub(super) fn unlinked(metadata: &fs::Metadata) -> Result<(), String> {
     }
     Ok(())
 }
+/// The portable, bounded key for `path` under `root`, with its relative path.
+fn resource_key<'p>(root: &Path, path: &'p Path) -> Result<(&'p Path, String), String> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| "plugin source escaped its root")?;
+    if relative.components().any(|part| {
+        part.as_os_str()
+            .to_str()
+            .is_none_or(|name| name.contains('\\'))
+    }) {
+        return Err("plugin resource path contains a nonportable name".into());
+    }
+    let key = relative
+        .to_str()
+        .ok_or("plugin resource path is not UTF-8")?
+        .replace('\\', "/");
+    if key.len() > 1024
+        || key.contains(':')
+        || key.contains('\\')
+        || relative
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return Err("plugin resource path is not portable and bounded".into());
+    }
+    Ok((relative, key))
+}
+
+/// The opened file is the one `named` described and has no other links.
+#[cfg(unix)]
+fn single_identity(
+    _file: &fs::File,
+    opened: &fs::Metadata,
+    named: &fs::Metadata,
+    _path: &Path,
+) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    if opened.nlink() != 1 || named.dev() != opened.dev() || named.ino() != opened.ino() {
+        return Err("plugin resource changed identity or has hard links".into());
+    }
+    Ok(())
+}
+
+/// The opened file is the one at `path` and has no other links.
+#[cfg(windows)]
+fn single_identity(
+    file: &fs::File,
+    _opened: &fs::Metadata,
+    _named: &fs::Metadata,
+    path: &Path,
+) -> Result<(), String> {
+    if winapi_util::file::information(file)
+        .map_err(io)?
+        .number_of_links()
+        != 1
+        || same_file::Handle::from_file(file.try_clone().map_err(io)?).map_err(io)?
+            != same_file::Handle::from_path(path).map_err(io)?
+    {
+        return Err("plugin resource changed identity or has hard links".into());
+    }
+    Ok(())
+}
+
+/// Read one regular file opened inside `root`, refusing one that changed
+/// type or identity since `named` was read, or that has hard links.
+fn read_contained(
+    root: &Path,
+    relative: &Path,
+    path: &Path,
+    named: &fs::Metadata,
+) -> Result<CapturedFile, String> {
+    let opened = super::super::source_file::open_contained(root, relative).map_err(io)?;
+    let metadata = opened.file.metadata().map_err(io)?;
+    unlinked(&metadata)?;
+    if !metadata.is_file() || !opened.inside(root).map_err(io)? {
+        return Err("plugin resource changed type or escaped its root".into());
+    }
+    single_identity(&opened.file, &metadata, named, path)?;
+    let executable = executable(&metadata);
+    let mut bytes = Vec::new();
+    (&opened.file)
+        .take(FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io)?;
+    Ok(CapturedFile { bytes, executable })
+}
 impl Snapshot {
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn capture(root: &Path) -> Result<Self, String> {
         let meta = fs::symlink_metadata(root).map_err(io)?;
         unlinked(&meta)?;
@@ -67,29 +152,7 @@ impl Snapshot {
                     return Err("plugin tree exceeds 4096 entries".into());
                 }
                 let path = entry.map_err(io)?.path();
-                let relative = path
-                    .strip_prefix(&root)
-                    .map_err(|_| "plugin source escaped its root")?;
-                if relative.components().any(|part| {
-                    part.as_os_str()
-                        .to_str()
-                        .is_none_or(|name| name.contains('\\'))
-                }) {
-                    return Err("plugin resource path contains a nonportable name".into());
-                }
-                let key = relative
-                    .to_str()
-                    .ok_or("plugin resource path is not UTF-8")?
-                    .replace('\\', "/");
-                if key.len() > 1024
-                    || key.contains(':')
-                    || key.contains('\\')
-                    || relative
-                        .components()
-                        .any(|c| !matches!(c, Component::Normal(_)))
-                {
-                    return Err("plugin resource path is not portable and bounded".into());
-                }
+                let (relative, key) = resource_key(&root, &path)?;
                 let named = fs::symlink_metadata(&path).map_err(io)?;
                 unlinked(&named)?;
                 if named.is_dir() {
@@ -100,47 +163,12 @@ impl Snapshot {
                 if !named.is_file() {
                     return Err("plugin resource is not a regular file".into());
                 }
-                let opened =
-                    super::super::source_file::open_contained(&root, relative).map_err(io)?;
-                let metadata = opened.file.metadata().map_err(io)?;
-                unlinked(&metadata)?;
-                if !metadata.is_file() || !opened.inside(&root).map_err(io)? {
-                    return Err("plugin resource changed type or escaped its root".into());
-                }
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    if metadata.nlink() != 1
-                        || named.dev() != metadata.dev()
-                        || named.ino() != metadata.ino()
-                    {
-                        return Err("plugin resource changed identity or has hard links".into());
-                    }
-                }
-                #[cfg(windows)]
-                {
-                    if winapi_util::file::information(&opened.file)
-                        .map_err(io)?
-                        .number_of_links()
-                        != 1
-                        || same_file::Handle::from_file(opened.file.try_clone().map_err(io)?)
-                            .map_err(io)?
-                            != same_file::Handle::from_path(&path).map_err(io)?
-                    {
-                        return Err("plugin resource changed identity or has hard links".into());
-                    }
-                }
-                let executable = executable(&metadata);
-                let mut bytes = Vec::new();
-                (&opened.file)
-                    .take(FILE_BYTES as u64 + 1)
-                    .read_to_end(&mut bytes)
-                    .map_err(io)?;
-                total = total.saturating_add(bytes.len());
-                if bytes.len() > FILE_BYTES || total > BYTES {
+                let file = read_contained(&root, relative, &path, &named)?;
+                total = total.saturating_add(file.bytes.len());
+                if file.bytes.len() > FILE_BYTES || total > BYTES {
                     return Err("plugin tree exceeds its file or 64 MiB bound".into());
                 }
-                files.insert(key, CapturedFile { bytes, executable });
+                files.insert(key, file);
             }
         }
         guard.validate().map_err(io)?;

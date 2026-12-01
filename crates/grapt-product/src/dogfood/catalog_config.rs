@@ -212,27 +212,9 @@ enum Input {
 }
 
 impl CatalogSources {
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(super) fn read(directory: &Path, environment: CatalogEnvironment) -> Result<Self, String> {
         checked_path(directory)?;
-        let mut ancestors = Vec::new();
-        for path in directory.ancestors() {
-            if ancestors.len() == MAX_ANCESTORS {
-                return Err("catalog ancestor walk exceeds 64 directories".to_owned());
-            }
-            ancestors.push(path.to_path_buf());
-            if let Some(root) = environment.fixture_root() {
-                let canonical = std::fs::canonicalize(path).map_err(|error| {
-                    format!("fixture ancestor cannot be resolved: {:?}", error.kind())
-                })?;
-                let root = std::fs::canonicalize(root).map_err(|error| {
-                    format!("fixture root cannot be resolved: {:?}", error.kind())
-                })?;
-                if canonical == root {
-                    break;
-                }
-            }
-        }
+        let ancestors = ancestors(directory, &environment)?;
         let mut directories = vec![environment.config.clone()];
         if directory != environment.config {
             directories.extend(
@@ -242,50 +224,7 @@ impl CatalogSources {
                     .map(|path| legacy_names::project_directory(path)),
             );
         }
-        let mut files = Vec::new();
-        // The profile's own document first: every later one folds over it,
-        // and when the service root is also a project ancestor it keeps this
-        // class (a path is read once, where it is first named).
-        append_documents(
-            &mut files,
-            &environment.service_root,
-            grapt_plugin::PluginOrigin::UserGlobal,
-        )?;
-        append_documents(
-            &mut files,
-            &environment.config,
-            grapt_plugin::PluginOrigin::UserGlobal,
-        )?;
-        files.push(Input::Directory(environment.config.clone()));
-        if let Some(path) = &environment.explicit {
-            let path = if path.is_absolute() {
-                path.clone()
-            } else {
-                directory.join(path)
-            };
-            checked_path(&path)?;
-            files.push(Input::Document {
-                path,
-                origin: grapt_plugin::PluginOrigin::LaunchExplicit,
-            });
-        }
-        if directory != environment.config {
-            for ancestor in ancestors.iter().rev() {
-                append_documents(&mut files, ancestor, grapt_plugin::PluginOrigin::Project)?;
-            }
-            for path in directories.iter().skip(1) {
-                append_documents(&mut files, path, grapt_plugin::PluginOrigin::Project)?;
-                files.push(Input::Directory(path.clone()));
-            }
-        }
-        if files
-            .iter()
-            .filter(|entry| matches!(entry, Input::Document { .. }))
-            .count()
-            > MAX_DOCUMENTS
-        {
-            return Err("catalog source census exceeds 256 documents".to_owned());
-        }
+        let files = census(directory, &environment, &ancestors, &directories)?;
         let bounds = bounds()?;
         let mut total = 0;
         let mut seen = BTreeSet::new();
@@ -351,22 +290,7 @@ impl CatalogSources {
                     .map_err(|error| refusal_text(&error, Path::new(inline.variable)))?,
             });
         }
-        let mut skill_directories = Vec::new();
-        for family in [".claude", ".agents"] {
-            skill_directories.push(environment.home.join(family).join("skills"));
-            skill_directories.extend(
-                ancestors
-                    .iter()
-                    .map(|path| path.join(family).join("skills")),
-            );
-        }
-        for path in &directories {
-            skill_directories.push(path.join("skill"));
-            skill_directories.push(path.join("skills"));
-        }
-        for path in &skill_directories {
-            checked_path(path)?;
-        }
+        let skill_directories = skill_directories(&environment, &ancestors, &directories)?;
         Ok(Self {
             directory: directory.to_path_buf(),
             documents,
@@ -376,6 +300,109 @@ impl CatalogSources {
             environment,
         })
     }
+}
+
+/// The directory and its ancestors, nearest first, stopping at a fixture
+/// root when one is configured.
+fn ancestors(directory: &Path, environment: &CatalogEnvironment) -> Result<Vec<PathBuf>, String> {
+    let mut ancestors = Vec::new();
+    for path in directory.ancestors() {
+        if ancestors.len() == MAX_ANCESTORS {
+            return Err("catalog ancestor walk exceeds 64 directories".to_owned());
+        }
+        ancestors.push(path.to_path_buf());
+        if let Some(root) = environment.fixture_root() {
+            let canonical = std::fs::canonicalize(path).map_err(|error| {
+                format!("fixture ancestor cannot be resolved: {:?}", error.kind())
+            })?;
+            let root = std::fs::canonicalize(root)
+                .map_err(|error| format!("fixture root cannot be resolved: {:?}", error.kind()))?;
+            if canonical == root {
+                break;
+            }
+        }
+    }
+    Ok(ancestors)
+}
+
+/// Every configuration document and command directory to read, in fold
+/// order: the profile, an explicit launch document, then project ancestors.
+fn census(
+    directory: &Path,
+    environment: &CatalogEnvironment,
+    ancestors: &[PathBuf],
+    directories: &[PathBuf],
+) -> Result<Vec<Input>, String> {
+    let mut files = Vec::new();
+    // The profile's own document first: every later one folds over it,
+    // and when the service root is also a project ancestor it keeps this
+    // class (a path is read once, where it is first named).
+    append_documents(
+        &mut files,
+        &environment.service_root,
+        grapt_plugin::PluginOrigin::UserGlobal,
+    )?;
+    append_documents(
+        &mut files,
+        &environment.config,
+        grapt_plugin::PluginOrigin::UserGlobal,
+    )?;
+    files.push(Input::Directory(environment.config.clone()));
+    if let Some(path) = &environment.explicit {
+        let path = if path.is_absolute() {
+            path.clone()
+        } else {
+            directory.join(path)
+        };
+        checked_path(&path)?;
+        files.push(Input::Document {
+            path,
+            origin: grapt_plugin::PluginOrigin::LaunchExplicit,
+        });
+    }
+    if directory != environment.config {
+        for ancestor in ancestors.iter().rev() {
+            append_documents(&mut files, ancestor, grapt_plugin::PluginOrigin::Project)?;
+        }
+        for path in directories.iter().skip(1) {
+            append_documents(&mut files, path, grapt_plugin::PluginOrigin::Project)?;
+            files.push(Input::Directory(path.clone()));
+        }
+    }
+    if files
+        .iter()
+        .filter(|entry| matches!(entry, Input::Document { .. }))
+        .count()
+        > MAX_DOCUMENTS
+    {
+        return Err("catalog source census exceeds 256 documents".to_owned());
+    }
+    Ok(files)
+}
+
+/// User and project skill directories, each checked as a catalog path.
+fn skill_directories(
+    environment: &CatalogEnvironment,
+    ancestors: &[PathBuf],
+    directories: &[PathBuf],
+) -> Result<Vec<PathBuf>, String> {
+    let mut skill_directories = Vec::new();
+    for family in [".claude", ".agents"] {
+        skill_directories.push(environment.home.join(family).join("skills"));
+        skill_directories.extend(
+            ancestors
+                .iter()
+                .map(|path| path.join(family).join("skills")),
+        );
+    }
+    for path in directories {
+        skill_directories.push(path.join("skill"));
+        skill_directories.push(path.join("skills"));
+    }
+    for path in &skill_directories {
+        checked_path(path)?;
+    }
+    Ok(skill_directories)
 }
 
 /// The variable `current`, else the pre-rename `legacy` one, both bounded.

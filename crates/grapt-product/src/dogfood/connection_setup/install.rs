@@ -78,9 +78,145 @@ pub(super) enum Prepared {
     ),
 }
 
+/// Where a verified key's secret comes from. It fixes the connection's
+/// method, account and stored credential format.
+#[derive(Clone, Copy)]
+enum KeyKind {
+    AzureCli,
+    GoogleAdc,
+    AwsChain,
+    Key,
+}
+
+impl KeyKind {
+    fn of(secret: &grapt_login::vault::VaultSecret) -> Self {
+        match secret.expose() {
+            grapt_login::vault::CredentialView::AzureCli => Self::AzureCli,
+            grapt_login::vault::CredentialView::VertexAdc => Self::GoogleAdc,
+            grapt_login::vault::CredentialView::AwsChain(_) => Self::AwsChain,
+            _ => Self::Key,
+        }
+    }
+
+    fn method(self) -> AuthMethod {
+        match self {
+            Self::AzureCli => AuthMethod::AzureCli,
+            Self::GoogleAdc => AuthMethod::GoogleAdc,
+            Self::AwsChain => AuthMethod::AwsChain,
+            Self::Key => AuthMethod::Key,
+        }
+    }
+
+    fn account(self) -> &'static str {
+        match self {
+            Self::AzureCli => "azure-cli",
+            Self::GoogleAdc => "google-adc",
+            Self::AwsChain => "aws-chain",
+            Self::Key => "api-key",
+        }
+    }
+
+    /// The stored format: ambient credentials first, then an environment
+    /// key, a Cloudflare gateway, a Messages bearer, else a vaulted key.
+    fn format(
+        self,
+        binding: &grapt_login::vault::DestinationBinding,
+        environment: bool,
+        cloudflare: Option<grapt_types::cloudflare::CloudflareGatewayScope>,
+        messages_destination: Option<grapt_login::vault::MessagesDestination>,
+    ) -> CredentialFormat {
+        match self {
+            Self::AzureCli => CredentialFormat::AzureCli {
+                binding: binding.clone(),
+            },
+            Self::GoogleAdc => CredentialFormat::GoogleAdc {
+                binding: binding.clone(),
+            },
+            Self::AwsChain => CredentialFormat::AwsChain {
+                binding: binding.clone(),
+            },
+            Self::Key if environment => CredentialFormat::LegacyFile,
+            Self::Key => {
+                if let Some(scope) = cloudflare {
+                    CredentialFormat::CloudflareGateway {
+                        binding: binding.clone(),
+                        scope,
+                    }
+                } else if let Some(destination) = messages_destination {
+                    CredentialFormat::MessagesBearer {
+                        binding: binding.clone(),
+                        destination,
+                    }
+                } else {
+                    CredentialFormat::Vault {
+                        binding: binding.clone(),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A bearer key for a Messages provider is bound to its parsed endpoint.
+fn messages_destination(
+    provider: KeyProvider,
+    base: &str,
+) -> Result<Option<grapt_login::vault::MessagesDestination>, String> {
+    (provider.family() == grapt_connections::store::Family::AnthropicMessages
+        && provider.placement() == grapt_login::key::KeyPlacement::Bearer)
+        .then(|| grapt_login::vault::MessagesDestination::parse(base))
+        .transpose()
+        .map_err(|_| "invalid Messages endpoint".to_owned())
+}
+
+/// Replace the connection with the same identity, else add it.
+fn replace_or_add(records: &mut Connections, proposed: Connection) {
+    if let Some(existing) = records
+        .connections
+        .iter_mut()
+        .find(|record| record.id == proposed.id)
+    {
+        *existing = proposed;
+    } else {
+        records.connections.push(proposed);
+    }
+}
+
+/// Make `model` the default for a first connection. A reconnect keeps the
+/// chosen model only while it still runs here, and its variant only while
+/// the new listing offers it.
+fn select_default_model(
+    records: &mut Connections,
+    connection: &ProviderId,
+    provider: KeyProvider,
+    listing: &[u8],
+    model: String,
+) -> Result<(), String> {
+    if records.connections.len() == 1 && records.default_model.is_none() {
+        records.default_model = Some(DefaultModel {
+            provider: connection.clone(),
+            model: ModelId::new(&model).ok_or("invalid default model")?,
+            variant: None,
+        });
+    } else if let Some(selected) = records
+        .default_model
+        .as_mut()
+        .filter(|selected| selected.provider == *connection)
+    {
+        if !provider.runs(listing, selected.model.as_str())? {
+            selected.model = ModelId::new(model).ok_or("invalid replacement model")?;
+            selected.variant = None;
+        } else if let Some(variant) = &selected.variant {
+            if !offers_variant(provider, listing, selected.model.as_str(), variant)? {
+                selected.variant = None;
+            }
+        }
+    }
+    Ok(())
+}
+
 impl ConnectionSetup {
     #[allow(clippy::too_many_arguments)]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(super) fn install(
         &self,
         provider: KeyProvider,
@@ -112,24 +248,8 @@ impl ConnectionSetup {
         let cloudflare = verified.cloudflare().cloned();
         let watsonx_project = verified.watsonx_project().cloned();
         let (secret, binding, listing) = verified.into_parts();
-        let azure_cli = matches!(
-            secret.expose(),
-            grapt_login::vault::CredentialView::AzureCli
-        );
-        let google_adc = matches!(
-            secret.expose(),
-            grapt_login::vault::CredentialView::VertexAdc
-        );
-        let aws_chain = matches!(
-            secret.expose(),
-            grapt_login::vault::CredentialView::AwsChain(_)
-        );
-        let messages_destination = (provider.family()
-            == grapt_connections::store::Family::AnthropicMessages
-            && provider.placement() == grapt_login::key::KeyPlacement::Bearer)
-            .then(|| grapt_login::vault::MessagesDestination::parse(base))
-            .transpose()
-            .map_err(|_| "invalid Messages endpoint")?;
+        let kind = KeyKind::of(&secret);
+        let messages_destination = messages_destination(provider, base)?;
         let listing = provider.supported_listing(&listing)?;
         let model = provider.default_model(&listing)?;
         let ids =
@@ -147,18 +267,9 @@ impl ConnectionSetup {
             id: connection.clone(),
             catalog_provider: ProviderId::new(provider.id()).ok_or("invalid provider identity")?,
             family: provider.family(),
-            method: environment.as_ref().map_or(
-                if azure_cli {
-                    AuthMethod::AzureCli
-                } else if google_adc {
-                    AuthMethod::GoogleAdc
-                } else if aws_chain {
-                    AuthMethod::AwsChain
-                } else {
-                    AuthMethod::Key
-                },
-                |name| AuthMethod::Env { name: name.clone() },
-            ),
+            method: environment
+                .as_ref()
+                .map_or(kind.method(), |name| AuthMethod::Env { name: name.clone() }),
             label,
             endpoint: Some(
                 messages_destination
@@ -167,16 +278,7 @@ impl ConnectionSetup {
                     .into(),
             ),
             watsonx_project,
-            account: AccountId::new(if azure_cli {
-                "azure-cli"
-            } else if google_adc {
-                "google-adc"
-            } else if aws_chain {
-                "aws-chain"
-            } else {
-                "api-key"
-            })
-            .ok_or("invalid key account")?,
+            account: AccountId::new(kind.account()).ok_or("invalid key account")?,
             route: ModelRouteId::new(provider.route()).ok_or("invalid key route")?,
             credential_version: CredentialVersion::new(format!("key-{}", ids.mint().as_str()))
                 .ok_or("invalid credential version")?,
@@ -185,67 +287,15 @@ impl ConnectionSetup {
             credential_file,
             discovery_file,
             oauth_file: None,
-            credential_format: if azure_cli {
-                CredentialFormat::AzureCli {
-                    binding: binding.clone(),
-                }
-            } else if google_adc {
-                CredentialFormat::GoogleAdc {
-                    binding: binding.clone(),
-                }
-            } else if aws_chain {
-                CredentialFormat::AwsChain {
-                    binding: binding.clone(),
-                }
-            } else if environment.is_some() {
-                CredentialFormat::LegacyFile
-            } else if let Some(scope) = cloudflare {
-                CredentialFormat::CloudflareGateway {
-                    binding: binding.clone(),
-                    scope,
-                }
-            } else if let Some(destination) = messages_destination {
-                CredentialFormat::MessagesBearer {
-                    binding: binding.clone(),
-                    destination,
-                }
-            } else {
-                CredentialFormat::Vault {
-                    binding: binding.clone(),
-                }
-            },
+            credential_format: kind.format(
+                &binding,
+                environment.is_some(),
+                cloudflare,
+                messages_destination,
+            ),
         };
-        if let Some(existing) = records
-            .connections
-            .iter_mut()
-            .find(|record| record.id == connection)
-        {
-            *existing = proposed;
-        } else {
-            records.connections.push(proposed);
-        }
-        if records.connections.len() == 1 && records.default_model.is_none() {
-            records.default_model = Some(DefaultModel {
-                provider: connection.clone(),
-                model: ModelId::new(&model).ok_or("invalid default model")?,
-                variant: None,
-            });
-        } else if let Some(selected) = records
-            .default_model
-            .as_mut()
-            .filter(|selected| selected.provider == connection)
-        {
-            // A reconnect keeps the chosen model only while it still runs
-            // here, and its variant only while the new listing offers it.
-            if !provider.runs(&listing, selected.model.as_str())? {
-                selected.model = ModelId::new(model).ok_or("invalid replacement model")?;
-                selected.variant = None;
-            } else if let Some(variant) = &selected.variant {
-                if !offers_variant(provider, &listing, selected.model.as_str(), variant)? {
-                    selected.variant = None;
-                }
-            }
-        }
+        replace_or_add(&mut records, proposed);
+        select_default_model(&mut records, &connection, provider, &listing, model)?;
         let approval = grapt_platform::profile_configuration::ConnectionChange::prepare(
             &self.root,
             current.as_ref(),

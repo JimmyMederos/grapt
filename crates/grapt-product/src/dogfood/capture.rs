@@ -123,12 +123,82 @@ fn map_row(row: StoredCaptureRow) -> Result<CapturePageRow, CapturePageError> {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn map_event(
     coordinate: CaptureCoordinate,
     event: DecodedEvent,
 ) -> Result<CapturePageRow, CapturePageError> {
+    check_stored_identity(&event)?;
     let kind = event.kind.as_str();
+    if is_agent_mail(kind, &event)? {
+        return Ok(skip_row(coordinate, kind));
+    }
+    let (envelope, session) = Envelope::of(kind, &event)?;
+    let dogfood = match kind {
+        "session.input.admitted.1" => Some(DogfoodEvent::InputAdmitted(
+            envelope.wrap(
+                super::input_events::admitted_data(event.data)
+                    .map_err(|detail| corrupt_row(&event.id, detail))?,
+            ),
+        )),
+        "session.input.promoted.1" => Some(DogfoodEvent::InputPromoted(
+            envelope.wrap(decode_row(event.data, &event.id)?),
+        )),
+        "session.agent.selected.1" => Some(DogfoodEvent::AgentSelected(
+            envelope.wrap(decode_row(event.data, &event.id)?),
+        )),
+        "session.model.selected.1" => Some(DogfoodEvent::ModelSelected(
+            envelope.wrap(decode_row(event.data, &event.id)?),
+        )),
+        "session.subagent-model.selected.1" => Some(DogfoodEvent::SubagentModelSelected(
+            envelope.wrap(decode_row(event.data, &event.id)?),
+        )),
+        "session.subagent-model.cleared.1" => Some(DogfoodEvent::SubagentModelCleared(
+            envelope.wrap(decode_row(event.data, &event.id)?),
+        )),
+        "permission.asked.2" => permission_asked(envelope, &event)?,
+        "permission.replied.2" => permission_replied(envelope, &event)?,
+        "permission.cancelled.1" => {
+            check_permission_cancelled(&event)?;
+            Some(DogfoodEvent::PermissionCancelled(
+                envelope.wrap(decode_row(event.data, &event.id)?),
+            ))
+        }
+        "session.execution.started.1" => Some(DogfoodEvent::ExecutionStarted(envelope.wrap(
+            ExecutionSucceededData::new(session, stored_execution(&event, &event.id)?),
+        ))),
+        "session.execution.succeeded.1" => Some(DogfoodEvent::ExecutionSucceeded(envelope.wrap(
+            ExecutionSucceededData::new(session, stored_execution(&event, &event.id)?),
+        ))),
+        "session.execution.failed.1" => Some(DogfoodEvent::ExecutionFailed(
+            envelope.wrap(execution_failed(session, &event)?),
+        )),
+        "session.execution.interrupted.1" => Some(DogfoodEvent::ExecutionInterrupted(
+            envelope.wrap(ExecutionInterruptedData::new(
+                session,
+                stored_execution(&event, &event.id)?,
+                stored_interrupt_reason(&event, &event.id)?,
+            )),
+        )),
+        "session.compaction.ended.1" => Some(DogfoodEvent::CompactionEnded(
+            envelope.wrap(compaction_ended(session, &event)?),
+        )),
+        "session.assistant-message.opened.1" | "session.assistant-message.opened.2" => {
+            step_started(kind, envelope, session, &event)?
+        }
+        _ => None,
+    };
+    Ok(match dogfood {
+        Some(dogfood) => CapturePageRow::Event {
+            coordinate,
+            event: Box::new(dogfood),
+        },
+        None => skip_row(coordinate, kind),
+    })
+}
+
+/// A stored `sessionID` that disagrees with the coordinate, or a negative
+/// timestamp, is corruption that refuses the whole page.
+fn check_stored_identity(event: &DecodedEvent) -> Result<(), CapturePageError> {
     if let Some(stored_session) = event.data.get("sessionID").and_then(Value::as_str) {
         if stored_session != event.aggregate_id.as_str() {
             return Err(corrupt_row(
@@ -143,277 +213,253 @@ fn map_event(
             "stored created timestamp is negative",
         ));
     }
-    // Agent mail has typed canonical input classes, not a user-input wire
-    // DTO. Preserve its cursor coordinate without inventing user speech.
-    if kind == "session.input.admitted.1"
-        && matches!(
+    Ok(())
+}
+
+/// Agent mail has typed canonical input classes, not a user-input wire DTO.
+/// Its cursor coordinate is preserved without inventing user speech; mail
+/// that does not decode as typed agent mail is corruption.
+fn is_agent_mail(kind: &str, event: &DecodedEvent) -> Result<bool, CapturePageError> {
+    if kind != "session.input.admitted.1"
+        || !matches!(
             event.data.pointer("/input/type").and_then(Value::as_str),
             Some("operation-delivery" | "agent-message")
         )
     {
-        if !matches!(
-            grapt_inbox::InboxEvent::decode("session.input.admitted", 1, &event.data)
-                .map_err(|error| corrupt_row(&event.id, error.to_string()))?,
-            Some(
-                grapt_inbox::InboxEvent::OperationDeliveryAdmitted { .. }
-                    | grapt_inbox::InboxEvent::AgentMessageAdmitted(_)
-            )
-        ) {
-            return Err(corrupt_row(&event.id, "invalid typed agent mail"));
-        }
-        return Ok(skip_row(coordinate, kind));
+        return Ok(false);
     }
-    let id = WireId::parse(event.id.as_str().to_owned())
-        .ok_or_else(|| corrupt_row(&event.id, "stored event identity is not a wire identity"))?;
-    let session = WireId::parse(event.aggregate_id.as_str().to_owned()).ok_or_else(|| {
+    if !matches!(
+        grapt_inbox::InboxEvent::decode("session.input.admitted", 1, &event.data)
+            .map_err(|error| corrupt_row(&event.id, error.to_string()))?,
+        Some(
+            grapt_inbox::InboxEvent::OperationDeliveryAdmitted { .. }
+                | grapt_inbox::InboxEvent::AgentMessageAdmitted(_)
+        )
+    ) {
+        return Err(corrupt_row(&event.id, "invalid typed agent mail"));
+    }
+    Ok(true)
+}
+
+/// The wire identity, time and durable reference every projected event
+/// carries, rebuilt from the stored row.
+struct Envelope {
+    id: WireId<EventId>,
+    created: FiniteF64,
+    reference: DurableEventRef,
+}
+
+impl Envelope {
+    fn of(
+        kind: &str,
+        event: &DecodedEvent,
+    ) -> Result<(Self, WireId<grapt_types::SessionId>), CapturePageError> {
+        let id = WireId::parse(event.id.as_str().to_owned()).ok_or_else(|| {
+            corrupt_row(&event.id, "stored event identity is not a wire identity")
+        })?;
+        let session = WireId::parse(event.aggregate_id.as_str().to_owned()).ok_or_else(|| {
+            corrupt_row(
+                &event.id,
+                "stored aggregate identity is not a wire identity",
+            )
+        })?;
+        let created = FiniteF64::try_new(event.created_ms as f64)
+            .map_err(|detail| corrupt_row(&event.id, detail))?;
+        let aggregate = AggregateIdDto::try_new(event.aggregate_id.as_str())
+            .map_err(|detail| corrupt_row(&event.id, detail))?;
+        let reference = match kind {
+            "permission.asked.2" | "permission.replied.2" => {
+                DurableEventRef::version_two(aggregate, event.seq.value().into())
+            }
+            _ => DurableEventRef::new(aggregate, event.seq.value().into()),
+        };
+        Ok((
+            Self {
+                id,
+                created,
+                reference,
+            },
+            session,
+        ))
+    }
+
+    fn wrap<D>(self, data: D) -> DurableEvent<D> {
+        DurableEvent::new(self.id, self.created, self.reference, data)
+    }
+}
+
+fn decode_row<T: serde::de::DeserializeOwned>(
+    data: Value,
+    id: &EventId,
+) -> Result<T, CapturePageError> {
+    decode(data).map_err(|detail| corrupt_row(id, detail))
+}
+
+/// An ask committed without replay coordinates cannot be projected.
+fn permission_asked(
+    envelope: Envelope,
+    event: &DecodedEvent,
+) -> Result<Option<DogfoodEvent>, CapturePageError> {
+    let Some(grapt_permission::PermissionEvent::Asked {
+        id: permission,
+        session: owner,
+        action,
+        coordinates: Some(coordinates),
+    }) = grapt_permission::PermissionEvent::decode("permission.asked", 2, &event.data)
+        .map_err(|error| corrupt_row(&event.id, error.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let mut data = serde_json::json!({
+        "id": permission.as_str(),
+        "sessionID": owner.as_str(),
+        "action": action,
+        "resources": coordinates.resources,
+    });
+    if let Some(save) = coordinates.save {
+        data["save"] = serde_json::json!(save);
+    }
+    if let Some(metadata) = coordinates.metadata {
+        data["metadata"] = metadata;
+    }
+    if let Some(source) = coordinates.source {
+        data["source"] = source;
+    }
+    super::permission::include_preview(&mut data);
+    Ok(Some(DogfoodEvent::PermissionAsked(
+        envelope.wrap(decode_row(data, &event.id)?),
+    )))
+}
+
+fn permission_replied(
+    envelope: Envelope,
+    event: &DecodedEvent,
+) -> Result<Option<DogfoodEvent>, CapturePageError> {
+    let Some(grapt_permission::PermissionEvent::Replied {
+        request,
+        session: owner,
+        reply,
+        ..
+    }) = grapt_permission::PermissionEvent::decode("permission.replied", 2, &event.data)
+        .map_err(|error| corrupt_row(&event.id, error.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let reply = match reply {
+        PermissionReply::Once => "once",
+        PermissionReply::Always => "always",
+        PermissionReply::Session => "session",
+        PermissionReply::Reject => "reject",
+    };
+    let data = serde_json::json!({
+        "sessionID": owner.as_str(),
+        "requestID": request.as_str(),
+        "reply": reply,
+    });
+    Ok(Some(DogfoodEvent::PermissionReplied(
+        envelope.wrap(decode_row(data, &event.id)?),
+    )))
+}
+
+fn check_permission_cancelled(event: &DecodedEvent) -> Result<(), CapturePageError> {
+    if !matches!(
+        grapt_permission::PermissionEvent::decode("permission.cancelled", 1, &event.data)
+            .map_err(|error| corrupt_row(&event.id, error.to_string()))?,
+        Some(grapt_permission::PermissionEvent::Cancelled { .. })
+    ) {
+        return Err(corrupt_row(
+            &event.id,
+            "permission cancellation could not be decoded",
+        ));
+    }
+    Ok(())
+}
+
+fn execution_failed(
+    session: WireId<grapt_types::SessionId>,
+    event: &DecodedEvent,
+) -> Result<ExecutionFailedData, CapturePageError> {
+    Ok(ExecutionFailedData::new(
+        session,
+        stored_execution(event, &event.id)?,
+        decode_row(
+            event.data.get("error").cloned().ok_or_else(|| {
+                corrupt_row(&event.id, "stored failure carries no structured error")
+            })?,
+            &event.id,
+        )?,
+    ))
+}
+
+fn compaction_ended(
+    session: WireId<grapt_types::SessionId>,
+    event: &DecodedEvent,
+) -> Result<CompactionEndedData, CapturePageError> {
+    Ok(CompactionEndedData::new(
+        session,
+        stored_compaction_reason(event, &event.id)?,
+        event
+            .data
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or_else(|| corrupt_row(&event.id, "stored compaction carries no text"))?
+            .to_owned(),
+        Utf16Text::try_new(
+            event
+                .data
+                .get("recent")
+                .and_then(Value::as_str)
+                .ok_or_else(|| corrupt_row(&event.id, "stored compaction carries no recent value"))?
+                .encode_utf16()
+                .collect(),
+        )
+        .map_err(|detail| corrupt_row(&event.id, detail))?,
+    ))
+}
+
+/// An assistant opening with no executor-captured selection cannot be
+/// projected.
+fn step_started(
+    kind: &str,
+    envelope: Envelope,
+    session: WireId<grapt_types::SessionId>,
+    event: &DecodedEvent,
+) -> Result<Option<DogfoodEvent>, CapturePageError> {
+    let fact = if kind == "session.assistant-message.opened.2" {
+        grapt_event::session_message::decode_opened_v2(&event.data)
+    } else {
+        grapt_event::session_message::decode_opened(&event.data)
+    }
+    .map_err(|error| corrupt_row(&event.id, error.to_string()))?;
+    let Some(selection) = fact.selection() else {
+        return Ok(None);
+    };
+    let assistant_message = WireId::parse(fact.message().as_str().to_owned()).ok_or_else(|| {
         corrupt_row(
             &event.id,
-            "stored aggregate identity is not a wire identity",
+            "stored assistant message identity is not a wire identity",
         )
     })?;
-    let created = FiniteF64::try_new(event.created_ms as f64)
-        .map_err(|detail| corrupt_row(&event.id, detail))?;
-    let aggregate = AggregateIdDto::try_new(event.aggregate_id.as_str())
-        .map_err(|detail| corrupt_row(&event.id, detail))?;
-    let reference = match kind {
-        "permission.asked.2" | "permission.replied.2" => {
-            DurableEventRef::version_two(aggregate, event.seq.value().into())
-        }
-        _ => DurableEventRef::new(aggregate, event.seq.value().into()),
-    };
-    let dogfood = match kind {
-        "session.input.admitted.1" => DogfoodEvent::InputAdmitted(DurableEvent::new(
-            id,
-            created,
-            reference,
-            super::input_events::admitted_data(event.data)
-                .map_err(|detail| corrupt_row(&event.id, detail))?,
-        )),
-        "session.input.promoted.1" => DogfoodEvent::InputPromoted(DurableEvent::new(
-            id,
-            created,
-            reference,
-            decode(event.data).map_err(|detail| corrupt_row(&event.id, detail))?,
-        )),
-        "session.agent.selected.1" => DogfoodEvent::AgentSelected(DurableEvent::new(
-            id,
-            created,
-            reference,
-            decode(event.data).map_err(|detail| corrupt_row(&event.id, detail))?,
-        )),
-        "session.model.selected.1" => DogfoodEvent::ModelSelected(DurableEvent::new(
-            id,
-            created,
-            reference,
-            decode(event.data).map_err(|detail| corrupt_row(&event.id, detail))?,
-        )),
-        "session.subagent-model.selected.1" => {
-            DogfoodEvent::SubagentModelSelected(DurableEvent::new(
-                id,
-                created,
-                reference,
-                decode(event.data).map_err(|detail| corrupt_row(&event.id, detail))?,
-            ))
-        }
-        "session.subagent-model.cleared.1" => {
-            DogfoodEvent::SubagentModelCleared(DurableEvent::new(
-                id,
-                created,
-                reference,
-                decode(event.data).map_err(|detail| corrupt_row(&event.id, detail))?,
-            ))
-        }
-        "permission.asked.2" => {
-            let Some(grapt_permission::PermissionEvent::Asked {
-                id: permission,
-                session: owner,
-                action,
-                coordinates: Some(coordinates),
-            }) = grapt_permission::PermissionEvent::decode("permission.asked", 2, &event.data)
-                .map_err(|error| corrupt_row(&event.id, error.to_string()))?
-            else {
-                return Ok(skip_row(coordinate, kind));
-            };
-            let mut data = serde_json::json!({
-                "id": permission.as_str(),
-                "sessionID": owner.as_str(),
-                "action": action,
-                "resources": coordinates.resources,
-            });
-            if let Some(save) = coordinates.save {
-                data["save"] = serde_json::json!(save);
-            }
-            if let Some(metadata) = coordinates.metadata {
-                data["metadata"] = metadata;
-            }
-            if let Some(source) = coordinates.source {
-                data["source"] = source;
-            }
-            super::permission::include_preview(&mut data);
-            DogfoodEvent::PermissionAsked(DurableEvent::new(
-                id,
-                created,
-                reference,
-                decode(data).map_err(|detail| corrupt_row(&event.id, detail))?,
-            ))
-        }
-        "permission.replied.2" => {
-            let Some(grapt_permission::PermissionEvent::Replied {
-                request,
-                session: owner,
-                reply,
-                ..
-            }) = grapt_permission::PermissionEvent::decode("permission.replied", 2, &event.data)
-                .map_err(|error| corrupt_row(&event.id, error.to_string()))?
-            else {
-                return Ok(skip_row(coordinate, kind));
-            };
-            let reply = match reply {
-                PermissionReply::Once => "once",
-                PermissionReply::Always => "always",
-                PermissionReply::Session => "session",
-                PermissionReply::Reject => "reject",
-            };
-            DogfoodEvent::PermissionReplied(DurableEvent::new(
-                id,
-                created,
-                reference,
-                decode(serde_json::json!({
-                    "sessionID": owner.as_str(),
-                    "requestID": request.as_str(),
-                    "reply": reply,
-                }))
-                .map_err(|detail| corrupt_row(&event.id, detail))?,
-            ))
-        }
-        "permission.cancelled.1" => {
-            if !matches!(
-                grapt_permission::PermissionEvent::decode("permission.cancelled", 1, &event.data)
-                    .map_err(|error| corrupt_row(&event.id, error.to_string()))?,
-                Some(grapt_permission::PermissionEvent::Cancelled { .. })
-            ) {
-                return Err(corrupt_row(
-                    &event.id,
-                    "permission cancellation could not be decoded",
-                ));
-            }
-            DogfoodEvent::PermissionCancelled(DurableEvent::new(
-                id,
-                created,
-                reference,
-                decode(event.data).map_err(|detail| corrupt_row(&event.id, detail))?,
-            ))
-        }
-        "session.execution.started.1" => DogfoodEvent::ExecutionStarted(DurableEvent::new(
-            id,
-            created,
-            reference,
-            ExecutionSucceededData::new(session, stored_execution(&event, &event.id)?),
-        )),
-        "session.execution.succeeded.1" => DogfoodEvent::ExecutionSucceeded(DurableEvent::new(
-            id,
-            created,
-            reference,
-            ExecutionSucceededData::new(session, stored_execution(&event, &event.id)?),
-        )),
-        "session.execution.failed.1" => DogfoodEvent::ExecutionFailed(DurableEvent::new(
-            id,
-            created,
-            reference,
-            ExecutionFailedData::new(
-                session,
-                stored_execution(&event, &event.id)?,
-                decode(event.data.get("error").cloned().ok_or_else(|| {
-                    corrupt_row(&event.id, "stored failure carries no structured error")
-                })?)
-                .map_err(|detail| corrupt_row(&event.id, detail))?,
-            ),
-        )),
-        "session.execution.interrupted.1" => DogfoodEvent::ExecutionInterrupted(DurableEvent::new(
-            id,
-            created,
-            reference,
-            ExecutionInterruptedData::new(
-                session,
-                stored_execution(&event, &event.id)?,
-                stored_interrupt_reason(&event, &event.id)?,
-            ),
-        )),
-        "session.compaction.ended.1" => DogfoodEvent::CompactionEnded(DurableEvent::new(
-            id,
-            created,
-            reference,
-            CompactionEndedData::new(
-                session,
-                stored_compaction_reason(&event, &event.id)?,
-                event
-                    .data
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| corrupt_row(&event.id, "stored compaction carries no text"))?
-                    .to_owned(),
-                Utf16Text::try_new(
-                    event
-                        .data
-                        .get("recent")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| {
-                            corrupt_row(&event.id, "stored compaction carries no recent value")
-                        })?
-                        .encode_utf16()
-                        .collect(),
-                )
-                .map_err(|detail| corrupt_row(&event.id, detail))?,
-            ),
-        )),
-        "session.assistant-message.opened.1" | "session.assistant-message.opened.2" => {
-            let fact = if kind == "session.assistant-message.opened.2" {
-                grapt_event::session_message::decode_opened_v2(&event.data)
-            } else {
-                grapt_event::session_message::decode_opened(&event.data)
-            }
-            .map_err(|error| corrupt_row(&event.id, error.to_string()))?;
-            let Some(selection) = fact.selection() else {
-                return Ok(skip_row(coordinate, kind));
-            };
-            let assistant_message =
-                WireId::parse(fact.message().as_str().to_owned()).ok_or_else(|| {
-                    corrupt_row(
-                        &event.id,
-                        "stored assistant message identity is not a wire identity",
-                    )
-                })?;
-            let agent = WireId::parse(selection.agent().as_str().to_owned()).ok_or_else(|| {
-                corrupt_row(&event.id, "stored agent identity is not a wire identity")
-            })?;
-            let mut model_ref = serde_json::json!({
-                "id": selection.model().as_str(),
-                "providerID": selection.provider().as_str(),
-            });
-            if let Some(variant) = selection
-                .variant()
-                .filter(|variant| variant.as_str() != "default")
-            {
-                model_ref["variant"] = serde_json::json!(variant.as_str());
-            }
-            DogfoodEvent::StepStarted(DurableEvent::new(
-                id,
-                created,
-                reference,
-                StepStartedData::new(
-                    session,
-                    assistant_message,
-                    agent,
-                    decode(model_ref).map_err(|detail| corrupt_row(&event.id, detail))?,
-                ),
-            ))
-        }
-        _ => return Ok(skip_row(coordinate, kind)),
-    };
-    Ok(CapturePageRow::Event {
-        coordinate,
-        event: Box::new(dogfood),
-    })
+    let agent = WireId::parse(selection.agent().as_str().to_owned())
+        .ok_or_else(|| corrupt_row(&event.id, "stored agent identity is not a wire identity"))?;
+    let mut model_ref = serde_json::json!({
+        "id": selection.model().as_str(),
+        "providerID": selection.provider().as_str(),
+    });
+    if let Some(variant) = selection
+        .variant()
+        .filter(|variant| variant.as_str() != "default")
+    {
+        model_ref["variant"] = serde_json::json!(variant.as_str());
+    }
+    Ok(Some(DogfoodEvent::StepStarted(envelope.wrap(
+        StepStartedData::new(
+            session,
+            assistant_message,
+            agent,
+            decode_row(model_ref, &event.id)?,
+        ),
+    ))))
 }
 
 /// The optional execution identity a stored execution row carries, as its

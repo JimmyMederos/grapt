@@ -42,7 +42,6 @@ pub(crate) async fn with_status<T>(
 }
 
 /// A re-admitted call supplies its active clock and starts only its own server.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(crate) async fn with_status_with_wait<T>(
     registry: &McpRegistry,
     location: &str,
@@ -76,19 +75,7 @@ pub(crate) async fn with_status_with_wait<T>(
             registry.retained_locations,
             registry.clock.now().as_millis(),
         ) {
-            let unavailable = declared
-                .keys()
-                .chain(runtime.keys())
-                .map(|name| {
-                    (
-                        name.clone(),
-                        ServerEntry::unusable(grapt_mcp::session::Unusable::Failed(
-                            "MCP location capacity reached".into(),
-                        )),
-                    )
-                })
-                .collect();
-            return read(&unavailable);
+            return read(&over_capacity(declared, &runtime));
         }
         let held = locations.entry(location.to_owned()).or_default();
         let same_placement = held.directory.is_empty() || held.directory == directory;
@@ -100,78 +87,13 @@ pub(crate) async fn with_status_with_wait<T>(
         }
         let mut desired = declared.clone();
         desired.extend(runtime);
-        let declarations = &held.declarations;
-        let unchanged = |name: &String| {
-            same_placement
-                && declarations
-                    .get(name)
-                    .is_some_and(|old| desired.get(name) == Some(old))
-        };
-        held.entries.retain(|name, entry| {
-            let keep = unchanged(name);
-            if !keep {
-                retire(entry);
-            }
-            keep
-        });
-        held.starting.retain(|name, token| {
-            let keep = unchanged(name) && token.strong_count() != 0;
-            if !keep {
-                if let Some(token) = token.upgrade() {
-                    token.retire();
-                }
-            }
-            keep
-        });
-        held.backoff.retain(|name, _| unchanged(name));
+        keep_unchanged(held, &desired, same_placement);
         // This is the latest declaration snapshot, including starts still in
         // flight. A later refresh can withdraw or replace a reserved name.
-        if desired
-            .get("stateengine")
-            .is_none_or(|declaration| matches!(declaration, Declaration::Disabled))
-        {
-            held.bound_producer = None;
-        } else if required_continuity
-            && producer
-                .as_ref()
-                .and_then(Weak::upgrade)
-                .is_some_and(|token| token.load(std::sync::atomic::Ordering::Acquire))
-        {
-            // An older refresh may arrive after its same-key successor. An
-            // invalidated token cannot replace current producer ownership.
-            held.bound_producer = producer;
-        }
+        bind_producer(held, &desired, required_continuity, producer);
         held.declarations = desired.clone();
         let now = registry.clock.now().as_millis();
-        let mut attempts = Vec::new();
-        for (name, declaration) in desired {
-            if only_server.is_some_and(|server| server != name.as_str()) {
-                continue;
-            }
-            if held.starting.contains_key(&name) {
-                continue;
-            }
-            let retry = matches!(declaration, Declaration::Local { .. })
-                && held.entries.get(&name).is_some_and(retryable);
-            if held.entries.contains_key(&name) && !retry {
-                continue;
-            }
-            if retry && !held.backoff.contains_key(&name) {
-                held.backoff
-                    .insert(name.clone(), Backoff::failed(None, now));
-            }
-            let token = Arc::new(super::startup_lease::StartupLease::with_human_wait(
-                human_wait.clone(),
-            ));
-            held.starting.insert(name.clone(), Arc::downgrade(&token));
-            attempts.push(Attempt {
-                name,
-                declaration,
-                token,
-                retry,
-                directory: directory.to_owned(),
-            });
-        }
+        let attempts = reserve_attempts(held, desired, now, &startup);
         (held.incarnation, attempts)
     };
     let (retries, initial): (Vec<_>, Vec<_>) =
@@ -204,7 +126,123 @@ pub(crate) async fn with_status_with_wait<T>(
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
+/// Every declared server reads as unusable when the location bound is full.
+fn over_capacity(
+    declared: &BTreeMap<String, Declaration>,
+    runtime: &BTreeMap<String, Declaration>,
+) -> BTreeMap<String, ServerEntry> {
+    declared
+        .keys()
+        .chain(runtime.keys())
+        .map(|name| {
+            (
+                name.clone(),
+                ServerEntry::unusable(grapt_mcp::session::Unusable::Failed(
+                    "MCP location capacity reached".into(),
+                )),
+            )
+        })
+        .collect()
+}
+
+/// Keep only connections, starts and backoffs whose declaration and placement
+/// are unchanged; retire the rest.
+fn keep_unchanged(
+    held: &mut super::LocationConnections,
+    desired: &BTreeMap<String, Declaration>,
+    same_placement: bool,
+) {
+    let declarations = &held.declarations;
+    let unchanged = |name: &String| {
+        same_placement
+            && declarations
+                .get(name)
+                .is_some_and(|old| desired.get(name) == Some(old))
+    };
+    held.entries.retain(|name, entry| {
+        let keep = unchanged(name);
+        if !keep {
+            retire(entry);
+        }
+        keep
+    });
+    held.starting.retain(|name, token| {
+        let keep = unchanged(name) && token.strong_count() != 0;
+        if !keep {
+            if let Some(token) = token.upgrade() {
+                token.retire();
+            }
+        }
+        keep
+    });
+    held.backoff.retain(|name, _| unchanged(name));
+}
+
+/// Bind the continuity producer to a declared, enabled StateEngine server,
+/// or drop the binding when none is declared.
+fn bind_producer(
+    held: &mut super::LocationConnections,
+    desired: &BTreeMap<String, Declaration>,
+    required_continuity: bool,
+    producer: Option<Weak<std::sync::atomic::AtomicBool>>,
+) {
+    if desired
+        .get("stateengine")
+        .is_none_or(|declaration| matches!(declaration, Declaration::Disabled))
+    {
+        held.bound_producer = None;
+    } else if required_continuity
+        && producer
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_some_and(|token| token.load(std::sync::atomic::Ordering::Acquire))
+    {
+        // An older refresh may arrive after its same-key successor. An
+        // invalidated token cannot replace current producer ownership.
+        held.bound_producer = producer;
+    }
+}
+
+/// Reserve a start for every desired server that has no usable connection
+/// and no start in flight, limited to `only_server` when one is named.
+fn reserve_attempts(
+    held: &mut super::LocationConnections,
+    desired: BTreeMap<String, Declaration>,
+    now: i64,
+    start: &StartupSelection<'_>,
+) -> Vec<Attempt> {
+    let mut attempts = Vec::new();
+    for (name, declaration) in desired {
+        if start.server.is_some_and(|server| server != name.as_str()) {
+            continue;
+        }
+        if held.starting.contains_key(&name) {
+            continue;
+        }
+        let retry = matches!(declaration, Declaration::Local { .. })
+            && held.entries.get(&name).is_some_and(retryable);
+        if held.entries.contains_key(&name) && !retry {
+            continue;
+        }
+        if retry && !held.backoff.contains_key(&name) {
+            held.backoff
+                .insert(name.clone(), Backoff::failed(None, now));
+        }
+        let token = Arc::new(super::startup_lease::StartupLease::with_human_wait(
+            start.human_wait.clone(),
+        ));
+        held.starting.insert(name.clone(), Arc::downgrade(&token));
+        attempts.push(Attempt {
+            name,
+            declaration,
+            token,
+            retry,
+            directory: start.directory.to_owned(),
+        });
+    }
+    attempts
+}
+
 async fn connect_attempt(
     registry: &McpRegistry,
     location: &str,
@@ -239,58 +277,13 @@ async fn connect_attempt(
         else {
             return;
         };
-        // Retire a dead child before trying to admit its replacement. Keep
-        // its failure visible, without retaining its connection slot.
-        if let Some(ServerEntry::Live(live)) = held.entries.get(&attempt.name) {
-            let reason = live
-                .observed_unusable()
-                .unwrap_or(grapt_mcp::session::Unusable::Disconnected);
-            let previous = held
-                .entries
-                .insert(attempt.name.clone(), ServerEntry::unusable(reason));
-            if let Some(previous) = previous {
-                retire(&previous);
-            }
-        }
+        retire_dead_child(held, &attempt.name);
     }
     let Some(mut entry) = connect_reserved(registry, location, &attempt).await else {
         return;
     };
-    if retry_handshake
-        && matches!(
-            entry,
-            ServerEntry::Unusable(
-                grapt_mcp::session::Unusable::TimedOut,
-                Some(super::StartPhase::Handshake),
-                _
-            )
-        )
-    {
-        // Initialization has no admitted tool effect to replay. Keep this
-        // exact reservation across one bounded retry; a concurrent refresh
-        // cannot start another child, and a replacement invalidates our token.
-        let retried = async {
-            attempt
-                .token
-                .human_wait()
-                .deadline(ROUND_BUDGET)?
-                .timeout(async {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    {
-                        let locations = registry.entries.lock().await;
-                        if !locations
-                            .get(location)
-                            .is_some_and(|held| current(held, incarnation, &attempt))
-                        {
-                            return None;
-                        }
-                    }
-                    connect_reserved(registry, location, &attempt).await
-                })
-                .await
-        }
-        .await;
-        match retried {
+    if retry_handshake && handshake_timed_out(&entry) {
+        match retry_reserved(registry, location, incarnation, &attempt).await {
             Ok(Some(replacement)) => entry = replacement,
             Ok(None) => {
                 retire(&entry);
@@ -322,6 +315,64 @@ async fn connect_attempt(
     if let Some(previous) = held.entries.insert(attempt.name, entry) {
         retire(&previous);
     }
+}
+
+/// Retire a dead child before trying to admit its replacement. Keep its
+/// failure visible, without retaining its connection slot.
+fn retire_dead_child(held: &mut super::LocationConnections, name: &str) {
+    let Some(ServerEntry::Live(live)) = held.entries.get(name) else {
+        return;
+    };
+    let reason = live
+        .observed_unusable()
+        .unwrap_or(grapt_mcp::session::Unusable::Disconnected);
+    let previous = held
+        .entries
+        .insert(name.to_owned(), ServerEntry::unusable(reason));
+    if let Some(previous) = previous {
+        retire(&previous);
+    }
+}
+
+fn handshake_timed_out(entry: &ServerEntry) -> bool {
+    matches!(
+        entry,
+        ServerEntry::Unusable(
+            grapt_mcp::session::Unusable::TimedOut,
+            Some(super::StartPhase::Handshake),
+            _
+        )
+    )
+}
+
+/// Initialization has no admitted tool effect to replay. Keep this exact
+/// reservation across one bounded retry; a concurrent refresh cannot start
+/// another child, and a replacement invalidates our token. `Ok(None)` means
+/// the reservation was superseded; `Err` means the human-bounded round ended.
+async fn retry_reserved(
+    registry: &McpRegistry,
+    location: &str,
+    incarnation: u64,
+    attempt: &Attempt,
+) -> Result<Option<ServerEntry>, grapt_mcp::client::HttpError> {
+    attempt
+        .token
+        .human_wait()
+        .deadline(ROUND_BUDGET)?
+        .timeout(async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            {
+                let locations = registry.entries.lock().await;
+                if !locations
+                    .get(location)
+                    .is_some_and(|held| current(held, incarnation, attempt))
+                {
+                    return None;
+                }
+            }
+            connect_reserved(registry, location, attempt).await
+        })
+        .await
 }
 
 struct Attempt {

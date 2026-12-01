@@ -123,6 +123,36 @@ impl Fixture {
             )
             .await
     }
+    /// Read a location with nothing declared, as a passing subagent would.
+    async fn visit(&self, location: &str) {
+        self.registry
+            .with_status(location, &BTreeMap::new(), |_| ())
+            .await;
+    }
+    async fn readmit(
+        &self,
+        approved: &LaunchIdentity,
+        declared: &BTreeMap<String, Declaration>,
+        budget: Duration,
+    ) -> Result<Duration, McpCallRefusal> {
+        self.registry
+            .readmit_missing(
+                "bound-session",
+                "bound-session",
+                "stateengine",
+                approved,
+                declared,
+                budget,
+            )
+            .await
+    }
+    /// Every request the peer recorded, in order.
+    fn calls(&self) -> Result<Vec<serde_json::Value>, Box<dyn std::error::Error>> {
+        Ok(std::fs::read_to_string(self.root.join("calls"))?
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?)
+    }
     fn count(&self, file: &str) -> Result<usize, std::io::Error> {
         Ok(std::fs::read_to_string(self.root.join(file))?
             .lines()
@@ -359,46 +389,19 @@ async fn stale_bound_reads_retry_once_without_acknowledging_or_repeating_writes(
 }
 
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn location_churn_keeps_a_bound_producer_and_unsent_routes_recover_safely() -> TestResult {
     let mut fixture = Fixture::new(false).await?;
     fixture.registry.retained_locations = 2;
     let session = "ses_retention_revision".parse::<grapt_types::SessionId>()?;
     let mut custody = crate::dogfood::session_capabilities::SessionCapabilities::default();
-    custody.put(session.clone(), "private-fixture-binding")?;
-    let first_binding = custody
-        .producer_bindings
-        .get(&session)
-        .cloned()
-        .ok_or("initial binding")?;
     let approved = fixture.approval().await;
     let declared = BTreeMap::from([(
         "stateengine".to_owned(),
         approved.declaration.as_ref().clone(),
     )]);
-    fixture
-        .registry
-        .with_continuity_status("bound-session", &declared, Some(&first_binding), |_| ())
-        .await;
-    custody.put(session.clone(), "private-fixture-binding")?;
-    let successor = custody
-        .producer_bindings
-        .get(&session)
-        .cloned()
-        .ok_or("same-key binding")?;
-    fixture
-        .registry
-        .with_continuity_status("bound-session", &declared, Some(&successor), |_| ())
-        .await;
-    fixture
-        .registry
-        .with_continuity_status("bound-session", &declared, Some(&first_binding), |_| ())
-        .await;
+    rebind_then_refresh_stale(&fixture, &mut custody, &session, &declared).await?;
     for index in 0..9 {
-        fixture
-            .registry
-            .with_status(&format!("subagent-{index}"), &BTreeMap::new(), |_| ())
-            .await;
+        fixture.visit(&format!("subagent-{index}")).await;
     }
     assert!(
         fixture.registry.retains_location("bound-session").await,
@@ -414,23 +417,7 @@ async fn location_churn_keeps_a_bound_producer_and_unsent_routes_recover_safely(
         "parent producer restarted during churn"
     );
     assert_eq!(fixture.registry.retained_location_count().await, 2);
-    let active = fixture
-        .registry
-        .hold_location("active-turn")
-        .await
-        .ok_or("active location")?;
-    fixture
-        .registry
-        .with_status("over-capacity", &BTreeMap::new(), |_| ())
-        .await;
-    assert!(!fixture.registry.retains_location("over-capacity").await);
-    assert!(fixture.registry.retains_location("active-turn").await);
-    drop(active);
-    fixture
-        .registry
-        .with_status("after-turn", &BTreeMap::new(), |_| ())
-        .await;
-    assert!(!fixture.registry.retains_location("active-turn").await);
+    assert_held_location_outlives_capacity(&fixture).await?;
 
     // Real capability replacement must release superseded revision pins,
     // while an old execution can retain its own key until its drain ends.
@@ -439,48 +426,13 @@ async fn location_churn_keeps_a_bound_producer_and_unsent_routes_recover_safely(
         .hold_location("bound-session")
         .await
         .ok_or("old drain")?;
-    for revision in 1..=8 {
-        custody.put(session.clone(), "private-fixture-binding")?;
-        let key =
-            crate::dogfood::session_config::key_for_revision(&session, "fixture", Some(revision));
-        let producer = custody
-            .producer_bindings
-            .get(&session)
-            .ok_or("current binding")?;
-        fixture
-            .registry
-            .with_continuity_status(&key, &declared, Some(producer), |entries| {
-                assert_eq!(
-                    entries["stateengine"].status_label(),
-                    "connected",
-                    "superseded revision exhausted retention"
-                );
-            })
-            .await;
-        if revision == 1 {
-            assert!(fixture.registry.retains_location("bound-session").await);
-        }
-        if revision > 1 {
-            assert!(fixture.registry.retained_location_count().await <= 2);
-        }
-    }
+    replace_revisions(&fixture, &mut custody, &session, &declared).await?;
     drop(old_drain);
-    fixture
-        .registry
-        .with_status("release-parent", &BTreeMap::new(), |_| ())
-        .await;
+    fixture.visit("release-parent").await;
     assert!(!fixture.registry.retains_location("bound-session").await);
     let before_recovery = fixture.count("starts")?;
     let human_paused = fixture
-        .registry
-        .readmit_missing(
-            "bound-session",
-            "bound-session",
-            "stateengine",
-            &approved,
-            &declared,
-            Duration::from_secs(5),
-        )
+        .readmit(&approved, &declared, Duration::from_secs(5))
         .await
         .map_err(|error| format!("re-admission: {error:?}"))?;
     assert_eq!(human_paused, Duration::ZERO);
@@ -492,15 +444,7 @@ async fn location_churn_keeps_a_bound_producer_and_unsent_routes_recover_safely(
     assert_eq!(fixture.count("calls")?, 2);
     let disabled = BTreeMap::from([("stateengine".to_owned(), Declaration::Disabled)]);
     let revoked = fixture
-        .registry
-        .readmit_missing(
-            "bound-session",
-            "bound-session",
-            "stateengine",
-            &approved,
-            &disabled,
-            Duration::from_secs(5),
-        )
+        .readmit(&approved, &disabled, Duration::from_secs(5))
         .await;
     if revoked.is_ok() {
         let _ = fixture
@@ -516,17 +460,7 @@ async fn location_churn_keeps_a_bound_producer_and_unsent_routes_recover_safely(
         Err(McpCallRefusal::ConnectionReplaced { .. })
     ));
     assert!(matches!(
-        fixture
-            .registry
-            .readmit_missing(
-                "bound-session",
-                "bound-session",
-                "stateengine",
-                &approved,
-                &declared,
-                Duration::ZERO
-            )
-            .await,
+        fixture.readmit(&approved, &declared, Duration::ZERO).await,
         Err(McpCallRefusal::TimedOut)
     ));
     assert_eq!(
@@ -536,10 +470,7 @@ async fn location_churn_keeps_a_bound_producer_and_unsent_routes_recover_safely(
     );
     assert_eq!(fixture.count("calls")?, 2, "recovery replayed an exchange");
     custody.retire_producer(&session);
-    fixture
-        .registry
-        .with_status("retired-session", &BTreeMap::new(), |_| ())
-        .await;
+    fixture.visit("retired-session").await;
     let last = crate::dogfood::session_config::key_for_revision(&session, "fixture", Some(8));
     assert!(
         !fixture.registry.retains_location(&last).await,
@@ -549,7 +480,6 @@ async fn location_churn_keeps_a_bound_producer_and_unsent_routes_recover_safely(
 }
 
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn a_keyed_send_replays_once_only_with_advertised_support_and_retains_its_receipt(
 ) -> TestResult {
     for (support, bound, supplied, attempted, always_refuse, expected_calls) in [
@@ -562,6 +492,12 @@ async fn a_keyed_send_replays_once_only_with_advertised_support_and_retains_its_
         (Some("old"), true, None, true, false, 1),
         (Some("all"), true, None, true, true, 2),
     ] {
+        let case = KeyedSend {
+            support,
+            bound,
+            supplied,
+            always_refuse,
+        };
         let fixture = Fixture::with_key_support(always_refuse, support).await?;
         let approved = fixture.approval().await;
         std::fs::write(fixture.root.join("generation"), "new")?;
@@ -583,10 +519,7 @@ async fn a_keyed_send_replays_once_only_with_advertised_support_and_retains_its_
                 attempted.then_some(&attempt),
             )
             .await;
-        let calls: Vec<serde_json::Value> = std::fs::read_to_string(fixture.root.join("calls"))?
-            .lines()
-            .map(serde_json::from_str)
-            .collect::<Result<_, _>>()?;
+        let calls = fixture.calls()?;
         assert_eq!(
             calls.len(),
             expected_calls,
@@ -594,68 +527,201 @@ async fn a_keyed_send_replays_once_only_with_advertised_support_and_retains_its_
         );
         assert_eq!(fixture.count("effects")?, 1, "send effect repeated");
         if expected_calls == 2 {
-            assert_eq!(
-                calls[0]["arguments"], calls[1]["arguments"],
-                "replay changed payload or key"
-            );
-            assert!(
-                calls[0]["arguments"]["idempotency_key"]
-                    .as_str()
-                    .is_some_and(|key| !key.is_empty()),
-                "first send had no key"
-            );
-            assert_eq!(
-                fixture.count("starts")?,
-                2,
-                "recovery exceeded one reconnect"
-            );
-            if let Some(key) = supplied {
-                assert_eq!(calls[0]["arguments"]["idempotency_key"], key);
-            }
-            if always_refuse {
-                assert!(
-                    matches!(outcome, Err(McpCallRefusal::ProducerWriteRetryRefused)),
-                    "exhausted send lost its recovery cause"
-                );
-            } else {
-                let result = outcome.map_err(|e| format!("{e:?}"))?;
-                assert!(!result.is_error());
-                assert_eq!(result.text(), "durable-message-1");
-                if supplied.is_some() {
-                    let mut conflicting = arguments;
-                    conflicting["body"] = json!("different payload");
-                    let conflict = fixture
-                        .call_with_attempt(
-                            &approved,
-                            "conflict",
-                            "stateengine_msg_send",
-                            conflicting,
-                            true,
-                            Some(&attempt),
-                        )
-                        .await
-                        .map_err(|e| format!("{e:?}"))?;
-                    assert!(conflict.is_error());
-                    assert!(conflict.text().contains("durable-message-1"));
-                    assert_eq!(fixture.count("effects")?, 1);
-                }
-            }
+            assert_replayed_once(
+                &fixture,
+                &case,
+                &calls,
+                outcome,
+                arguments,
+                (&approved, &attempt),
+            )
+            .await?;
         } else {
-            if support != Some("old") {
-                assert!(
-                    calls[0]["arguments"].get("idempotency_key").is_none(),
-                    "unsupported send gained a key"
-                );
-            }
-            if bound {
-                assert!(matches!(
-                    outcome,
-                    Err(McpCallRefusal::ProducerVersionChanged { recovered: true })
-                ));
-            } else {
-                assert!(outcome.map_err(|e| format!("{e:?}"))?.is_error());
-            }
+            assert_sent_once(&case, &calls, outcome)?;
         }
     }
+    Ok(())
+}
+
+/// One keyed-send scenario: the peer's advertised key support, whether the
+/// call is producer-bound, any caller-supplied key, and whether the peer
+/// refuses every connection.
+struct KeyedSend {
+    support: Option<&'static str>,
+    bound: bool,
+    supplied: Option<&'static str>,
+    always_refuse: bool,
+}
+
+/// The send was replayed once with its original payload and key; its receipt
+/// is retained against a conflicting payload.
+async fn assert_replayed_once(
+    fixture: &Fixture,
+    case: &KeyedSend,
+    calls: &[serde_json::Value],
+    outcome: Result<ToolCallOutcome, McpCallRefusal>,
+    arguments: serde_json::Value,
+    approval: (&LaunchIdentity, &grapt_types::PhysicalAttemptId),
+) -> TestResult {
+    let (approved, attempt) = approval;
+    assert_eq!(
+        calls[0]["arguments"], calls[1]["arguments"],
+        "replay changed payload or key"
+    );
+    assert!(
+        calls[0]["arguments"]["idempotency_key"]
+            .as_str()
+            .is_some_and(|key| !key.is_empty()),
+        "first send had no key"
+    );
+    assert_eq!(
+        fixture.count("starts")?,
+        2,
+        "recovery exceeded one reconnect"
+    );
+    if let Some(key) = case.supplied {
+        assert_eq!(calls[0]["arguments"]["idempotency_key"], key);
+    }
+    if case.always_refuse {
+        assert!(
+            matches!(outcome, Err(McpCallRefusal::ProducerWriteRetryRefused)),
+            "exhausted send lost its recovery cause"
+        );
+        return Ok(());
+    }
+    let result = outcome.map_err(|e| format!("{e:?}"))?;
+    assert!(!result.is_error());
+    assert_eq!(result.text(), "durable-message-1");
+    if case.supplied.is_some() {
+        let mut conflicting = arguments;
+        conflicting["body"] = json!("different payload");
+        let conflict = fixture
+            .call_with_attempt(
+                approved,
+                "conflict",
+                "stateengine_msg_send",
+                conflicting,
+                true,
+                Some(attempt),
+            )
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(conflict.is_error());
+        assert!(conflict.text().contains("durable-message-1"));
+        assert_eq!(fixture.count("effects")?, 1);
+    }
+    Ok(())
+}
+
+/// The send went out once and was never replayed: only an advertised
+/// contract gains a key, and a bound call reports the version change.
+fn assert_sent_once(
+    case: &KeyedSend,
+    calls: &[serde_json::Value],
+    outcome: Result<ToolCallOutcome, McpCallRefusal>,
+) -> TestResult {
+    if case.support != Some("old") {
+        assert!(
+            calls[0]["arguments"].get("idempotency_key").is_none(),
+            "unsupported send gained a key"
+        );
+    }
+    if case.bound {
+        assert!(matches!(
+            outcome,
+            Err(McpCallRefusal::ProducerVersionChanged { recovered: true })
+        ));
+    } else {
+        assert!(outcome.map_err(|e| format!("{e:?}"))?.is_error());
+    }
+    Ok(())
+}
+
+/// Replace the session's capability eight times. Each revision connects under
+/// its own key; superseded revisions release their pins while the original
+/// location stays held by its drain.
+async fn replace_revisions(
+    fixture: &Fixture,
+    custody: &mut crate::dogfood::session_capabilities::SessionCapabilities,
+    session: &grapt_types::SessionId,
+    declared: &BTreeMap<String, Declaration>,
+) -> TestResult {
+    for revision in 1..=8 {
+        custody.put(session.clone(), "private-fixture-binding")?;
+        let key =
+            crate::dogfood::session_config::key_for_revision(session, "fixture", Some(revision));
+        let producer = custody
+            .producer_bindings
+            .get(session)
+            .ok_or("current binding")?;
+        fixture
+            .registry
+            .with_continuity_status(&key, declared, Some(producer), |entries| {
+                assert_eq!(
+                    entries["stateengine"].status_label(),
+                    "connected",
+                    "superseded revision exhausted retention"
+                );
+            })
+            .await;
+        if revision == 1 {
+            assert!(fixture.registry.retains_location("bound-session").await);
+        }
+        if revision > 1 {
+            assert!(fixture.registry.retained_location_count().await <= 2);
+        }
+    }
+    Ok(())
+}
+
+/// A location held by an active turn is retained over capacity, and released
+/// once the turn ends.
+async fn assert_held_location_outlives_capacity(fixture: &Fixture) -> TestResult {
+    let active = fixture
+        .registry
+        .hold_location("active-turn")
+        .await
+        .ok_or("active location")?;
+    fixture.visit("over-capacity").await;
+    assert!(!fixture.registry.retains_location("over-capacity").await);
+    assert!(fixture.registry.retains_location("active-turn").await);
+    drop(active);
+    fixture.visit("after-turn").await;
+    assert!(!fixture.registry.retains_location("active-turn").await);
+    Ok(())
+}
+
+/// Bind the session's producer, replace it under the same key, then let a
+/// refresh carrying the superseded binding arrive last.
+async fn rebind_then_refresh_stale(
+    fixture: &Fixture,
+    custody: &mut crate::dogfood::session_capabilities::SessionCapabilities,
+    session: &grapt_types::SessionId,
+    declared: &BTreeMap<String, Declaration>,
+) -> TestResult {
+    custody.put(session.clone(), "private-fixture-binding")?;
+    let first_binding = custody
+        .producer_bindings
+        .get(session)
+        .cloned()
+        .ok_or("initial binding")?;
+    fixture
+        .registry
+        .with_continuity_status("bound-session", declared, Some(&first_binding), |_| ())
+        .await;
+    custody.put(session.clone(), "private-fixture-binding")?;
+    let successor = custody
+        .producer_bindings
+        .get(session)
+        .cloned()
+        .ok_or("same-key binding")?;
+    fixture
+        .registry
+        .with_continuity_status("bound-session", declared, Some(&successor), |_| ())
+        .await;
+    fixture
+        .registry
+        .with_continuity_status("bound-session", declared, Some(&first_binding), |_| ())
+        .await;
     Ok(())
 }
