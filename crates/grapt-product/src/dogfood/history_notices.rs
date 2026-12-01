@@ -240,8 +240,79 @@ fn append_execution_notices(
     Ok(())
 }
 
+/// The history message id a notice row takes from its committed event.
+fn message_id(
+    position: &grapt_session::CommittedPosition,
+    refusal: &'static str,
+) -> Result<String, String> {
+    let suffix = position
+        .event
+        .as_str()
+        .strip_prefix("evt_")
+        .ok_or(refusal)?;
+    Ok(format!("msg_{suffix}"))
+}
+
+fn sandbox_worktree_config_row(
+    notice: grapt_session::notice::SandboxWorktreeConfigNotice,
+) -> Result<IndexedRow, String> {
+    let id = message_id(
+        &notice.position,
+        "sandbox notice event identity has no prefix",
+    )?;
+    let message: grapt_api::u3a::SessionMessageSystemDto = super::decode(json!({
+        "type": "system", "id": id,
+        "metadata": {"sandboxWorktreeConfig": true},
+        "time": {"created": notice.position.created_ms},
+        "text": notice.text,
+    }))?;
+    let raw = serde_json::to_string(&message).map_err(|e| e.to_string())?;
+    Ok(IndexedRow::rendered(notice.position.seq, id, raw))
+}
+
+fn tool_excluded_row(
+    notice: &grapt_session::notice::ToolExcludedNotice,
+) -> Result<IndexedRow, String> {
+    let id = message_id(
+        &notice.position,
+        "tool exclusion event identity has no prefix",
+    )?;
+    let message: grapt_api::u3a::SessionMessageSystemDto = super::decode(json!({
+        "type": "system", "id": id,
+        "metadata": {"toolExcluded": true},
+        "time": {"created": notice.position.created_ms},
+        "text": tool_excluded_text(notice).trim_end(),
+    }))?;
+    let raw = serde_json::to_string(&message).map_err(|e| e.to_string())?;
+    Ok(IndexedRow::rendered(notice.position.seq, id, raw))
+}
+
+/// One line per excluded definition, then a bounded summary: a reader must be
+/// able to see which tools are missing and why. An emptied set is the repair
+/// the reader was promised when the exclusion was first announced, so it
+/// renders as a real row rather than as blank text.
+fn tool_excluded_text(notice: &grapt_session::notice::ToolExcludedNotice) -> String {
+    let mut text = if notice.excluded.is_empty() && notice.omitted == 0 {
+        "Every tool definition is offered again.".to_owned()
+    } else {
+        String::new()
+    };
+    for excluded in &notice.excluded {
+        text.push_str(&format!(
+            "Tool {} is not offered this Session: {}.\n",
+            excluded.name, excluded.reason
+        ));
+    }
+    if notice.omitted > 0 {
+        text.push_str(&format!(
+            "and {} more tool definitions are not offered this Session.\n",
+            notice.omitted
+        ));
+    }
+    text
+}
+
 /// Append the existing notice rows while the caller retains its Inbox guard.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn append(
     session: &SessionId,
     notices: grapt_session::notice::NoticeRead,
@@ -264,21 +335,7 @@ pub(super) fn append(
     } = notices;
     append_execution_notices(context_trimmed, step_failure, rows)?;
     for notice in sandbox_worktree_config {
-        let suffix = notice
-            .position
-            .event
-            .as_str()
-            .strip_prefix("evt_")
-            .ok_or("sandbox notice event identity has no prefix")?;
-        let id = format!("msg_{suffix}");
-        let message: grapt_api::u3a::SessionMessageSystemDto = super::decode(json!({
-            "type": "system", "id": id,
-            "metadata": {"sandboxWorktreeConfig": true},
-            "time": {"created": notice.position.created_ms},
-            "text": notice.text,
-        }))?;
-        let raw = serde_json::to_string(&message).map_err(|e| e.to_string())?;
-        rows.push(IndexedRow::rendered(notice.position.seq, id, raw));
+        rows.push(sandbox_worktree_config_row(notice)?);
     }
     for notice in lifecycle_hook {
         let (seq, id, raw) = super::hooks::notice_row(notice)?;
@@ -299,52 +356,10 @@ pub(super) fn append(
     }
     interrupted_turn::append(rows, interrupted_turn)?;
     for notice in tool_excluded {
-        let suffix = notice
-            .position
-            .event
-            .as_str()
-            .strip_prefix("evt_")
-            .ok_or("tool exclusion event identity has no prefix")?;
-        let id = format!("msg_{suffix}");
-        // One line per excluded definition, then a bounded summary: a reader
-        // must be able to see which tools are missing and why.
-        // An emptied set is the repair the reader was promised when the
-        // exclusion was first announced, so it renders as a real row rather
-        // than as blank text.
-        let mut text = if notice.excluded.is_empty() && notice.omitted == 0 {
-            "Every tool definition is offered again.".to_owned()
-        } else {
-            String::new()
-        };
-        for excluded in &notice.excluded {
-            text.push_str(&format!(
-                "Tool {} is not offered this Session: {}.\n",
-                excluded.name, excluded.reason
-            ));
-        }
-        if notice.omitted > 0 {
-            text.push_str(&format!(
-                "and {} more tool definitions are not offered this Session.\n",
-                notice.omitted
-            ));
-        }
-        let message: grapt_api::u3a::SessionMessageSystemDto = super::decode(json!({
-            "type": "system", "id": id,
-            "metadata": {"toolExcluded": true},
-            "time": {"created": notice.position.created_ms},
-            "text": text.trim_end(),
-        }))?;
-        let raw = serde_json::to_string(&message).map_err(|e| e.to_string())?;
-        rows.push(IndexedRow::rendered(notice.position.seq, id, raw));
+        rows.push(tool_excluded_row(&notice)?);
     }
     for notice in not_run_yet {
-        let suffix = notice
-            .position
-            .event
-            .as_str()
-            .strip_prefix("evt_")
-            .ok_or("notice event identity has no prefix")?;
-        let id = format!("msg_{suffix}");
+        let id = message_id(&notice.position, "notice event identity has no prefix")?;
         let raw = not_run_yet_message(
             &id,
             notice.position.created_ms,
@@ -354,47 +369,23 @@ pub(super) fn append(
         rows.push(IndexedRow::rendered(notice.position.seq, id, raw));
     }
     for notice in context_repeated {
-        let suffix = notice
-            .position
-            .event
-            .as_str()
-            .strip_prefix("evt_")
-            .ok_or("notice event identity has no prefix")?;
-        let id = format!("msg_{suffix}");
+        let id = message_id(&notice.position, "notice event identity has no prefix")?;
         let raw = context_repeated_message(&id, notice.position.created_ms, &notice.execution)?;
         rows.push(IndexedRow::rendered(notice.position.seq, id, raw));
     }
     for notice in compaction_failed {
-        let suffix = notice
-            .position
-            .event
-            .as_str()
-            .strip_prefix("evt_")
-            .ok_or("notice event identity has no prefix")?;
-        let id = format!("msg_{suffix}");
+        let id = message_id(&notice.position, "notice event identity has no prefix")?;
         let raw = compaction_failed_message(&id, notice.position.created_ms, &notice.execution)?;
         rows.push(IndexedRow::rendered(notice.position.seq, id, raw));
     }
     for notice in config_ignored {
-        let suffix = notice
-            .position
-            .event
-            .as_str()
-            .strip_prefix("evt_")
-            .ok_or("notice event identity has no prefix")?;
-        let id = format!("msg_{suffix}");
+        let id = message_id(&notice.position, "notice event identity has no prefix")?;
         let raw =
             config_ignored_message(&id, notice.position.created_ms, &notice.key, &notice.reason)?;
         rows.push(IndexedRow::rendered(notice.position.seq, id, raw));
     }
     for notice in notices {
-        let suffix = notice
-            .position
-            .event
-            .as_str()
-            .strip_prefix("evt_")
-            .ok_or("notice event identity has no prefix")?;
-        let id = format!("msg_{suffix}");
+        let id = message_id(&notice.position, "notice event identity has no prefix")?;
         let raw = notice_message(&id, notice.position.created_ms, &notice.unavailable)?;
         rows.push(IndexedRow::rendered(notice.position.seq, id, raw));
     }

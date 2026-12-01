@@ -266,7 +266,6 @@ pub(super) fn skill_source_warnings(sources: &[Value]) -> Result<Vec<String>, St
         }).collect()
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn skills_from_sources(
     source_values: &[Value],
     command_presentation: bool,
@@ -286,16 +285,8 @@ fn skills_from_sources(
             continue;
         }
         if kind == "embedded" {
-            let skill = source
-                .get("skill")
-                .cloned()
-                .ok_or_else(|| "embedded skill source has no skill".to_owned())?;
-            let id = skill
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|id| !id.is_empty())
-                .ok_or_else(|| "embedded skill identity is invalid".to_owned())?;
-            entries.insert(id.to_owned(), skill);
+            let (id, skill) = embedded_skill(source)?;
+            entries.insert(id, skill);
             check_catalog(&entries)?;
             continue;
         }
@@ -313,71 +304,8 @@ fn skills_from_sources(
             continue;
         }
         for file in catalog_markdown::scan(&root, true)? {
-            let doc = catalog_markdown::read(&file)?;
-            let id = if file.parent() == Some(root.as_path()) {
-                file.file_stem()
-            } else {
-                file.parent().and_then(Path::file_name)
-            }
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| "skill identity is invalid".to_owned())?;
-            let mut info = json!({"id":id, "name":id, "location":file.to_str().ok_or_else(|| "skill path is not UTF-8".to_owned())?, "content":doc.content});
-            for key in ["name", "description"] {
-                if let Some(value) = yaml_field(&doc.metadata, key) {
-                    info[key] = Value::String(
-                        value
-                            .as_str()
-                            .ok_or_else(|| format!("skill {key} is not a string"))?
-                            .to_owned(),
-                    );
-                }
-            }
-            if let Some(value) = yaml_field(&doc.metadata, "slash") {
-                info["slash"] = Value::Bool(
-                    value
-                        .as_bool()
-                        .ok_or_else(|| "skill slash is not a boolean".to_owned())?,
-                );
-            }
-            if let Some(metadata) = yaml_field(&doc.metadata, "metadata") {
-                // The current key wins; a skill written before the rename
-                // keeps its legacy key.
-                for (source, legacy, key) in [
-                    ("grapt/slash", LEGACY_SKILL_SLASH, "slash"),
-                    ("grapt/autoinvoke", LEGACY_SKILL_AUTOINVOKE, "autoinvoke"),
-                ] {
-                    if let Some(value) = yaml_field(metadata, source)
-                        .or_else(|| yaml_field(metadata, legacy))
-                        .and_then(metadata_boolean)
-                    {
-                        info[key] = Value::Bool(value);
-                    }
-                }
-            }
-            // Copyright 2023-2026 SpaceXAI, Apache-2.0. Modified by Grapt.
-            // SkillInfo invocation fields; standard
-            // frontmatter takes precedence over the legacy Grapt aliases.
-            for (source, target, inverted) in [
-                ("user-invocable", "slash", false),
-                ("disable-model-invocation", "autoinvoke", true),
-            ] {
-                if let Some(value) = yaml_field(&doc.metadata, source) {
-                    let value = value
-                        .as_bool()
-                        .ok_or_else(|| format!("skill {source} is not a boolean"))?;
-                    info[target] = Value::Bool(value != inverted);
-                }
-            }
-            if let Some(hint) = yaml_field(&doc.metadata, "argument-hint") {
-                let hint = hint
-                    .as_str()
-                    .ok_or_else(|| "skill argument-hint is not a string".to_owned())?;
-                // Presentation-only metadata never enters Skill.Info or offered().
-                if command_presentation {
-                    info["_argument_hint"] = json!(hint);
-                }
-            }
-            entries.insert(id.to_owned(), info);
+            let (id, info) = skill_from_file(&root, &file, command_presentation)?;
+            entries.insert(id, info);
             check_catalog(&entries)?;
         }
     }
@@ -385,6 +313,94 @@ fn skills_from_sources(
         entries: entries.into_values().collect(),
         warnings,
     })
+}
+
+/// Read one skill markdown file under `root` into its catalog identity and
+/// Skill info, applying frontmatter invocation fields.
+fn skill_from_file(
+    root: &Path,
+    file: &Path,
+    command_presentation: bool,
+) -> Result<(String, Value), String> {
+    let doc = catalog_markdown::read(file)?;
+    let id = if file.parent() == Some(root) {
+        file.file_stem()
+    } else {
+        file.parent().and_then(Path::file_name)
+    }
+    .and_then(|name| name.to_str())
+    .ok_or_else(|| "skill identity is invalid".to_owned())?;
+    let mut info = json!({"id":id, "name":id, "location":file.to_str().ok_or_else(|| "skill path is not UTF-8".to_owned())?, "content":doc.content});
+    for key in ["name", "description"] {
+        if let Some(value) = yaml_field(&doc.metadata, key) {
+            info[key] = Value::String(
+                value
+                    .as_str()
+                    .ok_or_else(|| format!("skill {key} is not a string"))?
+                    .to_owned(),
+            );
+        }
+    }
+    if let Some(value) = yaml_field(&doc.metadata, "slash") {
+        info["slash"] = Value::Bool(
+            value
+                .as_bool()
+                .ok_or_else(|| "skill slash is not a boolean".to_owned())?,
+        );
+    }
+    if let Some(metadata) = yaml_field(&doc.metadata, "metadata") {
+        // The current key wins; a skill written before the rename
+        // keeps its legacy key.
+        for (source, legacy, key) in [
+            ("grapt/slash", LEGACY_SKILL_SLASH, "slash"),
+            ("grapt/autoinvoke", LEGACY_SKILL_AUTOINVOKE, "autoinvoke"),
+        ] {
+            if let Some(value) = yaml_field(metadata, source)
+                .or_else(|| yaml_field(metadata, legacy))
+                .and_then(metadata_boolean)
+            {
+                info[key] = Value::Bool(value);
+            }
+        }
+    }
+    // Copyright 2023-2026 SpaceXAI, Apache-2.0. Modified by Grapt.
+    // SkillInfo invocation fields; standard
+    // frontmatter takes precedence over the legacy Grapt aliases.
+    for (source, target, inverted) in [
+        ("user-invocable", "slash", false),
+        ("disable-model-invocation", "autoinvoke", true),
+    ] {
+        if let Some(value) = yaml_field(&doc.metadata, source) {
+            let value = value
+                .as_bool()
+                .ok_or_else(|| format!("skill {source} is not a boolean"))?;
+            info[target] = Value::Bool(value != inverted);
+        }
+    }
+    if let Some(hint) = yaml_field(&doc.metadata, "argument-hint") {
+        let hint = hint
+            .as_str()
+            .ok_or_else(|| "skill argument-hint is not a string".to_owned())?;
+        // Presentation-only metadata never enters Skill.Info or offered().
+        if command_presentation {
+            info["_argument_hint"] = json!(hint);
+        }
+    }
+    Ok((id.to_owned(), info))
+}
+
+fn embedded_skill(source: &Value) -> Result<(String, Value), String> {
+    let skill = source
+        .get("skill")
+        .cloned()
+        .ok_or_else(|| "embedded skill source has no skill".to_owned())?;
+    let id = skill
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| "embedded skill identity is invalid".to_owned())?
+        .to_owned();
+    Ok((id, skill))
 }
 
 fn reference_draft(sources: &CatalogSources) -> Result<Vec<Value>, String> {

@@ -63,77 +63,54 @@ pub(crate) fn list(
     })
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(crate) fn create(
     application: &ServerApplication,
     principal: SealedPrincipal,
     session_id: WireId<SessionId>,
     request: PermissionCreateRequestDto,
 ) -> ApplicationFuture<PermissionCreateResponseDto, PermissionApplicationError> {
-    let session = session_id.into_inner();
-    let record = match application.get_record(&session) {
-        Ok(record) => record,
-        Err(_) => return ready(Err(session_not_found(&session))),
-    };
-    let value = match serde_json::to_value(request) {
-        Ok(value) => value,
-        Err(error) => {
-            return ready(Err(PermissionApplicationError::InvalidRequest(invalid(
-                error,
-            ))))
-        }
-    };
+    ready(create_now(
+        application,
+        &principal,
+        session_id.into_inner(),
+        request,
+    ))
+}
+
+fn invalid_request(error: impl ToString) -> PermissionApplicationError {
+    PermissionApplicationError::InvalidRequest(invalid(error))
+}
+
+/// Decide a permission request synchronously; the route answers at once.
+fn create_now(
+    application: &ServerApplication,
+    principal: &SealedPrincipal,
+    session: SessionId,
+    request: PermissionCreateRequestDto,
+) -> Result<PermissionCreateResponseDto, PermissionApplicationError> {
+    let record = application
+        .get_record(&session)
+        .map_err(|_| session_not_found(&session))?;
+    let value = serde_json::to_value(request).map_err(invalid_request)?;
     let id = match value.get("id").and_then(Value::as_str) {
-        Some(raw) => match raw.parse() {
-            Ok(id) => id,
-            Err(_) => {
-                return ready(Err(PermissionApplicationError::InvalidRequest(invalid(
-                    "permission id is invalid",
-                ))))
-            }
-        },
-        None => match application.mint_permission() {
-            Ok(id) => id,
-            Err(error) => {
-                return ready(Err(PermissionApplicationError::InvalidRequest(invalid(
-                    error,
-                ))))
-            }
-        },
+        Some(raw) => raw
+            .parse()
+            .map_err(|_| invalid_request("permission id is invalid"))?,
+        None => application.mint_permission().map_err(invalid_request)?,
     };
-    let Some(action) = value.get("action").and_then(Value::as_str) else {
-        return ready(Err(PermissionApplicationError::InvalidRequest(invalid(
-            "permission action is absent",
-        ))));
-    };
-    let agent = match permission_agent(value.get("agent"), record.agent.as_deref()) {
-        Ok(agent) => agent,
-        Err(error) => {
-            return ready(Err(PermissionApplicationError::InvalidRequest(invalid(
-                error,
-            ))))
-        }
-    };
-    let policy = match super::permission_preset::effective(
+    let action = value
+        .get("action")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid_request("permission action is absent"))?;
+    let agent =
+        permission_agent(value.get("agent"), record.agent.as_deref()).map_err(invalid_request)?;
+    let policy = super::permission_preset::effective(
         std::path::Path::new(&application.catalog_snapshot().directory),
         &record,
         |id| application.get_record(id),
-    ) {
-        Ok(policy) => policy,
-        Err(error) => {
-            return ready(Err(PermissionApplicationError::InvalidRequest(invalid(
-                error,
-            ))))
-        }
-    };
-    let resources = match json_strings(value.get("resources")) {
-        Ok(resources) => resources,
-        Err(error) => {
-            return ready(Err(PermissionApplicationError::InvalidRequest(invalid(
-                error,
-            ))))
-        }
-    };
+    )
+    .map_err(invalid_request)?;
+    let resources = json_strings(value.get("resources")).map_err(invalid_request)?;
     let checks = resources
         .iter()
         .map(|resource| grapt_permission::PermissionConsequence {
@@ -145,34 +122,14 @@ pub(crate) fn create(
         configured_agent_allows(&agent, action).then_some(action),
         &checks,
     );
-    let save = match value.get("save") {
-        Some(value) => match json_strings(Some(value)) {
-            Ok(save) => Some(save),
-            Err(error) => {
-                return ready(Err(PermissionApplicationError::InvalidRequest(invalid(
-                    error,
-                ))))
-            }
-        },
-        None => None,
-    };
-    let source = match permission_source(value.get("source")) {
-        Ok(source) => source,
-        Err(error) => {
-            return ready(Err(PermissionApplicationError::InvalidRequest(invalid(
-                error,
-            ))))
-        }
-    };
-    let event = match application.mint_event() {
-        Ok(event) => event,
-        Err(error) => {
-            return ready(Err(PermissionApplicationError::InvalidRequest(invalid(
-                error,
-            ))))
-        }
-    };
-    let owner = permission_owner(&principal);
+    let save = value
+        .get("save")
+        .map(|value| json_strings(Some(value)))
+        .transpose()
+        .map_err(invalid_request)?;
+    let source = permission_source(value.get("source")).map_err(invalid_request)?;
+    let event = application.mint_event().map_err(invalid_request)?;
+    let owner = permission_owner(principal);
     let created_ms = application.clock.now().as_millis();
     let result = {
         let mut permissions = application.lock_permissions();
@@ -198,18 +155,17 @@ pub(crate) fn create(
         }
         result
     };
-    ready(match result {
+    match result {
         Ok(effect) => {
             let effect = match effect {
                 PermissionCreateEffect::Ask => "ask",
                 PermissionCreateEffect::Allow => "allow",
                 PermissionCreateEffect::Deny => "deny",
             };
-            decode(json!({"data": {"id": id.as_str(), "effect": effect}}))
-                .map_err(|error| PermissionApplicationError::InvalidRequest(invalid(error)))
+            decode(json!({"data": {"id": id.as_str(), "effect": effect}})).map_err(invalid_request)
         }
         Err(error) => Err(map_permission_error(error, Some(&id))),
-    })
+    }
 }
 
 pub(crate) fn session_list(

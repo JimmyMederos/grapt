@@ -65,12 +65,70 @@ impl Fixture {
     fn sources(&self) -> Result<CatalogSources, String> {
         CatalogSources::read(&self.workspace, self.environment.clone())
     }
+    /// Publish `request` with an already acquired snapshot of `tree` at
+    /// `commit`, as remote acquisition would hand it over.
+    fn publish_remote(
+        &self,
+        request: ClaudePluginRequestDto,
+        kind: remote::Kind,
+        tree: &Path,
+        commit: &str,
+    ) -> Result<(), String> {
+        operation::publish_with(
+            self.environment.clone(),
+            self.workspace.to_str().ok_or("fixture path is not UTF-8")?,
+            request,
+            Some(remote::Prepared {
+                kind,
+                acquired: acquisition::Acquired {
+                    snapshot: Snapshot::capture(tree)?,
+                    commit: commit.to_owned(),
+                },
+            }),
+        )
+        .map(|_| ())
+    }
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }
+fn install_request(name: &str) -> Result<ClaudePluginRequestDto, String> {
+    serde_json::from_value::<ClaudePluginRequestDto>(json!({
+        "action":"install", "plugin":format!("{name}@local")
+    }))
+    .map_err(|_| "fixture install request is invalid".to_owned())
+}
+
+/// Nobody holds the user configuration lock.
+fn assert_config_unlocked(environment: &CatalogEnvironment) -> Result<(), String> {
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(environment.config.join(".mcp-config.lock"))
+        .map_err(io)?;
+    lock.try_lock()
+        .map_err(|_| "remote preflight retained the user configuration lock")?;
+    drop(lock);
+    Ok(())
+}
+
+/// Rewrite the recorded remote commit of the `local` marketplace.
+fn change_recorded_commit(environment: &CatalogEnvironment) -> Result<(), String> {
+    super::super::mcp_config::file::publish(environment.clone(), |before, _, _| {
+        let mut document: Value =
+            serde_json::from_slice(before).map_err(|_| "fixture config is invalid")?;
+        document["claudePlugins"]["marketplaces"]["local"]["remote"]["commit"] =
+            Value::String("cd".repeat(20));
+        Ok((
+            serde_json::to_vec(&document).map_err(|_| "fixture config cannot encode")?,
+            (),
+        ))
+    })?;
+    Ok(())
+}
+
 fn write(path: &Path, text: &str) -> Result<(), String> {
     std::fs::create_dir_all(path.parent().ok_or("fixture path has no parent")?).map_err(io)?;
     std::fs::write(path, text).map_err(io)
@@ -283,7 +341,6 @@ fn changed_installed_content_and_source_links_refuse_activation() -> Result<(), 
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn remote_catalog_pins_relative_installs_and_refuses_changed_provenance() -> Result<(), String> {
     let fixture = Fixture::new()?;
     let directory = fixture
@@ -305,17 +362,11 @@ fn remote_catalog_pins_relative_installs_and_refuses_changed_provenance() -> Res
         .map_err(|_| "fixture request is invalid".to_owned())
     };
     for _ in 0..2 {
-        operation::publish_with(
-            fixture.environment.clone(),
-            directory,
+        fixture.publish_remote(
             request()?,
-            Some(remote::Prepared {
-                kind: remote::Kind::Marketplace(source.clone()),
-                acquired: acquisition::Acquired {
-                    snapshot: Snapshot::capture(&catalog_root)?,
-                    commit: commit.clone(),
-                },
-            }),
+            remote::Kind::Marketplace(source.clone()),
+            &catalog_root,
+            &commit,
         )?;
     }
     let read_registry = || {
@@ -342,76 +393,61 @@ fn remote_catalog_pins_relative_installs_and_refuses_changed_provenance() -> Res
             .count(),
         1
     );
-    let install = |name: &str| {
-        serde_json::from_value::<ClaudePluginRequestDto>(json!({
-            "action":"install", "plugin":format!("{name}@local")
-        }))
-        .map_err(|_| "fixture install request is invalid".to_owned())
-    };
-    let prepared = remote::preflight(fixture.environment.clone(), directory, &install("one")?);
+    let prepared = remote::preflight(
+        fixture.environment.clone(),
+        directory,
+        &install_request("one")?,
+    );
     if cfg!(any(windows, target_os = "linux", target_os = "android")) {
         assert!(prepared?.is_some());
     } else {
         assert!(prepared.is_err());
     }
     // Preflight owns no lock while acquisition runs.
-    let lock = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(fixture.environment.config.join(".mcp-config.lock"))
-        .map_err(io)?;
-    lock.try_lock()
-        .map_err(|_| "remote preflight retained the user configuration lock")?;
-    drop(lock);
-    operation::publish_with(
-        fixture.environment.clone(),
-        directory,
-        install("one")?,
-        Some(remote::Prepared {
-            kind: remote::Kind::Plugin(market.clone()),
-            acquired: acquisition::Acquired {
-                snapshot: Snapshot::capture(&fixture.market.join("one"))?,
-                commit: commit.clone(),
-            },
-        }),
+    assert_config_unlocked(&fixture.environment)?;
+    fixture.publish_remote(
+        install_request("one")?,
+        remote::Kind::Plugin(market.clone()),
+        &fixture.market.join("one"),
+        &commit,
     )?;
     assert!(commands(&fixture.sources()?)?
         .iter()
         .any(|command| command["name"] == "one:hello"));
-    assert!(remote::preflight(fixture.environment.clone(), directory, &install("one")?)?.is_none());
-    super::super::mcp_config::file::publish(fixture.environment.clone(), |before, _, _| {
-        let mut document: Value =
-            serde_json::from_slice(before).map_err(|_| "fixture config is invalid")?;
-        document["claudePlugins"]["marketplaces"]["local"]["remote"]["commit"] =
-            Value::String("cd".repeat(20));
-        Ok((
-            serde_json::to_vec(&document).map_err(|_| "fixture config cannot encode")?,
-            (),
-        ))
-    })?;
-    let refusal = operation::publish_with(
+    assert!(remote::preflight(
         fixture.environment.clone(),
         directory,
-        install("two")?,
-        Some(remote::Prepared {
-            kind: remote::Kind::Plugin(market),
-            acquired: acquisition::Acquired {
-                snapshot: Snapshot::capture(&fixture.market.join("two"))?,
-                commit,
-            },
-        }),
-    )
-    .err()
-    .ok_or("changed remote provenance activated")?;
+        &install_request("one")?
+    )?
+    .is_none());
+    change_recorded_commit(&fixture.environment)?;
+    let refusal = fixture
+        .publish_remote(
+            install_request("two")?,
+            remote::Kind::Plugin(market),
+            &fixture.market.join("two"),
+            &commit,
+        )
+        .err()
+        .ok_or("changed remote provenance activated")?;
     assert!(refusal.contains("provenance changed"), "{refusal}");
     assert!(!read_registry()?
         .installed
         .contains_key(&PluginId::new("two@local")?));
+    assert_embedded_credentials_refused(&fixture.environment, directory)
+}
+
+/// A remote source carrying credentials is refused by preflight without
+/// echoing them.
+fn assert_embedded_credentials_refused(
+    environment: &CatalogEnvironment,
+    directory: &str,
+) -> Result<(), String> {
     let credential_source = serde_json::from_value::<ClaudePluginRequestDto>(json!({
         "action":"marketplace-add", "source":"https://user:private-secret@example.test/plugins"
     }))
     .map_err(|_| "fixture credential request is invalid")?;
-    let refusal = remote::preflight(fixture.environment.clone(), directory, &credential_source)
+    let refusal = remote::preflight(environment.clone(), directory, &credential_source)
         .err()
         .ok_or("embedded remote credentials were admitted")?;
     assert!(

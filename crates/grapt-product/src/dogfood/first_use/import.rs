@@ -68,7 +68,6 @@ pub(crate) fn initialize_empty(requested: &Path) -> Result<String, String> {
     )
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(crate) fn initialize(requested: &Path, source: &Path) -> Result<String, String> {
     if !requested.is_absolute() || !source.is_absolute() {
         return Err("setup needs absolute profile and account directory paths".into());
@@ -86,20 +85,7 @@ pub(crate) fn initialize(requested: &Path, source: &Path) -> Result<String, Stri
     let mut managed = grapt_connections::store::ProfileImport::capture(source)
         .map_err(|error| format!("account connections cannot be imported: {error}; finish or repair the source connection operation before setup"))?;
     let (captured, sign_in) = if managed.is_some() {
-        let catalog = match std::fs::symlink_metadata(source.join("model-catalog.json")) {
-            Ok(_) => vec![(
-                "model-catalog.json".to_owned(),
-                capture(&source.join("model-catalog.json"), INVENTORY_BYTES)?,
-            )],
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => {
-                return Err(format!(
-                    "account model catalog is unreadable: {:?}",
-                    error.kind()
-                ))
-            }
-        };
-        (catalog, None)
+        (capture_model_catalog(source)?, None)
     } else {
         capture_legacy(source, &parsed)?
     };
@@ -182,6 +168,22 @@ pub(crate) fn initialize(requested: &Path, source: &Path) -> Result<String, Stri
     }
     let root = staged.publish()?;
     Ok(serde_json::json!({"schema":"secode.init-profile.v1", "service":root, "outcome":"configured", "provider_calls":0, "next":"grapt code --profile <profile> [repository]"}).to_string())
+}
+
+/// A managed account carries its model catalog when it has one; an absent
+/// catalog is an empty capture, never a substitute.
+fn capture_model_catalog(source: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+    match std::fs::symlink_metadata(source.join("model-catalog.json")) {
+        Ok(_) => Ok(vec![(
+            "model-catalog.json".to_owned(),
+            capture(&source.join("model-catalog.json"), INVENTORY_BYTES)?,
+        )]),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(format!(
+            "account model catalog is unreadable: {:?}",
+            error.kind()
+        )),
+    }
 }
 
 type CapturedLegacy = (Vec<(String, Vec<u8>)>, Option<grapt_login::chatgpt::Tokens>);

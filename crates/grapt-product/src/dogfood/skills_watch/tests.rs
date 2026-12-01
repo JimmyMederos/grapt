@@ -71,7 +71,6 @@ async fn new_edited_and_recreated_skill_folders_invalidate_their_location(
 }
 
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn directories_created_during_registration_remain_watched_after_setup(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let root = Scratch(std::env::temp_dir().join(format!(
@@ -87,40 +86,7 @@ async fn directories_created_during_registration_remain_watched_after_setup(
     let location = LocationRef::new(directory, None)?;
     let watch = Watch::new();
     let selected = location.canonical_id();
-    // Ancestor watches also see unrelated activity. It must not schedule a
-    // re-arm that turns the next catalog read into another invalidation.
-    let signals = Signals::default();
-    lock(&signals.scopes).insert(selected.clone(), (location.clone(), vec![skills.clone()]));
-    signals.observe(Ok(Event::new(EventKind::Create(
-        notify::event::CreateKind::Folder,
-    ))
-    .add_path(root.0.join("unrelated"))));
-    assert!(lock(&signals.dirty).is_empty());
-    assert!(!signals.rewatch.load(Ordering::Acquire));
-    signals.observe(Ok(Event::new(EventKind::Modify(
-        notify::event::ModifyKind::Data(notify::event::DataChange::Content),
-    ))
-    .add_path(skills.join("SKILL.md"))));
-    assert!(lock(&signals.dirty).contains(&selected));
-    assert!(!signals.rewatch.load(Ordering::Acquire));
-    lock(&signals.dirty).clear();
-    signals.observe(Ok(Event::new(EventKind::Modify(
-        notify::event::ModifyKind::Any,
-    ))
-    .add_path(root.0.clone())));
-    assert!(lock(&signals.dirty).is_empty());
-    assert!(!signals.rewatch.load(Ordering::Acquire));
-    signals.observe(Ok(Event::new(EventKind::Modify(
-        notify::event::ModifyKind::Any,
-    ))
-    .add_path(skills.join("SKILL.md"))));
-    assert!(lock(&signals.dirty).contains(&selected));
-    assert!(!signals.rewatch.load(Ordering::Acquire));
-    signals.observe(Ok(Event::new(EventKind::Remove(
-        notify::event::RemoveKind::Folder,
-    ))
-    .add_path(skills.clone())));
-    assert!(signals.rewatch.load(Ordering::Acquire));
+    assert_signal_routing(&root.0, &skills, &location);
     lock(&watch.state).sources.insert(
         selected.clone(),
         (location, BTreeSet::from([skills.clone()])),
@@ -146,17 +112,7 @@ async fn directories_created_during_registration_remain_watched_after_setup(
         );
         // Settle creation events before the independent edit. The registration
         // assertion above cannot be repaired by asynchronous reconciliation.
-        let mut settled = false;
-        for _ in 0..4 {
-            if tokio::time::timeout(Duration::from_millis(600), watch.changed())
-                .await
-                .is_err()
-            {
-                settled = true;
-                break;
-            }
-        }
-        assert!(settled, "registration events did not settle");
+        assert!(settled(&watch).await, "registration events did not settle");
         std::fs::write(child.join("SKILL.md"), "Edited after setup")?;
         let changed = tokio::time::timeout(Duration::from_secs(5), watch.changed()).await?;
         assert!(changed.iter().any(|value| value.canonical_id() == selected));
@@ -189,22 +145,88 @@ async fn directories_created_during_registration_remain_watched_after_setup(
     assert!(lock(&watch.signals.dirty).contains(&other_id));
 
     #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt;
-        let unsupported = skills.join(std::ffi::OsString::from_vec(vec![b'x', 0xff]));
-        match std::fs::create_dir(&unsupported) {
-            Ok(()) => {
-                let error = watch.reconcile(&mut lock(&watch.state), false);
-                assert!(error.is_err_and(|error| error.contains("Unicode watch paths")));
-            }
-            // APFS rejects a non-UTF-8 name before the watcher can encounter it.
-            #[cfg(target_os = "macos")]
-            Err(error) if error.raw_os_error() == Some(92) => {
-                assert!(!unsupported.exists());
-            }
-            Err(error) => return Err(error.into()),
+    assert_non_unicode_paths_refused(&watch, &skills)?;
+    Ok(())
+}
+
+/// Ancestor watches also see unrelated activity. Only events under a
+/// location's skill roots mark it dirty, and only removal of a watched root
+/// schedules a re-arm.
+fn assert_signal_routing(root: &Path, skills: &Path, location: &LocationRef) {
+    let selected = location.canonical_id();
+    let signals = Signals::default();
+    lock(&signals.scopes).insert(
+        selected.clone(),
+        (location.clone(), vec![skills.to_path_buf()]),
+    );
+    // Unrelated activity must not schedule a re-arm that turns the next
+    // catalog read into another invalidation.
+    signals.observe(Ok(Event::new(EventKind::Create(
+        notify::event::CreateKind::Folder,
+    ))
+    .add_path(root.join("unrelated"))));
+    assert!(lock(&signals.dirty).is_empty());
+    assert!(!signals.rewatch.load(Ordering::Acquire));
+    signals.observe(Ok(Event::new(EventKind::Modify(
+        notify::event::ModifyKind::Data(notify::event::DataChange::Content),
+    ))
+    .add_path(skills.join("SKILL.md"))));
+    assert!(lock(&signals.dirty).contains(&selected));
+    assert!(!signals.rewatch.load(Ordering::Acquire));
+    lock(&signals.dirty).clear();
+    signals.observe(Ok(Event::new(EventKind::Modify(
+        notify::event::ModifyKind::Any,
+    ))
+    .add_path(root.to_path_buf())));
+    assert!(lock(&signals.dirty).is_empty());
+    assert!(!signals.rewatch.load(Ordering::Acquire));
+    signals.observe(Ok(Event::new(EventKind::Modify(
+        notify::event::ModifyKind::Any,
+    ))
+    .add_path(skills.join("SKILL.md"))));
+    assert!(lock(&signals.dirty).contains(&selected));
+    assert!(!signals.rewatch.load(Ordering::Acquire));
+    signals.observe(Ok(Event::new(EventKind::Remove(
+        notify::event::RemoveKind::Folder,
+    ))
+    .add_path(skills.to_path_buf())));
+    assert!(signals.rewatch.load(Ordering::Acquire));
+}
+
+/// Wait until the watch reports nothing for one quiet interval.
+async fn settled(watch: &Watch) -> bool {
+    for _ in 0..4 {
+        if tokio::time::timeout(Duration::from_millis(600), watch.changed())
+            .await
+            .is_err()
+        {
+            return true;
         }
-        assert!(!lock(&watch.state).registered.contains(&unsupported));
     }
+    false
+}
+
+/// A non-Unicode directory under a watched root refuses reconciliation and
+/// is never registered.
+#[cfg(unix)]
+fn assert_non_unicode_paths_refused(
+    watch: &Watch,
+    skills: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::ffi::OsStringExt;
+    let unsupported = skills.join(std::ffi::OsString::from_vec(vec![b'x', 0xff]));
+    match std::fs::create_dir(&unsupported) {
+        Ok(()) => {
+            let error = watch.reconcile(&mut lock(&watch.state), false);
+            assert!(error.is_err_and(|error| error.contains("Unicode watch paths")));
+        }
+        // APFS rejects a non-UTF-8 name before the watcher can encounter it.
+        #[cfg(target_os = "macos")]
+        Err(error) if error.raw_os_error() == Some(92) => {
+            assert!(!unsupported.exists());
+        }
+        Err(error) => return Err(error.into()),
+    }
+    assert!(!lock(&watch.state).registered.contains(&unsupported));
     Ok(())
 }

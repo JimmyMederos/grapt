@@ -53,9 +53,63 @@ fn listing(bytes: &[u8], now: i64) -> Result<(Vec<u8>, String), String> {
     Ok((bytes, model))
 }
 
+/// The connection a ChatGPT sign-in installs: the named target, else the one
+/// existing ChatGPT connection, else a new `chatgpt` identity.
+fn chatgpt_identity(
+    records: &Connections,
+    target: Option<DtoString>,
+) -> Result<ProviderId, String> {
+    if let Some(target) = target {
+        return ProviderId::new(target.into_string())
+            .ok_or_else(|| "invalid ChatGPT connection identity".into());
+    }
+    let mut existing = records
+        .connections
+        .iter()
+        .filter(|record| record.family == Family::ChatgptCodex);
+    let selected = existing.next().map(|record| record.id.clone());
+    if existing.next().is_some() {
+        return Err("multiple ChatGPT connections exist; select one with --id".into());
+    }
+    selected
+        .or_else(|| ProviderId::new("chatgpt"))
+        .ok_or_else(|| "invalid ChatGPT connection identity".into())
+}
+
+/// Make `model` the default for a first connection, or replace a default on
+/// this connection that the new listing no longer offers.
+fn select_default_model(
+    records: &mut Connections,
+    id: &ProviderId,
+    listing: &[u8],
+    model: String,
+) -> Result<(), String> {
+    if records.connections.len() == 1 && records.default_model.is_none() {
+        records.default_model = Some(DefaultModel {
+            provider: id.clone(),
+            model: ModelId::new(&model).ok_or("invalid default model")?,
+            variant: None,
+        });
+    } else if let Some(selected) = records
+        .default_model
+        .as_mut()
+        .filter(|selected| selected.provider == *id)
+    {
+        let listing: serde_json::Value =
+            serde_json::from_slice(listing).map_err(|_| "invalid ChatGPT model list")?;
+        if !listing["models"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row["slug"].as_str() == Some(selected.model.as_str()))
+        }) {
+            selected.model = ModelId::new(model).ok_or("invalid replacement model")?;
+            selected.variant = None;
+        }
+    }
+    Ok(())
+}
+
 impl ConnectionSetup {
     #[allow(clippy::too_many_arguments)]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(super) fn install_oauth(
         &self,
         before: Option<Connections>,
@@ -80,21 +134,7 @@ impl ConnectionSetup {
         let mut records = current
             .clone()
             .ok_or("connection metadata must be initialized before connecting")?;
-        let id = if let Some(target) = target {
-            ProviderId::new(target.into_string()).ok_or("invalid ChatGPT connection identity")?
-        } else {
-            let mut existing = records
-                .connections
-                .iter()
-                .filter(|record| record.family == Family::ChatgptCodex);
-            let selected = existing.next().map(|record| record.id.clone());
-            if existing.next().is_some() {
-                return Err("multiple ChatGPT connections exist; select one with --id".into());
-            }
-            selected
-                .or_else(|| ProviderId::new("chatgpt"))
-                .ok_or("invalid ChatGPT connection identity")?
-        };
+        let id = chatgpt_identity(&records, target)?;
         let existing = records.connections.iter().find(|record| record.id == id);
         if existing.is_some_and(|record| {
             record.family != Family::ChatgptCodex
@@ -151,27 +191,7 @@ impl ConnectionSetup {
         } else {
             records.connections.push(connection);
         }
-        if records.connections.len() == 1 && records.default_model.is_none() {
-            records.default_model = Some(DefaultModel {
-                provider: id.clone(),
-                model: ModelId::new(&model).ok_or("invalid default model")?,
-                variant: None,
-            });
-        } else if let Some(selected) = records
-            .default_model
-            .as_mut()
-            .filter(|selected| selected.provider == id)
-        {
-            let listing: serde_json::Value =
-                serde_json::from_slice(&listing).map_err(|_| "invalid ChatGPT model list")?;
-            if !listing["models"].as_array().is_some_and(|rows| {
-                rows.iter()
-                    .any(|row| row["slug"].as_str() == Some(selected.model.as_str()))
-            }) {
-                selected.model = ModelId::new(model).ok_or("invalid replacement model")?;
-                selected.variant = None;
-            }
-        }
+        select_default_model(&mut records, &id, &listing, model)?;
         let approval = grapt_platform::profile_configuration::ConnectionChange::prepare(
             &self.root,
             current.as_ref(),

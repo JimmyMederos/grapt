@@ -45,8 +45,188 @@ pub(crate) struct McpSnapshot {
 pub(crate) const PROJECT_LOCAL_BLOCKED: &str =
     "MCP servers from project config require approval; use /mcp approve <server> or add them to your user config";
 
+/// Each declared server's fields, the origin of the document that declared
+/// it, and that document's index.
+type RawDeclarations = BTreeMap<
+    String,
+    (
+        serde_json::Map<String, Value>,
+        grapt_plugin::PluginOrigin,
+        usize,
+    ),
+>;
+
+/// Read one document's `mcp` node into `declarations`, layering its global
+/// timeouts over `global`.
+fn read_document(
+    document: &super::catalog_config::CatalogDocument,
+    index: usize,
+    declarations: &mut RawDeclarations,
+    global: &mut McpTimeouts,
+) -> Result<(), String> {
+    let Some(config) = document.value.get("mcp") else {
+        return Ok(());
+    };
+    let config = config_json(config.value())?;
+    let config = config
+        .as_object()
+        .ok_or_else(|| "MCP declarations must be an object".to_owned())?;
+    let Some(servers) = server_map(config, global)? else {
+        return Ok(());
+    };
+    for (name, value) in servers {
+        if name.is_empty() || name.len() > 1024 {
+            return Err("MCP server name is invalid".to_owned());
+        }
+        let fields = value
+            .as_object()
+            .ok_or_else(|| "MCP server declaration must be an object".to_owned())?;
+        // A LATER DOCUMENT REPLACES THE WHOLE DECLARATION, it does not
+        // merge into it. The oracle does `runtime.set(name, {...server})`
+        // (mcp/index.ts:235-238): only the GLOBAL timeout phases are
+        // merged, and then only under that one selected server.
+        //
+        // Merging per key, which this did, is not a smaller difference
+        // than it sounds. A server declared in a user document with an
+        // `environment` and a `cwd`, then REDECLARED in a project
+        // document with only a `command`, kept the first document's
+        // environment and directory: a replacement declaration silently
+        // carrying the credentials and working directory it was
+        // written to replace.
+        declarations.insert(name.clone(), (fields.clone(), document.origin, index));
+        if declarations.len() > 256 {
+            return Err("MCP catalog exceeds 256 servers".to_owned());
+        }
+    }
+    Ok(())
+}
+
+/// The server map an `mcp` node declares, or `None` when the documented shape
+/// carries no `servers`.
+fn server_map<'c>(
+    config: &'c serde_json::Map<String, Value>,
+    global: &mut McpTimeouts,
+) -> Result<Option<&'c serde_json::Map<String, Value>>, String> {
+    // WHICH SHAPE IS THIS `mcp` NODE?
+    //
+    // The frozen contract (the oracle's `mcp.ts`) is
+    // `mcp: { timeout?, servers? }`. This product read `mcp` as the
+    // server map DIRECTLY, so a config written to the documented shape
+    // was taken as two servers named `servers` and `timeout`, both
+    // failing for declaring no type -- following the documentation
+    // produced an error blaming the user's server names.
+    //
+    // THE RULE READS THE VALUE, NOT JUST THE KEY. Keying on presence
+    // alone left the ambiguous case unreachable: a flat server called
+    // `servers` also made the key present, so it silently took the
+    // nested path and the guard written for it could never fire. A
+    // server declaration names its `type`; a server MAP does not.
+    // That is the discriminator, and the one genuinely ambiguous
+    // arrangement is refused below naming where to move it.
+    let servers_value = config.get("servers");
+    // A DECLARATION'S `type` IS A STRING; A SERVER MAP'S `type` ENTRY
+    // IS A DECLARATION OBJECT. Testing for the KEY alone reserved the
+    // name: `servers: { type: { type: "local", ... } }` is a perfectly
+    // valid server called `type` -- the frozen `Schema.Record` admits
+    // any name -- and it was refused as though `servers` were itself a
+    // declaration.
+    let servers_is_a_declaration = servers_value
+        .and_then(Value::as_object)
+        .and_then(|fields| fields.get("type"))
+        .is_some_and(Value::is_string);
+    if servers_is_a_declaration {
+        return Err(
+            "`servers` names a server declaration here, but at the top of `mcp` it is the documented map of servers. Move that declaration to `mcp.servers.servers`, or rename it."
+                .to_owned(),
+        );
+    }
+    let oracle_shape = servers_value.is_some() || config.contains_key("timeout");
+    if oracle_shape {
+        for key in config.keys() {
+            if key != "servers" && key != "timeout" {
+                return Err(format!(
+                    "the MCP configuration declares `servers` or `timeout`, so it is read in the documented shape `mcp: {{ servers, timeout }}`; move `{key}` under `mcp.servers`"
+                ));
+            }
+        }
+        if let Some(fields) = config.get("timeout") {
+            *global = McpTimeouts::layer(*global, fields, "the global MCP")?;
+        }
+    }
+    let servers = if oracle_shape {
+        match servers_value {
+            Some(value) => value.as_object().ok_or_else(|| {
+                "MCP `servers` must be an object of server declarations".to_owned()
+            })?,
+            None => return Ok(None),
+        }
+    } else {
+        config
+    };
+    Ok(Some(servers))
+}
+
+/// Declarations admitted so far, with the document scope, code-mode and
+/// project-blocked state of each.
+#[derive(Default)]
+struct Admitted {
+    declared: BTreeMap<String, super::mcp::Declaration>,
+    scope: BTreeMap<String, ConfigScope>,
+    codemode_servers: std::collections::BTreeSet<String>,
+    blocked: Vec<String>,
+}
+
+impl Admitted {
+    fn admit(
+        &mut self,
+        location: &str,
+        name: String,
+        fields: &serde_json::Map<String, Value>,
+        origin: grapt_plugin::PluginOrigin,
+        approved: bool,
+        global: McpTimeouts,
+    ) -> Result<(), String> {
+        let flag = |key: &str| -> Result<Option<bool>, String> {
+            fields
+                .get(key)
+                .map(|value| {
+                    value
+                        .as_bool()
+                        .ok_or_else(|| format!("MCP {key} must be boolean"))
+                })
+                .transpose()
+        };
+        let disabled = flag("disabled")?.unwrap_or(false) || flag("enabled")? == Some(false);
+        if disabled {
+            self.scope.insert(name.clone(), scope_of(origin));
+            self.declared
+                .insert(name, super::mcp::Declaration::Disabled);
+            return Ok(());
+        }
+        let declaration =
+            grapt_mcp::host::declaration::configured_declaration(location, &name, fields, global)?;
+        // Validated like any other, then not started when a project
+        // declared it: a malformed one still refuses.
+        if !matches!(declaration, super::mcp::Declaration::Disabled)
+            && !super::catalog_config::user_owned(origin)
+            && !approved
+        {
+            self.codemode_servers.remove(&name);
+            self.blocked.push(name);
+            return Ok(());
+        }
+        // Keep initial MCP schemas behind the fixed discovery shell.
+        // An explicit false retains the user's direct-tool opt-out.
+        if flag("codemode")?.unwrap_or(true) {
+            self.codemode_servers.insert(name.clone());
+        }
+        self.scope.insert(name.clone(), scope_of(origin));
+        self.declared.insert(name, declaration);
+        Ok(())
+    }
+}
+
 impl McpSnapshot {
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(in crate::dogfood) fn read(
         sources: &CatalogSources,
         location: &str,
@@ -55,114 +235,15 @@ impl McpSnapshot {
         // Each declaration keeps the document that made it, so a refusal names
         // that document: the one a user must edit, not merely the first one
         // that mentions MCP.
-        let mut declarations: BTreeMap<
-            String,
-            (
-                serde_json::Map<String, Value>,
-                grapt_plugin::PluginOrigin,
-                usize,
-            ),
-        > = BTreeMap::new();
+        let mut declarations = RawDeclarations::new();
         // Global phase budgets, later documents overriding earlier ones, exactly
         // as the oracle's `Object.assign` over its document list does.
         let mut global = McpTimeouts::default();
         for (index, document) in sources.documents.iter().enumerate() {
-            let mut read_document = || -> Result<(), String> {
-                let Some(config) = document.value.get("mcp") else {
-                    return Ok(());
-                };
-                let config = config_json(config.value())?;
-                let config = config
-                    .as_object()
-                    .ok_or_else(|| "MCP declarations must be an object".to_owned())?;
-                // WHICH SHAPE IS THIS `mcp` NODE?
-                //
-                // The frozen contract (the oracle's `mcp.ts`) is
-                // `mcp: { timeout?, servers? }`. This product read `mcp` as the
-                // server map DIRECTLY, so a config written to the documented shape
-                // was taken as two servers named `servers` and `timeout`, both
-                // failing for declaring no type -- following the documentation
-                // produced an error blaming the user's server names.
-                //
-                // THE RULE READS THE VALUE, NOT JUST THE KEY. Keying on presence
-                // alone left the ambiguous case unreachable: a flat server called
-                // `servers` also made the key present, so it silently took the
-                // nested path and the guard written for it could never fire. A
-                // server declaration names its `type`; a server MAP does not.
-                // That is the discriminator, and the one genuinely ambiguous
-                // arrangement is refused below naming where to move it.
-                let servers_value = config.get("servers");
-                // A DECLARATION'S `type` IS A STRING; A SERVER MAP'S `type` ENTRY
-                // IS A DECLARATION OBJECT. Testing for the KEY alone reserved the
-                // name: `servers: { type: { type: "local", ... } }` is a perfectly
-                // valid server called `type` -- the frozen `Schema.Record` admits
-                // any name -- and it was refused as though `servers` were itself a
-                // declaration.
-                let servers_is_a_declaration = servers_value
-                    .and_then(Value::as_object)
-                    .and_then(|fields| fields.get("type"))
-                    .is_some_and(Value::is_string);
-                if servers_is_a_declaration {
-                    return Err(
-                    "`servers` names a server declaration here, but at the top of `mcp` it is the documented map of servers. Move that declaration to `mcp.servers.servers`, or rename it."
-                        .to_owned(),
-                );
-                }
-                let oracle_shape = servers_value.is_some() || config.contains_key("timeout");
-                if oracle_shape {
-                    for key in config.keys() {
-                        if key != "servers" && key != "timeout" {
-                            return Err(format!(
-                            "the MCP configuration declares `servers` or `timeout`, so it is read in the documented shape `mcp: {{ servers, timeout }}`; move `{key}` under `mcp.servers`"
-                        ));
-                        }
-                    }
-                    if let Some(fields) = config.get("timeout") {
-                        global = McpTimeouts::layer(global, fields, "the global MCP")?;
-                    }
-                }
-                let servers = if oracle_shape {
-                    match servers_value {
-                        Some(value) => value.as_object().ok_or_else(|| {
-                            "MCP `servers` must be an object of server declarations".to_owned()
-                        })?,
-                        None => return Ok(()),
-                    }
-                } else {
-                    config
-                };
-                for (name, value) in servers {
-                    if name.is_empty() || name.len() > 1024 {
-                        return Err("MCP server name is invalid".to_owned());
-                    }
-                    let fields = value
-                        .as_object()
-                        .ok_or_else(|| "MCP server declaration must be an object".to_owned())?;
-                    // A LATER DOCUMENT REPLACES THE WHOLE DECLARATION, it does not
-                    // merge into it. The oracle does `runtime.set(name, {...server})`
-                    // (mcp/index.ts:235-238): only the GLOBAL timeout phases are
-                    // merged, and then only under that one selected server.
-                    //
-                    // Merging per key, which this did, is not a smaller difference
-                    // than it sounds. A server declared in a user document with an
-                    // `environment` and a `cwd`, then REDECLARED in a project
-                    // document with only a `command`, kept the first document's
-                    // environment and directory: a replacement declaration silently
-                    // carrying the credentials and working directory it was
-                    // written to replace.
-                    declarations.insert(name.clone(), (fields.clone(), document.origin, index));
-                    if declarations.len() > 256 {
-                        return Err("MCP catalog exceeds 256 servers".to_owned());
-                    }
-                }
-                Ok(())
-            };
-            read_document().map_err(|reason| document.refusal(&reason))?;
+            read_document(document, index, &mut declarations, &mut global)
+                .map_err(|reason| document.refusal(&reason))?;
         }
-        let mut declared = BTreeMap::new();
-        let mut scope = BTreeMap::new();
-        let mut codemode_servers = std::collections::BTreeSet::new();
-        let mut blocked = Vec::new();
+        let mut admitted = Admitted::default();
         let approvals = project_approval::Approvals::read(sources, location)?;
         let mut project_servers = BTreeMap::new();
         for (name, (mut fields, origin, index)) in declarations {
@@ -185,49 +266,16 @@ impl McpSnapshot {
             } else {
                 false
             };
-            let mut declare = || -> Result<(), String> {
-                let name = name.clone();
-                let flag = |key: &str| -> Result<Option<bool>, String> {
-                    fields
-                        .get(key)
-                        .map(|value| {
-                            value
-                                .as_bool()
-                                .ok_or_else(|| format!("MCP {key} must be boolean"))
-                        })
-                        .transpose()
-                };
-                let disabled =
-                    flag("disabled")?.unwrap_or(false) || flag("enabled")? == Some(false);
-                if disabled {
-                    scope.insert(name.clone(), scope_of(origin));
-                    declared.insert(name, super::mcp::Declaration::Disabled);
-                    return Ok(());
-                }
-                let declaration = grapt_mcp::host::declaration::configured_declaration(
-                    location, &name, &fields, global,
-                )?;
-                // Validated like any other, then not started when a project
-                // declared it: a malformed one still refuses.
-                if !matches!(declaration, super::mcp::Declaration::Disabled)
-                    && !super::catalog_config::user_owned(origin)
-                    && !approved
-                {
-                    codemode_servers.remove(&name);
-                    blocked.push(name);
-                    return Ok(());
-                }
-                // Keep initial MCP schemas behind the fixed discovery shell.
-                // An explicit false retains the user's direct-tool opt-out.
-                if flag("codemode")?.unwrap_or(true) {
-                    codemode_servers.insert(name.clone());
-                }
-                scope.insert(name.clone(), scope_of(origin));
-                declared.insert(name, declaration);
-                Ok(())
-            };
-            declare().map_err(|reason| sources.documents[index].refusal(&reason))?;
+            admitted
+                .admit(location, name, &fields, origin, approved, global)
+                .map_err(|reason| sources.documents[index].refusal(&reason))?;
         }
+        let Admitted {
+            declared,
+            scope,
+            codemode_servers,
+            blocked,
+        } = admitted;
         Ok(Self {
             roots,
             declared,

@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 
 use super::authority::Authorized;
 use super::{IntegrationMethod, ProductPluginHost};
+use crate::dogfood::ServerApplication;
 
 const MAX_ATTEMPTS: usize = 32;
 const ATTEMPT_LIFETIME_MS: i64 = 10 * 60 * 1_000;
@@ -90,7 +91,7 @@ fn bounded_error(error: impl std::fmt::Display) -> String {
     value
 }
 
-fn now(application: &super::super::ServerApplication) -> i64 {
+fn now(application: &ServerApplication) -> i64 {
     application.clock.now().as_millis()
 }
 
@@ -106,7 +107,7 @@ fn expiry(created: i64, requested: Option<i64>) -> Result<i64, String> {
         .unwrap_or(default))
 }
 
-fn mint(application: &super::super::ServerApplication, prefix: &str) -> String {
+fn mint(application: &ServerApplication, prefix: &str) -> String {
     format!("{prefix}_{}", application.ids.mint().as_str())
 }
 
@@ -142,6 +143,94 @@ fn attempt_id<'a>(payload: &'a Value, operation: &str) -> Result<&'a str, String
         .ok_or_else(|| format!("{operation} requires attemptID"))
 }
 
+/// The plugin and authorize callback of a registered OAuth method.
+fn oauth_method(
+    application: &ServerApplication,
+    integration_id: &str,
+    method_id: &str,
+) -> Result<(String, u64), String> {
+    application
+        .plugins
+        .integration_registry()?
+        .methods
+        .iter()
+        .find_map(|method| match method {
+            IntegrationMethod::Oauth {
+                integration_id: held_integration,
+                method_id: held_method,
+                plugin_id,
+                authorize,
+            } if held_integration == integration_id && held_method == method_id => {
+                Some((plugin_id.clone(), *authorize))
+            }
+            _ => None,
+        })
+        .ok_or_else(|| format!("OAuth method not found: {integration_id}/{method_id}"))
+}
+
+/// The argv of a registered command method.
+fn command_method(
+    application: &ServerApplication,
+    integration_id: &str,
+    method_id: &str,
+) -> Result<Vec<String>, String> {
+    application
+        .plugins
+        .integration_registry()?
+        .methods
+        .iter()
+        .find_map(|method| match method {
+            IntegrationMethod::Command {
+                integration_id: held_integration,
+                method_id: held_method,
+                command,
+            } if held_integration == integration_id && held_method == method_id => {
+                Some(command.clone())
+            }
+            _ => None,
+        })
+        .ok_or_else(|| format!("Command method not found: {integration_id}/{method_id}"))
+}
+
+/// The OAuth authorize inputs, refused above the input bound.
+fn bounded_inputs(payload: &Value) -> Result<Value, String> {
+    let inputs = payload.get("inputs").cloned().unwrap_or_else(|| json!({}));
+    if serde_json::to_vec(&inputs)
+        .map_err(|_| "OAuth inputs could not be encoded".to_owned())?
+        .len()
+        > MAX_INPUT_BYTES
+    {
+        return Err(format!(
+            "OAuth inputs exceed the {MAX_INPUT_BYTES}-byte bound"
+        ));
+    }
+    Ok(inputs)
+}
+
+/// Store a command's credential as a key owned by the requesting plugin.
+fn store_command_credential(
+    application: &ServerApplication,
+    owner: &str,
+    integration: String,
+    label: String,
+    credential: &str,
+) -> Result<(), String> {
+    IntegrationCredentialAuthority::new()
+        .connect_key(
+            application.lock_inbox().store_mut(),
+            IntegrationCredentialOwner {
+                plugin: owner,
+                now_ms: now(application),
+            },
+            mint(application, "crd"),
+            integration,
+            label,
+            Secret::new(credential.to_owned()),
+        )
+        .map(|_| ())
+        .map_err(bounded_error)
+}
+
 fn owned_by<'a>(
     attempt: Option<&'a mut OauthAttempt>,
     context: &PluginHostContext,
@@ -174,7 +263,7 @@ impl ProductPluginHost {
     pub(crate) fn integration_credentials(
         &self,
         operation: HostOperation,
-        application: &super::super::ServerApplication,
+        application: &ServerApplication,
         authorized: &Authorized<'_>,
         payload: &Value,
     ) -> Result<Value, String> {
@@ -252,7 +341,7 @@ impl ProductPluginHost {
         &self,
         context: &PluginHostContext,
         operation: HostOperation,
-        application: &super::super::ServerApplication,
+        application: &ServerApplication,
         authorized: &Authorized<'_>,
         payload: &Value,
     ) -> Result<Value, String> {
@@ -282,43 +371,17 @@ impl ProductPluginHost {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn oauth_connect(
         &self,
         context: &PluginHostContext,
-        application: &super::super::ServerApplication,
+        application: &ServerApplication,
         authorized: &Authorized<'_>,
         payload: &Value,
     ) -> Result<Value, String> {
         let call = authorized.call()?;
         let (integration_id, method_id) = coordinates(payload)?;
-        let (method_owner, authorize) = application
-            .plugins
-            .integration_registry()?
-            .methods
-            .iter()
-            .find_map(|method| match method {
-                IntegrationMethod::Oauth {
-                    integration_id: held_integration,
-                    method_id: held_method,
-                    plugin_id,
-                    authorize,
-                } if held_integration == integration_id && held_method == method_id => {
-                    Some((plugin_id.clone(), *authorize))
-                }
-                _ => None,
-            })
-            .ok_or_else(|| format!("OAuth method not found: {integration_id}/{method_id}"))?;
-        let inputs = payload.get("inputs").cloned().unwrap_or_else(|| json!({}));
-        if serde_json::to_vec(&inputs)
-            .map_err(|_| "OAuth inputs could not be encoded".to_owned())?
-            .len()
-            > MAX_INPUT_BYTES
-        {
-            return Err(format!(
-                "OAuth inputs exceed the {MAX_INPUT_BYTES}-byte bound"
-            ));
-        }
+        let (method_owner, authorize) = oauth_method(application, integration_id, method_id)?;
+        let inputs = bounded_inputs(payload)?;
         if lock(&self.integration.oauth).len() >= MAX_ATTEMPTS {
             return Err(format!(
                 "OAuth attempts exceed the {MAX_ATTEMPTS}-attempt bound"
@@ -400,7 +463,7 @@ impl ProductPluginHost {
     fn oauth_complete(
         &self,
         context: &PluginHostContext,
-        application: &super::super::ServerApplication,
+        application: &ServerApplication,
         authorized: &Authorized<'_>,
         payload: &Value,
     ) -> Result<Value, String> {
@@ -467,7 +530,7 @@ impl ProductPluginHost {
 
     fn persist_oauth(
         &self,
-        application: &super::super::ServerApplication,
+        application: &ServerApplication,
         attempt: &OauthAttempt,
         credential: Value,
     ) -> Result<(), String> {
@@ -500,7 +563,7 @@ impl ProductPluginHost {
     fn oauth_status(
         &self,
         context: &PluginHostContext,
-        application: &super::super::ServerApplication,
+        application: &ServerApplication,
         authorized: &Authorized<'_>,
         payload: &Value,
     ) -> Result<Value, String> {
@@ -537,7 +600,7 @@ impl ProductPluginHost {
         &self,
         context: &PluginHostContext,
         operation: HostOperation,
-        application: &super::super::ServerApplication,
+        application: &ServerApplication,
         authorized: &Authorized<'_>,
         payload: &Value,
     ) -> Result<Value, String> {
@@ -600,11 +663,10 @@ impl ProductPluginHost {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn command_connect(
         &self,
         context: &PluginHostContext,
-        application: &super::super::ServerApplication,
+        application: &ServerApplication,
         authorized: &Authorized<'_>,
         payload: &Value,
     ) -> Result<Value, String> {
@@ -614,22 +676,7 @@ impl ProductPluginHost {
                 .to_owned()
         })?;
         let (integration_id, method_id) = coordinates(payload)?;
-        let argv = application
-            .plugins
-            .integration_registry()?
-            .methods
-            .iter()
-            .find_map(|method| match method {
-                IntegrationMethod::Command {
-                    integration_id: held_integration,
-                    method_id: held_method,
-                    command,
-                } if held_integration == integration_id && held_method == method_id => {
-                    Some(command.clone())
-                }
-                _ => None,
-            })
-            .ok_or_else(|| format!("Command method not found: {integration_id}/{method_id}"))?;
+        let argv = command_method(application, integration_id, method_id)?;
         let created = now(application);
         let expires = expiry(created, None)?;
         let attempt_id = mint(application, "command");
@@ -678,21 +725,13 @@ impl ProductPluginHost {
                     if credential.is_empty() || credential.len() > MAX_CREDENTIAL_BYTES {
                         return Err("integration command returned no bounded credential".to_owned());
                     }
-                    let result = IntegrationCredentialAuthority::new()
-                        .connect_key(
-                            application.lock_inbox().store_mut(),
-                            IntegrationCredentialOwner {
-                                plugin: &owner,
-                                now_ms: now(&application),
-                            },
-                            mint(&application, "crd"),
-                            integration,
-                            attempt_label,
-                            Secret::new(credential.to_owned()),
-                        )
-                        .map(|_| ())
-                        .map_err(bounded_error);
-                    result
+                    store_command_credential(
+                        &application,
+                        &owner,
+                        integration,
+                        attempt_label,
+                        credential,
+                    )
                 })
                 .await;
             let mut attempts = lock(&attempts);

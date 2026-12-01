@@ -29,17 +29,8 @@ fn write(path: &Path, bytes: &[u8]) {
     std::fs::write(path, bytes).unwrap_or_else(|error| panic!("fixture file: {error}"));
 }
 
-#[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn retained_catalogs_fold_real_sources_and_never_hide_corruption_as_empty() {
-    let root = std::env::temp_dir().join(format!("grapt-retained-catalogs-{}", std::process::id()));
-    if root.exists() {
-        std::fs::remove_dir_all(&root).unwrap_or_else(|error| panic!("fixture reset: {error}"));
-    }
-    let project = root.join("project");
-    let nested = project.join("nested");
-    std::fs::create_dir_all(&nested).unwrap_or_else(|error| panic!("fixture project: {error}"));
+/// Global and project documents, command files and one project skill.
+fn write_sources(root: &Path, project: &Path) {
     write(
         &root.join("config/grapt.json"),
         br#"{"commands":{"review":{"template":"global"},"context":{"template":"user context"},"fork":{"template":"user fork template"},"sandbox":{"template":"user sandbox template"}}}"#,
@@ -59,13 +50,17 @@ fn retained_catalogs_fold_real_sources_and_never_hide_corruption_as_empty() {
         b"---\ndescription: project file\nmodel: openai/gpt-5.6\n---\nproject markdown\n",
     );
     write(&project.join(".grapt/skills/sample/SKILL.md"), b"---\nname: Sample skill\ndescription: |\n  Two lines\n  retained\nmetadata:\n  grapt/slash: 'false'\n  grapt/autoinvoke: true\n---\nSkill\tbody\n");
-    let sources = CatalogSources::read(&nested, CatalogEnvironment::isolated(&root))
-        .unwrap_or_else(|error| panic!("source capture: {error}"));
-    let project_text = project
-        .to_str()
-        .unwrap_or_else(|| panic!("fixture path UTF-8"));
-    let commands =
-        commands(&sources, project_text).unwrap_or_else(|error| panic!("command fold: {error}"));
+}
+
+fn named<'r>(rows: &'r [Value], key: &str, name: &str, absent: &str) -> &'r Value {
+    rows.iter()
+        .find(|row| row[key] == name)
+        .unwrap_or_else(|| panic!("{absent}"))
+}
+
+/// Configured commands keep their scope prefix, never shadow a built-in, and
+/// the project markdown wins over every other review source.
+fn assert_command_fold(commands: &[Value], project_text: &str) {
     assert!(commands
         .iter()
         .any(|row| row["name"] == "user:context" && row["template"] == "user context"));
@@ -87,10 +82,7 @@ fn retained_catalogs_fold_real_sources_and_never_hide_corruption_as_empty() {
     }
     assert!(!commands.iter().any(|row| row["name"] == "fork"));
     assert!(!commands.iter().any(|row| row["name"] == "sandbox"));
-    let review = commands
-        .iter()
-        .find(|item| item["name"] == "project:review")
-        .unwrap_or_else(|| panic!("review absent"));
+    let review = named(commands, "name", "project:review", "review absent");
     assert_eq!(
         review["template"], "project markdown",
         "catalog source precedence changed"
@@ -100,27 +92,20 @@ fn retained_catalogs_fold_real_sources_and_never_hide_corruption_as_empty() {
         review["model"],
         json!({"id":"gpt-5.6","providerID":"openai"})
     );
-    let builtin = commands
-        .iter()
-        .find(|item| item["name"] == "review")
-        .unwrap_or_else(|| panic!("built-in review absent"));
+    let builtin = named(commands, "name", "review", "built-in review absent");
     assert_ne!(
         builtin["template"], review["template"],
         "repository shadowed built-in review"
     );
-    let user = commands
-        .iter()
-        .find(|item| item["name"] == "user:review")
-        .unwrap_or_else(|| panic!("user collision absent"));
+    let user = named(commands, "name", "user:review", "user collision absent");
     assert_eq!(user["template"], "global markdown");
-    let init = commands
-        .iter()
-        .find(|item| item["name"] == "init")
-        .unwrap_or_else(|| panic!("init absent"));
+    let init = named(commands, "name", "init", "init absent");
     assert!(init["template"]
         .as_str()
         .is_some_and(|text| text.contains(project_text)));
-    let skills = skills(&sources, &nested).unwrap_or_else(|error| panic!("skill fold: {error}"));
+}
+
+fn assert_skill_fold(root: &Path, skills: &[Value]) {
     // The scratch lease may place this temp root below the machine's home, and
     // CatalogSources::read walks every ancestor for `.claude`/`.agents` skill
     // sources, so the machine's own global skills (a user-global
@@ -140,20 +125,16 @@ fn retained_catalogs_fold_real_sources_and_never_hide_corruption_as_empty() {
         baseline.len() + 1,
         "fixture skill is not exactly one entry beyond the machine's own sources"
     );
-    let sample = skills
-        .iter()
-        .find(|item| item["id"] == "sample")
-        .unwrap_or_else(|| panic!("sample skill absent"));
+    let sample = named(skills, "id", "sample", "sample skill absent");
     assert_eq!(sample["id"], "sample");
     assert_eq!(sample["content"], "Skill\tbody\n");
     assert_eq!(sample["slash"], false);
     assert_eq!(sample["autoinvoke"], true);
-    let references = references(&sources).unwrap_or_else(|error| panic!("reference fold: {error}"));
+}
+
+fn assert_reference_fold(references: &[Value], project: &Path) {
     assert_eq!(references.len(), 2);
-    let local = references
-        .iter()
-        .find(|item| item["name"] == "local-docs")
-        .unwrap_or_else(|| panic!("local reference absent"));
+    let local = named(references, "name", "local-docs", "local reference absent");
     assert_eq!(
         Path::new(
             local["path"]
@@ -162,14 +143,35 @@ fn retained_catalogs_fold_real_sources_and_never_hide_corruption_as_empty() {
         ),
         project.join("./docs")
     );
-    let remote = references
-        .iter()
-        .find(|item| item["name"] == "effect")
-        .unwrap_or_else(|| panic!("remote reference absent"));
+    let remote = named(references, "name", "effect", "remote reference absent");
     assert_eq!(remote["source"]["branch"], "review/base");
     assert!(remote["path"]
         .as_str()
         .is_some_and(|path| path.ends_with("effect-smol@review%2Fbase")));
+}
+
+#[test]
+fn retained_catalogs_fold_real_sources_and_never_hide_corruption_as_empty() {
+    let root = std::env::temp_dir().join(format!("grapt-retained-catalogs-{}", std::process::id()));
+    if root.exists() {
+        std::fs::remove_dir_all(&root).unwrap_or_else(|error| panic!("fixture reset: {error}"));
+    }
+    let project = root.join("project");
+    let nested = project.join("nested");
+    std::fs::create_dir_all(&nested).unwrap_or_else(|error| panic!("fixture project: {error}"));
+    write_sources(&root, &project);
+    let sources = CatalogSources::read(&nested, CatalogEnvironment::isolated(&root))
+        .unwrap_or_else(|error| panic!("source capture: {error}"));
+    let project_text = project
+        .to_str()
+        .unwrap_or_else(|| panic!("fixture path UTF-8"));
+    let commands =
+        commands(&sources, project_text).unwrap_or_else(|error| panic!("command fold: {error}"));
+    assert_command_fold(&commands, project_text);
+    let skills = skills(&sources, &nested).unwrap_or_else(|error| panic!("skill fold: {error}"));
+    assert_skill_fold(&root, &skills);
+    let references = references(&sources).unwrap_or_else(|error| panic!("reference fold: {error}"));
+    assert_reference_fold(&references, &project);
     // Preserve typed wire shapes as well as the projection values.
     let location =
         json!({"directory":project_text,"project":{"id":"prj_catalog","directory":project_text}});

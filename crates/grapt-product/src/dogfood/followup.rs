@@ -64,7 +64,6 @@ fn response(child: &SessionId, receipt: &FollowupReceipt) -> Result<Vec<u8>, Str
     serde_json::to_vec(&value).map_err(|error| error.to_string())
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn submit(
     app: &Arc<ServerApplication>,
     sender: &SessionId,
@@ -118,51 +117,14 @@ pub(super) fn submit(
             wake_cancelled: wake_cancelled.clone(),
             armed: true,
         };
-        let cancel_app = Arc::clone(app);
-        let cancel_message = receipt.message.clone();
-        let cancel_child = child.clone();
-        let cancel_execution = ids.execution.clone();
-        let cancel_work = Arc::new(move |reason| {
-            let _settled = cancel_app
-                .executor
-                .shutdown(&cancel_child, &cancel_execution, reason);
-            cancel.send_replace(true);
-            if let Err(error) = cancel_queued(
-                &cancel_app,
-                &cancel_message,
-                FollowupCancelReason::Interrupted,
-            ) {
-                cancel_app.hub.invalidate_session_because(
-                    &cancel_child,
-                    &format!("followup cancellation failed: {error}"),
-                );
-            }
-        });
-        let failed_app = Arc::clone(app);
-        let failed_message = receipt.message.clone();
-        let failed_child = child.clone();
-        let failed_execution = ids.execution.clone();
-        let failed_cancelled = cancelled.clone();
-        let failed_wake_cancelled = wake_cancelled.clone();
-        let failed = Arc::new(move || {
-            let reason = if *failed_cancelled.borrow() || *failed_wake_cancelled.borrow() {
-                FollowupCancelReason::Interrupted
-            } else {
-                FollowupCancelReason::Unavailable
-            };
-            if let Err(error) = abandon(
-                &failed_app,
-                &failed_message,
-                &failed_child,
-                &failed_execution,
-                reason,
-            ) {
-                failed_app.hub.invalidate_session_because(
-                    &failed_child,
-                    &format!("followup abandonment failed: {error}"),
-                );
-            }
-        });
+        let owned = OwnedRun {
+            app: Arc::clone(app),
+            message: receipt.message.clone(),
+            child: child.clone(),
+            execution: ids.execution.clone(),
+        };
+        let cancel_work = owned.clone().on_shutdown(cancel);
+        let failed = owned.on_failure(cancelled.clone(), wake_cancelled.clone());
         let application = Arc::clone(app);
         let target = child.clone();
         let principal = principal.clone();
@@ -197,6 +159,68 @@ pub(super) fn submit(
         app.agent_activity.send_replace(());
     }
     response(child, &receipt)
+}
+
+/// The admitted followup run whose shutdown and start failure settle its
+/// durable intent.
+#[derive(Clone)]
+struct OwnedRun {
+    app: Arc<ServerApplication>,
+    message: MessageId,
+    child: SessionId,
+    execution: ExecutionId,
+}
+
+impl OwnedRun {
+    /// Stop the child execution and cancel the queued followup.
+    fn on_shutdown(
+        self,
+        cancel: watch::Sender<bool>,
+    ) -> Arc<dyn Fn(super::lifecycle::StopReason) + Send + Sync> {
+        Arc::new(move |reason| {
+            let _settled = self
+                .app
+                .executor
+                .shutdown(&self.child, &self.execution, reason);
+            cancel.send_replace(true);
+            if let Err(error) =
+                cancel_queued(&self.app, &self.message, FollowupCancelReason::Interrupted)
+            {
+                self.app.hub.invalidate_session_because(
+                    &self.child,
+                    &format!("followup cancellation failed: {error}"),
+                );
+            }
+        })
+    }
+
+    /// Abandon a run that could not start, naming an interruption when either
+    /// cancellation signal fired first.
+    fn on_failure(
+        self,
+        cancelled: watch::Receiver<bool>,
+        wake_cancelled: watch::Receiver<bool>,
+    ) -> Arc<dyn Fn() + Send + Sync> {
+        Arc::new(move || {
+            let reason = if *cancelled.borrow() || *wake_cancelled.borrow() {
+                FollowupCancelReason::Interrupted
+            } else {
+                FollowupCancelReason::Unavailable
+            };
+            if let Err(error) = abandon(
+                &self.app,
+                &self.message,
+                &self.child,
+                &self.execution,
+                reason,
+            ) {
+                self.app.hub.invalidate_session_because(
+                    &self.child,
+                    &format!("followup abandonment failed: {error}"),
+                );
+            }
+        })
+    }
 }
 
 fn cancel_queued(

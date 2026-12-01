@@ -10,7 +10,6 @@ fn message(content: String) -> CodexInputItem {
         content,
     })
 }
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn prepare(
     history: InstructionHistory,
     notices: [Option<String>; 2],
@@ -22,37 +21,7 @@ pub(super) fn prepare(
             !instruction.value.is_empty() && !super::tool_epoch::metadata(instruction.key.as_str())
         })
         .position(|instruction| instruction.key.as_str() == "session/id");
-    let initial_frozen = history
-        .initial
-        .iter()
-        .find(|instruction| instruction.key.as_str() == super::tool_epoch::FROZEN)
-        .map(|instruction| &instruction.value);
-    let initial_catalog = history
-        .initial
-        .iter()
-        .find(|instruction| instruction.key.as_str() == super::tool_epoch::CURRENT)
-        .filter(|instruction| Some(&instruction.value) != initial_frozen)
-        .map(|instruction| message(super::tool_epoch::update(&instruction.value)));
-    let mut initial: Vec<_> = history
-        .initial
-        .iter()
-        .filter(|instruction| {
-            !instruction.value.is_empty() && !super::tool_epoch::metadata(instruction.key.as_str())
-        })
-        .map(|instruction| {
-            if instruction.key.as_str() == "session/id" {
-                // Preserve the original text; native cache projection uses the typed index.
-                message(instruction.value.clone())
-            } else {
-                message(format!(
-                    "Instruction source {}:\n{}",
-                    instruction.key.as_str(),
-                    instruction.value
-                ))
-            }
-        })
-        .collect();
-    initial.extend(initial_catalog);
+    let initial = initial_messages(&history.initial);
     let mut current: BTreeMap<_, _> = history
         .initial
         .into_iter()
@@ -107,19 +76,7 @@ pub(super) fn prepare(
         .collect::<Result<Vec<_>, String>>()?;
     let mut current = current;
     current.extend(tool_update);
-    // The immutable catalog is encoded in the tools header. Its metadata
-    // must not also become a duplicate system message on an upgraded Session.
-    let updates = history
-        .updates
-        .into_iter()
-        .filter_map(|mut update| {
-            update.changes.retain(|change| match change {
-                InstructionChange::Value(value) => value.key.as_str() != super::tool_epoch::FROZEN,
-                InstructionChange::Removed { key } => key.as_str() != super::tool_epoch::FROZEN,
-            });
-            (!update.changes.is_empty()).then_some(update)
-        })
-        .collect();
+    let updates = without_frozen(history.updates);
     Ok(PreparedInstructions {
         initial_session_index,
         current_session_index,
@@ -131,6 +88,55 @@ pub(super) fn prepare(
         notices: notices.into_iter().flatten().map(message).collect(),
     })
 }
+/// The epoch baseline: each visible instruction as its own system message,
+/// then the tool catalog when it differs from the frozen one.
+fn initial_messages(initial: &[grapt_instruction::ResolvedInstruction]) -> Vec<CodexInputItem> {
+    let initial_frozen = initial
+        .iter()
+        .find(|instruction| instruction.key.as_str() == super::tool_epoch::FROZEN)
+        .map(|instruction| &instruction.value);
+    let initial_catalog = initial
+        .iter()
+        .find(|instruction| instruction.key.as_str() == super::tool_epoch::CURRENT)
+        .filter(|instruction| Some(&instruction.value) != initial_frozen)
+        .map(|instruction| message(super::tool_epoch::update(&instruction.value)));
+    let mut messages: Vec<_> = initial
+        .iter()
+        .filter(|instruction| {
+            !instruction.value.is_empty() && !super::tool_epoch::metadata(instruction.key.as_str())
+        })
+        .map(|instruction| {
+            if instruction.key.as_str() == "session/id" {
+                // Preserve the original text; native cache projection uses the typed index.
+                message(instruction.value.clone())
+            } else {
+                message(format!(
+                    "Instruction source {}:\n{}",
+                    instruction.key.as_str(),
+                    instruction.value
+                ))
+            }
+        })
+        .collect();
+    messages.extend(initial_catalog);
+    messages
+}
+
+/// The immutable catalog is encoded in the tools header. Its metadata must
+/// not also become a duplicate system message on an upgraded Session.
+fn without_frozen(updates: Vec<InstructionUpdate>) -> Vec<InstructionUpdate> {
+    updates
+        .into_iter()
+        .filter_map(|mut update| {
+            update.changes.retain(|change| match change {
+                InstructionChange::Value(value) => value.key.as_str() != super::tool_epoch::FROZEN,
+                InstructionChange::Removed { key } => key.as_str() != super::tool_epoch::FROZEN,
+            });
+            (!update.changes.is_empty()).then_some(update)
+        })
+        .collect()
+}
+
 pub(in crate::dogfood) fn update(update: &InstructionUpdate) -> CodexInputItem {
     let mut text = String::new();
     for change in &update.changes {

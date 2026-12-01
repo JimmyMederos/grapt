@@ -12,7 +12,6 @@ impl McpRegistry {
     /// parameter would invite a future edit to spawn in the location while the
     /// identity named the resolved directory, which is precisely the
     /// disagreement the approval binding exists to prevent.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(crate) async fn connect_raw(
         &self,
         location: &str,
@@ -74,21 +73,13 @@ impl McpRegistry {
         };
         trace.mark("spawn");
         let (mut process, program) = launched;
-        let child = &mut process.child;
         let capture = super::stderr::Capture::default();
         for value in environment.values().chain(command.iter().skip(1)) {
             capture.protect(value);
         }
-        let Some(stderr) = child.stderr.take() else {
-            return ServerEntry::unusable(Unusable::Failed(
-                "the local MCP server exposed no stderr pipe".into(),
-            ));
-        };
-        let reader = super::stderr::Reader::start(stderr, capture.clone());
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            return ServerEntry::unusable(Unusable::Failed(
-                "the local MCP server exposed no usable stdio".to_owned(),
-            ));
+        let (reader, stdin, stdout) = match take_stdio(&mut process.child, &capture) {
+            Ok(stdio) => stdio,
+            Err(reason) => return ServerEntry::unusable(Unusable::Failed(reason)),
         };
         let mut channel = McpChannel::new(
             Box::new(stdout) as BoxedRead,
@@ -132,17 +123,47 @@ impl McpRegistry {
             })),
             // The process is dropped here, and its group ends the whole tree: a
             // server that failed its startup does not keep running unattended.
-            Err(failure) => {
-                // Stop the whole tree first, so a descendant retaining stderr
-                // cannot extend the reader's 250 ms drain grace.
-                let _ = process.kill_tree();
-                let tail = reader.finish().await;
-                let reason = match failure.reason {
-                    Unusable::Failed(detail) => Unusable::Failed(capture.sanitise(&detail)),
-                    reason => reason,
-                };
-                ServerEntry::Unusable(reason, Some(failure.phase), tail)
-            }
+            Err(failure) => startup_failed(process, reader, &capture, failure).await,
         }
     }
+}
+
+/// Start draining the child's stderr into `capture`, and take its stdio.
+fn take_stdio(
+    child: &mut tokio::process::Child,
+    capture: &super::stderr::Capture,
+) -> Result<
+    (
+        super::stderr::Reader,
+        tokio::process::ChildStdin,
+        tokio::process::ChildStdout,
+    ),
+    String,
+> {
+    let Some(stderr) = child.stderr.take() else {
+        return Err("the local MCP server exposed no stderr pipe".into());
+    };
+    let reader = super::stderr::Reader::start(stderr, capture.clone());
+    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err("the local MCP server exposed no usable stdio".to_owned());
+    };
+    Ok((reader, stdin, stdout))
+}
+
+/// Report a failed startup with its sanitised reason and stderr tail.
+async fn startup_failed(
+    process: super::spawn::LocalProcess,
+    reader: super::stderr::Reader,
+    capture: &super::stderr::Capture,
+    failure: super::StartFailure,
+) -> ServerEntry {
+    // Stop the whole tree first, so a descendant retaining stderr
+    // cannot extend the reader's 250 ms drain grace.
+    let _ = process.kill_tree();
+    let tail = reader.finish().await;
+    let reason = match failure.reason {
+        Unusable::Failed(detail) => Unusable::Failed(capture.sanitise(&detail)),
+        reason => reason,
+    };
+    ServerEntry::Unusable(reason, Some(failure.phase), tail)
 }

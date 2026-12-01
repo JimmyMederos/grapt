@@ -12,7 +12,6 @@ pub(super) fn scope(registry_key: &str) -> String {
         .collect()
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) async fn append(
     application: &ServerApplication,
     selection: &session_catalog::Selection,
@@ -46,34 +45,7 @@ pub(super) async fn append(
         warnings.push(warning(format!("MCP roots unavailable: {error}")));
         return fit_warnings(warnings, warning_budget);
     }
-    let mut jobs = tokio::task::JoinSet::new();
-    for (name, server) in application
-        .mcp
-        .content_servers(
-            &selection.registry_key,
-            &selection.location.directory,
-            &snapshot.declared,
-        )
-        .await
-    {
-        match server {
-            Ok(server) if server.prompts => {
-                jobs.spawn(async move { (name, server.catalog(CatalogKind::Prompts).await) });
-            }
-            Ok(_) => {}
-            Err(error) => warnings.push(warning(error)),
-        }
-    }
-    let mut catalogs = Vec::new();
-    while let Some(result) = jobs.join_next().await {
-        match result {
-            Ok(catalog) => catalogs.push(catalog),
-            Err(error) => warnings.push(warning(format!(
-                "MCP prompt discovery interrupted: {error}"
-            ))),
-        }
-    }
-    catalogs.sort_by(|left, right| left.0.cmp(&right.0));
+    let catalogs = prompt_catalogs(application, selection, &snapshot, &mut warnings).await;
     let local: BTreeSet<String> = rows
         .iter()
         .filter_map(|row| row["command"]["name"].as_str().map(str::to_owned))
@@ -107,31 +79,7 @@ pub(super) async fn append(
                 overflow = true;
                 continue;
             }
-            let args = prompt["arguments"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            let hints: Vec<String> = args
-                .iter()
-                .map(|arg| {
-                    let name = arg["name"].as_str().unwrap_or_default();
-                    if arg["required"] == true {
-                        format!("<{name}>")
-                    } else {
-                        format!("[{name}]")
-                    }
-                })
-                .collect();
-            let description = format!(
-                "{} {}",
-                prompt["description"].as_str().unwrap_or("MCP prompt"),
-                hints.join(" ")
-            );
-            candidates.push(json!({
-                "command":{"name":name,"template":"","description":description.trim()},
-                "origin":"mcp", "source":format!("MCP {}",server.escape_debug()),
-                "mcp":{"server":server,"name":raw_name,"arguments":args},
-            }));
+            candidates.push(prompt_command(&server, &name, raw_name, &prompt));
         }
     }
     let mut collisions = 0;
@@ -163,6 +111,75 @@ pub(super) async fn append(
         ));
     }
     fit_warnings(warnings, warning_budget)
+}
+
+/// Fetch every prompt-capable server's prompt catalog concurrently, ordered
+/// by server name. Unreachable servers and interrupted fetches become warnings.
+async fn prompt_catalogs(
+    application: &ServerApplication,
+    selection: &session_catalog::Selection,
+    snapshot: &connections::McpSnapshot,
+    warnings: &mut Vec<String>,
+) -> Vec<(String, Result<Vec<Value>, String>)> {
+    let mut jobs = tokio::task::JoinSet::new();
+    for (name, server) in application
+        .mcp
+        .content_servers(
+            &selection.registry_key,
+            &selection.location.directory,
+            &snapshot.declared,
+        )
+        .await
+    {
+        match server {
+            Ok(server) if server.prompts => {
+                jobs.spawn(async move { (name, server.catalog(CatalogKind::Prompts).await) });
+            }
+            Ok(_) => {}
+            Err(error) => warnings.push(warning(error)),
+        }
+    }
+    let mut catalogs = Vec::new();
+    while let Some(result) = jobs.join_next().await {
+        match result {
+            Ok(catalog) => catalogs.push(catalog),
+            Err(error) => warnings.push(warning(format!(
+                "MCP prompt discovery interrupted: {error}"
+            ))),
+        }
+    }
+    catalogs.sort_by(|left, right| left.0.cmp(&right.0));
+    catalogs
+}
+
+/// One server prompt as a native command row, with argument hints appended
+/// to its description.
+fn prompt_command(server: &str, name: &str, raw_name: &str, prompt: &Value) -> Value {
+    let args = prompt["arguments"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let hints: Vec<String> = args
+        .iter()
+        .map(|arg| {
+            let name = arg["name"].as_str().unwrap_or_default();
+            if arg["required"] == true {
+                format!("<{name}>")
+            } else {
+                format!("[{name}]")
+            }
+        })
+        .collect();
+    let description = format!(
+        "{} {}",
+        prompt["description"].as_str().unwrap_or("MCP prompt"),
+        hints.join(" ")
+    );
+    json!({
+        "command":{"name":name,"template":"","description":description.trim()},
+        "origin":"mcp", "source":format!("MCP {}",server.escape_debug()),
+        "mcp":{"server":server,"name":raw_name,"arguments":args},
+    })
 }
 
 fn fit_warnings(warnings: Vec<String>, bytes: usize) -> Vec<String> {

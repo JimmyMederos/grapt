@@ -63,7 +63,79 @@ pub(super) fn perform_with(
 ) -> Result<ClaudePluginResponseDto, String> {
     publish_with(environment, directory, request, None)
 }
-#[expect(clippy::too_many_lines, reason = "legacy")]
+/// Register a marketplace read from a local directory, refusing one that
+/// would replace a different marketplace of the same name.
+fn add_local_market(
+    registry: &mut Registry,
+    directory: &str,
+    source: &str,
+) -> Result<String, String> {
+    let source = remote::local_source(directory, source)?
+        .ok_or("remote marketplace requires acquisition before publication")?;
+    let metadata = std::fs::symlink_metadata(&source).map_err(io)?;
+    snapshot::unlinked(&metadata)?;
+    if !metadata.is_dir() {
+        return Err("local marketplace source must be a directory".into());
+    }
+    let root = std::fs::canonicalize(source).map_err(io)?;
+    let (market, digest) = read_market(&root)?;
+    match registry.marketplaces.get(&market.name) {
+        Some(previous)
+            if previous.root != root || previous.digest != digest || previous.remote.is_some() =>
+        {
+            return Err("marketplace already exists with different contents; update is unavailable in this slice".into());
+        }
+        _ => {}
+    }
+    let message = format!(
+        "Marketplace {} added ({} plugins, {} invalid entries)",
+        market.name.as_str(),
+        market.entries.len(),
+        market.refused.len()
+    );
+    registry.marketplaces.insert(
+        market.name,
+        Market {
+            root,
+            digest,
+            remote: None,
+        },
+    );
+    Ok(message)
+}
+
+/// An install activates the plugin: the catalogs it changes must still read
+/// with the proposed configuration in place of the user's current one.
+fn validate_activation(
+    directory: &str,
+    environment: &CatalogEnvironment,
+    config_path: &Path,
+    output: &str,
+) -> Result<(), String> {
+    let mut sources = CatalogSources::read(Path::new(directory), environment.clone())?;
+    let value = grapt_config::decode(output.as_bytes(), super::super::catalog_config::bounds()?)
+        .map_err(|_| "proposed plugin configuration is invalid")?
+        .into_value();
+    if let Some(document) = sources.documents.iter_mut().find(|document| {
+        std::fs::canonicalize(&document.source).ok().as_deref() == Some(config_path)
+    }) {
+        document.value = value;
+    } else {
+        sources
+            .documents
+            .push(super::super::catalog_config::CatalogDocument {
+                directory: environment.config.clone(),
+                source: config_path.to_string_lossy().into_owned(),
+                origin: grapt_plugin::PluginOrigin::UserGlobal,
+                value,
+            });
+    }
+    super::super::catalogs::validate_prompt_catalog(&sources)?;
+    super::super::agent_definitions::Catalog::from_sources(&sources)?;
+    super::super::hooks::HookSettings::from_catalog(&sources)?;
+    Ok(())
+}
+
 pub(super) fn publish_with(
     environment: CatalogEnvironment,
     directory: &str,
@@ -88,34 +160,7 @@ pub(super) fn publish_with(
                 if let Some(prepared) = prepared {
                     remote::add_market(&mut registry, &environment.config, prepared)?
                 } else {
-                    let source = remote::local_source(directory, source.as_str())?
-                        .ok_or("remote marketplace requires acquisition before publication")?;
-                    let metadata = std::fs::symlink_metadata(&source).map_err(io)?;
-                    snapshot::unlinked(&metadata)?;
-                    if !metadata.is_dir() {
-                        return Err("local marketplace source must be a directory".into());
-                    }
-                    let root = std::fs::canonicalize(source).map_err(io)?;
-                    let (market, digest) = read_market(&root)?;
-                    match registry.marketplaces.get(&market.name) {
-                    Some(previous) if previous.root != root || previous.digest != digest || previous.remote.is_some() => return Err("marketplace already exists with different contents; update is unavailable in this slice".into()),
-                    _ => {}
-                }
-                    let message = format!(
-                        "Marketplace {} added ({} plugins, {} invalid entries)",
-                        market.name.as_str(),
-                        market.entries.len(),
-                        market.refused.len()
-                    );
-                    registry.marketplaces.insert(
-                        market.name,
-                        Market {
-                            root,
-                            digest,
-                            remote: None,
-                        },
-                    );
-                    message
+                    add_local_market(&mut registry, directory, source.as_str())?
                 }
             }
             ClaudePluginRequestDto::Install { plugin } => install(
@@ -144,28 +189,7 @@ pub(super) fn publish_with(
         grapt_config::decode(output.as_bytes(), super::super::catalog_config::bounds()?)
             .map_err(|_| "updated plugin configuration is invalid")?;
         if activating {
-            let mut sources = CatalogSources::read(Path::new(directory), environment.clone())?;
-            let value =
-                grapt_config::decode(output.as_bytes(), super::super::catalog_config::bounds()?)
-                    .map_err(|_| "proposed plugin configuration is invalid")?
-                    .into_value();
-            if let Some(document) = sources.documents.iter_mut().find(|document| {
-                std::fs::canonicalize(&document.source).ok().as_deref() == Some(config_path)
-            }) {
-                document.value = value;
-            } else {
-                sources
-                    .documents
-                    .push(super::super::catalog_config::CatalogDocument {
-                        directory: environment.config.clone(),
-                        source: config_path.to_string_lossy().into_owned(),
-                        origin: grapt_plugin::PluginOrigin::UserGlobal,
-                        value,
-                    });
-            }
-            super::super::catalogs::validate_prompt_catalog(&sources)?;
-            super::super::agent_definitions::Catalog::from_sources(&sources)?;
-            super::super::hooks::HookSettings::from_catalog(&sources)?;
+            validate_activation(directory, &environment, config_path, &output)?;
         }
         let result = ClaudePluginResponseDto {
             message: grapt_api::u3a::BoundedString::try_new(message)

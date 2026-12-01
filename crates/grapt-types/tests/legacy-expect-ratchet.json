@@ -37,45 +37,8 @@
     "crates/grapt-mail-transport/src/limits.rs": {
       "struct ClampedFields :: clippy::struct_excessive_bools": 1
     },
-    "crates/grapt-product/src/dogfood/capture.rs": {
-      "fn map_event :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/catalog_config.rs": {
-      "impl CatalogSources::fn read :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/catalog_mcp.rs": {
-      "fn append :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/catalog_tests.rs": {
-      "fn retained_catalogs_fold_real_sources_and_never_hide_corruption_as_empty :: clippy::cognitive_complexity": 1,
-      "fn retained_catalogs_fold_real_sources_and_never_hide_corruption_as_empty :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/catalogs.rs": {
-      "fn skills_from_sources :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/claude_plugins/operation.rs": {
-      "fn publish_with :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/claude_plugins/snapshot.rs": {
-      "impl Snapshot::fn capture :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/claude_plugins/tests.rs": {
-      "fn remote_catalog_pins_relative_installs_and_refuses_changed_provenance :: clippy::too_many_lines": 1
-    },
     "crates/grapt-product/src/dogfood/committed_projection_tests.rs": {
       "fn selection_projection_uses_committed_identity_and_noop_has_no_cursor :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/connection_setup/install.rs": {
-      "impl ConnectionSetup::fn install :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/connection_setup/key.rs": {
-      "impl ConnectionSetup::fn connect_key_owned :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/connection_setup/oauth/install.rs": {
-      "impl ConnectionSetup::fn install_oauth :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/connections.rs": {
-      "impl McpSnapshot::fn read :: clippy::too_many_lines": 1
     },
     "crates/grapt-product/src/dogfood/continuation/compaction.rs": {
       "impl ProductCompactor::fn provider_compaction :: clippy::too_many_lines": 1,
@@ -178,18 +141,9 @@
     "crates/grapt-product/src/dogfood/execution/transient.rs": {
       "impl LiveExecutor::fn transient_generate :: clippy::too_many_lines": 1
     },
-    "crates/grapt-product/src/dogfood/first_use/import.rs": {
-      "fn initialize :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/followup.rs": {
-      "fn submit :: clippy::too_many_lines": 1
-    },
     "crates/grapt-product/src/dogfood/history_json.rs": {
       "fn tool_state_json :: clippy::too_many_lines": 1,
       "mod recovery_tests::fn sr_h02_public_failure_detail_is_actionable_bounded_and_selective :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/history_notices.rs": {
-      "fn append :: clippy::too_many_lines": 1
     },
     "crates/grapt-product/src/dogfood/hooks/mod.rs": {
       "impl HookRuntime::fn dispatch :: clippy::too_many_lines": 1
@@ -197,38 +151,14 @@
     "crates/grapt-product/src/dogfood/input_events.rs": {
       "fn project :: clippy::too_many_lines": 1
     },
-    "crates/grapt-product/src/dogfood/instructions/epoch.rs": {
-      "fn prepare :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/locations.rs": {
-      "mod tests::fn batched_discovery_preserves_unborn_history_rewrites_and_linked_worktrees :: clippy::too_many_lines": 1,
-      "mod tests::fn selected_git_project_is_read_only_and_corrupt_identity_never_becomes_global :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/mcp/admission.rs": {
-      "fn connect_attempt :: clippy::too_many_lines": 1,
-      "fn with_status_with_wait :: clippy::too_many_lines": 1
-    },
     "crates/grapt-product/src/dogfood/mcp/auth/login.rs": {
       "impl AuthManager::fn login :: clippy::too_many_lines": 1
     },
     "crates/grapt-product/src/dogfood/mcp/auth/tests/flow.rs": {
       "fn setup_race :: clippy::too_many_lines": 1
     },
-    "crates/grapt-product/src/dogfood/mcp/call.rs": {
-      "impl McpRegistry::fn call_with :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/mcp/local.rs": {
-      "impl McpRegistry::fn connect_raw :: clippy::too_many_lines": 1
-    },
     "crates/grapt-product/src/dogfood/mcp/remote/tests.rs": {
       "fn fixture :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/mcp/startup_elicitation_tests.rs": {
-      "fn recovery_startup_accepts_a_minute_later_without_spending_active_time :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/mcp/tests/producer_version.rs": {
-      "fn a_keyed_send_replays_once_only_with_advertised_support_and_retains_its_receipt :: clippy::too_many_lines": 1,
-      "fn location_churn_keeps_a_bound_producer_and_unsent_routes_recover_safely :: clippy::too_many_lines": 1
     },
     "crates/grapt-product/src/dogfood/native_mail.rs": {
       "struct NativeMailContext :: clippy::struct_excessive_bools": 1
@@ -271,39 +201,19 @@
       "fn serve_cycles :: clippy::cognitive_complexity": 1,
       "fn serve_cycles :: clippy::too_many_lines": 1
     },
-    "crates/grapt-product/src/dogfood/permission.rs": {
-      "fn create :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/permission/grants.rs": {
-      "fn revoke :: clippy::too_many_lines": 1
-    },
     "crates/grapt-product/src/dogfood/permission_poll_tests.rs": {
       "fn permission_poll_finishes_before_a_staged_commit_releases_inbox :: clippy::too_many_lines": 1
     },
-    "crates/grapt-product/src/dogfood/plugins.rs": {
-      "impl PluginRuntime::fn refresh_blocking :: clippy::too_many_lines": 1
-    },
     "crates/grapt-product/src/dogfood/plugins/host.rs": {
       "impl PluginHost for ProductPluginHost::fn call :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/plugins/integration.rs": {
-      "impl ProductPluginHost::fn command_connect :: clippy::too_many_lines": 1,
-      "impl ProductPluginHost::fn oauth_connect :: clippy::too_many_lines": 1
     },
     "crates/grapt-product/src/dogfood/production/coding_request.rs": {
       "impl ProductPlan::fn prepare_coding_request :: clippy::cognitive_complexity": 1,
       "impl ProductPlan::fn prepare_coding_request :: clippy::too_many_lines": 1
     },
-    "crates/grapt-product/src/dogfood/prompt_driver.rs": {
-      "impl PromptDriver::fn run_until_shutdown :: clippy::cognitive_complexity": 1,
-      "impl PromptDriver::fn run_until_shutdown :: clippy::too_many_lines": 1
-    },
     "crates/grapt-product/src/dogfood/session_config/tests.rs": {
       "fn authenticated_config_binding_survives_restart_without_cross_seat_inheritance :: clippy::too_many_lines": 1,
       "fn scoped_content_keeps_startup_directory_and_refresh_namespace_distinct :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/skills_watch/tests.rs": {
-      "fn directories_created_during_registration_remain_watched_after_setup :: clippy::too_many_lines": 1
     },
     "crates/grapt-product/src/dogfood/stateengine_resume.rs": {
       "impl ResumeContext::fn refresh_inner :: clippy::too_many_lines": 1
