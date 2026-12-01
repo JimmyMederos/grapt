@@ -23,6 +23,25 @@ struct RawStoredOperationDelivery {
     delivery_settlement: Option<String>,
 }
 
+impl RawStoredOperationDelivery {
+    fn has_completed_payload(&self) -> bool {
+        self.error.is_none()
+            && self.reason.is_none()
+            && self.evidence.is_none()
+            && self.output.is_some()
+            && self.artifact_id.is_some()
+            && self.artifact_length.is_some()
+            && self.artifact_digest.is_some()
+            && self.artifact_disposition.as_deref().is_some_and(|value| {
+                value == "complete"
+                    || value
+                        .strip_prefix("truncated:")
+                        .and_then(|captured| captured.parse::<u64>().ok())
+                        .is_some()
+            })
+    }
+}
+
 struct StoredOperationDelivery {
     session: SessionId,
     input: MessageId,
@@ -43,95 +62,20 @@ fn corrupt_delivery_authority(
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn load_stored_operation_delivery(
     tx: &GovernedTransaction<'_>,
     subagent: &SubagentOperationId,
     claim: &DeliveryClaimId,
 ) -> Result<StoredOperationDelivery, InboxError> {
-    let raw = tx
-        .query_row(
-            "SELECT family_operation_id, parent_session_id, target_input,
-                    claim_generation, run_generation, status, output,
-                    artifact_id, artifact_length, artifact_digest, artifact_disposition,
-                    error, reason, evidence, claim_route, target_parent,
-                    delivery, delivery_settlement
-             FROM subagent_operation
-             WHERE operation_id = ?1 AND claim_id = ?2",
-            rusqlite::params![subagent.as_str(), claim.as_str()],
-            |row| {
-                Ok(RawStoredOperationDelivery {
-                    operation: row.get(0)?,
-                    parent: row.get(1)?,
-                    input: row.get(2)?,
-                    claim_generation: row.get(3)?,
-                    run_generation: row.get(4)?,
-                    status: row.get(5)?,
-                    output: row.get(6)?,
-                    artifact_id: row.get(7)?,
-                    artifact_length: row.get(8)?,
-                    artifact_digest: row.get(9)?,
-                    artifact_disposition: row.get(10)?,
-                    error: row.get(11)?,
-                    reason: row.get(12)?,
-                    evidence: row.get(13)?,
-                    route: row.get(14)?,
-                    target_parent: row.get(15)?,
-                    delivery: row.get(16)?,
-                    delivery_settlement: row.get(17)?,
-                })
-            },
-        )
-        .map_err(|error| match error {
-            rusqlite::Error::QueryReturnedNoRows => InboxError::MissingOperationDeliveryAuthority {
-                subagent: subagent.clone(),
-                claim: claim.clone(),
-            },
-            other => InboxError::Sqlite(other),
-        })?;
-
-    if raw.delivery != "delivering" {
-        return Err(corrupt_delivery_authority(
-            subagent,
-            format!("delivery {:?} is not delivering", raw.delivery),
-        ));
-    }
-    if raw.delivery_settlement.is_some() {
-        return Err(corrupt_delivery_authority(
-            subagent,
-            "delivering row already carries a settlement",
-        ));
-    }
-    if raw.route != "synthetic" {
-        return Err(corrupt_delivery_authority(
-            subagent,
-            format!("claim route {:?} is not operation delivery", raw.route),
-        ));
-    }
-    if raw.parent != raw.target_parent {
-        return Err(corrupt_delivery_authority(
-            subagent,
-            "claim target parent differs from immutable parent",
-        ));
-    }
-    let run_generation = raw.run_generation.ok_or_else(|| {
-        corrupt_delivery_authority(subagent, "terminal row has no run generation")
-    })?;
-    if raw.claim_generation != run_generation {
-        return Err(corrupt_delivery_authority(
-            subagent,
-            "claim generation differs from terminal run generation",
-        ));
-    }
-    let generation = u64::try_from(raw.claim_generation)
-        .map(RuntimeGeneration::new)
-        .map_err(|_| corrupt_delivery_authority(subagent, "claim generation is negative"))?;
+    let raw = read_delivery_authority(tx, subagent, claim)?;
+    let generation = delivery_generation(&raw, subagent)?;
     let session: SessionId = raw.parent.parse().map_err(|error: grapt_types::IdError| {
         corrupt_delivery_authority(subagent, format!("parent session id: {error}"))
     })?;
     let input: MessageId = raw.input.parse().map_err(|error: grapt_types::IdError| {
         corrupt_delivery_authority(subagent, format!("target input id: {error}"))
     })?;
+    let completed_payload_is_present = raw.has_completed_payload();
     let operation = OperationId::new(raw.operation)
         .ok_or_else(|| corrupt_delivery_authority(subagent, "family operation id is empty"))?;
     let has_no_artifact_payload = raw.output.is_none()
@@ -141,45 +85,18 @@ fn load_stored_operation_delivery(
         && raw.artifact_disposition.is_none();
 
     let (settlement, artifact, projection) = match raw.status.as_str() {
-        "completed"
-            if raw.error.is_none()
-                && raw.reason.is_none()
-                && raw.evidence.is_none()
-                && raw.output.is_some()
-                && raw.artifact_id.is_some()
-                && raw.artifact_length.is_some()
-                && raw.artifact_digest.is_some()
-                && raw.artifact_disposition.as_deref().is_some_and(|value| {
-                    value == "complete"
-                        || value
-                            .strip_prefix("truncated:")
-                            .and_then(|captured| captured.parse::<u64>().ok())
-                            .is_some()
-                }) =>
-        {
-            let artifact_id = ArtifactId::new(raw.artifact_id.ok_or_else(|| {
-                corrupt_delivery_authority(subagent, "completed row has no artifact id")
-            })?)
-            .ok_or_else(|| corrupt_delivery_authority(subagent, "artifact id is empty"))?;
-            let artifact_length_raw = raw.artifact_length.ok_or_else(|| {
-                corrupt_delivery_authority(subagent, "completed row has no artifact length")
-            })?;
-            let artifact_length = u64::try_from(artifact_length_raw)
-                .map_err(|_| corrupt_delivery_authority(subagent, "artifact length is negative"))?;
-            let artifact_digest = ArtifactDigest::new(raw.artifact_digest.ok_or_else(|| {
-                corrupt_delivery_authority(subagent, "completed row has no artifact digest")
-            })?)
-            .ok_or_else(|| corrupt_delivery_authority(subagent, "artifact digest is empty"))?;
+        "completed" if completed_payload_is_present => {
+            let (artifact, projection) = completed_payload(
+                subagent,
+                raw.artifact_id,
+                raw.artifact_length,
+                raw.artifact_digest,
+                raw.output,
+            )?;
             (
                 OperationDeliverySettlement::Completed,
-                Some(ArtifactRef::new(
-                    artifact_id,
-                    artifact_length,
-                    artifact_digest,
-                )),
-                raw.output.ok_or_else(|| {
-                    corrupt_delivery_authority(subagent, "completed row has no projection")
-                })?,
+                Some(artifact),
+                projection,
             )
         }
         "failed"
@@ -244,6 +161,123 @@ fn load_stored_operation_delivery(
         artifact,
         projection,
     })
+}
+
+fn completed_payload(
+    subagent: &SubagentOperationId,
+    id: Option<String>,
+    length: Option<i64>,
+    digest: Option<String>,
+    output: Option<String>,
+) -> Result<(ArtifactRef, String), InboxError> {
+    let artifact_id =
+        ArtifactId::new(id.ok_or_else(|| {
+            corrupt_delivery_authority(subagent, "completed row has no artifact id")
+        })?)
+        .ok_or_else(|| corrupt_delivery_authority(subagent, "artifact id is empty"))?;
+    let artifact_length_raw = length.ok_or_else(|| {
+        corrupt_delivery_authority(subagent, "completed row has no artifact length")
+    })?;
+    let artifact_length = u64::try_from(artifact_length_raw)
+        .map_err(|_| corrupt_delivery_authority(subagent, "artifact length is negative"))?;
+    let artifact_digest = ArtifactDigest::new(digest.ok_or_else(|| {
+        corrupt_delivery_authority(subagent, "completed row has no artifact digest")
+    })?)
+    .ok_or_else(|| corrupt_delivery_authority(subagent, "artifact digest is empty"))?;
+    let projection = output
+        .ok_or_else(|| corrupt_delivery_authority(subagent, "completed row has no projection"))?;
+    Ok((
+        ArtifactRef::new(artifact_id, artifact_length, artifact_digest),
+        projection,
+    ))
+}
+
+fn read_delivery_authority(
+    tx: &GovernedTransaction<'_>,
+    subagent: &SubagentOperationId,
+    claim: &DeliveryClaimId,
+) -> Result<RawStoredOperationDelivery, InboxError> {
+    tx.query_row(
+        "SELECT family_operation_id, parent_session_id, target_input,
+                    claim_generation, run_generation, status, output,
+                    artifact_id, artifact_length, artifact_digest, artifact_disposition,
+                    error, reason, evidence, claim_route, target_parent,
+                    delivery, delivery_settlement
+             FROM subagent_operation
+             WHERE operation_id = ?1 AND claim_id = ?2",
+        rusqlite::params![subagent.as_str(), claim.as_str()],
+        |row| {
+            Ok(RawStoredOperationDelivery {
+                operation: row.get(0)?,
+                parent: row.get(1)?,
+                input: row.get(2)?,
+                claim_generation: row.get(3)?,
+                run_generation: row.get(4)?,
+                status: row.get(5)?,
+                output: row.get(6)?,
+                artifact_id: row.get(7)?,
+                artifact_length: row.get(8)?,
+                artifact_digest: row.get(9)?,
+                artifact_disposition: row.get(10)?,
+                error: row.get(11)?,
+                reason: row.get(12)?,
+                evidence: row.get(13)?,
+                route: row.get(14)?,
+                target_parent: row.get(15)?,
+                delivery: row.get(16)?,
+                delivery_settlement: row.get(17)?,
+            })
+        },
+    )
+    .map_err(|error| match error {
+        rusqlite::Error::QueryReturnedNoRows => InboxError::MissingOperationDeliveryAuthority {
+            subagent: subagent.clone(),
+            claim: claim.clone(),
+        },
+        other => InboxError::Sqlite(other),
+    })
+}
+
+fn delivery_generation(
+    raw: &RawStoredOperationDelivery,
+    subagent: &SubagentOperationId,
+) -> Result<RuntimeGeneration, InboxError> {
+    if raw.delivery != "delivering" {
+        return Err(corrupt_delivery_authority(
+            subagent,
+            format!("delivery {:?} is not delivering", raw.delivery),
+        ));
+    }
+    if raw.delivery_settlement.is_some() {
+        return Err(corrupt_delivery_authority(
+            subagent,
+            "delivering row already carries a settlement",
+        ));
+    }
+    if raw.route != "synthetic" {
+        return Err(corrupt_delivery_authority(
+            subagent,
+            format!("claim route {:?} is not operation delivery", raw.route),
+        ));
+    }
+    if raw.parent != raw.target_parent {
+        return Err(corrupt_delivery_authority(
+            subagent,
+            "claim target parent differs from immutable parent",
+        ));
+    }
+    let run_generation = raw.run_generation.ok_or_else(|| {
+        corrupt_delivery_authority(subagent, "terminal row has no run generation")
+    })?;
+    if raw.claim_generation != run_generation {
+        return Err(corrupt_delivery_authority(
+            subagent,
+            "claim generation differs from terminal run generation",
+        ));
+    }
+    u64::try_from(raw.claim_generation)
+        .map(RuntimeGeneration::new)
+        .map_err(|_| corrupt_delivery_authority(subagent, "claim generation is negative"))
 }
 
 pub(super) const CREATE_OPERATION_DELIVERY_PENDING: &str =

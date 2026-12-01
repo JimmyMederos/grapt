@@ -5,21 +5,8 @@ use std::num::NonZeroU32;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn step_cap_commits_with_the_prompt_survives_restart_and_cannot_be_erased_by_retry() -> Result {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    struct Scratch(std::path::PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _removed = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let root = Scratch(std::env::temp_dir().join(format!(
-        "step-cap-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    )));
-    std::fs::create_dir(&root.0)?;
+    let root = scratch()?;
     let path = root.0.join("inbox.sqlite");
     let session: SessionId = "ses_step_cap".parse()?;
     let input: MessageId = "msg_step_cap".parse()?;
@@ -116,4 +103,23 @@ fn step_cap_commits_with_the_prompt_survives_restart_and_cannot_be_erased_by_ret
         .is_err());
     }
     Ok(())
+}
+
+struct Scratch(std::path::PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _removed = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch() -> Result<Scratch> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "step-cap-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir(&path)?;
+    Ok(Scratch(path))
 }

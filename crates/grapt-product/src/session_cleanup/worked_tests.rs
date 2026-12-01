@@ -29,7 +29,6 @@ impl Drop for Fixture {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn public_cleanup_tombstones_completed_work_without_discarding_history_or_pending_work() -> Result {
     let directory =
         std::env::temp_dir().join(format!("grapt-cleanup-worked-{}", std::process::id()));
@@ -38,203 +37,23 @@ fn public_cleanup_tombstones_completed_work_without_discarding_history_or_pendin
     let fixture = Fixture(directory);
     let database = fixture.0.join("database.sqlite3");
     let ids = Ids::default();
-    let mut owned = EventStore::open_owned_with_authorities(
-        &database,
-        "cleanup-regression",
-        OwnedOpenAuthority::Initialize,
-        &Clock(1),
-        &ids,
-    )?;
-    initialize(owned.store_mut())?;
-    let mut inbox = Inbox::new(owned.into_store())?;
-    let current = seed(inbox.store_mut(), &ids, "ses_current", None, 10)?;
-    let recent = seed(inbox.store_mut(), &ids, "ses_recent", None, 100)?;
-    let active = seed(inbox.store_mut(), &ids, "ses_active", None, 10)?;
-    let pending = seed(inbox.store_mut(), &ids, "ses_pending", None, 10)?;
-    let parent = seed(inbox.store_mut(), &ids, "ses_parent", None, 10)?;
-    let child = seed(inbox.store_mut(), &ids, "ses_child", Some(&parent), 10)?;
-    let done = seed(inbox.store_mut(), &ids, "ses_worked", None, 10)?;
-    let effect = seed(inbox.store_mut(), &ids, "ses_pending_effect", None, 10)?;
-    let auth = DeterministicAuthorities::new(&Clock(20), &ids);
-    execution::begin(
-        inbox.store_mut(),
-        &auth,
-        &active,
-        &ExecutionId::new("active").ok_or("execution")?,
-    )?;
-    let input: MessageId = "msg_worked_input".parse()?;
-    inbox.admit(AdmitRequest {
-        event_id: &"evt_worked_input".parse()?,
-        session: &done,
-        input: &input,
-        text: "inspect the repository",
-        delivery: DeliveryMode::Queue,
-        resume: false,
-        created_ms: 20,
-    })?;
-    let promoted: EventId = "evt_worked_promoted".parse()?;
-    inbox
-        .promote_next(
-            &done,
-            PromoteScope::InputAtIdle,
-            &mut || promoted.clone(),
-            20,
-        )?
-        .ok_or("input was not promoted")?;
-    inbox.admit(AdmitRequest {
-        event_id: &"evt_keep_input".parse()?,
-        session: &pending,
-        input: &"msg_keep_input".parse()?,
-        text: "still queued",
-        delivery: DeliveryMode::Queue,
-        resume: false,
-        created_ms: 20,
-    })?;
-    let artifacts = FilesystemArtifactStore::open(
-        fixture.0.join("artifacts"),
-        b"fixture-only".to_vec(),
-        Box::new(Clock(20)),
-    )?;
-    let captured = artifacts.capture(
-        "repository inspected".as_bytes(),
-        CaptureBound::new(1024, 64).ok_or("bound")?,
-        ArtifactKind::CapturedOutput,
-        Sensitivity::Ordinary,
-    )?;
-    let tool_input = artifacts.capture(
-        br#"{"path":"README.md"}"#.as_slice(),
-        CaptureBound::new(1024, 64).ok_or("bound")?,
-        ArtifactKind::CapturedOutput,
-        Sensitivity::Ordinary,
-    )?;
-    for (session, label, pending_tool) in [(&done, "done", false), (&effect, "effect", true)] {
-        let execution = ExecutionId::new(label).ok_or("execution")?;
-        execution::begin(inbox.store_mut(), &auth, session, &execution)?;
-        let attempt = PhysicalAttemptId::new(label).ok_or("attempt")?;
-        let message: MessageId = format!("msg_{label}").parse()?;
-        let call = ToolCallId::new(label).ok_or("call")?;
-        let step = StepNumber::new(1).ok_or("step")?;
-        let writer = inbox
-            .store()
-            .fencing_token(&grapt_store::AggregateId::Session(session.clone()))?;
-        let tx = inbox.store_mut().governed_transaction()?;
-        let mint = || -> Result<EventId> { Ok(format!("evt_{}", ids.mint().as_str()).parse()?) };
-        grapt_store::session_message::record_opened(
-            &tx,
-            session,
-            &mint()?,
-            writer,
-            20,
-            &AssistantMessageOpenedFact::new(attempt.clone(), step, message.clone()),
-            &mut [],
-        )?;
-        grapt_store::session_message::record_appended(
-            &tx,
-            session,
-            &mint()?,
-            writer,
-            20,
-            &ContentAppendedFact::new(
-                message.clone(),
-                NormalizedContentItem::new(
-                    ContentOrdinal::FIRST,
-                    ContentKind::Text,
-                    captured.reference().clone(),
-                ),
-                captured.disposition(),
-            )?,
-            &mut [],
-        )?;
-        let identity = session_tool_identity::ToolInputIdentity {
-            session: session.clone(),
-            message: message.clone(),
-            call: call.clone(),
-            tool: ToolDefinitionId::new("read").ok_or("tool")?,
-            execution: ToolExecution::Local,
-        };
-        EventStore::append_within(
-            &tx,
-            grapt_store::AppendInput {
-                id: &mint()?,
-                aggregate: grapt_store::AggregateId::Session(session.clone()),
-                writer,
-                kind_name: "session.tool.input.started",
-                version: EventVersion::new(2).ok_or("version")?,
-                created_ms: 20,
-                data: &session_tool_identity::encode(&identity),
-            },
-            &mut [],
-        )?;
-        grapt_store::session_message::record_appended(
-            &tx,
-            session,
-            &mint()?,
-            writer,
-            20,
-            &ContentAppendedFact::new(
-                message,
-                NormalizedContentItem::new(
-                    ContentOrdinal::new(1),
-                    ContentKind::Tool { call: call.clone() },
-                    tool_input.reference().clone(),
-                ),
-                tool_input.disposition(),
-            )?,
-            &mut [],
-        )?;
-        if !pending_tool {
-            grapt_store::tool_terminal::record(
-                &tx,
-                session,
-                &mint()?,
-                writer,
-                20,
-                &ToolTerminalFact::new(
-                    attempt,
-                    call,
-                    ToolTerminalOutcome::Completed { output: None },
-                ),
-                &mut [],
-            )?;
-        }
-        grapt_store::step_ended::record(
-            &tx,
-            session,
-            &mint()?,
-            writer,
-            20,
-            &StepEndedFact::new(step, ProviderCompletionDisposition::AssertedComplete),
-            &mut [],
-        )?;
-        tx.commit()?.discard();
-        execution::settle(
-            inbox.store_mut(),
-            &auth,
-            session,
-            &execution,
-            execution::Outcome::Succeeded,
-        )?;
-    }
-    let before: i64 =
-        inbox
-            .store()
-            .connection()
-            .query_row("SELECT count(*) FROM event", [], |row| row.get(0))?;
-    drop(inbox);
-    let parse = |apply| -> Result<CleanupCommand> {
-        let mut argv = vec![
-            "--service",
-            fixture.0.to_str().ok_or("UTF-8 path")?,
-            "--cutoff",
-            "100",
-            "--current-session",
-            current.as_str(),
-        ];
-        if apply {
-            argv.push("--apply");
-        }
-        Ok(CleanupCommand::parse(argv)?)
-    };
+    let WorkedCleanup {
+        sessions,
+        artifacts,
+        captured,
+        before,
+    } = prepare_worked_cleanup(&fixture.0, &database, &ids)?;
+    let WorkedSessions {
+        current,
+        recent,
+        active,
+        pending,
+        parent,
+        child,
+        done,
+        effect,
+    } = sessions;
+    let parse = |apply| cleanup_args(&fixture, &current, apply);
     let dry = parse(false)?.run("cleanup-regression", &Clock(200), &ids)?;
     assert!(!dry.applied);
     assert!(dry
@@ -277,31 +96,7 @@ fn public_cleanup_tombstones_completed_work_without_discarding_history_or_pendin
         assert!(applied.sessions.iter().any(|row| &row.session == session
             && matches!(row.disposition, CleanupDisposition::Retained(_))));
     }
-    let log = EventLog::open_read_only(&database)?;
-    log.with_read_snapshot(|snapshot| -> std::result::Result<(), String> {
-        assert_eq!(snapshot.prepare("SELECT count(*) FROM event WHERE type NOT IN ('session.deleted.1','session.deleted.2')").map_err(|error| error.to_string())?
-            .query_row([], |row| row.get::<_, i64>(0)).map_err(|error| error.to_string())?, before);
-        Ok(())
-    })?;
-    drop(log);
-    let read = rusqlite::Connection::open_with_flags(
-        &database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    let messages = SessionHistoryStore::new(&read).fold(&done)?.messages()?;
-    assert!(messages
-        .iter()
-        .any(|message| message.content.is_some() && message.terminal.is_some()));
-    assert_eq!(
-        artifacts
-            .fetch(
-                captured.reference(),
-                0,
-                ReadBudget::new(1024).ok_or("read budget")?
-            )?
-            .bytes(),
-        b"repository inspected"
-    );
+    assert_work_preserved(&database, before, &done, &artifacts, captured.reference())?;
     assert!(parse(false)?
         .run("cleanup-regression", &Clock(200), &ids)?
         .sessions
@@ -309,7 +104,6 @@ fn public_cleanup_tombstones_completed_work_without_discarding_history_or_pendin
         .any(
             |row| row.session == done && matches!(row.disposition, CleanupDisposition::Retained(_))
         ));
-    drop(read);
     // Simulate a later owner with unresolved session work: schema discovery
     // must refuse it, not infer that every unknown table is historical.
     let future = rusqlite::Connection::open(&database)?;
@@ -322,6 +116,323 @@ fn public_cleanup_tombstones_completed_work_without_discarding_history_or_pendin
         parse(true)?.run("cleanup-regression", &Clock(200), &ids),
         Err(CleanupError::Evidence(_))
     ));
+    Ok(())
+}
+
+struct WorkedCleanup {
+    sessions: WorkedSessions,
+    artifacts: FilesystemArtifactStore,
+    captured: grapt_artifact::CapturedArtifact,
+    before: i64,
+}
+
+struct WorkedSessions {
+    current: SessionId,
+    recent: SessionId,
+    active: SessionId,
+    pending: SessionId,
+    parent: SessionId,
+    child: SessionId,
+    done: SessionId,
+    effect: SessionId,
+}
+
+fn seed_sessions(store: &mut EventStore, ids: &Ids) -> Result<WorkedSessions> {
+    let current = seed(store, ids, "ses_current", None, 10)?;
+    let recent = seed(store, ids, "ses_recent", None, 100)?;
+    let active = seed(store, ids, "ses_active", None, 10)?;
+    let pending = seed(store, ids, "ses_pending", None, 10)?;
+    let parent = seed(store, ids, "ses_parent", None, 10)?;
+    let child = seed(store, ids, "ses_child", Some(&parent), 10)?;
+    let done = seed(store, ids, "ses_worked", None, 10)?;
+    let effect = seed(store, ids, "ses_pending_effect", None, 10)?;
+    Ok(WorkedSessions {
+        current,
+        recent,
+        active,
+        pending,
+        parent,
+        child,
+        done,
+        effect,
+    })
+}
+
+fn prepare_worked_cleanup(
+    root: &std::path::Path,
+    database: &std::path::Path,
+    ids: &Ids,
+) -> Result<WorkedCleanup> {
+    let mut owned = EventStore::open_owned_with_authorities(
+        database,
+        "cleanup-regression",
+        OwnedOpenAuthority::Initialize,
+        &Clock(1),
+        ids,
+    )?;
+    initialize(owned.store_mut())?;
+    let mut inbox = Inbox::new(owned.into_store())?;
+    let sessions = seed_sessions(inbox.store_mut(), ids)?;
+    let WorkedSessions {
+        active,
+        pending,
+        done,
+        effect,
+        ..
+    } = &sessions;
+    let auth = DeterministicAuthorities::new(&Clock(20), ids);
+    execution::begin(
+        inbox.store_mut(),
+        &auth,
+        active,
+        &ExecutionId::new("active").ok_or("execution")?,
+    )?;
+    let input: MessageId = "msg_worked_input".parse()?;
+    inbox.admit(AdmitRequest {
+        event_id: &"evt_worked_input".parse()?,
+        session: done,
+        input: &input,
+        text: "inspect the repository",
+        delivery: DeliveryMode::Queue,
+        resume: false,
+        created_ms: 20,
+    })?;
+    let promoted: EventId = "evt_worked_promoted".parse()?;
+    inbox
+        .promote_next(
+            done,
+            PromoteScope::InputAtIdle,
+            &mut || promoted.clone(),
+            20,
+        )?
+        .ok_or("input was not promoted")?;
+    inbox.admit(AdmitRequest {
+        event_id: &"evt_keep_input".parse()?,
+        session: pending,
+        input: &"msg_keep_input".parse()?,
+        text: "still queued",
+        delivery: DeliveryMode::Queue,
+        resume: false,
+        created_ms: 20,
+    })?;
+    let artifacts = FilesystemArtifactStore::open(
+        root.join("artifacts"),
+        b"fixture-only".to_vec(),
+        Box::new(Clock(20)),
+    )?;
+    let captured = artifacts.capture(
+        "repository inspected".as_bytes(),
+        CaptureBound::new(1024, 64).ok_or("bound")?,
+        ArtifactKind::CapturedOutput,
+        Sensitivity::Ordinary,
+    )?;
+    let tool_input = artifacts.capture(
+        br#"{"path":"README.md"}"#.as_slice(),
+        CaptureBound::new(1024, 64).ok_or("bound")?,
+        ArtifactKind::CapturedOutput,
+        Sensitivity::Ordinary,
+    )?;
+    for (session, label, pending_tool) in [(done, "done", false), (effect, "effect", true)] {
+        record_work(
+            &mut inbox,
+            &auth,
+            ids,
+            session,
+            label,
+            pending_tool,
+            (&captured, &tool_input),
+        )?;
+    }
+    let before: i64 =
+        inbox
+            .store()
+            .connection()
+            .query_row("SELECT count(*) FROM event", [], |row| row.get(0))?;
+    drop(inbox);
+    Ok(WorkedCleanup {
+        sessions,
+        artifacts,
+        captured,
+        before,
+    })
+}
+
+fn record_work(
+    inbox: &mut Inbox,
+    auth: &DeterministicAuthorities<'_>,
+    ids: &Ids,
+    session: &SessionId,
+    label: &str,
+    pending_tool: bool,
+    (captured, tool_input): (
+        &grapt_artifact::CapturedArtifact,
+        &grapt_artifact::CapturedArtifact,
+    ),
+) -> Result {
+    let execution = ExecutionId::new(label).ok_or("execution")?;
+    execution::begin(inbox.store_mut(), auth, session, &execution)?;
+    let attempt = PhysicalAttemptId::new(label).ok_or("attempt")?;
+    let message: MessageId = format!("msg_{label}").parse()?;
+    let call = ToolCallId::new(label).ok_or("call")?;
+    let step = StepNumber::new(1).ok_or("step")?;
+    let writer = inbox
+        .store()
+        .fencing_token(&grapt_store::AggregateId::Session(session.clone()))?;
+    let tx = inbox.store_mut().governed_transaction()?;
+    let mint = || -> Result<EventId> { Ok(format!("evt_{}", ids.mint().as_str()).parse()?) };
+    grapt_store::session_message::record_opened(
+        &tx,
+        session,
+        &mint()?,
+        writer,
+        20,
+        &AssistantMessageOpenedFact::new(attempt.clone(), step, message.clone()),
+        &mut [],
+    )?;
+    grapt_store::session_message::record_appended(
+        &tx,
+        session,
+        &mint()?,
+        writer,
+        20,
+        &ContentAppendedFact::new(
+            message.clone(),
+            NormalizedContentItem::new(
+                ContentOrdinal::FIRST,
+                ContentKind::Text,
+                captured.reference().clone(),
+            ),
+            captured.disposition(),
+        )?,
+        &mut [],
+    )?;
+    record_tool_input(&tx, session, &mint, writer, (message, &call), tool_input)?;
+    if !pending_tool {
+        grapt_store::tool_terminal::record(
+            &tx,
+            session,
+            &mint()?,
+            writer,
+            20,
+            &ToolTerminalFact::new(
+                attempt,
+                call,
+                ToolTerminalOutcome::Completed { output: None },
+            ),
+            &mut [],
+        )?;
+    }
+    grapt_store::step_ended::record(
+        &tx,
+        session,
+        &mint()?,
+        writer,
+        20,
+        &StepEndedFact::new(step, ProviderCompletionDisposition::AssertedComplete),
+        &mut [],
+    )?;
+    tx.commit()?.discard();
+    execution::settle(
+        inbox.store_mut(),
+        auth,
+        session,
+        &execution,
+        execution::Outcome::Succeeded,
+    )?;
+    Ok(())
+}
+
+fn record_tool_input(
+    tx: &grapt_store::GovernedTransaction<'_>,
+    session: &SessionId,
+    mint: &impl Fn() -> Result<EventId>,
+    writer: grapt_store::FencedWriter,
+    (message, call): (MessageId, &ToolCallId),
+    tool_input: &grapt_artifact::CapturedArtifact,
+) -> Result {
+    let identity = session_tool_identity::ToolInputIdentity {
+        session: session.clone(),
+        message: message.clone(),
+        call: call.clone(),
+        tool: ToolDefinitionId::new("read").ok_or("tool")?,
+        execution: ToolExecution::Local,
+    };
+    EventStore::append_within(
+        tx,
+        grapt_store::AppendInput {
+            id: &mint()?,
+            aggregate: grapt_store::AggregateId::Session(session.clone()),
+            writer,
+            kind_name: "session.tool.input.started",
+            version: EventVersion::new(2).ok_or("version")?,
+            created_ms: 20,
+            data: &session_tool_identity::encode(&identity),
+        },
+        &mut [],
+    )?;
+    grapt_store::session_message::record_appended(
+        tx,
+        session,
+        &mint()?,
+        writer,
+        20,
+        &ContentAppendedFact::new(
+            message,
+            NormalizedContentItem::new(
+                ContentOrdinal::new(1),
+                ContentKind::Tool { call: call.clone() },
+                tool_input.reference().clone(),
+            ),
+            tool_input.disposition(),
+        )?,
+        &mut [],
+    )?;
+    Ok(())
+}
+
+fn cleanup_args(fixture: &Fixture, current: &SessionId, apply: bool) -> Result<CleanupCommand> {
+    let mut argv = vec![
+        "--service",
+        fixture.0.to_str().ok_or("UTF-8 path")?,
+        "--cutoff",
+        "100",
+        "--current-session",
+        current.as_str(),
+    ];
+    if apply {
+        argv.push("--apply");
+    }
+    Ok(CleanupCommand::parse(argv)?)
+}
+
+fn assert_work_preserved(
+    database: &std::path::Path,
+    before: i64,
+    done: &SessionId,
+    artifacts: &FilesystemArtifactStore,
+    captured: &grapt_types::ArtifactRef,
+) -> Result {
+    let log = EventLog::open_read_only(database)?;
+    log.with_read_snapshot(|snapshot| -> std::result::Result<(), String> {
+        assert_eq!(snapshot.prepare("SELECT count(*) FROM event WHERE type NOT IN ('session.deleted.1','session.deleted.2')").map_err(|error| error.to_string())?
+            .query_row([], |row| row.get::<_, i64>(0)).map_err(|error| error.to_string())?, before);
+        Ok(())
+    })?;
+    drop(log);
+    let read = rusqlite::Connection::open_with_flags(
+        database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let messages = SessionHistoryStore::new(&read).fold(done)?.messages()?;
+    assert!(messages
+        .iter()
+        .any(|message| message.content.is_some() && message.terminal.is_some()));
+    assert_eq!(
+        artifacts
+            .fetch(captured, 0, ReadBudget::new(1024).ok_or("read budget")?)?
+            .bytes(),
+        b"repository inspected"
+    );
     Ok(())
 }
 

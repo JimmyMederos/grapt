@@ -61,7 +61,6 @@ pub(crate) enum Command {
     },
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(crate) fn parse(args: &[String]) -> Result<Command, String> {
     if (args.len() == 5 || args.len() == 7)
         && args[0] == "usage"
@@ -82,51 +81,8 @@ pub(crate) fn parse(args: &[String]) -> Result<Command, String> {
             prices,
         });
     }
-    if args.len() == 5
-        && args[0] == "serve-connections"
-        && args[1] == "--service"
-        && args[3] == "--port"
-        && args[4] == "0"
-    {
-        return Ok(Command::ServeConnections {
-            service_root: PathBuf::from(&args[2]),
-        });
-    }
-    if (args.len() == 5 || (args.len() == 6 && args[5] == "--external-host"))
-        && args[0] == "serve-service"
-        && args[1] == "--service"
-        && args[3] == "--port"
-        && args[4] == "0"
-    {
-        return Ok(Command::ServeService {
-            service_root: PathBuf::from(&args[2]),
-            external_host: args.len() == 6,
-        });
-    }
-    if (args.len() == 5 || (args.len() == 6 && args[5] == "--notify-ready"))
-        && args[0] == "serve-terminal"
-        && args[1] == "--service"
-        && args[3] == "--port"
-        && args[4] == "0"
-    {
-        return Ok(Command::ServeTerminal {
-            service_root: PathBuf::from(&args[2]),
-            notify_ready: args.len() == 6,
-            approval: None,
-        });
-    }
-    if (args.len() == 7 || (args.len() == 8 && args[7] == "--notify-ready"))
-        && args[0] == "serve-terminal"
-        && args[1] == "--profile-approval"
-        && args[3] == "--service"
-        && args[5] == "--port"
-        && args[6] == "0"
-    {
-        return Ok(Command::ServeTerminal {
-            service_root: PathBuf::from(&args[4]),
-            approval: Some(args[2].clone()),
-            notify_ready: args.len() == 8,
-        });
+    if let Some(command) = parse_listener(args) {
+        return Ok(command);
     }
     if args.len() == 3 && args[0] == "init-profile" && args[1] == "--service" {
         return Ok(Command::InitEmptyProfile {
@@ -185,28 +141,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Command, String> {
         && args[4] == "--target"
         && args[6] == "--pin"
     {
-        return match crate::toolchain::TargetTriple::new(&args[5]) {
-            Some(target) => {
-                // The seam activates the host's own tool tree: the triple
-                // must name this host's architecture and operating system.
-                let host_os = match std::env::consts::OS {
-                    "macos" => "darwin",
-                    other => other,
-                };
-                let parts: Vec<&str> = target.as_str().split('-').collect();
-                if parts.len() < 3 || parts[0] != std::env::consts::ARCH || parts[2] != host_os {
-                    return Err(
-                        "--target must describe this host: it names a different architecture or operating system".to_owned(),
-                    );
-                }
-                Ok(Command::ToolchainActivate {
-                    root: PathBuf::from(&args[3]),
-                    target,
-                    pin: PathBuf::from(&args[7]),
-                })
-            }
-            None => Err("--target must be a release triple".to_owned()),
-        };
+        return parse_toolchain_activation(&args[3], &args[5], &args[7]);
     }
     if args.len() != 5 || args[0] != "serve" || args[1] != "--service" || args[3] != "--port" {
         return Err("usage: grapt-server.exe --version \
@@ -224,4 +159,79 @@ pub(crate) fn parse(args: &[String]) -> Result<Command, String> {
     Ok(Command::Serve {
         service_root: PathBuf::from(&args[2]),
     })
+}
+
+fn parse_listener(args: &[String]) -> Option<Command> {
+    if args.len() == 5
+        && args[0] == "serve-connections"
+        && args[1] == "--service"
+        && args[3] == "--port"
+        && args[4] == "0"
+    {
+        return Some(Command::ServeConnections {
+            service_root: PathBuf::from(&args[2]),
+        });
+    }
+    if (args.len() == 5 || (args.len() == 6 && args[5] == "--external-host"))
+        && args[0] == "serve-service"
+        && args[1] == "--service"
+        && args[3] == "--port"
+        && args[4] == "0"
+    {
+        return Some(Command::ServeService {
+            service_root: PathBuf::from(&args[2]),
+            external_host: args.len() == 6,
+        });
+    }
+    if (args.len() == 5 || (args.len() == 6 && args[5] == "--notify-ready"))
+        && args[0] == "serve-terminal"
+        && args[1] == "--service"
+        && args[3] == "--port"
+        && args[4] == "0"
+    {
+        return Some(Command::ServeTerminal {
+            service_root: PathBuf::from(&args[2]),
+            notify_ready: args.len() == 6,
+            approval: None,
+        });
+    }
+    if (args.len() == 7 || (args.len() == 8 && args[7] == "--notify-ready"))
+        && args[0] == "serve-terminal"
+        && args[1] == "--profile-approval"
+        && args[3] == "--service"
+        && args[5] == "--port"
+        && args[6] == "0"
+    {
+        return Some(Command::ServeTerminal {
+            service_root: PathBuf::from(&args[4]),
+            approval: Some(args[2].clone()),
+            notify_ready: args.len() == 8,
+        });
+    }
+    None
+}
+
+fn parse_toolchain_activation(root: &str, target: &str, pin: &str) -> Result<Command, String> {
+    match crate::toolchain::TargetTriple::new(target) {
+        Some(target) => {
+            // The seam activates the host's own tool tree: the triple
+            // must name this host's architecture and operating system.
+            let host_os = match std::env::consts::OS {
+                "macos" => "darwin",
+                other => other,
+            };
+            let parts: Vec<&str> = target.as_str().split('-').collect();
+            if parts.len() < 3 || parts[0] != std::env::consts::ARCH || parts[2] != host_os {
+                return Err(
+                    "--target must describe this host: it names a different architecture or operating system".to_owned(),
+                );
+            }
+            Ok(Command::ToolchainActivate {
+                root: PathBuf::from(root),
+                target,
+                pin: PathBuf::from(pin),
+            })
+        }
+        None => Err("--target must be a release triple".to_owned()),
+    }
 }

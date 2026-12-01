@@ -357,7 +357,6 @@ fn pattern_matches(pattern: &str, value: &str) -> bool {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn schema_matches(schema: &Value, value: &Value) -> bool {
     let Some(rules) = schema.as_object() else {
         return schema != &Value::Bool(false);
@@ -422,6 +421,58 @@ fn schema_matches(schema: &Value, value: &Value) -> bool {
     {
         return false;
     }
+    if !schema_object_matches(rules, value) {
+        return false;
+    }
+    if !schema_array_matches(rules, value) {
+        return false;
+    }
+    if rules
+        .get("not")
+        .is_some_and(|forbidden| schema_matches(forbidden, value))
+    {
+        return false;
+    }
+    rules
+        .get("oneOf")
+        .and_then(Value::as_array)
+        .is_none_or(|choices| {
+            choices
+                .iter()
+                .filter(|choice| schema_matches(choice, value))
+                .count()
+                == 1
+        })
+}
+
+fn schema_array_matches(rules: &serde_json::Map<String, Value>, value: &Value) -> bool {
+    if let Some(items) = value.as_array() {
+        let length = items.len() as u64;
+        if rules
+            .get("minItems")
+            .and_then(Value::as_u64)
+            .is_some_and(|minimum| length < minimum)
+        {
+            return false;
+        }
+        if rules
+            .get("maxItems")
+            .and_then(Value::as_u64)
+            .is_some_and(|maximum| length > maximum)
+        {
+            return false;
+        }
+        if rules
+            .get("items")
+            .is_some_and(|item_schema| items.iter().any(|item| !schema_matches(item_schema, item)))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn schema_object_matches(rules: &serde_json::Map<String, Value>, value: &Value) -> bool {
     if let Some(required) = rules.get("required").and_then(Value::as_array) {
         let Some(instance) = value.as_object() else {
             return false;
@@ -451,45 +502,7 @@ fn schema_matches(schema: &Value, value: &Value) -> bool {
             return false;
         }
     }
-    if let Some(items) = value.as_array() {
-        let length = items.len() as u64;
-        if rules
-            .get("minItems")
-            .and_then(Value::as_u64)
-            .is_some_and(|minimum| length < minimum)
-        {
-            return false;
-        }
-        if rules
-            .get("maxItems")
-            .and_then(Value::as_u64)
-            .is_some_and(|maximum| length > maximum)
-        {
-            return false;
-        }
-        if rules
-            .get("items")
-            .is_some_and(|item_schema| items.iter().any(|item| !schema_matches(item_schema, item)))
-        {
-            return false;
-        }
-    }
-    if rules
-        .get("not")
-        .is_some_and(|forbidden| schema_matches(forbidden, value))
-    {
-        return false;
-    }
-    rules
-        .get("oneOf")
-        .and_then(Value::as_array)
-        .is_none_or(|choices| {
-            choices
-                .iter()
-                .filter(|choice| schema_matches(choice, value))
-                .count()
-                == 1
-        })
+    true
 }
 
 #[cfg_attr(

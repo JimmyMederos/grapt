@@ -28,8 +28,48 @@ impl Inbox {
     /// transaction. Pending row wins; otherwise the durable admitted event,
     /// strictly decoded and corroborated by exactly one projected user
     /// message (review B). Absent everywhere → None (fresh admission).
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(super) fn find_existing(
+        tx: &Transaction<'_>,
+        input: &MessageId,
+    ) -> Result<Option<ExistingAdmission>, InboxError> {
+        if let Some(admission) = Self::pending_admission(tx, input)? {
+            return Ok(Some(admission));
+        }
+        if let Some(admission) = Self::compaction_admission(tx, input)? {
+            return Ok(Some(admission));
+        }
+        let corrupt = |reason: String| InboxError::Corruption {
+            input: input.clone(),
+            reason,
+        };
+
+        // Strictly exactly one admitted event, or none, or corruption.
+        // json_valid guard: a corrupt admitted blob makes json_extract NULL,
+        // which would silently fall through to FRESH admission — the exact
+        // failure review B forbids. Corrupt admission-log rows surface as
+        // typed corruption instead.
+        let mut stmt = tx.prepare(
+            "SELECT data FROM event
+             WHERE type = 'session.input.admitted.1'
+               AND (json_valid(data) = 0 OR json_extract(data, '$.inputID') = ?1)",
+        )?;
+        let raws: Vec<String> = stmt
+            .query_map([input.as_str()], |r| r.get::<_, String>(0))?
+            .collect::<Result<_, _>>()?;
+        if raws.is_empty() {
+            return Ok(None);
+        }
+        if raws.len() > 1 {
+            return Err(corrupt(format!(
+                "{} admitted events for one input",
+                raws.len()
+            )));
+        }
+        let admission = Self::decode_admission(input, &raws[0])?;
+        Self::corroborate_admission(tx, input, admission)
+    }
+
+    fn pending_admission(
         tx: &Transaction<'_>,
         input: &MessageId,
     ) -> Result<Option<ExistingAdmission>, InboxError> {
@@ -57,25 +97,31 @@ impl Inbox {
                     Err(e)
                 }
             })?;
-        if let Some((session, input_type, delivery, text, description, metadata)) = pending {
-            let metadata = metadata
-                .map(|raw| serde_json::from_str(&raw))
-                .transpose()
-                .map_err(|error| InboxError::Corruption {
-                    input: input.clone(),
-                    reason: format!("pending metadata is corrupt: {error}"),
-                })?;
-            return Ok(Some(ExistingAdmission {
-                session,
-                input_type,
-                delivery,
-                text,
-                description,
-                metadata,
-                retired: false,
-            }));
-        }
+        let Some((session, input_type, delivery, text, description, metadata)) = pending else {
+            return Ok(None);
+        };
+        let metadata = metadata
+            .map(|raw| serde_json::from_str(&raw))
+            .transpose()
+            .map_err(|error| InboxError::Corruption {
+                input: input.clone(),
+                reason: format!("pending metadata is corrupt: {error}"),
+            })?;
+        Ok(Some(ExistingAdmission {
+            session,
+            input_type,
+            delivery,
+            text,
+            description,
+            metadata,
+            retired: false,
+        }))
+    }
 
+    fn compaction_admission(
+        tx: &Transaction<'_>,
+        input: &MessageId,
+    ) -> Result<Option<ExistingAdmission>, InboxError> {
         let corrupt = |reason: String| InboxError::Corruption {
             input: input.clone(),
             reason,
@@ -101,49 +147,35 @@ impl Inbox {
             )?
             .query_map([input.as_str()], |r| r.get::<_, Option<String>>(0))?
             .collect::<Result<_, _>>()?;
-        if let Some(session) = compactions.first() {
-            if compactions.len() > 1 {
-                return Err(corrupt(
-                    "more than one compaction admission for one id".into(),
-                ));
-            }
-            let session = session.as_ref().ok_or_else(|| {
-                corrupt("compaction admission is malformed or its Session is oversized".into())
-            })?;
-            return Ok(Some(ExistingAdmission {
-                session: session.clone(),
-                input_type: "compaction".to_owned(),
-                delivery: "queue".to_owned(),
-                text: String::new(),
-                description: None,
-                metadata: None,
-                retired: false,
-            }));
-        }
-
-        // Strictly exactly one admitted event, or none, or corruption.
-        // json_valid guard: a corrupt admitted blob makes json_extract NULL,
-        // which would silently fall through to FRESH admission — the exact
-        // failure review B forbids. Corrupt admission-log rows surface as
-        // typed corruption instead.
-        let mut stmt = tx.prepare(
-            "SELECT data FROM event
-             WHERE type = 'session.input.admitted.1'
-               AND (json_valid(data) = 0 OR json_extract(data, '$.inputID') = ?1)",
-        )?;
-        let raws: Vec<String> = stmt
-            .query_map([input.as_str()], |r| r.get::<_, String>(0))?
-            .collect::<Result<_, _>>()?;
-        if raws.is_empty() {
+        let Some(session) = compactions.first() else {
             return Ok(None);
+        };
+        if compactions.len() > 1 {
+            return Err(corrupt(
+                "more than one compaction admission for one id".into(),
+            ));
         }
-        if raws.len() > 1 {
-            return Err(corrupt(format!(
-                "{} admitted events for one input",
-                raws.len()
-            )));
-        }
-        let data: Value = serde_json::from_str(&raws[0])
+        let session = session.as_ref().ok_or_else(|| {
+            corrupt("compaction admission is malformed or its Session is oversized".into())
+        })?;
+        Ok(Some(ExistingAdmission {
+            session: session.clone(),
+            input_type: "compaction".to_owned(),
+            delivery: "queue".to_owned(),
+            text: String::new(),
+            description: None,
+            metadata: None,
+            retired: false,
+        }))
+    }
+
+    fn decode_admission(input: &MessageId, raw: &str) -> Result<ExistingAdmission, InboxError> {
+        let corrupt = |reason: String| InboxError::Corruption {
+            input: input.clone(),
+            reason,
+        };
+
+        let data: Value = serde_json::from_str(raw)
             .map_err(|e| corrupt(format!("admitted event data is not valid JSON: {e}")))?;
         let session = data
             .get("sessionID")
@@ -187,6 +219,27 @@ impl Inbox {
             .map(str::to_owned);
         let metadata = data.pointer("/input/data/metadata").cloned();
 
+        Ok(ExistingAdmission {
+            session: session.to_owned(),
+            input_type: input_type.to_owned(),
+            delivery: delivery.to_owned(),
+            text: text.to_owned(),
+            description,
+            metadata,
+            retired: false,
+        })
+    }
+
+    fn corroborate_admission(
+        tx: &Transaction<'_>,
+        input: &MessageId,
+        mut admission: ExistingAdmission,
+    ) -> Result<Option<ExistingAdmission>, InboxError> {
+        let corrupt = |reason: String| InboxError::Corruption {
+            input: input.clone(),
+            reason,
+        };
+
         // Corroborate the projected user message (post-promotion truth).
         let messages: Vec<PromotedAdmissionRow> = tx
             .prepare(
@@ -202,18 +255,11 @@ impl Inbox {
                 // A retired synthetic auto-resume input is a valid terminal
                 // outcome: its `session_pending` slot was freed without
                 // promoting a message, and exact-key retries reconcile cleanly.
-                if input_type == "synthetic"
-                    && Self::is_retired_resume_input_within(tx, session, input)?
+                if admission.input_type == "synthetic"
+                    && Self::is_retired_resume_input_within(tx, &admission.session, input)?
                 {
-                    return Ok(Some(ExistingAdmission {
-                        session: session.to_owned(),
-                        input_type: input_type.to_owned(),
-                        delivery: delivery.to_owned(),
-                        text: text.to_owned(),
-                        description,
-                        metadata,
-                        retired: true,
-                    }));
+                    admission.retired = true;
+                    return Ok(Some(admission));
                 }
                 Err(corrupt(
                     "admitted event exists but neither pending row nor projected message".into(),
@@ -231,27 +277,19 @@ impl Inbox {
                     .map(|raw| serde_json::from_str::<Value>(raw))
                     .transpose()
                     .map_err(|error| corrupt(format!("projected metadata is corrupt: {error}")))?;
-                if message_session != session
-                    || message_type != input_type
-                    || message_text != text
-                    || message_description != &description
-                    || message_metadata != metadata
+                if message_session != &admission.session
+                    || message_type != &admission.input_type
+                    || message_text != &admission.text
+                    || message_description != &admission.description
+                    || message_metadata != admission.metadata
                 {
                     return Err(corrupt(
                         "projected message disagrees with the admitted event".into(),
                     ));
                 }
-                let retired = input_type == "synthetic"
-                    && Self::is_retired_resume_input_within(tx, session, input)?;
-                Ok(Some(ExistingAdmission {
-                    session: session.to_owned(),
-                    input_type: input_type.to_owned(),
-                    delivery: delivery.to_owned(),
-                    text: text.to_owned(),
-                    description,
-                    metadata,
-                    retired,
-                }))
+                admission.retired = admission.input_type == "synthetic"
+                    && Self::is_retired_resume_input_within(tx, &admission.session, input)?;
+                Ok(Some(admission))
             }
             _ => Err(corrupt(format!(
                 "{} projected messages for one input",

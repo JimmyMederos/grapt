@@ -44,7 +44,6 @@ pub struct FixtureStepReceipt {
     pub baseline: Option<String>,
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub fn run_fixture_corpus(
     base: &Path,
     actions_path: &Path,
@@ -55,35 +54,9 @@ pub fn run_fixture_corpus(
     fs::create_dir_all(&workspace).map_err(|_| FixtureError::WorkspaceUnavailable)?;
     fs::create_dir_all(&provider_root).map_err(|_| FixtureError::ProviderUnavailable)?;
     fs::create_dir_all(&journal_root).map_err(|_| FixtureError::JournalUnavailable)?;
-    let raw = fs::read(actions_path).map_err(|_| FixtureError::CorpusUnreadable)?;
-    if raw.len() > 64 * 1024 {
-        return Err(FixtureError::CorpusOverBound);
-    }
-    let text = std::str::from_utf8(&raw).map_err(|_| FixtureError::CorpusInvalid)?;
-    let actions = text
-        .lines()
-        .map(|line| {
-            serde_json::from_str::<FixtureAction>(line).map_err(|_| FixtureError::CorpusInvalid)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if actions.is_empty() || actions.len() > 32 {
-        return Err(FixtureError::CorpusOverBound);
-    }
+    let actions = read_corpus(actions_path)?;
 
-    let mut product = Some(open_fixture_product(
-        &workspace,
-        &provider_root,
-        &journal_root,
-        1_700_000_000_000,
-        FixtureApplyMode::InterruptAfterApply,
-    )?);
-    let workspace_identity = fs::canonicalize(&workspace)
-        .map_err(|_| FixtureError::WorkspaceUnavailable)?
-        .to_str()
-        .map(normalize_path)
-        .ok_or(FixtureError::WorkspaceUnavailable)?;
-    let mut checkpoint = None;
-    let mut plan = None;
+    let mut checkpoints = FixtureCheckpointRun::open(&workspace, &provider_root, &journal_root)?;
     let mut last_commit = None;
     let mut receipts = Vec::with_capacity(actions.len());
     let mut previous_seq = 0;
@@ -104,30 +77,10 @@ pub fn run_fixture_corpus(
                     operation,
                     expected,
                     ..
-                } => {
-                    let active = product.as_ref().ok_or(FixtureError::ProductUnavailable)?;
-                    let receipt = active.capture(
-                        CheckpointOperationId::new(&operation)
-                            .ok_or(FixtureError::CorpusInvalid)?,
-                        PathIdentity::canonical(&workspace_identity),
-                        vec![CheckpointLaneId::new("files").ok_or(FixtureError::CorpusInvalid)?],
-                    )?;
-                    let observed = match receipt.outcome() {
-                        grapt_types::CheckpointCaptureOutcome::Captured { anchor, .. }
-                            if anchor.fidelity().is_exact() =>
-                        {
-                            checkpoint = Some(anchor.checkpoint().clone());
-                            baseline = Some(git::describe(anchor.baseline()));
-                            "captured"
-                        }
-                        grapt_types::CheckpointCaptureOutcome::Refused { .. } => "refused",
-                        _ => return Err(FixtureError::UnexpectedOutcome),
-                    };
-                    if observed != expected.as_deref().unwrap_or("captured") {
-                        return Err(FixtureError::UnexpectedOutcome);
-                    }
-                    ("capture", observed)
-                }
+                } => (
+                    "capture",
+                    checkpoints.capture(operation, expected.as_deref(), &mut baseline)?,
+                ),
                 FixtureAction::Mutate { value, .. } => {
                     write_fixture_content(&workspace.join("note.txt"), value.as_bytes())?;
                     ("mutate", "mutated")
@@ -139,78 +92,25 @@ pub fn run_fixture_corpus(
                     expected_bytes,
                     ..
                 } => {
-                    let active = product.as_ref().ok_or(FixtureError::ProductUnavailable)?;
-                    let source = checkpoint.clone().ok_or(FixtureError::MissingCheckpoint)?;
-                    let planned =
-                        active.plan_restore(crate::checkpoint::RestorePlanRequest::new(
-                            CheckpointOperationId::new(operation)
-                                .ok_or(FixtureError::CorpusInvalid)?,
-                            source,
-                            PathIdentity::canonical(&workspace_identity),
-                            vec![CheckpointLaneId::new("files")
-                                .ok_or(FixtureError::CorpusInvalid)?],
-                            Timestamp::from_millis(1_700_000_060_000),
-                            RealizedEnforcement::HarnessOnly,
-                        )?)?;
-                    if planned.consequences().writes() != expected_writes
-                        || planned.consequences().deletes() != expected_deletes
-                        || planned.consequences().bytes() != expected_bytes
-                    {
-                        return Err(FixtureError::UnexpectedOutcome);
-                    }
-                    plan = Some(planned);
+                    checkpoints.plan(
+                        operation,
+                        (expected_writes, expected_deletes, expected_bytes),
+                    )?;
                     ("plan", "planned")
                 }
-                FixtureAction::Apply { expected, .. } => {
-                    let active = product.as_ref().ok_or(FixtureError::ProductUnavailable)?;
-                    let planned = plan.take().ok_or(FixtureError::MissingPlan)?;
-                    let observed = match active.apply_restore(planned)? {
-                        crate::checkpoint::RestoreApplyOutcome::Applied(_) => "applied",
-                        crate::checkpoint::RestoreApplyOutcome::Refused(_) => "refused",
-                        crate::checkpoint::RestoreApplyOutcome::Ambiguous { .. } => "ambiguous",
-                        crate::checkpoint::RestoreApplyOutcome::Quarantined(_) => "quarantined",
-                    };
-                    if observed != expected {
-                        return Err(FixtureError::UnexpectedOutcome);
-                    }
-                    ("apply", observed)
-                }
+                FixtureAction::Apply { expected, .. } => ("apply", checkpoints.apply(&expected)?),
                 FixtureAction::Restart { .. } => {
-                    let previous = product.take();
-                    drop(previous);
-                    product = Some(open_fixture_product(
-                        &workspace,
-                        &provider_root,
-                        &journal_root,
-                        1_700_000_000_001,
-                        FixtureApplyMode::Complete,
-                    )?);
+                    checkpoints.restart()?;
                     ("restart", "reopened")
                 }
                 FixtureAction::Recover {
                     operation,
                     expected,
                     ..
-                } => {
-                    let active = product.as_ref().ok_or(FixtureError::ProductUnavailable)?;
-                    let operation =
-                        CheckpointOperationId::new(operation).ok_or(FixtureError::CorpusInvalid)?;
-                    let observed = match active.recover(&operation) {
-                        Err(CheckpointProductError::Checkpoint(CheckpointError::Journal(_))) => {
-                            "corrupt"
-                        }
-                        Err(error) => return Err(error.into()),
-                        Ok(crate::checkpoint::RestoreRecoveryOutcome::Applied(_)) => "applied",
-                        Ok(crate::checkpoint::RestoreRecoveryOutcome::Refused(_)) => "refused",
-                        Ok(crate::checkpoint::RestoreRecoveryOutcome::Quarantined(_)) => {
-                            "quarantined"
-                        }
-                    };
-                    if observed != expected {
-                        return Err(FixtureError::UnexpectedOutcome);
-                    }
-                    ("recover", observed)
-                }
+                } => (
+                    "recover",
+                    recover_fixture(checkpoints.active()?, operation, &expected)?,
+                ),
                 FixtureAction::Read { expected, .. } => {
                     let observed =
                         PersistentFixtureProvider::read_bounded(&workspace.join("note.txt"))
@@ -229,79 +129,275 @@ pub fn run_fixture_corpus(
                     ("git-commit", "committed")
                 }
                 FixtureAction::VcsRead { expected, .. } => {
-                    let observed = git::observe(&workspace);
-                    let matched = match expected.as_str() {
-                        // Nothing but an explicit corpus commit may move HEAD.
-                        "last-commit" => {
-                            last_commit.is_some() && observed.head() == last_commit.as_ref()
-                        }
-                        "not-versioned" => observed == VcsBaseline::NotVersioned,
-                        _ => return Err(FixtureError::CorpusInvalid),
-                    };
-                    if !matched {
-                        return Err(FixtureError::UnexpectedOutcome);
-                    }
+                    verify_fixture_vcs(&workspace, &expected, last_commit.as_ref())?;
                     ("vcs-read", "matched")
                 }
                 FixtureAction::Negotiate {
                     version, expected, ..
-                } => {
-                    let active = product.as_ref().ok_or(FixtureError::ProductUnavailable)?;
-                    let observed = match active.negotiate(
-                        &CheckpointProviderVersion::new(&version)
-                            .ok_or(FixtureError::CorpusInvalid)?,
-                        vec![CheckpointLaneId::new("files").ok_or(FixtureError::CorpusInvalid)?],
-                    ) {
-                        Ok(_) => "negotiated",
-                        Err(CheckpointProductError::Checkpoint(
-                            CheckpointError::ProviderContractMismatch,
-                        )) => "refused",
-                        Err(error) => return Err(error.into()),
-                    };
-                    if observed != expected {
-                        return Err(FixtureError::UnexpectedOutcome);
-                    }
-                    ("negotiate", observed)
-                }
+                } => (
+                    "negotiate",
+                    negotiate_fixture(checkpoints.active()?, &version, &expected)?,
+                ),
                 FixtureAction::CorruptJournal { operation, .. } => {
-                    // The journal names records by its own scheme; the fixture finds
-                    // the record that carries this operation rather than rederiving it.
-                    let needle = format!("\"{operation}\"");
-                    let mut corrupted = 0_u32;
-                    for entry in
-                        fs::read_dir(&journal_root).map_err(|_| FixtureError::JournalUnavailable)?
-                    {
-                        let path = entry.map_err(|_| FixtureError::JournalUnavailable)?.path();
-                        if path
-                            .extension()
-                            .is_some_and(|extension| extension == "json")
-                            && PersistentFixtureProvider::read_bounded(&path).is_ok_and(|bytes| {
-                                String::from_utf8_lossy(&bytes).contains(&needle)
-                            })
-                        {
-                            write_fixture_content(&path, b"{not a journal record")?;
-                            corrupted += 1;
-                        }
-                    }
-                    if corrupted != 1 {
-                        return Err(FixtureError::UnexpectedOutcome);
-                    }
+                    corrupt_fixture_journal(&journal_root, &operation)?;
                     ("corrupt-journal", "corrupted")
                 }
             })
         };
-        let (operation, outcome) = step().map_err(|error| match error {
-            FixtureError::UnexpectedOutcome => FixtureError::StepOutcome { seq },
-            other => other,
-        })?;
-        receipts.push(FixtureStepReceipt {
-            seq,
-            operation: operation.to_owned(),
-            outcome: outcome.to_owned(),
-            baseline,
-        });
+        receipts.push(step_receipt(seq, step(), baseline)?);
     }
     Ok(receipts)
+}
+
+fn step_receipt(
+    seq: u64,
+    result: Result<(&str, &str), FixtureError>,
+    baseline: Option<String>,
+) -> Result<FixtureStepReceipt, FixtureError> {
+    let (operation, outcome) = result.map_err(|error| match error {
+        FixtureError::UnexpectedOutcome => FixtureError::StepOutcome { seq },
+        other => other,
+    })?;
+    Ok(FixtureStepReceipt {
+        seq,
+        operation: operation.to_owned(),
+        outcome: outcome.to_owned(),
+        baseline,
+    })
+}
+
+struct FixtureCheckpointRun<'a> {
+    workspace: &'a Path,
+    provider_root: &'a Path,
+    journal_root: &'a Path,
+    identity: PathIdentity,
+    product: Option<WorkspaceCheckpointProduct>,
+    checkpoint: Option<WorkspaceCheckpointRef>,
+    plan: Option<SettledRestorePlan>,
+}
+
+impl<'a> FixtureCheckpointRun<'a> {
+    fn open(
+        workspace: &'a Path,
+        provider_root: &'a Path,
+        journal_root: &'a Path,
+    ) -> Result<Self, FixtureError> {
+        let product = open_fixture_product(
+            workspace,
+            provider_root,
+            journal_root,
+            1_700_000_000_000,
+            FixtureApplyMode::InterruptAfterApply,
+        )?;
+        let identity = fs::canonicalize(workspace)
+            .map_err(|_| FixtureError::WorkspaceUnavailable)?
+            .to_str()
+            .map(normalize_path)
+            .map(PathIdentity::canonical)
+            .ok_or(FixtureError::WorkspaceUnavailable)?;
+        Ok(Self {
+            workspace,
+            provider_root,
+            journal_root,
+            identity,
+            product: Some(product),
+            checkpoint: None,
+            plan: None,
+        })
+    }
+
+    fn active(&self) -> Result<&WorkspaceCheckpointProduct, FixtureError> {
+        self.product
+            .as_ref()
+            .ok_or(FixtureError::ProductUnavailable)
+    }
+
+    fn capture(
+        &mut self,
+        operation: String,
+        expected: Option<&str>,
+        baseline: &mut Option<String>,
+    ) -> Result<&'static str, FixtureError> {
+        let product = self
+            .product
+            .as_ref()
+            .ok_or(FixtureError::ProductUnavailable)?;
+        let receipt = product.capture(
+            CheckpointOperationId::new(&operation).ok_or(FixtureError::CorpusInvalid)?,
+            self.identity.clone(),
+            vec![CheckpointLaneId::new("files").ok_or(FixtureError::CorpusInvalid)?],
+        )?;
+        let observed = match receipt.outcome() {
+            grapt_types::CheckpointCaptureOutcome::Captured { anchor, .. }
+                if anchor.fidelity().is_exact() =>
+            {
+                self.checkpoint = Some(anchor.checkpoint().clone());
+                *baseline = Some(git::describe(anchor.baseline()));
+                "captured"
+            }
+            grapt_types::CheckpointCaptureOutcome::Refused { .. } => "refused",
+            _ => return Err(FixtureError::UnexpectedOutcome),
+        };
+        if observed != expected.unwrap_or("captured") {
+            return Err(FixtureError::UnexpectedOutcome);
+        }
+        Ok(observed)
+    }
+
+    fn plan(&mut self, operation: String, expected: (u64, u64, u64)) -> Result<(), FixtureError> {
+        let product = self.active()?;
+        let source = self
+            .checkpoint
+            .clone()
+            .ok_or(FixtureError::MissingCheckpoint)?;
+        let (expected_writes, expected_deletes, expected_bytes) = expected;
+        let planned = product.plan_restore(crate::checkpoint::RestorePlanRequest::new(
+            CheckpointOperationId::new(operation).ok_or(FixtureError::CorpusInvalid)?,
+            source,
+            self.identity.clone(),
+            vec![CheckpointLaneId::new("files").ok_or(FixtureError::CorpusInvalid)?],
+            Timestamp::from_millis(1_700_000_060_000),
+            RealizedEnforcement::HarnessOnly,
+        )?)?;
+        if planned.consequences().writes() != expected_writes
+            || planned.consequences().deletes() != expected_deletes
+            || planned.consequences().bytes() != expected_bytes
+        {
+            return Err(FixtureError::UnexpectedOutcome);
+        }
+        self.plan = Some(planned);
+        Ok(())
+    }
+
+    fn apply(&mut self, expected: &str) -> Result<&'static str, FixtureError> {
+        let product = self
+            .product
+            .as_ref()
+            .ok_or(FixtureError::ProductUnavailable)?;
+        let planned = self.plan.take().ok_or(FixtureError::MissingPlan)?;
+        let observed = match product.apply_restore(planned)? {
+            crate::checkpoint::RestoreApplyOutcome::Applied(_) => "applied",
+            crate::checkpoint::RestoreApplyOutcome::Refused(_) => "refused",
+            crate::checkpoint::RestoreApplyOutcome::Ambiguous { .. } => "ambiguous",
+            crate::checkpoint::RestoreApplyOutcome::Quarantined(_) => "quarantined",
+        };
+        if observed != expected {
+            return Err(FixtureError::UnexpectedOutcome);
+        }
+        Ok(observed)
+    }
+
+    fn restart(&mut self) -> Result<(), FixtureError> {
+        drop(self.product.take());
+        self.product = Some(open_fixture_product(
+            self.workspace,
+            self.provider_root,
+            self.journal_root,
+            1_700_000_000_001,
+            FixtureApplyMode::Complete,
+        )?);
+        Ok(())
+    }
+}
+
+fn read_corpus(actions_path: &Path) -> Result<Vec<FixtureAction>, FixtureError> {
+    let raw = fs::read(actions_path).map_err(|_| FixtureError::CorpusUnreadable)?;
+    if raw.len() > 64 * 1024 {
+        return Err(FixtureError::CorpusOverBound);
+    }
+    let text = std::str::from_utf8(&raw).map_err(|_| FixtureError::CorpusInvalid)?;
+    let actions = text
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<FixtureAction>(line).map_err(|_| FixtureError::CorpusInvalid)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if actions.is_empty() || actions.len() > 32 {
+        return Err(FixtureError::CorpusOverBound);
+    }
+
+    Ok(actions)
+}
+
+fn recover_fixture(
+    product: &WorkspaceCheckpointProduct,
+    operation: String,
+    expected: &str,
+) -> Result<&'static str, FixtureError> {
+    let operation = CheckpointOperationId::new(operation).ok_or(FixtureError::CorpusInvalid)?;
+    let observed = match product.recover(&operation) {
+        Err(CheckpointProductError::Checkpoint(CheckpointError::Journal(_))) => "corrupt",
+        Err(error) => return Err(error.into()),
+        Ok(crate::checkpoint::RestoreRecoveryOutcome::Applied(_)) => "applied",
+        Ok(crate::checkpoint::RestoreRecoveryOutcome::Refused(_)) => "refused",
+        Ok(crate::checkpoint::RestoreRecoveryOutcome::Quarantined(_)) => "quarantined",
+    };
+    if observed != expected {
+        return Err(FixtureError::UnexpectedOutcome);
+    }
+    Ok(observed)
+}
+
+fn negotiate_fixture(
+    product: &WorkspaceCheckpointProduct,
+    version: &str,
+    expected: &str,
+) -> Result<&'static str, FixtureError> {
+    let observed = match product.negotiate(
+        &CheckpointProviderVersion::new(version).ok_or(FixtureError::CorpusInvalid)?,
+        vec![CheckpointLaneId::new("files").ok_or(FixtureError::CorpusInvalid)?],
+    ) {
+        Ok(_) => "negotiated",
+        Err(CheckpointProductError::Checkpoint(CheckpointError::ProviderContractMismatch)) => {
+            "refused"
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if observed != expected {
+        return Err(FixtureError::UnexpectedOutcome);
+    }
+    Ok(observed)
+}
+
+fn verify_fixture_vcs(
+    workspace: &Path,
+    expected: &str,
+    last_commit: Option<&grapt_types::GitCommitId>,
+) -> Result<(), FixtureError> {
+    let observed = git::observe(workspace);
+    let matched = match expected {
+        // Nothing but an explicit corpus commit may move HEAD.
+        "last-commit" => last_commit.is_some() && observed.head() == last_commit,
+        "not-versioned" => observed == VcsBaseline::NotVersioned,
+        _ => return Err(FixtureError::CorpusInvalid),
+    };
+    if !matched {
+        return Err(FixtureError::UnexpectedOutcome);
+    }
+    Ok(())
+}
+
+fn corrupt_fixture_journal(journal_root: &Path, operation: &str) -> Result<(), FixtureError> {
+    // The journal names records by its own scheme; the fixture finds
+    // the record that carries this operation rather than rederiving it.
+    let needle = format!("\"{operation}\"");
+    let mut corrupted = 0_u32;
+    for entry in fs::read_dir(journal_root).map_err(|_| FixtureError::JournalUnavailable)? {
+        let path = entry.map_err(|_| FixtureError::JournalUnavailable)?.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "json")
+            && PersistentFixtureProvider::read_bounded(&path)
+                .is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains(&needle))
+        {
+            write_fixture_content(&path, b"{not a journal record")?;
+            corrupted += 1;
+        }
+    }
+    if corrupted != 1 {
+        return Err(FixtureError::UnexpectedOutcome);
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]

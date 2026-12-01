@@ -12,8 +12,6 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Runs the server's command line and exits the process with the command's status.
 ///
 /// The open build passes `None`; only a private composition root links an engine.
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub fn run(stateengine: Option<StateEngine>) {
     if stateengine.is_some() {
         std::process::exit(refuse(
@@ -54,98 +52,7 @@ pub fn run(stateengine: Option<StateEngine>) {
             std::process::exit(code);
         }
     }
-    if args.first().is_some_and(|verb| verb == "sandbox-policy") {
-        let code = match dogfood::tool_entry::sandbox_policy_preflight(&args[1..]) {
-            Ok(report) => {
-                println!("{report}");
-                0
-            }
-            Err(reason) => refuse_as("grapt.sandbox-policy.v1", "sandbox policy", &reason),
-        };
-        std::process::exit(code);
-    }
-    if args.first().is_some_and(|verb| verb == "serve-ephemeral") {
-        // This dispatch precedes installation/profile guards and ordinary
-        // service admission. A volatile run must never acquire either.
-        let result = if args.len() == 3 && args[1] == "--service" {
-            grapt_service::launcher_environment::require_unbound()
-                .map_err(str::to_owned)
-                .and_then(|()| {
-                    compose::ephemeral::run(std::path::Path::new(&args[2]))
-                        .map_err(|error| error.to_string())
-                })
-        } else {
-            Err("serve-ephemeral requires --service <read-only-provider-profile>".into())
-        };
-        let code = match result {
-            Ok(()) => 0,
-            Err(reason) => {
-                // Readiness stdout is a private, single-line protocol. Refusals
-                // must not resemble a readiness record or print its credential.
-                crate::server_log::error(format_args!("ephemeral service refused: {reason}"));
-                2
-            }
-        };
-        std::process::exit(code);
-    }
-    if args.first().is_some_and(|verb| verb == "cleanup-sessions") {
-        if args.len() == 2 && matches!(args[1].as_str(), "--help" | "-h") {
-            println!("{}", cleanup_command::HELP);
-            std::process::exit(0);
-        }
-        let code = match grapt_service::launcher_environment::require_unbound()
-            .map_err(str::to_owned)
-            .and_then(|()| cleanup_command::run(&args[1..]))
-        {
-            Ok(report) => {
-                println!("{report}");
-                0
-            }
-            Err(reason) => refuse_as("grapt.session-retention.v1", "session cleanup", &reason),
-        };
-        std::process::exit(code);
-    }
-    if args.first().is_some_and(|verb| verb == "retire-service") {
-        if args.len() == 2 && matches!(args[1].as_str(), "--help" | "-h") {
-            println!("{}", retire_service::HELP);
-            std::process::exit(0);
-        }
-        let code = match grapt_service::launcher_environment::require_unbound()
-            .map_err(str::to_owned)
-            .and_then(|()| retire_service::run(&args[1..]))
-        {
-            Ok(receipt) => {
-                println!("{receipt}");
-                0
-            }
-            Err(reason) => refuse_as(
-                "secode.product.service-retirement.v1",
-                "service retirement",
-                &reason,
-            ),
-        };
-        std::process::exit(code);
-    }
-    if args == ["check-models"] {
-        let code = match dogfood::first_use::check_chatgpt_models(&mut io::stdin().lock()) {
-            Ok(()) => 0,
-            Err(_) => refuse(
-                "the account model listing or public catalog is incompatible; nothing was created",
-            ),
-        };
-        std::process::exit(code);
-    }
-    if args
-        .first()
-        .is_some_and(|argument| argument == "check-profile")
-    {
-        let code = match installation::check(&args) {
-            Ok(()) => {
-                println!("profile is readable by this build");
-                0
-            }
-            Err(error) => refuse(&error),
-        };
+    if let Some(code) = dispatch_profile_independent(&args) {
         std::process::exit(code);
     }
     if args.first().is_some_and(|verb| {
@@ -163,18 +70,127 @@ pub fn run(stateengine: Option<StateEngine>) {
         Err(error) => std::process::exit(refuse(&error)),
     };
     let code = match parse(&args) {
-        Ok(Command::Usage {
+        Ok(command) => dispatch_command(command),
+        Err(error) => refuse(&error),
+    };
+    std::process::exit(code);
+}
+
+fn dispatch_profile_independent(args: &[String]) -> Option<i32> {
+    if args.first().is_some_and(|verb| verb == "sandbox-policy") {
+        let code = match dogfood::tool_entry::sandbox_policy_preflight(&args[1..]) {
+            Ok(report) => {
+                println!("{report}");
+                0
+            }
+            Err(reason) => refuse_as("grapt.sandbox-policy.v1", "sandbox policy", &reason),
+        };
+        return Some(code);
+    }
+    if args.first().is_some_and(|verb| verb == "serve-ephemeral") {
+        return Some(serve_ephemeral(args));
+    }
+    if args.first().is_some_and(|verb| verb == "cleanup-sessions") {
+        if args.len() == 2 && matches!(args[1].as_str(), "--help" | "-h") {
+            println!("{}", cleanup_command::HELP);
+            return Some(0);
+        }
+        let code = match grapt_service::launcher_environment::require_unbound()
+            .map_err(str::to_owned)
+            .and_then(|()| cleanup_command::run(&args[1..]))
+        {
+            Ok(report) => {
+                println!("{report}");
+                0
+            }
+            Err(reason) => refuse_as("grapt.session-retention.v1", "session cleanup", &reason),
+        };
+        return Some(code);
+    }
+    if args.first().is_some_and(|verb| verb == "retire-service") {
+        if args.len() == 2 && matches!(args[1].as_str(), "--help" | "-h") {
+            println!("{}", retire_service::HELP);
+            return Some(0);
+        }
+        let code = match grapt_service::launcher_environment::require_unbound()
+            .map_err(str::to_owned)
+            .and_then(|()| retire_service::run(&args[1..]))
+        {
+            Ok(receipt) => {
+                println!("{receipt}");
+                0
+            }
+            Err(reason) => refuse_as(
+                "secode.product.service-retirement.v1",
+                "service retirement",
+                &reason,
+            ),
+        };
+        return Some(code);
+    }
+    if args == ["check-models"] {
+        let code = match dogfood::first_use::check_chatgpt_models(&mut io::stdin().lock()) {
+            Ok(()) => 0,
+            Err(_) => refuse(
+                "the account model listing or public catalog is incompatible; nothing was created",
+            ),
+        };
+        return Some(code);
+    }
+    if args
+        .first()
+        .is_some_and(|argument| argument == "check-profile")
+    {
+        let code = match installation::check(args) {
+            Ok(()) => {
+                println!("profile is readable by this build");
+                0
+            }
+            Err(error) => refuse(&error),
+        };
+        return Some(code);
+    }
+    None
+}
+
+fn serve_ephemeral(args: &[String]) -> i32 {
+    // This dispatch precedes installation/profile guards and ordinary
+    // service admission. A volatile run must never acquire either.
+    let result = if args.len() == 3 && args[1] == "--service" {
+        grapt_service::launcher_environment::require_unbound()
+            .map_err(str::to_owned)
+            .and_then(|()| {
+                compose::ephemeral::run(std::path::Path::new(&args[2]))
+                    .map_err(|error| error.to_string())
+            })
+    } else {
+        Err("serve-ephemeral requires --service <read-only-provider-profile>".into())
+    };
+    match result {
+        Ok(()) => 0,
+        Err(reason) => {
+            // Readiness stdout is a private, single-line protocol. Refusals
+            // must not resemble a readiness record or print its credential.
+            crate::server_log::error(format_args!("ephemeral service refused: {reason}"));
+            2
+        }
+    }
+}
+
+fn dispatch_command(command: Command) -> i32 {
+    match command {
+        Command::Usage {
             service_root,
             session,
             prices,
-        }) => match crate::usage_accounting::run(&service_root, &session, prices.as_deref()) {
+        } => match crate::usage_accounting::run(&service_root, &session, prices.as_deref()) {
             Ok(report) => {
                 println!("{report}");
                 0
             }
             Err(error) => refuse_as("secode.session-accounting.v1", "session accounting", &error),
         },
-        Ok(Command::InitEmptyProfile { service_root }) => {
+        Command::InitEmptyProfile { service_root } => {
             match dogfood::first_use::initialize_empty_profile(&service_root) {
                 Ok(receipt) => {
                     println!("{receipt}");
@@ -183,17 +199,17 @@ pub fn run(stateengine: Option<StateEngine>) {
                 Err(error) => refuse(&error),
             }
         }
-        Ok(Command::InitProfile {
+        Command::InitProfile {
             service_root,
             source,
-        }) => match dogfood::first_use::initialize_profile(&service_root, &source) {
+        } => match dogfood::first_use::initialize_profile(&service_root, &source) {
             Ok(receipt) => {
                 println!("{receipt}");
                 0
             }
             Err(error) => refuse(&error),
         },
-        Ok(Command::CodeModeWorker) => {
+        Command::CodeModeWorker => {
             // Private pipes only: no service/config/credential startup occurs.
             match grapt_codemode::run_worker(&mut io::stdin().lock(), &mut io::stdout().lock()) {
                 Ok(()) => 0,
@@ -203,135 +219,121 @@ pub fn run(stateengine: Option<StateEngine>) {
                 }
             }
         }
-        Ok(Command::Version) => {
+        Command::Version => {
             #[cfg(feature = "loopback-provider-testkit")]
             println!("{VERSION} (testkit/fixture: loopback-provider-testkit)");
             #[cfg(not(feature = "loopback-provider-testkit"))]
             println!("{VERSION}");
             0
         }
-        Ok(Command::Startup {
+        Command::Startup {
             service_root,
             slot,
             environment,
             instance,
-        }) => {
-            match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(runtime) => match runtime.block_on(startup::StartupSnapshot::inspect(
-                    &service_root,
-                    &slot,
-                    &environment,
-                    &instance,
-                )) {
-                    Ok((generation, instance)) => {
-                        println!(
-                            "{}",
-                            serde_json::json!({"schema":"grapt.product.startup.v1", "generation":generation, "instance":instance})
-                        );
-                        0
-                    }
-                    Err(error) => refuse(&error.to_string()),
-                },
-                Err(error) => refuse(&format!("startup observer runtime failed: {error}")),
-            }
-        }
-        Ok(Command::Handover {
+        } => inspect_startup(&service_root, &slot, &environment, &instance),
+        Command::Handover {
             service_root,
             run_root,
             run_id,
             engine_version,
-        }) => match handover_request(&service_root, run_root, &run_id, engine_version) {
-            Ok(request) => match handover::serve_after_handover(&service_root, request) {
-                Ok(receipt) => match receipt.encoded() {
-                    Ok(encoded) => {
-                        println!("{encoded}");
-                        0
-                    }
-                    Err(error) => refuse(&format!("launch receipt encoding failed: {error}")),
-                },
-                Err(error) => refuse(&error.to_string()),
-            },
+        } => match handover_request(&service_root, run_root, &run_id, engine_version) {
+            Ok(request) => report_launch(handover::serve_after_handover(&service_root, request)),
             Err(error) => refuse(&error),
         },
-        Ok(Command::ServeConnections { service_root }) => {
+        Command::ServeConnections { service_root } => {
             match compose::run_connections(&service_root) {
                 Ok(_) => 0,
                 Err(error) => refuse(&error.to_string()),
             }
         }
-        Ok(Command::ServeTerminal {
+        Command::ServeTerminal {
             service_root,
             approval,
             notify_ready,
-        }) => match approved_terminal(&service_root, approval.as_deref(), notify_ready) {
-            Ok(receipt) => match receipt.encoded() {
-                Ok(encoded) => {
-                    println!("{encoded}");
-                    0
-                }
-                Err(error) => refuse(&format!("launch receipt encoding failed: {error}")),
-            },
-            Err(error) => refuse(&error.to_string()),
-        },
-        Ok(Command::ServeService {
+        } => report_launch(approved_terminal(
+            &service_root,
+            approval.as_deref(),
+            notify_ready,
+        )),
+        Command::ServeService {
             service_root,
             external_host,
-        }) => match if external_host {
+        } => report_launch(if external_host {
             compose::external_host::run(&service_root)
         } else {
             compose::run_service(&service_root)
-        } {
-            Ok(receipt) => match receipt.encoded() {
-                Ok(encoded) => {
-                    println!("{encoded}");
-                    0
-                }
-                Err(error) => refuse(&format!("launch receipt encoding failed: {error}")),
-            },
-            Err(error) => refuse(&error.to_string()),
-        },
-        Ok(Command::Serve { service_root }) => match compose::run(&service_root) {
-            Ok(receipt) => match receipt.encoded() {
-                Ok(encoded) => {
-                    println!("{encoded}");
-                    0
-                }
-                Err(error) => refuse(&format!("launch receipt encoding failed: {error}")),
-            },
-            Err(error) => refuse(&error.to_string()),
-        },
-        Ok(Command::ToolchainActivate { root, target, pin }) => {
-            let clock = grapt_store::SystemClock;
-            let source = crate::toolchain::FileSource::new(root.clone());
-            let request = crate::toolchain::ActivationRequest {
-                root,
-                pin,
-                target,
-                platform: std::env::consts::OS.to_owned(),
-                arch: std::env::consts::ARCH.to_owned(),
-                clock: &clock,
-                source: &source,
-            };
-            match crate::toolchain::activate(&request) {
-                Ok(receipt) => {
-                    println!("{}", receipt.json());
-                    0
-                }
-                Err(refusal) => {
-                    println!("{}", refusal.receipt_json());
-                    crate::server_log::error(format_args!(
-                        "toolchain activation refused: {refusal}"
-                    ));
-                    2
-                }
+        }),
+        Command::Serve { service_root } => report_launch(compose::run(&service_root)),
+        Command::ToolchainActivate { root, target, pin } => activate_toolchain(root, target, pin),
+    }
+}
+
+fn inspect_startup(
+    service_root: &std::path::Path,
+    slot: &str,
+    environment: &str,
+    instance: &str,
+) -> i32 {
+    match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => match runtime.block_on(startup::StartupSnapshot::inspect(
+            service_root,
+            slot,
+            environment,
+            instance,
+        )) {
+            Ok((generation, instance)) => {
+                println!(
+                    "{}",
+                    serde_json::json!({"schema":"grapt.product.startup.v1", "generation":generation, "instance":instance})
+                );
+                0
             }
-        }
-        Err(error) => refuse(&error),
+            Err(error) => refuse(&error.to_string()),
+        },
+        Err(error) => refuse(&format!("startup observer runtime failed: {error}")),
+    }
+}
+
+fn report_launch(result: Result<LaunchReceipt, compose::ProductRefusal>) -> i32 {
+    match result {
+        Ok(receipt) => match receipt.encoded() {
+            Ok(encoded) => {
+                println!("{encoded}");
+                0
+            }
+            Err(error) => refuse(&format!("launch receipt encoding failed: {error}")),
+        },
+        Err(error) => refuse(&error.to_string()),
+    }
+}
+
+fn activate_toolchain(root: PathBuf, target: crate::toolchain::TargetTriple, pin: PathBuf) -> i32 {
+    let clock = grapt_store::SystemClock;
+    let source = crate::toolchain::FileSource::new(root.clone());
+    let request = crate::toolchain::ActivationRequest {
+        root,
+        pin,
+        target,
+        platform: std::env::consts::OS.to_owned(),
+        arch: std::env::consts::ARCH.to_owned(),
+        clock: &clock,
+        source: &source,
     };
-    std::process::exit(code);
+    match crate::toolchain::activate(&request) {
+        Ok(receipt) => {
+            println!("{}", receipt.json());
+            0
+        }
+        Err(refusal) => {
+            println!("{}", refusal.receipt_json());
+            crate::server_log::error(format_args!("toolchain activation refused: {refusal}"));
+            2
+        }
+    }
 }
 
 /// Build the handover request, refusing invalid inputs before anything runs.

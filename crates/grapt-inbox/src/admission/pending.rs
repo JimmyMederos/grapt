@@ -40,7 +40,6 @@ impl Inbox {
         )
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn pending_inputs_bounded_within(
         conn: &rusqlite::Connection,
         session: &SessionId,
@@ -102,44 +101,7 @@ impl Inbox {
             if created_ms < 0 {
                 return Err(InboxError::PendingBound("negative admission time"));
             }
-            let data: Value =
-                serde_json::from_str(&raw_event).map_err(|error| InboxError::Corruption {
-                    input: input.clone(),
-                    reason: error.to_string(),
-                })?;
-            let event =
-                InboxEvent::decode("session.input.admitted", 1, &data).map_err(|error| {
-                    InboxError::Corruption {
-                        input: input.clone(),
-                        reason: error.to_string(),
-                    }
-                })?;
-            let expected = match kind {
-                PromotedInputKind::User => InboxEvent::Admitted {
-                    session: session.clone(),
-                    input: input.clone(),
-                    delivery,
-                },
-                PromotedInputKind::Synthetic => InboxEvent::SyntheticAdmitted {
-                    session: session.clone(),
-                    input: input.clone(),
-                    delivery,
-                },
-            };
-            if event != Some(expected)
-                || data.pointer("/input/data/text").and_then(Value::as_str) != Some(text.as_str())
-                || data
-                    .pointer("/input/data/description")
-                    .and_then(Value::as_str)
-                    != description.as_deref()
-                || data.pointer("/input/data/metadata") != metadata.as_ref()
-            {
-                return Err(InboxError::Corruption {
-                    input,
-                    reason: "pending projection disagrees with its admission".to_owned(),
-                });
-            }
-            result.push(PendingInput {
+            let pending = PendingInput {
                 input,
                 kind,
                 text,
@@ -148,7 +110,9 @@ impl Inbox {
                 delivery,
                 seq,
                 created_ms,
-            });
+            };
+            corroborate_pending(&pending, session, &raw_event)?;
+            result.push(pending);
         }
         Ok(result)
     }
@@ -159,4 +123,47 @@ impl<S: InboxStore> Inbox<S> {
     pub fn pending_inputs(&self, session: &SessionId) -> Result<Vec<PendingInput>, InboxError> {
         Inbox::pending_inputs_within(self.store.connection(), session)
     }
+}
+
+fn corroborate_pending(
+    pending: &PendingInput,
+    session: &SessionId,
+    raw_event: &str,
+) -> Result<(), InboxError> {
+    let data: Value = serde_json::from_str(raw_event).map_err(|error| InboxError::Corruption {
+        input: pending.input.clone(),
+        reason: error.to_string(),
+    })?;
+    let event = InboxEvent::decode("session.input.admitted", 1, &data).map_err(|error| {
+        InboxError::Corruption {
+            input: pending.input.clone(),
+            reason: error.to_string(),
+        }
+    })?;
+    let expected = match pending.kind {
+        PromotedInputKind::User => InboxEvent::Admitted {
+            session: session.clone(),
+            input: pending.input.clone(),
+            delivery: pending.delivery,
+        },
+        PromotedInputKind::Synthetic => InboxEvent::SyntheticAdmitted {
+            session: session.clone(),
+            input: pending.input.clone(),
+            delivery: pending.delivery,
+        },
+    };
+    if event != Some(expected)
+        || data.pointer("/input/data/text").and_then(Value::as_str) != Some(pending.text.as_str())
+        || data
+            .pointer("/input/data/description")
+            .and_then(Value::as_str)
+            != pending.description.as_deref()
+        || data.pointer("/input/data/metadata") != pending.metadata.as_ref()
+    {
+        return Err(InboxError::Corruption {
+            input: pending.input.clone(),
+            reason: "pending projection disagrees with its admission".to_owned(),
+        });
+    }
+    Ok(())
 }

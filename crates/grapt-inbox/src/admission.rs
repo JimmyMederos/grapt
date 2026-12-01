@@ -210,7 +210,6 @@ impl Projector for InboxProjector {
         ProjectionId::new("inbox")
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn project(
         &mut self,
         tx: &Transaction<'_>,
@@ -225,126 +224,17 @@ impl Projector for InboxProjector {
                 input,
                 delivery,
             }) => {
-                // Text is REQUIRED (review C): an admitted input without text
-                // is a contract violation, never an empty default.
-                let text = event
-                    .data
-                    .pointer("/input/data/text")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| format!("{input}: admitted event has no input.data.text"))?;
-                tx.execute(
-                    "INSERT INTO session_pending
-                         (id, session_id, delivery, text, admitted_seq, input_type, metadata_json)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 'user', ?6)",
-                    rusqlite::params![
-                        input.as_str(),
-                        session.as_str(),
-                        delivery_str(delivery),
-                        text,
-                        event.seq.value() as i64,
-                        event
-                            .data
-                            .pointer("/input/data/metadata")
-                            .map(serde_json::to_string)
-                            .transpose()
-                            .map_err(|e| e.to_string())?,
-                    ],
-                )
-                .map_err(|e| e.to_string())?;
+                project_user(tx, event, &session, &input, delivery)?;
             }
             Some(InboxEvent::SyntheticAdmitted {
                 session,
                 input,
                 delivery,
             }) => {
-                let text = event
-                    .data
-                    .pointer("/input/data/text")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| format!("{input}: synthetic event has no input.data.text"))?;
-                let description = event
-                    .data
-                    .pointer("/input/data/description")
-                    .and_then(Value::as_str);
-                let metadata = event.data.pointer("/input/data/metadata");
-                let metadata = metadata
-                    .map(serde_json::to_string)
-                    .transpose()
-                    .map_err(|error| format!("{input}: synthetic metadata: {error}"))?;
-                tx.execute(
-                    "INSERT INTO session_pending
-                         (id, session_id, delivery, text, admitted_seq, input_type,
-                          description, metadata_json)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 'synthetic', ?6, ?7)",
-                    rusqlite::params![
-                        input.as_str(),
-                        session.as_str(),
-                        delivery_str(delivery),
-                        text,
-                        event.seq.value() as i64,
-                        description,
-                        metadata,
-                    ],
-                )
-                .map_err(|e| e.to_string())?;
+                project_synthetic(tx, event, &session, &input, delivery)?;
             }
             Some(InboxEvent::Promoted { session, input }) => {
-                // The pending row must belong to THIS session (review C): a
-                // corrupt promoted event cannot move an input across
-                // sessions.
-                let (text, delivery, input_type, description, metadata): (
-                    String,
-                    String,
-                    String,
-                    Option<String>,
-                    Option<String>,
-                ) = tx
-                    .query_row(
-                        "SELECT text, delivery, input_type, description, metadata_json
-                         FROM session_pending
-                         WHERE id = ?1 AND session_id = ?2",
-                        rusqlite::params![input.as_str(), session.as_str()],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-                    )
-                    .map_err(|e| format!("{input}: no pending row in session {session}: {e}"))?;
-                if delivery_from_str(&delivery).is_none() {
-                    return Err(format!(
-                        "{input}: pending delivery {delivery:?} outside the closed vocabulary"
-                    )
-                    .into());
-                }
-                if PromotedInputKind::from_str(&input_type).is_none() {
-                    return Err(format!(
-                        "{input}: pending input type {input_type:?} outside the closed vocabulary"
-                    )
-                    .into());
-                }
-                if let Some(raw) = &metadata {
-                    serde_json::from_str::<Value>(raw).map_err(|error| {
-                        format!("{input}: pending metadata is corrupt: {error}")
-                    })?;
-                }
-                tx.execute(
-                    "DELETE FROM session_pending WHERE id = ?1 AND session_id = ?2",
-                    rusqlite::params![input.as_str(), session.as_str()],
-                )
-                .map_err(|e| e.to_string())?;
-                tx.execute(
-                    "INSERT INTO session_message
-                         (id, session_id, type, text, delivery, seq, description, metadata_json)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    rusqlite::params![
-                        input.as_str(),
-                        session.as_str(),
-                        input_type,
-                        text,
-                        delivery,
-                        event.seq.value() as i64,
-                        description,
-                        metadata,
-                    ],
-                )
-                .map_err(|e| e.to_string())?;
+                project_promoted(tx, event, &session, &input)?;
             }
             Some(InboxEvent::OperationDeliveryAdmitted {
                 session,
@@ -397,27 +287,7 @@ impl Projector for InboxProjector {
                 InboxEvent::LegacySyntheticAdmitted { .. } | InboxEvent::AgentMessageAdmitted(_),
             ) => {}
             Some(InboxEvent::CompactionAdmitted { session, input }) => {
-                if compaction::pending_in(tx, &session)
-                    .map_err(|e| e.to_string())?
-                    .is_some()
-                {
-                    return Err(format!(
-                        "{input}: a compaction is already pending in session {session}"
-                    )
-                    .into());
-                }
-                tx.execute(
-                    "INSERT INTO session_pending
-                         (id, session_id, delivery, text, admitted_seq, input_type)
-                     VALUES (?1, ?2, 'queue', '', ?3, 'compaction')",
-                    rusqlite::params![
-                        input.as_str(),
-                        session.as_str(),
-                        i64::try_from(event.seq.value())
-                            .map_err(|_| format!("{input}: sequence does not fit storage"))?,
-                    ],
-                )
-                .map_err(|e| e.to_string())?;
+                project_compaction(tx, event.seq, &session, &input)?;
             }
             Some(InboxEvent::CompactionSettled { session }) => {
                 tx.execute(
@@ -431,6 +301,175 @@ impl Projector for InboxProjector {
         }
         Ok(())
     }
+}
+
+fn project_user(
+    tx: &Transaction<'_>,
+    event: &grapt_store::DecodedEvent,
+    session: &SessionId,
+    input: &MessageId,
+    delivery: DeliveryMode,
+) -> Result<(), grapt_store::ProjectorError> {
+    // Text is REQUIRED (review C): an admitted input without text
+    // is a contract violation, never an empty default.
+    let text = event
+        .data
+        .pointer("/input/data/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{input}: admitted event has no input.data.text"))?;
+    tx.execute(
+        "INSERT INTO session_pending
+             (id, session_id, delivery, text, admitted_seq, input_type, metadata_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'user', ?6)",
+        rusqlite::params![
+            input.as_str(),
+            session.as_str(),
+            delivery_str(delivery),
+            text,
+            event.seq.value() as i64,
+            event
+                .data
+                .pointer("/input/data/metadata")
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|e| e.to_string())?,
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn project_synthetic(
+    tx: &Transaction<'_>,
+    event: &grapt_store::DecodedEvent,
+    session: &SessionId,
+    input: &MessageId,
+    delivery: DeliveryMode,
+) -> Result<(), grapt_store::ProjectorError> {
+    let text = event
+        .data
+        .pointer("/input/data/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{input}: synthetic event has no input.data.text"))?;
+    let description = event
+        .data
+        .pointer("/input/data/description")
+        .and_then(Value::as_str);
+    let metadata = event.data.pointer("/input/data/metadata");
+    let metadata = metadata
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| format!("{input}: synthetic metadata: {error}"))?;
+    tx.execute(
+        "INSERT INTO session_pending
+             (id, session_id, delivery, text, admitted_seq, input_type,
+              description, metadata_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'synthetic', ?6, ?7)",
+        rusqlite::params![
+            input.as_str(),
+            session.as_str(),
+            delivery_str(delivery),
+            text,
+            event.seq.value() as i64,
+            description,
+            metadata,
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn project_promoted(
+    tx: &Transaction<'_>,
+    event: &grapt_store::DecodedEvent,
+    session: &SessionId,
+    input: &MessageId,
+) -> Result<(), grapt_store::ProjectorError> {
+    // The pending row must belong to THIS session (review C): a
+    // corrupt promoted event cannot move an input across
+    // sessions.
+    let (text, delivery, input_type, description, metadata): (
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+    ) = tx
+        .query_row(
+            "SELECT text, delivery, input_type, description, metadata_json
+             FROM session_pending
+             WHERE id = ?1 AND session_id = ?2",
+            rusqlite::params![input.as_str(), session.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .map_err(|e| format!("{input}: no pending row in session {session}: {e}"))?;
+    if delivery_from_str(&delivery).is_none() {
+        return Err(format!(
+            "{input}: pending delivery {delivery:?} outside the closed vocabulary"
+        )
+        .into());
+    }
+    if PromotedInputKind::from_str(&input_type).is_none() {
+        return Err(format!(
+            "{input}: pending input type {input_type:?} outside the closed vocabulary"
+        )
+        .into());
+    }
+    if let Some(raw) = &metadata {
+        serde_json::from_str::<Value>(raw)
+            .map_err(|error| format!("{input}: pending metadata is corrupt: {error}"))?;
+    }
+    tx.execute(
+        "DELETE FROM session_pending WHERE id = ?1 AND session_id = ?2",
+        rusqlite::params![input.as_str(), session.as_str()],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT INTO session_message
+             (id, session_id, type, text, delivery, seq, description, metadata_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        rusqlite::params![
+            input.as_str(),
+            session.as_str(),
+            input_type,
+            text,
+            delivery,
+            event.seq.value() as i64,
+            description,
+            metadata,
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn project_compaction(
+    tx: &Transaction<'_>,
+    seq: grapt_types::EventSeq,
+    session: &SessionId,
+    input: &MessageId,
+) -> Result<(), grapt_store::ProjectorError> {
+    if compaction::pending_in(tx, session)
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Err(
+            format!("{input}: a compaction is already pending in session {session}").into(),
+        );
+    }
+    tx.execute(
+        "INSERT INTO session_pending
+             (id, session_id, delivery, text, admitted_seq, input_type)
+         VALUES (?1, ?2, 'queue', '', ?3, 'compaction')",
+        rusqlite::params![
+            input.as_str(),
+            session.as_str(),
+            i64::try_from(seq.value())
+                .map_err(|_| format!("{input}: sequence does not fit storage"))?,
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// The durable Session inbox. Every mutation, including its decision reads,

@@ -25,7 +25,6 @@ impl<S: InboxStore> Inbox<S> {
 }
 
 /// Retain canonical provenance for the external-notice retry check as well.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn read_admission(
     connection: &rusqlite::Connection,
     session: &SessionId,
@@ -35,49 +34,16 @@ pub(super) fn read_admission(
         input: input.clone(),
         reason: reason.into(),
     };
-    // SQL bounds payload allocation and the duplicate witness. Malformed JSON
-    // and malformed top-level identities cannot turn an admission into an
-    // unknown input. Check key multiplicity before filtering by inputID: SQLite
-    // reads the first duplicate member while serde_json reads the last.
-    let mut statement = connection.prepare(
-        "WITH admissions AS NOT MATERIALIZED (
-             SELECT seq, created, aggregate_family, aggregate_id, data,
-                    CASE WHEN typeof(data)='text'
-                              AND length(CAST(data AS BLOB))<=4194304
-                         THEN CASE WHEN json_valid(data)
-                              THEN json_type(data, '$.inputID')='text'
-                                   AND json_type(data, '$.sessionID')='text'
-                                   AND length(CAST(json_extract(data, '$.inputID') AS BLOB))>0
-                                   AND length(CAST(json_extract(data, '$.sessionID') AS BLOB))>0
-                                   AND (SELECT count(*) FROM json_each(data)
-                                        WHERE key='inputID')=1
-                                   AND (SELECT count(*) FROM json_each(data)
-                                        WHERE key='sessionID')=1
-                              END END AS valid_identity
-             FROM event WHERE type='session.input.admitted.1'
-         )
-         SELECT seq, created,
-                CASE WHEN aggregate_family='session' AND valid_identity
-                     THEN json_extract(data, '$.sessionID')=aggregate_id END,
-                CASE WHEN length(CAST(data AS BLOB))<=4194304 THEN data END,
-                CASE WHEN length(CAST(aggregate_id AS BLOB))<=512 THEN aggregate_id END
-         FROM admissions
-         WHERE CASE WHEN valid_identity THEN json_extract(data, '$.inputID')=?1
-                    ELSE 1 END
-         LIMIT 2",
-    )?;
-    let mut rows = statement.query([input.as_str()])?;
-    let Some(row) = rows.next()? else {
+    let Some(AdmissionRow {
+        sequence,
+        created_ms,
+        owner_matches,
+        raw,
+        aggregate,
+    }) = admission_row(connection, input)?
+    else {
         return Ok(None);
     };
-    let sequence: i64 = row.get(0)?;
-    let created_ms: i64 = row.get(1)?;
-    let owner_matches: Option<bool> = row.get(2)?;
-    let raw: Option<String> = row.get(3)?;
-    let aggregate: Option<String> = row.get(4)?;
-    if rows.next()?.is_some() {
-        return Err(corrupt("more than one admitted event for one input"));
-    }
     let raw =
         raw.ok_or_else(|| corrupt("admitted event payload exceeds 4 MiB or is unreadable"))?;
     let data: Value = serde_json::from_str(&raw)
@@ -144,4 +110,71 @@ pub(super) fn read_admission(
         },
         data,
     )))
+}
+
+struct AdmissionRow {
+    sequence: i64,
+    created_ms: i64,
+    owner_matches: Option<bool>,
+    raw: Option<String>,
+    aggregate: Option<String>,
+}
+
+fn admission_row(
+    connection: &rusqlite::Connection,
+    input: &MessageId,
+) -> Result<Option<AdmissionRow>, InboxError> {
+    // SQL bounds payload allocation and the duplicate witness. Malformed JSON
+    // and malformed top-level identities cannot turn an admission into an
+    // unknown input. Check key multiplicity before filtering by inputID: SQLite
+    // reads the first duplicate member while serde_json reads the last.
+    let mut statement = connection.prepare(
+        "WITH admissions AS NOT MATERIALIZED (
+             SELECT seq, created, aggregate_family, aggregate_id, data,
+                    CASE WHEN typeof(data)='text'
+                              AND length(CAST(data AS BLOB))<=4194304
+                         THEN CASE WHEN json_valid(data)
+                              THEN json_type(data, '$.inputID')='text'
+                                   AND json_type(data, '$.sessionID')='text'
+                                   AND length(CAST(json_extract(data, '$.inputID') AS BLOB))>0
+                                   AND length(CAST(json_extract(data, '$.sessionID') AS BLOB))>0
+                                   AND (SELECT count(*) FROM json_each(data)
+                                        WHERE key='inputID')=1
+                                   AND (SELECT count(*) FROM json_each(data)
+                                        WHERE key='sessionID')=1
+                              END END AS valid_identity
+             FROM event WHERE type='session.input.admitted.1'
+         )
+         SELECT seq, created,
+                CASE WHEN aggregate_family='session' AND valid_identity
+                     THEN json_extract(data, '$.sessionID')=aggregate_id END,
+                CASE WHEN length(CAST(data AS BLOB))<=4194304 THEN data END,
+                CASE WHEN length(CAST(aggregate_id AS BLOB))<=512 THEN aggregate_id END
+         FROM admissions
+         WHERE CASE WHEN valid_identity THEN json_extract(data, '$.inputID')=?1
+                    ELSE 1 END
+         LIMIT 2",
+    )?;
+    let mut rows = statement.query([input.as_str()])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let sequence: i64 = row.get(0)?;
+    let created_ms: i64 = row.get(1)?;
+    let owner_matches: Option<bool> = row.get(2)?;
+    let raw: Option<String> = row.get(3)?;
+    let aggregate: Option<String> = row.get(4)?;
+    if rows.next()?.is_some() {
+        return Err(InboxError::Corruption {
+            input: input.clone(),
+            reason: "more than one admitted event for one input".into(),
+        });
+    }
+    Ok(Some(AdmissionRow {
+        sequence,
+        created_ms,
+        owner_matches,
+        raw,
+        aggregate,
+    }))
 }

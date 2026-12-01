@@ -39,7 +39,6 @@ pub struct PromotedRow {
 /// budget before any text is fetched. The caller owns serialization charges
 /// and capacity classification; storage and corruption failures convert from
 /// their original detail strings without changing the caller's charge errors.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub fn window_rows<E: From<String>>(
     store: &EventStore,
     session: &SessionId,
@@ -107,41 +106,10 @@ pub fn window_rows<E: From<String>>(
     let mut accepted: Vec<(MessageId, PromotedInputKind, EventSeq)> =
         Vec::with_capacity(rows.len());
     for (id, kind, text_len, seq) in rows {
-        let id = id.ok_or_else(|| {
-            format!(
-                "recent promoted message identity exceeds its {max_identity_bytes}-byte read bound"
-            )
-        })?;
-        let kind = kind.ok_or_else(|| {
-            format!("recent promoted message kind exceeds its {max_identity_bytes}-byte read bound")
-        })?;
-        let message = id
-            .parse::<MessageId>()
-            .map_err(|error| format!("recent projected message identity is invalid: {error}"))?;
-        let seq = u64::try_from(seq)
-            .map_err(|_| format!("recent promoted message sequence {seq} is negative"))?;
-        let input_kind = match kind.as_str() {
-            "user" => PromotedInputKind::User,
-            "synthetic" => PromotedInputKind::Synthetic,
-            _ => {
-                return Err("recent promoted message kind is not user or synthetic"
-                    .to_owned()
-                    .into());
-            }
-        };
-        if text_len < 0 {
-            return Err(format!("recent promoted message {id} has no text").into());
-        }
-        charge(
-            budget,
-            PromotedRowLengths {
-                identity_bytes: id.len(),
-                kind_bytes: kind.len(),
-                text_bytes: text_len as usize,
-                kind: input_kind,
-            },
-        )?;
-        accepted.push((message, input_kind, EventSeq::new(seq)));
+        let (message, seq, lengths) =
+            validate_window_row(id, kind, text_len, seq, max_identity_bytes)?;
+        charge(budget, lengths)?;
+        accepted.push((message, lengths.kind, seq));
     }
     let mut statement = store
         .connection()
@@ -175,6 +143,13 @@ pub fn window_rows<E: From<String>>(
         })?;
         texts.insert(id, text);
     }
+    materialize_window(accepted, texts).map_err(E::from)
+}
+
+fn materialize_window(
+    accepted: Vec<(MessageId, PromotedInputKind, EventSeq)>,
+    mut texts: HashMap<String, Option<String>>,
+) -> Result<Vec<PromotedRow>, String> {
     let mut out = Vec::with_capacity(accepted.len());
     for (id, kind, seq) in accepted {
         let text = texts
@@ -184,6 +159,43 @@ pub fn window_rows<E: From<String>>(
         out.push(PromotedRow { seq, kind, text });
     }
     Ok(out)
+}
+
+fn validate_window_row(
+    id: Option<String>,
+    kind: Option<String>,
+    text_len: i64,
+    seq: i64,
+    max_identity_bytes: usize,
+) -> Result<(MessageId, EventSeq, PromotedRowLengths), String> {
+    let id = id.ok_or_else(|| {
+        format!("recent promoted message identity exceeds its {max_identity_bytes}-byte read bound")
+    })?;
+    let kind = kind.ok_or_else(|| {
+        format!("recent promoted message kind exceeds its {max_identity_bytes}-byte read bound")
+    })?;
+    let message = id
+        .parse::<MessageId>()
+        .map_err(|error| format!("recent projected message identity is invalid: {error}"))?;
+    let seq = u64::try_from(seq)
+        .map_err(|_| format!("recent promoted message sequence {seq} is negative"))?;
+    let input_kind = match kind.as_str() {
+        "user" => PromotedInputKind::User,
+        "synthetic" => PromotedInputKind::Synthetic,
+        _ => {
+            return Err("recent promoted message kind is not user or synthetic".to_owned());
+        }
+    };
+    if text_len < 0 {
+        return Err(format!("recent promoted message {id} has no text"));
+    }
+    let lengths = PromotedRowLengths {
+        identity_bytes: id.len(),
+        kind_bytes: kind.len(),
+        text_bytes: text_len as usize,
+        kind: input_kind,
+    };
+    Ok((message, EventSeq::new(seq), lengths))
 }
 
 /// Select user positions newest first, independently of lifetime input count.
