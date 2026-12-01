@@ -390,7 +390,7 @@ fn application<L: LocationRuntime>(
         None => panic!("step allowance must be positive"),
     };
     SessionCoordinator::new(Arc::new(RuntimeApplication::new_governed(
-        Arc::clone(inbox),
+        grapt_inbox::InboxGateway::shared(Arc::clone(inbox)),
         Arc::new(OneLocation(Arc::new(location))),
         Arc::new(NeverExecutor {
             calls: Arc::clone(executor_calls),

@@ -83,9 +83,11 @@ fn session(app: &ServerApplication, root: &Path) -> TestResult<SessionId> {
         "form recovery",
     )?;
     let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
-    Ok(SessionPorts::new(Arc::clone(&app.inbox), &authorities)
-        .create(&seed)?
-        .session)
+    Ok(
+        SessionPorts::new(&mut crate::dogfood::hold_inbox(&app.inbox), &authorities)
+            .create(&seed)?
+            .session,
+    )
 }
 
 fn create_form(app: &ServerApplication, owner: &SessionId, name: &str) -> TestResult<FormId> {

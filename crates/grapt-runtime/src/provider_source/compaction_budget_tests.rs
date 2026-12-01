@@ -43,7 +43,7 @@ struct Pending<'a> {
     running: PendingCall<'a>,
 }
 
-fn pending<'a>(
+async fn pending<'a>(
     harness: &mut Harness,
     port: &'a mut ProviderCompactionCall,
     label: &str,
@@ -53,7 +53,8 @@ fn pending<'a>(
     };
     let first = harness
         .source
-        .prepare(harness.step, 1, HistoryGeneration::new(0));
+        .admit(harness.step, 1, HistoryGeneration::new(0))
+        .await;
     let (_handle, cancellation) = step_interrupt();
     let context = context(harness, cancellation, MAX_TOTAL_ATTEMPTS);
     let planned = planner.plan(harness.step, 2, context.generation)?;
@@ -102,7 +103,7 @@ async fn scc_no_fallback_until_the_first_summary_call_has_ended(
     let mut port = harness.source.compaction_call();
     let mut other = harness.source.compaction_call();
     let binding = harness.source.compaction.clone();
-    let mut first = pending(&mut harness, &mut port, "ses_scc_running")?;
+    let mut first = pending(&mut harness, &mut port, "ses_scc_running").await?;
     assert!(super::compaction::lock(&binding).running);
     let concurrent = first
         .planner
@@ -160,7 +161,7 @@ async fn scc_a_dropped_first_summary_call_admits_no_fallback(
         context,
         first: prepared,
         running,
-    } = pending(&mut harness, &mut port, "ses_scc_dropped")?;
+    } = pending(&mut harness, &mut port, "ses_scc_dropped").await?;
     drop(running);
     assert!(
         super::compaction::lock(&binding).running,
@@ -199,7 +200,8 @@ async fn scc_summary_calls_have_their_own_bound_and_ignore_the_policy_budget(
     };
     let first = harness
         .source
-        .prepare(harness.step, 1, HistoryGeneration::new(0));
+        .admit(harness.step, 1, HistoryGeneration::new(0))
+        .await;
     let (_handle, cancellation) = step_interrupt();
     // The policy budget is already spent by the preceding coding attempt.
     let context = context(&harness, cancellation, 1);

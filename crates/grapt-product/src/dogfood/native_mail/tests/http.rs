@@ -576,6 +576,51 @@ async fn local_unknown_kind_keeps_ready_attention_and_sealed_healthy_mail() -> T
     witness
 }
 
+#[tokio::test]
+async fn a_close_queued_during_an_unlocked_scan_withholds_its_mail() -> TestResult {
+    let mut mail = context(
+        Some(
+            r#"{"project_id":"secode","agent_id":"coder","mail_transport_protocol":"remote-seat-mail-transport/v2"}"#,
+        ),
+        true,
+    )?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    mail.use_test_port(NonZeroU16::new(listener.local_addr()?.port()).ok_or("port")?);
+    let (server, witness) = tokio::join!(
+        serve_cycles(listener, None, Lifecycle::UnknownKindV2, None),
+        async {
+            let result = async {
+                let step = StepNumber::new(1).ok_or("step")?;
+                mail.refresh(step).await.map_err(|e| e.to_string())?;
+                for queued in [true, false] {
+                    let scan = mail
+                        .begin_retained(step)
+                        .map_err(|e| e.to_string())?
+                        .ok_or("a live runtime scans")?;
+                    let read = scan.read().await;
+                    // The service queues a close while the scan reads unlocked.
+                    mail.close_pending = queued;
+                    mail.finish_observed(read, false)
+                        .map_err(|e| e.to_string())?;
+                    assert_eq!(
+                        mail.batch.is_some(),
+                        !queued,
+                        "a scan finished past a queued close returned mail"
+                    );
+                }
+                Ok::<(), Box<dyn std::error::Error>>(())
+            }
+            .await;
+            let closed = mail.finish().await;
+            result?;
+            closed?;
+            Ok::<(), Box<dyn std::error::Error>>(())
+        }
+    );
+    server?;
+    witness
+}
+
 #[test]
 fn source_positions_escape_control_characters_before_a_terminal() -> TestResult {
     // A source cursor is opaque and only length-bounded, so a valid one may

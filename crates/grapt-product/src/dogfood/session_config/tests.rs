@@ -80,9 +80,10 @@ fn session(root: &Root, app: &Arc<ServerApplication>, agent: &str) -> TestResult
         root.0.join("project").to_str().ok_or("path")?,
         "config witness",
     )?;
-    let session = grapt_runtime::SessionPorts::new(app.inbox.clone(), &authorities)
-        .create(&seed)?
-        .session;
+    let session =
+        grapt_runtime::SessionPorts::new(&mut crate::dogfood::hold_inbox(&app.inbox), &authorities)
+            .create(&seed)?
+            .session;
     InstructionService::put_entry(
         app.lock_inbox().store_mut(),
         &session,

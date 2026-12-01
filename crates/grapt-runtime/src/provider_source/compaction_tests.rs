@@ -43,7 +43,8 @@ async fn scc_summary_shares_receipt_custody_without_reusing_attempt_ordinals(
     assert_eq!(harness.source.ledger().held(), 0);
     // The first coding attempt was admitted; its stream need not be polled to
     // witness that the separate summary cannot reuse its receipt identity.
-    let first = harness.source.prepare(harness.step, 1, context.generation);
+    let generation = context.generation;
+    let first = harness.source.admit(harness.step, 1, generation).await;
     assert_eq!(harness.source.ledger().held(), 1);
     let planned = summary_planner.plan(harness.step, 2, context.generation)?;
     let (_, summary) = port
@@ -85,9 +86,8 @@ async fn scc_summary_shares_receipt_custody_without_reusing_attempt_ordinals(
         .err()
         .ok_or("a fifth summary call was admitted")?;
     assert_eq!(refused, "summary call is repeated or names stale history");
-    let rebuilt = harness
-        .source
-        .prepare(harness.step, 2, HistoryGeneration::new(1));
+    let next = HistoryGeneration::new(1);
+    let rebuilt = harness.source.admit(harness.step, 2, next).await;
     assert_eq!(harness.source.ledger().held(), 6);
     {
         let entries = harness.source.ledger().lock();
@@ -165,7 +165,10 @@ async fn scc_no_fallback_summary_call_after_a_committed_compaction(
     let mut planner = RegistryPlan {
         registry: ModelRegistry::install(catalog("scc-committed-plan")),
     };
-    let first = harness.source.prepare(harness.step, 1, context.generation);
+    let first = harness
+        .source
+        .admit(harness.step, 1, context.generation)
+        .await;
     let planned = planner.plan(harness.step, 2, context.generation)?;
     port.run(context.clone(), planned, RecordingOwner::new())
         .await?;

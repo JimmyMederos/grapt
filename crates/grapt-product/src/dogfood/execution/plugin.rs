@@ -52,7 +52,7 @@ impl LiveExecutor {
     ) -> Result<(), String> {
         let record = {
             let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-            SessionPorts::new(Arc::clone(&self.inbox), &authorities)
+            SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
                 .get(session)
                 .map_err(|error| error.to_string())?
         };
@@ -99,7 +99,7 @@ impl LiveExecutor {
         self.require_persistent_plugins()?;
         let record = {
             let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-            SessionPorts::new(Arc::clone(&self.inbox), &authorities)
+            SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
                 .get(&session)
                 .map_err(|error| error.to_string())?
         };
@@ -206,7 +206,7 @@ impl LiveExecutor {
         self.require_persistent_plugins()?;
         let record = {
             let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-            SessionPorts::new(Arc::clone(&self.inbox), &authorities)
+            SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
                 .get(&session)
                 .map_err(|error| error.to_string())?
         };
@@ -293,7 +293,7 @@ impl LiveExecutor {
     ) -> Result<crate::dogfood::permission_preset::ResolvedPolicy, String> {
         let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
         crate::dogfood::permission_preset::effective(&self.location.service_root, record, |id| {
-            SessionPorts::new(Arc::clone(&self.inbox), &authorities)
+            SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
                 .get(id)
                 .map_err(|error| error.to_string())
         })

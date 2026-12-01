@@ -173,17 +173,18 @@ fn input_events_use_exact_committed_rows_and_refuse_foreign_or_corrupt_cursors(
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let project = ProjectId::new("prj_inputs").ok_or("project identity")?;
-    let ports = SessionPorts::new(Arc::clone(&inbox), &authorities);
-    let created = ports.create(&SessionSeed::new(project, "E:/inputs", "inputs")?)?;
+    let created = SessionPorts::new(&mut crate::dogfood::hold_inbox(&inbox), &authorities)
+        .create(&SessionSeed::new(project, "E:/inputs", "inputs")?)?;
     let input = message("msg_input_event");
     let text = "first\n\tsecond";
-    let admission = ports.prompt_with_id(
-        &created.session,
-        input.clone(),
-        text,
-        DeliveryMode::Queue,
-        false,
-    )?;
+    let admission = SessionPorts::new(&mut crate::dogfood::hold_inbox(&inbox), &authorities)
+        .prompt_with_id(
+            &created.session,
+            input.clone(),
+            text,
+            DeliveryMode::Queue,
+            false,
+        )?;
     let seq = match admission.outcome {
         grapt_inbox::AdmitOutcome::Admitted { seq, .. } => seq,
         other => panic!("fresh admission reconciled: {other:?}"),
@@ -249,16 +250,17 @@ fn selection_projection_uses_committed_identity_and_noop_has_no_cursor(
     let clock = FixedClock;
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
-    let ports = SessionPorts::new(Arc::clone(&inbox), &authorities);
-    let created = ports.create(&SessionSeed::new(
-        ProjectId::new("prj_selection").ok_or("project")?,
-        if cfg!(windows) {
-            "E:/selection"
-        } else {
-            "/selection"
-        },
-        "selection",
-    )?)?;
+    let created = SessionPorts::new(&mut crate::dogfood::hold_inbox(&inbox), &authorities).create(
+        &SessionSeed::new(
+            ProjectId::new("prj_selection").ok_or("project")?,
+            if cfg!(windows) {
+                "E:/selection"
+            } else {
+                "/selection"
+            },
+            "selection",
+        )?,
+    )?;
     let mut held = inbox.lock().map_err(|_| "inbox poisoned")?;
     for provider in ["openrouter", "openai", "openrouter"] {
         let model = serde_json::json!({"providerID":provider,"id":"model"});
@@ -369,8 +371,7 @@ fn terminal_projection_stays_bound_to_n_when_input_n_plus_one_admits_before_seri
         .unwrap_or_else(|| panic!("the deterministic project identity is non-empty"));
     let seed = SessionSeed::new(project, "E:/projection", "projection witness")
         .unwrap_or_else(|error| panic!("session seed failed: {error}"));
-    let ports = SessionPorts::new(Arc::clone(&inbox), &authorities);
-    let created = ports
+    let created = SessionPorts::new(&mut crate::dogfood::hold_inbox(&inbox), &authorities)
         .create(&seed)
         .unwrap_or_else(|error| panic!("session create failed: {error}"));
     let session: SessionId = created.session;
@@ -423,7 +424,7 @@ fn terminal_projection_stays_bound_to_n_when_input_n_plus_one_admits_before_seri
     };
 
     let later = message("msg_projection_input_n_plus_one");
-    let admission = ports
+    let admission = SessionPorts::new(&mut crate::dogfood::hold_inbox(&inbox), &authorities)
         .prompt_with_id(
             &session,
             later,

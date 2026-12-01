@@ -132,9 +132,12 @@ impl ProductPluginHost {
         let created = {
             let authorities =
                 super::DeterministicAuthorities::new(&*application.clock, &*application.ids);
-            super::SessionPorts::new(Arc::clone(&application.inbox), &authorities)
-                .create(&seed)
-                .map_err(|error| error.to_string())?
+            super::SessionPorts::new(
+                &mut crate::dogfood::hold_inbox(&application.inbox),
+                &authorities,
+            )
+            .create(&seed)
+            .map_err(|error| error.to_string())?
         };
         let record = application.get_record(&created.session)?;
         self.handle

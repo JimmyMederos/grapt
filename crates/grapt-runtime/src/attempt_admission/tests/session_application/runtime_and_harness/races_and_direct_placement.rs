@@ -313,7 +313,7 @@ async fn an_eligibility_pass_promotes_at_most_one_input() {
     let ids = Arc::new(TestIds::default());
     let map = Arc::new(TestMap::default());
     let application = RuntimeApplication::new_internal(
-        Arc::clone(&inbox),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
         map,
         ids,
         Arc::new(FixedClock),
@@ -332,7 +332,7 @@ async fn an_eligibility_pass_promotes_at_most_one_input() {
 
     let registered = Arc::new(TestMap::default());
     let application = RuntimeApplication::new_internal(
-        Arc::clone(&inbox),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
         Arc::clone(&registered),
         Arc::new(TestIds::default()),
         Arc::new(FixedClock),
@@ -429,7 +429,7 @@ async fn a_dropped_step_spends_its_drain_and_a_new_drain_recovers() {
         allowance(1),
     );
     let application = RuntimeApplication::new_internal(
-        Arc::clone(&inbox),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
         Arc::clone(&harness.map),
         harness.ids.clone(),
         harness.clock.clone(),

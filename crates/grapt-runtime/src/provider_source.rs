@@ -17,19 +17,18 @@
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use grapt_inbox::Inbox;
+use grapt_inbox::InboxGateway;
 use grapt_provider::{
     AdapterState, AttemptCustody, AttemptFragment, AttemptOpener, AttemptReader,
     ProviderFailureClass,
 };
 use grapt_store::{
-    AggregateId, AttemptRecordCeiling, EventStore, FencedWriter, GovernedTransaction, ReserveInput,
-    TerminalCoordinates, WriteError,
+    AttemptRecordCeiling, EventStore, FencedWriter, GovernedTransaction, TerminalCoordinates,
+    WriteError,
 };
 use grapt_types::{
     AttemptOrdinal, BoundedAttemptId, BoundedSessionId, DurableAttemptReceipt, IdAuthority,
-    PhysicalAttemptId, RequestSentMarker, ReservedMarker, SessionId, SettledMarker, StepNumber,
-    Timestamp,
+    PhysicalAttemptId, ReservedMarker, SessionId, SettledMarker, StepNumber, Timestamp,
 };
 
 use crate::application::Clock;
@@ -43,6 +42,7 @@ use crate::supervisor::ProviderReader;
 mod compaction;
 mod pending_plan;
 mod request_cache;
+mod reservation;
 pub use crate::attempt_planning::{
     AttemptPlan, ContextAdmissionRefusal, ContextPreparationFailure, PlanRefusal, PlanRefusalCause,
     PlannedAttempt,
@@ -93,6 +93,11 @@ impl AttemptCustodyLedger {
 
     fn hold(&self, attempt: PhysicalAttemptId, custody: AttemptCustody) {
         self.lock().push(CustodyEntry { attempt, custody });
+    }
+
+    /// Drop the custody of an attempt whose admission committed nothing.
+    fn forget(&self, attempt: &PhysicalAttemptId) {
+        self.lock().retain(|entry| &entry.attempt != attempt);
     }
 
     /// How many custodies are currently held. Witness surface.
@@ -171,7 +176,7 @@ pub struct ProviderAttemptSource<P: AttemptPlan> {
     capacity_error: Option<AttemptAdmissionRefusal>,
     capacity_progress: tokio::sync::watch::Sender<()>,
     child_capacity: Option<std::num::NonZeroUsize>,
-    inbox: Arc<Mutex<Inbox>>,
+    gateway: InboxGateway,
     ids: Arc<dyn IdAuthority + Send + Sync>,
     clock: Arc<dyn Clock>,
     session: SessionId,
@@ -183,12 +188,16 @@ pub struct ProviderAttemptSource<P: AttemptPlan> {
     compaction: Arc<Mutex<CompactionBinding>>,
     /// The place [`AttemptSource::reserve_capacity`] holds for the next attempt.
     capacity: grapt_provider::AttemptCapacity,
+    /// An admission whose answer never arrived: its caller stopped waiting,
+    /// or the answer could not rule out a commit. It is reconciled before
+    /// another attempt is minted.
+    unanswered: Option<PhysicalAttemptId>,
 }
 
 impl<P: AttemptPlan> ProviderAttemptSource<P> {
     pub fn new(
         opener: Arc<AttemptOpener>,
-        inbox: Arc<Mutex<Inbox>>,
+        gateway: InboxGateway,
         ids: Arc<dyn IdAuthority + Send + Sync>,
         clock: Arc<dyn Clock>,
         session: SessionId,
@@ -202,7 +211,7 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             capacity_error: None,
             child_capacity: None,
             capacity_progress: tokio::sync::watch::channel(()).0,
-            inbox,
+            gateway,
             ids,
             clock,
             session,
@@ -213,6 +222,7 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             terminal: None,
             compaction: Arc::new(Mutex::new(CompactionBinding::default())),
             capacity: grapt_provider::AttemptCapacity::default(),
+            unanswered: None,
         }
     }
 
@@ -248,7 +258,7 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             error_observer: self.error_observer.clone(),
             capacity_observer: self.capacity_observer.clone(),
             child_capacity: self.child_capacity,
-            inbox: self.inbox.clone(),
+            gateway: self.gateway.clone(),
             ids: self.ids.clone(),
             clock: self.clock.clone(),
             session: self.session.clone(),
@@ -258,39 +268,237 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         }
     }
 
+    /// Plan, mint, open and durably admit one attempt. Custody is held
+    /// before the admission is written, so an answer that never arrives, or
+    /// cannot rule out a COMMIT, leaves the receipt for the Step terminal to
+    /// settle rather than unowned.
+    pub(crate) async fn admit(
+        &mut self,
+        step: StepNumber,
+        ordinal: u32,
+        generation: HistoryGeneration,
+    ) -> AttemptPreparation<ProviderStreamReader> {
+        // Taken first, so a preparation refused before its open frees the
+        // place at once: a compaction it asks for must not wait on it.
+        let capacity = std::mem::take(&mut self.capacity);
+        if let Some(refusal) = self.capacity_error.take() {
+            return AttemptPreparation::refused(refusal);
+        }
+        if let Err(refusal) = self.reconcile_unanswered().await {
+            return AttemptPreparation::refused(refusal);
+        }
+        // 1. The terminal handoff must exist and name THIS Step.
+        let (terminal, writer) = match self.terminal_for(step) {
+            Ok(coordinates) => coordinates,
+            Err(refusal) => return AttemptPreparation::refused(refusal),
+        };
+
+        // 2. Plan once, retaining the request across transient admission waits.
+        let planned = match self.plan_state.prepare(
+            &mut self.planner,
+            step,
+            ordinal,
+            generation,
+            &self.compaction,
+        ) {
+            Ok(planned) => planned,
+            Err(refusal) => return AttemptPreparation::refused(refusal),
+        };
+
+        // 3. Mint the attempt identity from the injected authority.
+        let token = self.ids.mint();
+        let Some(attempt) = PhysicalAttemptId::new(token.as_str()) else {
+            return AttemptPreparation::refused(AttemptAdmissionRefusal::PlanRefused {
+                detail: "the id authority returned an empty token".to_owned(),
+            });
+        };
+
+        // 4. The sealed binding and staging. Zero bytes; a refusal here wrote
+        //    nothing durable, which is why open precedes reserve — a refused
+        //    open must not leave a receipt for an attempt that never existed.
+        if let Some(refusal) = open_refusal_faulted() {
+            return AttemptPreparation::refused(refusal);
+        }
+        let opened = match self.opener.open_reserved(
+            attempt.clone(),
+            planned.authority,
+            planned.request,
+            capacity,
+        ) {
+            Ok(opened) => opened.with_diagnostic_session(&self.session),
+            Err(refusal) if refusal.is_saturated() => {
+                return AttemptPreparation::refused(AttemptAdmissionRefusal::Saturated {
+                    detail: refusal.to_string(),
+                })
+            }
+            Err(refusal) => {
+                return AttemptPreparation::refused(AttemptAdmissionRefusal::OpenRefused {
+                    detail: refusal.to_string(),
+                })
+            }
+        };
+
+        // 5. Reserve the durable receipt and send permit BEFORE the stream can
+        //    open. A store refusal discards the staged reader unpolled.
+        let receipt_ordinal = {
+            let binding = compaction::lock(&self.compaction);
+            ordinal.checked_add(binding.calls)
+        };
+        let Some(receipt_ordinal) = receipt_ordinal else {
+            return AttemptPreparation::refused(AttemptAdmissionRefusal::StoreRefused {
+                detail: "physical receipt ordinal overflowed".to_owned(),
+            });
+        };
+        let reservation = match self.reservation(
+            &attempt,
+            step,
+            receipt_ordinal,
+            (terminal, writer),
+            (
+                planned.context.as_ref(),
+                planned.mail.as_ref(),
+                planned.operation_mail.as_ref(),
+            ),
+            opened.cache_fingerprint(),
+        ) {
+            Ok(reservation) => reservation,
+            Err(detail) => {
+                return AttemptPreparation::refused(AttemptAdmissionRefusal::StoreRefused {
+                    detail,
+                })
+            }
+        };
+        // 6. Custody is held from this moment until the settlement owner
+        //    settles the receipt and the settling transaction commits.
+        let (custody, reader) = opened.into_parts();
+        if let Err(refusal) = self.commit_admission(&attempt, custody, reservation).await {
+            return AttemptPreparation::refused(refusal);
+        }
+        self.planner.admitted(&attempt);
+        {
+            let mut binding = compaction::lock(&self.compaction);
+            binding.generation = Some(generation);
+            binding.preceding_ordinal = Some(ordinal);
+        }
+
+        let observer = self.error_observer.clone();
+        let observed_attempt = attempt.clone();
+        let unopened = UnopenedAttempt::new(attempt.clone(), move || {
+            let mut reader = ProviderStreamReader::new(reader);
+            reader.error_observer = observer.map(|observer| (observer, observed_attempt));
+            reader
+        });
+        AttemptPreparation::reserved(unopened, ReservedAttemptAdmission::new(attempt))
+    }
+
+    /// The terminal coordinates of `step`'s handoff, refused when the handoff
+    /// is absent or names another Step.
+    fn terminal_for(
+        &self,
+        step: StepNumber,
+    ) -> Result<(TerminalCoordinates, FencedWriter), AttemptAdmissionRefusal> {
+        match &self.terminal {
+            Some(handoff) if handoff.step() == step => Ok((
+                TerminalCoordinates::new(handoff.event().clone(), handoff.created_ms()),
+                handoff.writer(),
+            )),
+            Some(handoff) => Err(AttemptAdmissionRefusal::MissingStepTerminal {
+                detail: format!(
+                    "the handoff names step {} but step {} is preparing",
+                    handoff.step().value(),
+                    step.value()
+                ),
+            }),
+            None => Err(AttemptAdmissionRefusal::MissingStepTerminal {
+                detail: "no terminal handoff was received".to_owned(),
+            }),
+        }
+    }
+
+    /// Hold `custody`, then commit `reservation`. Only an answer that rules
+    /// out a commit releases the custody; an unknown one keeps it for the
+    /// Step terminal.
+    async fn commit_admission(
+        &mut self,
+        attempt: &PhysicalAttemptId,
+        custody: AttemptCustody,
+        reservation: reservation::Reservation,
+    ) -> Result<(), AttemptAdmissionRefusal> {
+        self.ledger.hold(attempt.clone(), custody);
+        self.unanswered = Some(attempt.clone());
+        let answer = reservation::reserve(&self.gateway, reservation).await;
+        match answer {
+            Ok(()) => {
+                self.unanswered = None;
+                Ok(())
+            }
+            Err(reservation::ReserveFailure::Refused(detail)) => {
+                self.unanswered = None;
+                self.ledger.forget(attempt);
+                Err(AttemptAdmissionRefusal::StoreRefused { detail })
+            }
+            Err(reservation::ReserveFailure::Unknown(detail)) => {
+                Err(AttemptAdmissionRefusal::StoreRefused { detail })
+            }
+        }
+    }
+
+    /// Learn whether an unanswered admission committed before minting another.
+    /// The check queues behind that write on the writer, so its answer is
+    /// final. A committed receipt refuses this preparation: at most one
+    /// permitted receipt stands per attempt slot, and the Step terminal
+    /// settles the held custody. An absent one releases the custody.
+    async fn reconcile_unanswered(&mut self) -> Result<(), AttemptAdmissionRefusal> {
+        let Some(attempt) = self.unanswered.clone() else {
+            return Ok(());
+        };
+        let (probe, ceiling) = (attempt.clone(), self.ceiling);
+        let committed = self
+            .gateway
+            .exclusive(move |inbox| inbox.store().attempt_receipt(&probe, ceiling))
+            .await;
+        match committed {
+            Ok(Ok(None)) => {
+                self.ledger.forget(&attempt);
+                self.unanswered = None;
+                Ok(())
+            }
+            Ok(Ok(Some(_))) => Err(AttemptAdmissionRefusal::StoreRefused {
+                detail: format!(
+                    "attempt {} was admitted after its caller stopped waiting; \
+                     the Step terminal settles it",
+                    attempt.as_str()
+                ),
+            }),
+            Ok(Err(error)) => Err(AttemptAdmissionRefusal::StoreRefused {
+                detail: format!("an earlier admission's outcome is unreadable: {error}"),
+            }),
+            Err(error) => Err(AttemptAdmissionRefusal::StoreRefused {
+                detail: format!("an earlier admission's outcome is unreadable: {error}"),
+            }),
+        }
+    }
+
     /// The ledger, for witnesses that assert custody is held and released at
     /// the right moments.
     pub fn ledger(&self) -> &AttemptCustodyLedger {
         &self.ledger
     }
 
-    fn lock_inbox(&self) -> MutexGuard<'_, Inbox> {
-        match self.inbox.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
-    }
-
-    /// Reserve the durable receipt and commit the send permit ATOMICALLY under
-    /// the chain's elected writer; the receipt names the handoff's exact
-    /// terminal coordinates, which is what the handoff exists to carry.
-    /// All-or-nothing is the load-bearing half — either a receipt reserved AND
-    /// permitted, or nothing durable, with no third state to inherit.
-    fn reserve_and_permit(
+    /// The owned admission the gateway commits, or why it cannot be built.
+    fn reservation(
         &self,
         attempt: &PhysicalAttemptId,
         step: StepNumber,
         ordinal: u32,
-        (terminal, writer): (&TerminalCoordinates, FencedWriter),
-        context: (
+        (terminal, writer): (TerminalCoordinates, FencedWriter),
+        (context, native_mail, operation_mail): (
             Option<&grapt_types::RequestContextIdentity>,
-            Option<grapt_types::request_cache::RequestCacheFingerprint>,
-        ),
-        mail: (
             Option<&crate::mailbox::remote::NativeMailBatch>,
             Option<&grapt_inbox::operation_mail::OperationMailBatch>,
         ),
-    ) -> Result<(), String> {
+        fingerprint: Option<grapt_types::request_cache::RequestCacheFingerprint>,
+    ) -> Result<reservation::Reservation, String> {
         let Some(maximum) = NonZeroU32::new(self.ceiling.get()) else {
             return Err("the attempt record ceiling is zero".to_owned());
         };
@@ -302,145 +510,27 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         let bounded_session = BoundedSessionId::new(self.session.clone(), maximum)
             .map_err(|error| format!("session identity refuses the ceiling: {error:?}"))?;
         let reserved = ReservedMarker::new(Timestamp::from_millis(self.clock.now_ms()));
-        let receipt = DurableAttemptReceipt::reserved(
-            bounded_attempt,
-            bounded_session,
+        Ok(reservation::Reservation {
+            session: self.session.clone(),
+            attempt: attempt.clone(),
             step,
-            ordinal,
-            reserved,
-        );
-
-        let mut inbox = self.lock_inbox();
-        let store = inbox.store_mut();
-        let aggregate = AggregateId::Session(self.session.clone());
-        let permit = RequestSentMarker::new(Timestamp::from_millis(self.clock.now_ms()));
-        // ONE caller-owned transaction carries BOTH writes, so a permit refusal
-        // rolls the reservation back with it. Split across two transactions the
-        // reservation is already durable when the permit refuses: prepare then
-        // returns `StoreRefused`, custody is never held (that is step 6 below),
-        // and the settlement owner settles LEDGER entries only — so the Step's
-        // admission-refused terminal would commit over a receipt nothing can
-        // ever resolve. Dropping this transaction on the `?` rolls it back.
-        let tx = store
-            .governed_transaction()
-            .map_err(|error| format!("attempt transaction refused: {error}"))?;
-        request_cache::record(
-            &tx,
-            &aggregate,
+            receipt: DurableAttemptReceipt::reserved(
+                bounded_attempt,
+                bounded_session,
+                step,
+                ordinal,
+                reserved,
+            ),
+            terminal,
             writer,
-            self.ids.as_ref(),
-            self.clock.as_ref(),
-            grapt_event::request_cache::RequestCacheFact {
-                attempt: attempt.clone(),
-                step,
-                fingerprint: context.1,
-            },
-        )?;
-        if let Some(context) = context.0 {
-            self.record_request_context(&tx, &aggregate, writer, attempt, step, context)?;
-        }
-        EventStore::reserve_attempt_receipt_within(
-            &tx,
-            &ReserveInput {
-                receipt: &receipt,
-                writer,
-                terminal,
-                ceiling: self.ceiling,
-            },
-        )
-        .map_err(|error| format!("reserve refused: {error}"))?;
-        EventStore::permit_attempt_send_within(&tx, attempt, writer, self.ceiling, permit)
-            .map_err(|error| format!("send permit refused: {error}"))?;
-        if let Some(mail) = mail.0 {
-            self.capture_mail(&tx, aggregate, writer, attempt, step, mail)?;
-        }
-        if let Some(mail) = mail.1 {
-            mail.capture_within(
-                &tx,
-                attempt,
-                step,
-                writer,
-                self.ceiling,
-                self.clock.now_ms(),
-            )
-            .map_err(|error| format!("agent mail capture refused: {error}"))?;
-        }
-        tx.commit()
-            .map_err(|error| format!("attempt commit refused: {error}"))?
-            .discard();
-        Ok(())
-    }
-
-    fn record_request_context(
-        &self,
-        tx: &GovernedTransaction<'_>,
-        aggregate: &AggregateId,
-        writer: grapt_store::FencedWriter,
-        attempt: &PhysicalAttemptId,
-        step: StepNumber,
-        context: &grapt_types::RequestContextIdentity,
-    ) -> Result<(), String> {
-        let current = grapt_store::compaction::latest_descriptor(tx, &self.session)
-            .map_err(|error| error.to_string())?
-            .ok_or("request context has no committed descriptor")?;
-        if current.0 != context.descriptor
-            || current.2.target_window() != &context.window
-            || current.2.target_epoch() != context.epoch
-        {
-            return Err("request context generation changed before admission".to_owned());
-        }
-        let event = format!("evt_{}", self.ids.mint().as_str())
-            .parse::<grapt_types::EventId>()
-            .map_err(|_| "request context event identity invalid")?;
-        let data = grapt_event::request_context::encode(context, attempt, step);
-        EventStore::append_within(
-            tx,
-            grapt_store::AppendInput {
-                id: &event,
-                aggregate: aggregate.clone(),
-                writer,
-                kind_name: "session.request.context",
-                version: grapt_types::EventVersion::new(1).ok_or("event version")?,
-                created_ms: self.clock.now_ms(),
-                data: &data,
-            },
-            &mut [],
-        )
-        .map_err(|error| error.to_string())?;
-        Ok(())
-    }
-
-    fn capture_mail(
-        &self,
-        tx: &GovernedTransaction<'_>,
-        aggregate: AggregateId,
-        writer: grapt_store::FencedWriter,
-        attempt: &PhysicalAttemptId,
-        step: StepNumber,
-        mail: &crate::mailbox::remote::NativeMailBatch,
-    ) -> Result<(), String> {
-        let event = format!("evt_{}", self.ids.mint().as_str())
-            .parse::<grapt_types::EventId>()
-            .map_err(|_| "mail presentation event identity invalid")?;
-        let data = mail
-            .presentation(attempt, step)
-            .map_err(|error| error.to_string())?
-            .encode();
-        mail.capture_within(
-            tx,
-            grapt_store::AppendInput {
-                id: &event,
-                aggregate,
-                writer,
-                kind_name: "session.mail.presented",
-                version: grapt_types::EventVersion::new(1).ok_or("event version")?,
-                created_ms: self.clock.now_ms(),
-                data: &data,
-            },
-            self.ceiling,
-        )
-        .map_err(|error| format!("mail capture refused: {error}"))?;
-        Ok(())
+            ceiling: self.ceiling,
+            context: context.cloned(),
+            fingerprint,
+            native_mail: native_mail.cloned(),
+            operation_mail: operation_mail.cloned(),
+            ids: Arc::clone(&self.ids),
+            clock: Arc::clone(&self.clock),
+        })
     }
 }
 
@@ -521,11 +611,11 @@ impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
     ) -> crate::BoxFuture<'_, AttemptPreparation<Self::Reader>> {
         Box::pin(async move {
             if self.plan_state.pending(step, ordinal, generation) {
-                return self.prepare(step, ordinal, generation);
+                return self.admit(step, ordinal, generation).await;
             }
             self.plan_state.clear();
             match self.planner.refresh_context(step, generation).await {
-                Ok(()) => self.prepare(step, ordinal, generation),
+                Ok(()) => self.admit(step, ordinal, generation).await,
                 Err(error) => {
                     let (failure, continuity) = match error {
                         ContextPreparationFailure::Context(failure) => (failure, None),
@@ -564,134 +654,29 @@ impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
         self.planner.finish_context(cancelled)
     }
 
+    /// The provider source admits an attempt through a durable gateway write,
+    /// so it prepares only through [`AttemptSource::prepare_context`].
     fn prepare(
         &mut self,
-        step: StepNumber,
-        ordinal: u32,
-        generation: HistoryGeneration,
+        _step: StepNumber,
+        _ordinal: u32,
+        _generation: HistoryGeneration,
     ) -> AttemptPreparation<Self::Reader> {
-        // Taken first, so a preparation refused before its open frees the
-        // place at once: a compaction it asks for must not wait on it.
-        let capacity = std::mem::take(&mut self.capacity);
-        if let Some(refusal) = self.capacity_error.take() {
-            return AttemptPreparation::refused(refusal);
-        }
-        // 1. The terminal handoff must exist and name THIS Step.
-        let (terminal, writer) = match &self.terminal {
-            Some(handoff) if handoff.step() == step => (
-                TerminalCoordinates::new(handoff.event().clone(), handoff.created_ms()),
-                handoff.writer(),
-            ),
-            Some(handoff) => {
-                return AttemptPreparation::refused(AttemptAdmissionRefusal::MissingStepTerminal {
-                    detail: format!(
-                        "the handoff names step {} but step {} is preparing",
-                        handoff.step().value(),
-                        step.value()
-                    ),
-                })
-            }
-            None => {
-                return AttemptPreparation::refused(AttemptAdmissionRefusal::MissingStepTerminal {
-                    detail: "no terminal handoff was received".to_owned(),
-                })
-            }
-        };
-
-        // 2. Plan once, retaining the request across transient admission waits.
-        let planned = match self.plan_state.prepare(
-            &mut self.planner,
-            step,
-            ordinal,
-            generation,
-            &self.compaction,
-        ) {
-            Ok(planned) => planned,
-            Err(refusal) => return AttemptPreparation::refused(refusal),
-        };
-
-        // 3. Mint the attempt identity from the injected authority.
-        let token = self.ids.mint();
-        let Some(attempt) = PhysicalAttemptId::new(token.as_str()) else {
-            return AttemptPreparation::refused(AttemptAdmissionRefusal::PlanRefused {
-                detail: "the id authority returned an empty token".to_owned(),
-            });
-        };
-
-        // 4. The sealed binding and staging. Zero bytes; a refusal here wrote
-        //    nothing durable, which is why open precedes reserve — a refused
-        //    open must not leave a receipt for an attempt that never existed.
-        if let Some(refusal) = open_refusal_faulted() {
-            return AttemptPreparation::refused(refusal);
-        }
-        let opened = match self.opener.open_reserved(
-            attempt.clone(),
-            planned.authority,
-            planned.request,
-            capacity,
-        ) {
-            Ok(opened) => opened.with_diagnostic_session(&self.session),
-            Err(refusal) if refusal.is_saturated() => {
-                return AttemptPreparation::refused(AttemptAdmissionRefusal::Saturated {
-                    detail: refusal.to_string(),
-                })
-            }
-            Err(refusal) => {
-                return AttemptPreparation::refused(AttemptAdmissionRefusal::OpenRefused {
-                    detail: refusal.to_string(),
-                })
-            }
-        };
-
-        // 5. Reserve the durable receipt and send permit BEFORE the stream can
-        //    open. A store refusal discards the staged reader unpolled.
-        let receipt_ordinal = {
-            let binding = compaction::lock(&self.compaction);
-            ordinal.checked_add(binding.calls)
-        };
-        let Some(receipt_ordinal) = receipt_ordinal else {
-            return AttemptPreparation::refused(AttemptAdmissionRefusal::StoreRefused {
-                detail: "physical receipt ordinal overflowed".to_owned(),
-            });
-        };
-        if let Err(detail) = self.reserve_and_permit(
-            &attempt,
-            step,
-            receipt_ordinal,
-            (&terminal, writer),
-            (planned.context.as_ref(), opened.cache_fingerprint()),
-            (planned.mail.as_ref(), planned.operation_mail.as_ref()),
-        ) {
-            return AttemptPreparation::refused(AttemptAdmissionRefusal::StoreRefused { detail });
-        }
-
-        // 6. Custody is held from this moment until the settlement owner
-        //    settles the receipt and the settling transaction commits.
-        let (custody, reader) = opened.into_parts();
-        self.ledger.hold(attempt.clone(), custody);
-        self.planner.admitted(&attempt);
-        {
-            let mut binding = compaction::lock(&self.compaction);
-            binding.generation = Some(generation);
-            binding.preceding_ordinal = Some(ordinal);
-        }
-
-        let observer = self.error_observer.clone();
-        let observed_attempt = attempt.clone();
-        let unopened = UnopenedAttempt::new(attempt.clone(), move || {
-            let mut reader = ProviderStreamReader::new(reader);
-            reader.error_observer = observer.map(|observer| (observer, observed_attempt));
-            reader
-        });
-        AttemptPreparation::reserved(unopened, ReservedAttemptAdmission::new(attempt))
+        AttemptPreparation::refused(AttemptAdmissionRefusal::StoreRefused {
+            detail: "the provider source admits attempts only through prepare_context".to_owned(),
+        })
     }
 
     fn begin_step(&mut self, terminal: StepTerminalHandoff) {
         self.plan_state.clear();
-        *compaction::lock(&self.compaction) = CompactionBinding {
-            terminal: Some(terminal.clone()),
-            ..CompactionBinding::default()
-        };
+        {
+            let mut binding = compaction::lock(&self.compaction);
+            *binding = CompactionBinding {
+                terminal: Some(terminal.clone()),
+                epoch: binding.epoch.wrapping_add(1),
+                ..CompactionBinding::default()
+            };
+        }
         self.terminal = Some(terminal);
     }
 

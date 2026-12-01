@@ -211,8 +211,8 @@ fn attempt(id: &str) -> PhysicalAttemptId {
     }
 }
 
-#[test]
-fn swr_c1_structural_plan_refusal_enters_compaction_before_identity_or_open() {
+#[tokio::test]
+async fn swr_c1_structural_plan_refusal_enters_compaction_before_identity_or_open() {
     let opener = Arc::new(AttemptOpener::deterministic(
         [transcript_script()],
         route(),
@@ -225,7 +225,8 @@ fn swr_c1_structural_plan_refusal_enters_compaction_before_identity_or_open() {
     );
     let preparation = harness
         .source
-        .prepare(harness.step, 1, crate::HistoryGeneration::new(0));
+        .admit(harness.step, 1, crate::HistoryGeneration::new(0))
+        .await;
     assert_eq!(
         preparation.compaction_required(),
         Some(grapt_types::CompactionTrigger::StructuralBound)
@@ -316,7 +317,7 @@ fn harness_owned(
     );
     let mut source = ProviderAttemptSource::new(
         opener,
-        Arc::clone(&inbox),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
         Arc::new(SeqAttemptIds(AtomicUsize::new(0))),
         clock,
         session.clone(),
@@ -464,7 +465,8 @@ async fn prepare_reserves_and_the_step_ended_commit_settles_and_releases() {
 
     let preparation = harness
         .source
-        .prepare(harness.step, 1, crate::HistoryGeneration::new(0));
+        .admit(harness.step, 1, crate::HistoryGeneration::new(0))
+        .await;
     assert!(format!("{preparation:?}").contains("pat_u2_1"));
     match receipt_row(&harness.inbox, &attempt("pat_u2_1")) {
         Some(ReceiptDisposition::Lost(LostEffect::Ambiguous { .. })) => {}
@@ -1014,3 +1016,6 @@ mod capacity_wire;
 
 #[path = "custody_commit_tests.rs"]
 mod custody_commit_tests;
+
+#[path = "dropped_admission_tests.rs"]
+mod dropped_admission_tests;

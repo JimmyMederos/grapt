@@ -45,13 +45,19 @@ async fn receive(version: u8, kind: &str, body: &str) -> TestResult {
         http_mailbox_v2(
             port,
             capability,
-            inbox.clone(),
+            grapt_inbox::InboxGateway::shared(inbox.clone()),
             scope.clone(),
             client,
             Arc::new(Clock),
         )?
     } else {
-        http_mailbox(port, capability, inbox.clone(), scope.clone(), client)?
+        http_mailbox(
+            port,
+            capability,
+            grapt_inbox::InboxGateway::shared(inbox.clone()),
+            scope.clone(),
+            client,
+        )?
     };
     let (_sender, cancel) = tokio::sync::watch::channel(None);
     let observed = read_admitted(&mut owner, &inbox, &scope, &cancel).await;
@@ -99,7 +105,8 @@ async fn read_admitted(
                 InstructionKey::new("mail-binding").ok_or("key")?,
                 "fixture".into(),
             )?,
-        )?
+        )
+        .await?
         .batch
         .ok_or("received mail had no notification")?;
     Ok((record, batch, owner.recorded_decode_failures()))

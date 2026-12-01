@@ -22,12 +22,22 @@ pub(super) enum Action {
     /// An uncertain write: it must be repeated with its exact coordinates,
     /// on the same binding, however many times that takes.
     ExactWrite,
+    /// A local store refusal: retried after a local backoff on the same
+    /// binding. It says nothing about the peer, so it never spends the
+    /// peer's retry budget or closes the binding.
+    Local,
     Reconnect,
 }
 
 pub(super) fn action(error: &RemoteMailboxError) -> Option<Action> {
     match error {
         RemoteMailboxError::Deadline => Some(Action::Exact),
+        // Local reader pressure, or a local write whose answer was lost, says
+        // nothing about the peer or the capability. The runtime keeps its
+        // binding and re-derives its coordinates from the store.
+        RemoteMailboxError::StoreUnavailable | RemoteMailboxError::StoreOutcomeUnknown => {
+            Some(Action::Local)
+        }
         RemoteMailboxError::Port(failure) => port_action(failure).map(|action| {
             if action == Action::Exact && failure.effect == WriteEffect::UnknownRetryExact {
                 Action::ExactWrite
@@ -272,12 +282,16 @@ impl Recovery {
         Poll::Ready(())
     }
 
-    /// An exact read retry keeps the binding, but not forever: the
+    /// A local store refusal is returned as it is: it never counts toward a
+    /// reopen. An exact read retry keeps the binding, but not forever: the
     /// EXACT_RETRIES-th in a row reopens instead, so a binding the door has
     /// silently lost cannot keep the Session deaf. An uncertain write, or any
     /// retry while delivery work is pending, keeps its exact coordinates and
     /// is never escalated.
     pub(super) fn escalate(&mut self, action: Action, write_pending: bool) -> Action {
+        if action == Action::Local {
+            return action;
+        }
         if action == Action::ExactWrite || (action == Action::Exact && write_pending) {
             return action;
         }
@@ -347,6 +361,32 @@ mod tests {
             Action::Reconnect
         );
         assert_eq!(recovery.escalate(Action::Exact, false), Action::Exact);
+    }
+
+    #[test]
+    fn local_store_refusals_never_spend_the_peer_retry_budget() {
+        let mut recovery = Recovery::default();
+        for error in [
+            RemoteMailboxError::StoreUnavailable,
+            RemoteMailboxError::StoreOutcomeUnknown,
+        ] {
+            let Some(action) = action(&error) else {
+                panic!("a local store refusal must retry: {error}");
+            };
+            assert!(!project_mismatch(&error));
+            for _ in 0..3 * EXACT_RETRIES {
+                assert_ne!(
+                    recovery.escalate(action, false),
+                    Action::Reconnect,
+                    "a local store refusal closed the peer binding"
+                );
+            }
+        }
+        assert_eq!(
+            recovery.escalate(Action::Exact, false),
+            Action::Exact,
+            "local refusals spent the peer's exact retries"
+        );
     }
 
     #[test]

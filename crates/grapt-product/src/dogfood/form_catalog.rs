@@ -31,11 +31,10 @@ pub(crate) fn list(
                 .map_err(|error| invalid(error.to_string()))?
         };
         let authorities = DeterministicAuthorities::new(&*clock, &*ids);
-        let ports = SessionPorts::new(Arc::clone(&inbox), &authorities);
         let mut data = Vec::new();
         let selected = grapt_types::LocationRef::new(&location.directory, None).map_err(invalid)?;
         for form in forms {
-            let owner = ports
+            let owner = SessionPorts::new(&mut crate::dogfood::hold_inbox(&inbox), &authorities)
                 .get(&form.session)
                 .map_err(|error| invalid(error.to_string()))?;
             if owner.placement.canonical_id() == selected.canonical_id() {

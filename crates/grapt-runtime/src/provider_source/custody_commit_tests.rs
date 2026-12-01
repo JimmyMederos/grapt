@@ -10,8 +10,20 @@ use super::*;
 
 /// Holds the first commit until the witness releases it; later commits pass.
 #[derive(Debug)]
-struct CommitGate {
+pub(super) struct CommitGate {
     once: Mutex<Option<(mpsc::SyncSender<()>, mpsc::Receiver<()>)>>,
+}
+
+impl CommitGate {
+    /// Signal `entered` at the first commit, then wait for `release`.
+    pub(super) fn holding_first(
+        entered: mpsc::SyncSender<()>,
+        release: mpsc::Receiver<()>,
+    ) -> Self {
+        Self {
+            once: Mutex::new(Some((entered, release))),
+        }
+    }
 }
 
 impl CommitExecutor for CommitGate {
@@ -49,9 +61,7 @@ async fn a_dropped_terminal_caller_keeps_receipt_custody_until_commit() {
     };
     let (entered, entered_rx) = mpsc::sync_channel(1);
     let (release, release_rx) = mpsc::sync_channel(1);
-    let gate = Arc::new(CommitGate {
-        once: Mutex::new(Some((entered, release_rx))),
-    });
+    let gate = Arc::new(CommitGate::holding_first(entered, release_rx));
     let installed = Arc::clone(&gate) as Arc<dyn CommitExecutor>;
     if let Err(error) = gateway
         .handle()

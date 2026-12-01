@@ -5,8 +5,7 @@ fn fixture() -> Result<(Inbox, [SessionId; 2]), Box<dyn std::error::Error>> {
     let clock = FixedClock;
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
-    let inbox = Arc::new(Mutex::new(Inbox::new(EventStore::open_in_memory()?)?));
-    let ports = SessionPorts::new(Arc::clone(&inbox), &authorities);
+    let mut inbox = Inbox::new(EventStore::open_in_memory()?)?;
     let seed = SessionSeed::new(
         ProjectId::new("prj_rewind_selection").ok_or("project identity")?,
         if cfg!(windows) {
@@ -16,13 +15,8 @@ fn fixture() -> Result<(Inbox, [SessionId; 2]), Box<dyn std::error::Error>> {
         },
         "rewind selection",
     )?;
+    let mut ports = SessionPorts::new(&mut inbox, &authorities);
     let sessions = [ports.create(&seed)?.session, ports.create(&seed)?.session];
-    drop(ports);
-    let inbox = Arc::try_unwrap(inbox)
-        .map_err(|_| "rewind fixture retained an inbox owner")?
-        .into_inner()
-        .map_err(|_| "rewind fixture inbox was poisoned")?;
-    let mut inbox = inbox;
     grapt_instruction::InstructionService::ensure_tables(inbox.store_mut())?;
     Ok((inbox, sessions))
 }

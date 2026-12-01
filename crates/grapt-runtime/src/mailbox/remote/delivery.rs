@@ -26,6 +26,79 @@ struct DeliveryPage {
     top: Option<MailboxAdmissionSeq>,
 }
 
+/// The coordinates one delivery page is read at, owned so the read can run
+/// on the gateway.
+struct DeliveryQuery {
+    expected: RemoteMailboxScope,
+    recent: bool,
+    before: Option<MailboxAdmissionSeq>,
+    floor: MailboxCursor,
+    history_after: MailboxCursor,
+    limit: usize,
+    max_bytes: usize,
+}
+
+impl DeliveryQuery {
+    /// One page of delivery candidates: open rows newest-first, else delivery
+    /// debt by SQL, else the repair walk above its high-water mark.
+    fn page(&self, store: &EventStore) -> Result<DeliveryPage, RemoteMailboxError> {
+        let (limit, max_bytes) = (self.limit, self.max_bytes);
+        if self.recent {
+            // A recent candidate must be actionable, so consumed rows never matter.
+            let page = store.read_recent_remote_mailbox_above(
+                &self.expected,
+                self.before,
+                self.floor,
+                limit,
+                max_bytes,
+                HistoryRows::OpenScan,
+            )?;
+            return Ok(DeliveryPage {
+                records: page.records,
+                next_after: None,
+                next_before: page.next_before,
+                bytes: page.decoded_bytes,
+                walk: Walk::Recent,
+                top: page.top,
+            });
+        }
+        // Unacknowledged delivery is found by SQL; only repair debt, which
+        // lives in the record, needs the walk.
+        let debt = store.read_remote_mailbox_for_binding_rows(
+            &self.expected,
+            MailboxCursor::START,
+            limit,
+            max_bytes,
+            HistoryRows::Debt,
+        )?;
+        if debt.records.iter().any(|record| record.delivery_pending()) {
+            return Ok(DeliveryPage {
+                records: debt.records,
+                next_after: None,
+                next_before: None,
+                bytes: debt.decoded_bytes,
+                walk: Walk::Debt,
+                top: None,
+            });
+        }
+        let page = store.read_remote_mailbox_for_binding_rows(
+            &self.expected,
+            self.history_after,
+            limit,
+            max_bytes,
+            HistoryRows::Scan,
+        )?;
+        Ok(DeliveryPage {
+            records: page.records,
+            next_after: page.next_after,
+            next_before: None,
+            bytes: debt.decoded_bytes + page.decoded_bytes,
+            walk: Walk::History,
+            top: None,
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 struct PendingDelivery {
     ack: DeliveryAdmissionAck,
@@ -169,68 +242,23 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
         self.is_interleaved() && self.delivery.remaining
     }
 
-    /// One page of delivery candidates: open rows newest-first, else delivery
-    /// debt by SQL, else the repair walk above its high-water mark.
-    fn delivery_page(
+    /// One page of delivery candidates, read on one store snapshot.
+    async fn delivery_page(
         &self,
         recent: bool,
         limit: usize,
         max_bytes: usize,
     ) -> Result<DeliveryPage, RemoteMailboxError> {
-        let inbox = self.store()?;
-        if recent {
-            // A recent candidate must be actionable, so consumed rows never matter.
-            let page = inbox.store().read_recent_remote_mailbox_above(
-                &self.expected,
-                self.delivery.recent.before,
-                self.delivery.recent.floor,
-                limit,
-                max_bytes,
-                HistoryRows::OpenScan,
-            )?;
-            return Ok(DeliveryPage {
-                records: page.records,
-                next_after: None,
-                next_before: page.next_before,
-                bytes: page.decoded_bytes,
-                walk: Walk::Recent,
-                top: page.top,
-            });
-        }
-        // Unacknowledged delivery is found by SQL; only repair debt, which
-        // lives in the record, needs the walk.
-        let debt = inbox.store().read_remote_mailbox_for_binding_rows(
-            &self.expected,
-            MailboxCursor::START,
+        let query = DeliveryQuery {
+            expected: self.expected.clone(),
+            recent,
+            before: self.delivery.recent.before,
+            floor: self.delivery.recent.floor,
+            history_after: self.delivery.history.after,
             limit,
             max_bytes,
-            HistoryRows::Debt,
-        )?;
-        if debt.records.iter().any(|record| record.delivery_pending()) {
-            return Ok(DeliveryPage {
-                records: debt.records,
-                next_after: None,
-                next_before: None,
-                bytes: debt.decoded_bytes,
-                walk: Walk::Debt,
-                top: None,
-            });
-        }
-        let page = inbox.store().read_remote_mailbox_for_binding_rows(
-            &self.expected,
-            self.delivery.history.after,
-            limit,
-            max_bytes,
-            HistoryRows::Scan,
-        )?;
-        Ok(DeliveryPage {
-            records: page.records,
-            next_after: page.next_after,
-            next_before: None,
-            bytes: debt.decoded_bytes + page.decoded_bytes,
-            walk: Walk::History,
-            top: None,
-        })
+        };
+        self.read(move |store| query.page(store)).await
     }
 
     /// How an older row becomes presentable again: its delivery was witnessed,
@@ -272,7 +300,9 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
             bytes,
             walk,
             top,
-        } = self.delivery_page(recent, limit as usize, max_bytes)?;
+        } = self
+            .delivery_page(recent, limit as usize, max_bytes)
+            .await?;
         if recent && self.delivery.recent.before.is_none() {
             self.delivery.recent.top = top;
         }
@@ -299,29 +329,31 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
             self.delivery.save_pending(&selected);
             // A walk candidate was not hash-verified: acknowledge only the
             // coordinates of the row re-read in full.
+            let scope = self
+                .expected
+                .for_origin(selected.ack.projects().source().clone());
+            let message = selected.ack.local_message().clone();
             let ack = self
-                .store()?
-                .store()
-                .remote_mailbox_message(
-                    &self
-                        .expected
-                        .for_origin(selected.ack.projects().source().clone()),
-                    selected.ack.local_message(),
-                )?
-                .ack()
-                .clone();
+                .read(move |store| {
+                    Ok(store
+                        .remote_mailbox_message(&scope, &message)?
+                        .ack()
+                        .clone())
+                })
+                .await?;
             let admission = ack.local_admission();
             // An unfinished operation retains its exact original coordinates
             // and selection across observation, cancellation and reconnect.
             self.acknowledge(cancel, ack.clone()).await?;
+            let scope = self.expected.for_origin(ack.projects().source().clone());
+            let message = ack.local_message().clone();
             let repair = self
-                .store()?
-                .store()
-                .remote_mailbox_message(
-                    &self.expected.for_origin(ack.projects().source().clone()),
-                    ack.local_message(),
-                )?
-                .repair_pending();
+                .read(move |store| {
+                    Ok(store
+                        .remote_mailbox_message(&scope, &message)?
+                        .repair_pending())
+                })
+                .await?;
             self.delivery.history.repair_seen |= repair;
             if repair {
                 self.delivery.repair_due.insert(admission, ack.clone());

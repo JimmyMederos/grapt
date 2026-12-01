@@ -64,10 +64,10 @@
 //! propagates rather than being retried here — the retry law lives inside
 //! [`StepDriver`] and stops at its policy bound.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use grapt_artifact::ArtifactStore;
-use grapt_inbox::{Inbox, InboxError, InboxGateway, LentInbox, PromoteScope};
+use grapt_inbox::{InboxError, InboxGateway, LentInbox, PromoteScope};
 use grapt_provider::NormalizedFinish;
 use grapt_session::{SessionStore, SessionStoreError};
 use grapt_store::gateway::GatewayError;
@@ -780,7 +780,7 @@ pub struct RuntimeApplication<M: LocationServiceMap> {
 
 impl<M: LocationServiceMap> RuntimeApplication<M> {
     pub(crate) fn new_internal(
-        inbox: Arc<Mutex<Inbox>>,
+        gateway: InboxGateway,
         locations: Arc<M>,
         ids: Arc<dyn EventIds>,
         clock: Arc<dyn Clock>,
@@ -788,7 +788,7 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
         allowance: Option<StepAllowance>,
     ) -> Self {
         Self {
-            gateway: InboxGateway::shared(inbox),
+            gateway,
             locations,
             ids,
             clock,
@@ -805,14 +805,14 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
     /// its concrete effect invocation inside that owner's consume-and-run
     /// closure; [`Self::new_governed`] remains the fail-closed fallback.
     pub fn new_authority_adapted(
-        inbox: Arc<Mutex<Inbox>>,
+        gateway: InboxGateway,
         locations: Arc<M>,
         ids: Arc<dyn EventIds>,
         clock: Arc<dyn Clock>,
         execution: (StepPolicy, Option<StepAllowance>),
     ) -> Self {
         let (policy, allowance) = execution;
-        Self::new_internal(inbox, locations, ids, clock, policy, allowance)
+        Self::new_internal(gateway, locations, ids, clock, policy, allowance)
     }
 
     /// The inbox interface this application's drains use.
@@ -1025,7 +1025,7 @@ where
     /// attempts/history/ownership, but its tool runner is discarded and cannot
     /// bypass the governed no-issuer boundary.
     pub fn new_governed(
-        inbox: Arc<Mutex<Inbox>>,
+        gateway: InboxGateway,
         locations: Arc<M>,
         executor: Arc<E>,
         artifacts: Arc<S>,
@@ -1036,7 +1036,7 @@ where
         let (policy, allowance) = execution;
         let tools = Arc::new(GovernedToolRunner::new(executor, artifacts));
         Self::new_internal(
-            inbox,
+            gateway,
             Arc::new(GovernedLocationServiceMap {
                 inner: locations,
                 tools,

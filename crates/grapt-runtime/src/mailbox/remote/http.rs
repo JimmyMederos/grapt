@@ -50,7 +50,7 @@ pub fn stateengine_profile() -> Result<ProviderLimits, RemoteMailboxError> {
 pub fn http_mailbox(
     port: NonZeroU16,
     capability: Arc<Secret<String>>,
-    inbox: Arc<Mutex<Inbox>>,
+    gateway: InboxGateway,
     expected: RemoteMailboxScope,
     client: MailTransportClientInstanceId,
 ) -> Result<HttpMailbox, RemoteMailboxError> {
@@ -63,7 +63,7 @@ pub fn http_mailbox(
     );
     RemoteMailboxRuntime::new(
         HttpMailTransport::new(port, capability).map_err(RemoteMailboxError::Port)?,
-        inbox,
+        gateway,
         expected,
         request,
         stateengine_profile()?,
@@ -74,7 +74,7 @@ pub fn http_mailbox(
 pub fn http_mailbox_v2(
     port: NonZeroU16,
     capability: Arc<Secret<String>>,
-    inbox: Arc<Mutex<Inbox>>,
+    gateway: InboxGateway,
     expected: RemoteMailboxScope,
     client: MailTransportClientInstanceId,
     clock: Arc<dyn grapt_types::ClockAuthority + Send + Sync>,
@@ -93,7 +93,7 @@ pub fn http_mailbox_v2(
             grapt_mail_transport::MailTransportVersion::V2,
         )
         .map_err(RemoteMailboxError::Port)?,
-        inbox,
+        gateway,
         expected,
         request,
         stateengine_profile()?,

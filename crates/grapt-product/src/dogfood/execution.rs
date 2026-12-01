@@ -204,9 +204,10 @@ impl LocationRuntime for LiveLocation {
     fn input_step_limit(&self, session: &SessionId) -> Result<Option<NonZeroU32>, LocationError> {
         let read = || -> Result<Option<NonZeroU32>, String> {
             let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-            let record = SessionPorts::new(Arc::clone(&self.inbox), &authorities)
-                .get(session)
-                .map_err(|error| error.to_string())?;
+            let record =
+                SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
+                    .get(session)
+                    .map_err(|error| error.to_string())?;
             let agents = super::agent_definitions::Catalog::read(
                 &self.service_root,
                 Path::new(record.placement.directory()),

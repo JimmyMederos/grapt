@@ -86,9 +86,12 @@ pub(super) async fn open(
         "retained mail execution",
     )?
     .with_agent(*agent)?;
-    let session = grapt_runtime::SessionPorts::new(application.inbox.clone(), &authorities)
-        .create(&seed)?
-        .session;
+    let session = grapt_runtime::SessionPorts::new(
+        &mut crate::dogfood::hold_inbox(&application.inbox),
+        &authorities,
+    )
+    .create(&seed)?
+    .session;
     let identity=json!({"scope":"project","project_id":initial["project"],"agent_id":initial["recipient"],"mail_transport_protocol":"remote-seat-mail-transport/v2"}).to_string();
     InstructionService::put_entry(
         application.lock_inbox().store_mut(),

@@ -152,7 +152,8 @@ async fn local_capacity_retained_input_does_not_cross_step_ordinal_generation_or
         let (mut harness, counts, ids) = one_shot_source(usize::MAX);
         let _first = harness
             .source
-            .prepare(harness.step, 1, HistoryGeneration::new(0));
+            .admit(harness.step, 1, HistoryGeneration::new(0))
+            .await;
         assert_eq!(counts.admissions.load(Ordering::SeqCst), 1);
         let mut ordinal = 1;
         let mut generation = HistoryGeneration::new(0);
@@ -180,7 +181,10 @@ async fn local_capacity_retained_input_does_not_cross_step_ordinal_generation_or
                 .unwrap_or_else(|error| panic!("promotion failed: {error}")),
             _ => unreachable!(),
         }
-        let _next = harness.source.prepare(harness.step, ordinal, generation);
+        let _next = harness
+            .source
+            .admit(harness.step, ordinal, generation)
+            .await;
         assert_eq!(
             counts.plans.load(Ordering::SeqCst),
             2,
@@ -203,23 +207,24 @@ impl AttemptPlan for RefusingPlan {
     }
 }
 
-#[test]
-fn local_capacity_production_source_preserves_busy_before_identity_and_receipt() {
-    verify_refusal(PlanRefusal::capacity_busy(), true);
+#[tokio::test]
+async fn local_capacity_production_source_preserves_busy_before_identity_and_receipt() {
+    verify_refusal(PlanRefusal::capacity_busy(), true).await;
 }
 
-#[test]
-fn local_capacity_production_source_does_not_promote_capacity_like_prose_to_busy() {
+#[tokio::test]
+async fn local_capacity_production_source_does_not_promote_capacity_like_prose_to_busy() {
     verify_refusal(
         PlanRefusal::new(
             "permission denied: read capacity is busy; retry the request".into(),
             None,
         ),
         false,
-    );
+    )
+    .await;
 }
 
-fn verify_refusal(refusal: PlanRefusal, busy: bool) {
+async fn verify_refusal(refusal: PlanRefusal, busy: bool) {
     let opener = Arc::new(AttemptOpener::deterministic(
         [transcript_script()],
         route(),
@@ -234,7 +239,8 @@ fn verify_refusal(refusal: PlanRefusal, busy: bool) {
     harness.source.ids = ids.clone();
     let preparation = harness
         .source
-        .prepare(harness.step, 1, HistoryGeneration::new(0));
+        .admit(harness.step, 1, HistoryGeneration::new(0))
+        .await;
     let (_handle, cancellation) = step_interrupt();
     let result = crate::attempt_admission::AttemptProtocol::prepare(
         preparation,

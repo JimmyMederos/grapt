@@ -20,6 +20,18 @@ pub(super) struct CompactionBinding {
     /// A summary call is admitted and has not returned. A fallback must
     /// follow a call that ENDED, so none is admitted while this holds.
     pub running: bool,
+    /// Which Step's binding this is: each Step begins a new one. A claim or
+    /// a running call touches only the binding it was taken on.
+    pub epoch: u64,
+}
+
+impl CompactionBinding {
+    /// Release the call held on `epoch`, never a newer Step's.
+    fn release(&mut self, epoch: u64) {
+        if self.epoch == epoch {
+            self.running = false;
+        }
+    }
 }
 
 /// Holds [`CompactionBinding::running`] for one summary call. It clears only
@@ -29,6 +41,7 @@ pub(super) struct CompactionBinding {
 /// this Step.
 struct Running {
     binding: Arc<Mutex<CompactionBinding>>,
+    epoch: u64,
     ended: bool,
 }
 
@@ -41,7 +54,28 @@ impl Running {
 impl Drop for Running {
     fn drop(&mut self) {
         if self.ended {
-            lock(&self.binding).running = false;
+            lock(&self.binding).release(self.epoch);
+        }
+    }
+}
+
+/// A claim not yet admitted. Dropped before [`Claim::admitted`], on a refusal
+/// or because its caller stopped waiting, it releases the binding.
+struct Claim {
+    binding: Option<Arc<Mutex<CompactionBinding>>>,
+    epoch: u64,
+}
+
+impl Claim {
+    fn admitted(mut self) {
+        self.binding = None;
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if let Some(binding) = self.binding.take() {
+            lock(&binding).release(self.epoch);
         }
     }
 }
@@ -126,7 +160,7 @@ pub struct ProviderCompactionCall {
     pub(super) error_observer: Option<Arc<dyn ProviderErrorObserver>>,
     pub(super) capacity_observer: Option<Arc<dyn Fn(Option<usize>) + Send + Sync>>,
     pub(super) child_capacity: Option<std::num::NonZeroUsize>,
-    pub(super) inbox: Arc<Mutex<Inbox>>,
+    pub(super) gateway: InboxGateway,
     pub(super) ids: Arc<dyn IdAuthority + Send + Sync>,
     pub(super) clock: Arc<dyn Clock>,
     pub(super) session: SessionId,
@@ -189,46 +223,19 @@ impl ProviderCompactionCall {
         if context.cancellation.signal().borrow().is_some() {
             return Err("summary call was interrupted before admission".into());
         }
-        let terminal = {
-            let mut binding = lock(&self.binding);
-            let terminal = binding
-                .terminal
-                .as_ref()
-                .filter(|terminal| terminal.step() == context.step)
-                .ok_or("summary call has no matching owning Step")?
-                .clone();
-            if binding.running
-                || binding.generation != Some(context.generation)
-                || binding.preceding_ordinal != Some(context.preceding_ordinal)
-            {
-                return Err("summary call is repeated or names stale history".into());
-            }
-            let head = {
-                let inbox = lock(&self.inbox);
-                grapt_store::compaction::latest_descriptor(
-                    inbox.store().connection(),
-                    &self.session,
-                )
-                .map_err(|error| format!("summary call cannot read committed history: {error}"))?
-                .map(|(_, seq, _)| seq.value())
-            };
-            match binding.calls {
-                0 => binding.first_head = Some(head),
-                // Fallback or repair: only while preceding calls committed nothing.
-                calls if calls < MAX_SUMMARY_CALLS && binding.first_head == Some(head) => {}
-                _ => return Err("summary call is repeated or names stale history".into()),
-            }
-            let ordinal = context
-                .preceding_ordinal
-                .checked_add(binding.calls + 1)
-                .ok_or("summary call ordinal overflowed")?;
-            binding.calls += 1;
-            binding.running = true;
-            (terminal, ordinal)
+        // The claim keeps every other call out across the read; no lock is
+        // held over it, and the claim releases itself if the read is dropped.
+        let (terminal, epoch) = self.claim(&context)?;
+        let claim = Claim {
+            binding: Some(self.binding.clone()),
+            epoch,
         };
-        let (terminal, ordinal) = terminal;
+        let head = self.committed_head().await?;
+        let ordinal = self.admit_call(&context, epoch, head)?;
+        claim.admitted();
         let running = Running {
             binding: self.binding.clone(),
+            epoch,
             ended: false,
         };
         let result = self
@@ -236,6 +243,72 @@ impl ProviderCompactionCall {
             .await;
         running.ended();
         result
+    }
+
+    /// Claim the binding for one call: the owning Step's terminal, when no
+    /// other call runs and the history the call names is current.
+    fn claim(
+        &self,
+        context: &CompactionContext,
+    ) -> Result<(StepTerminalHandoff, u64), SummaryRefusal> {
+        let mut binding = lock(&self.binding);
+        let terminal = binding
+            .terminal
+            .as_ref()
+            .filter(|terminal| terminal.step() == context.step)
+            .ok_or("summary call has no matching owning Step")?
+            .clone();
+        if binding.running
+            || binding.generation != Some(context.generation)
+            || binding.preceding_ordinal != Some(context.preceding_ordinal)
+        {
+            return Err("summary call is repeated or names stale history".into());
+        }
+        binding.running = true;
+        Ok((terminal, binding.epoch))
+    }
+
+    /// Count the claimed call against the compaction's bound: a fallback runs
+    /// only while no preceding call committed, and only on the Step binding
+    /// it claimed. A refusal leaves the claim to its guard.
+    fn admit_call(
+        &self,
+        context: &CompactionContext,
+        epoch: u64,
+        head: Option<u64>,
+    ) -> Result<u32, SummaryRefusal> {
+        let mut binding = lock(&self.binding);
+        if binding.epoch != epoch {
+            return Err("summary call's Step ended while it read history".into());
+        }
+        let admitted = match binding.calls {
+            0 => true,
+            calls => calls < MAX_SUMMARY_CALLS && binding.first_head == Some(head),
+        };
+        if !admitted {
+            return Err("summary call is repeated or names stale history".into());
+        }
+        let Some(ordinal) = context.preceding_ordinal.checked_add(binding.calls + 1) else {
+            return Err("summary call ordinal overflowed".into());
+        };
+        if binding.calls == 0 {
+            binding.first_head = Some(head);
+        }
+        binding.calls += 1;
+        Ok(ordinal)
+    }
+
+    /// The Session's latest committed descriptor sequence.
+    async fn committed_head(&self) -> Result<Option<u64>, SummaryRefusal> {
+        let session = self.session.clone();
+        self.gateway
+            .read_store(move |store| {
+                grapt_store::compaction::latest_descriptor(store.connection(), &session)
+            })
+            .await
+            .map_err(|error| format!("summary call cannot read committed history: {error}"))?
+            .map_err(|error| format!("summary call cannot read committed history: {error}").into())
+            .map(|descriptor| descriptor.map(|(_, seq, _)| seq.value()))
     }
 
     /// The admitted call: its attempt is prepared, run and JOINED here, so a
@@ -251,7 +324,7 @@ impl ProviderCompactionCall {
         let mut cancel = context.cancellation.signal();
         let mut source = ProviderAttemptSource::new(
             self.opener.clone(),
-            self.inbox.clone(),
+            self.gateway.clone(),
             self.ids.clone(),
             self.clock.clone(),
             self.session.clone(),
@@ -281,7 +354,9 @@ impl ProviderCompactionCall {
                 return Err("summary call was interrupted before admission".into());
             }
         }
-        let preparation = source.prepare(context.step, ordinal, context.generation);
+        let preparation = source
+            .admit(context.step, ordinal, context.generation)
+            .await;
         let progress = Arc::new(tokio::sync::Notify::new());
         let progress_owner = crate::step::ProgressOwner {
             inner: owner,

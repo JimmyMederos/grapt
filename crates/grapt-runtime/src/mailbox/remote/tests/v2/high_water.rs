@@ -37,14 +37,17 @@ async fn a_v2_page_reporting_a_quiet_row_again_as_wake_below_the_mark_is_present
     let session = "ses_notification".parse()?;
     let step = grapt_types::StepNumber::new(1).ok_or("step")?;
     // A completed pass over the quiet rows raises the mark above both.
-    let first = owner.prepare_notifications(&session, step, notification_binding()?)?;
+    let first = owner
+        .prepare_notifications(&session, step, notification_binding()?)
+        .await?;
     assert!(first.batch.is_none() && !first.pending);
     assert!(owner.observe_change(ChangeSignal::new(SubscriptionGeneration::FIRST)));
     let slice = owner.advance_slice(&signal).await?;
     assert!(slice.live);
     assert_eq!(slice.delivered_from, Some(old_ack.local_admission()));
     let woken = owner
-        .prepare_notifications(&session, step, notification_binding()?)?
+        .prepare_notifications(&session, step, notification_binding()?)
+        .await?
         .batch
         .ok_or("the re-reported wake row is presented")?;
     assert!(woken.content().contains("id: \"old\""));

@@ -90,7 +90,11 @@ fn a_parent(
     let seed = SessionSeed::new(project, directory.to_owned(), "parent")?
         .with_agent("agt_live_headless1")?;
     let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
-    let created = SessionPorts::new(Arc::clone(&application.inbox), &authorities).create(&seed)?;
+    let created = SessionPorts::new(
+        &mut crate::dogfood::hold_inbox(&application.inbox),
+        &authorities,
+    )
+    .create(&seed)?;
     Ok(created.session)
 }
 

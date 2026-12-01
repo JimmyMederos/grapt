@@ -34,14 +34,15 @@ impl LiveExecutor {
         }
         let (record, policy) = {
             let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-            let record = SessionPorts::new(Arc::clone(&self.inbox), &authorities)
-                .get(&session)
-                .map_err(|error| error.to_string())?;
+            let record =
+                SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
+                    .get(&session)
+                    .map_err(|error| error.to_string())?;
             let policy = super::super::permission_preset::effective(
                 &self.location.service_root,
                 &record,
                 |id| {
-                    SessionPorts::new(Arc::clone(&self.inbox), &authorities)
+                    SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
                         .get(id)
                         .map_err(|error| error.to_string())
                 },

@@ -1,7 +1,5 @@
 //! Child Session creation and mode selection through the existing domain service.
 
-use std::sync::Arc;
-
 use grapt_runtime::SessionPorts;
 use grapt_session::SessionSeed;
 use grapt_subagent::{SubagentAdmission, SubagentMode, SubagentService};
@@ -146,10 +144,13 @@ pub(in crate::dogfood) fn admit_with_options(
         .map_err(|error| format!("the child task could not be named: {error}"))?;
         forked.session
     } else {
-        SessionPorts::new(Arc::clone(&application.inbox), &authorities)
-            .create(&seed)
-            .map_err(|error| error.to_string())?
-            .session
+        SessionPorts::new(
+            &mut crate::dogfood::hold_inbox(&application.inbox),
+            &authorities,
+        )
+        .create(&seed)
+        .map_err(|error| error.to_string())?
+        .session
     };
     {
         let mut held = application.lock_inbox();

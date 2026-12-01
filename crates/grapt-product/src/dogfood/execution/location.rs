@@ -42,9 +42,10 @@ impl LiveLocation {
         // Dropped before the await: neither crosses threads.
         let directory = {
             let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-            let record = SessionPorts::new(Arc::clone(&self.inbox), &authorities)
-                .get(session)
-                .map_err(|error| error.to_string())?;
+            let record =
+                SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
+                    .get(session)
+                    .map_err(|error| error.to_string())?;
             record.placement.directory().to_owned()
         };
         self.locations.resolve(session, &directory).await
@@ -56,7 +57,7 @@ impl LiveLocation {
     /// return. Only MCP startup and planning come after the acknowledgement.
     pub(super) fn preflight(&self, session: &SessionId) -> Result<Preflight, String> {
         let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-        let record = SessionPorts::new(Arc::clone(&self.inbox), &authorities)
+        let record = SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
             .get(session)
             .map_err(|error| error.to_string())?;
         self.require_ephemeral_config(session, &record)?;
@@ -97,7 +98,7 @@ impl LiveLocation {
         }
         let policy =
             super::super::permission_preset::effective(&self.service_root, &record, |id| {
-                SessionPorts::new(Arc::clone(&self.inbox), &authorities)
+                SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
                     .get(id)
                     .map_err(|error| error.to_string())
             })?;

@@ -114,9 +114,12 @@ async fn later_owner_executes_while_earlier_settled_quiet_sweep_remains() -> Tes
         "later retained owner",
     )?
     .with_agent("default")?;
-    let created = grapt_runtime::SessionPorts::new(application.inbox.clone(), &authorities)
-        .create(&seed)?
-        .session;
+    let created = grapt_runtime::SessionPorts::new(
+        &mut crate::dogfood::hold_inbox(&application.inbox),
+        &authorities,
+    )
+    .create(&seed)?
+    .session;
     let (quiet, current) = if initial < created {
         (initial, created)
     } else {

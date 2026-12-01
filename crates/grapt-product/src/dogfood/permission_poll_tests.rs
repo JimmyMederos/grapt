@@ -87,9 +87,10 @@ fn permission_poll_finishes_before_a_staged_commit_releases_inbox() -> TestResul
         "before",
     )?;
     let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
-    let session = grapt_runtime::SessionPorts::new(Arc::clone(&app.inbox), &authorities)
-        .create(&seed)?
-        .session;
+    let session =
+        grapt_runtime::SessionPorts::new(&mut crate::dogfood::hold_inbox(&app.inbox), &authorities)
+            .create(&seed)?
+            .session;
     let client = AuthenticatedClientId::new("client_poll").ok_or("client")?;
     let owner = PermissionOwner {
         subject: "subject_poll",
