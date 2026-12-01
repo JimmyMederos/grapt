@@ -256,7 +256,6 @@ fn a_restart_shows_rebind_until_the_capability_is_put_again() {
 }
 
 #[test]
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 fn native_memory_and_atlas_tools_preserve_source_and_stale_absent_evidence() {
     let _journey = process_journey_custody();
     let root = root("native-context-tools");
@@ -312,6 +311,13 @@ fn native_memory_and_atlas_tools_preserve_source_and_stale_absent_evidence() {
         "native context tools failed: {}",
         run.stderr
     );
+    assert_native_context_provider_evidence(&provider);
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&root);
+}
+
+fn assert_native_context_provider_evidence(provider: &ProviderFixture) {
     let bodies = provider
         .bodies
         .lock()
@@ -361,9 +367,6 @@ fn native_memory_and_atlas_tools_preserve_source_and_stale_absent_evidence() {
         assert!(!body.contains("NATIVE_FIXTURE_PRIVATE_CURSOR"));
     }
     drop(bodies);
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
 }
 
 #[test]

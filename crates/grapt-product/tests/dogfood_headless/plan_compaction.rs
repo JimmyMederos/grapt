@@ -60,47 +60,23 @@ fn result_count(bodies: &[String], call: &str) -> Result<usize, Box<dyn std::err
     Ok(count)
 }
 
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
+struct PlanCompactionControl {
+    entered: Arc<terminal_coordination::Phase>,
+    release: Arc<terminal_coordination::Phase>,
+    disconnect: Arc<AtomicBool>,
+}
+
 fn journey(case: Case, label: &str) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
     let root = root(label);
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
     prepare(&root, 200_000);
-    let entered = Arc::new(terminal_coordination::Phase::new());
-    let release = Arc::new(terminal_coordination::Phase::new());
-    let disconnect = Arc::new(AtomicBool::new(false));
-    let mut scripts = vec![
-        Script::ToolInput {
-            call: "call_pc_initial",
-            tool: "update_plan",
-            arguments: plan(false),
-        },
-        Script::SuccessText("The unfinished plan is stored."),
-    ];
-    match case {
-        Case::Completed => scripts.push(Script::SuccessText(
-            "## Objective\n- complete Fix then Verify; Reproduce is done",
-        )),
-        Case::Failed => scripts.push(Script::SuccessText("")),
-        Case::Cancelled => scripts.push(Script::ControlledTerminalOutput {
-            bytes: 1000,
-            entered: Arc::clone(&entered),
-            release: Arc::clone(&release),
-            disconnect: Arc::clone(&disconnect),
-        }),
-    }
-    if !matches!(case, Case::Cancelled) {
-        scripts.push(Script::SuccessText("Continue with the existing checklist."));
-    }
-    scripts.extend([
-        Script::ToolInput {
-            call: "call_pc_final",
-            tool: "update_plan",
-            arguments: plan(true),
-        },
-        Script::SuccessText("The checklist is complete."),
-    ]);
+    let control = PlanCompactionControl {
+        entered: Arc::new(terminal_coordination::Phase::new()),
+        release: Arc::new(terminal_coordination::Phase::new()),
+        disconnect: Arc::new(AtomicBool::new(false)),
+    };
+    let scripts = plan_compaction_scripts(case, &control);
     let provider = ProviderFixture::start(scripts);
     let mut service = spawn(&root, provider.address);
     let address = await_ready(&root, &mut service);
@@ -120,6 +96,68 @@ fn journey(case: Case, label: &str) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(rows[0]["state"]["input"], plan(false));
     assert_eq!(rows[0]["state"]["status"], "completed");
 
+    let (expected_calls, before_reopen) = assert_interim_plan_during_compaction(
+        case, &root, &control, &provider, address, &session, initial,
+    )?;
+
+    assert_plan_survives_reopen_and_completion(
+        &root,
+        &provider,
+        address,
+        session,
+        expected_calls,
+        before_reopen,
+    )?;
+    service.stop_after_witness(&root);
+    drop(service);
+    process_fixture::cleanup(&root);
+    Ok(())
+}
+
+fn plan_compaction_scripts(case: Case, control: &PlanCompactionControl) -> Vec<Script> {
+    let mut scripts = vec![
+        Script::ToolInput {
+            call: "call_pc_initial",
+            tool: "update_plan",
+            arguments: plan(false),
+        },
+        Script::SuccessText("The unfinished plan is stored."),
+    ];
+    match case {
+        Case::Completed => scripts.push(Script::SuccessText(
+            "## Objective\n- complete Fix then Verify; Reproduce is done",
+        )),
+        Case::Failed => scripts.push(Script::SuccessText("")),
+        Case::Cancelled => scripts.push(Script::ControlledTerminalOutput {
+            bytes: 1000,
+            entered: Arc::clone(&control.entered),
+            release: Arc::clone(&control.release),
+            disconnect: Arc::clone(&control.disconnect),
+        }),
+    }
+    if !matches!(case, Case::Cancelled) {
+        scripts.push(Script::SuccessText("Continue with the existing checklist."));
+    }
+    scripts.extend([
+        Script::ToolInput {
+            call: "call_pc_final",
+            tool: "update_plan",
+            arguments: plan(true),
+        },
+        Script::SuccessText("The checklist is complete."),
+    ]);
+    scripts
+}
+
+fn assert_interim_plan_during_compaction(
+    case: Case,
+    root: &Path,
+    control: &PlanCompactionControl,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session: &str,
+    initial: serde_json::Value,
+) -> Result<(usize, serde_json::Value), Box<dyn std::error::Error>> {
     let admitted = request(
         address,
         "POST",
@@ -132,12 +170,14 @@ fn journey(case: Case, label: &str) -> Result<(), Box<dyn std::error::Error>> {
     );
     prompt(
         address,
-        &session,
+        session,
         "msg_pc_compact",
         "continue without replacing the checklist",
     );
     if matches!(case, Case::Cancelled) {
-        entered.wait("plan compaction arrival", &provider.stop)?;
+        control
+            .entered
+            .wait("plan compaction arrival", &provider.stop)?;
         let status = request(
             address,
             "POST",
@@ -147,12 +187,12 @@ fn journey(case: Case, label: &str) -> Result<(), Box<dyn std::error::Error>> {
         .0;
         // The interrupted client has closed this response; finish the owned
         // worker by disconnecting rather than writing a fake successful tail.
-        disconnect.store(true, Ordering::SeqCst);
-        release.release();
+        control.disconnect.store(true, Ordering::SeqCst);
+        control.release.release();
         assert_eq!(status, 204);
     }
     manual_compaction::assert_carried(
-        &root,
+        root,
         "msg_pc_compact",
         if matches!(case, Case::Cancelled) {
             "session.execution.interrupted.1"
@@ -160,14 +200,14 @@ fn journey(case: Case, label: &str) -> Result<(), Box<dyn std::error::Error>> {
             "session.execution.succeeded.1"
         },
     );
-    permission_residuals::wait_session_idle(address, &session);
+    permission_residuals::wait_session_idle(address, session);
     let expected_calls = match case {
         Case::Completed => 4,
         Case::Failed => 4,
         Case::Cancelled => 3,
     };
     assert_eq!(provider.calls.load(Ordering::SeqCst), expected_calls);
-    let before_reopen = history(address, &session);
+    let before_reopen = history(address, session);
     let compacted = before_reopen["data"]
         .as_array()
         .ok_or("history page absent")?
@@ -184,13 +224,21 @@ fn journey(case: Case, label: &str) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(rows[0], plans(&initial)[0]);
     assert!(locked(&provider.bodies)[2]
         .contains("Output exactly the Markdown structure shown inside <template>"));
+    Ok((expected_calls, before_reopen))
+}
 
-    // Reopen the actual shipped client twice while this exact service stays
-    // alive; attaching reads history and must not manufacture a tool call.
+fn assert_plan_survives_reopen_and_completion(
+    root: &Path,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session: String,
+    expected_calls: usize,
+    before_reopen: serde_json::Value,
+) -> Result<(), Box<dyn std::error::Error>> {
     let service_path = root.to_str().ok_or("service path is not UTF-8")?;
     for _ in 0..2 {
         let attached = cli_continuity::cli(
-            &root,
+            root,
             &["attach", "--service", service_path, "--resume", "--jsonl"],
         );
         assert_eq!(attached.code, Some(0), "attach failed: {}", attached.stderr);
@@ -210,7 +258,7 @@ fn journey(case: Case, label: &str) -> Result<(), Box<dyn std::error::Error>> {
         "msg_pc_complete",
         "complete Fix and Verify now",
     );
-    manual_compaction::assert_carried(&root, "msg_pc_complete", "session.execution.succeeded.1");
+    manual_compaction::assert_carried(root, "msg_pc_complete", "session.execution.succeeded.1");
     permission_residuals::wait_session_idle(address, &session);
     assert_eq!(provider.calls.load(Ordering::SeqCst), expected_calls + 2);
     let completed = history(address, &session);
@@ -227,9 +275,6 @@ fn journey(case: Case, label: &str) -> Result<(), Box<dyn std::error::Error>> {
     );
     drop(bodies);
     provider.settle_terminal_workers()?;
-    service.stop_after_witness(&root);
-    drop(service);
-    process_fixture::cleanup(&root);
     Ok(())
 }
 

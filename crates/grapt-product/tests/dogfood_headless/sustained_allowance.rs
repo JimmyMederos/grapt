@@ -4,6 +4,36 @@
 
 use super::*;
 
+#[cfg(not(windows))]
+const RECOVERY_OUTPUT_BYTES: usize = 36_000;
+
+#[cfg(not(windows))]
+const DUAL_STREAM_HISTORY_CALLS: [&str; 17] = [
+    "call_h2_page_0",
+    "call_h2_page_1",
+    "call_h2_page_2",
+    "call_h2_page_3",
+    "call_h2_page_4",
+    "call_h2_page_5",
+    "call_h2_page_6",
+    "call_h2_page_7",
+    "call_h2_page_8",
+    "call_h2_page_9",
+    "call_h2_page_10",
+    "call_h2_page_11",
+    "call_h2_page_12",
+    "call_h2_page_13",
+    "call_h2_page_14",
+    "call_h2_page_15",
+    "call_h2_page_16",
+];
+
+#[cfg(not(windows))]
+const DUAL_STREAM_PAGE: usize = 64 * 1024;
+
+#[cfg(not(windows))]
+const DUAL_STREAM_CALL: &str = "call_swr_dual_stream";
+
 const STEPS: usize = 40;
 
 const CONSTRAINED_GROUP: [(&str, &str); 4] = [
@@ -54,7 +84,6 @@ fn provider_tool_output(body: &str, call: &str) -> String {
         .to_owned()
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn run_c01_budget_rebuild(
     label: &str,
     declared_context: u64,
@@ -124,6 +153,18 @@ fn run_c01_budget_rebuild(
     child.stop_after_witness(&root);
     drop(child);
 
+    assert_budget_rebuild_selection(label, group, output_bytes, expected_budget, &root, id);
+    process_fixture::cleanup(&root);
+}
+
+fn assert_budget_rebuild_selection(
+    label: &str,
+    group: &[(&'static str, &'static str)],
+    output_bytes: usize,
+    expected_budget: u64,
+    root: &Path,
+    id: &str,
+) {
     let store = EventStore::open(&root.join("database.sqlite3"), "swr-c01-diagnosis")
         .unwrap_or_else(|error| panic!("C01 evidence store is unreadable: {error}"));
     let session = id
@@ -201,7 +242,6 @@ fn run_c01_budget_rebuild(
         "the published retained suffix is still larger than the coding budget: {selection}"
     );
     drop(store);
-    process_fixture::cleanup(&root);
 }
 
 #[test]
@@ -230,9 +270,7 @@ fn swr_c01_supported_profile_reproduces_the_same_larger_output_mechanism() {
 
 #[cfg(not(windows))]
 #[test]
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 fn swr_c02_restart_recovers_exact_omission_and_compacts_another_grouped_step() {
-    const OUTPUT_BYTES: usize = 36_000;
     let _journey = process_journey_custody();
     let root = root("swr-c02-recover-repeat");
     prepare(&root, 500_000);
@@ -240,7 +278,7 @@ fn swr_c02_restart_recovers_exact_omission_and_compacts_another_grouped_step() {
     fs::write(root.join("seed.txt"), text_lines(b's', 7_524))
         .unwrap_or_else(|error| panic!("seed fixture write failed: {error}"));
     for (_, path) in SUPPORTED_GROUP {
-        fs::write(root.join(path), text_lines(b'x', OUTPUT_BYTES))
+        fs::write(root.join(path), text_lines(b'x', RECOVERY_OUTPUT_BYTES))
             .unwrap_or_else(|error| panic!("large fixture write failed: {error}"));
     }
     let provider = ProviderFixture::start(vec![
@@ -289,8 +327,31 @@ fn swr_c02_restart_recovers_exact_omission_and_compacts_another_grouped_step() {
     child.stop_after_witness(&root);
     drop(child);
 
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
+    assert_recovered_omission_and_followup(&root, &provider, session);
+
+    let store = EventStore::open(&root.join("database.sqlite3"), "swr-c02-repeat")
+        .unwrap_or_else(|error| panic!("C02 evidence store is unreadable: {error}"));
+    let compactions: i64 = store
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM event WHERE aggregate_family = 'session'
+             AND aggregate_id = ?1 AND type = 'session.compaction.ended.2'",
+            [session],
+            |row| row.get(0),
+        )
+        .unwrap_or_else(|error| panic!("C02 compaction count is unreadable: {error}"));
+    assert_eq!(
+        compactions, 2,
+        "the joined journey did not compact both grouped Steps"
+    );
+    drop(store);
+    process_fixture::cleanup(&root);
+}
+
+#[cfg(not(windows))]
+fn assert_recovered_omission_and_followup(root: &Path, provider: &ProviderFixture, session: &str) {
+    let mut child = spawn(root, provider.address);
+    let address = await_ready(root, &mut child);
     json(
         address,
         "POST",
@@ -318,7 +379,7 @@ fn swr_c02_restart_recovers_exact_omission_and_compacts_another_grouped_step() {
     assert_eq!(recovered["call"], "call_c01_supported_1");
     assert_eq!(
         recovered["content"],
-        numbered_text(b'x', OUTPUT_BYTES),
+        numbered_text(b'x', RECOVERY_OUTPUT_BYTES),
         "history did not return the exact omitted tool output"
     );
     assert!(
@@ -352,26 +413,8 @@ fn swr_c02_restart_recovers_exact_omission_and_compacts_another_grouped_step() {
     assert!(invalid["state"]["content"][0]["text"]
         .as_str()
         .is_some_and(|detail| detail.contains("history offset requires a call identity")));
-    child.stop_after_witness(&root);
+    child.stop_after_witness(root);
     drop(child);
-
-    let store = EventStore::open(&root.join("database.sqlite3"), "swr-c02-repeat")
-        .unwrap_or_else(|error| panic!("C02 evidence store is unreadable: {error}"));
-    let compactions: i64 = store
-        .connection()
-        .query_row(
-            "SELECT COUNT(*) FROM event WHERE aggregate_family = 'session'
-             AND aggregate_id = ?1 AND type = 'session.compaction.ended.2'",
-            [session],
-            |row| row.get(0),
-        )
-        .unwrap_or_else(|error| panic!("C02 compaction count is unreadable: {error}"));
-    assert_eq!(
-        compactions, 2,
-        "the joined journey did not compact both grouped Steps"
-    );
-    drop(store);
-    process_fixture::cleanup(&root);
 }
 
 #[test]
@@ -531,44 +574,21 @@ fn swr_j02_one_input_completes_beyond_thirty_two_steps_without_synthetic_prompts
 
 #[cfg(not(windows))]
 #[test]
-#[cfg_attr(not(windows), expect(clippy::cognitive_complexity, reason = "legacy"))]
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 fn swr_h2_dual_stream_shell_artifact_reaches_provider_and_survives_restart() {
-    const CALL: &str = "call_swr_dual_stream";
     const COMMAND: &str = "i=0; while [ $i -lt 600 ]; do printf '%01024d' 0; printf '%01024d' 1 >&2; i=$((i+1)); done";
-    const PAGE: usize = 64 * 1024;
-    const HISTORY_CALLS: [&str; 17] = [
-        "call_h2_page_0",
-        "call_h2_page_1",
-        "call_h2_page_2",
-        "call_h2_page_3",
-        "call_h2_page_4",
-        "call_h2_page_5",
-        "call_h2_page_6",
-        "call_h2_page_7",
-        "call_h2_page_8",
-        "call_h2_page_9",
-        "call_h2_page_10",
-        "call_h2_page_11",
-        "call_h2_page_12",
-        "call_h2_page_13",
-        "call_h2_page_14",
-        "call_h2_page_15",
-        "call_h2_page_16",
-    ];
     let _journey = process_journey_custody();
     let root = root("swr-dual-stream");
     prepare(&root, 500_000);
     unattended(&root);
     prepare_model_inventory(&root, 2_000_000);
     let mut scripts = vec![Script::ToolShell {
-        call: CALL,
+        call: DUAL_STREAM_CALL,
         command: COMMAND,
     }];
-    scripts.extend(HISTORY_CALLS.iter().enumerate().map(|(index, call)| {
+    scripts.extend(DUAL_STREAM_HISTORY_CALLS.iter().enumerate().map(|(index, call)| {
         Script::ToolHistoryInput {
             call,
-            arguments: serde_json::json!({"call": CALL, "offset": index * PAGE}),
+            arguments: serde_json::json!({"call": DUAL_STREAM_CALL, "offset": index * DUAL_STREAM_PAGE}),
         }
     }));
     scripts.extend([
@@ -588,12 +608,40 @@ fn swr_h2_dual_stream_shell_artifact_reaches_provider_and_survives_restart() {
         &format!("/api/session/{session}/prompt"),
         r#"{"id":"msg_swr_dual_stream","text":"run both noisy streams","delivery":"queue","resume":true}"#,
     );
-    approve_call(address, session, CALL);
+    approve_call(address, session, DUAL_STREAM_CALL);
     permission_residuals::wait_session_idle(address, session);
-    let completed_calls = HISTORY_CALLS.len() + 2;
+    let completed_calls = DUAL_STREAM_HISTORY_CALLS.len() + 2;
     assert_eq!(provider.calls.load(Ordering::SeqCst), completed_calls);
     let bodies = locked(&provider.bodies).clone();
-    let preview = provider_tool_output(&bodies[1], CALL);
+    let preview = assert_dual_stream_preview(&bodies);
+    let receipt = recover_dual_stream_receipt(completed_calls, &bodies);
+    assert_dual_stream_public_output(address, session, &receipt);
+    child.stop_after_witness(&root);
+    drop(child);
+
+    let mut restarted = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut restarted);
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"id":"msg_swr_dual_restart","text":"continue from durable history","delivery":"queue","resume":true}"#,
+    );
+    permission_residuals::wait_session_idle(address, session);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), completed_calls + 1);
+    let bodies = locked(&provider.bodies).clone();
+    assert_eq!(
+        provider_tool_output(&bodies[completed_calls], DUAL_STREAM_CALL),
+        preview
+    );
+    restarted.stop_after_witness(&root);
+    drop(restarted);
+    process_fixture::cleanup(&root);
+}
+
+#[cfg(not(windows))]
+fn assert_dual_stream_preview(bodies: &[String]) -> String {
+    let preview = provider_tool_output(&bodies[1], DUAL_STREAM_CALL);
     assert!(preview.len() <= 32 * 1024);
     assert!(preview.contains("Shell output shortened for model context:"));
     assert!(preview.contains("history({\"call\":\"call_swr_dual_stream\",\"offset\":"));
@@ -613,25 +661,39 @@ fn swr_h2_dual_stream_shell_artifact_reaches_provider_and_survives_restart() {
         "unexpected preview tail: {}",
         &preview[preview.len().saturating_sub(160)..]
     );
+    preview
+}
+
+#[cfg(not(windows))]
+fn recover_dual_stream_receipt(completed_calls: usize, bodies: &[String]) -> serde_json::Value {
     let artifact_bound = usize::try_from(grapt_runtime::TOOL_ARTIFACT_MAX_BYTES)
         .unwrap_or_else(|_| panic!("artifact bound exceeds usize"));
-    assert_eq!(HISTORY_CALLS.len() * PAGE, artifact_bound);
+    assert_eq!(
+        DUAL_STREAM_HISTORY_CALLS.len() * DUAL_STREAM_PAGE,
+        artifact_bound
+    );
     // History byte offsets address the durable receipt, including its JSON
     // overhead. Recover every encoded byte before interpreting command output.
     let mut encoded = String::new();
     let mut total = None;
-    for (index, call) in HISTORY_CALLS.iter().enumerate() {
+    for (index, call) in DUAL_STREAM_HISTORY_CALLS.iter().enumerate() {
         let page: serde_json::Value =
             serde_json::from_str(&provider_tool_output(&bodies[completed_calls - 1], call))
                 .unwrap_or_else(|error| panic!("history page was not JSON: {error}"));
-        assert_eq!(page["call"], CALL);
-        assert_eq!(page["offset"].as_u64(), Some((index * PAGE) as u64));
+        assert_eq!(page["call"], DUAL_STREAM_CALL);
+        assert_eq!(
+            page["offset"].as_u64(),
+            Some((index * DUAL_STREAM_PAGE) as u64)
+        );
         let bytes = page["totalBytes"]
             .as_u64()
             .unwrap_or_else(|| panic!("history size missing"));
-        assert!(bytes <= artifact_bound as u64 && bytes > (artifact_bound - PAGE) as u64);
+        assert!(
+            bytes <= artifact_bound as u64 && bytes > (artifact_bound - DUAL_STREAM_PAGE) as u64
+        );
         assert_eq!(*total.get_or_insert(bytes), bytes);
-        let next = (((index + 1) * PAGE) < bytes as usize).then_some(((index + 1) * PAGE) as u64);
+        let next = (((index + 1) * DUAL_STREAM_PAGE) < bytes as usize)
+            .then_some(((index + 1) * DUAL_STREAM_PAGE) as u64);
         assert_eq!(page["nextOffset"].as_u64(), next);
         encoded.push_str(
             page["content"]
@@ -654,6 +716,15 @@ fn swr_h2_dual_stream_shell_artifact_reaches_provider_and_survives_restart() {
         receipt["enforcement"]
     );
     assert_eq!(receipt["ran"], true);
+    receipt
+}
+
+#[cfg(not(windows))]
+fn assert_dual_stream_public_output(
+    address: SocketAddr,
+    session: &str,
+    receipt: &serde_json::Value,
+) {
     let output = receipt["output"]
         .as_str()
         .unwrap_or_else(|| panic!("command output missing"));
@@ -676,7 +747,7 @@ fn swr_h2_dual_stream_shell_artifact_reaches_provider_and_survives_restart() {
         .flatten()
         .filter_map(|message| message["content"].as_array())
         .flatten()
-        .find(|part| part["id"] == CALL)
+        .find(|part| part["id"] == DUAL_STREAM_CALL)
         .and_then(|part| part["state"]["content"][0]["text"].as_str())
         .unwrap_or_else(|| panic!("public history omitted the shell artifact"));
     assert!(!public.is_empty());
@@ -712,27 +783,6 @@ fn swr_h2_dual_stream_shell_artifact_reaches_provider_and_survives_restart() {
     assert!(command_part.contains("[stdout output bounded: kept "));
     assert!(command_part.contains("[stderr output bounded: kept "));
     assert!(command_part.ends_with("of 614400 observed bytes]"));
-    child.stop_after_witness(&root);
-    drop(child);
-
-    let mut restarted = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut restarted);
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        r#"{"id":"msg_swr_dual_restart","text":"continue from durable history","delivery":"queue","resume":true}"#,
-    );
-    permission_residuals::wait_session_idle(address, session);
-    assert_eq!(provider.calls.load(Ordering::SeqCst), completed_calls + 1);
-    let bodies = locked(&provider.bodies).clone();
-    assert_eq!(
-        provider_tool_output(&bodies[completed_calls], CALL),
-        preview
-    );
-    restarted.stop_after_witness(&root);
-    drop(restarted);
-    process_fixture::cleanup(&root);
 }
 
 #[path = "sustained_allowance/structural.rs"]

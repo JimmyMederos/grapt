@@ -131,7 +131,6 @@ fn drive_permission(address: SocketAddr, root: &Path, session: &str) {
 
 #[cfg(not(windows))]
 #[test]
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 fn sr_h03_ordinary_product_owns_relay_retry_terminal_and_permission() {
     let _journey = process_journey_custody();
     let root = root("sr-relay-product-recovery");
@@ -165,6 +164,19 @@ fn sr_h03_ordinary_product_owns_relay_retry_terminal_and_permission() {
     let address = await_ready(&root, &mut child);
     let _approver = approval::Attachment::open(address, "*");
 
+    assert_permission_recovery_and_head_timeout(&root, address);
+
+    assert_retry_after_partial_response(partial_entered, partial_release, &provider, address);
+
+    child.stop_after_witness(&root);
+    drop(child);
+    relay.stop();
+    assert_relay_recovery_logs(&root, &provider, relay_log);
+    process_fixture::cleanup(&root);
+}
+
+#[cfg(not(windows))]
+fn assert_permission_recovery_and_head_timeout(root: &Path, address: SocketAddr) {
     let recovered = json(address, "POST", "/api/session", "{}");
     let recovered = recovered["data"]["id"]
         .as_str()
@@ -175,7 +187,7 @@ fn sr_h03_ordinary_product_owns_relay_retry_terminal_and_permission() {
         &format!("/api/session/{recovered}/prompt"),
         r#"{"id":"msg_sr_relay_retry","text":"recover through the relay and read tool.txt","delivery":"queue","resume":true}"#,
     );
-    drive_permission(address, &root, recovered);
+    drive_permission(address, root, recovered);
     permission_residuals::wait_session_idle(address, recovered);
     let messages = json(
         address,
@@ -202,7 +214,15 @@ fn sr_h03_ordinary_product_owns_relay_retry_terminal_and_permission() {
     assert!(messages
         .to_string()
         .contains("product recovered from the relay head timeout"));
+}
 
+#[cfg(not(windows))]
+fn assert_retry_after_partial_response(
+    partial_entered: Arc<AtomicBool>,
+    partial_release: Arc<AtomicBool>,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+) {
     let partial = json(address, "POST", "/api/session", "{}");
     let partial = partial["data"]["id"]
         .as_str()
@@ -266,10 +286,10 @@ fn sr_h03_ordinary_product_owns_relay_retry_terminal_and_permission() {
             "the retry must resend the dropped attempt's request unchanged"
         );
     }
+}
 
-    child.stop_after_witness(&root);
-    drop(child);
-    relay.stop();
+#[cfg(not(windows))]
+fn assert_relay_recovery_logs(root: &Path, provider: &ProviderFixture, relay_log: PathBuf) {
     let records: Vec<serde_json::Value> = fs::read_to_string(&relay_log)
         .unwrap_or_else(|error| panic!("relay evidence is unreadable: {error}"))
         .lines()
@@ -310,5 +330,4 @@ fn sr_h03_ordinary_product_owns_relay_retry_terminal_and_permission() {
     assert!(permission_log.contains("\"phase\": \"attempt\""));
     assert!(permission_log.contains("\"phase\": \"applied\""));
     assert!(!permission_log.contains("resources"));
-    process_fixture::cleanup(&root);
 }

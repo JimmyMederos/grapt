@@ -168,7 +168,6 @@ fn codemode_guest_throw_reaches_model_and_transcript_with_safe_type() {
 }
 
 #[test]
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 fn uncaught_mcp_census_failures_name_the_server_tool_and_actual_cause() {
     let _journey = process_journey_custody();
     let root = root("native-codemode-census-failures");
@@ -254,6 +253,18 @@ fn uncaught_mcp_census_failures_name_the_server_tool_and_actual_cause() {
         "",
     );
     let history_text = history.to_string();
+    assert_mcp_census_failures(cases, &bodies, history_text);
+    drop(bodies);
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&root);
+}
+
+fn assert_mcp_census_failures(
+    cases: [(&str, &str, serde_json::Value, &str); 7],
+    bodies: &std::sync::MutexGuard<'_, Vec<String>>,
+    history_text: String,
+) {
     for (index, (call, tool, _, cause)) in cases.iter().enumerate() {
         let body: serde_json::Value =
             serde_json::from_str(&bodies[index + 1]).unwrap_or_else(|e| panic!("provider: {e}"));
@@ -302,8 +313,4 @@ fn uncaught_mcp_census_failures_name_the_server_tool_and_actual_cause() {
             );
         }
     }
-    drop(bodies);
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
 }

@@ -2,7 +2,6 @@
 use super::*;
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn plugin_generation_withholds_denied_tools_and_keeps_attended_write() {
     let _journey = process_journey_custody();
     let root = root("plugin-transient-withhold");
@@ -13,35 +12,7 @@ fn plugin_generation_withholds_denied_tools_and_keeps_attended_write() {
     let existing = project.join("existing.txt");
     fs::write(&existing, "original bytes")
         .unwrap_or_else(|error| panic!("overwrite fixture: {error}"));
-    let plugin = root.join("generator-plugin").join("generator.mjs");
-    fs::create_dir_all(plugin.parent().unwrap_or(&root))
-        .unwrap_or_else(|error| panic!("plugin directory: {error}"));
-    fs::write(
-        &plugin,
-        r#"export default {
-  id: "fixture.transient",
-  async setup(ctx) {
-    await ctx.tool.transform((draft) => draft.add({
-      name: "fixture_echo", description: "Generate transient text",
-      args: {type:"object",properties:{text:{type:"string"}},required:["text"]},
-      async execute(_input, context) {
-        const text = await ctx.session.generate({
-          sessionID: context.sessionID, prompt: "transient withholding witness"
-        })
-        return {title:"transient",output:text,metadata:{}}
-      }
-    }))
-  }
-}
-"#,
-    )
-    .unwrap_or_else(|error| panic!("plugin source: {error}"));
-    let config = root.join("explicit-plugin.jsonc");
-    fs::write(
-        &config,
-        serde_json::json!({"plugins":[{"package":plugin}]}).to_string(),
-    )
-    .unwrap_or_else(|error| panic!("plugin config: {error}"));
+    let config = install_transient_plugin(&root);
     let environment = plugin_tool::plugin_environment(&root, &plugin_tool::node(), &config);
     let pairs = environment
         .iter()
@@ -121,6 +92,45 @@ fn plugin_generation_withholds_denied_tools_and_keeps_attended_write() {
     child.stop_after_witness(&root);
     drop(child);
     process_fixture::cleanup(&root);
+    assert_transient_tool_catalog(bodies, denied);
+    assert_eq!(created, b"created bytes", "allowed write did not execute");
+    assert_eq!(preserved, b"original bytes", "rejected write executed");
+}
+
+fn install_transient_plugin(root: &Path) -> PathBuf {
+    let plugin = root.join("generator-plugin").join("generator.mjs");
+    fs::create_dir_all(plugin.parent().unwrap_or(root))
+        .unwrap_or_else(|error| panic!("plugin directory: {error}"));
+    fs::write(
+        &plugin,
+        r#"export default {
+  id: "fixture.transient",
+  async setup(ctx) {
+    await ctx.tool.transform((draft) => draft.add({
+      name: "fixture_echo", description: "Generate transient text",
+      args: {type:"object",properties:{text:{type:"string"}},required:["text"]},
+      async execute(_input, context) {
+        const text = await ctx.session.generate({
+          sessionID: context.sessionID, prompt: "transient withholding witness"
+        })
+        return {title:"transient",output:text,metadata:{}}
+      }
+    }))
+  }
+}
+"#,
+    )
+    .unwrap_or_else(|error| panic!("plugin source: {error}"));
+    let config = root.join("explicit-plugin.jsonc");
+    fs::write(
+        &config,
+        serde_json::json!({"plugins":[{"package":plugin}]}).to_string(),
+    )
+    .unwrap_or_else(|error| panic!("plugin config: {error}"));
+    config
+}
+
+fn assert_transient_tool_catalog(bodies: Vec<String>, denied: String) {
     assert_eq!(bodies.len(), 5, "real provider requests: {bodies:?}");
     let generation: serde_json::Value = serde_json::from_str(&bodies[1])
         .unwrap_or_else(|error| panic!("transient provider request: {error}"));
@@ -145,6 +155,4 @@ fn plugin_generation_withholds_denied_tools_and_keeps_attended_write() {
         denied.contains("the permission request was rejected"),
         "{denied}"
     );
-    assert_eq!(created, b"created bytes", "allowed write did not execute");
-    assert_eq!(preserved, b"original bytes", "rejected write executed");
 }

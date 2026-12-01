@@ -62,177 +62,176 @@ fn node_from_path() -> PathBuf {
     )
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn write_plugin(path: &Path, cleanup: &Path, prefix: &str) {
-    fs::write(
-        path,
-        format!(
-            r#"import {{ writeFile }} from "node:fs/promises"
-export default {{
+const PLUGIN_SOURCE: &str = r#"import { writeFile } from "node:fs/promises"
+export default {
   id: "fixture.external",
-  async setup(ctx) {{
-    await ctx.tool.hook("execute.before", (event) => {{
-      event.input.text = `before:${{event.input.text}}`
-    }})
-    await ctx.tool.hook("execute.after", (event) => {{
-      if (event.status === "completed") event.result.output = `${{event.result.output}}:after`
-    }})
-    await ctx.websearch.transform((draft) => {{
-      draft.add({{
+  async setup(ctx) {
+    await ctx.tool.hook("execute.before", (event) => {
+      event.input.text = `before:${event.input.text}`
+    })
+    await ctx.tool.hook("execute.after", (event) => {
+      if (event.status === "completed") event.result.output = `${event.result.output}:after`
+    })
+    await ctx.websearch.transform((draft) => {
+      draft.add({
         id: "fixture-search",
         name: "Fixture Search",
-        async execute(input) {{
-          return [{{url:"https://fixture.invalid/result",title:input.query,content:"offline",time:{{}}}}]
-        }},
-      }})
+        async execute(input) {
+          return [{url:"https://fixture.invalid/result",title:input.query,content:"offline",time:{}}]
+        },
+      })
       draft.default.set("fixture-search")
-    }})
-    await ctx.integration.transform((draft) => {{
-      draft.method.update({{
+    })
+    await ctx.integration.transform((draft) => {
+      draft.method.update({
         integrationID: "openai",
-        method: {{id:"fixture-oauth",type:"oauth",label:"Fixture OAuth"}},
-        async authorize(inputs) {{
+        method: {id:"fixture-oauth",type:"oauth",label:"Fixture OAuth"},
+        async authorize(inputs) {
           if (inputs.proof !== "offline") throw new Error("offline OAuth input missing")
-          return {{
+          return {
             mode:"code",
             url:"https://fixture.invalid/authorize",
             instructions:"Enter the offline fixture code",
-            async callback(code) {{
+            async callback(code) {
               if (code !== "fixture-code") throw new Error("offline OAuth code rejected")
-              return {{type:"oauth",methodID:"fixture-oauth",access:"offline-access",refresh:"offline-refresh",expires:1}}
-            }},
-          }}
-        }},
-      }})
-      draft.method.update({{
+              return {type:"oauth",methodID:"fixture-oauth",access:"offline-access",refresh:"offline-refresh",expires:1}
+            },
+          }
+        },
+      })
+      draft.method.update({
         integrationID: "openai",
-        method: {{id:"fixture-command",type:"command",label:"Fixture Command",command:[ctx.options.node,ctx.options.command]}},
-      }})
-    }})
-    await ctx.command.transform((draft) => {{
-      draft.update("fixture-command", (command) => {{
+        method: {id:"fixture-command",type:"command",label:"Fixture Command",command:[ctx.options.node,ctx.options.command]},
+      })
+    })
+    await ctx.command.transform((draft) => {
+      draft.update("fixture-command", (command) => {
         command.description = "plugin command compatibility"
         command.template = "command:$1:$2"
-      }})
-      draft.update("fixture-shell-command", (command) => {{
+      })
+      draft.update("fixture-shell-command", (command) => {
         command.description = "permission-governed command interpolation"
         command.template = "shell:!`" + ctx.options.shellEnvironmentCheck + "`:$1"
-      }})
-    }})
-    await ctx.session.hook("context", async (event) => {{
-      event.system = [{{type:"text",text:"plugin context marker"}}, ...event.system]
+      })
+    })
+    await ctx.session.hook("context", async (event) => {
+      event.system = [{type:"text",text:"plugin context marker"}, ...event.system]
       if (event.tools.fixture_echo) event.tools.fixture_echo.description = "context-hooked external echo"
-    }})
-    await ctx.tool.transform((draft) => draft.add({{
+    })
+    await ctx.tool.transform((draft) => draft.add({
       name: "fixture_echo",
       description: "permission-governed external echo",
-      args: {{type:"object",additionalProperties:false,properties:{{text:{{type:"string"}}}},required:["text"]}},
-      async execute(input, context) {{
-        const foreign = await ctx.session.create({{}})
+      args: {type:"object",additionalProperties:false,properties:{text:{type:"string"}},required:["text"]},
+      async execute(input, context) {
+        const foreign = await ctx.session.create({})
         const foreignID = foreign.data?.id ?? foreign.id
-        for (const agent of ["build", "plan"]) {{
-          const primary = await ctx.session.create({{parentID:context.sessionID,agent}})
-          if (!(primary.data?.id ?? primary.id)) throw new Error(`parented ${{agent}} Session was not created`)
-        }}
+        for (const agent of ["build", "plan"]) {
+          const primary = await ctx.session.create({parentID:context.sessionID,agent})
+          if (!(primary.data?.id ?? primary.id)) throw new Error(`parented ${agent} Session was not created`)
+        }
         const refusals = [
-          ["child-only-agent", () => ctx.session.create({{parentID:context.sessionID,agent:"worker"}}), "primary sessions"],
-          ["prompt", () => ctx.session.prompt({{sessionID:foreignID,text:"authority escape",resume:false}}), "another Session"],
-          ["interrupt", () => ctx.session.interrupt({{sessionID:foreignID}}), "another Session"],
-          ["create-elsewhere", () => ctx.session.create({{location:{{directory:ctx.options.elsewhere}}}}), "confined"],
-          ["synthetic-metadata", () => ctx.session.synthetic({{sessionID:context.sessionID,text:"bad metadata",metadata:"not-an-object",delivery:"queue",resume:false}}), "metadata must be an object"],
-          ["user-credential", async () => {{
-            if (await ctx.integration.connection.resolve({{type:"credential",id:"crd_user_fixture"}}) !== null) return "leaked"
+          ["child-only-agent", () => ctx.session.create({parentID:context.sessionID,agent:"worker"}), "primary sessions"],
+          ["prompt", () => ctx.session.prompt({sessionID:foreignID,text:"authority escape",resume:false}), "another Session"],
+          ["interrupt", () => ctx.session.interrupt({sessionID:foreignID}), "another Session"],
+          ["create-elsewhere", () => ctx.session.create({location:{directory:ctx.options.elsewhere}}), "confined"],
+          ["synthetic-metadata", () => ctx.session.synthetic({sessionID:context.sessionID,text:"bad metadata",metadata:"not-an-object",delivery:"queue",resume:false}), "metadata must be an object"],
+          ["user-credential", async () => {
+            if (await ctx.integration.connection.resolve({type:"credential",id:"crd_user_fixture"}) !== null) return "leaked"
             throw new Error("user credential stayed private")
-          }}, "user credential stayed private"],
+          }, "user credential stayed private"],
         ]
-        for (const [label, attempt, expected] of refusals) {{
+        for (const [label, attempt, expected] of refusals) {
           let escaped = false
-          try {{
+          try {
             await attempt()
             escaped = true
-          }} catch (error) {{
-            if (!String(error).includes(expected)) throw new Error(`${{label}} was refused for the wrong reason: ${{error}}`)
-          }}
-          if (escaped) throw new Error(`plugin ${{label}} escaped its host-issued authority`)
-        }}
-        await ctx.session.prompt({{
+          } catch (error) {
+            if (!String(error).includes(expected)) throw new Error(`${label} was refused for the wrong reason: ${error}`)
+          }
+          if (escaped) throw new Error(`plugin ${label} escaped its host-issued authority`)
+        }
+        await ctx.session.prompt({
           sessionID: context.sessionID,
           text: "plugin admitted follow-up",
           delivery: "queue",
           resume: false,
-        }})
-        const synthetic = await ctx.session.synthetic({{
+        })
+        const synthetic = await ctx.session.synthetic({
           sessionID: context.sessionID,
           text: "plugin synthetic completion",
           description: "offline fixture",
-          metadata: {{source:"plugin"}},
+          metadata: {source:"plugin"},
           delivery: "queue",
           resume: false,
-        }})
+        })
         if (synthetic.type !== "synthetic" || synthetic.data?.metadata?.source !== "plugin") throw new Error("synthetic admission response is malformed")
-        const commandPrompt = await ctx.session.command({{
+        const commandPrompt = await ctx.session.command({
           sessionID: context.sessionID,
           command: "fixture-command",
           arguments: "one 'two words' three",
           delivery: "queue",
           resume: false,
-        }})
-        if (commandPrompt.data?.data?.text !== "command:one:two words three") throw new Error(`command arguments were evaluated incorrectly: ${{JSON.stringify(commandPrompt)}}`)
-        const shellPrompt = await ctx.session.command({{
+        })
+        if (commandPrompt.data?.data?.text !== "command:one:two words three") throw new Error(`command arguments were evaluated incorrectly: ${JSON.stringify(commandPrompt)}`)
+        const shellPrompt = await ctx.session.command({
           sessionID: context.sessionID,
           command: "fixture-shell-command",
           arguments: "argument",
           delivery: "queue",
           resume: false,
-        }})
-        const expectedShell = `shell:plugin-shell${{ctx.options.lineEnding}}Command exited with code 0.${{ctx.options.lineEnding}}:argument`
-        if (shellPrompt.data?.data?.text !== expectedShell) throw new Error(`shell interpolation changed command bytes: ${{JSON.stringify(shellPrompt)}}`)
-        const generated = await ctx.session.generate({{
+        })
+        const expectedShell = `shell:plugin-shell${ctx.options.lineEnding}Command exited with code 0.${ctx.options.lineEnding}:argument`
+        if (shellPrompt.data?.data?.text !== expectedShell) throw new Error(`shell interpolation changed command bytes: ${JSON.stringify(shellPrompt)}`)
+        const generated = await ctx.session.generate({
           sessionID: context.sessionID,
           prompt: "plugin transient generation",
-        }})
-        if (generated !== "plugin transient answer") throw new Error(`transient generation returned the wrong text: ${{JSON.stringify(generated)}}`)
-        const providers = await ctx.websearch.providers({{}})
+        })
+        if (generated !== "plugin transient answer") throw new Error(`transient generation returned the wrong text: ${JSON.stringify(generated)}`)
+        const providers = await ctx.websearch.providers({})
         if (!providers.data.some((provider) => provider.id === "fixture-search")) throw new Error("websearch provider is absent")
-        await ctx.websearch.selection.update({{payload:{{status:"enabled",providerID:"fixture-search"}}}})
-        const selection = await ctx.websearch.selection.get({{}})
+        await ctx.websearch.selection.update({payload:{status:"enabled",providerID:"fixture-search"}})
+        const selection = await ctx.websearch.selection.get({})
         if (selection.data?.providerID !== "fixture-search") throw new Error("websearch selection did not persist")
-        const search = await ctx.websearch.query({{query:"compatibility"}})
+        const search = await ctx.websearch.query({query:"compatibility"})
         if (search.providerID !== "fixture-search" || search.results?.[0]?.content !== "offline") throw new Error("websearch query did not execute")
         await ctx.websearch.reload()
-        await ctx.integration.connect.key({{integrationID:"openai",key:"offline-integration-secret",label:"Fixture Integration"}})
+        await ctx.integration.connect.key({integrationID:"openai",key:"offline-integration-secret",label:"Fixture Integration"})
         const connection = await ctx.integration.connection.active("openai")
         if (connection?.type !== "credential" || connection.label !== "Fixture Integration") throw new Error("integration connection did not activate")
         await writeFile(ctx.options.credential, connection.id, "utf8")
         const credential = await ctx.integration.connection.resolve(connection)
         if (credential?.type !== "key" || credential.key !== "offline-integration-secret") throw new Error("integration credential did not resolve")
-        const oauth = await ctx.integration.oauth.connect({{integrationID:"openai",methodID:"fixture-oauth",inputs:{{proof:"offline"}},label:"Fixture OAuth"}})
+        const oauth = await ctx.integration.oauth.connect({integrationID:"openai",methodID:"fixture-oauth",inputs:{proof:"offline"},label:"Fixture OAuth"})
         if (oauth.mode !== "code" || !oauth.attemptID) throw new Error("OAuth attempt did not open")
-        if ((await ctx.integration.oauth.status({{integrationID:"openai",attemptID:oauth.attemptID}})).status !== "pending") throw new Error("OAuth attempt was not pending")
-        await ctx.integration.oauth.complete({{integrationID:"openai",attemptID:oauth.attemptID,code:"fixture-code"}})
-        if ((await ctx.integration.oauth.status({{integrationID:"openai",attemptID:oauth.attemptID}})).status !== "complete") throw new Error("OAuth attempt did not complete")
+        if ((await ctx.integration.oauth.status({integrationID:"openai",attemptID:oauth.attemptID})).status !== "pending") throw new Error("OAuth attempt was not pending")
+        await ctx.integration.oauth.complete({integrationID:"openai",attemptID:oauth.attemptID,code:"fixture-code"})
+        if ((await ctx.integration.oauth.status({integrationID:"openai",attemptID:oauth.attemptID})).status !== "complete") throw new Error("OAuth attempt did not complete")
         const oauthConnection = await ctx.integration.connection.active("openai")
         const oauthCredential = await ctx.integration.connection.resolve(oauthConnection)
         if (oauthCredential?.access !== "offline-access") throw new Error("OAuth credential did not persist")
-        const command = await ctx.integration.command.connect({{integrationID:"openai",methodID:"fixture-command",label:"Fixture Command"}})
+        const command = await ctx.integration.command.connect({integrationID:"openai",methodID:"fixture-command",label:"Fixture Command"})
         let commandStatus
-        for (let index = 0; index < 3000; index++) {{
-          commandStatus = await ctx.integration.command.status({{integrationID:"openai",attemptID:command.attemptID}})
+        for (let index = 0; index < 3000; index++) {
+          commandStatus = await ctx.integration.command.status({integrationID:"openai",attemptID:command.attemptID})
           if (commandStatus.status !== "pending") break
           await new Promise((resolve) => setTimeout(resolve, 20))
-        }}
-        if (commandStatus?.status !== "complete") throw new Error(`integration command did not complete: ${{JSON.stringify(commandStatus)}}`)
+        }
+        if (commandStatus?.status !== "complete") throw new Error(`integration command did not complete: ${JSON.stringify(commandStatus)}`)
         const commandConnection = await ctx.integration.connection.active("openai")
         const commandCredential = await ctx.integration.connection.resolve(commandConnection)
         if (commandCredential?.key !== "offline-command-secret") throw new Error("command credential did not persist")
-        return {{title:"fixture",output:`{prefix}:${{input.text}}:${{context.sessionID}}`,metadata:{{}}}}
-      }}
-    }}))
+        return {title:"fixture",output:`__FIXTURE_OUTPUT_PREFIX__:${input.text}:${context.sessionID}`,metadata:{}}
+      }
+    }))
     return async () => writeFile(ctx.options.cleanup, "cleaned", "utf8")
-  }}
-}}
-"#
-        ),
+  }
+}
+"#;
+
+fn write_plugin(path: &Path, cleanup: &Path, prefix: &str) {
+    fs::write(
+        path,
+        PLUGIN_SOURCE.replacen("__FIXTURE_OUTPUT_PREFIX__", prefix, 1),
     )
     .unwrap_or_else(|error| panic!("plugin fixture write failed: {error}"));
     assert!(
@@ -385,32 +384,13 @@ pub(super) fn plugin_environment(
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn external_plugin_tool_uses_provider_permission_execution_and_durable_settlement() {
     let _journey = process_journey_custody();
     let root = root("plugin-tool");
     prepare(&root, 45_000);
     unattended(&root);
     prepare_model_inventory(&root, 128_000);
-    {
-        let store = EventStore::open(
-            &root.join("database.sqlite3"),
-            "plugin-tool-user-credential",
-        )
-        .unwrap_or_else(|error| panic!("user credential store open failed: {error}"));
-        drop(store);
-        // The user's own credential predates any plugin, so it is seeded as a
-        // raw row with no plugin owner.
-        rusqlite::Connection::open(root.join("database.sqlite3"))
-            .unwrap_or_else(|error| panic!("user credential seed open failed: {error}"))
-            .execute(
-                "INSERT INTO credential (id, integration_id, label, value, active, time_created, time_updated)
-                 VALUES ('crd_user_fixture', 'openai', 'User', '{\"type\":\"key\",\"key\":\"user-secret\"}', 1, 1, 1)",
-                [],
-            )
-            .unwrap_or_else(|error| panic!("user credential seed failed: {error}"));
-    }
+    prepare_plugin_catalog(&root);
     // Bind a non-keyword credential to the live catalog, then remove its config
     // reference after launch. Interpolation must still strip the loaded name.
     let profile_path = root.join("grapt.jsonc");
@@ -480,6 +460,61 @@ fn external_plugin_tool_uses_provider_permission_execution_and_durable_settlemen
         )
     });
 
+    let permission_path = approve_initial_plugin_call(address, &session_id);
+    // The command's shell runs unasked under the default preset.
+    // The integration command is a shell effect: it runs unasked under the
+    // default preset.
+    assert_initial_plugin_effects(
+        &root,
+        &provider,
+        address,
+        &session_id,
+        prompt,
+        permission_path,
+    );
+
+    assert_transformed_plugin_requests(bodies, session_id);
+
+    let _reload_approver = verify_plugin_replacement(&root, &provider, address);
+
+    let result = child
+        .wait_with_output()
+        .unwrap_or_else(|error| panic!("plugin product wait failed: {error}"));
+    assert!(
+        result.status.success(),
+        "plugin product refused: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("plugin-receipts").join("cleanup.txt"))
+            .unwrap_or_else(|error| panic!("plugin cleanup receipt absent: {error}")),
+        "cleaned"
+    );
+
+    assert_plugin_terminals(&root);
+    process_fixture::cleanup(&root);
+}
+
+fn prepare_plugin_catalog(root: &Path) {
+    let store = EventStore::open(
+        &root.join("database.sqlite3"),
+        "plugin-tool-user-credential",
+    )
+    .unwrap_or_else(|error| panic!("user credential store open failed: {error}"));
+    drop(store);
+    // The user's own credential predates any plugin, so it is seeded as a
+    // raw row with no plugin owner.
+    rusqlite::Connection::open(root.join("database.sqlite3"))
+        .unwrap_or_else(|error| panic!("user credential seed open failed: {error}"))
+        .execute(
+            "INSERT INTO credential (id, integration_id, label, value, active, time_created, time_updated)
+                 VALUES ('crd_user_fixture', 'openai', 'User', '{\"type\":\"key\",\"key\":\"user-secret\"}', 1, 1, 1)",
+            [],
+        )
+        .unwrap_or_else(|error| panic!("user credential seed failed: {error}"));
+}
+
+fn approve_initial_plugin_call(address: SocketAddr, session_id: &str) -> String {
     let permission_path = format!("/api/session/{session_id}/permission");
     // Two plugin processes are verified and started before first publication.
     let wait = PollDeadline::new();
@@ -503,9 +538,17 @@ fn external_plugin_tool_uses_provider_permission_execution_and_durable_settlemen
         request(address, "POST", &reply_path, r#"{"reply":"once"}"#).0,
         204
     );
-    // The command's shell runs unasked under the default preset.
-    // The integration command is a shell effect: it runs unasked under the
-    // default preset.
+    permission_path
+}
+
+fn assert_initial_plugin_effects(
+    root: &Path,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session_id: &str,
+    prompt: thread::JoinHandle<(u16, Vec<u8>)>,
+    permission_path: String,
+) {
     let (status, body) = prompt
         .join()
         .unwrap_or_else(|_| panic!("plugin prompt thread panicked"));
@@ -515,7 +558,7 @@ fn external_plugin_tool_uses_provider_permission_execution_and_durable_settlemen
         "plugin prompt failed: {}",
         String::from_utf8_lossy(&body)
     );
-    permission_residuals::wait_session_idle(address, &session_id);
+    permission_residuals::wait_session_idle(address, session_id);
     assert!(
         !root
             .join("interpolation-credential-leak.txt")
@@ -549,7 +592,9 @@ fn external_plugin_tool_uses_provider_permission_execution_and_durable_settlemen
         json(address, "GET", &permission_path, "")["data"],
         serde_json::json!([])
     );
+}
 
+fn assert_transformed_plugin_requests(bodies: Arc<Mutex<Vec<String>>>, session_id: String) {
     let bodies = locked(&bodies).clone();
     assert_eq!(bodies.len(), 7);
     let initial: serde_json::Value = serde_json::from_str(&bodies[0])
@@ -583,14 +628,20 @@ fn external_plugin_tool_uses_provider_permission_execution_and_durable_settlemen
     );
     assert!(output.contains(&session_id));
     assert!(output.contains(":after"));
+}
 
+fn verify_plugin_replacement(
+    root: &Path,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+) -> approval::Attachment {
     write_plugin(
         &root.join("external-plugin").join("external-plugin.mjs"),
         &root.join("plugin-receipts").join("cleanup.txt"),
         "reloaded",
     );
     // Attach explicitly for the replacement execution as well.
-    let _reload_approver = approval::Attachment::open(address, "*");
+    let reload_approver = approval::Attachment::open(address, "*");
     let reload_session = create(address);
     let reload_path = format!("/api/session/{reload_session}/prompt");
     let reload_prompt = thread::spawn(move || {
@@ -653,21 +704,10 @@ fn external_plugin_tool_uses_provider_permission_execution_and_durable_settlemen
             .unwrap_or_else(|error| panic!("retired generation cleanup absent: {error}")),
         "cleaned"
     );
+    reload_approver
+}
 
-    let result = child
-        .wait_with_output()
-        .unwrap_or_else(|error| panic!("plugin product wait failed: {error}"));
-    assert!(
-        result.status.success(),
-        "plugin product refused: {}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert_eq!(
-        fs::read_to_string(root.join("plugin-receipts").join("cleanup.txt"))
-            .unwrap_or_else(|error| panic!("plugin cleanup receipt absent: {error}")),
-        "cleaned"
-    );
-
+fn assert_plugin_terminals(root: &Path) {
     let store = EventStore::open(&root.join("database.sqlite3"), "plugin-tool-witness")
         .unwrap_or_else(|error| panic!("plugin witness store reopen failed: {error}"));
     let terminals: i64 = store
@@ -683,13 +723,11 @@ fn external_plugin_tool_uses_provider_permission_execution_and_durable_settlemen
         "each plugin generation must settle exactly once"
     );
     drop(store);
-    process_fixture::cleanup(&root);
 }
 
 /// A session interrupt reaches a RUNNING plugin tool: the bridge observes the
 /// call's abort, and the call settles durably instead of reporting success.
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn interrupting_a_running_plugin_tool_aborts_it_in_the_bridge_and_settles_durably() {
     let _journey = process_journey_custody();
     let root = root("plugin-tool-interrupt");
@@ -697,8 +735,53 @@ fn interrupting_a_running_plugin_tool_aborts_it_in_the_bridge_and_settles_durabl
     // well as the interrupted call; it remains the configured fallback bound.
     prepare(&root, 45_000);
     prepare_model_inventory(&root, 128_000);
+    let (entered, aborted, config) = prepare_interruptible_plugin(&root);
+    let environment = plugin_environment(&root, &node(), &config);
+    let pairs = environment
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect::<Vec<_>>();
+    let provider = ProviderFixture::start(vec![
+        Script::ToolPlugin {
+            call: "call_plugin_interrupt",
+            text: "hang",
+        },
+        Script::Success,
+    ]);
+    let mut child = process_fixture::spawn_controlled_with(&root, provider.address, &pairs);
+    let address = await_ready(&root, &mut child);
+    let _approver = approval::Attachment::open(address, "*");
+    let session_id = create(address);
+    let prompt_path = format!("/api/session/{session_id}/prompt");
+    let prompt = thread::spawn(move || {
+        request_with_read_timeout(
+            address,
+            "POST",
+            &prompt_path,
+            r#"{"id":"msg_plugin_interrupt","text":"run the hanging tool","delivery":"queue","resume":true}"#,
+            Duration::from_secs(60),
+        )
+    });
+    interrupt_after_plugin_enters(entered, aborted, address, &session_id);
+    let _ = prompt
+        .join()
+        .unwrap_or_else(|_| panic!("plugin interrupt prompt thread panicked"));
+    permission_residuals::wait_session_idle(address, &session_id);
+    assert_plugin_interrupt_history(&provider, address, session_id);
+    let output = child
+        .wait_with_output()
+        .unwrap_or_else(|error| panic!("plugin interrupt product wait failed: {error}"));
+    assert!(
+        output.status.success(),
+        "plugin interrupt product refused: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    process_fixture::cleanup(&root);
+}
+
+fn prepare_interruptible_plugin(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let plugin = root.join("hanging-plugin").join("hanging-plugin.mjs");
-    fs::create_dir_all(plugin.parent().unwrap_or(&root))
+    fs::create_dir_all(plugin.parent().unwrap_or(root))
         .unwrap_or_else(|error| panic!("hanging plugin directory failed: {error}"));
     fs::write(
         &plugin,
@@ -746,32 +829,15 @@ export default {
         .unwrap_or_else(|error| panic!("plugin config encode failed: {error}")),
     )
     .unwrap_or_else(|error| panic!("plugin config write failed: {error}"));
-    let environment = plugin_environment(&root, &node(), &config);
-    let pairs = environment
-        .iter()
-        .map(|(name, value)| (name.as_str(), value.as_str()))
-        .collect::<Vec<_>>();
-    let provider = ProviderFixture::start(vec![
-        Script::ToolPlugin {
-            call: "call_plugin_interrupt",
-            text: "hang",
-        },
-        Script::Success,
-    ]);
-    let mut child = process_fixture::spawn_controlled_with(&root, provider.address, &pairs);
-    let address = await_ready(&root, &mut child);
-    let _approver = approval::Attachment::open(address, "*");
-    let session_id = create(address);
-    let prompt_path = format!("/api/session/{session_id}/prompt");
-    let prompt = thread::spawn(move || {
-        request_with_read_timeout(
-            address,
-            "POST",
-            &prompt_path,
-            r#"{"id":"msg_plugin_interrupt","text":"run the hanging tool","delivery":"queue","resume":true}"#,
-            Duration::from_secs(60),
-        )
-    });
+    (entered, aborted, config)
+}
+
+fn interrupt_after_plugin_enters(
+    entered: PathBuf,
+    aborted: PathBuf,
+    address: SocketAddr,
+    session_id: &str,
+) {
     let permissions = format!("/api/session/{session_id}/permission");
     let wait = PollDeadline::new();
     let permission = wait
@@ -821,10 +887,13 @@ export default {
         observed,
         "the interrupt never reached the running plugin call in the bridge"
     );
-    let _ = prompt
-        .join()
-        .unwrap_or_else(|_| panic!("plugin interrupt prompt thread panicked"));
-    permission_residuals::wait_session_idle(address, &session_id);
+}
+
+fn assert_plugin_interrupt_history(
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session_id: String,
+) {
     let history = json(
         address,
         "GET",
@@ -854,13 +923,4 @@ export default {
         1,
         "an interrupted plugin call continued the provider"
     );
-    let output = child
-        .wait_with_output()
-        .unwrap_or_else(|error| panic!("plugin interrupt product wait failed: {error}"));
-    assert!(
-        output.status.success(),
-        "plugin interrupt product refused: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    process_fixture::cleanup(&root);
 }

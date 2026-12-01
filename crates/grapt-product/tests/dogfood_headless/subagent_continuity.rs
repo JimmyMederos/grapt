@@ -59,7 +59,6 @@ fn tool_state(history: &serde_json::Value, call: &str) -> Option<serde_json::Val
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn a_lost_child_settles_once_and_a_successor_child_delivers_to_the_same_parent() {
     let _journey = process_journey_custody();
     let root = root("j03-subagent-continuity");
@@ -111,7 +110,22 @@ fn a_lost_child_settles_once_and_a_successor_child_delivers_to_the_same_parent()
     let mut restarted = spawn(&root, provider.address);
     let address = await_ready(&root, &mut restarted);
     let _approver = approval::Attachment::open(address, "*");
-    let lost = operations(&root);
+    assert_lost_child_settlement(&root, &provider, &parent, calls_at_loss, address);
+
+    assert_successor_child_delivery(&root, parent, address);
+    restarted.stop_after_witness(&root);
+    drop(restarted);
+    process_fixture::cleanup(&root);
+}
+
+fn assert_lost_child_settlement(
+    root: &Path,
+    provider: &ProviderFixture,
+    parent: &str,
+    calls_at_loss: usize,
+    address: SocketAddr,
+) {
+    let lost = operations(root);
     assert_eq!(
         lost.len(),
         1,
@@ -157,7 +171,9 @@ fn a_lost_child_settles_once_and_a_successor_child_delivers_to_the_same_parent()
         calls_at_loss,
         "a stale child or restart replayed provider work"
     );
+}
 
+fn assert_successor_child_delivery(root: &Path, parent: String, address: SocketAddr) {
     let (status, body) = request_with_read_timeout(
         address,
         "POST",
@@ -168,7 +184,7 @@ fn a_lost_child_settles_once_and_a_successor_child_delivers_to_the_same_parent()
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
     approve_the_subagent_ask(address, &parent);
     permission_residuals::wait_session_idle(address, &parent);
-    let settled = operations(&root);
+    let settled = operations(root);
     assert_eq!(
         settled.len(),
         2,
@@ -214,7 +230,4 @@ fn a_lost_child_settles_once_and_a_successor_child_delivers_to_the_same_parent()
         settled[0].status, "cancelled",
         "a late settlement rewrote the lost child"
     );
-    restarted.stop_after_witness(&root);
-    drop(restarted);
-    process_fixture::cleanup(&root);
 }

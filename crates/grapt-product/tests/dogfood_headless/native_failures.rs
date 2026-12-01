@@ -2,7 +2,6 @@
 use super::*;
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn native_failure_causes_reach_model_and_transcript_without_stderr_credentials(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
@@ -59,6 +58,16 @@ fn native_failure_causes_reach_model_and_transcript_without_stderr_credentials(
         .ok_or("exec shell guidance missing")?;
     assert!(description.contains("Available shells: "), "{description}");
     assert!(description.len() <= 512, "{description}");
+    assert_native_failure_evidence(address, session, bodies)?;
+    service.stop_after_witness(&root);
+    Ok(())
+}
+
+fn assert_native_failure_evidence(
+    address: SocketAddr,
+    session: String,
+    bodies: Vec<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
     for (index, call, tool, cause) in [
         (1, "call_native_timeout", "shell", "timed out after 1000 ms"),
         (
@@ -116,6 +125,5 @@ fn native_failure_causes_reach_model_and_transcript_without_stderr_credentials(
             assert!(detail.contains("NATIVE_STDERR"));
         }
     }
-    service.stop_after_witness(&root);
     Ok(())
 }

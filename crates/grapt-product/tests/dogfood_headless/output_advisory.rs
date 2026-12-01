@@ -1,7 +1,6 @@
 use super::*;
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn committed_output_bounds_and_two_session_publication_are_advisory() {
     let _journey = process_journey_custody();
     const PUBLIC_BYTES: usize = 262_144;
@@ -70,6 +69,23 @@ fn committed_output_bounds_and_two_session_publication_are_advisory() {
         assert_eq!(content["state"]["durableCapture"], "complete");
     }
 
+    assert_concurrent_publication(a_entered, release_a, &provider, address);
+
+    let status = child
+        .wait()
+        .unwrap_or_else(|error| panic!("bounded publication product wait failed: {error}"));
+    assert!(status.success());
+    assert_durable_publication_outcomes(&root);
+    fs::remove_dir_all(&root)
+        .unwrap_or_else(|error| panic!("{} cleanup failed: {error}", root.display()));
+}
+
+fn assert_concurrent_publication(
+    a_entered: Arc<Barrier>,
+    release_a: Arc<Barrier>,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+) {
     let session_a = create(address);
     let session_b = create(address);
     let (events, connected) = event_stream(address);
@@ -120,11 +136,9 @@ fn committed_output_bounds_and_two_session_publication_are_advisory() {
     assert!(observed.matches("execution.succeeded").count() <= 2);
     permission_residuals::wait_session_idle(address, &session_a);
     assert_eq!(provider.calls.load(Ordering::SeqCst), 5);
+}
 
-    let status = child
-        .wait()
-        .unwrap_or_else(|error| panic!("bounded publication product wait failed: {error}"));
-    assert!(status.success());
+fn assert_durable_publication_outcomes(root: &Path) {
     let store = EventStore::open(&root.join("database.sqlite3"), "publication-observations")
         .unwrap_or_else(|error| panic!("publication observations unreadable: {error}"));
     let succeeded: i64 = store
@@ -149,8 +163,6 @@ fn committed_output_bounds_and_two_session_publication_are_advisory() {
         "publication loss rewrote canonical runtime outcomes"
     );
     drop(store);
-    fs::remove_dir_all(&root)
-        .unwrap_or_else(|error| panic!("{} cleanup failed: {error}", root.display()));
 }
 
 // An invalidated SSE stream closes so clients hydrate durable truth. It is

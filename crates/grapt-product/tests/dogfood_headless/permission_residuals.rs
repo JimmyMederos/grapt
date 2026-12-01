@@ -1,7 +1,6 @@
 use super::*;
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn permission_http_closes_location_session_status_and_agent_policy_residuals() {
     let _journey = process_journey_custody();
     let root = root("permission-residuals");
@@ -12,6 +11,66 @@ fn permission_http_closes_location_session_status_and_agent_policy_residuals() {
     let address = await_ready(&root, &mut child);
     let _approver = approval::Attachment::open(address, "*");
 
+    assert_permission_lookup_errors(&root, address);
+
+    let session = json(address, "POST", "/api/session", "{}");
+    let session_id = session["data"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("session response carried no id"));
+    let create_path = format!("/api/session/{session_id}/permission");
+    let configured = json(
+        address,
+        "POST",
+        &create_path,
+        r#"{"id":"per_configured","agent":"agt_dogfood_allow","action":"write","resources":["/work/configured"]}"#,
+    );
+    assert_eq!(
+        configured["data"]["effect"], "allow",
+        "configured agent policy must be evaluated rather than discarded"
+    );
+    let asked = json(
+        address,
+        "POST",
+        &create_path,
+        r#"{"id":"per_endpoint","agent":"agt_live_headless1","action":"write","resources":["/work/ask"]}"#,
+    );
+    assert_eq!(asked["data"]["effect"], "ask");
+    let reply_path = format!("/api/session/{session_id}/permission/per_endpoint/reply");
+    for malformed in [
+        r#"{"reply":"once","requestID":"req_partial"}"#,
+        r#"{"reply":"once","nonce":"nonce_partial"}"#,
+        r#"{"reply":"once","requestID":null,"nonce":null}"#,
+    ] {
+        let (status, _) = request(address, "POST", &reply_path, malformed);
+        assert_eq!(
+            status, 400,
+            "partial/null decision identity reached settlement"
+        );
+    }
+    let first_reply = r#"{"reply":"once"}"#;
+    let (settled, _) = request(address, "POST", &reply_path, first_reply);
+    assert_eq!(settled, 204, "first live reply must settle with no content");
+    let second_reply =
+        r#"{"reply":"reject","requestID":"req_endpoint_second","nonce":"nonce_endpoint_second"}"#;
+    let (conflict, _) = request(address, "POST", &reply_path, second_reply);
+    assert_eq!(
+        conflict, 409,
+        "a conflicting terminal reply must be a conflict"
+    );
+
+    let output = child
+        .wait_with_output()
+        .unwrap_or_else(|error| panic!("permission product wait failed: {error}"));
+    assert!(
+        output.status.success(),
+        "permission product refused: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::remove_dir_all(&root)
+        .unwrap_or_else(|error| panic!("permission root cleanup failed: {error}"));
+}
+
+fn assert_permission_lookup_errors(root: &Path, address: SocketAddr) {
     let (default_status, _) = request(address, "GET", "/api/permission/request", "");
     assert_eq!(
         default_status, 200,
@@ -104,62 +163,6 @@ fn permission_http_closes_location_session_status_and_agent_policy_residuals() {
             "permission {operation} must preserve the missing-session coordinate"
         );
     }
-
-    let session = json(address, "POST", "/api/session", "{}");
-    let session_id = session["data"]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("session response carried no id"));
-    let create_path = format!("/api/session/{session_id}/permission");
-    let configured = json(
-        address,
-        "POST",
-        &create_path,
-        r#"{"id":"per_configured","agent":"agt_dogfood_allow","action":"write","resources":["/work/configured"]}"#,
-    );
-    assert_eq!(
-        configured["data"]["effect"], "allow",
-        "configured agent policy must be evaluated rather than discarded"
-    );
-    let asked = json(
-        address,
-        "POST",
-        &create_path,
-        r#"{"id":"per_endpoint","agent":"agt_live_headless1","action":"write","resources":["/work/ask"]}"#,
-    );
-    assert_eq!(asked["data"]["effect"], "ask");
-    let reply_path = format!("/api/session/{session_id}/permission/per_endpoint/reply");
-    for malformed in [
-        r#"{"reply":"once","requestID":"req_partial"}"#,
-        r#"{"reply":"once","nonce":"nonce_partial"}"#,
-        r#"{"reply":"once","requestID":null,"nonce":null}"#,
-    ] {
-        let (status, _) = request(address, "POST", &reply_path, malformed);
-        assert_eq!(
-            status, 400,
-            "partial/null decision identity reached settlement"
-        );
-    }
-    let first_reply = r#"{"reply":"once"}"#;
-    let (settled, _) = request(address, "POST", &reply_path, first_reply);
-    assert_eq!(settled, 204, "first live reply must settle with no content");
-    let second_reply =
-        r#"{"reply":"reject","requestID":"req_endpoint_second","nonce":"nonce_endpoint_second"}"#;
-    let (conflict, _) = request(address, "POST", &reply_path, second_reply);
-    assert_eq!(
-        conflict, 409,
-        "a conflicting terminal reply must be a conflict"
-    );
-
-    let output = child
-        .wait_with_output()
-        .unwrap_or_else(|error| panic!("permission product wait failed: {error}"));
-    assert!(
-        output.status.success(),
-        "permission product refused: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    fs::remove_dir_all(&root)
-        .unwrap_or_else(|error| panic!("permission root cleanup failed: {error}"));
 }
 
 #[test]
@@ -359,8 +362,6 @@ fn rejected_tool_permission_gives_the_model_specific_retry_guidance() {
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn provider_tool_call_waits_for_once_reply_then_runs_the_project_read() {
     let _journey = process_journey_custody();
     let root = root("tool-permission-once");
@@ -374,8 +375,6 @@ fn provider_tool_call_waits_for_once_reply_then_runs_the_project_read() {
         Script::Success,
         Script::Success,
     ]);
-    let provider_calls = Arc::clone(&provider.calls);
-    let provider_bodies = Arc::clone(&provider.bodies);
     let mut child = process_fixture::spawn_controlled(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let _approver = approval::Attachment::open(address, "*");
@@ -396,6 +395,56 @@ fn provider_tool_call_waits_for_once_reply_then_runs_the_project_read() {
         )
     });
 
+    let list_path = approve_project_write(address, &session_id);
+
+    let (prompt_status, prompt_body) = prompt
+        .join()
+        .unwrap_or_else(|_| panic!("tool prompt thread panicked"));
+    assert_eq!(
+        prompt_status,
+        200,
+        "permission-settled tool prompt failed: {}",
+        String::from_utf8_lossy(&prompt_body)
+    );
+    wait_session_idle(address, &session_id);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    let settled = json(address, "GET", &list_path, "");
+    assert_eq!(settled["data"], serde_json::json!([]));
+    let messages_path = format!("/api/session/{session_id}/message");
+    let first_run_messages = json(address, "GET", &messages_path, "");
+    assert!(
+        first_run_messages
+            .to_string()
+            .contains("Hello from the live provider."),
+        "the tool continuation did not commit its final assistant completion"
+    );
+
+    let (initial, continued, written) = assert_first_write_continuation(&root, &provider);
+
+    let output = child
+        .wait_with_output()
+        .unwrap_or_else(|error| panic!("tool product wait failed: {error}"));
+    assert!(
+        output.status.success(),
+        "tool product refused: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    verify_project_write_after_restart(
+        &root,
+        &provider,
+        &session_id,
+        messages_path,
+        first_run_messages,
+        initial,
+        continued,
+    );
+
+    assert_durable_write_evidence(&root, session_id, written);
+    fs::remove_dir_all(&root).unwrap_or_else(|error| panic!("tool root cleanup failed: {error}"));
+}
+
+fn approve_project_write(address: SocketAddr, session_id: &str) -> String {
     let list_path = format!("/api/session/{session_id}/permission");
     let permission = wait_tool_ask("call_read_once", || json(address, "GET", &list_path, ""));
     // A real provider request has crossed its send boundary and is waiting
@@ -420,30 +469,14 @@ fn provider_tool_call_waits_for_once_reply_then_runs_the_project_read() {
         reply_status, 204,
         "live once reply must settle the tool ask"
     );
+    list_path
+}
 
-    let (prompt_status, prompt_body) = prompt
-        .join()
-        .unwrap_or_else(|_| panic!("tool prompt thread panicked"));
-    assert_eq!(
-        prompt_status,
-        200,
-        "permission-settled tool prompt failed: {}",
-        String::from_utf8_lossy(&prompt_body)
-    );
-    wait_session_idle(address, &session_id);
-    assert_eq!(provider_calls.load(Ordering::SeqCst), 2);
-    let settled = json(address, "GET", &list_path, "");
-    assert_eq!(settled["data"], serde_json::json!([]));
-    let messages_path = format!("/api/session/{session_id}/message");
-    let first_run_messages = json(address, "GET", &messages_path, "");
-    assert!(
-        first_run_messages
-            .to_string()
-            .contains("Hello from the live provider."),
-        "the tool continuation did not commit its final assistant completion"
-    );
-
-    let bodies = locked(&provider_bodies).clone();
+fn assert_first_write_continuation(
+    root: &Path,
+    provider: &ProviderFixture,
+) -> (serde_json::Value, serde_json::Value, String) {
+    let bodies = locked(&provider.bodies).clone();
     assert_eq!(bodies.len(), 2);
     let initial: serde_json::Value = serde_json::from_str(&bodies[0])
         .unwrap_or_else(|error| panic!("initial tool request was not JSON: {error}"));
@@ -499,18 +532,20 @@ fn provider_tool_call_waits_for_once_reply_then_runs_the_project_read() {
         b"permission-gated write\n",
         "the approved overwrite did not replace the file"
     );
+    (initial, continued, written)
+}
 
-    let output = child
-        .wait_with_output()
-        .unwrap_or_else(|error| panic!("tool product wait failed: {error}"));
-    assert!(
-        output.status.success(),
-        "tool product refused: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let mut reopened = process_fixture::spawn_controlled(&root, provider.address);
-    let reopened_address = await_ready(&root, &mut reopened);
+fn verify_project_write_after_restart(
+    root: &Path,
+    provider: &ProviderFixture,
+    session_id: &str,
+    messages_path: String,
+    first_run_messages: serde_json::Value,
+    initial: serde_json::Value,
+    continued: serde_json::Value,
+) {
+    let mut reopened = process_fixture::spawn_controlled(root, provider.address);
+    let reopened_address = await_ready(root, &mut reopened);
     assert_eq!(
         json(reopened_address, "GET", &messages_path, ""),
         first_run_messages,
@@ -523,15 +558,15 @@ fn provider_tool_call_waits_for_once_reply_then_runs_the_project_read() {
         &reopened_prompt_path,
         r#"{"id":"msg_tool_permission_reopen","text":"new work after reopen","delivery":"queue","resume":true}"#,
     );
-    wait_session_idle(reopened_address, &session_id);
-    assert_eq!(provider_calls.load(Ordering::SeqCst), 3);
+    wait_session_idle(reopened_address, session_id);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
     assert!(
         reopened_prompt
             .to_string()
             .contains("msg_tool_permission_reopen"),
         "reopened prompt did not settle its own input"
     );
-    let bodies = locked(&provider_bodies).clone();
+    let bodies = locked(&provider.bodies).clone();
     let reopened_body: serde_json::Value = serde_json::from_str(&bodies[2])
         .unwrap_or_else(|error| panic!("reopened provider request was not JSON: {error}"));
     assert_eq!(
@@ -569,7 +604,9 @@ fn provider_tool_call_waits_for_once_reply_then_runs_the_project_read() {
         "reopened tool product refused: {}",
         String::from_utf8_lossy(&reopened_output.stderr)
     );
+}
 
+fn assert_durable_write_evidence(root: &Path, session_id: String, written: String) {
     let store = EventStore::open(&root.join("database.sqlite3"), "live-headless1")
         .unwrap_or_else(|error| panic!("tool witness store reopen failed: {error}"));
     let tool_terminals: i64 = store
@@ -607,7 +644,6 @@ fn provider_tool_call_waits_for_once_reply_then_runs_the_project_read() {
         captured_read,
         "the permission-settled write did not capture its exact output artifact"
     );
-    fs::remove_dir_all(&root).unwrap_or_else(|error| panic!("tool root cleanup failed: {error}"));
 }
 
 #[test]

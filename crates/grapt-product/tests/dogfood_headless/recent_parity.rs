@@ -66,7 +66,6 @@ fn expected_tail(user_text: &str, prefix: &str, pattern: char) -> String {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn successive_compactions_publish_and_replay_the_oracle_recent_value() {
     let _journey = process_journey_custody();
     let root = root("rp-recent-parity");
@@ -129,6 +128,32 @@ fn successive_compactions_publish_and_replay_the_oracle_recent_value() {
         9,
         "the three windows did not each run one coding attempt, one compaction summary and one rebuilt attempt"
     );
+    assert_recent_request_windows(&provider, &first, &second, &third);
+
+    let path = format!("/api/session/{session}/message");
+    let page = assert_recent_history_matches_frames(address, session, first, second, third, &path);
+
+    child.stop_after_witness(&root);
+    drop(child);
+
+    let mut restarted = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut restarted);
+    assert_eq!(
+        json(address, "GET", &path, ""),
+        page,
+        "public history did not replay the compacted Session exactly after restart"
+    );
+    restarted.stop_after_witness(&root);
+    drop(restarted);
+    process_fixture::cleanup(&root);
+}
+
+fn assert_recent_request_windows(
+    provider: &ProviderFixture,
+    first: &serde_json::Value,
+    second: &serde_json::Value,
+    third: &serde_json::Value,
+) {
     let bodies = locked(&provider.bodies).clone();
     for (index, body) in bodies.iter().enumerate() {
         assert_eq!(
@@ -162,9 +187,17 @@ fn successive_compactions_publish_and_replay_the_oracle_recent_value() {
         Some(expected_third.as_str()),
         "the live recent diverges from the frozen oracle on the chained third window"
     );
+}
 
-    let path = format!("/api/session/{session}/message");
-    let page = json(address, "GET", &path, "");
+fn assert_recent_history_matches_frames(
+    address: SocketAddr,
+    session: String,
+    first: serde_json::Value,
+    second: serde_json::Value,
+    third: serde_json::Value,
+    path: &str,
+) -> serde_json::Value {
+    let page = json(address, "GET", path, "");
     let rows = compactions(&page);
     assert_eq!(
         rows.len(),
@@ -199,20 +232,7 @@ fn successive_compactions_publish_and_replay_the_oracle_recent_value() {
         .collect::<Vec<_>>();
     assert_eq!(epochs[1], epochs[0] + 1, "context epochs are not monotonic");
     assert_eq!(epochs[2], epochs[1] + 1, "context epochs are not monotonic");
-
-    child.stop_after_witness(&root);
-    drop(child);
-
-    let mut restarted = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut restarted);
-    assert_eq!(
-        json(address, "GET", &path, ""),
-        page,
-        "public history did not replay the compacted Session exactly after restart"
-    );
-    restarted.stop_after_witness(&root);
-    drop(restarted);
-    process_fixture::cleanup(&root);
+    page
 }
 
 /// J03: the truncation cut lands between the halves of an astral character.
@@ -224,30 +244,12 @@ fn successive_compactions_publish_and_replay_the_oracle_recent_value() {
 /// the frozen string wire form, never the internal unit object, and the
 /// restart must replay the row byte-exactly.
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn boundary_window_compaction_publishes_the_frozen_recent_wire_form() {
     let _journey = process_journey_custody();
     let root = root("rp-boundary-recent");
     prepare(&root, 500_000);
     prepare_model_inventory(&root, 128_000);
-    for name in ["rp-f3-a-1.txt", "rp-f3-a-2.txt", "rp-f3-b-2.txt"] {
-        fs::write(root.join(name), text_lines(b'a', WINDOW_BYTES))
-            .unwrap_or_else(|error| panic!("fixture write failed: {error}"));
-    }
-    // A numbered read shows "1: " first, so 1_996 characters put the
-    // rocket's high surrogate at unit 1_999 of the tool result; the line stays
-    // at 2_000 characters, under the read's line cut, and the window's bytes
-    // follow as ordinary lines.
-    let mut boundary = vec![b'a'; 1_996];
-    boundary.extend_from_slice("🚀".as_bytes());
-    boundary.extend_from_slice(b"aaa\n");
-    boundary.extend(text_lines(b'a', WINDOW_BYTES));
-    assert!(
-        boundary.len() < 64 * 1_024,
-        "the boundary file must stay under the tool artifact bound"
-    );
-    fs::write(root.join("rp-f3-b-1.txt"), &boundary)
-        .unwrap_or_else(|error| panic!("boundary fixture write failed: {error}"));
+    prepare_boundary_window_files(&root);
     let provider = ProviderFixture::start(vec![
         Script::ToolReads {
             calls: F3_FIRST_WINDOW.to_vec(),
@@ -298,6 +300,48 @@ fn boundary_window_compaction_publishes_the_frozen_recent_wire_form() {
         );
     }
 
+    assert_boundary_wire_frame(observed);
+
+    let (path, page_bytes) = assert_boundary_message_wire_format(address, session, first);
+
+    child.stop_after_witness(&root);
+    drop(child);
+
+    let mut restarted = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut restarted);
+    let (status, replay_bytes) = request(address, "GET", &path, "");
+    assert_eq!(status, 200, "the replayed page request failed");
+    assert_eq!(
+        replay_bytes, page_bytes,
+        "public history did not replay the boundary compaction exactly after restart"
+    );
+    restarted.stop_after_witness(&root);
+    drop(restarted);
+    process_fixture::cleanup(&root);
+}
+
+fn prepare_boundary_window_files(root: &Path) {
+    for name in ["rp-f3-a-1.txt", "rp-f3-a-2.txt", "rp-f3-b-2.txt"] {
+        fs::write(root.join(name), text_lines(b'a', WINDOW_BYTES))
+            .unwrap_or_else(|error| panic!("fixture write failed: {error}"));
+    }
+    // A numbered read shows "1: " first, so 1_996 characters put the
+    // rocket's high surrogate at unit 1_999 of the tool result; the line stays
+    // at 2_000 characters, under the read's line cut, and the window's bytes
+    // follow as ordinary lines.
+    let mut boundary = vec![b'a'; 1_996];
+    boundary.extend_from_slice("🚀".as_bytes());
+    boundary.extend_from_slice(b"aaa\n");
+    boundary.extend(text_lines(b'a', WINDOW_BYTES));
+    assert!(
+        boundary.len() < 64 * 1_024,
+        "the boundary file must stay under the tool artifact bound"
+    );
+    fs::write(root.join("rp-f3-b-1.txt"), &boundary)
+        .unwrap_or_else(|error| panic!("boundary fixture write failed: {error}"));
+}
+
+fn assert_boundary_wire_frame(observed: String) {
     // The live wire form: exactly one compaction frame, carrying the recent
     // as a JSON string whose truncation cut is the exact unit escape of the
     // lone high surrogate, never the raw-value token's debug form.
@@ -326,7 +370,13 @@ fn boundary_window_compaction_publishes_the_frozen_recent_wire_form() {
         !frame.contains("$serde_json::private::RawValue"),
         "the live recent leaked the raw-value token form"
     );
+}
 
+fn assert_boundary_message_wire_format(
+    address: SocketAddr,
+    session: String,
+    first: serde_json::Value,
+) -> (String, Vec<u8>) {
     let path = format!("/api/session/{session}/message");
     let (status, page_bytes) = request(address, "GET", &path, "");
     assert_eq!(status, 200, "the boundary page request failed");
@@ -404,19 +454,5 @@ fn boundary_window_compaction_publishes_the_frozen_recent_wire_form() {
         get_body.contains(&fragment),
         "the single message left the frozen string wire form"
     );
-
-    child.stop_after_witness(&root);
-    drop(child);
-
-    let mut restarted = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut restarted);
-    let (status, replay_bytes) = request(address, "GET", &path, "");
-    assert_eq!(status, 200, "the replayed page request failed");
-    assert_eq!(
-        replay_bytes, page_bytes,
-        "public history did not replay the boundary compaction exactly after restart"
-    );
-    restarted.stop_after_witness(&root);
-    drop(restarted);
-    process_fixture::cleanup(&root);
+    (path, page_bytes)
 }

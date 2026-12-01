@@ -1,7 +1,6 @@
 use super::*;
 
 #[test]
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 fn seat01_last_approver_disconnect_cancels_without_execution_and_reconnect_cannot_revive(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
@@ -99,6 +98,12 @@ fn seat01_last_approver_disconnect_cancels_without_execution_and_reconnect_canno
     );
     child.stop_after_witness(&root);
     drop(child);
+    assert_disconnect_cancellation(&root)?;
+    process_fixture::cleanup(&root);
+    Ok(())
+}
+
+fn assert_disconnect_cancellation(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let db = rusqlite::Connection::open_with_flags(
         root.join("database.sqlite3"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -109,12 +114,10 @@ fn seat01_last_approver_disconnect_cancels_without_execution_and_reconnect_canno
         "disconnect cancellation reason was not durable"
     );
     drop(db);
-    process_fixture::cleanup(&root);
     Ok(())
 }
 
 #[test]
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 fn seat01_headless_native_and_codemode_fail_promptly_and_profile_grants_execute(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
@@ -159,55 +162,7 @@ fn seat01_headless_native_and_codemode_fail_promptly_and_profile_grants_execute(
         let address = await_ready(&root, &mut child);
         let session = create_native(address, &root);
         bind(address, &session, true);
-        // Admission acknowledges execution ownership, before native context
-        // preparation and the first provider request. Do not charge that
-        // independent startup work to the headless approval no-wait bound.
-        json(
-            address,
-            "POST",
-            &format!("/api/session/{session}/prompt"),
-            r#"{"text":"read the fixture mail"}"#,
-        );
-        let preparation_deadline =
-            client_allowance::now() + client_allowance::CLI_REQUEST_ALLOWANCE;
-        while provider.calls.load(Ordering::SeqCst) == 0 {
-            assert!(
-                client_allowance::now() < preparation_deadline,
-                "native context preparation never reached the first provider request"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
-        // Keep the original six-second bound after the provider can emit the
-        // tool call. A stranded thirty-second CodeMode Ask must still fail.
-        // As above: expiry must not be checked before the observation, or an
-        // answer inside the bound is thrown away by the last sleep.
-        let answered = PollDeadline::within(Duration::from_secs(6))
-            .poll(Duration::from_millis(10), || {
-                (provider.calls.load(Ordering::SeqCst) == 2).then_some(())
-            })
-            .is_some();
-        assert!(
-            answered,
-            "headless Ask waited instead of returning a model-visible failure"
-        );
-        permission_residuals::wait_session_idle(address, &session);
-        let output = permission_boundaries::output(&provider, "call_seat01_headless");
-        if allow {
-            assert!(
-                output.contains("FULL_BODY_END"),
-                "scoped profile grant failed: {output}"
-            );
-        } else {
-            assert!(
-                output.contains("ApprovalUnavailable")
-                    && output.contains("approval unavailable (headless)"),
-                "headless failure lost its type or explanation: {output}"
-            );
-            assert!(
-                !output.contains("EffectUnknown") && !output.contains("FULL_BODY_END"),
-                "headless failure pretended an effect ran: {output}"
-            );
-        }
+        run_without_approver(allow, &provider, address, &session);
         let calls = fs::read_to_string(&calls_file)?;
         assert_eq!(
             calls
@@ -228,33 +183,98 @@ fn seat01_headless_native_and_codemode_fail_promptly_and_profile_grants_execute(
         );
         child.stop_after_witness(&root);
         drop(child);
-        let db = rusqlite::Connection::open_with_flags(
-            root.join("database.sqlite3"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
-        let failures: i64 = db.query_row("SELECT COUNT(*) FROM event WHERE json_extract(data,'$.outcome.reason') = 'approval-unavailable'", [], |row| row.get(0))?;
-        assert_eq!(
-            failures,
-            if allow {
-                0
-            } else if nested {
-                2
-            } else {
-                1
-            },
-            "headless failure was not retained in native/nested durable terminals"
-        );
-        let asks: i64 = db.query_row(
-            "SELECT COUNT(*) FROM event WHERE type = 'permission.asked.2'",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(
-            asks, 0,
-            "an initially headless refusal published an orphan Ask"
-        );
-        drop(db);
+        assert_durable_headless_approval_outcomes(nested, allow, &root)?;
         process_fixture::cleanup(&root);
     }
+    Ok(())
+}
+
+fn run_without_approver(
+    allow: bool,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session: &str,
+) {
+    // Admission acknowledges execution ownership, before native context
+    // preparation and the first provider request. Do not charge that
+    // independent startup work to the headless approval no-wait bound.
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"text":"read the fixture mail"}"#,
+    );
+    let preparation_deadline = client_allowance::now() + client_allowance::CLI_REQUEST_ALLOWANCE;
+    while provider.calls.load(Ordering::SeqCst) == 0 {
+        assert!(
+            client_allowance::now() < preparation_deadline,
+            "native context preparation never reached the first provider request"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    // Keep the original six-second bound after the provider can emit the
+    // tool call. A stranded thirty-second CodeMode Ask must still fail.
+    // As above: expiry must not be checked before the observation, or an
+    // answer inside the bound is thrown away by the last sleep.
+    let answered = PollDeadline::within(Duration::from_secs(6))
+        .poll(Duration::from_millis(10), || {
+            (provider.calls.load(Ordering::SeqCst) == 2).then_some(())
+        })
+        .is_some();
+    assert!(
+        answered,
+        "headless Ask waited instead of returning a model-visible failure"
+    );
+    permission_residuals::wait_session_idle(address, session);
+    let output = permission_boundaries::output(provider, "call_seat01_headless");
+    if allow {
+        assert!(
+            output.contains("FULL_BODY_END"),
+            "scoped profile grant failed: {output}"
+        );
+    } else {
+        assert!(
+            output.contains("ApprovalUnavailable")
+                && output.contains("approval unavailable (headless)"),
+            "headless failure lost its type or explanation: {output}"
+        );
+        assert!(
+            !output.contains("EffectUnknown") && !output.contains("FULL_BODY_END"),
+            "headless failure pretended an effect ran: {output}"
+        );
+    }
+}
+
+fn assert_durable_headless_approval_outcomes(
+    nested: bool,
+    allow: bool,
+    root: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let db = rusqlite::Connection::open_with_flags(
+        root.join("database.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let failures: i64 = db.query_row("SELECT COUNT(*) FROM event WHERE json_extract(data,'$.outcome.reason') = 'approval-unavailable'", [], |row| row.get(0))?;
+    assert_eq!(
+        failures,
+        if allow {
+            0
+        } else if nested {
+            2
+        } else {
+            1
+        },
+        "headless failure was not retained in native/nested durable terminals"
+    );
+    let asks: i64 = db.query_row(
+        "SELECT COUNT(*) FROM event WHERE type = 'permission.asked.2'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        asks, 0,
+        "an initially headless refusal published an orphan Ask"
+    );
+    drop(db);
     Ok(())
 }

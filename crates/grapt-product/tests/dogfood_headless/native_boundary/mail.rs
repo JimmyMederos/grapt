@@ -134,7 +134,6 @@ impl Drop for Mail {
     }
 }
 
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 async fn serve(
     mut socket: tokio::net::TcpStream,
     mut phase: tokio::sync::watch::Receiver<u8>,
@@ -226,6 +225,14 @@ async fn serve(
         "close" => serde_json::json!({"joined_tasks":0,"ticks_used":1}),
         _ => return Err(format!("unexpected mail operation {operation}")),
     };
+    write_mail_response(operation, value, socket).await
+}
+
+async fn write_mail_response(
+    operation: &str,
+    value: serde_json::Value,
+    mut socket: tokio::net::TcpStream,
+) -> Result<(), String> {
     let body = serde_json::to_vec(&serde_json::json!({"ok":true,"value":value}))
         .map_err(|error| error.to_string())?;
     let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len());

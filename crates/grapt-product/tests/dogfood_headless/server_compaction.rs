@@ -78,7 +78,6 @@ fn journey_with_window(
     journey_with_guidance(label, compaction, scripts, window, None)
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn journey_with_guidance(
     label: &str,
     compaction: serde_json::Value,
@@ -89,31 +88,7 @@ fn journey_with_guidance(
     let _journey = process_journey_custody();
     let root = root(label);
     prepare(&root, 120_000);
-    if let Some(window) = window {
-        prepare_model_inventory(&root, window);
-        // The ceiling is taken from the admitted window, rather than a
-        // listing's default 95 percent allowance.
-        let listing = root.join("account-models.json");
-        let mut account: serde_json::Value = serde_json::from_slice(
-            &fs::read(&listing).unwrap_or_else(|error| panic!("listing read failed: {error}")),
-        )
-        .unwrap_or_else(|error| panic!("listing decode failed: {error}"));
-        account["models"][0]["effective_context_window_percent"] = 100.into();
-        fs::write(
-            listing,
-            serde_json::to_vec(&account)
-                .unwrap_or_else(|error| panic!("listing encode failed: {error}")),
-        )
-        .unwrap_or_else(|error| panic!("listing write failed: {error}"));
-    }
-    let path = root.join("grapt.jsonc");
-    let mut config: serde_json::Value = serde_json::from_slice(
-        &fs::read(&path).unwrap_or_else(|error| panic!("config read failed: {error}")),
-    )
-    .unwrap_or_else(|error| panic!("config decode failed: {error}"));
-    place_compaction(&mut config, compaction);
-    fs::write(&path, serde_json::to_vec(&config).unwrap_or_default())
-        .unwrap_or_else(|error| panic!("config write failed: {error}"));
+    configure_compaction_journey(compaction, window, &root);
     // Every read the scripts ask for has its file, and is approved in order.
     let reads: Vec<(&str, &str)> = scripts
         .iter()
@@ -178,6 +153,60 @@ fn journey_with_guidance(
     let history = history.to_string();
     child.stop_after_witness(&root);
     drop(child);
+    let DurableCompactions {
+        history,
+        tool_events,
+        froms,
+        compactions,
+    } = read_durable_compactions(&root, history);
+    let bodies = locked(&provider.bodies).clone();
+    process_fixture::cleanup(&root);
+    Journey {
+        bodies,
+        tool_events,
+        compactions,
+        froms,
+        history,
+        observed_calls,
+    }
+}
+
+fn configure_compaction_journey(compaction: serde_json::Value, window: Option<u64>, root: &Path) {
+    if let Some(window) = window {
+        prepare_model_inventory(root, window);
+        // The ceiling is taken from the admitted window, rather than a
+        // listing's default 95 percent allowance.
+        let listing = root.join("account-models.json");
+        let mut account: serde_json::Value = serde_json::from_slice(
+            &fs::read(&listing).unwrap_or_else(|error| panic!("listing read failed: {error}")),
+        )
+        .unwrap_or_else(|error| panic!("listing decode failed: {error}"));
+        account["models"][0]["effective_context_window_percent"] = 100.into();
+        fs::write(
+            listing,
+            serde_json::to_vec(&account)
+                .unwrap_or_else(|error| panic!("listing encode failed: {error}")),
+        )
+        .unwrap_or_else(|error| panic!("listing write failed: {error}"));
+    }
+    let path = root.join("grapt.jsonc");
+    let mut config: serde_json::Value = serde_json::from_slice(
+        &fs::read(&path).unwrap_or_else(|error| panic!("config read failed: {error}")),
+    )
+    .unwrap_or_else(|error| panic!("config decode failed: {error}"));
+    place_compaction(&mut config, compaction);
+    fs::write(&path, serde_json::to_vec(&config).unwrap_or_default())
+        .unwrap_or_else(|error| panic!("config write failed: {error}"));
+}
+
+struct DurableCompactions {
+    history: String,
+    tool_events: Vec<String>,
+    froms: Vec<u64>,
+    compactions: Vec<(String, serde_json::Value)>,
+}
+
+fn read_durable_compactions(root: &Path, history: String) -> DurableCompactions {
     let db = rusqlite::Connection::open_with_flags(
         root.join("database.sqlite3"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -225,15 +254,11 @@ fn journey_with_guidance(
             (kind, selection["serverSide"].clone())
         })
         .collect();
-    let bodies = locked(&provider.bodies).clone();
-    process_fixture::cleanup(&root);
-    Journey {
-        bodies,
-        tool_events,
-        compactions,
-        froms,
+    DurableCompactions {
         history,
-        observed_calls,
+        tool_events,
+        froms,
+        compactions,
     }
 }
 

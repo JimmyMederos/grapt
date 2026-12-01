@@ -221,7 +221,6 @@ fn failed_body_preserves_last_error_and_valid_empty_body_reports_saved() {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn opt_in_saves_only_last_masked_error_and_survives_product_teardown() {
     let _journey = process_journey_custody();
     for enabled in [false, true] {
@@ -252,86 +251,100 @@ fn opt_in_saves_only_last_masked_error_and_survives_product_teardown() {
         let address = await_ready(&root, &mut child);
         let session = create(address);
         let path = root.join("logs/provider-error.txt");
-        for (index, expected) in ["first vendor body", "second vendor body"]
-            .iter()
-            .enumerate()
-        {
-            let body = serde_json::json!({"id":format!("msg_error_text_{index}"), "text":"Say hello.", "delivery":"queue", "resume":true});
-            json(
-                address,
-                "POST",
-                &format!("/api/session/{session}/prompt"),
-                &body.to_string(),
-            );
-            permission_residuals::wait_session_idle(address, &session);
-            let history = json(
-                address,
-                "GET",
-                &format!("/api/session/{session}/message?order=asc&limit=50"),
-                "",
-            );
-            let events = history.to_string();
-            assert_no_vendor_rows(&root, &["provider-secret", "sk-other-secret"]);
-            let notices = provider_notices(&history);
-            // A notice is the opt-in file's own record. With the opt-in off the
-            // run records none — the failure row carries the cause instead —
-            // so the count follows the flag rather than always counting.
-            assert_eq!(
-                notices.len(),
-                if enabled { index + 1 } else { 0 },
-                "notices follow the opt-in: {history}"
-            );
-            assert!(!events.contains("provider-secret") && !events.contains("sk-other-secret"));
-            // The failure detail states the masked reason with or without the flag.
-            let detail = wait_saved(
-                &root.join("product-stderr-0.log"),
-                &format!("HTTP 400: {expected}"),
-            );
-            assert!(!detail.contains("provider-secret") && !detail.contains("sk-other-secret"));
-            if enabled {
-                assert!(
-                    events.contains("provider-error.txt"),
-                    "missing file-path hint: {events}"
-                );
-                let saved = wait_saved(&path, expected);
-                assert!(
-                    saved.len() <= 512
-                        && !saved.contains("provider-secret")
-                        && !saved.contains("sk-other-secret")
-                );
-                if index == 1 {
-                    assert!(!saved.contains("first vendor body"));
-                }
-            } else {
-                // The row shows the cause by default and never advertises the
-                // setting; nothing is written to a file that is not opted in.
-                assert!(
-                    !events.contains("provider_error_text=true"),
-                    "the failure row must not carry the opt-in hint: {events}"
-                );
-                assert!(!path.exists());
-            }
-        }
+        assert_consecutive_provider_errors(enabled, &root, address, session, &path);
         child.stop_after_witness(&root);
         drop(child);
-        if enabled {
-            let saved = fs::read_to_string(&path)
-                .unwrap_or_else(|e| panic!("record lost after teardown: {e}"));
-            assert!(saved.contains("second vendor body") && !saved.contains("provider-secret"));
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                assert_eq!(
-                    fs::metadata(&path)
-                        .unwrap_or_else(|e| panic!("{e}"))
-                        .permissions()
-                        .mode()
-                        & 0o777,
-                    0o600
-                );
-            }
-        }
+        assert_provider_error_after_teardown(enabled, path);
         process_fixture::cleanup(&root);
+    }
+}
+
+fn assert_consecutive_provider_errors(
+    enabled: bool,
+    root: &Path,
+    address: SocketAddr,
+    session: String,
+    path: &Path,
+) {
+    for (index, expected) in ["first vendor body", "second vendor body"]
+        .iter()
+        .enumerate()
+    {
+        let body = serde_json::json!({"id":format!("msg_error_text_{index}"), "text":"Say hello.", "delivery":"queue", "resume":true});
+        json(
+            address,
+            "POST",
+            &format!("/api/session/{session}/prompt"),
+            &body.to_string(),
+        );
+        permission_residuals::wait_session_idle(address, &session);
+        let history = json(
+            address,
+            "GET",
+            &format!("/api/session/{session}/message?order=asc&limit=50"),
+            "",
+        );
+        let events = history.to_string();
+        assert_no_vendor_rows(root, &["provider-secret", "sk-other-secret"]);
+        let notices = provider_notices(&history);
+        // A notice is the opt-in file's own record. With the opt-in off the
+        // run records none — the failure row carries the cause instead —
+        // so the count follows the flag rather than always counting.
+        assert_eq!(
+            notices.len(),
+            if enabled { index + 1 } else { 0 },
+            "notices follow the opt-in: {history}"
+        );
+        assert!(!events.contains("provider-secret") && !events.contains("sk-other-secret"));
+        // The failure detail states the masked reason with or without the flag.
+        let detail = wait_saved(
+            &root.join("product-stderr-0.log"),
+            &format!("HTTP 400: {expected}"),
+        );
+        assert!(!detail.contains("provider-secret") && !detail.contains("sk-other-secret"));
+        if enabled {
+            assert!(
+                events.contains("provider-error.txt"),
+                "missing file-path hint: {events}"
+            );
+            let saved = wait_saved(path, expected);
+            assert!(
+                saved.len() <= 512
+                    && !saved.contains("provider-secret")
+                    && !saved.contains("sk-other-secret")
+            );
+            if index == 1 {
+                assert!(!saved.contains("first vendor body"));
+            }
+        } else {
+            // The row shows the cause by default and never advertises the
+            // setting; nothing is written to a file that is not opted in.
+            assert!(
+                !events.contains("provider_error_text=true"),
+                "the failure row must not carry the opt-in hint: {events}"
+            );
+            assert!(!path.exists());
+        }
+    }
+}
+
+fn assert_provider_error_after_teardown(enabled: bool, path: PathBuf) {
+    if enabled {
+        let saved =
+            fs::read_to_string(&path).unwrap_or_else(|e| panic!("record lost after teardown: {e}"));
+        assert!(saved.contains("second vendor body") && !saved.contains("provider-secret"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path)
+                    .unwrap_or_else(|e| panic!("{e}"))
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
     }
 }
 

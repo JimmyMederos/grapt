@@ -3,7 +3,6 @@ use super::*;
 
 #[cfg(target_os = "linux")]
 #[test]
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 fn contained_ctrl_c_preserves_the_command_handler_and_exit_status(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
@@ -78,63 +77,8 @@ fn contained_ctrl_c_preserves_the_command_handler_and_exit_status(
         );
         wait_calls(&provider.calls, 2);
         permission_residuals::wait_session_idle(address, &session);
-        // Check native startup before the fixture needs an operation to interrupt.
-        // A refused launch must name its receipt, not become a provider parse panic.
-        {
-            let bodies = locked(&provider.bodies);
-            let continued: serde_json::Value =
-                serde_json::from_str(bodies.last().ok_or("startup continuation absent")?)?;
-            let raw = continued["input"]
-                .as_array()
-                .ok_or("startup continuation input absent")?
-                .iter()
-                .find(|item| {
-                    item["type"] == "function_call_output"
-                        && item["call_id"] == "call_contained_start"
-                })
-                .and_then(|item| item["output"].as_str())
-                .ok_or("contained startup outcome absent")?;
-            let initial: serde_json::Value = serde_json::from_str(raw)
-                .map_err(|_| format!("Contained command refused before interruption: {raw}"))?;
-            assert!(
-                initial["ran"] == true
-                    && initial["enforcement"]["kind"] == "platform_sandbox"
-                    && initial["enforcement"]["backend"] == "bwrap",
-                "Contained command refused before interruption: {raw}"
-            );
-        }
-        json(
-            address,
-            "POST",
-            &format!("/api/session/{session}/prompt"),
-            r#"{"text":"Interrupt the same contained command"}"#,
-        );
-        wait_calls(&provider.calls, 4);
-        permission_residuals::wait_session_idle(address, &session);
-        let bodies = locked(&provider.bodies);
-        let continued: serde_json::Value =
-            serde_json::from_str(bodies.last().ok_or("continuation absent")?)?;
-        let raw = continued["input"]
-            .as_array()
-            .ok_or("continuation input absent")?
-            .iter()
-            .find(|item| {
-                item["type"] == "function_call_output"
-                    && item["call_id"] == "call_contained_interrupt"
-            })
-            .and_then(|item| item["output"].as_str())
-            .ok_or("interrupt outcome absent")?;
-        let outcome: serde_json::Value = serde_json::from_str(raw)?;
-        assert_eq!(outcome["exit_code"], 23, "{outcome}");
-        assert!(
-            outcome["output"]
-                .as_str()
-                .is_some_and(|text| text.contains("SIGINT_CAUGHT")),
-            "{outcome}"
-        );
-        assert_eq!(outcome["enforcement"]["backend"], "bwrap", "{outcome}");
-        assert_eq!(outcome["cleanup"], "complete", "{outcome}");
-        drop(bodies);
+        assert_contained_command_started(&provider)?;
+        assert_contained_command_interrupt_result(&provider, address, session)?;
         child.stop_after_witness(&root);
         drop(child);
         process_fixture::cleanup(&base);
@@ -143,37 +87,79 @@ fn contained_ctrl_c_preserves_the_command_handler_and_exit_status(
 }
 
 #[cfg(target_os = "linux")]
+fn assert_contained_command_started(
+    provider: &ProviderFixture,
+) -> Result<(), Box<dyn std::error::Error>> {
+    {
+        let bodies = locked(&provider.bodies);
+        let continued: serde_json::Value =
+            serde_json::from_str(bodies.last().ok_or("startup continuation absent")?)?;
+        let raw = continued["input"]
+            .as_array()
+            .ok_or("startup continuation input absent")?
+            .iter()
+            .find(|item| {
+                item["type"] == "function_call_output" && item["call_id"] == "call_contained_start"
+            })
+            .and_then(|item| item["output"].as_str())
+            .ok_or("contained startup outcome absent")?;
+        let initial: serde_json::Value = serde_json::from_str(raw)
+            .map_err(|_| format!("Contained command refused before interruption: {raw}"))?;
+        assert!(
+            initial["ran"] == true
+                && initial["enforcement"]["kind"] == "platform_sandbox"
+                && initial["enforcement"]["backend"] == "bwrap",
+            "Contained command refused before interruption: {raw}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn assert_contained_command_interrupt_result(
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session: String,
+) -> Result<(), Box<dyn std::error::Error>> {
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"text":"Interrupt the same contained command"}"#,
+    );
+    wait_calls(&provider.calls, 4);
+    permission_residuals::wait_session_idle(address, &session);
+    let bodies = locked(&provider.bodies);
+    let continued: serde_json::Value =
+        serde_json::from_str(bodies.last().ok_or("continuation absent")?)?;
+    let raw = continued["input"]
+        .as_array()
+        .ok_or("continuation input absent")?
+        .iter()
+        .find(|item| {
+            item["type"] == "function_call_output" && item["call_id"] == "call_contained_interrupt"
+        })
+        .and_then(|item| item["output"].as_str())
+        .ok_or("interrupt outcome absent")?;
+    let outcome: serde_json::Value = serde_json::from_str(raw)?;
+    assert_eq!(outcome["exit_code"], 23, "{outcome}");
+    assert!(
+        outcome["output"]
+            .as_str()
+            .is_some_and(|text| text.contains("SIGINT_CAUGHT")),
+        "{outcome}"
+    );
+    assert_eq!(outcome["enforcement"]["backend"], "bwrap", "{outcome}");
+    assert_eq!(outcome["cleanup"], "complete", "{outcome}");
+    drop(bodies);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 #[test]
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 fn exact_write_consent_retries_inside_containment_and_revokes_each_scope(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
-    let next_ask = |address, session: &str| -> Result<serde_json::Value, String> {
-        let mut ask = None;
-        let observed = permission_residuals::wait_until(
-            Duration::from_secs(20),
-            Duration::from_millis(20),
-            || {
-                let listed = json(
-                    address,
-                    "GET",
-                    &format!("/api/session/{session}/permission"),
-                    "",
-                );
-                ask = listed["data"]
-                    .as_array()
-                    .and_then(|rows| rows.first())
-                    .cloned();
-                ask.is_some()
-            },
-        );
-        if observed.is_none() {
-            return Err(
-                "A generic bypass silently expanded containment or the grant ask was lost".into(),
-            );
-        }
-        ask.ok_or_else(|| "Sandbox consent request absent".into())
-    };
     for (reply, scope) in [
         ("once", "run"),
         ("session", "session"),
@@ -250,110 +236,185 @@ fn exact_write_consent_retries_inside_containment_and_revokes_each_scope(
             .ok_or("Session identity absent")?
             .to_owned();
         let _approver = approval::Attachment::open(address, &session);
-        json(
+        let list_path = withdraw_unanswered_sandbox_grant(&target, &provider, address, &session)?;
+        let grant = grant_exact_sandbox_write(
+            (reply, scope),
+            &target,
+            &sibling,
+            &provider,
             address,
-            "POST",
-            &format!("/api/session/{session}/prompt"),
-            r#"{"text":"Request access, then withdraw it while approval is pending"}"#,
-        );
-        let old = next_ask(address, &session)?;
-        let list_path = format!("/api/session/{session}/sandbox-grants");
-        let withdrawn = json(
-            address,
-            "POST",
-            &format!("{list_path}/revoke"),
-            &serde_json::json!({"scope":"session","resource":target}).to_string(),
-        );
-        assert_eq!(withdrawn["state"], "complete", "{withdrawn}");
-        wait_calls(&provider.calls, 2);
-        permission_residuals::wait_session_idle(address, &session);
-        let permission = old["id"].as_str().ok_or("Old permission identity absent")?;
-        let (late_status, _) = request(
-            address,
-            "POST",
-            &format!("/api/session/{session}/permission/{permission}/reply"),
-            r#"{"reply":"always"}"#,
-        );
-        assert_eq!(
-            late_status, 409,
-            "A withdrawn pending ask must refuse a conflicting late approval"
-        );
-        assert_eq!(fs::read_to_string(&target)?, "original");
-        json(
-            address,
-            "POST",
-            &format!("/api/session/{session}/prompt"),
-            r#"{"text":"Request fresh consent for the exact contained retry"}"#,
-        );
-        let ask = next_ask(address, &session)?;
-        assert_eq!(
-            fs::read_to_string(&target)?,
-            "original",
-            "Effect ran before consent"
-        );
-        assert_eq!(
-            ask["save"],
-            serde_json::json!([target]),
-            "Remembered consent widened beyond the target"
-        );
-        let permission = ask["id"].as_str().ok_or("Permission identity absent")?;
-        let (status, _) = request(
-            address,
-            "POST",
-            &format!("/api/session/{session}/permission/{permission}/reply"),
-            &serde_json::json!({"reply":reply}).to_string(),
-        );
-        assert_eq!(status, 204);
-        wait_calls(&provider.calls, 4);
-        permission_residuals::wait_session_idle(address, &session);
-        assert_eq!(fs::read_to_string(&target)?, "ALLOWED");
-        assert_eq!(fs::read_to_string(&sibling)?, "sibling-original");
-        let inventory = json(address, "GET", &list_path, "");
-        let grant = inventory["data"]
-            .as_array()
-            .and_then(|rows| rows.iter().find(|row| row["scope"] == scope))
-            .ok_or("Grant scope absent")?;
-        assert_eq!(grant["resource"], target.to_string_lossy().as_ref());
-        let revoked = json(
-            address,
-            "POST",
-            &format!("{list_path}/revoke"),
-            &grant.to_string(),
-        );
-        assert_eq!(revoked["state"], "complete", "{revoked}");
-        assert!(json(address, "GET", &list_path, "")["data"]
-            .as_array()
-            .is_some_and(Vec::is_empty));
-        json(
-            address,
-            "POST",
-            &format!("/api/session/{session}/prompt"),
-            r#"{"text":"Poll the existing command after revocation"}"#,
-        );
-        wait_calls(&provider.calls, 6);
-        permission_residuals::wait_session_idle(address, &session);
-        let bodies = locked(&provider.bodies);
-        let continued: serde_json::Value =
-            serde_json::from_str(bodies.last().ok_or("Poll continuation absent")?)?;
-        let output = continued["input"]
-            .as_array()
-            .ok_or("Poll input absent")?
-            .iter()
-            .find(|row| {
-                row["type"] == "function_call_output" && row["call_id"] == "call_revoked_poll"
-            })
-            .and_then(|row| row["output"].as_str())
-            .ok_or("Poll output absent")?;
-        let output: serde_json::Value = serde_json::from_str(output)?;
-        assert_eq!(output["status"], "cancelled", "{output}");
-        assert_eq!(output["cleanup"], "complete", "{output}");
-        assert_eq!(output["enforcement"]["backend"], "bwrap", "{output}");
-        assert_eq!(fs::read_to_string(&sibling)?, "sibling-original");
-        drop(bodies);
+            &session,
+            &list_path,
+        )?;
+        assert_revoked_sandbox_grant_denies_write(
+            sibling, &provider, address, session, list_path, &grant,
+        )?;
         child.stop_after_witness(&service);
         drop(child);
         process_fixture::cleanup(&base);
     }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn next_sandbox_ask(address: SocketAddr, session: &str) -> Result<serde_json::Value, String> {
+    let mut ask = None;
+    let observed = permission_residuals::wait_until(
+        Duration::from_secs(20),
+        Duration::from_millis(20),
+        || {
+            let listed = json(
+                address,
+                "GET",
+                &format!("/api/session/{session}/permission"),
+                "",
+            );
+            ask = listed["data"]
+                .as_array()
+                .and_then(|rows| rows.first())
+                .cloned();
+            ask.is_some()
+        },
+    );
+    if observed.is_none() {
+        return Err(
+            "A generic bypass silently expanded containment or the grant ask was lost".into(),
+        );
+    }
+    ask.ok_or_else(|| "Sandbox consent request absent".into())
+}
+
+#[cfg(target_os = "linux")]
+fn withdraw_unanswered_sandbox_grant(
+    target: &Path,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"text":"Request access, then withdraw it while approval is pending"}"#,
+    );
+    let old = next_sandbox_ask(address, session)?;
+    let list_path = format!("/api/session/{session}/sandbox-grants");
+    let withdrawn = json(
+        address,
+        "POST",
+        &format!("{list_path}/revoke"),
+        &serde_json::json!({"scope":"session","resource":target}).to_string(),
+    );
+    assert_eq!(withdrawn["state"], "complete", "{withdrawn}");
+    wait_calls(&provider.calls, 2);
+    permission_residuals::wait_session_idle(address, session);
+    let permission = old["id"].as_str().ok_or("Old permission identity absent")?;
+    let (late_status, _) = request(
+        address,
+        "POST",
+        &format!("/api/session/{session}/permission/{permission}/reply"),
+        r#"{"reply":"always"}"#,
+    );
+    assert_eq!(
+        late_status, 409,
+        "A withdrawn pending ask must refuse a conflicting late approval"
+    );
+    assert_eq!(fs::read_to_string(target)?, "original");
+    Ok(list_path)
+}
+
+#[cfg(target_os = "linux")]
+fn grant_exact_sandbox_write(
+    decision: (&str, &str),
+    target: &Path,
+    sibling: &Path,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session: &str,
+    list_path: &str,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let (reply, scope) = decision;
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"text":"Request fresh consent for the exact contained retry"}"#,
+    );
+    let ask = next_sandbox_ask(address, session)?;
+    assert_eq!(
+        fs::read_to_string(target)?,
+        "original",
+        "Effect ran before consent"
+    );
+    assert_eq!(
+        ask["save"],
+        serde_json::json!([target]),
+        "Remembered consent widened beyond the target"
+    );
+    let permission = ask["id"].as_str().ok_or("Permission identity absent")?;
+    let (status, _) = request(
+        address,
+        "POST",
+        &format!("/api/session/{session}/permission/{permission}/reply"),
+        &serde_json::json!({"reply":reply}).to_string(),
+    );
+    assert_eq!(status, 204);
+    wait_calls(&provider.calls, 4);
+    permission_residuals::wait_session_idle(address, session);
+    assert_eq!(fs::read_to_string(target)?, "ALLOWED");
+    assert_eq!(fs::read_to_string(sibling)?, "sibling-original");
+    let inventory = json(address, "GET", list_path, "");
+    let grant = inventory["data"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["scope"] == scope))
+        .ok_or("Grant scope absent")?;
+    assert_eq!(grant["resource"], target.to_string_lossy().as_ref());
+    Ok(grant.clone())
+}
+
+#[cfg(target_os = "linux")]
+fn assert_revoked_sandbox_grant_denies_write(
+    sibling: PathBuf,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session: String,
+    list_path: String,
+    grant: &serde_json::Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let revoked = json(
+        address,
+        "POST",
+        &format!("{list_path}/revoke"),
+        &grant.to_string(),
+    );
+    assert_eq!(revoked["state"], "complete", "{revoked}");
+    assert!(json(address, "GET", &list_path, "")["data"]
+        .as_array()
+        .is_some_and(Vec::is_empty));
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"text":"Poll the existing command after revocation"}"#,
+    );
+    wait_calls(&provider.calls, 6);
+    permission_residuals::wait_session_idle(address, &session);
+    let bodies = locked(&provider.bodies);
+    let continued: serde_json::Value =
+        serde_json::from_str(bodies.last().ok_or("Poll continuation absent")?)?;
+    let output = continued["input"]
+        .as_array()
+        .ok_or("Poll input absent")?
+        .iter()
+        .find(|row| row["type"] == "function_call_output" && row["call_id"] == "call_revoked_poll")
+        .and_then(|row| row["output"].as_str())
+        .ok_or("Poll output absent")?;
+    let output: serde_json::Value = serde_json::from_str(output)?;
+    assert_eq!(output["status"], "cancelled", "{output}");
+    assert_eq!(output["cleanup"], "complete", "{output}");
+    assert_eq!(output["enforcement"]["backend"], "bwrap", "{output}");
+    assert_eq!(fs::read_to_string(&sibling)?, "sibling-original");
+    drop(bodies);
     Ok(())
 }
 

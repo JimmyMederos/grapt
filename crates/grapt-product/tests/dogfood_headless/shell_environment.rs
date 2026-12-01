@@ -95,7 +95,6 @@ fn a_launcher_identity_never_reaches_embedded_shell_pipe_or_pty(
 
 #[test]
 #[ignore = "requires an explicit native repository with a reachable origin; run with --ignored"]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn native_shell_environment_resolves_cargo_and_remote_git() -> Result<(), Box<dyn std::error::Error>>
 {
     let _journey = process_journey_custody();
@@ -164,6 +163,16 @@ fn native_shell_environment_resolves_cargo_and_remote_git() -> Result<(), Box<dy
         &["call_native_shell", "call_native_pipe", "call_native_pty"],
     );
     permission_residuals::wait_session_idle(address, &session);
+    assert_native_shell_requests(&provider)?;
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&root);
+    Ok(())
+}
+
+fn assert_native_shell_requests(
+    provider: &ProviderFixture,
+) -> Result<(), Box<dyn std::error::Error>> {
     let bodies = locked(&provider.bodies).clone();
     assert_eq!(
         bodies.len(),
@@ -205,8 +214,5 @@ fn native_shell_environment_resolves_cargo_and_remote_git() -> Result<(), Box<dy
             "{call}: cargo resolved from parent PATH; git ls-remote origin returned refs; exit 0"
         );
     }
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
     Ok(())
 }

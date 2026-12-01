@@ -129,8 +129,6 @@ fn exec_arguments() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn pty_handle_survives_compaction_and_client_reopen_without_relaunch_or_input_replay(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
@@ -167,6 +165,39 @@ fn pty_handle_survives_compaction_and_client_reopen_without_relaunch_or_input_re
         "launch\n"
     );
 
+    assert_terminal_survives_compaction_and_reopen(
+        &root, &workspace, &provider, address, &session,
+    )?;
+
+    assert_foreign_terminal_access_is_rejected(
+        &root, &workspace, &provider, address, &session, &operation,
+    )?;
+    let (observed, cursor) = assert_reopened_terminal_accepts_input_once(
+        &root, &workspace, &provider, address, &session, &operation,
+    )?;
+
+    assert_reopened_terminal_interrupt_and_cleanup(
+        &root,
+        workspace,
+        &provider,
+        address,
+        session,
+        operation,
+        (observed, cursor),
+    )?;
+    service.stop_after_witness(&root);
+    drop(service);
+    process_fixture::cleanup(&root);
+    Ok(())
+}
+
+fn assert_terminal_survives_compaction_and_reopen(
+    root: &Path,
+    workspace: &Path,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     provider.append(vec![
         Script::SuccessText(
             "## Objective\n- poll the existing PTY handle, send one marker, then interrupt it",
@@ -182,7 +213,7 @@ fn pty_handle_survives_compaction_and_client_reopen_without_relaunch_or_input_re
         )
         .0
     ));
-    run_prompt(&root, address, &session, "msg_tc_compact");
+    run_prompt(root, address, session, "msg_tc_compact");
     let history_path = format!("/api/session/{session}/message?order=asc&limit=200");
     let history = json(address, "GET", &history_path, "");
     assert_eq!(
@@ -197,7 +228,7 @@ fn pty_handle_survives_compaction_and_client_reopen_without_relaunch_or_input_re
     let before_reopen = provider.calls.load(Ordering::SeqCst);
     for _ in 0..2 {
         let attached = cli_continuity::cli(
-            &root,
+            root,
             &[
                 "attach",
                 "--service",
@@ -225,15 +256,25 @@ fn pty_handle_survives_compaction_and_client_reopen_without_relaunch_or_input_re
         "launch\n",
         "reopen relaunched the process"
     );
+    Ok(())
+}
 
+fn assert_foreign_terminal_access_is_rejected(
+    root: &Path,
+    workspace: &Path,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session: &str,
+    operation: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let foreign = create(address);
     for (owner, call, handle) in [
-        (&foreign, "call_tc_foreign", operation.as_str()),
-        (&session, "call_tc_invalid", "op_missing_terminal"),
+        (foreign.as_str(), "call_tc_foreign", operation),
+        (session, "call_tc_invalid", "op_missing_terminal"),
     ] {
         let refused = tool(
-            &root,
-            &provider,
+            root,
+            provider,
             address,
             owner,
             call,
@@ -249,32 +290,41 @@ fn pty_handle_survives_compaction_and_client_reopen_without_relaunch_or_input_re
         !workspace.join("markers.txt").exists(),
         "foreign input reached the child"
     );
+    Ok(())
+}
+
+fn assert_reopened_terminal_accepts_input_once(
+    root: &Path,
+    workspace: &Path,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session: &str,
+    operation: &str,
+) -> Result<(String, u64), Box<dyn std::error::Error>> {
     let polled = tool(
-        &root,
-        &provider,
+        root,
+        provider,
         address,
-        &session,
+        session,
         "call_tc_poll",
         "write_stdin",
-        stdin(&operation, "", Some(0)),
+        stdin(operation, "", Some(0)),
     )?;
-    let (_, mut observed, mut cursor) = page(&polled, &operation)?;
-    // ConPTY includes terminal setup/title sequences in its raw output. Keep
-    // those bytes and their cursors; find the child marker across bounded pages.
+    let (_, mut observed, mut cursor) = page(&polled, operation)?;
     for call in ["call_tc_ready_1", "call_tc_ready_2", "call_tc_ready_3"] {
         if observed.contains("PTY-READY\n") {
             break;
         }
         let raw = tool(
-            &root,
-            &provider,
+            root,
+            provider,
             address,
-            &session,
+            session,
             call,
             "write_stdin",
-            stdin(&operation, "", Some(cursor)),
+            stdin(operation, "", Some(cursor)),
         )?;
-        let (_, output, next) = page(&raw, &operation)?;
+        let (_, output, next) = page(&raw, operation)?;
         observed.push_str(&output);
         cursor = next;
     }
@@ -283,15 +333,15 @@ fn pty_handle_survives_compaction_and_client_reopen_without_relaunch_or_input_re
         "missing readiness: {observed}"
     );
     let written = tool(
-        &root,
-        &provider,
+        root,
+        provider,
         address,
-        &session,
+        session,
         "call_tc_marker",
         "write_stdin",
-        stdin(&operation, "MATCHED-MARKER\n", Some(cursor)),
+        stdin(operation, "MATCHED-MARKER\n", Some(cursor)),
     )?;
-    let (_, output, next) = page(&written, &operation)?;
+    let (_, output, next) = page(&written, operation)?;
     observed.push_str(&output);
     cursor = next;
     for call in ["call_tc_ack_1", "call_tc_ack_2", "call_tc_ack_3"] {
@@ -299,15 +349,15 @@ fn pty_handle_survives_compaction_and_client_reopen_without_relaunch_or_input_re
             break;
         }
         let raw = tool(
-            &root,
-            &provider,
+            root,
+            provider,
             address,
-            &session,
+            session,
             call,
             "write_stdin",
-            stdin(&operation, "", Some(cursor)),
+            stdin(operation, "", Some(cursor)),
         )?;
-        let (_, output, next) = page(&raw, &operation)?;
+        let (_, output, next) = page(&raw, operation)?;
         observed.push_str(&output);
         cursor = next;
     }
@@ -321,10 +371,22 @@ fn pty_handle_survives_compaction_and_client_reopen_without_relaunch_or_input_re
         fs::read_to_string(workspace.join("markers.txt"))?,
         "MATCHED-MARKER\n"
     );
+    Ok((observed, cursor))
+}
 
+fn assert_reopened_terminal_interrupt_and_cleanup(
+    root: &Path,
+    workspace: PathBuf,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session: String,
+    operation: String,
+    output_position: (String, u64),
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut observed, mut cursor) = output_position;
     let interrupted = tool(
-        &root,
-        &provider,
+        root,
+        provider,
         address,
         &session,
         "call_tc_interrupt",
@@ -339,8 +401,8 @@ fn pty_handle_survives_compaction_and_client_reopen_without_relaunch_or_input_re
             break;
         }
         let raw = tool(
-            &root,
-            &provider,
+            root,
+            provider,
             address,
             &session,
             call,
@@ -372,8 +434,5 @@ fn pty_handle_survives_compaction_and_client_reopen_without_relaunch_or_input_re
         "MATCHED-MARKER\n"
     );
     assert_eq!(observed.matches("ACK:MATCHED-MARKER").count(), 1);
-    service.stop_after_witness(&root);
-    drop(service);
-    process_fixture::cleanup(&root);
     Ok(())
 }

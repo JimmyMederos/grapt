@@ -182,7 +182,6 @@ fn a_missing_phase_cleans_up_the_real_acp_and_product_pair() {
 }
 
 #[cfg(unix)]
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 fn acp_terminal_case(missing_phase: bool) {
     use super::acp_process::{now, AcpObserved, AcpProcess, ACP_FRAMES};
     let _journey = process_journey_custody();
@@ -209,23 +208,7 @@ fn acp_terminal_case(missing_phase: bool) {
     let mut acp = AcpProcess::start(&root, provider.address, ACP_FRAMES);
     let deadline = now() + Duration::from_secs(if missing_phase { 15 } else { 60 });
     let mut observed = AcpObserved::default();
-    acp.request(
-        1,
-        "initialize",
-        serde_json::json!({"protocolVersion":1,"clientCapabilities":{}}),
-        deadline,
-        &mut observed,
-    )
-    .unwrap_or_else(|error| panic!("ACP initialize: {error}"));
-    let session = acp
-        .request(
-            2,
-            "session/new",
-            serde_json::json!({"cwd":root,"mcpServers":[]}),
-            deadline,
-            &mut observed,
-        )
-        .unwrap_or_else(|error| panic!("ACP new: {error}"));
+    let session = open_acp_session(&mut acp, &root, deadline, &mut observed);
     let b = session["sessionId"]
         .as_str()
         .unwrap_or_else(|| panic!("ACP session missing"))
@@ -242,51 +225,14 @@ fn acp_terminal_case(missing_phase: bool) {
         .unwrap_or_else(|| panic!("ACP endpoint missing"));
     let a = create(address);
     let (sent, received) = std::sync::mpsc::sync_channel(4);
-    let cancellation = Arc::clone(&provider.stop);
-    let mut controller = terminal_coordination::Worker::spawn(
-        "ACP controller",
-        Arc::clone(&provider.stop),
-        move || {
-            if missing_phase {
-                return Ok(());
-            }
-            let before = live_text(
-                &received,
-                &cancellation,
-                Duration::from_secs(15),
-                "before A",
-            )?;
-            if before != "before A; " {
-                return Err(format!("SSE ACP first live delta: {before}"));
-            }
-            let (mut events, mut bytes) = event_stream(address);
-            json(
-                address,
-                "POST",
-                &format!("/api/session/{a}/prompt"),
-                r#"{"id":"msg_acp_unrelated_a","text":"finish A","delivery":"queue","resume":true}"#,
-            );
-            through_terminal(&mut events, &mut bytes, &a, &cancellation)?;
-            let active = json(address, "GET", "/api/session/active", "");
-            assert!(
-                active["data"].get(&b).is_some(),
-                "ACP B was no longer running"
-            );
-            // Let an erroneous rebind finish before B's next text is published.
-            thread::sleep(Duration::from_millis(200));
-            advance.release();
-            let after = live_text(&received, &cancellation, Duration::from_secs(5), "after A");
-            // Release even when the second live delta was suppressed, so a red
-            // witness still finishes and cleans up the real ACP/product pair.
-            finish.release();
-            if after.as_deref() == Ok("after A; ") {
-                Ok(())
-            } else {
-                Err(format!(
-                    "unrelated terminal suppressed ACP live text until its own terminal: {after:?}"
-                ))
-            }
-        },
+    let mut controller = start_acp_terminal_controller(
+        missing_phase,
+        (advance, finish),
+        &provider.stop,
+        b,
+        address,
+        a,
+        received,
     );
     let response = acp.request_observing(3, "session/prompt",
         serde_json::json!({"sessionId":session["sessionId"],"prompt":[{"type":"text","text":"B streams across A"}]}),
@@ -326,6 +272,94 @@ fn acp_terminal_case(missing_phase: bool) {
     workers.unwrap_or_else(|error| panic!("{error}"));
     let response = response.unwrap_or_else(|error| panic!("ACP terminal response: {error}"));
     assert_eq!(response["stopReason"], "end_turn");
+    assert_acp_answer(&observed);
+}
+
+#[cfg(unix)]
+fn open_acp_session(
+    acp: &mut acp_process::AcpProcess,
+    root: &Path,
+    deadline: std::time::Instant,
+    observed: &mut acp_process::AcpObserved,
+) -> serde_json::Value {
+    acp.request(
+        1,
+        "initialize",
+        serde_json::json!({"protocolVersion":1,"clientCapabilities":{}}),
+        deadline,
+        observed,
+    )
+    .unwrap_or_else(|error| panic!("ACP initialize: {error}"));
+    acp.request(
+        2,
+        "session/new",
+        serde_json::json!({"cwd":root,"mcpServers":[]}),
+        deadline,
+        observed,
+    )
+    .unwrap_or_else(|error| panic!("ACP new: {error}"))
+}
+
+#[cfg(unix)]
+fn start_acp_terminal_controller(
+    missing_phase: bool,
+    phases: (
+        Arc<terminal_coordination::Phase>,
+        Arc<terminal_coordination::Phase>,
+    ),
+    stop: &Arc<AtomicBool>,
+    b: String,
+    address: SocketAddr,
+    a: String,
+    received: std::sync::mpsc::Receiver<String>,
+) -> terminal_coordination::Worker {
+    let (advance, finish) = phases;
+    let cancellation = Arc::clone(stop);
+    terminal_coordination::Worker::spawn("ACP controller", Arc::clone(stop), move || {
+        if missing_phase {
+            return Ok(());
+        }
+        let before = live_text(
+            &received,
+            &cancellation,
+            Duration::from_secs(15),
+            "before A",
+        )?;
+        if before != "before A; " {
+            return Err(format!("SSE ACP first live delta: {before}"));
+        }
+        let (mut events, mut bytes) = event_stream(address);
+        json(
+            address,
+            "POST",
+            &format!("/api/session/{a}/prompt"),
+            r#"{"id":"msg_acp_unrelated_a","text":"finish A","delivery":"queue","resume":true}"#,
+        );
+        through_terminal(&mut events, &mut bytes, &a, &cancellation)?;
+        let active = json(address, "GET", "/api/session/active", "");
+        assert!(
+            active["data"].get(&b).is_some(),
+            "ACP B was no longer running"
+        );
+        // Let an erroneous rebind finish before B's next text is published.
+        thread::sleep(Duration::from_millis(200));
+        advance.release();
+        let after = live_text(&received, &cancellation, Duration::from_secs(5), "after A");
+        // Release even when the second live delta was suppressed, so a red
+        // witness still finishes and cleans up the real ACP/product pair.
+        finish.release();
+        if after.as_deref() == Ok("after A; ") {
+            Ok(())
+        } else {
+            Err(format!(
+                "unrelated terminal suppressed ACP live text until its own terminal: {after:?}"
+            ))
+        }
+    })
+}
+
+#[cfg(unix)]
+fn assert_acp_answer(observed: &acp_process::AcpObserved) {
     let answer = observed
         .updates
         .iter()

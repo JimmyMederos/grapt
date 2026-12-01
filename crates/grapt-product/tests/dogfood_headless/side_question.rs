@@ -2,7 +2,6 @@
 use super::*;
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn side_question_copies_context_and_never_saves_a_turn_or_runs_tools() {
     let _journey = process_journey_custody();
     let root = root("side-question");
@@ -47,6 +46,49 @@ fn side_question_copies_context_and_never_saves_a_turn_or_runs_tools() {
     compaction_continuity::approve(address, &session, "call_side_seed");
     wait_calls(&provider.calls, 2);
     permission_residuals::wait_session_idle(address, &session);
+    assert_side_questions_are_ephemeral(&root, &provider, address, &session);
+    prompt("msg_side_continue", "PARENT_FOLLOWUP");
+    wait_calls(&provider.calls, 6);
+    permission_residuals::wait_session_idle(address, &session);
+    let bodies = locked(&provider.bodies);
+    for private in [
+        "EPHEMERAL_SIDE_QUESTION",
+        "EPHEMERAL_SIDE_ANSWER",
+        "REFUSED_SIDE_QUESTION",
+        "EMPTY_SIDE_QUESTION",
+    ] {
+        assert!(
+            !bodies[5].contains(private),
+            "side turn reached the parent continuation"
+        );
+    }
+    drop(bodies);
+    child.stop_after_witness(&root);
+    drop(child);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let restored = json(
+        address,
+        "GET",
+        &format!("/api/session/{session}/message"),
+        "",
+    )
+    .to_string();
+    assert!(restored.contains("PARENT_CONTINUES"));
+    assert!(!restored.contains("EPHEMERAL_SIDE"));
+    child.stop_after_witness(&root);
+    drop(child);
+
+    assert_anthropic_side_question(&root);
+    let _ = fs::remove_dir_all(root);
+}
+
+fn assert_side_questions_are_ephemeral(
+    root: &Path,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session: &str,
+) {
     let history = || {
         json(
             address,
@@ -57,7 +99,7 @@ fn side_question_copies_context_and_never_saves_a_turn_or_runs_tools() {
     };
     let before = history();
     let sessions = json(address, "GET", "/api/session", "");
-    let question = "/api/session/".to_owned() + &session + "/side";
+    let question = "/api/session/".to_owned() + session + "/side";
     let answer = json(
         address,
         "POST",
@@ -114,45 +156,16 @@ fn side_question_copies_context_and_never_saves_a_turn_or_runs_tools() {
         before,
         "refused side question changed parent history"
     );
-    prompt("msg_side_continue", "PARENT_FOLLOWUP");
-    wait_calls(&provider.calls, 6);
-    permission_residuals::wait_session_idle(address, &session);
-    let bodies = locked(&provider.bodies);
-    for private in [
-        "EPHEMERAL_SIDE_QUESTION",
-        "EPHEMERAL_SIDE_ANSWER",
-        "REFUSED_SIDE_QUESTION",
-        "EMPTY_SIDE_QUESTION",
-    ] {
-        assert!(
-            !bodies[5].contains(private),
-            "side turn reached the parent continuation"
-        );
-    }
-    drop(bodies);
-    child.stop_after_witness(&root);
-    drop(child);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
-    let restored = json(
-        address,
-        "GET",
-        &format!("/api/session/{session}/message"),
-        "",
-    )
-    .to_string();
-    assert!(restored.contains("PARENT_CONTINUES"));
-    assert!(!restored.contains("EPHEMERAL_SIDE"));
-    child.stop_after_witness(&root);
-    drop(child);
+}
 
+fn assert_anthropic_side_question(root: &Path) {
     // This route must also serialize with Anthropic's initial System prefix.
     let provider = ProviderFixture::start(vec![
         context_quality::anthropic_text("ANTHROPIC_PARENT", serde_json::json!({"input_tokens":20})),
         context_quality::anthropic_text("ANTHROPIC_SIDE", serde_json::json!({"input_tokens":30})),
     ]);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
+    let mut child = spawn(root, provider.address);
+    let address = await_ready(root, &mut child);
     let session = create(address);
     context_quality::select_anthropic(address, &session);
     json(
@@ -172,7 +185,6 @@ fn side_question_copies_context_and_never_saves_a_turn_or_runs_tools() {
     );
     assert_eq!(answer["text"], "ANTHROPIC_SIDE");
     assert_eq!(json(address, "GET", &path, ""), before);
-    child.stop_after_witness(&root);
+    child.stop_after_witness(root);
     drop(child);
-    let _ = fs::remove_dir_all(root);
 }

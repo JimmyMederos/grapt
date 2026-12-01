@@ -274,7 +274,6 @@ impl ProviderFixture {
         Self::start_with(scripts, false, true)
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn start_with(scripts: Vec<Script>, tolerate_cuts: bool, supports_compaction: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0")
             .unwrap_or_else(|error| panic!("provider loopback bind failed: {error}"));
@@ -284,289 +283,390 @@ impl ProviderFixture {
         let address = listener
             .local_addr()
             .unwrap_or_else(|error| panic!("provider address failed: {error}"));
-        let calls = Arc::new(AtomicUsize::new(0));
-        let heads = Arc::new(Mutex::new(Vec::new()));
-        let bodies = Arc::new(Mutex::new(Vec::new()));
-        let stop = Arc::new(AtomicBool::new(false));
-        let queue = Arc::new(Mutex::new(VecDeque::from(scripts)));
-        let unsupported_compactions = Arc::new(Mutex::new(Vec::new()));
-        let thread_unsupported = Arc::clone(&unsupported_compactions);
-        let thread_calls = Arc::clone(&calls);
-        let thread_heads = Arc::clone(&heads);
-        let thread_bodies = Arc::clone(&bodies);
-        let thread_stop = Arc::clone(&stop);
-        let thread_queue = Arc::clone(&queue);
-        let terminal_workers = Arc::new(Mutex::new(Vec::new()));
-        let owned_workers = Arc::clone(&terminal_workers);
-        let refused = Arc::new(Mutex::new(Vec::new()));
-        let truncated = Arc::new(Mutex::new(Vec::new()));
-        let thread_truncated = Arc::clone(&truncated);
-        let thread_refused = Arc::clone(&refused);
-        let handle = thread::spawn(move || {
-            while !thread_stop.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        stream.set_nonblocking(false).unwrap_or_else(|error| {
-                            panic!("provider stream blocking mode failed: {error}")
-                        });
-                        let (head, body) = match read_provider_request(&mut stream) {
-                            Ok(request) => request,
-                            Err(error) if tolerate_cuts && error.is_truncation() => {
-                                locked(&thread_truncated).push(error.to_string());
-                                continue;
-                            }
-                            Err(error) => {
-                                let mut failures = locked(&thread_refused);
-                                assert!(failures.len() < 16, "provider request refusal bound");
-                                failures.push(error.to_string());
-                                drop(failures);
-                                // A parser refusal is not a transport outage. Give the
-                                // real client a terminal HTTP status instead of killing
-                                // the listener and inducing its normal transport retry.
-                                // The retained refusal still fails fixture Drop unless
-                                // a negative witness explicitly consumes it.
-                                if stream
-                                    .set_write_timeout(Some(Duration::from_secs(1)))
-                                    .is_ok()
-                                {
-                                    let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                                }
-                                continue;
-                            }
-                        };
-                        if !supports_compaction && body.contains("\"compaction_trigger\"") {
-                            let mut refusals = locked(&thread_unsupported);
-                            assert!(refusals.len() < 64, "unsupported compaction bound");
-                            refusals.push(body);
-                            respond(&mut stream, 400, "unsupported compaction");
-                            continue;
-                        }
-                        thread_calls.fetch_add(1, Ordering::SeqCst);
-                        locked(&thread_heads).push(head);
-                        let script = locked(&thread_queue).pop_front();
-                        let script = match script {
-                            Some(Script::ForRequest(select)) => Some(select(&body)),
-                            other => other,
-                        };
-                        locked(&thread_bodies).push(body);
-                        match script {
-                            Some(Script::ForRequest(_)) => panic!("provider selectors cannot nest"),
-                            Some(Script::Success) => respond(&mut stream, 200, SUCCESS),
-                            Some(Script::HeldRefusal { status, entered, release }) => {
-                                entered.wait();
-                                release.wait();
-                                respond(&mut stream, status, "");
-                            }
-                            Some(Script::SuccessText(text)) => {
-                                respond_success_text(&mut stream, text)
-                            }
-                            Some(Script::Raw(body)) => respond(&mut stream, 200, &body),
-                            Some(Script::HeldRaw { body, entered, release }) => {
-                                entered.wait();
-                                release.wait();
-                                respond(&mut stream, 200, &body);
-                            }
-                            Some(Script::RawChunks(chunks)) => chunked_provider::respond(&mut stream, &chunks),
-                            Some(Script::RawWithHeaders { headers, body }) => {
-                                respond_with_headers(&mut stream, &headers, &body)
-                            }
-                            Some(Script::ToolReadsMeasured {
-                                calls,
-                                bytes_per_token,
-                            }) => {
-                                let measured = locked(&thread_bodies)
-                                    .last()
-                                    .map_or(0, |body| body.len() / bytes_per_token.max(1));
-                                respond_tool_reads_measured(&mut stream, &calls, measured)
-                            }
-                            Some(Script::CompatibleSuccess) => respond(&mut stream, 200, concat!(
-                                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Secondary account reached.\"},\"finish_reason\":null}]}\n\n",
-                                "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
-                                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":4,\"total_tokens\":16}}\n\n",
-                                "data: [DONE]\n\n"
-                            )),
-                            Some(Script::ToolInput { call, tool, arguments }) => {
-                                respond_tool_input(&mut stream, call, tool, &arguments)
-                            }
-                            #[cfg(unix)]
-                            Some(Script::TerminalInput { call, source_call, chars }) => {
-                                let body = locked(&thread_bodies).last().cloned().unwrap_or_default();
-                                let operation = terminal_provider::operation_from_body(&body, source_call)
-                                    .unwrap_or_else(|error| panic!("terminal provider fixture: {error}"));
-                                respond_tool_input(&mut stream, call, "write_stdin", &serde_json::json!({
-                                    "session_id":operation, "chars":chars, "yield_time_ms":5000
-                                }));
-                            }
-                            Some(Script::ToolRead { call, path }) => {
-                                respond_tool_read(&mut stream, call, path)
-                            }
-                            #[cfg(target_os = "linux")]
-                            Some(Script::HeldReads { calls, entered, release }) => {
-                                thread::spawn(move || {
-                                    let _ = entered.wait();
-                                    let _ = release.wait();
-                                    respond_tool_reads(&mut stream, &calls);
-                                });
-                            }
-                            Some(Script::ToolReads { calls }) => {
-                                respond_tool_reads(&mut stream, &calls)
-                            }
-                            Some(Script::ToolReadsUnmetered { calls }) => {
-                                respond_tool_reads_unmetered(&mut stream, &calls)
-                            }
-                            Some(Script::TextThenReads { text_bytes, calls }) => {
-                                respond_text_then_reads(&mut stream, text_bytes, &calls)
-                            }
-                            Some(Script::ToolPlugin { call, text }) => {
-                                respond_tool_plugin(&mut stream, call, text)
-                            }
-                            #[cfg(not(windows))]
-                            Some(Script::ToolShell { call, command }) => {
-                                respond_tool_shell(&mut stream, call, command)
-                            }
-                            Some(Script::ToolHistory { call, target }) => {
-                                respond_tool_history(&mut stream, call, target)
-                            }
-                            #[cfg(not(windows))]
-                            Some(Script::ToolHistoryInput { call, arguments }) => {
-                                respond_tool_history_input(&mut stream, call, &arguments)
-                            }
-                            Some(Script::ToolSubagent { call, task }) => {
-                                respond_tool_subagent(&mut stream, call, task)
-                            }
-                            Some(Script::PhasedSubagent { call, task, finish, tail_release }) => {
-                                let stop = Arc::clone(&thread_stop);
-                                let cancellation = Arc::clone(&stop);
-                                assert!(locked(&owned_workers).len() < 3, "SSE provider worker bound");
-                                locked(&owned_workers).push(terminal_coordination::Worker::spawn("subagent provider", stop, move || {
-                                    terminal_provider::respond_phased_subagent(&mut stream, call, task, &finish, &tail_release, &cancellation)
-                                }));
-                            }
-                            Some(Script::Output(bytes)) => respond_output(&mut stream, bytes),
-                            Some(Script::HeldOutput {
-                                bytes,
-                                entered,
-                                release,
-                            }) => {
-                                thread::spawn(move || {
-                                    let _ = entered.wait();
-                                    let _ = release.wait();
-                                    respond_output(&mut stream, bytes);
-                                });
-                            }
-                            Some(Script::Unauthorized) => respond(&mut stream, 401, "denied"),
-                            Some(Script::HeldTerminalOutput { bytes, entered, release }) => {
-                                let stop = Arc::clone(&thread_stop);
-                                let cancellation = Arc::clone(&stop);
-                                assert!(locked(&owned_workers).len() < 3, "SSE provider worker bound");
-                                locked(&owned_workers).push(terminal_coordination::Worker::spawn("held provider", stop, move || {
-                                    stream.set_write_timeout(Some(Duration::from_secs(2))).map_err(|error| format!("SSE provider write deadline: {error}"))?;
-                                    entered.release();
-                                    release.wait("held output release", &cancellation)?;
-                                    respond_output(&mut stream, bytes);
-                                    Ok(())
-                                }));
-                            }
-                            Some(Script::ControlledTerminalOutput { bytes, entered, release, disconnect }) => {
-                                let stop = Arc::clone(&thread_stop);
-                                let cancellation = Arc::clone(&stop);
-                                assert!(locked(&owned_workers).len() < 3, "SSE provider worker bound");
-                                locked(&owned_workers).push(terminal_coordination::Worker::spawn("controlled provider", stop, move || {
-                                    stream.set_write_timeout(Some(Duration::from_secs(2))).map_err(|error| format!("SSE provider write deadline: {error}"))?;
-                                    entered.release();
-                                    release.wait("controlled output release", &cancellation)?;
-                                    if !disconnect.load(Ordering::SeqCst) { respond_output(&mut stream, bytes); }
-                                    Ok(())
-                                }));
-                            }
-                            Some(Script::PhasedOutput { advance, finish }) => {
-                                let stop = Arc::clone(&thread_stop);
-                                let cancellation = Arc::clone(&stop);
-                                assert!(locked(&owned_workers).len() < 3, "SSE provider worker bound");
-                                locked(&owned_workers).push(terminal_coordination::Worker::spawn("phased provider", stop, move || {
-                                    terminal_provider::respond_phased_output(&mut stream, &advance, &finish, &cancellation)
-                                }));
-                            }
-                            Some(Script::Refused { status, body }) => {
-                                respond(&mut stream, status, body)
-                            }
-                            Some(Script::TruncatedRefusal { status }) => {
-                                stream.write_all(format!("HTTP/1.1 {status} Refused\r\nContent-Length: 1\r\nConnection: close\r\n\r\n").as_bytes())
-                                    .unwrap_or_else(|error| panic!("truncated refusal: {error}"));
-                            }
-                            Some(Script::Malformed) => {
-                                respond(&mut stream, 200, "data: {not-json}\n\n")
-                            }
-                            Some(Script::FinishedReasoningThenDrop) => respond(
-                                &mut stream,
-                                200,
-                                concat!(
-                                    "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"first thought\"}\n\n",
-                                    "data: {\"type\":\"response.reasoning_summary_text.done\"}\n\n",
-                                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"half an answer\"}\n\n"
-                                ),
-                            ),
-                            Some(Script::PartialThenMalformed) => respond(
-                                &mut stream,
-                                200,
-                                concat!(
-                                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Partial child text.\"}\n\n",
-                                    "data: {\"type\":\"response.output_text.done\"}\n\n",
-                                    "data: {not-json}\n\n"
-                                ),
-                            ),
-                            #[cfg(not(windows))]
-                            Some(Script::DisconnectBeforeHead) => {}
-                            #[cfg(not(windows))]
-                            Some(Script::PartialThenHeldDisconnect { entered, release }) => {
-                                respond_partial_then_held_disconnect(
-                                    &mut stream,
-                                    &entered,
-                                    &release,
-                                )
-                            }
-                            Some(Script::StallBeforeFirstFragment) => {
-                                stall_before_first_fragment(&mut stream);
-                            }
-                            Some(Script::TextThenStall) => stream_text_then_stall(&mut stream),
-                            Some(Script::Paced {
-                                label,
-                                burst,
-                                deltas,
-                                interval,
-                                ticks,
-                                hold,
-                                breaks,
-                            }) => stream_paced(
-                                &mut stream,
-                                label,
-                                (burst, deltas, interval),
-                                ticks,
-                                (hold, breaks),
-                            ),
-                            None => respond(&mut stream, 500, "unexpected provider call"),
-                        }
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(error) => panic!("provider accept failed: {error}"),
-                }
-            }
-        });
+        let requests = ProviderRequestLoop {
+            queue: Arc::new(Mutex::new(VecDeque::from(scripts))),
+            calls: Arc::new(AtomicUsize::new(0)),
+            unsupported_compactions: Arc::new(Mutex::new(Vec::new())),
+            heads: Arc::new(Mutex::new(Vec::new())),
+            bodies: Arc::new(Mutex::new(Vec::new())),
+            stop: Arc::new(AtomicBool::new(false)),
+            terminal_workers: Arc::new(Mutex::new(Vec::new())),
+            refused: Arc::new(Mutex::new(Vec::new())),
+            truncated: Arc::new(Mutex::new(Vec::new())),
+            tolerate_cuts,
+            supports_compaction,
+        };
         Self {
-            queue,
             address,
-            calls,
-            unsupported_compactions,
-            heads,
-            bodies,
-            stop,
-            thread: Some(handle),
-            terminal_workers,
-            refused,
-            truncated,
+            queue: Arc::clone(&requests.queue),
+            calls: Arc::clone(&requests.calls),
+            unsupported_compactions: Arc::clone(&requests.unsupported_compactions),
+            heads: Arc::clone(&requests.heads),
+            bodies: Arc::clone(&requests.bodies),
+            stop: Arc::clone(&requests.stop),
+            terminal_workers: Arc::clone(&requests.terminal_workers),
+            refused: Arc::clone(&requests.refused),
+            truncated: Arc::clone(&requests.truncated),
+            thread: Some(thread::spawn(move || requests.serve(listener))),
         }
+    }
+}
+
+struct ProviderRequestLoop {
+    queue: Arc<Mutex<VecDeque<Script>>>,
+    calls: Arc<AtomicUsize>,
+    unsupported_compactions: Arc<Mutex<Vec<String>>>,
+    heads: Arc<Mutex<Vec<String>>>,
+    bodies: Arc<Mutex<Vec<String>>>,
+    stop: Arc<AtomicBool>,
+    terminal_workers: Arc<Mutex<Vec<terminal_coordination::Worker>>>,
+    refused: Arc<Mutex<Vec<String>>>,
+    truncated: Arc<Mutex<Vec<String>>>,
+    tolerate_cuts: bool,
+    supports_compaction: bool,
+}
+
+impl ProviderRequestLoop {
+    fn serve(&self, listener: TcpListener) {
+        while !self.stop.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((stream, _)) => self.serve_request(stream),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("provider accept failed: {error}"),
+            }
+        }
+    }
+
+    fn serve_request(&self, mut stream: TcpStream) {
+        stream
+            .set_nonblocking(false)
+            .unwrap_or_else(|error| panic!("provider stream blocking mode failed: {error}"));
+        let (head, body) = match read_provider_request(&mut stream) {
+            Ok(request) => request,
+            Err(error) if self.tolerate_cuts && error.is_truncation() => {
+                locked(&self.truncated).push(error.to_string());
+                return;
+            }
+            Err(error) => {
+                let mut failures = locked(&self.refused);
+                assert!(failures.len() < 16, "provider request refusal bound");
+                failures.push(error.to_string());
+                drop(failures);
+                // A parser refusal is not a transport outage. Give the
+                // real client a terminal HTTP status instead of killing
+                // the listener and inducing its normal transport retry.
+                // The retained refusal still fails fixture Drop unless
+                // a negative witness explicitly consumes it.
+                if stream
+                    .set_write_timeout(Some(Duration::from_secs(1)))
+                    .is_ok()
+                {
+                    let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+                return;
+            }
+        };
+        if !self.supports_compaction && body.contains("\"compaction_trigger\"") {
+            let mut refusals = locked(&self.unsupported_compactions);
+            assert!(refusals.len() < 64, "unsupported compaction bound");
+            refusals.push(body);
+            respond(&mut stream, 400, "unsupported compaction");
+            return;
+        }
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        locked(&self.heads).push(head);
+        let script = locked(&self.queue).pop_front();
+        let script = match script {
+            Some(Script::ForRequest(select)) => Some(select(&body)),
+            other => other,
+        };
+        locked(&self.bodies).push(body);
+        self.respond(stream, script);
+    }
+
+    fn respond(&self, mut stream: TcpStream, script: Option<Script>) {
+        match script {
+            Some(Script::ForRequest(_)) => panic!("provider selectors cannot nest"),
+            Some(Script::Success) => respond(&mut stream, 200, SUCCESS),
+            Some(Script::SuccessText(text)) => {
+                respond_success_text(&mut stream, text)
+            }
+            Some(Script::Raw(body)) => respond(&mut stream, 200, &body),
+            Some(Script::RawChunks(chunks)) => chunked_provider::respond(&mut stream, &chunks),
+            Some(Script::RawWithHeaders { headers, body }) => {
+                respond_with_headers(&mut stream, &headers, &body)
+            }
+            Some(Script::CompatibleSuccess) => respond(&mut stream, 200, concat!(
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Secondary account reached.\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":4,\"total_tokens\":16}}\n\n",
+                "data: [DONE]\n\n"
+            )),
+            Some(Script::ToolReadsMeasured {
+                calls,
+                bytes_per_token,
+            }) => {
+                let measured = locked(&self.bodies)
+                    .last()
+                    .map_or(0, |body| body.len() / bytes_per_token.max(1));
+                respond_tool_reads_measured(&mut stream, &calls, measured)
+            }
+            Some(Script::ToolInput { call, tool, arguments }) => {
+                respond_tool_input(&mut stream, call, tool, &arguments)
+            }
+            #[cfg(unix)]
+            Some(Script::TerminalInput { call, source_call, chars }) => {
+                let body = locked(&self.bodies).last().cloned().unwrap_or_default();
+                let operation = terminal_provider::operation_from_body(&body, source_call)
+                    .unwrap_or_else(|error| panic!("terminal provider fixture: {error}"));
+                respond_tool_input(&mut stream, call, "write_stdin", &serde_json::json!({
+                    "session_id":operation, "chars":chars, "yield_time_ms":5000
+                }));
+            }
+            Some(Script::ToolRead { call, path }) => {
+                respond_tool_read(&mut stream, call, path)
+            }
+            #[cfg(target_os = "linux")]
+            Some(Script::HeldReads { calls, entered, release }) => {
+                thread::spawn(move || {
+                    let _ = entered.wait();
+                    let _ = release.wait();
+                    respond_tool_reads(&mut stream, &calls);
+                });
+            }
+            Some(Script::ToolReads { calls }) => {
+                respond_tool_reads(&mut stream, &calls)
+            }
+            Some(Script::ToolReadsUnmetered { calls }) => {
+                respond_tool_reads_unmetered(&mut stream, &calls)
+            }
+            Some(Script::TextThenReads { text_bytes, calls }) => {
+                respond_text_then_reads(&mut stream, text_bytes, &calls)
+            }
+            Some(Script::ToolPlugin { call, text }) => {
+                respond_tool_plugin(&mut stream, call, text)
+            }
+            #[cfg(not(windows))]
+            Some(Script::ToolShell { call, command }) => {
+                respond_tool_shell(&mut stream, call, command)
+            }
+            Some(Script::ToolHistory { call, target }) => {
+                respond_tool_history(&mut stream, call, target)
+            }
+            #[cfg(not(windows))]
+            Some(Script::ToolHistoryInput { call, arguments }) => {
+                respond_tool_history_input(&mut stream, call, &arguments)
+            }
+            Some(Script::ToolSubagent { call, task }) => {
+                respond_tool_subagent(&mut stream, call, task)
+            }
+            other => self.respond_with_terminal_worker(stream, other),
+        }
+    }
+
+    fn respond_with_terminal_worker(&self, mut stream: TcpStream, script: Option<Script>) {
+        match script {
+            Some(Script::PhasedSubagent {
+                call,
+                task,
+                finish,
+                tail_release,
+            }) => {
+                let stop = Arc::clone(&self.stop);
+                let cancellation = Arc::clone(&stop);
+                assert!(
+                    locked(&self.terminal_workers).len() < 3,
+                    "SSE provider worker bound"
+                );
+                locked(&self.terminal_workers).push(terminal_coordination::Worker::spawn(
+                    "subagent provider",
+                    stop,
+                    move || {
+                        terminal_provider::respond_phased_subagent(
+                            &mut stream,
+                            call,
+                            task,
+                            &finish,
+                            &tail_release,
+                            &cancellation,
+                        )
+                    },
+                ));
+            }
+            Some(Script::HeldTerminalOutput {
+                bytes,
+                entered,
+                release,
+            }) => {
+                let stop = Arc::clone(&self.stop);
+                let cancellation = Arc::clone(&stop);
+                assert!(
+                    locked(&self.terminal_workers).len() < 3,
+                    "SSE provider worker bound"
+                );
+                locked(&self.terminal_workers).push(terminal_coordination::Worker::spawn(
+                    "held provider",
+                    stop,
+                    move || {
+                        stream
+                            .set_write_timeout(Some(Duration::from_secs(2)))
+                            .map_err(|error| format!("SSE provider write deadline: {error}"))?;
+                        entered.release();
+                        release.wait("held output release", &cancellation)?;
+                        respond_output(&mut stream, bytes);
+                        Ok(())
+                    },
+                ));
+            }
+            Some(Script::ControlledTerminalOutput {
+                bytes,
+                entered,
+                release,
+                disconnect,
+            }) => {
+                self.respond_with_controlled_output(stream, bytes, entered, release, disconnect);
+            }
+            Some(Script::PhasedOutput { advance, finish }) => {
+                let stop = Arc::clone(&self.stop);
+                let cancellation = Arc::clone(&stop);
+                assert!(
+                    locked(&self.terminal_workers).len() < 3,
+                    "SSE provider worker bound"
+                );
+                locked(&self.terminal_workers).push(terminal_coordination::Worker::spawn(
+                    "phased provider",
+                    stop,
+                    move || {
+                        terminal_provider::respond_phased_output(
+                            &mut stream,
+                            &advance,
+                            &finish,
+                            &cancellation,
+                        )
+                    },
+                ));
+            }
+            other => respond_to_remaining_scripts(stream, other),
+        }
+    }
+    fn respond_with_controlled_output(
+        &self,
+        mut stream: TcpStream,
+        bytes: usize,
+        entered: Arc<terminal_coordination::Phase>,
+        release: Arc<terminal_coordination::Phase>,
+        disconnect: Arc<AtomicBool>,
+    ) {
+        let stop = Arc::clone(&self.stop);
+        let cancellation = Arc::clone(&stop);
+        assert!(
+            locked(&self.terminal_workers).len() < 3,
+            "SSE provider worker bound"
+        );
+        locked(&self.terminal_workers).push(terminal_coordination::Worker::spawn(
+            "controlled provider",
+            stop,
+            move || {
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(2)))
+                    .map_err(|error| format!("SSE provider write deadline: {error}"))?;
+                entered.release();
+                release.wait("controlled output release", &cancellation)?;
+                if !disconnect.load(Ordering::SeqCst) {
+                    respond_output(&mut stream, bytes);
+                }
+                Ok(())
+            },
+        ));
+    }
+}
+
+fn respond_to_remaining_scripts(mut stream: TcpStream, script: Option<Script>) {
+    match script {
+        Some(Script::HeldRefusal { status, entered, release }) => {
+            entered.wait();
+            release.wait();
+            respond(&mut stream, status, "");
+        }
+        Some(Script::HeldRaw { body, entered, release }) => {
+            entered.wait();
+            release.wait();
+            respond(&mut stream, 200, &body);
+        }
+        Some(Script::Output(bytes)) => respond_output(&mut stream, bytes),
+        Some(Script::HeldOutput {
+            bytes,
+            entered,
+            release,
+        }) => {
+            thread::spawn(move || {
+                let _ = entered.wait();
+                let _ = release.wait();
+                respond_output(&mut stream, bytes);
+            });
+        }
+        Some(Script::Unauthorized) => respond(&mut stream, 401, "denied"),
+        Some(Script::Refused { status, body }) => {
+            respond(&mut stream, status, body)
+        }
+        Some(Script::TruncatedRefusal { status }) => {
+            stream.write_all(format!("HTTP/1.1 {status} Refused\r\nContent-Length: 1\r\nConnection: close\r\n\r\n").as_bytes())
+                .unwrap_or_else(|error| panic!("truncated refusal: {error}"));
+        }
+        Some(Script::Malformed) => {
+            respond(&mut stream, 200, "data: {not-json}\n\n")
+        }
+        Some(Script::FinishedReasoningThenDrop) => respond(
+            &mut stream,
+            200,
+            concat!(
+                "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"first thought\"}\n\n",
+                "data: {\"type\":\"response.reasoning_summary_text.done\"}\n\n",
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"half an answer\"}\n\n"
+            ),
+        ),
+        Some(Script::PartialThenMalformed) => respond(
+            &mut stream,
+            200,
+            concat!(
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Partial child text.\"}\n\n",
+                "data: {\"type\":\"response.output_text.done\"}\n\n",
+                "data: {not-json}\n\n"
+            ),
+        ),
+        #[cfg(not(windows))]
+        Some(Script::DisconnectBeforeHead) => {}
+        #[cfg(not(windows))]
+        Some(Script::PartialThenHeldDisconnect { entered, release }) => {
+            respond_partial_then_held_disconnect(
+                &mut stream,
+                &entered,
+                &release,
+            )
+        }
+        Some(Script::StallBeforeFirstFragment) => {
+            stall_before_first_fragment(&mut stream);
+        }
+        Some(Script::TextThenStall) => stream_text_then_stall(&mut stream),
+        Some(Script::Paced {
+            label,
+            burst,
+            deltas,
+            interval,
+            ticks,
+            hold,
+            breaks,
+        }) => stream_paced(
+            &mut stream,
+            label,
+            (burst, deltas, interval),
+            ticks,
+            (hold, breaks),
+        ),
+        None => respond(&mut stream, 500, "unexpected provider call"),
+        Some(_) => unreachable!("provider script must be dispatched before streaming"),
     }
 }
 
