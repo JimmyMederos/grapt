@@ -7,8 +7,9 @@ use crate::{
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_client::{
-    wire::Spelled, Bounds, ContractDouble, FramePoll, Operation, Transport, TransportError,
-    WireRequest, WireResponse,
+    wire::{SessionWireId, Spelled},
+    Bounds, ContractDouble, FramePoll, Operation, Transport, TransportError, WireRequest,
+    WireResponse,
 };
 use std::sync::mpsc;
 

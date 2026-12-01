@@ -382,4 +382,6 @@ pub(super) struct Submitted {
     pub(super) deliveries: Vec<Delivered>,
     pub(super) retries: Vec<Retry>,
     pub(super) followups: Vec<Followup>,
+    /// A startup attachment that settled.
+    pub(super) startup: Option<super::setup::Attached>,
 }

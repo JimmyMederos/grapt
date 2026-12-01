@@ -35,6 +35,8 @@ mod command_lane;
 mod delivery;
 mod pages;
 mod setup;
+#[cfg(test)]
+pub(crate) use setup::attach_now;
 mod step;
 
 #[derive(Debug)]

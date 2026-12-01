@@ -294,6 +294,8 @@ fn review_boundary_decodes_the_whole_stream_without_the_ui_taking_a_view() -> Re
 #[test]
 fn review_boundary_starting_a_long_pass_wakes_a_ui_which_saw_the_loop_waiting() -> Result {
     let fixture = Fixture::start()?;
+    // The quit barrier would stop a startup attachment still on the lane.
+    fixture.take_until(|update| update.startup != crate::launch::Readiness::Connecting)?;
     fixture.barrier()?;
     until(|| fixture.backend.updates.pass_age().is_none())?;
     for _ in fixture.ui_ready.try_iter() {}

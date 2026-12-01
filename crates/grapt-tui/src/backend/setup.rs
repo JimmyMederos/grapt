@@ -4,8 +4,12 @@ use grapt_client::{
     Client, ClientError, Connection,
 };
 
+mod attaching;
 mod directory;
-pub use directory::Directory;
+#[cfg(test)]
+pub(crate) use attaching::attach_now;
+pub(in crate::backend) use attaching::{begin, Attached, Attaching, Plan};
+pub use directory::{Advance, Directory};
 
 pub const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -28,45 +32,35 @@ pub fn loading_status(saved: bool) -> &'static str {
     }
 }
 
-pub fn attach<C: Connection>(
-    client: &mut Client<C>,
-    session: Option<&SessionWireId>,
-) -> Result<crate::launch::Readiness, ClientError> {
-    if let Some(session) = session {
-        return crate::launch::attach(client, session);
-    }
-    client.refresh_projects()?;
-    client.refresh_sessions()?;
-    client.begin_directory_draft()?;
-    // The directory is explicit; agent/model choice stays with the user.
-    // Opening this draft creates no session and sends no prompt.
-    Ok(if client.catalog_pending() {
-        crate::launch::Readiness::Loading
-    } else {
-        crate::launch::Readiness::Manual
-    })
-}
-
-/// Retry a bootstrap read after explicit retry or first provider connection.
-pub fn retry<C: Connection>(
-    client: &mut Client<C>,
-    directory: &mut Option<Directory>,
-    readiness: &mut crate::launch::Readiness,
+/// What startup attaches for this launch: its Session and the directory it
+/// was saved in.
+pub(in crate::backend) fn plan(
     session: Option<&SessionWireId>,
     saved_directory: Option<&str>,
-) -> Result<(), ClientError> {
-    if *readiness == crate::launch::Readiness::Unresolved {
-        if let Some(directory) = directory {
-            directory.retry();
-        }
-    } else if *readiness == crate::launch::Readiness::Paused {
-        // The first offer may be the read that failed; attach checks against it.
-        if let (Some(session), Some(saved)) = (session, saved_directory) {
-            client.offer_saved_directory(session, saved)?;
-        }
-        *readiness = attach(client, session)?;
+) -> Plan {
+    Plan {
+        session: session.cloned(),
+        saved_directory: session.and(saved_directory).map(str::to_owned),
     }
-    Ok(())
+}
+
+/// Retry a paused bootstrap: the attachment to run again, if any. An
+/// unresolved repository is retried by its own resolver.
+pub(in crate::backend) fn retry(
+    directory: &mut Option<Directory>,
+    readiness: crate::launch::Readiness,
+    plan: Plan,
+) -> Option<Plan> {
+    match readiness {
+        crate::launch::Readiness::Unresolved => {
+            if let Some(directory) = directory {
+                directory.retry();
+            }
+            None
+        }
+        crate::launch::Readiness::Paused => Some(plan),
+        _ => None,
+    }
 }
 
 /// Explicit Session navigation owns startup even when the old read is unfinished.
@@ -95,7 +89,10 @@ mod tests {
             grapt_client::Bounds::PRODUCTION,
         );
         client.offer_directory("/work/project-a")?;
-        assert_eq!(attach(&mut client, None)?, crate::launch::Readiness::Manual);
+        assert_eq!(
+            attach_now(&mut client, None)?,
+            crate::launch::Readiness::Manual
+        );
         assert!(
             client.selected().is_none() && client.agent().is_none() && client.model().is_none()
         );
@@ -164,7 +161,7 @@ mod uncertain {
             Bounds::PRODUCTION,
         );
         client.offer_directory("/work/project-a")?;
-        attach(&mut client, None)?;
+        attach_now(&mut client, None)?;
         let agent = client.agents().first().ok_or("agent")?.id.clone();
         let model = client.models().first().ok_or("model")?.clone();
         client.select_agent(&agent)?;

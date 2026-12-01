@@ -54,6 +54,8 @@ fn runs_on_lane(command: &Command) -> bool {
             | Command::ManageSession(_)
             | Command::Form(_)
             | Command::RevokeGrant(_)
+            | Command::StartupRead
+            | Command::RefreshModels
     )
 }
 
@@ -80,6 +82,7 @@ enum Job {
     Deliver(Box<delivery::Flow>),
     Retry(Box<Retry>),
     Followup(Box<Followup>),
+    Startup(Box<setup::Attaching>),
 }
 
 /// The step in flight, and what the command's later steps are held to.
@@ -397,6 +400,21 @@ impl Lane {
         }
     }
 
+    /// Attach the launch's Session or directory draft, a read at a time.
+    pub(super) fn attach(
+        &mut self,
+        (client, reads): (&mut Client<Bridge>, &mut Reads),
+        plan: setup::Plan,
+    ) {
+        match setup::begin(client, plan) {
+            Turn::Step(attaching, first) => {
+                let job = Job::Startup(Box::new(attaching));
+                self.drive((client, reads), job, first, Fence::default());
+            }
+            Turn::Settle(attached) => self.submitted.startup = Some(attached),
+        }
+    }
+
     pub(super) fn open(
         &mut self,
         (client, reads): (&mut Client<Bridge>, &mut Reads),
@@ -471,7 +489,7 @@ impl Lane {
         // too, so a quit never opens another Session; a write already sent
         // is still applied.
         let stopped = match &job {
-            Job::Inspect(..) => true,
+            Job::Inspect(..) | Job::Startup(_) => true,
             Job::Change(..) | Job::Setting(..) | Job::Content(..) => !call.writes(),
             _ => false,
         };
@@ -563,6 +581,7 @@ impl Lane {
                                 | Job::Change(..)
                                 | Job::Setting(..)
                                 | Job::Content(..)
+                                | Job::Startup(_)
                         ) =>
                 {
                     unsent(&job, &call, closing_read())
@@ -655,22 +674,7 @@ impl Lane {
                     self.settled.status = Some(format!("Reply not confirmed: {error}"));
                 }
             }
-            Job::Open { id, session } => {
-                self.select(id);
-                let not_found = matches!(&done, Err(ClientError::Status { operation, status: 404 })
-                    if *operation == Operation::SessionGet.operation_id());
-                if not_found {
-                    let message = crate::sessions::Message::Unavailable { id: session };
-                    self.settled.outcomes.push((id, Outcome::Session(message)));
-                }
-                self.settled.status = Some(match done {
-                    Ok(Done::OpenedWithoutSubagents(why)) => {
-                        format!("Session opened; its subagent model was not read: {why}")
-                    }
-                    Ok(_) => "Connected".into(),
-                    Err(error) => error.to_string(),
-                });
-            }
+            Job::Open { id, session } => self.opened(id, session, done),
             Job::Browse(id, movement) => {
                 let changed = matches!(done, Ok(Done::Browsed(true)));
                 self.settled.moves.push((id, movement, changed));
@@ -749,8 +753,33 @@ impl Lane {
             },
             Job::Retry(retry) => self.submitted.retries.push(retry.settle(done)),
             Job::Followup(followup) => self.submitted.followups.push(followup.settle(done)),
+            Job::Startup(attaching) => match attaching.advance(client, done) {
+                Turn::Step(attaching, next) => {
+                    return Some((Job::Startup(Box::new(attaching)), next))
+                }
+                Turn::Settle(attached) => self.submitted.startup = Some(attached),
+            },
         }
         None
+    }
+
+    /// Settle a Session open: one the service does not have is reported
+    /// unavailable.
+    fn opened(&mut self, id: CommandId, session: SessionWireId, done: Result<Done, ClientError>) {
+        self.select(id);
+        let not_found = matches!(&done, Err(ClientError::Status { operation, status: 404 })
+            if *operation == Operation::SessionGet.operation_id());
+        if not_found {
+            let message = crate::sessions::Message::Unavailable { id: session };
+            self.settled.outcomes.push((id, Outcome::Session(message)));
+        }
+        self.settled.status = Some(match done {
+            Ok(Done::OpenedWithoutSubagents(why)) => {
+                format!("Session opened; its subagent model was not read: {why}")
+            }
+            Ok(_) => "Connected".into(),
+            Err(error) => error.to_string(),
+        });
     }
 
     fn select(&mut self, id: CommandId) {

@@ -39,6 +39,12 @@ impl<C: Connection> Client<C> {
             Step::Sessions => self
                 .accept_sessions(&answer?)
                 .map(|()| Accepted::Done(Done::Applied)),
+            Step::Projects => self
+                .accept_projects(&answer?)
+                .map(|()| Accepted::Done(Done::Applied)),
+            Step::SavedDirectory(directory) => self
+                .accept_directory(&answer?, &directory)
+                .map(|()| Accepted::Done(Done::Applied)),
             Step::Form(form) => self.accept_form(form, answer),
             Step::Revoke(revoke) => self.accept_revoke(revoke, answer),
             Step::Grants(session, stamp) => self.accept_grants((session, stamp), answer),

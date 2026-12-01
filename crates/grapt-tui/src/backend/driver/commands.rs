@@ -6,6 +6,9 @@ use crate::backend::{
 };
 use grapt_client::{wire::SessionWireId, ClientError};
 
+/// A startup read asked while a startup attachment runs or waits joins it.
+const JOINED: &str = "Startup reads already running; draft editable";
+
 impl Driver<'_> {
     pub(super) fn read_commands(&mut self) {
         // Adjacent view requests have no effects between them: attach only the
@@ -14,6 +17,19 @@ impl Driver<'_> {
         // Commands never wait for the UI to take a view: a full chunk leaves
         // a backlog, and the next pass begins without sleeping.
         self.backlog = self.lane.fill(&self.commands, self.updates);
+        // A provider connected while startup is paused or unresolved: its
+        // retry takes the lane before any command is handed out, though
+        // never ahead of a quit already asked.
+        let refresh = !self.lane.quitting() && self.updates.refresh_requested();
+        let retrying = matches!(
+            self.startup,
+            crate::launch::Readiness::Unresolved | crate::launch::Readiness::Paused
+        );
+        if refresh && retrying && !self.updates.quit_waiting() {
+            let result = self.refresh_models();
+            self.record_command_result(result);
+            self.publish = true;
+        }
         let holders = closing::Holders {
             ledger: &mut self.ledger,
             selection: &mut self.selection,
@@ -25,7 +41,7 @@ impl Driver<'_> {
         let mut batch = self
             .lane
             .next(&self.commands, self.updates, (&self.client, holders));
-        if !self.lane.quitting() && self.updates.refresh_requested() {
+        if refresh && !retrying {
             batch.insert(0, self.updates.envelope(Command::RefreshModels));
         }
         let count = batch.len();
@@ -55,16 +71,16 @@ impl Driver<'_> {
                 self.send_followup(id, request);
                 return;
             }
-            Command::StartupRead => setup::retry(
-                &mut self.client,
-                &mut self.directory,
-                &mut self.startup,
-                self.config.session.as_ref(),
-                self.config.directory.as_deref(),
-            )
-            .map(|()| {
-                self.roster = setup::roster(&self.client);
-            }),
+            // Asked before the latest attachment settled, however long it
+            // waited behind other commands: that attachment answered it, and
+            // its settled note stays.
+            Command::StartupRead if id < self.startup_answered => return,
+            Command::StartupRead => {
+                if !self.retry_startup() {
+                    self.status = JOINED.into();
+                }
+                return;
+            }
             Command::SubmitImages(prompt) => {
                 self.submit_images(id, prompt);
                 return;
@@ -141,13 +157,9 @@ impl Driver<'_> {
             self.startup,
             crate::launch::Readiness::Unresolved | crate::launch::Readiness::Paused
         ) {
-            setup::retry(
-                &mut self.client,
-                &mut self.directory,
-                &mut self.startup,
-                self.config.session.as_ref(),
-                self.config.directory.as_deref(),
-            )
+            // A provider just connected: startup retries on the lane.
+            self.retry_startup();
+            Ok(())
         } else {
             self.client.refresh_connection_catalog()
         }
@@ -155,6 +167,9 @@ impl Driver<'_> {
 
     fn record_command_result(&mut self, result: Result<(), ClientError>) {
         self.status = match result {
+            // A paused startup's note says why and how to retry; a command
+            // that only read or showed something does not replace it.
+            Ok(()) if self.startup == crate::launch::Readiness::Paused => return,
             Ok(()) => "Connected".into(),
             Err(e) if self.startup == crate::launch::Readiness::Paused => {
                 if self.client.peer_mut().read_health.transient(&e) {
@@ -323,6 +338,10 @@ impl Driver<'_> {
             self.publish = true;
             self.collect_results();
         }
+        if let Some(attached) = submitted.startup {
+            self.startup_settled(attached);
+            self.collect_results();
+        }
         for retry in submitted.retries {
             let (result, started) = self.submissions.retried(&self.client, retry);
             self.closing_started(started);
@@ -354,6 +373,11 @@ impl Driver<'_> {
     /// Answer a quit. One that arrives while a prompt is in flight waits for
     /// it; one whose wait saw a prompt start in a Session stops that Session.
     pub(super) fn close(&mut self, reply: QuitReply, started: Option<SessionWireId>) {
+        // A startup attachment still waiting for the lane never starts
+        // after a quit is taken; one refused for an import is kept.
+        if self.lane.submitting() || !self.imports.busy() {
+            self.startup_wanted = None;
+        }
         if self.lane.submitting() {
             self.closing.push(reply);
         } else if self.imports.busy() {

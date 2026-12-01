@@ -1,6 +1,7 @@
 //! Drives the client connection, command lane and bounded update handoff.
 mod commands;
 mod projection;
+mod startup;
 use super::{
     catalog::CatalogRefresh,
     closing, command_lane, diff_labels, family, first_prompt, followups, forms, idle, import,
@@ -101,43 +102,31 @@ pub(super) fn serve(
         .clone()
         .filter(|_| config.session.is_none())
         .map(setup::Directory::new);
-    let attached = if directory.is_some() {
-        Ok(crate::launch::Readiness::Unresolved)
+    // The launch's Session or directory draft is attached on the command
+    // lane, so a slow service never holds the loop or a quit.
+    let (startup, status, startup_wanted) = if directory.is_some() {
+        (
+            crate::launch::Readiness::Unresolved,
+            "Connected".to_owned(),
+            None,
+        )
     } else {
-        (|| {
-            if config.session.is_some() {
-                // The saved-Session attachment reads permissions after this
-                // fence. Events arriving during that read retain their hint.
-                client
-                    .peer_mut()
-                    .authority_dirty
-                    .swap(false, Ordering::AcqRel);
-            }
-            if let (Some(session), Some(directory)) = (&config.session, &config.directory) {
-                client.offer_saved_directory(session, directory)?;
-            }
-            setup::attach(&mut client, config.session.as_ref())
-        })()
-    };
-    let startup_retry = attached
-        .as_ref()
-        .err()
-        .filter(|error| client.peer_mut().read_health.transient(error))
-        .map(|_| tokio::time::Instant::now() + setup::RETRY_DELAY);
-    let (startup, status) = match attached {
-        Ok(crate::launch::Readiness::Manual) if config.prompt.is_some() => (
-            crate::launch::Readiness::Manual,
-            "Seat startup paused; resolve saved choices or requests, then relaunch".to_owned(),
-        ),
-        Ok(crate::launch::Readiness::Loading) => (
-            crate::launch::Readiness::Loading,
+        if config.session.is_some() {
+            // The saved-Session attachment reads permissions after this
+            // fence. Events arriving during that read retain their hint.
+            client
+                .peer_mut()
+                .authority_dirty
+                .swap(false, Ordering::AcqRel);
+        }
+        (
+            crate::launch::Readiness::Connecting,
             setup::loading_status(config.session.is_some()).to_owned(),
-        ),
-        Ok(readiness) => (readiness, "Connected".to_owned()),
-        Err(error) => (
-            crate::launch::Readiness::Paused,
-            setup::paused(&error, startup_retry.is_some()),
-        ),
+            Some(setup::plan(
+                config.session.as_ref(),
+                config.directory.as_deref(),
+            )),
+        )
     };
     let roster = setup::roster(&client);
     let form_poll = forms::Poll::new(Instant::now());
@@ -153,7 +142,10 @@ pub(super) fn serve(
         ui_wake,
         client,
         directory,
-        startup_retry,
+        startup_retry: None,
+        startup_wanted,
+        startup_attaching: false,
+        startup_answered: updates.minted(),
         startup,
         roster,
         status,
@@ -204,6 +196,13 @@ struct Driver<'a> {
     client: Client<Bridge>,
     directory: Option<setup::Directory>,
     startup_retry: Option<Instant>,
+    /// A startup attachment to start once the command lane is free.
+    startup_wanted: Option<setup::Plan>,
+    /// A startup attachment runs on the command lane; another waits for it.
+    startup_attaching: bool,
+    /// Startup reads minted below this were asked before the latest
+    /// attachment settled, which answered them.
+    startup_answered: CommandId,
     startup: Readiness,
     roster: Option<Vec<AgentRow>>,
     form_poll: forms::Poll,
@@ -249,6 +248,9 @@ impl Driver<'_> {
             self.collect_results();
             self.publish_update()?;
             self.pause()?;
+            // A wanted startup attachment takes the lane before any command,
+            // so none runs ahead of it and is then replaced by it.
+            self.start_wanted();
             self.read_commands();
             self.advance_startup();
             self.settle_lane();
@@ -370,21 +372,20 @@ impl Driver<'_> {
             let _ = self.ui_wake.try_send(());
             let _ = self.wake.try_send(());
         }
-        if let Some(next) = self
+        match self
             .directory
             .as_mut()
             .and_then(|directory| directory.advance(&mut self.client))
         {
-            self.startup = next;
-            self.status = if next == crate::launch::Readiness::Unresolved {
-                "Connected; repository unresolved"
-            } else if self.config.session.is_none() {
-                "Loading models…; draft editable"
-            } else {
-                "Restoring saved choices; draft editable"
+            Some(setup::Advance::Attach) => {
+                self.want_startup(setup::plan(None, None));
             }
-            .to_owned();
-            self.publish = true;
+            Some(setup::Advance::Unresolved) => {
+                self.startup = crate::launch::Readiness::Unresolved;
+                self.status = "Connected; repository unresolved".to_owned();
+                self.publish = true;
+            }
+            None => {}
         }
         if self.startup != crate::launch::Readiness::Paused {
             self.startup_retry = None;
@@ -397,25 +398,9 @@ impl Driver<'_> {
         {
             self.startup_retry = None;
             self.publish = true;
-            match setup::retry(
-                &mut self.client,
-                &mut self.directory,
-                &mut self.startup,
-                self.config.session.as_ref(),
-                self.config.directory.as_deref(),
-            ) {
-                Ok(()) => {
-                    self.roster = setup::roster(&self.client);
-                    self.status = "Connected".into();
-                }
-                Err(e) => {
-                    if self.client.peer_mut().read_health.transient(&e) {
-                        self.startup_retry = Some(tokio::time::Instant::now() + setup::RETRY_DELAY);
-                    }
-                    self.status = setup::paused(&e, self.startup_retry.is_some());
-                }
-            }
+            self.retry_startup();
         }
+        self.start_wanted();
     }
 
     fn settle_lane(&mut self) {

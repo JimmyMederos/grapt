@@ -1,7 +1,15 @@
 //! The ordinary directory startup keeps input live while its binding resolves.
-use crate::launch::Readiness;
 use grapt_client::{Client, ClientError, Connection};
 use std::time::Duration;
+
+/// What a resolved directory offer leaves startup to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Advance {
+    /// The repository resolved: the directory draft is attached next.
+    Attach,
+    /// The repository stayed unresolved; input stays live without it.
+    Unresolved,
+}
 
 pub struct Directory {
     directory: String,
@@ -36,21 +44,20 @@ impl Directory {
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
     }
-    pub fn advance<C: Connection>(&mut self, client: &mut Client<C>) -> Option<Readiness> {
+    pub fn advance<C: Connection>(&mut self, client: &mut Client<C>) -> Option<Advance> {
         if self.finished {
             return None;
         }
-        let result = (|| -> Result<Option<Readiness>, ClientError> {
-            if !client.advance_directory_offer(&self.directory, self.pending)? {
+        match client.advance_directory_offer(&self.directory, self.pending) {
+            Ok(false) => {
                 self.pending = true;
-                return Ok(None);
+                None
             }
-            self.finished = true;
-            self.pending = false;
-            super::attach(client, None).map(Some)
-        })();
-        match result {
-            Ok(state) => state,
+            Ok(true) => {
+                self.finished = true;
+                self.pending = false;
+                Some(Advance::Attach)
+            }
             Err(error) => {
                 client.cancel_directory_offer();
                 self.finished = true;
@@ -65,7 +72,7 @@ impl Directory {
                     .take(512)
                     .collect();
                 self.notice = Some(format!("Repository metadata unavailable: {reason}"));
-                Some(Readiness::Unresolved)
+                Some(Advance::Unresolved)
             }
         }
     }

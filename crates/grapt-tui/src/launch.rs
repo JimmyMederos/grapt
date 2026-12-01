@@ -1,7 +1,7 @@
 //! One startup intent.
 // Copyright 2025 OpenAI. Modified for Grapt's exact-session client and R editor.
 
-use grapt_client::{wire::SessionWireId, Client, ClientError, Connection};
+use grapt_client::{Client, Connection};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Readiness {
@@ -65,19 +65,15 @@ impl Launch {
     }
 }
 
-/// Attach the existing Session and apply an explicit effort override once.
-/// Retrying never reprovisions a Session, submits a prompt or replays a tool.
+/// Attach the existing Session as the command lane does, through the same
+/// steps. Retrying never reprovisions a Session, submits a prompt or replays
+/// a tool.
+#[cfg(test)]
 pub fn attach<C: Connection>(
     client: &mut Client<C>,
-    session: &SessionWireId,
-) -> Result<Readiness, ClientError> {
-    client.refresh_sessions()?;
-    client.attach_launch_session(session)?;
-    // Selecting the Session reads its snapshot once the stream proves itself;
-    // until then readiness is Loading. Submission still rechecks requests at
-    // its existing boundary.
-    client.refresh_forms()?;
-    Ok(readiness(client))
+    session: &grapt_client::wire::SessionWireId,
+) -> Result<Readiness, grapt_client::ClientError> {
+    crate::backend::attach_now(client, Some(session))
 }
 
 /// Choices load on the shared catalog lane, and an attached Session's open

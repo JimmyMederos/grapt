@@ -62,6 +62,10 @@ pub(super) enum Step {
     Rename,
     Delete(SessionWireId),
     Sessions,
+    /// The project list read at startup.
+    Projects,
+    /// The launch directory a saved Session is checked against.
+    SavedDirectory(String),
     Form(Form),
     Revoke(Revoke),
     /// The grant list, and the selection it was read in.
@@ -241,6 +245,8 @@ pub(super) struct Open {
     pub(super) opened: Option<Opened>,
     /// The selection the open began in: a later one is never replaced.
     pub(super) stamp: SelectionStamp,
+    /// A launch attach, which applies the launch effort once installed.
+    pub(super) launch: bool,
 }
 
 /// A page move waiting for its read.

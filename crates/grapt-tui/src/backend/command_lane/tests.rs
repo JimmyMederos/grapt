@@ -1,6 +1,7 @@
 //! The lane's bound and its attachment fence.
 use super::super::pages::Pages;
 use super::*;
+use crate::backend::Selection;
 use std::sync::mpsc;
 
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
@@ -40,6 +41,25 @@ fn one_pass_receives_at_most_its_bound_even_when_selects_coalesce() -> Result {
     assert!(held.fill(&commands, &updates));
     assert_eq!(held.0.len(), 1);
     assert_eq!(commands.try_iter().count(), 200 - HELD);
+    Ok(())
+}
+
+/// A startup read may start the startup attachment on the lane: a picker
+/// choice behind it waits for the next pass rather than run beside it.
+#[test]
+fn a_startup_read_ends_the_commands_handed_out_with_it() -> Result {
+    let updates = Handoff::default();
+    let (sender, commands) = mpsc::channel();
+    let id = grapt_client::wire::session_id("ses_000000000009")?;
+    for command in [Command::StartupRead, Command::Select(Selection { id })] {
+        updates.handed();
+        sender.send(updates.envelope(command))?;
+    }
+    let mut held = Held::default();
+    held.fill(&commands, &updates);
+    let batch = held.next(false, &updates);
+    assert!(matches!(batch.as_slice(), [(_, Command::StartupRead)]));
+    assert!(matches!(held.0.front(), Some((_, Command::Select(_)))));
     Ok(())
 }
 

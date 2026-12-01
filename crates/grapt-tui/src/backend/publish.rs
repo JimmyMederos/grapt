@@ -139,6 +139,12 @@ impl Handoff {
         (CommandId(id), command)
     }
 
+    /// The next identity to be minted: every command minted so far has a
+    /// lower one.
+    pub fn minted(&self) -> CommandId {
+        CommandId(self.liveness.next_command.load(Ordering::Acquire))
+    }
+
     /// The UI handed the backend a command.
     pub fn handed(&self) {
         self.liveness.intake.fetch_add(1, Ordering::AcqRel);

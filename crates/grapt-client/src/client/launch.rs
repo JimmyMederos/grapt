@@ -79,6 +79,56 @@ impl<C: Connection> Client<C> {
         }
     }
 
+    /// Build the first request of attaching the launcher's `session`, as
+    /// `attach_launch_session` does on the lane: the current attachment is
+    /// cleared now, and an explicit launch effort is applied once installed.
+    pub fn prepare_launch_open(
+        &mut self,
+        session: &SessionWireId,
+    ) -> Result<PreparedCall, ClientError> {
+        let effort = self.launch_effort.take();
+        // A refused prepared launch cannot leave previous choices ready.
+        self.clear_attachment();
+        self.launch_effort = effort.map(|mut effort| {
+            effort.session = Some(session.clone());
+            effort
+        });
+        let stamp = self.selection_stamp;
+        self.open_step(
+            prepared::OpenStep::Session,
+            (session, stamp, true),
+            None,
+            None,
+        )
+    }
+
+    /// Install a launch open: an explicit launch effort replaces the saved
+    /// one, and is applied once the catalog is read. A subagent read that
+    /// failed fails the launch, with nothing installed.
+    pub(super) fn install_launch_open(
+        &mut self,
+        session: &SessionWireId,
+        mut opened: prepared::Opened,
+        subagents: Result<Option<crate::wire::ModelRow>, ClientError>,
+    ) -> Result<Accepted, ClientError> {
+        // Unlike an interactive open, a launch is not attached without its
+        // subagent model: startup pauses, and its retry reads it again.
+        let read = subagents?;
+        let effort = self.launch_effort.take();
+        if effort.is_some() {
+            if let Some(model) = &mut opened.saved.model {
+                model.variant = None;
+            }
+        }
+        let installed = self.install_open(session, opened, read);
+        self.launch_effort = effort;
+        installed?;
+        if !self.catalog_pending() {
+            self.apply_launch_effort()?;
+        }
+        Ok(Accepted::Done(Done::Applied))
+    }
+
     fn attach_saved_session(
         &mut self,
         session: &SessionWireId,
