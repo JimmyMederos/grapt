@@ -1,7 +1,8 @@
 //! MCP argument groups use the existing quoted command parser, never expansion.
 use super::{Completion, View};
+use crate::backend::step::Turn;
 use grapt_api::u3a::McpContentRequestDto;
-use grapt_client::{client::McpContent, Client, Connection};
+use grapt_client::{client::McpContent, Accepted, Client, ClientError, Connection, Done};
 
 pub(super) const STAGED_IMAGES: &str = "MCP content commands cannot include staged images. Send or remove the images first; draft kept.";
 
@@ -32,7 +33,7 @@ pub(super) fn content_command<C: Connection>(
         }
     })();
     match request {
-        Ok((server, request)) => begin(client, &server, request, done),
+        Ok((server, request)) => begin_content(client, &server, request, done),
         Err(error) => done.notice = error,
     }
     true
@@ -51,7 +52,7 @@ pub(super) fn prompt<C: Connection>(
         .map_err(|error| error.to_string())
     });
     match request {
-        Ok(request) => begin(client, &binding.server, request, done),
+        Ok(request) => begin_content(client, &binding.server, request, done),
         Err(error) => done.notice = error,
     }
 }
@@ -98,31 +99,155 @@ fn arguments(
     Ok(values)
 }
 
-fn begin<C: Connection>(
+/// Start the request on the operator connection, which a Session change
+/// cancels. A resource read or pin first needs a Session: the command lane
+/// creates it, then hands the request back to be sent.
+fn begin_content<C: Connection>(
     client: &mut Client<C>,
     server: &str,
     request: McpContentRequestDto,
     done: &mut Completion,
 ) {
-    match client.begin_mcp_content(server, request) {
+    let content = Content {
+        server: server.to_owned(),
+        request,
+    };
+    if matches!(
+        content.request,
+        McpContentRequestDto::ReadResource { .. } | McpContentRequestDto::PinResource { .. }
+    ) {
+        done.content = Some(content);
+    } else {
+        send(client, content, done);
+    }
+}
+
+/// A planned MCP content request.
+#[derive(Debug)]
+pub struct Content {
+    server: String,
+    request: McpContentRequestDto,
+}
+
+/// Send the request on the operator connection; its answer settles through
+/// `poll_mcp_content`, or at once on a synchronous connection.
+pub(in crate::backend) fn send<C: Connection>(
+    client: &mut Client<C>,
+    content: Content,
+    done: &mut Completion,
+) {
+    let begun = client
+        .prepare_mcp_content(&content.server, &content.request)
+        .and_then(|call| client.begin_mcp_content(call));
+    match begun {
         Ok(Some(content)) => complete(client, content, done),
         Ok(None) => {
             done.session = client.selected().cloned();
             done.notice = "Reading MCP content; draft kept.".into();
         }
-        Err(error) => done.notice = error.to_string(),
+        Err(error) => {
+            done.notice = error.to_string();
+            done.view = Some(View::Notice(done.notice.clone()));
+        }
+    }
+}
+
+/// The Session a resource read or pin needs, made on the lane before the
+/// request is sent, and the completion it settles.
+#[derive(Debug)]
+pub(in crate::backend) struct Preparing {
+    stage: Stage,
+    content: Content,
+    done: Completion,
+}
+
+/// Where the Session stands: the step whose answer comes next.
+#[derive(Debug, Clone, Copy)]
+enum Stage {
+    /// The draft's Session.
+    Draft,
+    /// A new Session, when none is selected and no draft waits.
+    Create,
+}
+
+/// Start making the Session the request `done` was planned with needs.
+pub(in crate::backend) fn begin<C: Connection>(
+    client: &mut Client<C>,
+    mut done: Completion,
+) -> Turn<Preparing, Completion> {
+    let Some(content) = done.content.take() else {
+        return Turn::Settle(done);
+    };
+    match client.prepare_draft_session() {
+        Ok(first) => Turn::Step(
+            Preparing {
+                stage: Stage::Draft,
+                content,
+                done,
+            },
+            Ok(first),
+        ),
+        Err(refusal) => {
+            done.notice = refusal;
+            done.view = Some(View::Notice(done.notice.clone()));
+            Turn::Settle(done)
+        }
+    }
+}
+
+impl Preparing {
+    /// Go on to the next Session step, or settle: with the request handed
+    /// back in `content` once its Session is ready, otherwise with why not.
+    pub(in crate::backend) fn advance<C: Connection>(
+        self,
+        client: &mut Client<C>,
+        result: Result<Done, ClientError>,
+    ) -> Turn<Self, Completion> {
+        let Self {
+            stage,
+            content,
+            mut done,
+        } = self;
+        match (stage, result) {
+            (_, Ok(Done::Made(session, why))) => {
+                done.made_unentered(&session, &why);
+                done.notice = format!("{} MCP content was not requested.", done.notice);
+            }
+            (Stage::Draft, Ok(_)) if client.selected().is_none() => {
+                let create = client.prepare_create_session().map(Accepted::Next);
+                return Turn::Step(
+                    Self {
+                        stage: Stage::Create,
+                        content,
+                        done,
+                    },
+                    create,
+                );
+            }
+            (_, Ok(_)) => {
+                done.session = client.selected().cloned();
+                done.content = Some(content);
+                return Turn::Settle(done);
+            }
+            (_, Err(error)) => {
+                done.notice = grapt_client::client::draft_unfinished(error);
+                done.view = Some(View::Notice(done.notice.clone()));
+            }
+        }
+        Turn::Settle(done)
     }
 }
 
 pub(in crate::backend) fn complete<C: Connection>(
-    client: &mut Client<C>,
+    client: &Client<C>,
     content: McpContent,
     done: &mut Completion,
 ) {
-    done.session = client.selected().cloned();
+    // The completion stays with the Session the request was sent for.
     match content {
         McpContent::Subscription(notice) => {
             done.consume = true;
+            done.effect = super::Effect::Applied;
             done.notice = notice;
             done.view = Some(View::Mcp {
                 rows: grapt_client::view::mcp_summary_lines(client, 120),

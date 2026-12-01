@@ -28,8 +28,8 @@ impl<C: Connection> Client<C> {
             Step::Reply(reply) => self.accept_reply(reply, answer),
             Step::Open(open) => self.accept_open(*open, answer),
             Step::Browse(browse) => self.accept_browse(browse, answer),
-            Step::Agent(agent) => answer.map(|_| self.chose_agent(agent)),
-            Step::Model(model) => answer.map(|_| self.chose_model(*model)),
+            Step::Agent(agent, stamp) => self.accept_agent((agent, stamp), answer),
+            Step::Model(model, stamp) => self.accept_model((*model, stamp), answer),
             Step::Search => self.accept_search(answer),
             Step::Rename => answer.map(|_| Accepted::Done(Done::Applied)),
             Step::Delete(session) => answer.map(|_| {
@@ -41,7 +41,7 @@ impl<C: Connection> Client<C> {
                 .map(|()| Accepted::Done(Done::Applied)),
             Step::Form(form) => self.accept_form(form, answer),
             Step::Revoke(revoke) => self.accept_revoke(revoke, answer),
-            Step::Grants(session) => Ok(self.accept_grants(session, answer)),
+            Step::Grants(session, stamp) => self.accept_grants((session, stamp), answer),
             Step::Permissions => {
                 self.accept_permissions(answer?)?;
                 // An older periodic snapshot must not undo this fresher read.
@@ -73,6 +73,13 @@ impl<C: Connection> Client<C> {
             Step::Fork(branch) => self.accept_fork(*branch, answer),
             Step::UndoPreview(session, stamp) => self.accept_undo_preview((session, stamp), answer),
             Step::Undo(restore) => self.accept_undo(*restore, answer),
+            Step::PresetSelect(read, preset) => self.accept_preset_select((&read, preset), answer),
+            Step::PresetRead(read) => self.accept_preset_read(&read, answer),
+            Step::SandboxPreview(session, stamp) => {
+                self.accept_sandbox_preview((session, stamp), answer)
+            }
+            Step::SandboxCreate => Self::accept_sandbox_create(answer),
+            Step::McpContent(content) => self.accept_mcp_content(*content, answer),
         }
     }
 }

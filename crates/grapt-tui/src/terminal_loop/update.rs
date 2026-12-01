@@ -207,11 +207,12 @@ pub(crate) fn deliver(ui: &mut Ui, settled: Vec<backend::Settled>, current: bool
 }
 
 /// A command result for a Session the UI no longer shows keeps only its
-/// safety details. An effect that cannot be undone keeps them too, and a
-/// made Session's draft is consumed.
+/// safety details. An effect that cannot be undone keeps them too, and the
+/// draft of a made Session or a confirmed change is consumed.
 fn elsewhere(ui: &mut Ui, mut done: backend::commands::Completion) -> bool {
+    use backend::commands::Effect;
     let mut changed = false;
-    if done.keep_as_safety() && matches!(done.effect, backend::commands::Effect::Made(_)) {
+    if done.keep_as_safety() && matches!(done.effect, Effect::Made(_) | Effect::Applied) {
         changed = ui.settle_sent_command(&done.text);
         done.consume = false;
     }

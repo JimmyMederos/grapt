@@ -1,4 +1,5 @@
 //! Attachment-scoped operations share recovery's one pending HTTP owner.
+use super::prepared::{Accepted, Done, PreparedCall, PresetRead, Route, Step};
 use super::*;
 use crate::preset::{Job, Phase, Preset};
 
@@ -21,6 +22,107 @@ impl<C: Connection> Client<C> {
 
     /// Read the selected and effective server policy without changing authority.
     pub fn refresh_permission_preset(&mut self) -> Result<(), ClientError> {
+        self.refuse_while_launch_applies()?;
+        let session = self.prepare_permission_preset_read()?;
+        let result = self.ingest(
+            Operation::SessionPresetGet,
+            Some(&session),
+            None,
+            None,
+            None,
+            None,
+        );
+        self.install_preset_read(result)
+    }
+
+    /// Reuse the existing server selection route and read back effective policy.
+    pub fn select_permission_preset(&mut self, preset: Preset) -> Result<(), ClientError> {
+        self.require_launch_preset()?;
+        let session = self.prepare_permission_preset_read()?;
+        let body = crate::wire::encode_preset(preset)?;
+        let result = self.ingest(
+            Operation::SessionPresetSelect,
+            Some(&session),
+            None,
+            Some(body),
+            None,
+            None,
+        );
+        self.install_preset_selection(preset, result)?;
+        self.refresh_permission_preset()
+    }
+
+    /// Build `/permissions` off the loop: select `preset` when given, and
+    /// otherwise read back the effective policy. The host reads it back after
+    /// a confirmed selection. Each step is bound to the Session, selection
+    /// and read generation it was built in.
+    pub fn prepare_permission_preset(
+        &mut self,
+        preset: Option<Preset>,
+    ) -> Result<PreparedCall, ClientError> {
+        match preset {
+            Some(_) => self.require_launch_preset()?,
+            None => self.refuse_while_launch_applies()?,
+        }
+        let session = self.prepare_permission_preset_read()?;
+        let read = PresetRead {
+            session,
+            stamp: self.selection_stamp,
+            generation: self.preset.generation,
+        };
+        let Some(preset) = preset else {
+            return self.preset_read_step(read);
+        };
+        let route = Route {
+            body: Some(crate::wire::encode_preset(preset)?),
+            ..Route::new(Operation::SessionPresetSelect, Some(&read.session))
+        };
+        self.prepare_call(Step::PresetSelect(read.clone(), preset), route)
+    }
+
+    /// Apply the selection's answer. Settled as applied once confirmed, so
+    /// the host can tell a confirmed selection from an unread policy.
+    pub(super) fn accept_preset_select(
+        &mut self,
+        (read, preset): (&PresetRead, Preset),
+        answer: Result<Vec<u8>, ClientError>,
+    ) -> Result<Accepted, ClientError> {
+        self.preset_current(read)?;
+        self.install_preset_selection(preset, answer)?;
+        Ok(Accepted::Done(Done::Applied))
+    }
+
+    /// Install the effective policy read for the command's Session.
+    pub(super) fn accept_preset_read(
+        &mut self,
+        read: &PresetRead,
+        answer: Result<Vec<u8>, ClientError>,
+    ) -> Result<Accepted, ClientError> {
+        self.preset_current(read)?;
+        self.install_preset_read(answer)?;
+        Ok(Accepted::Done(Done::Applied))
+    }
+
+    fn preset_read_step(&mut self, read: PresetRead) -> Result<PreparedCall, ClientError> {
+        let route = Route::new(Operation::SessionPresetGet, Some(&read.session));
+        self.prepare_call(Step::PresetRead(read.clone()), route)
+    }
+
+    /// An answer for another Session, selection or read generation is never
+    /// applied: the Session shown now keeps its own policy state.
+    fn preset_current(&self, read: &PresetRead) -> Result<(), ClientError> {
+        if self.unmoved(read.stamp)
+            && self.selected.as_ref() == Some(&read.session)
+            && self.preset.generation == read.generation
+        {
+            return Ok(());
+        }
+        Err(ClientError::Preset(
+            "The selection changed; the permission choice applies only to the Session it was sent for. Run /permissions to read the current policy.".into(),
+        ))
+    }
+
+    fn refuse_while_launch_applies(&self) -> Result<(), ClientError> {
         if !self.preset.applied
             && self
                 .preset
@@ -32,20 +134,37 @@ impl<C: Connection> Client<C> {
                 "Launch permission selection is still applying; retry shortly.".into(),
             ));
         }
-        let session = self.prepare_permission_preset_read()?;
-        let result = self
-            .ingest(
-                Operation::SessionPresetGet,
-                Some(&session),
-                None,
-                None,
-                None,
-                None,
-            )
-            .and_then(|bytes| Ok(crate::wire::decode_preset(&bytes)?));
-        match result {
+        Ok(())
+    }
+
+    /// Record a selection's answer: an unknown outcome leaves the preset
+    /// unconfirmed until it is read back, and a confirmed one is shown until
+    /// its effective policy is.
+    fn install_preset_selection(
+        &mut self,
+        preset: Preset,
+        result: Result<Vec<u8>, ClientError>,
+    ) -> Result<(), ClientError> {
+        if let Err(error) = result {
+            if super::submission::uncertain(&error) {
+                self.preset.applied = false;
+            }
+            self.preset.error = Some(format!("Selection unconfirmed: {error}"));
+            return Err(error);
+        }
+        self.preset.applied = true;
+        self.preset.unread = Some(preset);
+        Ok(())
+    }
+
+    fn install_preset_read(
+        &mut self,
+        result: Result<Vec<u8>, ClientError>,
+    ) -> Result<(), ClientError> {
+        match result.and_then(|bytes| Ok(crate::wire::decode_preset(&bytes)?)) {
             Ok(snapshot) => {
                 self.preset.snapshot = Some(snapshot);
+                self.preset.unread = None;
                 self.preset.error = (!self.preset.applied).then(||
                     "Permission selection is unconfirmed. Reopen the session before sending or changing permissions.".into());
                 Ok(())
@@ -55,29 +174,6 @@ impl<C: Connection> Client<C> {
                 Err(error)
             }
         }
-    }
-
-    /// Reuse the existing server selection route and read back effective policy.
-    pub fn select_permission_preset(&mut self, preset: Preset) -> Result<(), ClientError> {
-        self.require_launch_preset()?;
-        let session = self.prepare_permission_preset_read()?;
-        let body = crate::wire::encode_preset(preset)?;
-        if let Err(error) = self.ingest(
-            Operation::SessionPresetSelect,
-            Some(&session),
-            None,
-            Some(body),
-            None,
-            None,
-        ) {
-            if super::submission::uncertain(&error) {
-                self.preset.applied = false;
-            }
-            self.preset.error = Some(format!("Selection unconfirmed: {error}"));
-            return Err(error);
-        }
-        self.preset.applied = true;
-        self.refresh_permission_preset()
     }
 
     fn prepare_permission_preset_read(&mut self) -> Result<SessionWireId, ClientError> {
@@ -103,6 +199,7 @@ impl<C: Connection> Client<C> {
             .checked_add(1)
             .ok_or_else(|| ClientError::Preset("attachment count exhausted".into()))?;
         self.preset.snapshot = None;
+        self.preset.unread = None;
         self.preset.error = None;
         self.preset.applied = self.preset.launch.is_none();
         self.preset.job = Some(Job {
@@ -235,15 +332,27 @@ impl<C: Connection> Client<C> {
     /// The last effective server readback, retained through a failed refresh.
     pub fn bypass_permissions_on(&self) -> bool {
         self.selected.is_some()
-            && self
-                .preset
-                .snapshot
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.effective == Preset::Bypass)
+            && (self.preset.unread == Some(Preset::Bypass)
+                || self
+                    .preset
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.effective == Preset::Bypass))
     }
 
     pub fn preset_line(&self) -> Option<String> {
         self.selected.as_ref()?;
+        if let Some(selected) = self.preset.unread {
+            let warning = if self.bypass_permissions_on() {
+                "Bypass permissions on | "
+            } else {
+                ""
+            };
+            return Some(format!(
+                "{warning}Preset: {} selected | effective policy not read back",
+                crate::preset::name(selected)
+            ));
+        }
         if let Some(error) = &self.preset.error {
             let warning = if self
                 .preset

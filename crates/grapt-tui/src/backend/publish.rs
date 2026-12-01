@@ -179,6 +179,16 @@ impl Handoff {
         Ok(())
     }
 
+    /// Whether a quit waits to be read.
+    pub fn quit_waiting(&self) -> bool {
+        !self
+            .liveness
+            .quits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    }
+
     /// The backend's side of the quit requests, emptied as they are read.
     pub fn take_quits(&self) -> Vec<QuitReply> {
         std::mem::take(

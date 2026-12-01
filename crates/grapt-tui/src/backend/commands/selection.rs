@@ -3,24 +3,29 @@
 use super::{Client, Completion, Connection, View};
 use grapt_client::wire::{ModelRow, Spelled};
 
-fn picker(done: &mut Completion) {
+fn picker(done: &mut Completion) -> Option<ModelRow> {
     done.view = Some(View::Models);
     done.consume = true;
+    None
 }
 
-fn selected<C: Connection>(client: &mut Client<C>, row: &ModelRow, done: &mut Completion) {
-    done.finish(client.select_model(row));
-    if done.consume {
-        done.notice = format!(
-            "Model: {}/{} · effort: {}",
-            row.provider_id.spelled(),
-            row.id.spelled(),
-            crate::models::effort(row),
-        );
-    }
+/// The notice a confirmed choice of `row` leaves.
+pub(super) fn chosen(row: &ModelRow) -> String {
+    format!(
+        "Model: {}/{} · effort: {}",
+        row.provider_id.spelled(),
+        row.id.spelled(),
+        crate::models::effort(row),
+    )
 }
 
-pub(super) fn model<C: Connection>(client: &mut Client<C>, args: &str, done: &mut Completion) {
+/// The offered row `/model` names, for the command lane to choose; none
+/// when it opens the picker or is refused.
+pub(super) fn model<C: Connection>(
+    client: &Client<C>,
+    args: &str,
+    done: &mut Completion,
+) -> Option<ModelRow> {
     let mut args = args.split_whitespace();
     let Some(name) = args.next() else {
         return picker(done);
@@ -28,7 +33,7 @@ pub(super) fn model<C: Connection>(client: &mut Client<C>, args: &str, done: &mu
     let effort = args.next();
     if args.next().is_some() {
         done.notice = "Use /model [provider/model [effort]]; draft kept.".into();
-        return;
+        return None;
     }
     let (provider, name) = name
         .split_once('/')
@@ -42,28 +47,34 @@ pub(super) fn model<C: Connection>(client: &mut Client<C>, args: &str, done: &mu
         done.notice =
             "Model or effort not offered. Use /model to choose an available entry; draft kept."
                 .into();
-        return;
+        return None;
     };
     if offered.next().is_some() {
         done.notice =
             "Model name is ambiguous. Use /model provider/model [effort]; draft kept.".into();
-        return;
+        return None;
     }
-    selected(client, &row, done);
+    Some(row)
 }
 
-pub(super) fn effort<C: Connection>(client: &mut Client<C>, args: &str, done: &mut Completion) {
+/// The offered row `/effort` names for the current model, for the command
+/// lane to choose; none when it opens the picker, reports or is refused.
+pub(super) fn effort<C: Connection>(
+    client: &Client<C>,
+    args: &str,
+    done: &mut Completion,
+) -> Option<ModelRow> {
     let mut args = args.split_whitespace();
     let Some(level) = args.next() else {
         return picker(done);
     };
     if args.next().is_some() {
         done.notice = "Use /effort [level|default|status]; draft kept.".into();
-        return;
+        return None;
     }
     let Some(current) = client.model() else {
         done.notice = "Choose a model with /model before setting effort; draft kept.".into();
-        return;
+        return None;
     };
     if level == "status" {
         done.consume = true;
@@ -77,7 +88,7 @@ pub(super) fn effort<C: Connection>(client: &mut Client<C>, args: &str, done: &m
             format!("Effort: {}", crate::models::effort(current)),
             "Use /effort to choose an offered model and effort.".into(),
         ]));
-        return;
+        return None;
     }
     let row = client
         .models()
@@ -89,8 +100,8 @@ pub(super) fn effort<C: Connection>(client: &mut Client<C>, args: &str, done: &m
                     == (level != "default").then_some(level)
         })
         .cloned();
-    match row {
-        Some(row) => selected(client, &row, done),
-        None => done.notice = "Effort not offered for this model. Use /effort to choose an available entry; draft kept.".into(),
+    if row.is_none() {
+        done.notice = "Effort not offered for this model. Use /effort to choose an available entry; draft kept.".into();
     }
+    row
 }

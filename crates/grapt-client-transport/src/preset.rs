@@ -56,4 +56,7 @@ pub struct State {
     pub snapshot: Option<PresetSnapshot>,
     pub error: Option<String>,
     pub applied: bool,
+    /// A selection the service confirmed whose effective policy is not read
+    /// back yet: shown in place of the older readback.
+    pub unread: Option<Preset>,
 }

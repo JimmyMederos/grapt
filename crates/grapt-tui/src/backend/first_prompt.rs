@@ -40,6 +40,8 @@ pub(super) struct Submissions {
     operator: Option<OperatorCommand>,
     pub image_result: Option<(CommandId, Settlement)>,
     retry_image: Option<(SessionWireId, CommandId)>,
+    /// The staged draft came from MCP content, outside the command order.
+    staged_content: bool,
 }
 
 impl Submissions {
@@ -47,9 +49,35 @@ impl Submissions {
         self.drafting.is_some() || self.prepared.is_some() || self.ready.is_some()
     }
 
-    /// The prompt whose draft Session the lane creates next, if any.
-    pub fn take_drafting(&mut self) -> Option<Draft> {
+    /// The prompt whose draft Session the lane creates next, if any. A
+    /// prompt staged from MCP content stays staged while a Session switch or
+    /// a quit is `fenced` behind other work, which then discards it.
+    pub fn take_drafting(&mut self, fenced: bool) -> Option<Draft> {
+        if fenced && self.staged_content {
+            return None;
+        }
+        self.staged_content = false;
         self.drafting.take()
+    }
+
+    /// Whether a submission of `text` waits for the prompt being prepared. A
+    /// prompt staged from MCP content waits behind queued commands, so a
+    /// command that sends no prompt still plans and runs ahead of it.
+    /// A held human submission is settled refused, so its draft returns to
+    /// the composer; the notice says why.
+    fn held_back(&mut self, text: &str, startup: bool, image: (bool, CommandId)) -> Option<String> {
+        let staged_only = self.staged_content && self.prepared.is_none() && self.ready.is_none();
+        if !self.preparing() || (!startup && staged_only && !commands::submits_prompt(text)) {
+            return None;
+        }
+        if !startup {
+            self.refuse(image.1, (text.to_owned(), true), image.0);
+        }
+        Some(if self.staged_content {
+            "MCP content is still being submitted; draft kept".into()
+        } else {
+            "Preparing launch permissions; draft kept".into()
+        })
     }
 
     /// The prompt to send now, if any. One for a Session no longer selected
@@ -59,7 +87,7 @@ impl Submissions {
         client: &Client<C>,
     ) -> Option<Result<Delivery, String>> {
         let ready = self.ready.take()?;
-        if client.selected() == Some(&ready.session) {
+        if ready.current(client) {
             return Some(Ok(ready));
         }
         self.refuse_held(ready);
@@ -100,7 +128,8 @@ impl Submissions {
             models: None,
             planned: None,
         };
-        if self.preparing() {
+        if let Some(notice) = self.held_back(&text, startup, (image, origin)) {
+            dispatched.notice = notice;
             return dispatched;
         }
         if self.operator.is_some()
@@ -128,32 +157,35 @@ impl Submissions {
                 commands::execute(client, &text)
             };
             if let Some(mut done) = done {
-                if done.read.is_some() || done.change.is_some() {
-                    self.image_result = rejected(image, origin);
+                if done.planned() {
+                    self.reject_image(image, origin);
                     dispatched.notice = planned_notice(&done).into();
                     dispatched.planned = Some(done);
                     return dispatched;
                 }
                 if let Some(prompt) = done.prepared_prompt.take() {
-                    if image && self.images_blocked(client) {
+                    if self.drafting.is_some() {
+                        dispatched.notice =
+                            "MCP content is still being submitted; draft kept".into();
+                        self.refuse(origin, (text, true), image);
+                    } else if image && self.images_blocked(client) {
                         done.notice = image_conflict();
                         dispatched.notice = done.notice.clone();
-                        self.image_result = rejected(image, origin);
+                        self.reject_image(image, origin);
                         self.command = Some((origin, done));
                     } else {
                         dispatched.notice = SUBMITTING.into();
-                        self.drafting = Some(Draft {
-                            session: client.selected().cloned(),
+                        self.drafting = Some(Draft::new(
+                            client,
                             prompt,
-                            command: Some(done),
-                            startup: false,
+                            Some(done),
+                            false,
                             files,
-                            image,
-                            origin,
-                        });
+                            (image, origin),
+                        ));
                     }
                 } else {
-                    self.image_result = rejected(image, origin);
+                    self.reject_image(image, origin);
                     if matches!(done.view, Some(commands::View::Models)) {
                         dispatched.models = Some(client.models().to_vec());
                     }
@@ -183,15 +215,14 @@ impl Submissions {
             return dispatched;
         }
         dispatched.notice = SUBMITTING.into();
-        self.drafting = Some(Draft {
-            session: client.selected().cloned(),
-            prompt: text,
-            command: None,
+        self.drafting = Some(Draft::new(
+            client,
+            text,
+            None,
             startup,
             files,
-            image,
-            origin,
-        });
+            (image, origin),
+        ));
         dispatched
     }
 
@@ -220,7 +251,15 @@ impl Submissions {
     /// command that sent it.
     fn refuse(&mut self, origin: CommandId, (text, human): (String, bool), image: bool) {
         self.outcome = Some((origin, (text, false, human)));
-        self.image_result = rejected(image, origin);
+        self.reject_image(image, origin);
+    }
+
+    /// Settle `origin`'s images rejected; a prompt without images leaves
+    /// any receipt still waiting for collection in place.
+    fn reject_image(&mut self, image: bool, origin: CommandId) {
+        if image {
+            self.image_result = Some((origin, Settlement::Rejected));
+        }
     }
 
     fn images_blocked<C: Connection>(&self, client: &Client<C>) -> bool {
@@ -231,7 +270,7 @@ impl Submissions {
 
     fn hold<C: Connection>(&mut self, client: &Client<C>, draft: Draft) {
         if let Some(session) = client.selected() {
-            self.prepared = Some(draft.bound(session.clone()));
+            self.prepared = Some(draft.bound(session.clone(), client.selection_stamp()));
         } else {
             self.refuse_with(draft, ClientError::NoSelection.to_string());
         }
@@ -243,13 +282,11 @@ impl Submissions {
             return Some(notice);
         }
         let held = self.prepared.as_ref()?;
-        if client.selected() == Some(&held.session)
-            && matches!(client.launch_preset_ready(), Ok(false))
-        {
+        if held.current(client) && matches!(client.launch_preset_ready(), Ok(false)) {
             return None;
         }
         let held = self.prepared.take()?;
-        if client.selected() != Some(&held.session) {
+        if !held.current(client) {
             self.refuse_held(held);
             return Some("Session changed; first prompt kept unsent".into());
         }
@@ -262,13 +299,16 @@ impl Submissions {
             return None;
         }
         let held = self.operator.take()?;
+        // MCP content is settled by the client against the selection it was
+        // asked in: a confirmed pin is reported wherever it lands, and
+        // content for a Session no longer shown is discarded.
+        if client.mcp_content_pending() {
+            return self.advance_mcp_content(client, held);
+        }
         let origin = held.origin;
         let mut done = held.done;
         if !done.keep_for(client.selected()) || held.location != client.form_location() {
             return Some(self.discard_operator(client, origin, done));
-        }
-        if client.mcp_content_pending() {
-            return self.advance_mcp_content(client, OperatorCommand { done, ..held });
         }
         let side = client.side_question_pending();
         let worktree = client.worktree_pending();
@@ -379,10 +419,44 @@ impl Submissions {
             done.session = client.selected().cloned();
             done.replacement = None;
             done.worktree_failure(client.worktree_request_details());
+        } else if retains_watch(&done.text) {
+            // The service may have applied it before the wait was cut off.
+            done.notice = "Session changed before the MCP request was confirmed; it may have kept a resource watch. Check /mcp before repeating it; draft kept.".into();
+            done.view = Some(commands::View::NoticeText {
+                notice: done.notice.clone(),
+                rows: vec![done.notice.clone()],
+            });
         }
         let notice = done.notice.clone();
         self.command = Some((origin, done));
         notice
+    }
+
+    /// Send an MCP content request whose Session the lane made ready. It
+    /// waits on the operator connection like one sent when typed. Returns
+    /// the notice.
+    pub fn operate<C: Connection>(
+        &mut self,
+        client: &mut Client<C>,
+        origin: CommandId,
+        mut done: commands::Completion,
+    ) -> String {
+        if let Some(content) = done.content.take() {
+            commands::mcp::send(client, content, &mut done);
+        }
+        if client.mcp_content_pending() {
+            // The request owns its later completion; release the composer.
+            self.outcome = Some((origin, (done.text.clone(), false, false)));
+            let notice = done.notice.clone();
+            self.operator = Some(OperatorCommand {
+                done,
+                location: client.form_location(),
+                catalog: false,
+                origin,
+            });
+            return notice;
+        }
+        self.content_settled(client, origin, done)
     }
 
     fn advance_mcp_content<C: Connection>(
@@ -400,27 +474,44 @@ impl Submissions {
             Ok(Some(content)) => {
                 done.view = None;
                 commands::mcp::complete(client, content, &mut done);
-                if let Some(prompt) = done.prepared_prompt.take() {
-                    self.drafting = Some(Draft {
-                        session: client.selected().cloned(),
-                        prompt,
-                        command: Some(done),
-                        startup: false,
-                        files: Vec::new(),
-                        image: false,
-                        origin,
-                    });
-                    return Some("Preparing MCP content for submission".into());
-                }
             }
             Err(error) => {
                 done.notice = error.to_string();
                 done.view = Some(commands::View::Notice(done.notice.clone()));
             }
         }
+        Some(self.content_settled(client, origin, done))
+    }
+
+    /// Settle MCP content: user content is submitted as a prompt, through
+    /// the draft's usual Session and send steps.
+    fn content_settled<C: Connection>(
+        &mut self,
+        client: &Client<C>,
+        origin: CommandId,
+        mut done: commands::Completion,
+    ) -> String {
+        if done.prepared_prompt.is_some() && self.drafting.is_some() {
+            done.prepared_prompt = None;
+            done.consume = false;
+            done.notice = "MCP content is still being submitted; new content discarded".into();
+            done.view = Some(commands::View::Notice(done.notice.clone()));
+        }
+        if let Some(prompt) = done.prepared_prompt.take() {
+            self.staged_content = true;
+            self.drafting = Some(Draft::new(
+                client,
+                prompt,
+                Some(done),
+                false,
+                Vec::new(),
+                (false, origin),
+            ));
+            return "Preparing MCP content for submission".into();
+        }
         let notice = done.notice.clone();
         self.command = Some((origin, done));
-        Some(notice)
+        notice
     }
 
     pub fn retry_result(&mut self, session: Option<&SessionWireId>, accepted: bool) {
@@ -437,7 +528,13 @@ impl Submissions {
         }
     }
 
-    pub fn cancel_for(&mut self, command: &Command) {
+    /// Settle what `command` overtakes; the notice of any MCP content it
+    /// discarded.
+    pub fn cancel_for<C: Connection>(
+        &mut self,
+        client: &mut Client<C>,
+        command: &Command,
+    ) -> Option<String> {
         if matches!(
             command,
             Command::Select(_)
@@ -447,10 +544,18 @@ impl Submissions {
         ) {
             self.cancel_held();
         }
+        // MCP content waiting on the operator connection is discarded at a
+        // quit: its late reply never starts a prompt once closing began.
+        if !matches!(command, Command::Quit(_)) || !client.mcp_content_pending() {
+            return None;
+        }
+        let held = self.operator.take()?;
+        Some(self.discard_operator(client, held.origin, held.done))
     }
 
     /// Settle any held or ready prompt unsent.
     pub fn cancel_held(&mut self) {
+        self.staged_content = false;
         if let Some(draft) = self.drafting.take() {
             self.refuse_draft(draft);
         }
@@ -465,7 +570,7 @@ impl Submissions {
         let Some(mut done) = draft.command else {
             return self.refuse_draft(draft);
         };
-        self.image_result = rejected(draft.image, draft.origin);
+        self.reject_image(draft.image, draft.origin);
         if done.view.is_none() {
             done.view = Some(commands::View::Notice(notice.clone()));
         }
@@ -476,7 +581,7 @@ impl Submissions {
     /// A prompt whose draft Session will not be created, settled unsent for
     /// the command that started it.
     fn refuse_draft(&mut self, draft: Draft) {
-        self.image_result = rejected(draft.image, draft.origin);
+        self.reject_image(draft.image, draft.origin);
         let text = draft.command.map_or(draft.prompt, |done| done.text);
         self.outcome = Some((draft.origin, (text, false, !draft.startup)));
     }
@@ -484,7 +589,7 @@ impl Submissions {
     /// A held or ready prompt that will not be sent, settled for the
     /// command that started it.
     fn refuse_held(&mut self, held: Delivery) {
-        self.image_result = rejected(held.image, held.origin);
+        self.reject_image(held.image, held.origin);
         self.outcome = Some(held.refused());
     }
 
@@ -495,7 +600,7 @@ impl Submissions {
             self.refuse_with(draft, notice.clone());
             return notice;
         };
-        self.ready = Some(draft.bound(session));
+        self.ready = Some(draft.bound(session, client.selection_stamp()));
         SUBMITTING.into()
     }
 
@@ -598,19 +703,35 @@ impl Submissions {
                 change.advance(client, result)
             }));
         }
+        if done.setting.is_some() {
+            let first = commands::setting::begin(client, done);
+            return Some(super::step::run(
+                client,
+                first,
+                |applying, client, result| applying.advance(client, result),
+            ));
+        }
+        if done.content.is_some() {
+            let first = commands::mcp::begin(client, done);
+            done = super::step::run(client, first, |preparing, client, result| {
+                preparing.advance(client, result)
+            });
+            if let Some(content) = done.content.take() {
+                commands::mcp::send(client, content, &mut done);
+            }
+        }
         let Some(prompt) = done.prepared_prompt.take() else {
             return Some(done);
         };
         let mut submissions = Self {
-            drafting: Some(Draft {
-                session: client.selected().cloned(),
+            drafting: Some(Draft::new(
+                client,
                 prompt,
-                command: Some(done),
-                startup: false,
-                files: Vec::new(),
-                image: false,
-                origin: CommandId::TEST,
-            }),
+                Some(done),
+                false,
+                Vec::new(),
+                (false, CommandId::TEST),
+            )),
             ..Self::default()
         };
         submissions.send_ready(client);
@@ -716,7 +837,13 @@ fn planned_notice(done: &commands::Completion) -> &'static str {
     }
 }
 
-/// An image prompt that will not be sent, settled for the command that sent it.
-fn rejected(image: bool, origin: CommandId) -> Option<(CommandId, Settlement)> {
-    image.then_some((origin, Settlement::Rejected))
+/// Whether `text` is an MCP resource read or pin, which may keep a watch on
+/// the resource.
+fn retains_watch(text: &str) -> bool {
+    grapt_client::composer_commands::argument(text, "/mcp").is_some_and(|args| {
+        matches!(
+            args.split_whitespace().next(),
+            Some("read" | "pin" | "unpin")
+        )
+    })
 }

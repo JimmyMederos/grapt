@@ -3,9 +3,13 @@
 //! Split from `client.rs` by SUBJECT when that file passed this workspace's
 //! module ceiling. Every route, bound and refusal is unchanged.
 
-use super::prepared::{Accepted, Done, Route, Step};
+use super::prepared::{Accepted, Done, Route, SelectionStamp, Step};
 use super::*;
 use std::collections::BTreeSet;
+
+/// An agent or model choice confirmed after another selection.
+const CHOICE_MOVED: &str =
+    "The selection changed before the choice was confirmed; it applies only to the Session it was made in.";
 
 #[derive(Debug)]
 pub(super) struct McpRead {
@@ -508,8 +512,33 @@ impl<C: Connection> Client<C> {
             body: Some(crate::wire::encode_agent_select(agent)?),
             ..Route::new(Operation::SessionAgentSelect, Some(&session))
         };
-        self.prepare_call(Step::Agent(agent.clone()), route)
+        let stamp = self.selection_stamp;
+        self.prepare_call(Step::Agent(agent.clone(), stamp), route)
             .map(Accepted::Next)
+    }
+
+    /// Apply a confirmed agent choice, only in the selection it was made
+    /// in: the Session shown since keeps its own.
+    pub(super) fn accept_agent(
+        &mut self,
+        (agent, stamp): (crate::wire::AgentWireId, SelectionStamp),
+        answer: Result<Vec<u8>, ClientError>,
+    ) -> Result<Accepted, ClientError> {
+        answer?;
+        self.still_selected(stamp, CHOICE_MOVED)?;
+        Ok(self.chose_agent(agent))
+    }
+
+    /// Apply a confirmed model choice, only in the selection it was made
+    /// in: the Session shown since keeps its own.
+    pub(super) fn accept_model(
+        &mut self,
+        (model, stamp): (crate::wire::ModelRow, SelectionStamp),
+        answer: Result<Vec<u8>, ClientError>,
+    ) -> Result<Accepted, ClientError> {
+        answer?;
+        self.still_selected(stamp, CHOICE_MOVED)?;
+        Ok(self.chose_model(model))
     }
 
     pub(super) fn chose_agent(&mut self, agent: crate::wire::AgentWireId) -> Accepted {
@@ -564,7 +593,8 @@ impl<C: Connection> Client<C> {
             body: Some(body),
             ..Route::new(Operation::SessionModelSelect, Some(&session))
         };
-        self.prepare_call(Step::Model(Box::new(model)), route)
+        let stamp = self.selection_stamp;
+        self.prepare_call(Step::Model(Box::new(model), stamp), route)
             .map(Accepted::Next)
     }
 

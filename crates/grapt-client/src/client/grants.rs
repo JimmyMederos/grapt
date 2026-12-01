@@ -1,5 +1,5 @@
 //! The inventory is a projection of the authenticated service, never authority.
-use super::prepared::{Accepted, Done, PreparedCall, Revoke, Route, Step};
+use super::prepared::{Accepted, Done, PreparedCall, Revoke, Route, SelectionStamp, Step};
 use super::*;
 use grapt_api::u3a::{
     SandboxGrantDto, SandboxGrantListResponseDto, SandboxGrantRevokeResponseDto,
@@ -52,18 +52,24 @@ impl<C: Connection> Client<C> {
     pub fn prepare_grants_refresh(&mut self) -> Result<PreparedCall, ClientError> {
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
         let route = Route::new(Operation::SandboxGrantList, Some(&session));
-        self.prepare_call(Step::Grants(session.clone()), route)
+        let stamp = self.selection_stamp;
+        self.prepare_call(Step::Grants(session.clone(), stamp), route)
     }
 
     /// The outcome, readable or not, is the inventory's: it is recorded and
-    /// read back through [`Client::sandbox_grants`].
+    /// read back through [`Client::sandbox_grants`]. An answer from before
+    /// another selection, even of the same Session again, is not recorded.
     pub(super) fn accept_grants(
         &mut self,
-        session: SessionWireId,
+        (session, stamp): (SessionWireId, SelectionStamp),
         answer: Result<Vec<u8>, ClientError>,
-    ) -> Accepted {
+    ) -> Result<Accepted, ClientError> {
+        self.still_selected(
+            stamp,
+            "The selection changed before the grant list arrived; it was not applied.",
+        )?;
         let _ = self.install_grants(session, answer);
-        Accepted::Done(Done::Applied)
+        Ok(Accepted::Done(Done::Applied))
     }
 
     fn install_grants(

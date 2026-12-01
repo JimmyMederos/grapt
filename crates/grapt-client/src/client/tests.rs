@@ -597,3 +597,4 @@ fn an_install_keeps_only_this_connections_continuity_level(
 }
 
 mod session_management;
+mod settings;

@@ -181,6 +181,7 @@ pub(super) fn serve(
         lane: command_lane::Lane::default(),
         family: family::Family::default(),
         backlog: false,
+        batch_left: 0,
         closing: Vec::new(),
         close_started: None,
     }
@@ -230,6 +231,8 @@ struct Driver<'a> {
     family: family::Family,
     published: Instant,
     backlog: bool,
+    /// Commands of the batch now running not yet handled.
+    batch_left: usize,
     /// Quits that arrived while a prompt was being sent, answered once it
     /// settles, so the close sees what the prompt started.
     closing: Vec<QuitReply>,

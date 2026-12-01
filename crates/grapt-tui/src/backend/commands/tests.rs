@@ -258,6 +258,120 @@ mod inspection;
 mod reconciliation;
 mod refusal;
 
+/// Settings, and the Session an MCP resource read needs, send nothing when
+/// typed: each request is a step the command lane runs off the protocol loop.
+#[test]
+fn settings_and_mcp_reads_send_nothing_until_the_lane_runs_them() -> TestResult {
+    let mut client = prepared(true)?;
+    let row = client
+        .models()
+        .iter()
+        .find(|row| row.enabled && row.variant.is_none())
+        .cloned()
+        .ok_or("an enabled model")?;
+    let model = format!("/model {}/{}", row.provider_id.spelled(), row.id.spelled());
+    let sent = client.peer_mut().calls.len();
+    for text in [
+        model.as_str(),
+        "/permissions",
+        "/permissions inspect",
+        "/sandbox worktree-config",
+        "/mcp read book docs://guide",
+    ] {
+        let done = execute(&mut client, text).ok_or("command not recognized")?;
+        assert!(done.planned(), "{text} runs on the command lane");
+    }
+    assert_eq!(client.peer_mut().calls.len(), sent);
+    let done = run(&mut client, "/permissions inspect")?;
+    assert!(done.consume, "{}", done.notice);
+    let calls = &client.peer_mut().calls[sent..];
+    assert_eq!(
+        calls,
+        [Operation::SessionPresetSelect, Operation::SessionPresetGet]
+    );
+    Ok(())
+}
+
+/// A confirmed file creation is kept, and its draft consumed, even when it
+/// lands while another view is shown, such as under a pending picker.
+#[test]
+fn a_confirmed_sandbox_creation_is_kept_for_a_view_not_shown() -> TestResult {
+    let client = prepared(true)?;
+    let mut done = Completion::new("/sandbox worktree-config create confirm");
+    let created = grapt_client::wire::SandboxWorktreeConfig {
+        missing: false,
+        path: Some("/work/project-a/.git/config.worktree".into()),
+        text: String::new(),
+    };
+    sandbox::shown(&client, true, Ok(created), &mut done);
+    let mut ui = crate::ui::Ui::new(false);
+    let settled = crate::backend::Settled {
+        id: crate::backend::CommandId::TEST,
+        outcome: crate::backend::Outcome::Command(Box::new(done)),
+    };
+    crate::deliver(&mut ui, vec![settled], false);
+    assert!(
+        ui.publish_command_result(None),
+        "the creation result is shown"
+    );
+    assert!(ui.command_pane.is_some());
+    Ok(())
+}
+
+/// `/permissions` typed in a draft opens its Session and settles there.
+#[test]
+fn permissions_typed_in_a_draft_settle_in_the_session_they_opened() -> TestResult {
+    for text in ["/permissions", "/permissions inspect"] {
+        let mut client = fresh_draft()?;
+        let mut done = run(&mut client, text)?;
+        assert!(done.consume, "{text}: {}", done.notice);
+        assert!(client.selected().is_some());
+        assert!(done.keep_for(client.selected()), "{text}: result kept");
+    }
+    Ok(())
+}
+
+/// A quit that stops the readback after a confirmed selection still
+/// reports the selection, and consumes its draft.
+#[test]
+fn a_confirmed_preset_stays_reported_when_its_readback_is_stopped() -> TestResult {
+    use crate::backend::step::Turn;
+    let mut client = prepared(true)?;
+    let done = execute(&mut client, "/permissions inspect").ok_or("not recognized")?;
+    let mut turn = setting::begin(&mut client, done);
+    loop {
+        let Turn::Step(applying, next) = turn else {
+            return Err("settled before the readback".into());
+        };
+        let result = match next {
+            Ok(grapt_client::Accepted::Next(call))
+                if call.request.operation() == Operation::SessionPresetGet =>
+            {
+                let stopped =
+                    grapt_client::ClientError::InvalidInput("Closing; the read was stopped");
+                let Turn::Settle(done) = applying.advance(&mut client, Err(stopped)) else {
+                    return Err("a stopped readback settles".into());
+                };
+                assert!(done.consume, "{}", done.notice);
+                assert_eq!(done.effect, Effect::Applied);
+                assert!(done.notice.contains("selected"), "{}", done.notice);
+                return Ok(());
+            }
+            Ok(grapt_client::Accepted::Next(call)) => {
+                let response = client.peer_mut().call(&call.request);
+                match client.accept(call, response) {
+                    Ok(grapt_client::Accepted::Done(done)) => Ok(done),
+                    Ok(grapt_client::Accepted::Next(_)) => return Err("one step per stage".into()),
+                    Err(error) => Err(error),
+                }
+            }
+            Ok(grapt_client::Accepted::Done(done)) => Ok(done),
+            Err(error) => Err(error),
+        };
+        turn = applying.advance(&mut client, result);
+    }
+}
+
 #[test]
 fn commands_use_client_routes_instead_of_becoming_model_prompts() -> TestResult {
     let mut client = prepared(true)?;

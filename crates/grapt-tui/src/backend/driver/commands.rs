@@ -28,9 +28,12 @@ impl Driver<'_> {
         if !self.lane.quitting() && self.updates.refresh_requested() {
             batch.insert(0, self.updates.envelope(Command::RefreshModels));
         }
-        for (id, command) in batch {
+        let count = batch.len();
+        for (index, (id, command)) in batch.into_iter().enumerate() {
+            self.batch_left = count - index - 1;
             self.handle_command(id, command);
         }
+        self.batch_left = 0;
     }
 
     fn handle_command(&mut self, id: CommandId, command: Command) {
@@ -38,7 +41,9 @@ impl Driver<'_> {
         // command runs, so none can replace another's.
         self.collect_results();
         self.publish = true;
-        self.submissions.cancel_for(&command);
+        if let Some(notice) = self.submissions.cancel_for(&mut self.client, &command) {
+            self.status = notice;
+        }
         self.pages.asked(id, &command);
         let literal_startup = matches!(&command, Command::StartupPrompt(_));
         let result = match command {
@@ -270,7 +275,12 @@ impl Driver<'_> {
             self.submissions.cancel_held();
             return;
         }
-        if let Some(draft) = self.submissions.take_drafting() {
+        // A prompt staged from MCP content waits for every command queued
+        // behind it, which may move the selection; a draft for a Session
+        // no longer selected is then kept unsent.
+        let fenced =
+            self.batch_left > 0 || self.updates.intake() > 0 || self.updates.quit_waiting();
+        if let Some(draft) = self.submissions.take_drafting(fenced) {
             self.lane.draft((&mut self.client, &mut self.reads), draft);
             self.settle_submissions();
             if self.lane.busy() {
@@ -292,11 +302,17 @@ impl Driver<'_> {
     }
 
     /// Hand settled submissions to their holders, each collected before the
-    /// next so none replaces another.
+    /// next so none replaces another, nor a result already waiting.
     pub(super) fn settle_submissions(&mut self) {
+        self.collect_results();
         let submitted = self.lane.take_submissions();
         for drafted in submitted.drafts {
             self.status = self.submissions.drafted(&self.client, drafted);
+            self.publish = true;
+            self.collect_results();
+        }
+        for (id, done) in submitted.operator {
+            self.status = self.submissions.operate(&mut self.client, id, done);
             self.publish = true;
             self.collect_results();
         }

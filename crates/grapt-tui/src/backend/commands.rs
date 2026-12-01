@@ -15,6 +15,7 @@ mod plugin;
 mod sandbox;
 mod selection;
 pub(super) mod session;
+pub(super) mod setting;
 mod worktree;
 
 #[derive(Debug)]
@@ -52,6 +53,10 @@ pub struct Completion {
     pub read: Option<inspection::Read>,
     /// The Session change the command lane runs before it settles.
     pub change: Option<session::Change>,
+    /// The setting the command lane changes or reads before it settles.
+    pub setting: Option<setting::Setting>,
+    /// The MCP content the command lane requests before it settles.
+    pub content: Option<mcp::Content>,
     /// An effect the command had that cannot be undone, kept wherever its
     /// result lands.
     pub effect: Effect,
@@ -68,6 +73,10 @@ pub enum Effect {
     /// The command made this Session: its draft is consumed and its notice
     /// shown, naming it, even for a view no longer shown.
     Made(Box<grapt_client::wire::SessionWireId>),
+    /// The service confirmed a change, such as a setting, a file creation or
+    /// a resource pin: its draft is consumed and its result kept as safety
+    /// details, even for a view no longer shown.
+    Applied,
 }
 impl Completion {
     pub(super) fn new(text: &str) -> Self {
@@ -83,9 +92,19 @@ impl Completion {
             sent: false,
             read: None,
             change: None,
+            setting: None,
+            content: None,
             effect: Effect::None,
         }
     }
+    /// Whether the command lane runs this command's steps before it settles.
+    pub fn planned(&self) -> bool {
+        self.read.is_some()
+            || self.change.is_some()
+            || self.setting.is_some()
+            || self.content.is_some()
+    }
+
     /// A queued session selection may follow the command before publication.
     /// Its snapshot and draft completion must stay with the session that ran it.
     pub fn keep_for(&mut self, session: Option<&grapt_client::wire::SessionWireId>) -> bool {
@@ -128,6 +147,18 @@ impl Completion {
             });
             return true;
         }
+        if self.effect == Effect::Applied {
+            self.replacement = None;
+            let rows = match self.view.take() {
+                Some(View::NoticeText { rows, .. } | View::Text(rows)) => rows,
+                _ => vec![self.notice.clone()],
+            };
+            self.view = Some(View::NoticeText {
+                notice: self.notice.clone(),
+                rows,
+            });
+            return true;
+        }
         if let Effect::Made(session) = &self.effect {
             let id = grapt_client::wire::Spelled::spelled(session.as_ref());
             let named = format!("Session {id}");
@@ -151,11 +182,19 @@ impl Completion {
             && matches!(self.view, Some(View::NoticeText { .. }))
     }
 
-    fn finish(&mut self, result: Result<(), grapt_client::ClientError>) {
-        match result {
-            Ok(()) => self.consume = true,
-            Err(error) => self.notice = error.to_string(),
-        }
+    /// A Session was made but not entered: it is always named, and kept
+    /// wherever the result lands.
+    pub(super) fn made_unentered(
+        &mut self,
+        session: &grapt_client::wire::SessionWireId,
+        why: &str,
+    ) {
+        self.consume = true;
+        self.notice = format!(
+            "New session {} created but not opened ({why}); open it from Sessions.",
+            grapt_client::wire::Spelled::spelled(session)
+        );
+        self.effect = Effect::Made(Box::new(session.clone()));
     }
 
     pub(super) fn worktree_failure(&mut self, coordinates: Vec<String>) {
@@ -196,6 +235,14 @@ pub(super) fn revoke_grant<C: Connection>(
         .prepare_grant_revoke(&request.grant)
         .map(grapt_client::Accepted::Next);
     super::step::Turn::Step(Withdrawal { notice: None }, call)
+}
+
+/// Run a composer command to its end on the client's own connection,
+/// including any steps the command lane would run.
+#[cfg(test)]
+pub(crate) fn execute_now<C: Connection>(client: &mut Client<C>, text: &str) -> Option<Completion> {
+    let done = execute(client, text)?;
+    super::first_prompt::Submissions::send_staged(client, done)
 }
 
 /// Withdraw a grant to the end on the client's own connection.
@@ -371,26 +418,27 @@ fn dispatch_normalized<C: Connection>(
             done.consume = true;
         }
         Parsed::Status => done.read = Some(inspection::Read::Status),
-        Parsed::Model => {
-            selection::model(
-                client,
-                argument(text, "/model").unwrap_or_default(),
-                &mut done,
-            );
-        }
-        Parsed::Effort => {
-            selection::effort(
-                client,
-                argument(text, "/effort").unwrap_or_default(),
-                &mut done,
-            );
+        Parsed::Model | Parsed::Effort => {
+            let row = if matches!(parsed, Parsed::Model) {
+                selection::model(
+                    client,
+                    argument(text, "/model").unwrap_or_default(),
+                    &mut done,
+                )
+            } else {
+                selection::effort(
+                    client,
+                    argument(text, "/effort").unwrap_or_default(),
+                    &mut done,
+                )
+            };
+            done.setting = row.map(|row| setting::Setting::Model(Box::new(row)));
         }
         Parsed::Permissions => {
-            permissions::execute(
-                client,
-                argument(text, "/permissions").unwrap_or_default(),
-                &mut done,
-            );
+            match permissions::plan(argument(text, "/permissions").unwrap_or_default()) {
+                Ok(preset) => done.setting = Some(setting::Setting::Permissions(preset)),
+                Err(refusal) => permissions::refuse(&mut done, refusal),
+            }
         }
         Parsed::New => session::create(text, &mut done),
         Parsed::Resume => session::resume(argument(text, "/resume").unwrap_or_default(), &mut done),
@@ -420,11 +468,10 @@ fn dispatch_normalized<C: Connection>(
             argument(text, "/worktree").unwrap_or_default(),
             &mut done,
         ),
-        Parsed::Sandbox => sandbox::execute(
-            client,
-            argument(text, "/sandbox").unwrap_or_default(),
-            &mut done,
-        ),
+        Parsed::Sandbox => match sandbox::plan(argument(text, "/sandbox").unwrap_or_default()) {
+            Ok(create) => done.setting = Some(setting::Setting::Sandbox { create }),
+            Err(usage) => done.notice = usage.into(),
+        },
         Parsed::Fork => session::fork(text, &mut done),
         Parsed::Rewind => session::rewind(text, &mut done),
         Parsed::Reconcile => session::reconcile(&mut done),
