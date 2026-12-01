@@ -117,7 +117,7 @@ fn native_permissions_keys_revoke_the_exact_resource_and_refuse_a_stale_session(
             other => return Err(format!("Unexpected operator command: {other:?}").into()),
         }
     };
-    let done = commands::execute(&mut client, &text).ok_or("permissions command missing")?;
+    let done = commands::execute_now(&mut client, &text).ok_or("permissions command missing")?;
     ui.command_update(done);
     assert!(ui.grants_pane.is_some());
     handle_key(

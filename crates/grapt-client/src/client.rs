@@ -358,7 +358,8 @@ pub struct Client<C: Connection> {
     mcp_login: Option<mcp_auth::PendingLogin>,
     mcp_approval: Option<mcp_auth::PendingApproval>,
     mcp_auth: Option<mcp_auth::InFlight>,
-    mcp_content: Option<mcp_content::InFlight>,
+    /// An MCP content request waiting on the operator connection.
+    mcp_content: Option<(Operation, Box<prepared::Content>)>,
     side_session: Option<SessionWireId>,
     service_stop_notice: Option<String>,
     /// A stream overflow was observed and its durable baseline has not been
@@ -936,14 +937,13 @@ mod creation;
 pub use creation::draft_unfinished;
 mod fork;
 mod gateway;
+mod history;
 mod location_forms;
 mod mcp_auth;
 mod mcp_content;
 mod side;
 mod worktree;
 mod worktree_attachment;
-pub use mcp_content::McpContent;
-mod history;
 pub use history::OlderHistory;
 mod launch;
 mod recovery;
@@ -975,7 +975,7 @@ mod offloop_forms;
 pub use offloop_forms::FormCall;
 mod prepared;
 mod step_answers;
-pub use prepared::{Accepted, Done, FormAt, PreparedCall, SelectionStamp};
+pub use prepared::{Accepted, Done, FormAt, McpContent, PreparedCall, SelectionStamp};
 mod refusal;
 mod response;
 mod snapshot;

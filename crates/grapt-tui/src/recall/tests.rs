@@ -370,6 +370,8 @@ fn refused_init_expands_the_original_draft_while_search_preview_stays_visible(
         sent: false,
         read: None,
         change: None,
+        setting: None,
+        content: None,
         effect: crate::backend::commands::Effect::None,
     });
     assert_eq!(crate::draft(&ui), "older alpha");

@@ -1,26 +1,12 @@
-//! Content reads share the operator lane; only ordinary user submissions follow.
+//! MCP content requests are prepared steps; a user content result is
+//! submitted afterwards as an ordinary prompt.
+use super::prepared::{
+    Accepted, Content, ContentKind, Done, McpContent, PreparedCall, Route, Step,
+};
 use super::*;
-use crate::wire::{FormLocation, Spelled};
-use grapt_api::u3a::{McpContentRequestDto, McpContentResponseDto, McpUserContentDto};
+use crate::wire::Spelled;
+use grapt_api::u3a::{McpContentRequestDto, McpContentResponseDto};
 
-#[derive(Debug)]
-pub(super) struct InFlight {
-    location: FormLocation,
-    session: Option<SessionWireId>,
-    kind: ContentKind,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ContentKind {
-    Resources,
-    User,
-    Subscription,
-}
-#[derive(Debug)]
-pub enum McpContent {
-    Subscription(String),
-    User(McpUserContentDto),
-    Resources(Vec<String>),
-}
 struct Server<'a>(&'a str);
 impl Spelled for Server<'_> {
     fn spelled(&self) -> &str {
@@ -28,17 +14,13 @@ impl Spelled for Server<'_> {
     }
 }
 impl<C: Connection> Client<C> {
-    pub fn mcp_content_pending(&self) -> bool {
-        self.mcp_content.is_some()
-    }
-
-    pub fn begin_mcp_content(
+    /// Build an MCP content request for `server`. A resource read or pin
+    /// needs a selected Session; the host creates it first.
+    pub fn prepare_mcp_content(
         &mut self,
         server: &str,
-        request: McpContentRequestDto,
-    ) -> Result<Option<McpContent>, ClientError> {
-        // Host-started I/O never coexists with a pending resume.
-        self.abandon_resume();
+        request: &McpContentRequestDto,
+    ) -> Result<PreparedCall, ClientError> {
         if self.operator_request_pending() {
             return Err(ClientError::Mcp(
                 "An operator request is already in progress.".into(),
@@ -51,37 +33,67 @@ impl<C: Connection> Client<C> {
         {
             return Err(ClientError::Unconfirmed);
         }
-        if matches!(
+        let kind = match request {
+            McpContentRequestDto::Resources {} => ContentKind::Resources,
+            McpContentRequestDto::PinResource { .. } => ContentKind::Subscription,
+            _ => ContentKind::User,
+        };
+        let retains = matches!(
             request,
             McpContentRequestDto::ReadResource { .. } | McpContentRequestDto::PinResource { .. }
-        ) {
-            self.create_draft_session().map_err(ClientError::Mcp)?;
-            if self.selected.is_none() {
-                self.create_session()?;
-            }
+        );
+        if retains && self.selected.is_none() {
+            return Err(ClientError::NoSelection);
         }
         let location = self.form_location().ok_or(ClientError::NoProject)?;
         let body =
-            serde_json::to_vec(&request).map_err(|error| ClientError::Mcp(error.to_string()))?;
-        let mut wire = WireRequest::new_typed(
-            Operation::McpContent,
-            self.selected.as_ref(),
-            Some(&Server(server)),
-        )?
-        .with_body(body);
-        if self.selected.is_none() {
-            wire = wire.with_query("location[directory]", &location.directory);
-        }
-        self.mcp_content = Some(InFlight {
+            serde_json::to_vec(request).map_err(|error| ClientError::Mcp(error.to_string()))?;
+        let session = self.selected.clone();
+        let directory = location.directory.clone();
+        let route = Route {
+            request: Some(&Server(server)),
+            body: Some(body),
+            location: session.is_none().then_some(directory.as_str()),
+            ..Route::new(Operation::McpContent, session.as_ref())
+        };
+        let content = Content {
             location,
-            session: self.selected.clone(),
-            kind: match request {
-                McpContentRequestDto::Resources {} => ContentKind::Resources,
-                McpContentRequestDto::PinResource { .. } => ContentKind::Subscription,
-                _ => ContentKind::User,
-            },
-        });
-        let result = self.begin_operator(&wire);
+            session: session.clone(),
+            kind,
+            retains,
+            stamp: self.selection_stamp,
+        };
+        self.prepare_call(Step::McpContent(Box::new(content)), route)
+    }
+
+    pub fn mcp_content_pending(&self) -> bool {
+        self.mcp_content.is_some()
+    }
+
+    /// Send a prepared MCP content request on the operator connection, apart
+    /// from the command lane: an MCP server may take long to answer, and a
+    /// Session change cancels the wait. Poll with `poll_mcp_content`.
+    pub fn begin_mcp_content(
+        &mut self,
+        call: PreparedCall,
+    ) -> Result<Option<McpContent>, ClientError> {
+        if self.operator_request_pending() {
+            return Err(ClientError::Mcp(
+                "An operator request is already in progress.".into(),
+            ));
+        }
+        let PreparedCall {
+            request,
+            operation,
+            step: Step::McpContent(content),
+        } = call
+        else {
+            return Err(ClientError::Mcp("Not an MCP content request.".into()));
+        };
+        // Host-started I/O never coexists with a pending resume.
+        self.abandon_resume();
+        self.mcp_content = Some((operation, content));
+        let result = self.begin_operator(&request);
         self.mcp_content_result(result)
     }
 
@@ -100,16 +112,37 @@ impl<C: Connection> Client<C> {
         if matches!(result, Ok(None)) {
             return Ok(None);
         }
-        let flight = self.mcp_content.take().ok_or(ClientError::NoProject)?;
-        if self.selected != flight.session
-            || self.form_location().as_ref() != Some(&flight.location)
-        {
+        let (operation, content) = self.mcp_content.take().ok_or(ClientError::NoProject)?;
+        let answer = result.and_then(|response| {
+            let response = response.ok_or(ClientError::NoProject)?;
+            self.accept_response(operation, response)
+        });
+        match self.accept_mcp_content(*content, answer)? {
+            Accepted::Done(Done::Mcp(content)) => Ok(Some(*content)),
+            _ => Err(ClientError::Mcp(
+                "MCP content response does not match the requested action.".into(),
+            )),
+        }
+    }
+
+    /// Apply the content, only in the selection and location it was asked
+    /// for.
+    pub(super) fn accept_mcp_content(
+        &mut self,
+        flight: Content,
+        answer: Result<Vec<u8>, ClientError>,
+    ) -> Result<Accepted, ClientError> {
+        let bytes = answer?;
+        let moved = !self.unmoved(flight.stamp)
+            || self.selected != flight.session
+            || self.form_location().as_ref() != Some(&flight.location);
+        // A pin the service confirmed is still reported after a selection
+        // change; content for a Session no longer shown is discarded.
+        if moved && flight.kind != ContentKind::Subscription {
             return Err(ClientError::Mcp(
                 "Session or project changed; MCP content discarded.".into(),
             ));
         }
-        let response = result?.ok_or(ClientError::NoProject)?;
-        let bytes = self.accept_response(Operation::McpContent, response)?;
         let response: McpContentResponseDto =
             serde_json::from_slice(&bytes).map_err(|error| ClientError::Mcp(error.to_string()))?;
         let (location, content) = match response {
@@ -167,13 +200,18 @@ impl<C: Connection> Client<C> {
                 "MCP content returned for a different location.".into(),
             ));
         }
+        if moved {
+            // The pin applies to the Session it was sent for; the watches
+            // shown belong to the selection now.
+            return Ok(Accepted::Done(Done::Mcp(Box::new(content))));
+        }
         self.reads.mcp_refresh_needed = true;
         let owner = (self.selected.clone(), flight.location);
         if self.mcp_watch_owner.as_ref() != Some(&owner) {
             self.mcp_watches.clear();
         }
         self.mcp_watch_owner = Some(owner);
-        Ok(Some(content))
+        Ok(Accepted::Done(Done::Mcp(Box::new(content))))
     }
 }
 

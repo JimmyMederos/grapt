@@ -1,25 +1,27 @@
 //! Compatibility repair is explicit native consent, never a model or shell task.
-use super::*;
-use grapt_client::wire::Spelled;
+use super::{Client, Completion, Connection, Effect, View};
+use grapt_client::wire::{SandboxWorktreeConfig, Spelled};
 
 const USAGE: &str = "Use /sandbox worktree-config to preview, then /sandbox worktree-config create confirm to consent to creating that exact empty file. Changing sessions requires a fresh preview.";
 
-pub(super) fn execute<C: Connection>(client: &mut Client<C>, args: &str, done: &mut Completion) {
-    done.session = client.selected().cloned();
+/// Whether `/sandbox` creates the previewed file, or only previews it.
+pub(super) fn plan(args: &str) -> Result<bool, &'static str> {
     let words: Vec<_> = args.split_whitespace().collect();
-    let create = match words.as_slice() {
-        ["worktree-config"] => false,
-        ["worktree-config", "create", "confirm"] => true,
-        _ => {
-            done.notice = USAGE.into();
-            return;
-        }
-    };
-    let result = if create {
-        client.confirm_sandbox_worktree_config_create()
-    } else {
-        client.preview_sandbox_worktree_config()
-    };
+    match words.as_slice() {
+        ["worktree-config"] => Ok(false),
+        ["worktree-config", "create", "confirm"] => Ok(true),
+        _ => Err(USAGE),
+    }
+}
+
+/// Render the preview or creation result in the Session it was run in.
+pub(super) fn shown<C: Connection>(
+    client: &Client<C>,
+    create: bool,
+    result: Result<SandboxWorktreeConfig, grapt_client::ClientError>,
+    done: &mut Completion,
+) {
+    done.session = client.selected().cloned();
     match result {
         Ok(reply) => {
             let mut rows = vec![if create {
@@ -46,13 +48,19 @@ pub(super) fn execute<C: Connection>(client: &mut Client<C>, args: &str, done: &
                 rows.push("No missing worktree-config file reported; nothing to create.".into());
             }
             done.consume = true;
-            done.notice = if create {
-                "Creation response received; see the result. No automatic retry."
+            if create {
+                // The file may now exist: the result is kept wherever it lands.
+                done.effect = Effect::Applied;
+                done.notice =
+                    "Creation response received; see the result. No automatic retry.".into();
+                done.view = Some(View::NoticeText {
+                    notice: done.notice.clone(),
+                    rows,
+                });
             } else {
-                "Sandbox preview opened; no file written."
+                done.notice = "Sandbox preview opened; no file written.".into();
+                done.view = Some(View::Text(rows));
             }
-            .into();
-            done.view = Some(View::Text(rows));
         }
         Err(error) => {
             done.notice = error.to_string();

@@ -29,6 +29,8 @@ fn completion(
         sent: false,
         read: None,
         change: None,
+        setting: None,
+        content: None,
         effect: crate::backend::commands::Effect::None,
     }
 }

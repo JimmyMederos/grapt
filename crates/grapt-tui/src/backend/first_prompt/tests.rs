@@ -28,24 +28,43 @@ struct PreparationBehavior {
     refuse_create: bool,
     refuse_policy: bool,
 }
-impl Transport for Peer {
-    fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
-        if request.operation() == Operation::McpContent {
-            self.content_calls += 1;
-            let catalog =
-                WireRequest::new_typed::<SessionWireId>(Operation::CommandInspect, None, None)
-                    .map_err(|_| TransportError::NotConnected)?
-                    .with_query("location[directory]", "/work/project-a");
-            let response = self.inner.call(&catalog)?;
-            let catalog: serde_json::Value =
-                serde_json::from_slice(&response.body).map_err(|_| TransportError::NotConnected)?;
+impl Peer {
+    /// The double's MCP content answer: a pin is acknowledged, and anything
+    /// else returns the same user content.
+    fn mcp_content(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
+        self.content_calls += 1;
+        let catalog =
+            WireRequest::new_typed::<SessionWireId>(Operation::CommandInspect, None, None)
+                .map_err(|_| TransportError::NotConnected)?
+                .with_query("location[directory]", "/work/project-a");
+        let response = self.inner.call(&catalog)?;
+        let catalog: serde_json::Value =
+            serde_json::from_slice(&response.body).map_err(|_| TransportError::NotConnected)?;
+        let pin = request
+            .body()
+            .is_some_and(|body| body.windows(12).any(|part| part == b"pin_resource"));
+        if pin {
             return Ok(WireResponse {
                 status: 200,
-                body: serde_json::json!({"kind":"user_content", "location":catalog["location"],
-                    "content":{"text":"MCP user context","files":[]}})
+                body: serde_json::json!({"kind":"subscription",
+                    "location":catalog["location"], "notice":"Resource pinned."})
                 .to_string()
                 .into_bytes(),
             });
+        }
+        Ok(WireResponse {
+            status: 200,
+            body: serde_json::json!({"kind":"user_content", "location":catalog["location"],
+                "content":{"text":"MCP user context","files":[]}})
+            .to_string()
+            .into_bytes(),
+        })
+    }
+}
+impl Transport for Peer {
+    fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
+        if request.operation() == Operation::McpContent {
+            return self.mcp_content(request);
         }
         if request.operation() == Operation::SessionCreate {
             self.creates += 1;
@@ -687,15 +706,14 @@ fn a_command_prompt_held_for_launch_permissions_keeps_its_prepared_files() -> Te
         {"uri":"data:image/png;base64,AA==", "name":"resource.png"}
     ]))?;
     let mut submissions = Submissions::default();
-    let draft = crate::backend::delivery::Draft {
-        session: client.selected().cloned(),
-        prompt: "MCP user context".into(),
-        command: Some(done),
-        startup: false,
-        files: Vec::new(),
-        image: false,
-        origin: CommandId::TEST,
-    };
+    let draft = crate::backend::delivery::Draft::new(
+        &client,
+        "MCP user context".into(),
+        Some(done),
+        false,
+        Vec::new(),
+        (false, CommandId::TEST),
+    );
     submissions.hold(&client, draft);
     assert!(submissions.preparing(), "the prompt waits for its policy");
     client.peer_mut().release = true;
@@ -719,7 +737,7 @@ fn a_delivery_whose_session_changes_before_its_checks_settle_sends_nothing() -> 
     client.set_launch_preset(None);
     let session = client.create_session()?;
     let bound = delivery::Delivery::new(
-        session,
+        (session, client.selection_stamp()),
         "bound to the first Session".into(),
         None,
         false,
@@ -759,7 +777,7 @@ fn a_prompt_accepted_before_the_selection_moves_is_reported_accepted() -> TestRe
     client.set_launch_preset(None);
     let session = client.create_session()?;
     let bound = delivery::Delivery::new(
-        session,
+        (session, client.selection_stamp()),
         "accepted before the move".into(),
         None,
         false,
@@ -812,7 +830,7 @@ fn delivered_to(
     result: Result<(), ClientError>,
 ) -> Delivered {
     let delivery = Delivery::new(
-        session.clone(),
+        (session.clone(), grapt_client::SelectionStamp::default()),
         "held".into(),
         None,
         false,
@@ -853,7 +871,7 @@ fn an_accepted_command_prompt_stays_sent_after_the_selection_moves() -> TestResu
     let session = client.create_session()?;
     let other = client.create_session()?;
     let delivery = Delivery::new(
-        session,
+        (session, client.selection_stamp()),
         "Review the change".into(),
         Some(commands::Completion::new("/review the change")),
         false,
@@ -895,5 +913,345 @@ fn a_prompt_staged_for_one_session_is_never_sent_to_another() -> TestResult {
         submissions.outcome.map(|(_, outcome)| outcome),
         Some(("for the first session".into(), false, true))
     );
+    Ok(())
+}
+
+/// A Session with its commands read, and nothing waiting.
+fn ready_session() -> Result<Client<Peer>, Box<dyn std::error::Error>> {
+    let mut client = client()?;
+    client.peer_mut().release = true;
+    client.create_session()?;
+    client.enable_commands();
+    client.refresh_commands();
+    for _ in 0..4 {
+        client.pump()?;
+    }
+    Ok(client)
+}
+
+/// A Session with MCP prompt content waiting on the operator connection.
+fn mcp_waiting() -> Result<(Client<Peer>, Submissions), Box<dyn std::error::Error>> {
+    let mut client = ready_session()?;
+    client.peer_mut().release = false;
+    let mut submissions = Submissions::default();
+    submit_now(
+        &mut submissions,
+        &mut client,
+        "/mcp__book__review".into(),
+        false,
+        CommandId::TEST,
+    );
+    if !client.mcp_content_pending() {
+        return Err("the MCP content waits on the operator connection".into());
+    }
+    Ok((client, submissions))
+}
+
+/// The reply arrives late: no prompt is sent for it.
+fn late_reply_starts_nothing(
+    client: &mut Client<Peer>,
+    submissions: &mut Submissions,
+) -> TestResult {
+    client.peer_mut().release = true;
+    let prompts = client.peer_mut().prompts.len();
+    for _ in 0..4 {
+        client.pump()?;
+        advance_now(submissions, client);
+    }
+    assert_eq!(client.peer_mut().prompts.len(), prompts);
+    Ok(())
+}
+
+#[test]
+fn a_late_mcp_reply_starts_no_prompt_after_a_quit() -> TestResult {
+    let (mut client, mut submissions) = mcp_waiting()?;
+    let (reply, _answer) = std::sync::mpsc::sync_channel(1);
+    assert!(submissions
+        .cancel_for(&mut client, &Command::Quit(reply))
+        .is_some());
+    assert!(!client.mcp_content_pending());
+    late_reply_starts_nothing(&mut client, &mut submissions)
+}
+
+/// A reply that arrives after the Session changed starts no prompt in the
+/// Session left: its content is discarded and the draft kept.
+#[test]
+fn a_late_mcp_reply_after_a_session_change_starts_no_prompt() -> TestResult {
+    let (mut client, mut submissions) = mcp_waiting()?;
+    client.peer_mut().release = true;
+    client.create_session()?;
+    late_reply_starts_nothing(&mut client, &mut submissions)?;
+    let done = submissions
+        .command
+        .take()
+        .map(|(_, done)| done)
+        .ok_or("settled")?;
+    assert!(
+        !done.consume && done.notice.contains("discarded"),
+        "{}",
+        done.notice
+    );
+    Ok(())
+}
+
+/// Content staged as a prompt is refused at delivery once a queued command,
+/// such as `/resume`, moved the selection.
+#[test]
+fn staged_mcp_content_is_kept_unsent_after_a_queued_resume_moves_the_session() -> TestResult {
+    let (mut client, mut submissions) = mcp_waiting()?;
+    client.peer_mut().release = true;
+    let prompts = client.peer_mut().prompts.len();
+    while submissions.advance(&mut client).is_none() {
+        client.pump()?;
+    }
+    assert!(
+        submissions.take_drafting(true).is_none(),
+        "held for the queued command"
+    );
+    client.create_session()?;
+    let draft = submissions.take_drafting(false).ok_or("staged")?;
+    let crate::backend::step::Turn::Settle(drafted) = draft.begin(&mut client) else {
+        return Err("a draft for a Session left settles unsent".into());
+    };
+    assert!(drafted.result.is_err());
+    assert_eq!(client.peer_mut().prompts.len(), prompts);
+    Ok(())
+}
+
+/// Send `/mcp pin` through the lane's Session step, waiting on the
+/// operator connection.
+fn pin_waiting(client: &mut Client<Peer>, submissions: &mut Submissions) -> TestResult {
+    client.peer_mut().release = false;
+    let dispatched = submit_now(
+        submissions,
+        client,
+        "/mcp pin book docs://guide".into(),
+        false,
+        CommandId::TEST,
+    );
+    let planned = dispatched.planned.ok_or("a pin prepares its Session")?;
+    let first = commands::mcp::begin(client, planned);
+    let ready = crate::backend::step::run(client, first, |preparing, client, result| {
+        preparing.advance(client, result)
+    });
+    submissions.operate(client, CommandId::TEST, ready);
+    if !client.mcp_content_pending() {
+        return Err("the pin waits on the operator connection".into());
+    }
+    Ok(())
+}
+
+/// A pin the service confirmed is reported, and its draft consumed, while
+/// commands such as a picker wait queued; a pin whose wait a Session change
+/// cut off is reported as possibly applied.
+#[test]
+fn a_confirmed_mcp_pin_is_kept_while_commands_wait() -> TestResult {
+    let mut client = ready_session()?;
+    let mut submissions = Submissions::default();
+    let pinned_in = client.selected().cloned();
+    pin_waiting(&mut client, &mut submissions)?;
+    // Queued commands fence only a staged prompt, never the pin's receipt.
+    assert!(submissions.take_drafting(true).is_none());
+    client.peer_mut().release = true;
+    for _ in 0..4 {
+        client.pump()?;
+        submissions.advance(&mut client);
+    }
+    let done = submissions
+        .command
+        .take()
+        .map(|(_, done)| done)
+        .ok_or("settled")?;
+    assert!(done.consume, "{}", done.notice);
+    assert_eq!(done.effect, commands::Effect::Applied);
+    assert_eq!(done.session, pinned_in);
+    pin_waiting(&mut client, &mut submissions)?;
+    client.create_session()?;
+    submissions.advance(&mut client);
+    let done = submissions
+        .command
+        .take()
+        .map(|(_, done)| done)
+        .ok_or("settled")?;
+    assert!(done.notice.contains("may have kept"), "{}", done.notice);
+    assert!(matches!(done.view, Some(commands::View::NoticeText { .. })));
+    Ok(())
+}
+
+/// MCP content staged as a prompt before a Session switch was queued is not
+/// handed out while the switch waits; the switch then discards it.
+#[test]
+fn staged_mcp_content_waits_for_a_queued_switch_and_is_discarded_by_it() -> TestResult {
+    let (mut client, mut submissions) = mcp_waiting()?;
+    client.peer_mut().release = true;
+    let prompts = client.peer_mut().prompts.len();
+    let mut staged = false;
+    for _ in 0..4 {
+        client.pump()?;
+        if submissions.advance(&mut client).is_some() {
+            staged = true;
+            break;
+        }
+    }
+    assert!(
+        staged && submissions.preparing(),
+        "the reply staged a prompt"
+    );
+    assert!(
+        submissions.take_drafting(true).is_none(),
+        "held for the switch"
+    );
+    let id = client.selected().cloned().ok_or("a selected Session")?;
+    let switch = Command::Select(crate::backend::Selection { id });
+    submissions.cancel_for(&mut client, &switch);
+    assert!(
+        submissions.take_drafting(false).is_none(),
+        "the switch discarded it"
+    );
+    assert_eq!(client.peer_mut().prompts.len(), prompts);
+    Ok(())
+}
+
+/// Two Sessions; MCP content is staged as a prompt in the second, the
+/// first is returned for `/resume`.
+fn staged_beside_another(
+) -> Result<(Client<Peer>, Submissions, SessionWireId), Box<dyn std::error::Error>> {
+    let mut client = ready_session()?;
+    let other = client.selected().cloned().ok_or("a selected Session")?;
+    client.create_session()?;
+    for _ in 0..4 {
+        client.pump()?;
+    }
+    client.peer_mut().release = false;
+    let mut submissions = Submissions::default();
+    submit_now(
+        &mut submissions,
+        &mut client,
+        "/mcp__book__review".into(),
+        false,
+        CommandId::TEST,
+    );
+    if !client.mcp_content_pending() {
+        return Err("the MCP content waits on the operator connection".into());
+    }
+    client.peer_mut().release = true;
+    for _ in 0..4 {
+        client.pump()?;
+        submissions.advance(&mut client);
+    }
+    if !submissions.preparing() {
+        return Err("the reply staged a prompt".into());
+    }
+    Ok((client, submissions, other))
+}
+
+/// Submit `/resume` for `target` and run its Session change.
+fn resume(
+    client: &mut Client<Peer>,
+    submissions: &mut Submissions,
+    target: &SessionWireId,
+) -> TestResult {
+    let text = format!("/resume {}", target.as_inner().as_str());
+    let dispatched = submissions.submit(client, text, false, CommandId::TEST);
+    let planned = dispatched.planned.ok_or("the resume plans")?;
+    let first = commands::session::begin(client, planned);
+    let done = crate::backend::step::run(client, first, |changing, client, result| {
+        changing.advance(client, result)
+    });
+    assert!(done.consume, "{}", done.notice);
+    assert_eq!(client.selected(), Some(target));
+    Ok(())
+}
+
+/// The staged draft settles unsent, and no prompt was sent.
+fn staged_settles_unsent(
+    client: &mut Client<Peer>,
+    submissions: &mut Submissions,
+    prompts: usize,
+) -> TestResult {
+    let draft = submissions.take_drafting(false).ok_or("staged")?;
+    let crate::backend::step::Turn::Settle(drafted) = draft.begin(client) else {
+        return Err("a draft for a selection left settles unsent".into());
+    };
+    assert!(drafted.result.is_err());
+    assert_eq!(client.peer_mut().prompts.len(), prompts);
+    Ok(())
+}
+
+/// A `/new` or `/resume` submitted while MCP content is staged as a prompt
+/// plans and opens its target; the staged prompt is then kept unsent.
+#[test]
+fn a_resume_submitted_behind_staged_mcp_content_opens_its_target() -> TestResult {
+    let (mut client, mut submissions, target) = staged_beside_another()?;
+    let prompts = client.peer_mut().prompts.len();
+    let new = submissions.submit(&mut client, "/new".into(), false, CommandId::TEST);
+    assert!(
+        new.planned.is_some(),
+        "/new plans behind it: {}",
+        new.notice
+    );
+    resume(&mut client, &mut submissions, &target)?;
+    staged_settles_unsent(&mut client, &mut submissions, prompts)
+}
+
+/// Leaving the Session and returning to it still keeps the staged prompt
+/// unsent: it belongs to the selection it was staged in.
+#[test]
+fn staged_mcp_content_is_kept_unsent_after_a_round_trip_back() -> TestResult {
+    let (mut client, mut submissions, other) = staged_beside_another()?;
+    let staged_in = client.selected().cloned().ok_or("a selected Session")?;
+    let prompts = client.peer_mut().prompts.len();
+    resume(&mut client, &mut submissions, &other)?;
+    resume(&mut client, &mut submissions, &staged_in)?;
+    staged_settles_unsent(&mut client, &mut submissions, prompts)
+}
+
+/// An ordinary prompt entered while MCP content is staged is settled
+/// refused, its draft returned, so the send queue is not left waiting.
+#[test]
+fn a_prompt_entered_behind_staged_mcp_content_is_returned() -> TestResult {
+    let (mut client, mut submissions, _) = staged_beside_another()?;
+    let dispatched = submissions.submit(&mut client, "plain text".into(), false, CommandId::TEST);
+    assert!(
+        dispatched.notice.contains("MCP content"),
+        "{}",
+        dispatched.notice
+    );
+    let (_, (text, sent, human)) = submissions.outcome.take().ok_or("an outcome")?;
+    assert_eq!((text.as_str(), sent, human), ("plain text", false, true));
+    Ok(())
+}
+
+/// An image entered behind staged MCP content, settled in the same tick as
+/// the stale staged prompt's refusal, keeps its own rejection receipt.
+#[test]
+fn an_image_refusal_survives_the_stale_staged_prompt_settling_after_it() -> TestResult {
+    let (mut client, mut submissions, other) = staged_beside_another()?;
+    resume(&mut client, &mut submissions, &other)?;
+    let file = serde_json::from_value(serde_json::json!({
+        "uri":"data:image/png;base64,AA==", "name":"held.png"
+    }))?;
+    let image = CommandId(7);
+    let prompt = crate::images::Prompt {
+        text: "look at this".into(),
+        files: vec![file],
+    };
+    submissions.submit_image(&mut client, prompt, image);
+    let draft = submissions.take_drafting(false).ok_or("staged")?;
+    let crate::backend::step::Turn::Settle(drafted) = draft.begin(&mut client) else {
+        return Err("a draft for a selection left settles unsent".into());
+    };
+    submissions.drafted(&client, drafted);
+    assert!(
+        matches!(submissions.image_result, Some((id, Settlement::Rejected)) if id == image),
+        "{:?}",
+        submissions.image_result
+    );
+    assert!(matches!(submissions.outcome, Some((id, _)) if id == image));
+    let (_, refused) = submissions
+        .command
+        .take()
+        .ok_or("the staged prompt's refusal")?;
+    assert!(!refused.consume, "{}", refused.notice);
     Ok(())
 }

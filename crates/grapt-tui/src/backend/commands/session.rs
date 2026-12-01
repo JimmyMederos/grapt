@@ -264,14 +264,7 @@ fn settle<C: Connection>(
     }
     match (stage, result) {
         // The Session was made, but not entered: it is always named.
-        (Stage::Create, Ok(Done::Made(session, why))) => {
-            done.consume = true;
-            done.notice = format!(
-                "New session {} created but not opened ({why}); open it from Sessions.",
-                grapt_client::wire::Spelled::spelled(&session)
-            );
-            done.effect = Effect::Made(Box::new(session));
-        }
+        (Stage::Create, Ok(Done::Made(session, why))) => done.made_unentered(&session, &why),
         (Stage::Create, Ok(entered)) => {
             done.consume = true;
             // The entered Session is the one now selected.

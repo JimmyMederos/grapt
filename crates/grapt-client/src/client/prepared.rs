@@ -16,9 +16,13 @@ pub struct PreparedCall {
 }
 
 impl PreparedCall {
-    /// Whether the step changes anything at the service. A preview is a
-    /// read, whatever verb carries it.
+    /// Whether the step changes anything at the service, whatever verb
+    /// carries it: a preview, an MCP resource list or prompt is a read, and
+    /// an MCP resource read or pin may keep a resource watch.
     pub fn writes(&self) -> bool {
+        if let Step::McpContent(content) = &self.step {
+            return content.retains;
+        }
         !matches!(
             self.operation,
             Operation::SessionRewindPreview | Operation::SessionUndoPreview
@@ -51,15 +55,17 @@ pub(super) enum Step {
     Reply(Reply),
     Open(Box<Open>),
     Browse(Browse),
-    Agent(crate::wire::AgentWireId),
-    Model(Box<crate::wire::ModelRow>),
+    /// A choice for the selected Session, and the selection it began in.
+    Agent(crate::wire::AgentWireId, SelectionStamp),
+    Model(Box<crate::wire::ModelRow>, SelectionStamp),
     Search,
     Rename,
     Delete(SessionWireId),
     Sessions,
     Form(Form),
     Revoke(Revoke),
-    Grants(SessionWireId),
+    /// The grant list, and the selection it was read in.
+    Grants(SessionWireId, SelectionStamp),
     Permissions,
     /// The Session, and the form-hint stamp when the read was issued.
     SessionForms(SessionWireId, u64),
@@ -93,6 +99,15 @@ pub(super) enum Step {
     /// then the restore `/undo apply` sends.
     UndoPreview(SessionWireId, SelectionStamp),
     Undo(Box<Restore>),
+    /// `/permissions`: the preset selection, or the readback of the
+    /// effective policy.
+    PresetSelect(PresetRead, crate::preset::Preset),
+    PresetRead(PresetRead),
+    /// `/sandbox worktree-config`: the preview read in the Session and
+    /// selection it began in, or the creation it consents to.
+    SandboxPreview(SessionWireId, SelectionStamp),
+    SandboxCreate,
+    McpContent(Box<Content>),
 }
 
 /// The selection a command began in. Every Session, worktree or project
@@ -144,6 +159,44 @@ pub(super) struct Restore {
     pub(super) stamp: SelectionStamp,
     /// The one exact retry was already sent.
     pub(super) retried: bool,
+}
+
+/// A preset step: the Session, selection and preset read generation it was
+/// built in. An answer for any other is not applied.
+#[derive(Debug, Clone)]
+pub(super) struct PresetRead {
+    pub(super) session: SessionWireId,
+    pub(super) stamp: SelectionStamp,
+    pub(super) generation: u64,
+}
+
+/// An MCP content request: where it was sent, and what it asked for.
+#[derive(Debug)]
+pub(super) struct Content {
+    pub(super) location: crate::wire::FormLocation,
+    pub(super) session: Option<SessionWireId>,
+    pub(super) kind: ContentKind,
+    /// A resource read or pin, which may keep a watch on the resource.
+    pub(super) retains: bool,
+    pub(super) stamp: SelectionStamp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ContentKind {
+    Resources,
+    User,
+    Subscription,
+}
+
+/// What an MCP content request returned.
+#[derive(Debug)]
+pub enum McpContent {
+    /// A pin or unpin, and the service's notice.
+    Subscription(String),
+    /// A resource or prompt, to submit as the user's prompt.
+    User(grapt_api::u3a::McpUserContentDto),
+    /// The server's resource catalog, as rows.
+    Resources(Vec<String>),
 }
 
 /// A permission reply: the ask its acknowledgement settles.
@@ -275,6 +328,10 @@ pub enum Done {
     },
     /// What the service reported, for the user.
     Reported(String),
+    /// The worktree-config file the sandbox reported.
+    Sandbox(Box<crate::wire::SandboxWorktreeConfig>),
+    /// What an MCP content request returned.
+    Mcp(Box<McpContent>),
 }
 
 /// How a step addresses the service.

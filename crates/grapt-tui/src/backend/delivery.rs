@@ -8,13 +8,16 @@ use super::{commands::Completion, step::Turn, CommandId};
 use grapt_api::u3a::PromptInputFileAttachmentDto;
 use grapt_client::{
     wire::{SessionWireId, SubmissionOrigin},
-    Accepted, Client, ClientError, Connection, Done,
+    Accepted, Client, ClientError, Connection, Done, SelectionStamp,
 };
 
 /// A prompt bound for one Session, and the command that started it.
 #[derive(Debug)]
 pub(super) struct Delivery {
     pub(super) session: SessionWireId,
+    /// The selection the prompt was bound in; a later one, even of the same
+    /// Session again, keeps it unsent.
+    stamp: SelectionStamp,
     pub(super) prompt: String,
     /// The composer command the prompt came from, settled with it.
     pub(super) command: Option<Completion>,
@@ -28,7 +31,7 @@ impl Delivery {
     /// A prompt bound for `session`, carrying every file the composer command
     /// it came from prepared, so none is lost however long it waits.
     pub(super) fn new(
-        session: SessionWireId,
+        (session, stamp): (SessionWireId, SelectionStamp),
         prompt: String,
         command: Option<Completion>,
         startup: bool,
@@ -40,6 +43,7 @@ impl Delivery {
         }
         Self {
             session,
+            stamp,
             prompt,
             command,
             startup,
@@ -47,6 +51,11 @@ impl Delivery {
             image,
             origin,
         }
+    }
+
+    /// Whether the selection the prompt was bound in still holds.
+    pub(super) fn current<C: Connection>(&self, client: &Client<C>) -> bool {
+        client.selected() == Some(&self.session) && client.selection_stamp() == self.stamp
     }
 
     /// The draft text a refusal hands back, and whether a human wrote it.
@@ -94,7 +103,7 @@ pub(super) fn begin<C: Connection>(
     client: &mut Client<C>,
     delivery: Delivery,
 ) -> Turn<Flow, Delivered> {
-    if client.selected() != Some(&delivery.session) {
+    if !delivery.current(client) {
         return settle(delivery, Err(session_changed()));
     }
     match client.launch_preset_ready() {
@@ -226,6 +235,9 @@ pub(super) struct Draft {
     /// The Session selected when the prompt was staged; none while its
     /// draft still needs one.
     pub(super) session: Option<SessionWireId>,
+    /// The selection the prompt was staged in; a later one, even of the
+    /// same Session again, keeps it unsent.
+    stamp: SelectionStamp,
     pub(super) prompt: String,
     pub(super) command: Option<Completion>,
     pub(super) startup: bool,
@@ -235,12 +247,33 @@ pub(super) struct Draft {
 }
 
 impl Draft {
+    /// A prompt staged now, bound to the selection it was staged in.
+    pub(super) fn new<C: Connection>(
+        client: &Client<C>,
+        prompt: String,
+        command: Option<Completion>,
+        startup: bool,
+        files: Vec<PromptInputFileAttachmentDto>,
+        (image, origin): (bool, CommandId),
+    ) -> Self {
+        Self {
+            session: client.selected().cloned(),
+            stamp: client.selection_stamp(),
+            prompt,
+            command,
+            startup,
+            files,
+            image,
+            origin,
+        }
+    }
+
     /// Start creating the draft's Session: settled at once when it already
     /// has one, or when it cannot be created now. A prompt staged for one
     /// Session is never sent to another: if the selection moved while it
     /// waited, it is kept unsent.
     pub(super) fn begin<C: Connection>(self, client: &mut Client<C>) -> Turn<Self, Drafted> {
-        if client.selected() != self.session.as_ref() {
+        if client.selected() != self.session.as_ref() || client.selection_stamp() != self.stamp {
             let notice = session_changed().to_string();
             return Turn::Settle(Drafted {
                 draft: self,
@@ -273,9 +306,10 @@ impl Draft {
     }
 
     /// The prompt, bound for the Session its draft now has.
-    pub(super) fn bound(self, session: SessionWireId) -> Delivery {
+    pub(super) fn bound(self, session: SessionWireId, stamp: SelectionStamp) -> Delivery {
         let Self {
             session: _,
+            stamp: _,
             prompt,
             command,
             startup,
@@ -283,7 +317,14 @@ impl Draft {
             image,
             origin,
         } = self;
-        Delivery::new(session, prompt, command, startup, files, (image, origin))
+        Delivery::new(
+            (session, stamp),
+            prompt,
+            command,
+            startup,
+            files,
+            (image, origin),
+        )
     }
 }
 
@@ -335,6 +376,9 @@ impl Followup {
 #[derive(Debug, Default)]
 pub(super) struct Submitted {
     pub(super) drafts: Vec<Drafted>,
+    /// MCP content requests whose Session is ready, to send on the operator
+    /// connection.
+    pub(super) operator: Vec<(CommandId, Completion)>,
     pub(super) deliveries: Vec<Delivered>,
     pub(super) retries: Vec<Retry>,
     pub(super) followups: Vec<Followup>,

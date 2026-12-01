@@ -10,7 +10,9 @@ use super::{
     commands::{
         self,
         inspection::{self, Inspection},
+        mcp::{self, Preparing},
         session::{self as change, Changing},
+        setting::{self, Applying},
     },
     delivery::{self, Delivery, Draft, Followup, Retry, Submitted},
     forms,
@@ -72,6 +74,8 @@ enum Job {
     Grant(CommandId, commands::Withdrawal),
     Inspect(CommandId, Box<Inspection>),
     Change(CommandId, Box<Changing>),
+    Setting(CommandId, Box<Applying>),
+    Content(CommandId, Box<Preparing>),
     Draft(Box<Draft>),
     Deliver(Box<delivery::Flow>),
     Retry(Box<Retry>),
@@ -322,8 +326,8 @@ impl Lane {
         self.drive((client, reads), job, first, Fence::default());
     }
 
-    /// Run the read or Session change a composer command was planned
-    /// with, then settle it.
+    /// Run the read, Session change, setting or MCP request a composer
+    /// command was planned with, then settle it.
     pub(super) fn plan(
         &mut self,
         (client, reads): (&mut Client<Bridge>, &mut Reads),
@@ -334,6 +338,20 @@ impl Lane {
             match inspection::begin(client, done) {
                 Turn::Step(inspection, call) => {
                     Turn::Step(Job::Inspect(id, Box::new(inspection)), call)
+                }
+                Turn::Settle(done) => Turn::Settle(done),
+            }
+        } else if done.setting.is_some() {
+            match setting::begin(client, done) {
+                Turn::Step(applying, call) => {
+                    Turn::Step(Job::Setting(id, Box::new(applying)), call)
+                }
+                Turn::Settle(done) => Turn::Settle(done),
+            }
+        } else if done.content.is_some() {
+            match mcp::begin(client, done) {
+                Turn::Step(preparing, call) => {
+                    Turn::Step(Job::Content(id, Box::new(preparing)), call)
                 }
                 Turn::Settle(done) => Turn::Settle(done),
             }
@@ -449,11 +467,12 @@ impl Lane {
         let checking = matches!(&job, Job::Deliver(flow) if flow.checking());
         // A read whose result only the closing UI would show is stopped:
         // its answer is not applied and nothing it would write is written.
-        // A Session change's read is stopped too, so a quit never opens
-        // another Session; a write already sent is still applied.
+        // A Session change's, setting's or MCP request's read is stopped
+        // too, so a quit never opens another Session; a write already sent
+        // is still applied.
         let stopped = match &job {
             Job::Inspect(..) => true,
-            Job::Change(..) => !call.writes(),
+            Job::Change(..) | Job::Setting(..) | Job::Content(..) => !call.writes(),
             _ => false,
         };
         if current && fence.closing && stopped {
@@ -537,7 +556,14 @@ impl Lane {
                 // A composer command's later reads are stopped too: only
                 // the closing UI would show them.
                 Ok(Accepted::Next(call))
-                    if fence.closing && matches!(job, Job::Inspect(..) | Job::Change(..)) =>
+                    if fence.closing
+                        && matches!(
+                            job,
+                            Job::Inspect(..)
+                                | Job::Change(..)
+                                | Job::Setting(..)
+                                | Job::Content(..)
+                        ) =>
                 {
                     unsent(&job, &call, closing_read())
                 }
@@ -590,14 +616,16 @@ impl Lane {
                 self.settled.status =
                     Some("Session not opened: the service reconnected; open it again".into());
             }
-            // The prompt, the draft's Session or a Session change may have
-            // landed before the reconnect: the client keeps it uncertain, as
-            // for any lost answer.
+            // The prompt, the draft's Session, a Session change, setting or
+            // MCP pin may have landed before the reconnect: the client keeps
+            // it uncertain, as for any lost answer.
             job @ (Job::Draft(_)
             | Job::Deliver(_)
             | Job::Retry(_)
             | Job::Followup(_)
-            | Job::Change(..))
+            | Job::Change(..)
+            | Job::Setting(..)
+            | Job::Content(..))
                 if call.writes() =>
             {
                 let lost = TransportError::AfterSend {
@@ -697,6 +725,23 @@ impl Lane {
                     self.completion(id, done);
                 }
             },
+            Job::Setting(id, applying) => match applying.advance(client, done) {
+                Turn::Step(applying, next) => {
+                    return Some((Job::Setting(id, Box::new(applying)), next))
+                }
+                Turn::Settle(done) => self.completion(id, done),
+            },
+            Job::Content(id, preparing) => match preparing.advance(client, done) {
+                Turn::Step(preparing, next) => {
+                    return Some((Job::Content(id, Box::new(preparing)), next))
+                }
+                // Its Session is ready: the request goes on the operator
+                // connection, apart from the lane.
+                Turn::Settle(done) if done.content.is_some() => {
+                    self.submitted.operator.push((id, done));
+                }
+                Turn::Settle(done) => self.completion(id, done),
+            },
             Job::Draft(draft) => self.submitted.drafts.push(draft.settle(done)),
             Job::Deliver(flow) => match flow.advance(client, done) {
                 Turn::Step(flow, next) => return Some((Job::Deliver(Box::new(flow)), next)),
@@ -752,7 +797,9 @@ fn unsent(job: &Job, call: &PreparedCall, otherwise: ClientError) -> Result<Done
         return Err(unconfirmed);
     }
     match (job, call.made()) {
-        (Job::Change(..), Some(session)) => Ok(Done::Made(session.clone(), otherwise.to_string())),
+        (Job::Change(..) | Job::Setting(..) | Job::Content(..), Some(session)) => {
+            Ok(Done::Made(session.clone(), otherwise.to_string()))
+        }
         _ => Err(otherwise),
     }
 }
