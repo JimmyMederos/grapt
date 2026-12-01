@@ -455,6 +455,128 @@ fn an_export_held_when_quit_is_acknowledged_reads_and_writes_nothing_more() -> R
 }
 
 #[test]
+fn a_session_change_held_at_the_service_leaves_the_loop_live_until_it_settles() -> Result {
+    let fixture = Fixture::ready()?;
+    fixture.gate.hold(Operation::SessionRename)?;
+    let rename = fixture.command(Command::Submit("/rename Renamed on the lane".into()))?;
+    until(|| fixture.gate.waiting(Operation::SessionRename))?;
+    // The loop takes and publishes a frame while the service holds the write.
+    fixture.frame(FramePoll::Gap)?;
+    fixture.take_until(|update| update.connection.stream_gap)?;
+    fixture.gate.release();
+    let update =
+        fixture.take_until(|update| update.outcomes.iter().any(|settled| settled.id == rename))?;
+    assert!(update.outcomes.iter().any(|settled| settled.id == rename
+        && matches!(&settled.outcome, Outcome::Command(done)
+            if done.consume && done.notice == "Session renamed.")));
+    Ok(())
+}
+
+#[test]
+fn a_session_change_answered_after_quit_sends_nothing_more() -> Result {
+    let fixture = Fixture::ready()?;
+    fixture.gate.hold(Operation::SessionRename)?;
+    let rename = fixture.command(Command::Submit("/rename Renamed before closing".into()))?;
+    until(|| fixture.gate.waiting(Operation::SessionRename))?;
+    let lists = fixture.gate.calls(Operation::SessionList)?;
+    fixture.barrier()?;
+    fixture.gate.release();
+    let update =
+        fixture.take_until(|update| update.outcomes.iter().any(|settled| settled.id == rename))?;
+    // The write in flight was answered; the list re-read after it is not sent.
+    assert!(update.outcomes.iter().any(|settled| settled.id == rename
+        && matches!(&settled.outcome, Outcome::Command(done) if done.notice.contains("picker refresh failed"))));
+    assert_eq!(fixture.gate.calls(Operation::SessionList)?, lists);
+    Ok(())
+}
+
+#[test]
+fn a_resume_read_answered_after_quit_opens_no_session() -> Result {
+    let fixture = Fixture::ready()?;
+    let other = located_session(&fixture)?;
+    // The open's final read is held when the quit is acknowledged.
+    fixture.gate.hold(Operation::SessionSubagentModelGet)?;
+    let resume = fixture.command(Command::Submit(format!(
+        "/resume {}",
+        grapt_client::wire::Spelled::spelled(&other)
+    )))?;
+    until(|| fixture.gate.waiting(Operation::SessionSubagentModelGet))?;
+    fixture.barrier()?;
+    fixture.gate.release();
+    let update =
+        fixture.take_until(|update| update.outcomes.iter().any(|settled| settled.id == resume))?;
+    assert!(update.outcomes.iter().any(|settled| settled.id == resume
+        && matches!(&settled.outcome, Outcome::Command(done)
+            if !done.consume && done.notice.contains("Closing"))));
+    assert_eq!(update.selected.as_ref(), Some(&fixture.session));
+    Ok(())
+}
+
+#[test]
+fn a_retry_stopped_by_quit_reports_the_cut_unconfirmed() -> Result {
+    let fixture = Fixture::ready()?;
+    {
+        let mut source = fixture.source.lock().map_err(|_| "source lock")?;
+        source.run_turn(&fixture.session, "rewind this request", "a reply");
+        while !matches!(source.poll_frame()?, FramePoll::Idle) {}
+    }
+    // The cut is held, then applied with its answer lost, so the client
+    // owes one exact retry that the quit stops.
+    fixture.gate.hold(Operation::SessionRewind)?;
+    fixture.gate.drop_next(Operation::SessionRewind)?;
+    let rewind = fixture.command(Command::Submit("/rewind".into()))?;
+    until(|| fixture.gate.waiting(Operation::SessionRewind))?;
+    fixture.barrier()?;
+    fixture.gate.release();
+    let update =
+        fixture.take_until(|update| update.outcomes.iter().any(|settled| settled.id == rewind))?;
+    assert!(update.outcomes.iter().any(|settled| settled.id == rewind
+        && matches!(&settled.outcome, Outcome::Command(done)
+            if done.notice == grapt_client::ClientError::RewindUnconfirmed.to_string())));
+    assert_eq!(fixture.gate.calls(Operation::SessionRewind)?, 1);
+    Ok(())
+}
+
+#[test]
+fn a_confirmed_new_session_stopped_by_quit_is_still_reported() -> Result {
+    let fixture = Fixture::ready()?;
+    // The creation is answered; its entry's final read is held at the quit.
+    fixture.gate.hold(Operation::SessionSubagentModelGet)?;
+    let new = fixture.command(Command::Submit("/new".into()))?;
+    until(|| fixture.gate.waiting(Operation::SessionSubagentModelGet))?;
+    fixture.barrier()?;
+    fixture.gate.release();
+    let update =
+        fixture.take_until(|update| update.outcomes.iter().any(|settled| settled.id == new))?;
+    assert!(update.outcomes.iter().any(|settled| settled.id == new
+        && matches!(&settled.outcome, Outcome::Command(done)
+            if done.consume && done.notice.contains("created but not opened"))));
+    assert_eq!(update.selected.as_ref(), Some(&fixture.session));
+    Ok(())
+}
+
+#[test]
+fn a_resume_whose_required_read_is_stopped_by_quit_is_not_reported_opened() -> Result {
+    let fixture = Fixture::ready()?;
+    // Even for the Session already selected, a stopped required read is
+    // the command's failure, never a resumed Session.
+    fixture.gate.hold(Operation::SessionGet)?;
+    let resume = fixture.command(Command::Submit(format!(
+        "/resume {}",
+        grapt_client::wire::Spelled::spelled(&fixture.session)
+    )))?;
+    until(|| fixture.gate.waiting(Operation::SessionGet))?;
+    fixture.barrier()?;
+    fixture.gate.release();
+    let update =
+        fixture.take_until(|update| update.outcomes.iter().any(|settled| settled.id == resume))?;
+    assert!(update.outcomes.iter().any(|settled| settled.id == resume
+        && matches!(&settled.outcome, Outcome::Command(done)
+            if !done.consume && done.notice.contains("Closing"))));
+    Ok(())
+}
+
+#[test]
 fn frames_that_change_no_view_still_free_a_parked_prompt() -> Result {
     let fixture = Fixture::ready()?;
     let inputs = || -> Result<usize> {

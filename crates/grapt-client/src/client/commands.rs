@@ -35,18 +35,8 @@ impl<C: Connection> Client<C> {
 
     /// Admit compaction; it runs before the next message.
     pub fn compact(&mut self) -> Result<(), ClientError> {
-        self.compact_with_instructions(None)
-    }
-
-    /// Optional instructions apply to this durable compaction request only.
-    pub fn compact_with_instructions(
-        &mut self,
-        instructions: Option<&str>,
-    ) -> Result<(), ClientError> {
-        let Some(session) = self.selected.clone() else {
-            return Err(ClientError::NoSelection);
-        };
-        let body = crate::wire::encode_compact_with_instructions(instructions)?;
+        let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
+        let body = crate::wire::encode_compact_with_instructions(None)?;
         let admitted = self.ingest(
             Operation::SessionCompact,
             Some(&session),
@@ -59,20 +49,42 @@ impl<C: Connection> Client<C> {
         Ok(())
     }
 
-    /// Record nested tool runs lost with their process as unknown; how many.
-    pub fn reconcile_effects(&mut self) -> Result<u64, ClientError> {
-        let Some(session) = self.selected.clone() else {
-            return Err(ClientError::NoSelection);
+    /// Build `/compact`. Optional instructions apply to this durable
+    /// compaction request only.
+    pub fn prepare_compact(
+        &mut self,
+        instructions: Option<&str>,
+    ) -> Result<PreparedCall, ClientError> {
+        let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
+        let route = Route {
+            body: Some(crate::wire::encode_compact_with_instructions(instructions)?),
+            ..Route::new(Operation::SessionCompact, Some(&session))
         };
-        let body = crate::wire::encode_reconcile()?;
-        let reconciled = self.ingest(
-            Operation::SessionReconcile,
-            Some(&session),
-            None,
-            Some(body),
-            None,
-            None,
-        )?;
-        Ok(crate::wire::decode_reconciled(&reconciled)?)
+        self.prepare_call(Step::Compact, route)
+    }
+
+    /// Build `/reconcile`: record nested tool runs lost with their process
+    /// as unknown. It settles with how many were recorded.
+    pub fn prepare_reconcile(&mut self) -> Result<PreparedCall, ClientError> {
+        let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
+        let route = Route {
+            body: Some(crate::wire::encode_reconcile()?),
+            ..Route::new(Operation::SessionReconcile, Some(&session))
+        };
+        self.prepare_call(Step::Reconcile, route)
+    }
+
+    pub(super) fn accept_compact(
+        answer: Result<Vec<u8>, ClientError>,
+    ) -> Result<Accepted, ClientError> {
+        crate::wire::decode_compacted(&answer?)?;
+        Ok(Accepted::Done(Done::Applied))
+    }
+
+    pub(super) fn accept_reconcile(
+        answer: Result<Vec<u8>, ClientError>,
+    ) -> Result<Accepted, ClientError> {
+        let count = crate::wire::decode_reconciled(&answer?)?;
+        Ok(Accepted::Done(Done::Reconciled(count)))
     }
 }

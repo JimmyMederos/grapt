@@ -16,9 +16,32 @@ pub struct PreparedCall {
 }
 
 impl PreparedCall {
-    /// Whether the step changes anything at the service.
+    /// Whether the step changes anything at the service. A preview is a
+    /// read, whatever verb carries it.
     pub fn writes(&self) -> bool {
-        self.operation.method() != crate::contract::Method::Get
+        !matches!(
+            self.operation,
+            Operation::SessionRewindPreview | Operation::SessionUndoPreview
+        ) && self.operation.method() != crate::contract::Method::Get
+    }
+
+    /// What the command leaves when this step is never sent. An exact retry
+    /// stands for an earlier attempt whose effect is unknown, so it leaves
+    /// that attempt unconfirmed; any other step leaves nothing.
+    pub fn unsent(&self) -> Option<ClientError> {
+        match &self.step {
+            Step::Rewind(cut) if cut.retried => Some(ClientError::RewindUnconfirmed),
+            Step::Undo(restore) if restore.retried => Some(ClientError::UndoUnconfirmed),
+            _ => None,
+        }
+    }
+
+    /// The Session the command already made, when this step only enters it.
+    pub fn made(&self) -> Option<&SessionWireId> {
+        match &self.step {
+            Step::Created(made) | Step::CreatedSubagents(made) => Some(&made.session),
+            _ => None,
+        }
     }
 }
 
@@ -42,12 +65,13 @@ pub(super) enum Step {
     SessionForms(SessionWireId, u64),
     Prompt(Box<super::held_input::Prompt>),
     Confirm(Box<super::held_input::Confirm>),
-    /// A draft's Session creation.
-    Create,
-    /// The Session list after a draft's Session was created.
-    Created(SessionWireId),
-    /// The created Session's subagent model, read before it is entered.
-    CreatedSubagents(SessionWireId),
+    /// A Session creation, for a draft or `/new`, and the selection it
+    /// began in.
+    Create(SelectionStamp),
+    /// The Session list after a Session was made.
+    Created(Made),
+    /// The made Session's subagent model, read before it is entered.
+    CreatedSubagents(Made),
     /// `/status`: the Session's model, then the provider account.
     StatusModel(SessionWireId),
     /// The account read, and the Session selected when `/status` began.
@@ -56,6 +80,70 @@ pub(super) enum Step {
     WorkspaceDiff(Option<SessionWireId>),
     Context(SessionWireId),
     Export(Box<super::session_export::Reading>),
+    Compact,
+    Reconcile,
+    /// `/rewind`: the preview read in the Session and selection it began
+    /// in, then the cut.
+    RewindPreview(SessionWireId, SelectionStamp),
+    Rewind(Box<Cut>),
+    /// `/fork n`: the preview read in the parent, then the fork.
+    ForkPreview(SessionWireId, SelectionStamp),
+    Fork(Box<Branch>),
+    /// `/undo`: the preview read in the Session and selection it began in,
+    /// then the restore `/undo apply` sends.
+    UndoPreview(SessionWireId, SelectionStamp),
+    Undo(Box<Restore>),
+}
+
+/// The selection a command began in. Every Session, worktree or project
+/// selection starts a new one, even of the same Session again; a step bound
+/// to an older stamp neither writes nor installs a Session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SelectionStamp(u64);
+
+impl SelectionStamp {
+    pub(super) fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
+/// A Session the service made, and the selection its command began in:
+/// once any selection follows, the made Session is not entered.
+#[derive(Debug)]
+pub(super) struct Made {
+    pub(super) session: SessionWireId,
+    pub(super) stamp: SelectionStamp,
+}
+
+/// A conversation cut: the previewed prompt and the exact body every
+/// attempt sends.
+#[derive(Debug)]
+pub(super) struct Cut {
+    pub(super) session: SessionWireId,
+    pub(super) selection: crate::wire::RewindSelection,
+    pub(super) body: Vec<u8>,
+    /// The selection the rewind began in.
+    pub(super) stamp: SelectionStamp,
+    /// The one exact retry was already sent.
+    pub(super) retried: bool,
+}
+
+/// A fork of `parent`, and the prompt it stages for editing.
+#[derive(Debug)]
+pub(super) struct Branch {
+    pub(super) parent: SessionWireId,
+    pub(super) prompt: Option<String>,
+    pub(super) stamp: SelectionStamp,
+}
+
+/// A file undo of the reviewed preview: the exact body every attempt sends.
+#[derive(Debug)]
+pub(super) struct Restore {
+    pub(super) session: SessionWireId,
+    pub(super) body: Vec<u8>,
+    pub(super) stamp: SelectionStamp,
+    /// The one exact retry was already sent.
+    pub(super) retried: bool,
 }
 
 /// A permission reply: the ask its acknowledgement settles.
@@ -98,6 +186,8 @@ pub(super) struct Open {
     pub(super) step: OpenStep,
     pub(super) session: SessionWireId,
     pub(super) opened: Option<Opened>,
+    /// The selection the open began in: a later one is never replaced.
+    pub(super) stamp: SelectionStamp,
 }
 
 /// A page move waiting for its read.
@@ -160,6 +250,11 @@ pub enum Done {
     Form(crate::wire::FormRow),
     /// The service's last word on a revocation.
     Revoked(String),
+    /// A Session was made, but not entered, and why.
+    Made(SessionWireId, String),
+    /// A Session opened, but its optional subagent model was not read, and
+    /// why.
+    OpenedWithoutSubagents(String),
     /// An exact retry took effect, and whether it may clear the composer
     /// that asked for it.
     Retried(bool),
@@ -167,6 +262,19 @@ pub enum Done {
     Context(Vec<String>),
     /// A Session's complete history, read for export.
     Exported(Box<super::session_export::SessionExport>),
+    /// How many lost tool runs were recorded as unknown.
+    Reconciled(u64),
+    /// The conversation was cut; the prompt it reopens for editing.
+    Rewound(String),
+    /// A fork was confirmed. Entering the child is the host's next step,
+    /// bound to the selection the fork began in.
+    Forked {
+        session: SessionWireId,
+        prompt: Option<String>,
+        stamp: SelectionStamp,
+    },
+    /// What the service reported, for the user.
+    Reported(String),
 }
 
 /// How a step addresses the service.
@@ -216,5 +324,29 @@ impl<C: Connection> Client<C> {
             operation,
             step,
         })
+    }
+
+    /// The selection a command begins in; see [`SelectionStamp`].
+    pub fn selection_stamp(&self) -> SelectionStamp {
+        self.selection_stamp
+    }
+
+    /// Whether the selection `stamp` was taken in still holds.
+    pub(super) fn unmoved(&self, stamp: SelectionStamp) -> bool {
+        self.selection_stamp == stamp
+    }
+
+    /// A step's answer belongs to the selection its command began in:
+    /// `refusal` once another selection followed.
+    pub(super) fn still_selected(
+        &self,
+        stamp: SelectionStamp,
+        refusal: &'static str,
+    ) -> Result<(), ClientError> {
+        if self.unmoved(stamp) {
+            Ok(())
+        } else {
+            Err(ClientError::InvalidInput(refusal))
+        }
     }
 }

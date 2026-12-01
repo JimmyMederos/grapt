@@ -53,9 +53,9 @@ impl<C: Connection> Client<C> {
             }
             Step::Prompt(prompt) => self.accept_prompt(*prompt, answer),
             Step::Confirm(confirm) => self.accept_confirm(*confirm, answer),
-            Step::Create => self.accept_create(answer),
-            Step::Created(session) => self.accept_created(&session, answer),
-            Step::CreatedSubagents(session) => self.accept_created_subagents(&session, answer),
+            Step::Create(origin) => self.accept_create(origin, answer),
+            Step::Created(made) => self.accept_created(made, answer),
+            Step::CreatedSubagents(made) => self.accept_created_subagents(made, answer),
             Step::StatusModel(session) => self.accept_status_model(&session, answer),
             Step::StatusAccount(session, provider) => {
                 self.accept_status_account(session.as_ref(), &provider, answer)
@@ -63,6 +63,16 @@ impl<C: Connection> Client<C> {
             Step::WorkspaceDiff(session) => self.accept_workspace_diff(session.as_ref(), answer),
             Step::Context(session) => self.accept_context(&session, answer),
             Step::Export(reading) => self.accept_export(*reading, answer),
+            Step::Compact => Self::accept_compact(answer),
+            Step::Reconcile => Self::accept_reconcile(answer),
+            Step::RewindPreview(session, stamp) => {
+                self.accept_rewind_preview((session, stamp), answer)
+            }
+            Step::Rewind(cut) => self.accept_rewind(*cut, answer),
+            Step::ForkPreview(parent, stamp) => self.accept_fork_preview((parent, stamp), answer),
+            Step::Fork(branch) => self.accept_fork(*branch, answer),
+            Step::UndoPreview(session, stamp) => self.accept_undo_preview((session, stamp), answer),
+            Step::Undo(restore) => self.accept_undo(*restore, answer),
         }
     }
 }

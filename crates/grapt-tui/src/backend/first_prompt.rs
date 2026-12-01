@@ -14,8 +14,9 @@ pub(super) struct Dispatch {
     pub notice: String,
     pub navigation: Option<Navigation>,
     pub models: Option<Vec<grapt_client::wire::ModelRow>>,
-    /// A command whose read the command lane runs before it settles.
-    pub inspection: Option<commands::Completion>,
+    /// A command whose read or Session change the command lane runs before
+    /// it settles.
+    pub planned: Option<commands::Completion>,
 }
 
 struct OperatorCommand {
@@ -97,7 +98,7 @@ impl Submissions {
             notice: "Preparing launch permissions; draft kept".into(),
             navigation: None,
             models: None,
-            inspection: None,
+            planned: None,
         };
         if self.preparing() {
             return dispatched;
@@ -127,10 +128,10 @@ impl Submissions {
                 commands::execute(client, &text)
             };
             if let Some(mut done) = done {
-                if done.read.is_some() {
+                if done.read.is_some() || done.change.is_some() {
                     self.image_result = rejected(image, origin);
-                    dispatched.notice = "Reading from the service; draft kept".into();
-                    dispatched.inspection = Some(done);
+                    dispatched.notice = planned_notice(&done).into();
+                    dispatched.planned = Some(done);
                     return dispatched;
                 }
                 if let Some(prompt) = done.prepared_prompt.take() {
@@ -575,8 +576,8 @@ impl Submissions {
         Some(self.delivered(client, delivered).0)
     }
 
-    /// Settle a composer command's read or staged prompt as the command lane
-    /// would: how a test runs a command to its end without the lane. A
+    /// Settle a composer command's read, change or staged prompt as the
+    /// command lane would: how a test runs a command to its end without the lane. A
     /// prompt held for its launch permissions leaves the command unsent.
     #[cfg(test)]
     pub fn send_staged<C: Connection>(
@@ -590,6 +591,12 @@ impl Submissions {
                 first,
                 |inspection, client, result| inspection.advance(client, result),
             ));
+        }
+        if done.change.is_some() {
+            let first = commands::session::begin(client, done);
+            return Some(super::step::run(client, first, |change, client, result| {
+                change.advance(client, result)
+            }));
         }
         let Some(prompt) = done.prepared_prompt.take() else {
             return Some(done);
@@ -698,6 +705,15 @@ mod tests;
 
 fn image_conflict() -> String {
     "Resolve the earlier submission with Alt+R in its Session before sending more images; draft kept".into()
+}
+
+/// What the composer shows while the lane runs a planned command.
+fn planned_notice(done: &commands::Completion) -> &'static str {
+    if done.read.is_some() {
+        "Reading from the service; draft kept"
+    } else {
+        "Waiting for the service; draft kept"
+    }
 }
 
 /// An image prompt that will not be sent, settled for the command that sent it.

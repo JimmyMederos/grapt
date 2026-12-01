@@ -219,9 +219,9 @@ impl Driver<'_> {
         if let Some((movement, changed)) = dispatched.navigation {
             self.pages.moved(id, movement, changed);
         }
-        if let Some(done) = dispatched.inspection {
+        if let Some(done) = dispatched.planned {
             self.lane
-                .inspect((&mut self.client, &mut self.reads), id, done);
+                .plan((&mut self.client, &mut self.reads), id, done);
         }
         if dispatched.models.is_some() {
             self.models = dispatched.models;

@@ -14,7 +14,7 @@ mod permissions;
 mod plugin;
 mod sandbox;
 mod selection;
-mod session;
+pub(super) mod session;
 mod worktree;
 
 #[derive(Debug)]
@@ -50,6 +50,24 @@ pub struct Completion {
     pub sent: bool,
     /// The read the command lane runs before this completion settles.
     pub read: Option<inspection::Read>,
+    /// The Session change the command lane runs before it settles.
+    pub change: Option<session::Change>,
+    /// An effect the command had that cannot be undone, kept wherever its
+    /// result lands.
+    pub effect: Effect,
+}
+
+/// An effect a command had at the service that moving away cannot undo.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum Effect {
+    #[default]
+    None,
+    /// The replacement is a prompt a rewind removed from the conversation:
+    /// it is never dropped, even when the Session changes first.
+    Reopened,
+    /// The command made this Session: its draft is consumed and its notice
+    /// shown, naming it, even for a view no longer shown.
+    Made(Box<grapt_client::wire::SessionWireId>),
 }
 impl Completion {
     pub(super) fn new(text: &str) -> Self {
@@ -64,6 +82,8 @@ impl Completion {
             prepared_files: Vec::new(),
             sent: false,
             read: None,
+            change: None,
+            effect: Effect::None,
         }
     }
     /// A queued session selection may follow the command before publication.
@@ -78,6 +98,9 @@ impl Completion {
             self.notice = "Prompt sent in the Session it was written for.".into();
             return false;
         }
+        if self.keep_as_safety() {
+            return false;
+        }
         self.consume = false;
         self.replacement = None;
         // Safety details describe a prior effect, not a draft for the new
@@ -87,6 +110,37 @@ impl Completion {
         }
         self.view = None;
         self.notice = "Session changed after the command; draft kept.".into();
+        false
+    }
+
+    /// Recast a result whose effect cannot be undone, for a Session no
+    /// longer shown: a rewind's reopened prompt, which exists nowhere else,
+    /// and a made Session's notice become safety details, never dropped. A
+    /// made Session's draft stays consumed. False when nothing must survive.
+    pub fn keep_as_safety(&mut self) -> bool {
+        let reopened = self.effect == Effect::Reopened;
+        if let Some(prompt) = reopened.then(|| self.replacement.take()).flatten() {
+            self.consume = false;
+            self.notice = "Conversation rewound in the Session it was run for; files unchanged. Reopen it to continue; its reopened prompt is below.".into();
+            self.view = Some(View::NoticeText {
+                notice: self.notice.clone(),
+                rows: prompt.lines().map(str::to_owned).collect(),
+            });
+            return true;
+        }
+        if let Effect::Made(session) = &self.effect {
+            let id = grapt_client::wire::Spelled::spelled(session.as_ref());
+            let named = format!("Session {id}");
+            if !self.notice.contains(id) {
+                self.notice = format!("{} {named}.", self.notice);
+            }
+            self.replacement = None;
+            self.view = Some(View::NoticeText {
+                notice: self.notice.clone(),
+                rows: vec![self.notice.clone(), named],
+            });
+            return true;
+        }
         false
     }
 
@@ -338,14 +392,8 @@ fn dispatch_normalized<C: Connection>(
                 &mut done,
             );
         }
-        Parsed::New => session::create(client, text, &mut done),
-        Parsed::Resume => {
-            resume(
-                client,
-                argument(text, "/resume").unwrap_or_default(),
-                &mut done,
-            );
-        }
+        Parsed::New => session::create(text, &mut done),
+        Parsed::Resume => session::resume(argument(text, "/resume").unwrap_or_default(), &mut done),
         Parsed::Diff if command == "/diff" => done.read = Some(inspection::Read::Diff),
         Parsed::Diff => done.notice = "Use /diff to inspect the current workspace.".into(),
         Parsed::Context if command == "/context" => done.read = Some(inspection::Read::Context),
@@ -363,9 +411,9 @@ fn dispatch_normalized<C: Connection>(
         Parsed::Mcp => {
             mcp(client, command, &mut done, defer_prompt);
         }
-        Parsed::Compact => session::compact(client, text, &mut done),
-        Parsed::Rename => session::rename(client, text, &mut done),
-        Parsed::Undo => file_undo(client, command, &mut done),
+        Parsed::Compact => session::compact(text, &mut done),
+        Parsed::Rename => session::rename(text, &mut done),
+        Parsed::Undo => session::file_undo(command, &mut done),
         Parsed::Side => side_question(client, text, &mut done),
         Parsed::Worktree => worktree::execute(
             client,
@@ -377,9 +425,9 @@ fn dispatch_normalized<C: Connection>(
             argument(text, "/sandbox").unwrap_or_default(),
             &mut done,
         ),
-        Parsed::Fork => session::fork(client, text, &mut done),
-        Parsed::Rewind => session::rewind(client, text, &mut done),
-        Parsed::Reconcile => session::reconcile(client, &mut done),
+        Parsed::Fork => session::fork(text, &mut done),
+        Parsed::Rewind => session::rewind(text, &mut done),
+        Parsed::Reconcile => session::reconcile(&mut done),
     }
     if !done.consume && done.view.is_none() && done.notice != "Connected" {
         done.view = Some(View::Notice(done.notice.clone()));
@@ -399,24 +447,6 @@ fn prepare_init<C: Connection>(client: &Client<C>, command: &str, done: &mut Com
         if !done.consume {
             done.replacement = Some(prompt.into());
         }
-    }
-}
-
-fn file_undo<C: Connection>(client: &mut Client<C>, command: &str, done: &mut Completion) {
-    let result = match command {
-        "/undo" => client.preview_file_undo(),
-        "/undo apply" => client.apply_file_undo().map(|receipt| receipt.message),
-        _ => Err(grapt_client::ClientError::NotOffered {
-            what: "Use /undo to review files, then /undo apply; conversation stays unchanged",
-        }),
-    };
-    match result {
-        Ok(message) => {
-            done.consume = true;
-            done.view = Some(View::Text(vec!["FILE UNDO".into(), message.clone()]));
-            done.notice = message;
-        }
-        Err(error) => done.notice = error.to_string(),
     }
 }
 
@@ -572,38 +602,6 @@ fn list_commands<C: Connection>(client: &mut Client<C>, done: &mut Completion) {
     }
     done.consume = true;
     done.view = Some(View::Text(lines));
-}
-
-fn resume<C: Connection>(client: &mut Client<C>, target: &str, done: &mut Completion) {
-    if let Ok(id) = grapt_client::wire::session_id(target) {
-        done.finish(client.resume_session(&id));
-    } else if let Err(error) = client.refresh_sessions() {
-        done.notice = error.to_string();
-    } else if target.is_empty() {
-        done.view = Some(View::Sessions);
-        done.consume = true;
-    } else {
-        let mut named = client.sessions().iter().filter(|row| row.title == target);
-        let selected = named.next().map(|row| row.id.clone());
-        if named.next().is_some() {
-            done.notice = "More than one session has that title; use /resume <session id>.".into();
-        } else if let Some(id) = selected {
-            done.finish(client.resume_session(&id));
-        } else {
-            done.notice =
-                "Session not found. Use /resume to choose from available sessions.".into();
-        }
-    }
-    if done.consume && done.view.is_none() {
-        if client.agent().is_none() {
-            done.notice = "Session resumed; its saved agent is unavailable.".into();
-        } else if client.model().is_none() {
-            done.view = Some(View::Models);
-            done.notice = "Session resumed; choose an available model and effort.".into();
-        } else {
-            done.notice = "Session resumed with its saved model and effort.".into();
-        }
-    }
 }
 
 fn mcp<C: Connection>(

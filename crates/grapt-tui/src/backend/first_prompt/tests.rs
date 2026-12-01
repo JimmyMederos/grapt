@@ -559,7 +559,7 @@ fn uncertain_image_retry_settles_only_the_original_images_after_an_edited_enter(
         );
         images.sent(CommandId::TEST);
         // A read settles on the lane; any other command in the holder.
-        let done = match dispatched.inspection {
+        let done = match dispatched.planned {
             Some(done) => Submissions::send_staged(&mut client, done),
             None => submissions.command.take().map(|(_, done)| done),
         };

@@ -257,11 +257,18 @@ impl Draft {
     }
 
     pub(super) fn settle(self, done: Result<Done, ClientError>) -> Drafted {
+        let result = match done {
+            // The Session exists but was not entered: the prompt is kept.
+            Ok(Done::Made(session, why)) => Err(format!(
+                "Draft kept; Session {} was created but not entered ({why}). Open it from Sessions.",
+                grapt_client::wire::Spelled::spelled(&session)
+            )),
+            Ok(_) => Ok(()),
+            Err(error) => Err(grapt_client::client::draft_unfinished(error)),
+        };
         Drafted {
             draft: self,
-            result: done
-                .map(drop)
-                .map_err(grapt_client::client::draft_unfinished),
+            result,
         }
     }
 

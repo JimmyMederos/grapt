@@ -115,10 +115,11 @@ fn request(
     if wire.operation() == Operation::SessionSnapshot && response.status == 200 {
         response.body = snapshot_with_tool(&response.body)?;
     }
+    // A held answer may still be dropped once it is released.
+    let allow_expired = gate.answer(wire.operation())?;
     if gate.dropping(wire.operation())? {
         return Ok(());
     }
-    let allow_expired = gate.answer(wire.operation())?;
     reply(socket, response, allow_expired)
 }
 

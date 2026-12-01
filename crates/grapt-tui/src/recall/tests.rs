@@ -369,6 +369,8 @@ fn refused_init_expands_the_original_draft_while_search_preview_stays_visible(
         notice: "refused".into(),
         sent: false,
         read: None,
+        change: None,
+        effect: crate::backend::commands::Effect::None,
     });
     assert_eq!(crate::draft(&ui), "older alpha");
     handle_key(
