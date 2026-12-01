@@ -232,7 +232,7 @@ fn client() -> Result<Client<Peer>, Box<dyn std::error::Error>> {
         Bounds::PRODUCTION,
     );
     client.offer_directory("/work/project-a")?;
-    super::super::setup::attach(&mut client, None)?;
+    crate::backend::setup::attach_now(&mut client, None)?;
     let agent = client.agents().first().ok_or("agent")?.id.clone();
     client.select_agent(&agent)?;
     let model = client.models().first().ok_or("model")?.clone();

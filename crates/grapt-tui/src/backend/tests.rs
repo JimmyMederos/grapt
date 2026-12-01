@@ -6,6 +6,7 @@ mod boundary_fixture;
 mod command_lane;
 mod periodic;
 mod read_gate;
+mod startup;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_client::{
     Connection, ContractDouble, FramePoll, Operation, Transport, TransportError, WireRequest,

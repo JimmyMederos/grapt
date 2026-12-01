@@ -227,7 +227,16 @@ fn service(
 
 impl Fixture {
     pub fn start() -> Result<Self> {
-        Self::starting(false)
+        Self::starting(false, |_| Ok(()))
+    }
+    /// Start with `operation` held at the service from the first request.
+    pub fn holding(operation: Operation) -> Result<Self> {
+        Self::starting(false, |gate| gate.hold(operation))
+    }
+    /// Start with the first answer to `operation` lost after the service
+    /// applied it.
+    pub fn dropping(operation: Operation) -> Result<Self> {
+        Self::starting(false, |gate| gate.drop_next(operation))
     }
     pub fn ready() -> Result<Self> {
         let fixture = Self::start()?;
@@ -246,9 +255,9 @@ impl Fixture {
         let _ = self.backend.wake.try_send(());
     }
     pub fn paused() -> Result<Self> {
-        Self::starting(true)
+        Self::starting(true, |_| Ok(()))
     }
-    fn starting(paused: bool) -> Result<Self> {
+    fn starting(paused: bool, arm: impl FnOnce(&Gate) -> Result) -> Result<Self> {
         let profile = Profile::new()?;
         let mut client = Client::new(ContractDouble::new(), Bounds::PRODUCTION);
         client.refresh_projects()?;
@@ -273,6 +282,7 @@ impl Fixture {
         );
         let stop = Arc::new(AtomicBool::new(false));
         let gate = Arc::new(Gate::default());
+        arm(&gate)?;
         let server = service(listener, source.clone(), stop.clone(), gate.clone());
         let (commands, received) = mpsc::channel();
         let updates = Handoff::default();

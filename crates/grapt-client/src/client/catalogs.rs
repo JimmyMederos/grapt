@@ -325,6 +325,19 @@ impl<C: Connection> Client<C> {
         self.accept_directory(&bytes, directory)
     }
 
+    /// Build `offer_saved_directory` as a prepared step.
+    pub fn prepare_saved_directory(
+        &mut self,
+        session: &SessionWireId,
+        directory: &str,
+    ) -> Result<PreparedCall, ClientError> {
+        let route = Route {
+            location: Some(directory),
+            ..Route::new(Operation::ProjectCurrent, Some(session))
+        };
+        self.prepare_call(Step::SavedDirectory(directory.to_owned()), route)
+    }
+
     pub(super) fn accept_directory(
         &mut self,
         bytes: &[u8],
@@ -361,6 +374,11 @@ impl<C: Connection> Client<C> {
     pub fn refresh_projects(&mut self) -> Result<(), ClientError> {
         let bytes = self.ingest(Operation::ProjectList, None, None, None, None, None)?;
         self.accept_projects(&bytes)
+    }
+
+    /// Build `refresh_projects` as a prepared step.
+    pub fn prepare_projects_refresh(&mut self) -> Result<PreparedCall, ClientError> {
+        self.prepare_call(Step::Projects, Route::new(Operation::ProjectList, None))
     }
 
     pub(super) fn accept_projects(&mut self, bytes: &[u8]) -> Result<(), ClientError> {

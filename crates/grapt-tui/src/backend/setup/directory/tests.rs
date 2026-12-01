@@ -1,4 +1,6 @@
 use super::*;
+use crate::backend::setup::{attach_now, leave_directory, plan, retry, roster};
+use crate::launch::Readiness;
 use grapt_client::{
     Bounds, ContractDouble, FramePoll, Operation, Transport, TransportError, WireRequest,
     WireResponse,
@@ -87,8 +89,8 @@ fn failed_directory_keeps_unknown_binding_and_retry_restores_the_live_roster(
         assert!(directory.advance(&mut client).is_none());
         assert!(directory.advance(&mut client).is_none());
         assert!(client.project().is_none());
-        assert!(super::super::roster(&client).is_none());
-        assert_eq!(directory.advance(&mut client), Some(Readiness::Unresolved));
+        assert!(roster(&client).is_none());
+        assert_eq!(directory.advance(&mut client), Some(Advance::Unresolved));
         assert!(directory
             .notice()
             .is_some_and(|note| note.contains("dubious ownership")));
@@ -99,19 +101,20 @@ fn failed_directory_keeps_unknown_binding_and_retry_restores_the_live_roster(
         assert!(client.project().is_none());
         assert!(client.create_session().is_err());
         let mut retained = Some(directory);
-        let mut readiness = Readiness::Unresolved;
-        super::super::retry(&mut client, &mut retained, &mut readiness, None, None)?;
+        let plan = plan(None, None);
+        assert!(retry(&mut retained, Readiness::Unresolved, plan).is_none());
         directory = retained.ok_or("retry lost the directory")?;
         client.peer_mut().fail = false;
         assert!(directory.advance(&mut client).is_none());
         assert!(directory.advance(&mut client).is_none());
-        assert_eq!(directory.advance(&mut client), Some(Readiness::Loading));
-        assert!(super::super::roster(&client).is_none());
+        assert_eq!(directory.advance(&mut client), Some(Advance::Attach));
+        assert_eq!(attach_now(&mut client, None)?, Readiness::Loading);
+        assert!(roster(&client).is_none());
         assert!(client.recovery_wait().is_some());
         for _ in 0..3 {
             client.pump()?;
         }
-        assert!(super::super::roster(&client).is_some_and(|rows| !rows.is_empty()));
+        assert!(roster(&client).is_some_and(|rows| !rows.is_empty()));
         assert_eq!(crate::launch::readiness(&client), Readiness::Manual);
         assert_eq!(client.peer_mut().writes, 0);
         Ok(())
@@ -149,7 +152,7 @@ fn selecting_a_session_cancels_both_delayed_directory_success_and_refusal(
             .advance(&mut client)
             .is_none());
         assert!(client.peer_mut().pending);
-        super::super::leave_directory(&mut client, &mut directory);
+        leave_directory(&mut client, &mut directory);
         client.resume_session(&session)?;
         assert!(directory.is_none());
         assert!(!client.peer_mut().pending);
@@ -188,6 +191,7 @@ fn a_draft_created_over_a_live_catalog_keeps_its_choices_without_a_cache(
     client.set_catalog_profile(&path);
     let mut directory = Directory::new("/work/project-a".into());
     while directory.advance(&mut client).is_none() {}
+    attach_now(&mut client, None)?;
     for _ in 0..3 {
         client.pump()?;
     }

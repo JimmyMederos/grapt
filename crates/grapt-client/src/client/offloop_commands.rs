@@ -52,7 +52,7 @@ impl<C: Connection> Client<C> {
         stamp: SelectionStamp,
     ) -> Result<PreparedCall, ClientError> {
         self.still_selected(stamp, OPEN_MOVED)?;
-        self.open_step(OpenStep::Session, (session, stamp), None, None)
+        self.open_step(OpenStep::Session, (session, stamp, false), None, None)
     }
 
     /// Apply one step's answer: the next step, or `Done` once the Session is
@@ -78,11 +78,14 @@ impl<C: Connection> Client<C> {
                     what: "requested session",
                 });
             };
+            if open.launch {
+                return self.install_launch_open(&open.session, opened, subagents);
+            }
             return self.install_subagents(&open.session, opened, subagents);
         }
         let bytes = answer?;
         let session = open.session.clone();
-        let stamp = open.stamp;
+        let (stamp, launch) = (open.stamp, open.launch);
         let next = match (open.step, open.opened.take()) {
             (OpenStep::Session, _) => {
                 let saved = crate::wire::decode_session_attachment(&bytes)?;
@@ -103,12 +106,17 @@ impl<C: Connection> Client<C> {
                         && project.worktree == opened.saved.project.worktree
                 });
                 if resolved {
-                    self.open_step(OpenStep::Subagents, (&session, stamp), None, Some(opened))?
+                    self.open_step(
+                        OpenStep::Subagents,
+                        (&session, stamp, launch),
+                        None,
+                        Some(opened),
+                    )?
                 } else {
                     let worktree = opened.saved.project.worktree.clone();
                     self.open_step(
                         OpenStep::Project,
-                        (&session, stamp),
+                        (&session, stamp, launch),
                         Some(&worktree),
                         Some(opened),
                     )?
@@ -122,7 +130,12 @@ impl<C: Connection> Client<C> {
                     });
                 }
                 opened.saved.project.worktree = worktree;
-                self.open_step(OpenStep::Subagents, (&session, stamp), None, Some(opened))?
+                self.open_step(
+                    OpenStep::Subagents,
+                    (&session, stamp, launch),
+                    None,
+                    Some(opened),
+                )?
             }
             (OpenStep::Subagents, _) | (OpenStep::Project, None) => {
                 return Err(ClientError::NotOffered {
@@ -161,10 +174,10 @@ impl<C: Connection> Client<C> {
         }))
     }
 
-    fn open_step(
+    pub(super) fn open_step(
         &mut self,
         step: OpenStep,
-        (session, stamp): (&SessionWireId, SelectionStamp),
+        (session, stamp, launch): (&SessionWireId, SelectionStamp, bool),
         location: Option<&str>,
         opened: Option<Opened>,
     ) -> Result<PreparedCall, ClientError> {
@@ -173,6 +186,7 @@ impl<C: Connection> Client<C> {
             session: session.clone(),
             opened,
             stamp,
+            launch,
         };
         let route = Route {
             location,
@@ -183,7 +197,7 @@ impl<C: Connection> Client<C> {
 
     /// Install a validated open without starting a request: the snapshot
     /// goes to the recovery read, the forms to the host's form read.
-    fn install_open(
+    pub(super) fn install_open(
         &mut self,
         session: &SessionWireId,
         opened: Opened,
