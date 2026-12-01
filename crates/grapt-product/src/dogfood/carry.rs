@@ -3,7 +3,7 @@
 //! Copyright OpenAI; Apache-2.0. See notices/10-adoptions/session-carry.md.
 
 use std::collections::VecDeque;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 
 use grapt_artifact::{CarryDigestBudget, CarryWorkers, FilesystemArtifactStore};
 use grapt_inbox::Inbox;
@@ -84,9 +84,9 @@ impl VerifiedSessions {
         Ok(())
     }
 
-    pub(super) fn check<'a>(
+    pub(super) fn check<G: std::ops::Deref<Target = Inbox>>(
         &self,
-        lock_inbox: impl FnOnce() -> MutexGuard<'a, Inbox>,
+        lock_inbox: impl FnOnce() -> G,
         artifacts: &FilesystemArtifactStore,
         session: &SessionId,
         depth: Depth,

@@ -40,6 +40,7 @@ pub(super) fn failure_line(reason: grapt_types::ToolFailureReason) -> String {
     }
 }
 
+#[cfg(test)]
 pub(in crate::dogfood) fn tool_projection(
     inbox: &Arc<Mutex<Inbox>>,
     artifacts: &FilesystemArtifactStore,
@@ -60,7 +61,7 @@ struct RawStoredOutput {
     capture_failed: bool,
 }
 
-pub(super) fn project_tool(
+pub(in crate::dogfood) fn project_tool(
     store: &EventStore,
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,

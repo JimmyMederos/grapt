@@ -1,5 +1,6 @@
 mod agent_definitions;
 mod agent_mail;
+mod application_read;
 pub(crate) mod assembly;
 mod authority_path;
 mod backend_result;
@@ -329,17 +330,6 @@ impl ServerApplication {
             self.executor.artifacts(),
             session,
             carry::Depth::Digest,
-        )
-    }
-
-    /// Read admission: the structural checks only. A read never digests the
-    /// Session's carried bytes; the fetch that serves an object digests it.
-    pub(super) fn verify_session_carry_for_read(&self, session: &SessionId) -> Result<(), String> {
-        self.verified_carries.check(
-            || self.lock_inbox(),
-            self.executor.artifacts(),
-            session,
-            carry::Depth::Structure,
         )
     }
 

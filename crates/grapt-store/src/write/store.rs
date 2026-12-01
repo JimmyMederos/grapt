@@ -80,11 +80,51 @@ pub(crate) enum FileBinding {
 }
 
 impl EventStore {
+    pub(crate) fn with_read_only<R>(&self, read: impl FnOnce() -> R) -> rusqlite::Result<R> {
+        let mut query_only = QueryOnly::enable(&self.conn)?;
+        // SQLite authorizes at prepare time. A cached writer statement must
+        // be prepared again under the read scope before it can run here.
+        self.conn.flush_prepared_statement_cache();
+        let result = {
+            let _scope = self.gate.read_only();
+            read()
+        };
+        query_only.restore()?;
+        Ok(result)
+    }
+
     /// Accounting shares the enclosing pooled pin and owns its query budget.
     pub fn pooled_read_snapshot(
         &mut self,
     ) -> Result<crate::read_snapshot::ReadSnapshot<'_>, String> {
         crate::read_snapshot::ReadSnapshot::pooled(&mut self.conn)
+    }
+}
+
+/// `query_only` also bars writes from statements prepared before the scope.
+struct QueryOnly<'a>(Option<&'a Connection>);
+
+impl<'a> QueryOnly<'a> {
+    fn enable(conn: &'a Connection) -> rusqlite::Result<Self> {
+        if conn.pragma_query_value(None, "query_only", |row| row.get::<_, bool>(0))? {
+            return Ok(Self(None));
+        }
+        conn.pragma_update(None, "query_only", true)?;
+        Ok(Self(Some(conn)))
+    }
+
+    fn restore(&mut self) -> rusqlite::Result<()> {
+        if let Some(conn) = self.0 {
+            conn.pragma_update(None, "query_only", false)?;
+            self.0 = None;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for QueryOnly<'_> {
+    fn drop(&mut self) {
+        let _ = self.restore();
     }
 }
 

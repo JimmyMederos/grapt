@@ -1,31 +1,36 @@
 use super::*;
 
-pub(super) fn promoted_text(
-    inbox: &Arc<Mutex<Inbox>>,
+pub(super) async fn promoted_text(
+    gateway: &InboxGateway,
     session: &SessionId,
     promotion: &Promotion,
 ) -> Result<String, String> {
-    let guard = match inbox.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    guard
-        .promoted_input(session, promotion.input.message())
+    let session = session.clone();
+    let input = promotion.input.message().clone();
+    gateway
+        .exclusive(move |inbox| inbox.promoted_input(&session, &input))
+        .await
+        .map_err(|error| error.to_string())?
         .map(|input| input.text)
         .map_err(|error| format!("promoted input text is unavailable: {error}"))
 }
 
-pub(in crate::dogfood) fn next_step(
-    inbox: &Arc<Mutex<Inbox>>,
+pub(in crate::dogfood) async fn next_step(
+    gateway: &InboxGateway,
     session: &SessionId,
 ) -> Result<StepNumber, String> {
-    let guard = match inbox.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let last: i64 = guard
-        .store()
-        .connection()
+    let session = session.clone();
+    gateway
+        .exclusive(move |inbox| next_step_on(inbox.store(), &session))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn next_step_on(
+    store: &grapt_store::EventStore,
+    session: &SessionId,
+) -> Result<StepNumber, String> {
+    let last: i64 = store.connection()
         .query_row(
             "SELECT COALESCE(MAX(CAST(json_extract(data, '$.step') AS INTEGER)), 0) \
              FROM event WHERE aggregate_id = ?1 \

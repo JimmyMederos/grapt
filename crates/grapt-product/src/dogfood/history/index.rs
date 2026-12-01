@@ -429,7 +429,7 @@ impl History<'_> {
                 }
             }
             IndexSource::Compaction => {
-                let committed = compaction_at(self.application, session, row.seq)?
+                let committed = compaction_at(&self.application, session, row.seq)?
                     .ok_or("selected compaction is absent")?;
                 IndexedRow {
                     seq: committed.seq,

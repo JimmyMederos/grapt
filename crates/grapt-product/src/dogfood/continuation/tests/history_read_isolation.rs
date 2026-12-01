@@ -380,7 +380,7 @@ async fn cancel_active_read_after(delay: Duration) -> Result<(), String> {
     let (started, ready) = tokio::sync::oneshot::channel();
     let projection = app.read_projection(
         move |reader| {
-            let inbox = lock(&reader.inbox);
+            let inbox = reader.lock_inbox();
             let _sent = started.send(());
             // Bounded SQL work long enough to need interruption, without a new
             // test hook or a callback that changes the production query owner.

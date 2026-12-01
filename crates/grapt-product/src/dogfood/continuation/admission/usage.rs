@@ -36,20 +36,26 @@ pub(in crate::dogfood) fn ceiling_size(
     reported.or(estimated)
 }
 
+#[cfg(test)]
 impl super::super::DurableContinuation {
     pub(in crate::dogfood) fn confirmed_usage(
         &self,
         attempt: &grapt_types::PhysicalAttemptId,
     ) -> Result<ConfirmedUsage, ContextFailure> {
-        self.read_projection(|reader| reader.confirmed_usage_at(attempt))
-            .map_err(|_: String| ContextFailure::CompactionFailed)
+        self.read_projection(|reader| {
+            confirmed_usage_in(reader.inbox, &reader.continuation.session, attempt)
+        })
+        .map_err(|_: String| ContextFailure::CompactionFailed)
     }
+}
 
-    fn confirmed_usage_at(
+impl super::super::ContinuationRead<'_> {
+    pub(in crate::dogfood) fn confirmed_usage(
         &self,
         attempt: &grapt_types::PhysicalAttemptId,
-    ) -> Result<ConfirmedUsage, String> {
-        confirmed_usage_in(&super::super::lock(&self.inbox), &self.session, attempt)
+    ) -> Result<ConfirmedUsage, ContextFailure> {
+        confirmed_usage_in(self.inbox, &self.continuation.session, attempt)
+            .map_err(|_| ContextFailure::CompactionFailed)
     }
 }
 

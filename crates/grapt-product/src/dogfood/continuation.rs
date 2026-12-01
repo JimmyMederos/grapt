@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use grapt_artifact::{ArtifactStore, FilesystemArtifactStore, ReadBudget};
 use grapt_event::session_tool_terminal::{self, StoredTerminal};
-use grapt_inbox::Inbox;
+use grapt_inbox::{Inbox, InboxGateway, InboxSnapshotSource};
 use grapt_permission::PermissionEvent;
 use grapt_provider::{
     CodexInputItem, CodexToolText, InputMessage, MessageRole, ToolName, MAX_CODEX_TOOL_TEXT_BYTES,
@@ -57,7 +57,9 @@ pub(super) use compaction::{CompactionAuthorities, ProductCompactor, REFUSED_SUM
 use history_tool::history;
 #[cfg(test)]
 use history_tool::stored_outputs;
-pub(super) use history_tool::{history_snapshot, tool_projection};
+#[cfg(test)]
+use history_tool::tool_projection;
+pub(super) use history_tool::{history_snapshot, project_tool};
 use history_tool::{stored_calls, stored_calls_for, stored_outputs_for, stored_outputs_projected};
 #[cfg(test)]
 pub(super) use test_support::promote_test_input;
@@ -131,8 +133,10 @@ pub(super) struct ToolProjection {
 
 #[derive(Debug)]
 pub(super) struct DurableContinuation {
-    readers: Result<Option<grapt_store::read_pool::ReadPool>, String>,
-    inbox: Arc<Mutex<Inbox>>,
+    snapshots: Result<InboxSnapshotSource, grapt_store::gateway::GatewayError>,
+    gateway: Arc<InboxGateway>,
+    #[cfg(test)]
+    test_inbox: Option<Arc<Mutex<Inbox>>>,
     artifacts: Arc<FilesystemArtifactStore>,
     session: SessionId,
     input: MessageId,
@@ -147,6 +151,13 @@ pub(super) struct DurableContinuation {
     /// Where a summary window starts when the history since the retained cut
     /// is past the read bounds: the newest bounded window, opening on an input.
     summary_floor: Option<std::num::NonZeroU64>,
+}
+
+/// The queries of one continuation running against a single scoped inbox.
+#[derive(Debug)]
+pub(in crate::dogfood) struct ContinuationRead<'a> {
+    continuation: &'a DurableContinuation,
+    inbox: &'a Inbox,
 }
 
 struct RequestContext {
@@ -209,18 +220,16 @@ impl RequestContext {
 
 impl DurableContinuation {
     pub(super) fn new(
-        inbox: Arc<Mutex<Inbox>>,
+        gateway: InboxGateway,
         artifacts: Arc<FilesystemArtifactStore>,
         session: SessionId,
         input: MessageId,
     ) -> Self {
-        let readers = lock(&inbox)
-            .store()
-            .read_pool()
-            .map_err(|error| error.to_string());
         Self {
-            readers,
-            inbox,
+            snapshots: gateway.snapshot_source(),
+            gateway: Arc::new(gateway),
+            #[cfg(test)]
+            test_inbox: None,
             artifacts,
             session,
             input,
@@ -231,6 +240,30 @@ impl DurableContinuation {
             background: None,
             summary_floor: None,
         }
+    }
+
+    #[cfg(test)]
+    fn from_test_inbox(
+        inbox: Arc<Mutex<Inbox>>,
+        artifacts: Arc<FilesystemArtifactStore>,
+        session: SessionId,
+        input: MessageId,
+    ) -> Self {
+        let mut continuation = Self::new(
+            InboxGateway::shared(inbox.clone()),
+            artifacts,
+            session,
+            input,
+        );
+        continuation.test_inbox = Some(inbox);
+        continuation
+    }
+
+    #[cfg(test)]
+    fn test_inbox(&self) -> Result<&Arc<Mutex<Inbox>>, String> {
+        self.test_inbox
+            .as_ref()
+            .ok_or_else(|| "missing continuation test inbox".to_owned())
     }
 
     pub(super) fn with_background_recovery(mut self, notice: Option<String>) -> Self {
@@ -252,11 +285,14 @@ impl DurableContinuation {
 
     /// Read the promoted input before replacing this chain's context coordinate.
     pub(super) fn promote_input(&mut self, input: &MessageId) -> Result<String, String> {
-        let promoted = self.read_projection(|reader| {
-            lock(&reader.inbox)
-                .promoted_input(&reader.session, input)
-                .map_err(|error| format!("promoted recovery input is unreadable: {error}"))
-        })?;
+        let session = self.session.clone();
+        let promoted_input = input.clone();
+        let promoted = crate::dogfood::read_projection::blocking(|| {
+            self.gateway
+                .exclusive_blocking(move |inbox| inbox.promoted_input(&session, &promoted_input))
+        })
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("promoted recovery input is unreadable: {error}"))?;
         self.input = input.clone();
         if let Some(recovery) = &mut self.recovery {
             recovery.promote_input(input);
@@ -273,8 +309,10 @@ impl DurableContinuation {
     /// The same continuation, sharing its selected target, for the compactor.
     pub(super) fn share(&self) -> Self {
         Self {
-            readers: self.readers.clone(),
-            inbox: Arc::clone(&self.inbox),
+            snapshots: self.snapshots.clone(),
+            gateway: self.gateway.clone(),
+            #[cfg(test)]
+            test_inbox: self.test_inbox.clone(),
             artifacts: Arc::clone(&self.artifacts),
             session: self.session.clone(),
             input: self.input.clone(),
@@ -312,7 +350,7 @@ impl DurableContinuation {
         &self,
         step: grapt_types::StepNumber,
     ) -> Result<Option<grapt_inbox::operation_mail::OperationMailBatch>, String> {
-        super::agent_mail::prepare(&self.inbox, &self.session, step)
+        super::agent_mail::prepare(&self.gateway, &self.session, step)
     }
 
     #[cfg(test)]
@@ -581,9 +619,10 @@ pub(in crate::dogfood) trait ReadFailure: From<String> {
     /// This carrier's typed capacity wait, or `None` when it has no wait form.
     fn capacity_busy() -> Option<Self>;
 
-    fn read_failed(error: grapt_store::read_pool::ReadPoolError) -> Self {
+    fn read_failed(error: grapt_store::gateway::GatewayError) -> Self {
+        use grapt_store::gateway::GatewayError;
         match (&error, Self::capacity_busy()) {
-            (grapt_store::read_pool::ReadPoolError::Busy, Some(busy)) => busy,
+            (GatewayError::Busy | GatewayError::StorageStalled, Some(busy)) => busy,
             _ => Self::from(error.to_string()),
         }
     }
@@ -625,15 +664,26 @@ impl ReadFailure for summarization::PreparationError {
 impl DurableContinuation {
     pub(in crate::dogfood) fn read_projection<T, E: ReadFailure>(
         &self,
-        project: impl FnOnce(&Self) -> Result<T, E>,
+        project: impl FnOnce(&ContinuationRead<'_>) -> Result<T, E>,
     ) -> Result<T, E> {
-        crate::dogfood::read_projection::blocking(|| self.read_at(project))
+        crate::dogfood::read_projection::blocking(|| {
+            self.snapshots
+                .as_ref()
+                .map_err(Clone::clone)?
+                .project(|inbox| {
+                    project(&ContinuationRead {
+                        continuation: self,
+                        inbox,
+                    })
+                })
+        })
+        .map_err(E::read_failed)?
     }
 
     /// Retain typed capacity refusals for one finite planning projection.
     pub(in crate::dogfood) fn read_for_plan<T>(
         &self,
-        project: impl FnOnce(&Self) -> Result<T, grapt_runtime::PlanRefusal>,
+        project: impl FnOnce(&ContinuationRead<'_>) -> Result<T, grapt_runtime::PlanRefusal>,
     ) -> Result<T, grapt_runtime::PlanRefusal> {
         self.read_projection(project)
     }
@@ -641,44 +691,10 @@ impl DurableContinuation {
     /// Context admission is read-only and shares one finite snapshot.
     pub(in crate::dogfood) fn read_for_context_admission<T>(
         &self,
-        project: impl FnOnce(&Self) -> Result<T, grapt_types::ContextFailure>,
+        project: impl FnOnce(&ContinuationRead<'_>) -> Result<T, grapt_types::ContextFailure>,
     ) -> Result<T, grapt_runtime::provider_source::ContextAdmissionRefusal> {
         use grapt_runtime::provider_source::ContextAdmissionRefusal;
         self.read_projection(|reader| project(reader).map_err(ContextAdmissionRefusal::from))
-    }
-
-    fn read_at<T, E: ReadFailure>(
-        &self,
-        project: impl FnOnce(&Self) -> Result<T, E>,
-    ) -> Result<T, E> {
-        let pool = self
-            .readers
-            .as_ref()
-            .map_err(|error| E::from(error.clone()))?;
-        let Some(pool) = pool else {
-            return project(self);
-        };
-        let mut reader = self.share();
-        reader.readers = Ok(None);
-        reader.inbox =
-            crate::dogfood::read_projection::inbox_typed(pool).map_err(E::read_failed)?;
-        let result = project(&reader);
-        // A projection that produced no value closes its reader instead of
-        // idling a connection that may no longer reach the database; only a
-        // completed read recycles. Same rule as the async read path.
-        if result.is_err() {
-            crate::dogfood::read_projection::discard(reader.inbox);
-            return result;
-        }
-        crate::dogfood::read_projection::finish_typed(reader.inbox).map_err(
-            |error| match error {
-                crate::dogfood::read_projection::Finish::Pool(error) => E::read_failed(error),
-                crate::dogfood::read_projection::Finish::Retained(detail) => {
-                    E::from(detail.to_owned())
-                }
-            },
-        )?;
-        result
     }
 }
 
@@ -697,11 +713,13 @@ impl DurableContinuation {
         ContextError,
     > {
         self.read_projection(|reader| {
-            reader.request_with_instructions_at(prompt, continuation_required, updates)
+            reader.request_with_instructions(prompt, continuation_required, updates)
         })
     }
+}
 
-    fn request_with_instructions_at(
+impl ContinuationRead<'_> {
+    pub(in crate::dogfood) fn request_with_instructions(
         &self,
         prompt: &str,
         continuation_required: bool,
@@ -753,15 +771,15 @@ impl DurableContinuation {
         // still warn the model; see `unknown_effects`.
         let shown = context.rows.iter().map(|(seq, _)| *seq).collect();
         let notices = unknown_effects::notices(
-            lock(&self.inbox).store(),
-            &self.session,
+            self.inbox.store(),
+            &self.continuation.session,
             context.ceiling,
             &shown,
         )?;
         for (seq, notice) in notices {
             push_context(&mut context.rows, &mut bytes, seq, notice)?;
         }
-        if let Some(notice) = &self.background {
+        if let Some(notice) = &self.continuation.background {
             let item = grapt_provider::CodexInputItem::Message(grapt_provider::InputMessage {
                 role: grapt_provider::MessageRole::System,
                 content: notice.clone(),

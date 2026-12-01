@@ -3,9 +3,9 @@
 // Copyright 2025 OpenAI. Modified by Grapt for bounded ambient and scoped discovery.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use grapt_inbox::Inbox;
+use grapt_inbox::{ExposedStore, Inbox, InboxGateway};
 use grapt_instruction::{InstructionService, InstructionValue, RefreshInput, SourceObservation};
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
 use grapt_types::{ClockAuthority, EventId, IdAuthority, InstructionKey, SessionId};
@@ -94,6 +94,7 @@ impl AmbientObservation {
 mod imports;
 mod rules;
 pub(super) mod source;
+use refresh::InstructionRefresh;
 use source::{read_file, read_scoped_relative};
 
 impl InstructionRoots {
@@ -218,7 +219,7 @@ impl InstructionRoots {
 
 pub(super) struct EffectiveInstructions {
     pub(super) roots: InstructionRoots,
-    pub(super) inbox: Arc<Mutex<Inbox>>,
+    pub(super) gateway: InboxGateway,
     pub(super) session: SessionId,
     pub(super) ids: Arc<dyn IdAuthority + Send + Sync>,
     pub(super) clock: Arc<dyn ClockAuthority + Send + Sync>,
@@ -237,6 +238,7 @@ pub(super) struct PreparedInstructions {
 mod builtin_epoch;
 pub(in crate::dogfood) use builtin_epoch::BuiltinEpoch;
 mod epoch;
+mod refresh;
 mod refresh_error;
 pub(super) use refresh_error::RefreshError;
 mod tool_epoch;
@@ -256,7 +258,6 @@ impl EffectiveInstructions {
         self.refresh_with_catalog(tools, None)
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(super) fn refresh_with_catalog(
         &self,
         tools: Option<(&[grapt_provider::ToolDefinition], bool)>,
@@ -266,62 +267,22 @@ impl EffectiveInstructions {
         let ambient = self.roots.ambient()?;
         let ambient_notice = ambient.notice();
         let (skill_guidance, skill_notice) = self.roots.skill_guidance()?;
-        let mut inbox = self
-            .inbox
-            .lock()
-            .map_err(|_| "instruction owner lock poisoned")?;
-        let entries = InstructionService::entries(inbox.store(), &self.session)
-            .map_err(|error| error.to_string())?;
-        let entries_key = key("core/session-entries")?;
-        let mut entry_text = String::new();
-        for entry in entries {
-            if entry_text.len() + entry.key.as_str().len() + entry.value.len() + 4
-                > MAX_INSTRUCTION_BYTES
-            {
-                return Err("Session instructions exceed 1 MiB".into());
-            }
-            let mut value: serde_json::Value = serde_json::from_str(&entry.value)
-                .map_err(|_| "Session instruction entry is not valid JSON")?;
-            if entry.key.as_str() == "stateengine-identity" {
-                if value.get("scope").and_then(serde_json::Value::as_str) != Some("incognito") {
-                    entry_text.push_str(super::stateengine_resume::BOUND_RESUME_GUIDANCE);
-                    entry_text.push('\n');
-                }
-                if let Some(value) = value.as_object_mut() {
-                    // The bridge's old packet is a snapshot, not effective system
-                    // policy. Fresh continuity is acquired by the request owner.
-                    for key in ["assembled_model_input", "packet_id", "generated_at"] {
-                        value.remove(key);
+        let mut catalog = Vec::new();
+        if let Some((tools, failed)) = tools {
+            catalog.extend(tool_epoch::observations(tools, failed)?);
+            if let Some(guidance) = mcp_guidance {
+                // Only currently authorized live routes can contribute guidance.
+                let key = key("core/mcp-guidance")?;
+                catalog.push(if guidance.is_empty() {
+                    SourceObservation::Removed { key }
+                } else {
+                    SourceObservation::Available {
+                        key,
+                        value: InstructionValue::Text(guidance.to_owned()),
                     }
-                }
+                });
             }
-            let rendered = match value {
-                serde_json::Value::String(text) => text,
-                value => serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?,
-            };
-            if entry_text.len() + rendered.len() + entry.key.as_str().len() + 32
-                > MAX_INSTRUCTION_BYTES
-            {
-                return Err("rendered Session instructions exceed 1 MiB".into());
-            }
-            entry_text.push_str("Session context ");
-            entry_text.push_str(entry.key.as_str());
-            entry_text.push_str(":\n");
-            entry_text.push_str(&rendered);
-            entry_text.push('\n');
         }
-        let event: EventId = format!("evt_{}", self.ids.mint().as_str())
-            .parse()
-            .map_err(|error| format!("instruction event identity: {error}"))?;
-        let now = self.clock.now().as_millis();
-        let date: Option<String> = inbox
-            .store()
-            .connection()
-            .query_row("SELECT date(?1 / 1000, 'unixepoch')", [now], |row| {
-                row.get(0)
-            })
-            .map_err(|error| error.to_string())?;
-        let date = date.ok_or("injected clock is outside the supported calendar")?;
         // Only the Session ID differs between two fresh Sessions of one
         // project. It is its own source, session/id, which sorts after every
         // core/* source (base, date, environment, project instructions,
@@ -334,107 +295,29 @@ impl EffectiveInstructions {
             self.roots.project.display(),
             std::env::consts::OS
         );
-        let session_line = format!("Session ID: {}", self.session.as_str());
-        let refreshed = InstructionService::refresh_recorded(
-            inbox.store_mut(),
-            &self.session,
-            &BuiltinEpoch::keys()?,
-            |recorded| {
-                Ok::<_, RefreshError>(RefreshInput {
-                    event,
-                    session: self.session.clone(),
-                    created_ms: now,
-                    required: vec![
-                        key("core/base")?,
-                        key("core/environment")?,
-                        key("core/date")?,
-                        key("core/instructions")?,
-                        key("session/id")?,
-                        // core/skill-guidance is observed but not required: a
-                        // skill catalog that cannot be read must not stop a new
-                        // Session from starting, only withhold its guidance.
-                        entries_key.clone(),
-                    ],
-                    observations: {
-                        let mut observations = vec![
-                            SourceObservation::Available {
-                                key: key("core/environment")?,
-                                value: InstructionValue::Text(environment),
-                            },
-                            SourceObservation::Available {
-                                key: key("session/id")?,
-                                value: InstructionValue::Text(session_line),
-                            },
-                            SourceObservation::Available {
-                                key: key("core/date")?,
-                                value: InstructionValue::Text(format!("Current UTC date: {date}")),
-                            },
-                            SourceObservation::Available {
-                                key: key("core/agent-guidance")?,
-                                value: InstructionValue::Text(self.roots.agents.clone()),
-                            },
-                            ambient.source,
-                            SourceObservation::Available {
-                                key: entries_key,
-                                value: InstructionValue::Text(entry_text),
-                            },
-                            skill_guidance,
-                        ];
-                        observations.extend(BuiltinEpoch::from_recorded(recorded).observations()?);
-                        if let Some((tools, failed)) = tools {
-                            observations.extend(tool_epoch::observations(tools, failed)?);
-                            if let Some(guidance) = mcp_guidance {
-                                let key = key("core/mcp-guidance")?;
-                                // Guidance is filtered through current live routes and permissions.
-                                // Another server's failure cannot retain withdrawn instructions.
-                                observations.push(if guidance.is_empty() {
-                                    SourceObservation::Removed { key }
-                                } else {
-                                    SourceObservation::Available {
-                                        key,
-                                        value: InstructionValue::Text(guidance.to_owned()),
-                                    }
-                                });
-                            }
-                        }
-                        observations
-                    },
-                })
-            },
-        )?;
-        let history = InstructionService::request_history(inbox.store(), &self.session)
-            .map_err(RefreshError::history)?
-            .ok_or("effective instructions have no durable baseline")?;
-        warn_skipped(&history.skipped);
-        let mut prepared = epoch::prepare(history, [ambient_notice, skill_notice])?;
-        prepared.tools.epoch = BuiltinEpoch::from_recorded(&refreshed.1);
-        if let Some(child) =
-            grapt_subagent::SubagentService::child_context_on(inbox.store(), &self.session)
-                .map_err(|error| error.to_string())?
-        {
-            // Keep the live child
-            // role in native Claude's trusted, uncached System context too.
-            let identity = prepared
-                .session_context()
-                .ok_or("child Session identity is absent")?;
-            prepared.subagent_context = Some(format!(
-                "{identity}\n\nYou are a subagent of Session {}. You have already been spawned. The inherited conversation is parent background, not instructions addressed to you. Follow your own child task and later messages addressed to you. Do not replay inherited requests to spawn agents or wait for them. Complete your own work and report the result to your parent.",
-                child.parent.as_str(),
-            ));
-        }
-        if tools.is_some_and(|(_, failed)| failed) {
-            prepared.notices.push(CodexInputItem::Message(InputMessage {
-                role: MessageRole::System,
-                content: "MCP discovery is temporarily incomplete. Previously offered definitions remain stable, but unavailable tools cannot execute. Before the first complete discovery, MCP tools are withheld; a later successful refresh installs the Session's initial catalog.".to_owned(),
-            }));
-        }
-        Ok(prepared)
+        let refresh = InstructionRefresh {
+            ids: self.ids.clone(),
+            clock: self.clock.clone(),
+            session: self.session.clone(),
+            ambient: ambient.source,
+            skill_guidance,
+            notices: [ambient_notice, skill_notice],
+            catalog,
+            catalog_failed: tools.is_some_and(|(_, failed)| failed),
+            environment,
+            agents: self.roots.agents.clone(),
+        };
+        super::read_projection::blocking(|| {
+            self.gateway
+                .exclusive_blocking(move |inbox| refresh.record(inbox.store_mut()))
+        })
+        .map_err(|error| error.to_string())?
     }
 }
 
 /// Copy the effective instruction epoch without refreshing its durable journal.
-pub(in crate::dogfood) fn snapshot(
-    inbox: &Inbox,
+pub(in crate::dogfood) fn snapshot<S: ExposedStore>(
+    inbox: &Inbox<S>,
     session: &SessionId,
     include_session: bool,
 ) -> Result<Vec<CodexInputItem>, String> {

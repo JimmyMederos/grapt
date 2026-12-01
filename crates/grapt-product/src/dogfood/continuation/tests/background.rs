@@ -29,7 +29,7 @@ async fn detached_work_is_recovered_after_database_and_artifact_reopen_without_r
     let continuation = fixture.reopen(input)?;
     let live = TerminalRegistry::default();
     let note = super::super::background::notice(
-        &continuation.inbox,
+        continuation.test_inbox()?,
         &continuation.artifacts,
         &continuation.session,
         &live,
@@ -59,7 +59,7 @@ async fn detached_work_is_recovered_after_database_and_artifact_reopen_without_r
     );
     let foreign = "ses_recovery_foreign".parse().map_err(|_| "session")?;
     assert!(super::super::background::notice(
-        &recovered.inbox,
+        recovered.test_inbox()?,
         &recovered.artifacts,
         &foreign,
         &live
@@ -267,13 +267,13 @@ async fn background_nested_terminal_results_survive_a_silent_execute_parent_and_
         fixture.close();
         let reopened = fixture.reopen(input)?;
         let note = super::super::background::notice(
-            &reopened.inbox,
+            reopened.test_inbox()?,
             &reopened.artifacts,
             &reopened.session,
             &TerminalRegistry::default(),
         )?;
         let result = history(
-            &reopened.inbox,
+            reopened.test_inbox()?,
             &reopened.artifacts,
             &reopened.session,
             Some(&call),
@@ -292,7 +292,7 @@ async fn background_nested_terminal_results_survive_a_silent_execute_parent_and_
             );
             let foreign = "ses_background_foreign".parse().map_err(|_| "session")?;
             assert!(history(
-                &reopened.inbox,
+                reopened.test_inbox()?,
                 &reopened.artifacts,
                 &foreign,
                 Some(&call),

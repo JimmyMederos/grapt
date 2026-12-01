@@ -153,7 +153,7 @@ fn scc_request_uses_only_committed_summary_and_preserves_input_authority() -> Re
         .map_err(|error| format!("descriptor: {error:?}"))?;
         for publish in [false, true] {
             {
-                let mut inbox = lock(&continuation.inbox);
+                let mut inbox = lock(continuation.test_inbox()?);
                 let aggregate = grapt_store::AggregateId::Session(continuation.session.clone());
                 let held = inbox.store().held_writers();
                 let tx = inbox

@@ -26,7 +26,8 @@ fn observe(fixture: &Fixture, execution: &ExecutionId, outcome: Option<Outcome>)
 async fn answer(fixture: &Fixture, marker: &str) -> TestResult {
     use grapt_provider::{AdapterState, AttemptFragment, BlockOrdinal, FinishReason};
     use grapt_runtime::{AttemptOwner, DurableAttemptOwner, DurableFact, NoLiveSubscribers};
-    let step = crate::dogfood::execution::next_step(&fixture.app.inbox, &fixture.child)?;
+    let gateway = grapt_inbox::InboxGateway::shared(fixture.app.inbox.clone());
+    let step = crate::dogfood::execution::next_step(&gateway, &fixture.child).await?;
     let mut owner = DurableAttemptOwner::elect_owned(
         grapt_inbox::InboxGateway::shared(fixture.app.inbox.clone()),
         fixture.app.executor.artifacts().shared_clone(),

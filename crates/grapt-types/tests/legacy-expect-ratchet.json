@@ -125,7 +125,6 @@
       "impl McpSnapshot::fn read :: clippy::too_many_lines": 1
     },
     "crates/grapt-product/src/dogfood/continuation/compaction.rs": {
-      "impl ProductCompactor::fn commit :: clippy::too_many_lines": 1,
       "impl ProductCompactor::fn provider_compaction :: clippy::too_many_lines": 1,
       "impl ProductCompactor::fn run :: clippy::too_many_lines": 1
     },
@@ -244,9 +243,6 @@
     },
     "crates/grapt-product/src/dogfood/input_events.rs": {
       "fn project :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/instructions.rs": {
-      "impl EffectiveInstructions::fn refresh_with_catalog :: clippy::too_many_lines": 1
     },
     "crates/grapt-product/src/dogfood/instructions/epoch.rs": {
       "fn prepare :: clippy::too_many_lines": 1

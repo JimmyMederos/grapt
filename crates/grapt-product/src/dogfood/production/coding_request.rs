@@ -417,29 +417,7 @@ impl ProductPlan {
                     reason: (*reason).to_owned(),
                 })
                 .collect();
-            let authorities = grapt_types::DeterministicAuthorities::new(
-                &*instructions.clock,
-                &*instructions.ids,
-            );
-            match instructions.inbox.lock() {
-                Ok(mut inbox) => {
-                    let _recorded = grapt_session::notice::record_tool_excluded(
-                        inbox.store_mut(),
-                        &authorities,
-                        &instructions.session,
-                        excluded,
-                    );
-                }
-                Err(poisoned) => {
-                    let mut inbox = poisoned.into_inner();
-                    let _recorded = grapt_session::notice::record_tool_excluded(
-                        inbox.store_mut(),
-                        &authorities,
-                        &instructions.session,
-                        excluded,
-                    );
-                }
-            }
+            record_tool_exclusions(instructions, excluded);
         }
         if let Some(hooks) = &self.lifecycle {
             hooks
@@ -639,5 +617,34 @@ impl ProductPlan {
             request,
             context,
         })
+    }
+}
+
+fn record_tool_exclusions(
+    instructions: &super::super::instructions::EffectiveInstructions,
+    excluded: Vec<grapt_session::notice::ExcludedTool>,
+) {
+    let ids = instructions.ids.clone();
+    let clock = instructions.clock.clone();
+    let session = instructions.session.clone();
+    let recorded = crate::dogfood::read_projection::blocking(|| {
+        instructions.gateway.exclusive_blocking(move |inbox| {
+            let authorities = grapt_types::DeterministicAuthorities::new(&*clock, &*ids);
+            grapt_session::notice::record_tool_excluded(
+                inbox.store_mut(),
+                &authorities,
+                &session,
+                excluded,
+            )
+        })
+    });
+    if let Err(error) = recorded
+        .map_err(|error| error.to_string())
+        .and_then(|result| result.map_err(|error| error.to_string()))
+    {
+        crate::diagnostics::report(format!(
+            "tool exclusion notice for {} failed: {error}",
+            instructions.session
+        ));
     }
 }

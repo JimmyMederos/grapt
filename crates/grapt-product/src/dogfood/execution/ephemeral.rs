@@ -2,36 +2,41 @@
 use super::*;
 
 impl LiveExecutor {
-    pub(super) fn require_memory_inbox(inbox: &Mutex<Inbox>) -> Result<(), String> {
-        let held = inbox.lock().map_err(|_| "ephemeral Inbox is unavailable")?;
-        let connection = held.store().connection();
-        let persistent: i64 = connection
-            .query_row(
-                "SELECT COUNT(*) FROM pragma_database_list \
-                 WHERE file <> '' OR name NOT IN ('main', 'temp')",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|error| error.to_string())?;
-        let journal: String = connection
-            .pragma_query_value(None, "journal_mode", |row| row.get(0))
-            .map_err(|error| error.to_string())?;
-        if persistent != 0 || journal != "memory" {
-            return Err(
-                "ephemeral execution requires an in-memory Inbox without attached databases".into(),
-            );
-        }
-        connection
-            .pragma_update(None, "temp_store", 2_i64)
-            .map_err(|error| error.to_string())?;
-        let temporary: i64 = connection
-            .pragma_query_value(None, "temp_store", |row| row.get(0))
-            .map_err(|error| error.to_string())?;
-        if temporary != 2 {
-            return Err("ephemeral execution requires memory-only SQLite temporary storage".into());
-        }
-        Ok(())
+    pub(super) fn require_memory_inbox(gateway: &InboxGateway) -> Result<(), String> {
+        gateway
+            .exclusive_blocking(|inbox| require_memory_store(inbox.store()))
+            .map_err(|error| error.to_string())?
     }
+}
+
+fn require_memory_store(store: &grapt_store::EventStore) -> Result<(), String> {
+    let connection = store.connection();
+    let persistent: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_database_list \
+                 WHERE file <> '' OR name NOT IN ('main', 'temp')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    let journal: String = connection
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .map_err(|error| error.to_string())?;
+    if persistent != 0 || journal != "memory" {
+        return Err(
+            "ephemeral execution requires an in-memory Inbox without attached databases".into(),
+        );
+    }
+    connection
+        .pragma_update(None, "temp_store", 2_i64)
+        .map_err(|error| error.to_string())?;
+    let temporary: i64 = connection
+        .pragma_query_value(None, "temp_store", |row| row.get(0))
+        .map_err(|error| error.to_string())?;
+    if temporary != 2 {
+        return Err("ephemeral execution requires memory-only SQLite temporary storage".into());
+    }
+    Ok(())
 }
 
 impl LiveLocation {
@@ -46,25 +51,32 @@ impl LiveLocation {
         if record.parent.is_some() {
             return Err("ephemeral sessions do not support existing or child sessions".into());
         }
-        {
-            let inbox = self
-                .inbox
-                .lock()
-                .map_err(|_| "ephemeral Inbox is unavailable")?;
-            let entries = grapt_instruction::InstructionService::entries(inbox.store(), session)
-                .map_err(|error| error.to_string())?;
-            if entries.iter().any(|entry| {
-                matches!(
-                    entry.key.as_str(),
-                    "stateengine-identity" | "stateengine-packet"
+        let gateway = InboxGateway::shared(Arc::clone(&self.inbox));
+        let identity = session.clone();
+        let bound = gateway
+            .exclusive_blocking(move |inbox| {
+                grapt_instruction::InstructionService::entries(inbox.store(), &identity).map(
+                    |entries| {
+                        entries.iter().any(|entry| {
+                            matches!(
+                                entry.key.as_str(),
+                                "stateengine-identity" | "stateengine-packet"
+                            )
+                        })
+                    },
                 )
-            }) {
-                return Err("ephemeral sessions do not support StateEngine continuity or native mail bindings".into());
-            }
+            })
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        if bound {
+            return Err(
+                "ephemeral sessions do not support StateEngine continuity or native mail bindings"
+                    .into(),
+            );
         }
         let directory = record.placement.directory();
-        let sources = super::super::session_config::sources(
-            &self.inbox,
+        let sources = super::super::session_config::sources_via_gateway(
+            &gateway,
             session,
             &self.service_root,
             Path::new(directory),

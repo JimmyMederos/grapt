@@ -7,6 +7,7 @@ use grapt_store::gateway::{
     self, Committed, Durability, GatewayConfig, GatewayError, GatewayHandle, StoreGateway,
     WriteFailure,
 };
+use grapt_store::read_pool::{ReadLease, ReadPool};
 use grapt_store::{EventStore, GovernedTransaction};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -54,6 +55,39 @@ struct Shared {
     /// One read bound for every clone; each read asks the current store for
     /// its pool, so a replaced store is read, never a stale one.
     reads: gateway::PooledReads,
+}
+
+/// A bound source for finite synchronous projections. File-backed shared
+/// stores capture the pool before planning, so projections never wait on
+/// the writer mutex just to reach an independent reader.
+#[derive(Debug, Clone)]
+pub struct InboxSnapshotSource {
+    backend: Arc<SnapshotBackend>,
+}
+
+#[derive(Debug)]
+enum SnapshotBackend {
+    Writer(GatewayHandle),
+    Pool(ReadPool),
+    SharedMemory(Arc<Mutex<Inbox>>),
+}
+
+impl InboxSnapshotSource {
+    pub fn project<R, E>(
+        &self,
+        project: impl FnOnce(&Inbox) -> Result<R, E>,
+    ) -> Result<Result<R, E>, GatewayError> {
+        match self.backend.as_ref() {
+            SnapshotBackend::Writer(handle) => {
+                handle.project_pooled(|read| project_on(read, project))?
+            }
+            SnapshotBackend::Pool(pool) => project_on(pool.checkout()?, project),
+            SnapshotBackend::SharedMemory(inbox) => {
+                let inbox = lock(inbox);
+                gateway::project_read_only(inbox.store(), || project(&inbox))
+            }
+        }
+    }
 }
 
 impl InboxGatewayOwner {
@@ -113,12 +147,37 @@ impl InboxGateway {
                     .exclusive(|store| work(&mut Inbox::lent(store)))
                     .await
             }
-            Backend::Shared(Shared { inbox, .. }) => {
-                gateway::exclusive_on(lock(inbox).store_mut(), |store| {
-                    work(&mut Inbox::lent(store))
-                })
-            }
+            Backend::Shared(Shared { inbox, .. }) => exclusive_shared(inbox, work),
         }
+    }
+
+    /// Run exclusive work for a synchronous port that must return its
+    /// answer before yielding to the runtime.
+    pub fn exclusive_blocking<R, F>(&self, work: F) -> Result<R, GatewayError>
+    where
+        F: for<'s> FnOnce(&mut LentInbox<'s>) -> R + Send + 'static,
+        R: Send + 'static,
+    {
+        match &self.backend {
+            Backend::Writer(handle) => {
+                handle.exclusive_blocking(|store| work(&mut Inbox::lent(store)))
+            }
+            Backend::Shared(Shared { inbox, .. }) => exclusive_shared(inbox, work),
+        }
+    }
+
+    /// Bind projections to this store before the first synchronous read.
+    pub fn snapshot_source(&self) -> Result<InboxSnapshotSource, GatewayError> {
+        let backend = match &self.backend {
+            Backend::Writer(handle) => SnapshotBackend::Writer(handle.clone()),
+            Backend::Shared(Shared { inbox, .. }) => match lock(inbox).store().read_pool()? {
+                Some(pool) => SnapshotBackend::Pool(pool),
+                None => SnapshotBackend::SharedMemory(inbox.clone()),
+            },
+        };
+        Ok(InboxSnapshotSource {
+            backend: Arc::new(backend),
+        })
     }
 
     /// Run `work` against an independent WAL snapshot. See
@@ -212,6 +271,29 @@ impl InboxGateway {
             }
         }
     }
+}
+
+fn project_on<R, E>(
+    read: ReadLease,
+    project: impl FnOnce(&Inbox) -> Result<R, E>,
+) -> Result<Result<R, E>, GatewayError> {
+    let inbox = Inbox::from_read(read);
+    let result = project(&inbox);
+    if result.is_ok() {
+        inbox.finish_read()?;
+    } else {
+        inbox.discard_read();
+    }
+    Ok(result)
+}
+
+fn exclusive_shared<R>(
+    inbox: &Mutex<Inbox>,
+    work: impl FnOnce(&mut LentInbox<'_>) -> R,
+) -> Result<R, GatewayError> {
+    gateway::exclusive_on(lock(inbox).store_mut(), |store| {
+        work(&mut Inbox::lent(store))
+    })
 }
 
 /// A poisoned lock means a panic in work that held it outside this gateway;

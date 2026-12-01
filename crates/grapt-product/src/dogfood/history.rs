@@ -1,3 +1,4 @@
+use super::application_read::ApplicationRead;
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine;
 use grapt_api::u3a::{
@@ -239,7 +240,7 @@ impl IndexedRow {
 
 /// Renders the rows one read selected.
 struct RowRenderer<'a> {
-    application: &'a ServerApplication,
+    application: ApplicationRead<'a>,
     session: &'a SessionId,
     cache_diagnostics: bool,
 }
@@ -309,7 +310,7 @@ impl RowRenderer<'_> {
             })
             .max();
         let recent = through
-            .map(|through| recent.through(self.application, self.session, through))
+            .map(|through| recent.through(&self.application, self.session, through))
             .transpose()?;
         // Small batches amortize lock handoffs without holding a page-sized
         // output collection or blocking the live owner for the whole page.
@@ -333,12 +334,17 @@ impl RowRenderer<'_> {
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            let projections = super::continuation::ToolProjection::read_batches(
-                &self.application.inbox,
-                self.application.executor.artifacts(),
-                self.session,
-                &targets,
-            );
+            let projections = if targets.is_empty() {
+                super::continuation::ToolProjections::new()
+            } else {
+                let inbox = self.application.lock_inbox();
+                super::continuation::ToolProjection::read_batches_from(
+                    inbox.store(),
+                    self.application.app().executor.artifacts(),
+                    self.session,
+                    &targets,
+                )
+            };
             for (index, row) in batch.iter().enumerate() {
                 let raw = self
                     .render_with_tools(row, recent, &projections)
@@ -377,7 +383,7 @@ impl RowRenderer<'_> {
             RowSource::Compaction(committed) => {
                 let recent = recent.ok_or("compaction recent lineage was not read")?;
                 super::history_compaction::compaction_json(
-                    self.application,
+                    &self.application,
                     self.session,
                     committed,
                     recent,
@@ -474,13 +480,13 @@ fn unreadable_message_row(id: &str, seq: u64) -> Result<String, String> {
 }
 
 pub(crate) fn messages_get(
-    application: &ServerApplication,
+    application: &ApplicationRead<'_>,
     session: &SessionId,
     query: MessageListQueryDto,
     view: grapt_api::u3a::MessageListView,
 ) -> Result<SessionMessagesResponseDto, SessionMessagesApplicationError> {
     let page = MessagePage::parse(query)?;
-    let result = History::new(application)
+    let result = History::from_read(*application)
         .history_json(session, &page, view)
         .and_then(|raw| {
             serde_json::from_str::<SessionMessagesResponseDto>(&raw)
@@ -496,7 +502,7 @@ pub(crate) fn messages_get(
 }
 
 pub(crate) fn message_get(
-    application: &ServerApplication,
+    application: &ApplicationRead<'_>,
     session: &SessionId,
     message: &MessageId,
 ) -> Result<grapt_api::u3a::SessionMessageResponseDto, grapt_api::u3a::SessionMessageApplicationError>
@@ -509,7 +515,7 @@ pub(crate) fn message_get(
             SessionLookupApplicationError::Unavailable => Error::Unavailable,
         },
     )?;
-    match History::new(application)
+    match History::from_read(*application)
         .message_json(session, message)
         .map_err(|error| Error::Unknown(super::unknown(error)))?
     {
@@ -541,11 +547,15 @@ pub(crate) fn message_get(
 
 /// A read projection over one application or its pooled read lease.
 pub(crate) struct History<'a> {
-    application: &'a ServerApplication,
+    application: ApplicationRead<'a>,
 }
 
 impl<'a> History<'a> {
     pub(crate) fn new(application: &'a ServerApplication) -> Self {
+        Self::from_read(ApplicationRead::live(application))
+    }
+
+    pub(crate) fn from_read(application: ApplicationRead<'a>) -> Self {
         Self { application }
     }
 
@@ -668,10 +678,14 @@ impl<'a> History<'a> {
             cursor: None,
         };
         loop {
-            let (rendered, last) = self.application.read_blocking(
-                |reader| History::new(reader).rendered_page(session, &page),
-                |detail| detail,
-            )?;
+            let (rendered, last) = if self.application.is_pinned() {
+                self.rendered_page(session, &page)?
+            } else {
+                self.application.app().read_blocking(
+                    |reader| History::from_read(*reader).rendered_page(session, &page),
+                    |detail| detail,
+                )?
+            };
             let Some(last) = last else {
                 return Ok(());
             };

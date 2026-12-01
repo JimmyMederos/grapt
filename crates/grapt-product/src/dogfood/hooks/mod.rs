@@ -2,10 +2,10 @@
 //! V1 bindings receive metadata; v2 tool bindings additionally receive tool input.
 //! Prompt, transcript, provider credentials and inherited seat identity stay absent.
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use grapt_inbox::{Inbox, InboxGateway};
+use grapt_inbox::InboxGateway;
 use grapt_session::notice::LifecycleHookScope;
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{DeterministicAuthorities, SessionId, ToolCallId};
@@ -33,8 +33,8 @@ const EVENT_TIMEOUT: Duration = Duration::from_secs(60);
 const TERMINAL_EVENT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone)]
-pub(in crate::dogfood) struct NoticeContext<I> {
-    pub inbox: I,
+pub(in crate::dogfood) struct NoticeContext {
+    pub gateway: InboxGateway,
     pub ids: Arc<OsRandomIds>,
     pub clock: Arc<SystemClock>,
     pub scope: LifecycleHookScope,
@@ -45,7 +45,7 @@ pub(in crate::dogfood) struct HookRuntime {
     settings: HookSettings,
     environment: Option<Environment>,
     workspace: PathBuf,
-    notices: Option<NoticeContext<InboxGateway>>,
+    notices: Option<NoticeContext>,
     process_owner: Option<Arc<super::process_control::ShellOwners>>,
 }
 impl HookRuntime {
@@ -91,16 +91,8 @@ impl HookRuntime {
             process_owner: None,
         })
     }
-    pub(in crate::dogfood) fn with_notices(
-        mut self,
-        notices: NoticeContext<Arc<Mutex<Inbox>>>,
-    ) -> Self {
-        self.notices = Some(NoticeContext {
-            inbox: InboxGateway::shared(notices.inbox),
-            ids: notices.ids,
-            clock: notices.clock,
-            scope: notices.scope,
-        });
+    pub(in crate::dogfood) fn with_notices(mut self, notices: NoticeContext) -> Self {
+        self.notices = Some(notices);
         self
     }
     pub(in crate::dogfood) fn with_process_owner(
@@ -311,7 +303,7 @@ impl HookRuntime {
         // Normal tool/permission lifecycle activity hydrates these durable receipts.
         // Ending the advisory stream here would drop its approver before authorization.
         context
-            .inbox
+            .gateway
             .exclusive(move |inbox| {
                 let authorities = DeterministicAuthorities::new(&*clock, &*ids);
                 match &scope {

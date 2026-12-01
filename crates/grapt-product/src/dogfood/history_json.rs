@@ -3,6 +3,7 @@ use grapt_types::SessionId;
 use serde_json::{json, Value};
 
 use super::{
+    application_read::ApplicationRead,
     continuation,
     public_content::{public_content, PUBLIC_CONTENT_BYTES},
     public_terminal::{public_terminal, terminal_fragments},
@@ -30,9 +31,11 @@ impl ServerApplication {
         session: &SessionId,
         message: &AssistantMessage,
     ) -> Result<String, String> {
-        self.assistant_json_with_tools(session, message, None, false)
+        ApplicationRead::live(self).assistant_json_with_tools(session, message, None, false)
     }
+}
 
+impl ApplicationRead<'_> {
     pub(super) fn assistant_json_with_tools(
         &self,
         session: &SessionId,
@@ -53,7 +56,8 @@ impl ServerApplication {
             })?;
         let (usage, observed_usage) = usage::history_usage(&message.usage)?;
         let mut request_metadata = if cache_diagnostics {
-            self.executor
+            self.app()
+                .executor
                 .cache_request_metadata(session, &message.attempt)
         } else {
             None
@@ -85,7 +89,7 @@ impl ServerApplication {
             }
             None => (
                 "default",
-                json!({"providerID":self.catalog_snapshot().provider,"id":self.catalog_snapshot().model}),
+                json!({"providerID":self.app().catalog_snapshot().provider,"id":self.app().catalog_snapshot().model}),
             ),
         };
         let agent = serde_json::to_string(agent).map_err(|error| error.to_string())?;
@@ -135,15 +139,15 @@ impl ServerApplication {
             if matches!(held.item.kind(), grapt_types::ContentKind::Opaque) {
                 continue;
             }
-            let durable_text = self.read_artifact(held.item.payload())?;
+            let durable_text = self.app().read_artifact(held.item.payload())?;
             if let grapt_types::ContentKind::Tool { call } = held.item.kind() {
                 let individual;
                 let projection = match projections.and_then(|projections| projections.get(call)) {
                     Some(projection) => projection.as_ref().map_err(Clone::clone)?,
                     None => {
-                        individual = continuation::tool_projection(
-                            &self.inbox,
-                            self.executor.artifacts(),
+                        individual = continuation::project_tool(
+                            self.lock_inbox().store(),
+                            self.app().executor.artifacts(),
                             session,
                             call,
                         )?;
@@ -161,7 +165,7 @@ impl ServerApplication {
                     serde_json::to_string(&projection.name).map_err(|error| error.to_string())?;
                 let state = tool_state_json(
                     projection,
-                    self.executor.artifacts(),
+                    self.app().executor.artifacts(),
                     message.terminal.is_some(),
                 )?;
                 content.push(format!(

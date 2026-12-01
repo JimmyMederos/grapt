@@ -7,8 +7,9 @@ use grapt_types::{
     InterruptionSource, ProviderCompletionDisposition, StepTerminalReason, Timestamp,
 };
 
-#[test]
-fn allocation_resumes_after_both_terminal_versions() -> Result<(), Box<dyn std::error::Error>> {
+#[tokio::test]
+async fn allocation_resumes_after_both_terminal_versions() -> Result<(), Box<dyn std::error::Error>>
+{
     for version in [2, 3] {
         for name in ["session.step.ended", "session.step.failed"] {
             let session: SessionId = "ses_allocator".parse()?;
@@ -61,7 +62,7 @@ fn allocation_resumes_after_both_terminal_versions() -> Result<(), Box<dyn std::
             notices.discard();
             let inbox = Arc::new(Mutex::new(Inbox::new(store)?));
             assert_eq!(
-                next_step(&inbox, &session)?,
+                next_step(&InboxGateway::shared(inbox), &session).await?,
                 StepNumber::new(8).ok_or("Step8")?,
                 "{name}.{version} was ignored by Step allocation"
             );

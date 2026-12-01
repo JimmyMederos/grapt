@@ -741,7 +741,7 @@ async fn swr_d1_history_lists_with_a_cursor_and_refuses_foreign_calls() -> Resul
     assert_eq!(foreign_visible["call"], foreign.as_str());
     let continuation = fixture.continuation(fixture.input.clone())?;
     let refusal = history(
-        &continuation.inbox,
+        continuation.test_inbox()?,
         continuation.artifacts.as_ref(),
         &continuation.session,
         Some(&foreign),
@@ -774,7 +774,7 @@ async fn swr_d4_history_shows_a_corrupt_output_as_unreadable_after_restart() -> 
     let continuation = fixture.reopen(fixture.input.clone())?;
     let corrupt = ToolCallId::new("call_d2a_read").ok_or("call")?;
     let listed: serde_json::Value = serde_json::from_slice(&history(
-        &continuation.inbox,
+        continuation.test_inbox()?,
         continuation.artifacts.as_ref(),
         &continuation.session,
         None,
@@ -788,7 +788,7 @@ async fn swr_d4_history_shows_a_corrupt_output_as_unreadable_after_restart() -> 
         Some(reference.length())
     );
     let fetched = history(
-        &continuation.inbox,
+        continuation.test_inbox()?,
         continuation.artifacts.as_ref(),
         &continuation.session,
         Some(&corrupt),
@@ -859,7 +859,7 @@ async fn swr_d2_history_pages_exact_model_visible_output_on_utf8_boundaries() ->
     fixture.close();
     let continuation = fixture.reopen(fixture.input.clone())?;
     let second: serde_json::Value = serde_json::from_slice(&history(
-        &continuation.inbox,
+        continuation.test_inbox()?,
         continuation.artifacts.as_ref(),
         &continuation.session,
         Some(&call),
@@ -870,7 +870,7 @@ async fn swr_d2_history_pages_exact_model_visible_output_on_utf8_boundaries() ->
     assert_eq!(second["content"].as_str(), Some("é-tail"));
     assert!(second["nextOffset"].is_null());
     assert!(history(
-        &continuation.inbox,
+        continuation.test_inbox()?,
         continuation.artifacts.as_ref(),
         &continuation.session,
         Some(&call),

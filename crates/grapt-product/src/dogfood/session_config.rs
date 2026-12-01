@@ -11,8 +11,8 @@ use std::{path::Path, sync::Mutex};
 #[cfg(test)]
 mod tests;
 
-pub(super) fn identity(
-    inbox: &grapt_inbox::Inbox,
+pub(super) fn identity<S: grapt_inbox::ExposedStore>(
+    inbox: &grapt_inbox::Inbox<S>,
     session: &SessionId,
 ) -> Result<
     (
@@ -47,7 +47,10 @@ pub(super) fn identity(
     ))
 }
 
-fn current(inbox: &grapt_inbox::Inbox, session: &SessionId) -> Result<Option<Selection>, String> {
+fn current<S: grapt_inbox::ExposedStore>(
+    inbox: &grapt_inbox::Inbox<S>,
+    session: &SessionId,
+) -> Result<Option<Selection>, String> {
     let binding = config_binding::read(inbox.store().connection(), session)?;
     if let Some(selection) = &binding {
         let binding = &selection.binding;
@@ -168,12 +171,47 @@ pub(super) fn sources(
     service: &Path,
     directory: &Path,
 ) -> Result<CatalogSources, String> {
-    let binding = current(
-        &*inbox
-            .lock()
-            .map_err(|_| "Session config custody unavailable")?,
+    sources_with(
+        || {
+            current(
+                &*inbox
+                    .lock()
+                    .map_err(|_| "Session config custody unavailable")?,
+                session,
+            )
+        },
         session,
-    )?;
+        service,
+        directory,
+    )
+}
+
+pub(super) fn sources_via_gateway(
+    gateway: &grapt_inbox::InboxGateway,
+    session: &SessionId,
+    service: &Path,
+    directory: &Path,
+) -> Result<CatalogSources, String> {
+    sources_with(
+        || {
+            let session = session.clone();
+            gateway
+                .exclusive_blocking(move |inbox| current(inbox, &session))
+                .map_err(|error| error.to_string())?
+        },
+        session,
+        service,
+        directory,
+    )
+}
+
+fn sources_with(
+    mut current_binding: impl FnMut() -> Result<Option<Selection>, String>,
+    session: &SessionId,
+    service: &Path,
+    directory: &Path,
+) -> Result<CatalogSources, String> {
+    let binding = current_binding()?;
     let mut environment = CatalogEnvironment::read(service)?;
     let Some(binding) = binding else {
         return CatalogSources::read(directory, environment);
@@ -181,15 +219,7 @@ pub(super) fn sources(
     environment.clear_explicit();
     let mut sources = CatalogSources::read(directory, environment)?;
     let document = document(&binding.binding, session, directory, service)?;
-    if current(
-        &*inbox
-            .lock()
-            .map_err(|_| "Session config custody unavailable")?,
-        session,
-    )?
-    .as_ref()
-        != Some(&binding)
-    {
+    if current_binding()?.as_ref() != Some(&binding) {
         return Err("Session config was rebound during publication".into());
     }
     sources

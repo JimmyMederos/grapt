@@ -191,7 +191,7 @@ async fn completed_effects_do_not_limit_session_lifetime_or_target_history() -> 
                 .iter()
                 .any(|item| matches!(item, CodexInputItem::ToolCall {call,..}
                     if call.as_str() == "call_d2a_read")));
-            let count: i64 = lock(&continuation.inbox)
+            let count: i64 = lock(continuation.test_inbox()?)
                 .store()
                 .connection()
                 .query_row(
@@ -203,7 +203,7 @@ async fn completed_effects_do_not_limit_session_lifetime_or_target_history() -> 
             assert!(count > 128, "must cross the reported lifetime boundary");
             for (target, expected) in [(&old, 64), (&current, 2)] {
                 let projection = tool_projection(
-                    &continuation.inbox,
+                    continuation.test_inbox()?,
                     &continuation.artifacts,
                     &fixture.session,
                     target,
@@ -223,7 +223,7 @@ async fn completed_effects_do_not_limit_session_lifetime_or_target_history() -> 
                         ToolCallId::new(format!("{}-child-0", target.as_str())).ok_or("child")?;
                     assert_eq!(
                         progress::parent(
-                            lock(&continuation.inbox).store(),
+                            lock(continuation.test_inbox()?).store(),
                             &fixture.session,
                             &child
                         )?,
@@ -301,7 +301,7 @@ async fn pre_compaction_unresolved_effects_still_quarantine_after_restart() -> R
         fixture.close();
         let continuation = fixture.reopen(input)?;
         assert!(super::super::retained::RetainedContext::load(
-            &lock(&continuation.inbox),
+            &lock(continuation.test_inbox()?),
             &continuation.artifacts,
             &continuation.session,
             &continuation.input
@@ -414,7 +414,7 @@ async fn a_fork_of_a_nested_tool_session_continues_with_only_top_level_calls() -
             fixture.session = child.clone();
             fixture.reopen(next.clone())?
         } else {
-            DurableContinuation::new(
+            DurableContinuation::from_test_inbox(
                 Arc::clone(fixture.inbox()?),
                 Arc::clone(fixture.artifacts()?),
                 child.clone(),
@@ -444,7 +444,7 @@ async fn a_fork_of_a_nested_tool_session_continues_with_only_top_level_calls() -
             );
         }
         assert_eq!(
-            terminals(&continuation.inbox)?,
+            terminals(continuation.test_inbox()?)?,
             copied,
             "continuing the fork ran parent work again"
         );

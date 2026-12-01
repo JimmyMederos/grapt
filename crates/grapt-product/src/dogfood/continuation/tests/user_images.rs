@@ -110,7 +110,7 @@ fn user_pixels_survive_admission_promotion_and_restart_and_missing_pixels_refuse
     assert!(reopened.request_input("describe image", false).is_err());
     assert!(
         super::super::retained_users::prefix(
-            &lock(&reopened.inbox),
+            &lock(reopened.test_inbox()?),
             &reopened.artifacts,
             &fixture.session,
             &later,

@@ -139,6 +139,9 @@ impl DurableContinuation {
             promote_test_input(&inbox, &session, &earlier, text)?;
         }
         promote_test_input(&inbox, &session, &input, prompt)?;
-        Ok((Self::new(inbox, artifacts, session, input), scratch))
+        Ok((
+            Self::from_test_inbox(inbox, artifacts, session, input),
+            scratch,
+        ))
     }
 }

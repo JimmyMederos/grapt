@@ -26,7 +26,7 @@ impl LiveExecutor {
             self.location
                 .load_hooks(&root)?
                 .with_notices(super::super::hooks::NoticeContext {
-                    inbox: Arc::clone(&self.inbox),
+                    gateway: InboxGateway::shared(Arc::clone(&self.inbox)),
                     ids: Arc::clone(&self.ids),
                     clock: Arc::clone(&self.clock),
                     scope: grapt_session::notice::LifecycleHookScope::Execution(execution.clone()),

@@ -9,7 +9,7 @@ use grapt_api::u3a::{
 };
 use grapt_api::{DogfoodEventHub, SealedPrincipal};
 use grapt_artifact::FilesystemArtifactStore;
-use grapt_inbox::Inbox;
+use grapt_inbox::{Inbox, InboxGateway};
 use grapt_permission::{PermissionHttpState, ToolPermissionAuthority};
 use grapt_platform::{CredentialAuthority, CredentialResolutionRequest, ProviderTargetAuthority};
 use grapt_provider::{AttemptFragment, AttemptOpener, CodexDeadlines, CodexLimits, TokenUsage};
@@ -276,7 +276,7 @@ impl LocationRuntime for LiveLocation {
         }
         let hooks = Arc::new(self.load_hooks(&tool_root).map_err(&refusal)?.with_notices(
             super::hooks::NoticeContext {
-                inbox: Arc::clone(&self.inbox),
+                gateway: gateway.clone(),
                 ids: Arc::clone(&self.ids),
                 clock: Arc::clone(&self.clock),
                 scope: grapt_session::notice::LifecycleHookScope::Execution(
@@ -295,13 +295,9 @@ impl LocationRuntime for LiveLocation {
                 .remember(session, &hooks)
                 .map_err(&refusal)?;
         }
-        let prompt = promoted_text(&self.inbox, session, promotion).map_err(|reason| {
-            LocationError::Refused {
-                location: self.service_root.to_string_lossy().into_owned(),
-                session: session.as_str().to_owned(),
-                reason,
-            }
-        })?;
+        let prompt = promoted_text(&gateway, session, promotion)
+            .await
+            .map_err(&refusal)?;
         // Committed before the promotion is published: a client that reads
         // history when it sees the promotion (ACP) then finds the notice.
         // Its sequence still follows the promotion's, so it reads after the
@@ -347,7 +343,7 @@ impl LocationRuntime for LiveLocation {
             session,
             grapt_types::timing::TimingClass::Content,
         ));
-        let step = next_step(&self.inbox, session).map_err(&refusal)?;
+        let step = next_step(&gateway, session).await.map_err(&refusal)?;
         let prompt_cache_key = super::cache_scope::session_cache_key(
             &self.service_root,
             &self.inbox,
@@ -402,7 +398,7 @@ impl LocationRuntime for LiveLocation {
             .ok_or_else(|| refusal("selected provider opener absent".into()))?;
         let admission_diagnosis = super::continuation::admission::DiagnosisSlot::default();
         let continuation = DurableContinuation::new(
-            Arc::clone(&self.inbox),
+            gateway.clone(),
             Arc::clone(&self.tool_artifacts),
             session.clone(),
             promotion.input.message().clone(),
@@ -441,7 +437,7 @@ impl LocationRuntime for LiveLocation {
         .with_ephemeral(self.ephemeral)
         .with_retry_feedback(retry_feedback.clone())
         .with_trim_feedback(TrimFeedback::new(
-            Arc::clone(&self.inbox),
+            gateway.clone(),
             Arc::clone(&self.ids),
             Arc::clone(&self.clock),
             Arc::clone(&self.hub),
@@ -451,7 +447,7 @@ impl LocationRuntime for LiveLocation {
         .with_codex_session(session.clone())
         .with_instructions(super::instructions::EffectiveInstructions {
             roots: prompt_principal.instruction_roots.clone(),
-            inbox: Arc::clone(&self.inbox),
+            gateway: gateway.clone(),
             session: session.clone(),
             ids: Arc::clone(&self.ids) as Arc<dyn IdAuthority + Send + Sync>,
             clock: Arc::clone(&self.clock) as Arc<dyn ClockAuthority + Send + Sync>,
@@ -540,7 +536,7 @@ impl LocationRuntime for LiveLocation {
         // Elected after every local setup refusal above, so none of them takes
         // the Session from a rightful writer. The lifecycle start below still
         // runs in its own transaction after the election.
-        let writer = grapt_runtime::SessionWriter::elect(gateway, session.clone())
+        let writer = grapt_runtime::SessionWriter::elect(gateway.clone(), session.clone())
             .await
             .map_err(|error| refusal(error.to_string()))?;
         let fenced = writer.writer();
@@ -560,7 +556,7 @@ impl LocationRuntime for LiveLocation {
             initial_step: step,
             attempts,
             history: DurableHistory {
-                inbox: Arc::clone(&self.inbox),
+                gateway,
                 session: session.clone(),
                 generation: HistoryGeneration::new(cursor.value()),
                 compactor,

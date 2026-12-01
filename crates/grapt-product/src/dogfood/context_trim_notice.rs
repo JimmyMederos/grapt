@@ -1,8 +1,8 @@
 //! Publish a successful degraded request through the existing notice owner.
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use grapt_api::DogfoodEventHub;
-use grapt_inbox::Inbox;
+use grapt_inbox::InboxGateway;
 use grapt_session::notice::{ContextEstimate, ContextTrimNotice};
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{DeterministicAuthorities, ExecutionId, SessionId};
@@ -12,7 +12,7 @@ use super::wire_dto::decode;
 pub(in crate::dogfood) const LABEL: &str = "Context trimmed: older complete exchanges were omitted from this request because automatic compaction could not reduce the context enough. Current instructions, authorization and the latest user prompt are retained; your durable history is intact.";
 
 pub(in crate::dogfood) struct TrimFeedback {
-    inbox: Arc<Mutex<Inbox>>,
+    gateway: InboxGateway,
     ids: Arc<OsRandomIds>,
     clock: Arc<SystemClock>,
     hub: Arc<DogfoodEventHub>,
@@ -21,7 +21,7 @@ pub(in crate::dogfood) struct TrimFeedback {
 }
 impl TrimFeedback {
     pub(super) fn new(
-        inbox: Arc<Mutex<Inbox>>,
+        gateway: InboxGateway,
         ids: Arc<OsRandomIds>,
         clock: Arc<SystemClock>,
         hub: Arc<DogfoodEventHub>,
@@ -29,7 +29,7 @@ impl TrimFeedback {
         execution: ExecutionId,
     ) -> Self {
         Self {
-            inbox,
+            gateway,
             ids,
             clock,
             hub,
@@ -42,20 +42,24 @@ impl TrimFeedback {
         estimate: ContextEstimate,
         window_floor: Option<grapt_types::EventSeq>,
     ) -> Result<(), String> {
-        let mut inbox = match self.inbox.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-        grapt_session::notice::record_context_trimmed(
-            inbox.store_mut(),
-            &authorities,
-            &self.session,
-            &self.execution,
-            estimate,
-            window_floor,
-        )?;
-        drop(inbox);
+        let ids = Arc::clone(&self.ids);
+        let clock = Arc::clone(&self.clock);
+        let session = self.session.clone();
+        let execution = self.execution.clone();
+        super::read_projection::blocking(|| {
+            self.gateway.exclusive_blocking(move |inbox| {
+                let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+                grapt_session::notice::record_context_trimmed(
+                    inbox.store_mut(),
+                    &authorities,
+                    &session,
+                    &execution,
+                    estimate,
+                    window_floor,
+                )
+            })
+        })
+        .map_err(|error| error.to_string())??;
         crate::server_log::info(format_args!(
             "session {}: {LABEL}; local estimate {} -> {}, reserve {}, budget {}",
             self.session, estimate.before, estimate.after, estimate.output_reserve, estimate.budget

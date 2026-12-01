@@ -2,6 +2,7 @@ use super::*;
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{IdToken, Timestamp};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 mod override_tests;
 mod rules_tests;
@@ -26,6 +27,7 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 struct Fixture {
     root: PathBuf,
     effective: EffectiveInstructions,
+    inbox: Arc<Mutex<Inbox>>,
 }
 impl Fixture {
     fn new() -> Result<Self, Box<dyn std::error::Error>> {
@@ -42,6 +44,7 @@ impl Fixture {
         let mut store = EventStore::open(&root.join("events.sqlite3"), "scc-instructions")?;
         store.elect_writer(&AggregateId::Session(session.clone()))?;
         InstructionService::ensure_tables(&mut store)?;
+        let inbox = Arc::new(Mutex::new(Inbox::new(store)?));
         let effective = EffectiveInstructions {
             roots: InstructionRoots {
                 agents: String::new(),
@@ -51,15 +54,24 @@ impl Fixture {
                 skills: Ok(Vec::new()),
                 skill_warnings: Vec::new(),
             },
-            inbox: Arc::new(Mutex::new(Inbox::new(store)?)),
+            gateway: InboxGateway::shared(inbox.clone()),
             session,
             ids: Arc::new(Ids::default()),
             clock: Arc::new(Clock),
         };
-        Ok(Self { root, effective })
+        Ok(Self {
+            root,
+            effective,
+            inbox,
+        })
+    }
+    fn replace_store(&mut self, store: EventStore) -> Result<(), grapt_inbox::InboxError> {
+        self.inbox = Arc::new(Mutex::new(Inbox::new(store)?));
+        self.effective.gateway = InboxGateway::shared(self.inbox.clone());
+        Ok(())
     }
     fn history(&self) -> Result<grapt_instruction::InstructionHistory, String> {
-        let inbox = self.effective.inbox.lock().map_err(|_| "poisoned")?;
+        let inbox = self.inbox.lock().map_err(|_| "poisoned")?;
         InstructionService::history(inbox.store(), &self.effective.session)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "missing baseline".to_owned())
@@ -130,7 +142,7 @@ fn scc_instructions_refresh_preserves_order_epoch_and_restart(
     // supplied by the previous service object or its in-memory projection.
     let mut store = EventStore::open(&fixture.root.join("events.sqlite3"), "scc-restart")?;
     store.elect_writer(&AggregateId::Session(fixture.effective.session.clone()))?;
-    fixture.effective.inbox = Arc::new(Mutex::new(Inbox::new(store)?));
+    fixture.replace_store(store)?;
     assert_eq!(changed, text(&fixture.effective.refresh()?));
     Ok(())
 }
@@ -169,7 +181,7 @@ fn scc_session_context_renders_strings_and_excludes_the_superseded_identity_pack
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = Fixture::new()?;
     {
-        let mut inbox = fixture.effective.inbox.lock().map_err(|_| "lock")?;
+        let mut inbox = fixture.inbox.lock().map_err(|_| "lock")?;
         InstructionService::put_entry(
             inbox.store_mut(),
             &fixture.effective.session,
@@ -646,7 +658,7 @@ fn skd_a_broken_skill_catalog_keeps_the_last_guidance() -> Result<(), Box<dyn st
     // Restart: the last guidance comes from the durable store, not memory.
     let mut store = EventStore::open(&fixture.root.join("events.sqlite3"), "skd-restart")?;
     store.elect_writer(&AggregateId::Session(fixture.effective.session.clone()))?;
-    fixture.effective.inbox = Arc::new(Mutex::new(Inbox::new(store)?));
+    fixture.replace_store(store)?;
     fixture.effective.roots.skills = Err("skill directory is unreadable".to_owned());
     let rendered = text(&fixture.effective.refresh()?);
     assert!(
@@ -693,7 +705,7 @@ fn a_session_keeps_its_epochs_base_bytes_and_tools_across_a_rewind(
         value: InstructionValue::Text(builtin_epoch::legacy_base()),
     }];
     {
-        let mut inbox = legacy.effective.inbox.lock().map_err(|_| "poisoned")?;
+        let mut inbox = legacy.inbox.lock().map_err(|_| "poisoned")?;
         let input = RefreshInput {
             event: "evt_legacy_baseline".parse()?,
             session: legacy.effective.session.clone(),
@@ -723,7 +735,7 @@ fn an_epoch_a_newer_grapt_recorded_is_kept_across_a_rewind(
     let fixture = Fixture::new()?;
     let text = |value: &str| InstructionValue::Text(value.to_owned());
     {
-        let mut inbox = fixture.effective.inbox.lock().map_err(|_| "poisoned")?;
+        let mut inbox = fixture.inbox.lock().map_err(|_| "poisoned")?;
         let input = RefreshInput {
             event: "evt_newer_baseline".parse()?,
             session: fixture.effective.session.clone(),
@@ -756,7 +768,7 @@ fn an_epoch_a_newer_grapt_recorded_is_kept_across_a_rewind(
         assert!(!names.contains(&"read_lines") && !names.contains(&"subagent"));
         assert!(format!("{:?}", request.input).contains("newer base"));
         let current = {
-            let inbox = fixture.effective.inbox.lock().map_err(|_| "poisoned")?;
+            let inbox = fixture.inbox.lock().map_err(|_| "poisoned")?;
             InstructionService::current(inbox.store(), &fixture.effective.session)?
                 .values
                 .ok_or("no current values")?
@@ -773,7 +785,7 @@ fn an_epoch_a_newer_grapt_recorded_is_kept_across_a_rewind(
 
 /// Commit a rewind, which clears the Session's instruction history.
 fn rewind(fixture: &Fixture) -> Result<(), Box<dyn std::error::Error>> {
-    let mut inbox = fixture.effective.inbox.lock().map_err(|_| "poisoned")?;
+    let mut inbox = fixture.inbox.lock().map_err(|_| "poisoned")?;
     let session = &fixture.effective.session;
     let data = serde_json::json!({"sessionID": session.as_str(), "to": "msg_boundary"});
     let aggregate = AggregateId::Session(session.clone());
@@ -852,7 +864,7 @@ fn epoch_prefix_survives_replacement_removal_and_reopen() -> Result<(), Box<dyn 
         .contains("no longer applies"));
     let mut store = EventStore::open(&fixture.root.join("events.sqlite3"), "epoch-reopen")?;
     store.elect_writer(&AggregateId::Session(fixture.effective.session.clone()))?;
-    fixture.effective.inbox = Arc::new(Mutex::new(Inbox::new(store)?));
+    fixture.replace_store(store)?;
     let reopened = fixture.effective.refresh()?;
     assert_eq!(source_text(&first.initial), source_text(&reopened.initial));
     assert_eq!(removed.updates, reopened.updates);
@@ -946,7 +958,7 @@ fn mcp_tool_epoch_keeps_the_header_and_orders_changes_across_failure_and_reopen(
     let mut store = EventStore::open(&fixture.root.join("events.sqlite3"), "mcp-epoch-reopen")?;
     store.elect_writer(&AggregateId::Session(fixture.effective.session.clone()))?;
     InstructionService::rebuild(&mut store, &fixture.effective.session)?;
-    fixture.effective.inbox = Arc::new(Mutex::new(Inbox::new(store)?));
+    fixture.replace_store(store)?;
     let reopened = fixture
         .effective
         .refresh_with_tools(Some((&replacement, false)))?;
@@ -961,7 +973,7 @@ fn mcp_tool_epoch_keeps_the_header_and_orders_changes_across_failure_and_reopen(
     );
     assert!(text(&removed).contains("MCP catalog update"));
     {
-        let mut inbox = fixture.effective.inbox.lock().map_err(|_| "poisoned")?;
+        let mut inbox = fixture.inbox.lock().map_err(|_| "poisoned")?;
         let session = fixture.effective.session.clone();
         let aggregate = AggregateId::Session(session.clone());
         let writer = inbox.store().fencing_token(&aggregate)?;
@@ -1028,7 +1040,7 @@ fn production_requests_keep_the_tools_header_after_catalog_failure_and_change(
     // The journal is the owner, so recreating it from durable facts retains the header.
     let mut store = EventStore::open(&fixture.root.join("events.sqlite3"), "mcp-plan-reopen")?;
     store.elect_writer(&AggregateId::Session(fixture.effective.session.clone()))?;
-    fixture.effective.inbox = Arc::new(Mutex::new(Inbox::new(store)?));
+    fixture.replace_store(store)?;
     assert_eq!(
         fixture
             .effective
@@ -1067,7 +1079,7 @@ fn first_failed_or_partial_mcp_discovery_recovers_after_reopen(
         let mut store =
             EventStore::open(&fixture.root.join("events.sqlite3"), "first-failure-reopen")?;
         store.elect_writer(&AggregateId::Session(fixture.effective.session.clone()))?;
-        fixture.effective.inbox = Arc::new(Mutex::new(Inbox::new(store)?));
+        fixture.replace_store(store)?;
         let complete = catalog(r#"{"type":"object"}"#);
         let recovered_request = planned_catalog_request(&fixture, complete.clone(), false)?;
         assert!(
@@ -1093,7 +1105,7 @@ fn planned_catalog_request(
     let targets = projection_targets(ProtocolFamily::ChatGptCodex)?;
     let instructions = EffectiveInstructions {
         roots: fixture.effective.roots.clone(),
-        inbox: fixture.effective.inbox.clone(),
+        gateway: fixture.effective.gateway.clone(),
         session: fixture.effective.session.clone(),
         ids: fixture.effective.ids.clone(),
         clock: fixture.effective.clock.clone(),

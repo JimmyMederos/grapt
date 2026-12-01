@@ -526,7 +526,7 @@ impl ProductPlan {
     fn context_admission_at(
         &mut self,
         planned: &PlannedAttempt,
-        continuation: Option<&DurableContinuation>,
+        continuation: Option<&super::continuation::ContinuationRead<'_>>,
     ) -> Result<Option<grapt_types::CompactionTrigger>, grapt_types::ContextFailure> {
         use crate::dogfood::continuation::admission;
         let budget = self

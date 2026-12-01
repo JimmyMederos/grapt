@@ -62,7 +62,8 @@ impl Drop for Root {
 
 fn listed(app: &ServerApplication) -> Result<Value, Box<dyn std::error::Error>> {
     let query: SessionListQueryDto = decode(json!({}))?;
-    let page = list::response(app, query).map_err(|error| format!("list refused: {error:?}"))?;
+    let page = list::response(&super::application_read::ApplicationRead::live(app), query)
+        .map_err(|error| format!("list refused: {error:?}"))?;
     Ok(serde_json::to_value(page)?)
 }
 
