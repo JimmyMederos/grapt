@@ -109,6 +109,93 @@ fn summary_plans(root: &Path) -> Vec<(serde_json::Value, serde_json::Value)> {
         .collect()
 }
 
+/// Prepare the service with an optional model window and compaction config,
+/// then apply any pending platform hook; report whether the provider compacts.
+fn prepare_service(
+    root: &Path,
+    compaction: Option<serde_json::Value>,
+    window: Option<u64>,
+) -> bool {
+    prepare(root, 120_000);
+    if let Some(window) = window {
+        prepare_model_inventory(root, window);
+    }
+    let provider_compacts = compaction
+        .as_ref()
+        .is_some_and(|config| config["server_side"] == true);
+    if let Some(compaction) = compaction {
+        configure(root, compaction);
+    }
+    PLATFORM.with(|platform| {
+        if let Some(platform) = platform.borrow_mut().take() {
+            platform(root);
+        }
+    });
+    provider_compacts
+}
+
+/// The Session's working directory, holding each seed file `read_bytes`
+/// long: the service root, or a project directory beside it.
+fn seed_project(root: &Path, outside: bool, reads: &[(&str, &str)], read_bytes: usize) -> PathBuf {
+    let project = if outside {
+        let project = root.with_extension("project");
+        fs::create_dir_all(&project)
+            .unwrap_or_else(|error| panic!("project directory failed: {error}"));
+        project
+    } else {
+        root.to_path_buf()
+    };
+    for &(_, path) in reads {
+        fs::write(project.join(path), text_lines(b'x', read_bytes))
+            .unwrap_or_else(|error| panic!("read fixture write failed: {error}"));
+    }
+    project
+}
+
+fn create_in_project(address: SocketAddr, project: &Path) -> String {
+    let body = serde_json::json!({"location": {"directory": project}}).to_string();
+    json(address, "POST", "/api/session", &body)["data"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("created session had no id"))
+        .to_owned()
+}
+
+/// Every provider request carries this Session's thread headers, unless the
+/// journey selected a route without them; the selection resets afterwards.
+fn assert_thread_header_policy(provider: &ProviderFixture, session: &str) {
+    let threads = THREAD_HEADERS.with(|threads| threads.replace(true));
+    for head in locked(&provider.heads).iter() {
+        if threads {
+            cache_scope::assert_thread_headers(head, session);
+        } else {
+            assert!(
+                !head.to_ascii_lowercase().contains("thread-id:"),
+                "a route without thread headers sent one: {head}"
+            );
+        }
+    }
+}
+
+/// Summary attempts that durably recorded terminal usage.
+fn terminal_summary_usage(root: &Path) -> usize {
+    let db = rusqlite::Connection::open_with_flags(
+        root.join("database.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap_or_else(|error| panic!("summary accounting open failed: {error}"));
+    let terminal_usage = db
+        .query_row(
+            "SELECT COUNT(DISTINCT json_extract(data, '$.attempt')) FROM event
+         WHERE type = 'session.compaction.call.usage.1'
+         AND json_extract(data, '$.usage.phase') = 'terminal'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap_or_else(|error| panic!("summary accounting read failed: {error}"));
+    usize::try_from(terminal_usage)
+        .unwrap_or_else(|error| panic!("invalid summary usage count: {error}"))
+}
+
 /// One tool Step reads two 36 000-byte files against a 128 000-token budget,
 /// then answers. Returns the provider bodies, descriptor triggers and calls.
 fn journey(
@@ -146,7 +233,6 @@ fn journey_with_history(
 
 /// As [`journey_with_history`], each read file `read_bytes` long. A measured
 /// provider script names its own seed files and calls; other scripts use READS.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn journey_sized(
     label: &str,
     compaction: Option<serde_json::Value>,
@@ -169,33 +255,8 @@ fn journey_sized(
         Some(Script::ToolReadsMeasured { calls, .. }) => calls.clone(),
         _ => READS.to_vec(),
     };
-    prepare(&root, 120_000);
-    if let Some(window) = window {
-        prepare_model_inventory(&root, window);
-    }
-    let provider_compacts = compaction
-        .as_ref()
-        .is_some_and(|config| config["server_side"] == true);
-    if let Some(compaction) = compaction {
-        configure(&root, compaction);
-    }
-    PLATFORM.with(|platform| {
-        if let Some(platform) = platform.borrow_mut().take() {
-            platform(&root);
-        }
-    });
-    let project = if outside {
-        let project = root.with_extension("project");
-        fs::create_dir_all(&project)
-            .unwrap_or_else(|error| panic!("project directory failed: {error}"));
-        project
-    } else {
-        root.clone()
-    };
-    for &(_, path) in &reads {
-        fs::write(project.join(path), text_lines(b'x', read_bytes))
-            .unwrap_or_else(|error| panic!("read fixture write failed: {error}"));
-    }
+    let provider_compacts = prepare_service(&root, compaction, window);
+    let project = seed_project(&root, outside, &reads, read_bytes);
     let provider = if provider_compacts {
         ProviderFixture::start_compacting(scripts)
     } else {
@@ -204,11 +265,7 @@ fn journey_sized(
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let session = if outside {
-        let body = serde_json::json!({"location": {"directory": project}}).to_string();
-        json(address, "POST", "/api/session", &body)["data"]["id"]
-            .as_str()
-            .unwrap_or_else(|| panic!("created session had no id"))
-            .to_owned()
+        create_in_project(address, &project)
     } else {
         create(address)
     };
@@ -242,17 +299,7 @@ fn journey_sized(
     drop(child);
     let calls = provider.calls.load(Ordering::SeqCst);
     let bodies = locked(&provider.bodies).clone();
-    let threads = THREAD_HEADERS.with(|threads| threads.replace(true));
-    for head in locked(&provider.heads).iter() {
-        if threads {
-            cache_scope::assert_thread_headers(head, &session);
-        } else {
-            assert!(
-                !head.to_ascii_lowercase().contains("thread-id:"),
-                "a route without thread headers sent one: {head}"
-            );
-        }
-    }
+    assert_thread_header_policy(&provider, &session);
     let triggers = triggers(&root);
     // This helper exercises SE text summaries after an explicit unsupported
     // provider-compaction response; those physical calls remain durable.
@@ -262,27 +309,7 @@ fn journey_sized(
     let (plans, server): (Vec<_>, Vec<_>) = summary_plans(&root).into_iter().unzip();
     PLANS.with(|last| *last.borrow_mut() = plans);
     SERVER.with(|last| *last.borrow_mut() = server);
-    let db = rusqlite::Connection::open_with_flags(
-        root.join("database.sqlite3"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap_or_else(|error| panic!("summary accounting open failed: {error}"));
-    let terminal_usage = db
-        .query_row(
-            "SELECT COUNT(DISTINCT json_extract(data, '$.attempt')) FROM event
-         WHERE type = 'session.compaction.call.usage.1'
-         AND json_extract(data, '$.usage.phase') = 'terminal'",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .unwrap_or_else(|error| panic!("summary accounting read failed: {error}"));
-    SUMMARY_USAGE_CALLS.with(|calls| {
-        calls.set(
-            usize::try_from(terminal_usage)
-                .unwrap_or_else(|error| panic!("invalid summary usage count: {error}")),
-        )
-    });
-    drop(db);
+    SUMMARY_USAGE_CALLS.with(|calls| calls.set(terminal_summary_usage(&root)));
     let stderr = fs::read_to_string(root.join("product-stderr-0.log")).unwrap_or_default();
     process_fixture::cleanup(&root);
     if outside {

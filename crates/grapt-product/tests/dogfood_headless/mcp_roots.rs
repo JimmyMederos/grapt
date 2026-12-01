@@ -124,7 +124,6 @@ fn uri(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn roots_follow_approved_scope_changes_without_probing_quiet_servers(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
@@ -143,22 +142,8 @@ fn roots_follow_approved_scope_changes_without_probing_quiet_servers(
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&config, fs::Permissions::from_mode(0o700))?;
     }
-    let peer = |name: &str, asks: bool| {
-        serde_json::json!({
-            "type":"local", "command":["python3","-c",PEER,root.join(name),if asks {"yes"} else {"no"}]
-        })
-    };
-    let mut user = serde_json::json!({"mcpRoots":[extra], "mcp":{
-        "asking":peer("asking",true), "quiet":peer("quiet",false)
-    }});
     let user_path = config.join("grapt.jsonc");
-    fs::write(&user_path, serde_json::to_vec(&user)?)?;
-    fs::write(
-        project.join("grapt.jsonc"),
-        serde_json::to_vec(&serde_json::json!({
-            "mcpRoots":[private], "mcp":{"blocked":peer("blocked",true)}
-        }))?,
-    )?;
+    let mut user = write_peer_declarations(&root, &user_path, &project, &extra, &private)?;
     let provider = ProviderFixture::start(vec![]);
     let mut child = process_fixture::spawn_controlled(&root, provider.address);
     let address = await_ready(&root, &mut child);
@@ -185,28 +170,13 @@ fn roots_follow_approved_scope_changes_without_probing_quiet_servers(
         uris(&roots_after(&root.join("asking-project"), 2)?)?,
         vec![uri(&project)?, uri(&replacement)?]
     );
-    assert!(observed(&root.join("quiet-project"), "roots")?.is_empty());
-    assert!(!observed(&root.join("quiet-project"), "methods")?
-        .iter()
-        .any(|method| method == "notifications/roots/list_changed"));
+    assert_quiet_peer_untouched(&root)?;
     assert_eq!(
         observed(&root.join("asking-project"), "starts")?.len(),
         1,
         "root change reconnected the server"
     );
-    let preview = json(
-        address,
-        "GET",
-        &format!("/api/mcp/blocked/approval?{location}"),
-        "",
-    );
-    let control = format!("/api/mcp/blocked/configuration?{location}");
-    let approve =
-        serde_json::json!({"action":"approve_project","fingerprint":preview["fingerprint"]});
-    assert_eq!(
-        request(address, "POST", &control, &approve.to_string()).0,
-        204
-    );
+    let control = approve_blocked(address, &location);
     json(address, "GET", &route, "");
     assert_eq!(
         uris(&roots_after(&root.join("blocked-project"), 1)?)?,
@@ -214,12 +184,7 @@ fn roots_follow_approved_scope_changes_without_probing_quiet_servers(
     );
     // Two private Session scopes share this workspace approval. Start a third
     // with its catalog deliberately blocked, then revoke before it asks roots.
-    let private_scope = || {
-        let session = stateengine_binding::create_native(address, &project);
-        super::bound_session_tools::bind_config(address, &root, &session);
-        session
-    };
-    let retained = private_scope();
+    let retained = private_scope(address, &root, &project);
     json(
         address,
         "GET",
@@ -235,7 +200,86 @@ fn roots_follow_approved_scope_changes_without_probing_quiet_servers(
         vec![uri(&project)?, uri(&replacement)?],
         "approved private Session scope lost its roots"
     );
-    let starting = private_scope();
+    revoke_during_private_startup(address, &root, &project, &control)?;
+    assert_new_session_roots(address, &root, &project, &replacement)?;
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&root);
+    Ok(())
+}
+
+/// The user layer declares an asking and a quiet peer plus one extra root;
+/// the project layer declares an unapproved peer and a root the user never
+/// granted. Returns the user document for later root edits.
+fn write_peer_declarations(
+    root: &Path,
+    user_path: &Path,
+    project: &Path,
+    extra: &Path,
+    private: &Path,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let peer = |name: &str, asks: bool| {
+        serde_json::json!({
+            "type":"local", "command":["python3","-c",PEER,root.join(name),if asks {"yes"} else {"no"}]
+        })
+    };
+    let user = serde_json::json!({"mcpRoots":[extra], "mcp":{
+        "asking":peer("asking",true), "quiet":peer("quiet",false)
+    }});
+    fs::write(user_path, serde_json::to_vec(&user)?)?;
+    fs::write(
+        project.join("grapt.jsonc"),
+        serde_json::to_vec(&serde_json::json!({
+            "mcpRoots":[private], "mcp":{"blocked":peer("blocked",true)}
+        }))?,
+    )?;
+    Ok(user)
+}
+
+/// A server that never asks for roots is never asked nor notified of changes.
+fn assert_quiet_peer_untouched(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    assert!(observed(&root.join("quiet-project"), "roots")?.is_empty());
+    assert!(!observed(&root.join("quiet-project"), "methods")?
+        .iter()
+        .any(|method| method == "notifications/roots/list_changed"));
+    Ok(())
+}
+
+/// Approve the project server through its previewed fingerprint; returns its
+/// configuration route.
+fn approve_blocked(address: SocketAddr, location: &str) -> String {
+    let preview = json(
+        address,
+        "GET",
+        &format!("/api/mcp/blocked/approval?{location}"),
+        "",
+    );
+    let control = format!("/api/mcp/blocked/configuration?{location}");
+    let approve =
+        serde_json::json!({"action":"approve_project","fingerprint":preview["fingerprint"]});
+    assert_eq!(
+        request(address, "POST", &control, &approve.to_string()).0,
+        204
+    );
+    control
+}
+
+/// A private Session scope bound to the shared workspace.
+fn private_scope(address: SocketAddr, root: &Path, project: &Path) -> String {
+    let session = stateengine_binding::create_native(address, project);
+    super::bound_session_tools::bind_config(address, root, &session);
+    session
+}
+
+/// Revoking approval while a third private scope is still starting leaves
+/// every scope, including the one that started late, with no roots.
+fn revoke_during_private_startup(
+    address: SocketAddr,
+    root: &Path,
+    project: &Path,
+    control: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let starting = private_scope(address, root, project);
     let gate = root.join("blocked-project.gate");
     fs::write(&gate, b"hold startup")?;
     let startup = thread::spawn(move || {
@@ -257,7 +301,7 @@ fn roots_follow_approved_scope_changes_without_probing_quiet_servers(
         request(
             address,
             "POST",
-            &control,
+            control,
             r#"{"action":"revoke_project_approval"}"#
         )
         .0,
@@ -278,6 +322,17 @@ fn roots_follow_approved_scope_changes_without_probing_quiet_servers(
             "revoked scope retained roots: {response}"
         );
     }
+    Ok(())
+}
+
+/// A Session in a second workspace gets its own roots and leaves the
+/// original scope's roots in place.
+fn assert_new_session_roots(
+    address: SocketAddr,
+    root: &Path,
+    project: &Path,
+    replacement: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
     let second = root.join("second");
     fs::create_dir_all(&second)?;
     let created = json(
@@ -300,15 +355,12 @@ fn roots_follow_approved_scope_changes_without_probing_quiet_servers(
     );
     assert_eq!(
         uris(&roots_after(&root.join("asking-second"), 1)?)?,
-        vec![uri(&second)?, uri(&replacement)?]
+        vec![uri(&second)?, uri(replacement)?]
     );
     assert_eq!(
         uris(&roots_after(&root.join("asking-project"), 2)?)?,
-        vec![uri(&project)?, uri(&replacement)?],
+        vec![uri(project)?, uri(replacement)?],
         "new Session repointed the original scope"
     );
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
     Ok(())
 }

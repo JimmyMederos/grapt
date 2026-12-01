@@ -165,8 +165,6 @@ fn an_unknown_prompt_cache_scope_refuses_the_launch() {
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn serialized_request_diagnostics_follow_the_exact_attempt_and_keep_live_fields_volatile() {
     let _journey = process_journey_custody();
     let root = root("cache-wire-diagnostics");
@@ -202,6 +200,41 @@ fn serialized_request_diagnostics_follow_the_exact_attempt_and_keep_live_fields_
         .filter(|row| row["type"] == "assistant")
         .collect();
     assert_eq!(assistants.len(), 2);
+    let bodies = locked(&provider.bodies).clone();
+    assert_live_diagnostics(&assistants, &bodies);
+    // Export the same volatile comparisons before the benchmark retires the service.
+    let exported = exported_comparisons(&root);
+    assert_exported_match(&exported, &assistants, &session);
+    // Rehydrating another Session cannot borrow the most recent observation.
+    let other = create(address);
+    let other = json(
+        address,
+        "GET",
+        &format!("/api/session/{other}/message?order=asc"),
+        "",
+    );
+    assert_eq!(other["data"], serde_json::json!([]));
+    let durable = json(
+        address,
+        "GET",
+        &format!("/api/session/{session}/message?order=asc&limit=50"),
+        "",
+    );
+    assert_durable_cost_only(&durable);
+    child.stop_after_witness(&root);
+    drop(child);
+    // A new process retains provider usage and pinned cost, but never invents live request observations.
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    assert_reopened_history(address, &session, &durable);
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&root);
+}
+
+/// Per-attempt live diagnostics: the first observation, an append-only
+/// successor naming its predecessor, and the exact serialized body size.
+fn assert_live_diagnostics(assistants: &[&serde_json::Value], bodies: &[String]) {
     let first = &assistants[0]["metadata"];
     let second = &assistants[1]["metadata"];
     assert_eq!(first["cacheRequestChange"], "first_observation");
@@ -215,9 +248,8 @@ fn serialized_request_diagnostics_follow_the_exact_attempt_and_keep_live_fields_
     assert!(second["cacheRequestPreviousAttempt"]
         .as_str()
         .is_some_and(|id| !id.is_empty()));
-    let bodies = locked(&provider.bodies).clone();
     assert_eq!(bodies.len(), 2);
-    for (assistant, body) in assistants.iter().zip(&bodies) {
+    for (assistant, body) in assistants.iter().zip(bodies) {
         assert_eq!(
             assistant["metadata"]["cacheRequestBodyBytes"].as_u64(),
             Some(body.len() as u64)
@@ -226,7 +258,10 @@ fn serialized_request_diagnostics_follow_the_exact_attempt_and_keep_live_fields_
             .as_str()
             .is_some_and(|text| text.contains("provider cause unreported")));
     }
-    // Export the same volatile comparisons before the benchmark retires the service.
+}
+
+/// The comparisons both attempts exported to the service's diagnostic log.
+fn exported_comparisons(root: &Path) -> Vec<serde_json::Value> {
     let mut exported = Vec::new();
     let written = permission_residuals::wait_until(
         client_allowance::CLI_REQUEST_ALLOWANCE,
@@ -252,7 +287,17 @@ fn serialized_request_diagnostics_follow_the_exact_attempt_and_keep_live_fields_
         written.is_some(),
         "both actual attempts must export their comparisons"
     );
-    for (exported, assistant) in exported.iter().zip(&assistants) {
+    exported
+}
+
+/// Each exported comparison names its session and matches the live fields,
+/// without the session-wide observed-call totals.
+fn assert_exported_match(
+    exported: &[serde_json::Value],
+    assistants: &[&serde_json::Value],
+    session: &str,
+) {
+    for (exported, assistant) in exported.iter().zip(assistants) {
         assert_eq!(exported["session"], session);
         for key in [
             "cacheRequestChange",
@@ -266,21 +311,11 @@ fn serialized_request_diagnostics_follow_the_exact_attempt_and_keep_live_fields_
         }
         assert!(exported["metadata"].get("cacheObservedCalls").is_none());
     }
-    // Rehydrating another Session cannot borrow the most recent observation.
-    let other = create(address);
-    let other = json(
-        address,
-        "GET",
-        &format!("/api/session/{other}/message?order=asc"),
-        "",
-    );
-    assert_eq!(other["data"], serde_json::json!([]));
-    let durable = json(
-        address,
-        "GET",
-        &format!("/api/session/{session}/message?order=asc&limit=50"),
-        "",
-    );
+}
+
+/// Ordinary history keeps only the pinned cost on assistant rows and no
+/// metadata on any other row.
+fn assert_durable_cost_only(durable: &serde_json::Value) {
     let durable_rows = durable["data"]
         .as_array()
         .unwrap_or_else(|| panic!("durable message data absent"));
@@ -299,11 +334,11 @@ fn serialized_request_diagnostics_follow_the_exact_attempt_and_keep_live_fields_
             assert!(row.get("metadata").is_none());
         }
     }
-    child.stop_after_witness(&root);
-    drop(child);
-    // A new process retains provider usage and pinned cost, but never invents live request observations.
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
+}
+
+/// After restart, history is unchanged and diagnostic reads return only the
+/// pinned cost and provider usage, never the live request observations.
+fn assert_reopened_history(address: SocketAddr, session: &str, durable: &serde_json::Value) {
     assert_eq!(
         json(
             address,
@@ -311,7 +346,7 @@ fn serialized_request_diagnostics_follow_the_exact_attempt_and_keep_live_fields_
             &format!("/api/session/{session}/message?order=asc&limit=50"),
             ""
         ),
-        durable,
+        *durable,
         "live diagnostics must not change restart-stable history"
     );
     let messages = json(
@@ -334,45 +369,14 @@ fn serialized_request_diagnostics_follow_the_exact_attempt_and_keep_live_fields_
         );
         assert!(assistant.get("observedUsage").is_some());
     }
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn observed_call_totals_include_the_provider_summary_as_a_separate_attempt() {
     let _journey = process_journey_custody();
     let root = root("cache-compaction-observations");
     prepare(&root, 120_000);
-    let path = root.join("grapt.jsonc");
-    let mut config: serde_json::Value = serde_json::from_slice(
-        &fs::read(&path).unwrap_or_else(|error| panic!("summary config read failed: {error}")),
-    )
-    .unwrap_or_else(|error| panic!("summary config decode failed: {error}"));
-    config["compaction"] = serde_json::json!({});
-    fs::write(
-        &path,
-        serde_json::to_vec(&config)
-            .unwrap_or_else(|error| panic!("summary config encode failed: {error}")),
-    )
-    .unwrap_or_else(|error| panic!("summary config write failed: {error}"));
-    let measured = |text: &str, input: u64, read: u64| {
-        let frames = [
-            serde_json::json!({"type":"response.output_text.delta","delta":text}),
-            serde_json::json!({"type":"response.output_text.done"}),
-            serde_json::json!({"type":"response.completed","response":{"usage":{
-                "input_tokens":input,"input_tokens_details":{"cached_tokens":read},
-                "output_tokens":1,"total_tokens":input+1,
-            }}}),
-        ];
-        Script::Raw(
-            frames
-                .iter()
-                .map(|frame| format!("data: {frame}\n\n"))
-                .collect(),
-        )
-    };
+    enable_compaction(&root);
     let provider = ProviderFixture::start(vec![
         measured("first answer", 100, 50),
         measured("## Objective\n- continue the task", 200, 0),
@@ -443,6 +447,40 @@ fn observed_call_totals_include_the_provider_summary_as_a_separate_attempt() {
     child.stop_after_witness(&root);
     drop(child);
     process_fixture::cleanup(&root);
+}
+
+/// Enable compaction with its default settings in the fixture config.
+fn enable_compaction(root: &Path) {
+    let path = root.join("grapt.jsonc");
+    let mut config: serde_json::Value = serde_json::from_slice(
+        &fs::read(&path).unwrap_or_else(|error| panic!("summary config read failed: {error}")),
+    )
+    .unwrap_or_else(|error| panic!("summary config decode failed: {error}"));
+    config["compaction"] = serde_json::json!({});
+    fs::write(
+        &path,
+        serde_json::to_vec(&config)
+            .unwrap_or_else(|error| panic!("summary config encode failed: {error}")),
+    )
+    .unwrap_or_else(|error| panic!("summary config write failed: {error}"));
+}
+
+/// A text answer reporting `input` tokens, `read` of them from cache.
+fn measured(text: &str, input: u64, read: u64) -> Script {
+    let frames = [
+        serde_json::json!({"type":"response.output_text.delta","delta":text}),
+        serde_json::json!({"type":"response.output_text.done"}),
+        serde_json::json!({"type":"response.completed","response":{"usage":{
+            "input_tokens":input,"input_tokens_details":{"cached_tokens":read},
+            "output_tokens":1,"total_tokens":input+1,
+        }}}),
+    ];
+    Script::Raw(
+        frames
+            .iter()
+            .map(|frame| format!("data: {frame}\n\n"))
+            .collect(),
+    )
 }
 
 fn cache_prompt(address: SocketAddr, session: &str, id: &str, text: &str) {

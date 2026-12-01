@@ -98,47 +98,30 @@ fn request_body(provider: &ProviderFixture, call: usize) -> String {
         .unwrap_or_else(|| panic!("provider call {call} was never made"))
 }
 
-/// A prompt in a fork reaches the provider with the parent's conversation up
-/// to the fork point and nothing after it; the parent is unaffected; a fork of
-/// the fork carries both.
-#[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn a_prompt_in_a_fork_carries_the_parent_conversation_and_settles() {
-    let _journey = process_journey_custody();
-    let root = root("fork-execution");
-    let _cleanup = terminal_coordination::RootCleanup(root.clone());
-    prepare(&root, 120_000);
-    let provider = ProviderFixture::start(vec![
-        Script::SuccessText("parent answer"),
-        Script::SuccessText("parent later answer"),
-        Script::SuccessText("fork answer"),
-        Script::SuccessText("grandchild answer"),
-    ]);
-    let mut product = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut product);
-    let _approver = approval::Attachment::open(address, "*");
+/// Prompt `session` and wait until that input's execution succeeded.
+fn prompt_succeeded(root: &Path, address: SocketAddr, session: &str, id: &str, text: &str) {
+    prompt(address, session, id, text);
+    manual_compaction::assert_carried(root, id, "session.execution.succeeded.1");
+    wait_session_idle(address, session);
+}
 
-    let parent = create(address);
-    prompt(address, &parent, "msg_parent_prompt", "parent task");
-    manual_compaction::assert_carried(&root, "msg_parent_prompt", "session.execution.succeeded.1");
-    wait_session_idle(address, &parent);
+/// The Session's latest durable sequence, read from the store read-only.
+fn latest_seq(root: &Path, session: &str) -> i64 {
     let db = rusqlite::Connection::open_with_flags(
         root.join("database.sqlite3"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap_or_else(|error| panic!("read fork source: {error}"));
-    let through: i64 = db
-        .query_row(
-            "SELECT MAX(seq) FROM event WHERE aggregate_family='session' AND aggregate_id=?1",
-            [&parent],
-            |row| row.get(0),
-        )
-        .unwrap_or_else(|error| panic!("read fork cutoff: {error}"));
-    drop(db);
-    // Branch after the source advances: only the selected earlier prefix is copied.
-    prompt(address, &parent, "msg_parent_later", "parent later task");
-    manual_compaction::assert_carried(&root, "msg_parent_later", "session.execution.succeeded.1");
-    wait_session_idle(address, &parent);
+    db.query_row(
+        "SELECT MAX(seq) FROM event WHERE aggregate_family='session' AND aggregate_id=?1",
+        [session],
+        |row| row.get(0),
+    )
+    .unwrap_or_else(|error| panic!("read fork cutoff: {error}"))
+}
+
+/// Fork `parent` through durable sequence `through`.
+fn fork_through(address: SocketAddr, parent: &str, through: i64) -> String {
     let forked = json(
         address,
         "POST",
@@ -146,90 +129,18 @@ fn a_prompt_in_a_fork_carries_the_parent_conversation_and_settles() {
         &serde_json::json!({"throughSeq":through}).to_string(),
     );
     assert_eq!(forked["data"]["parentID"], parent);
-    let forked = forked["data"]["id"]
+    forked["data"]["id"]
         .as_str()
         .unwrap_or_else(|| panic!("selected fork named no Session"))
-        .to_owned();
-    let by_prompt = json(
-        address,
-        "POST",
-        &format!("/api/session/{parent}/fork"),
-        r#"{"beforeMessageID":"msg_parent_later"}"#,
-    );
-    let by_prompt = by_prompt["data"]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("prompt-selected fork named no Session"));
-    assert_eq!(
-        texts(&turns(address, by_prompt)),
-        vec![("user", "parent task"), ("assistant", "parent answer")]
-    );
-    prompt(address, &forked, "msg_fork_prompt", "fork task");
-    manual_compaction::assert_carried(&root, "msg_fork_prompt", "session.execution.succeeded.1");
-    wait_session_idle(address, &forked);
+        .to_owned()
+}
 
-    assert_eq!(
-        provider.calls.load(Ordering::SeqCst),
-        3,
-        "FSE101 the forked prompt never reached the provider"
-    );
-    let fork_request = request_body(&provider, 2);
-    assert!(
-        fork_request.contains("parent task") && fork_request.contains("parent answer"),
-        "FSE102/FSE103 the fork's provider request lost the parent conversation"
-    );
-    assert!(
-        !fork_request.contains("parent later"),
-        "the fork's provider request carries parent turns after the fork point"
-    );
-    let fork_turns = turns(address, &forked);
-    assert_eq!(
-        texts(&fork_turns),
-        vec![
-            ("user", "parent task"),
-            ("assistant", "parent answer"),
-            ("user", "fork task"),
-            ("assistant", "fork answer"),
-        ],
-        "the fork's history is not its parent's conversation up to the fork point, then its own"
-    );
-    let parent_turns = turns(address, &parent);
-    assert_eq!(
-        texts(&parent_turns),
-        vec![
-            ("user", "parent task"),
-            ("assistant", "parent answer"),
-            ("user", "parent later task"),
-            ("assistant", "parent later answer"),
-        ],
-        "the fork changed its parent's history"
-    );
-    // Copied messages are the fork's own: fresh identities, never the parent's.
-    for copied in &fork_turns[..2] {
-        assert!(
-            parent_turns.iter().all(|turn| turn.1 != copied.1),
-            "the fork reused the parent's message identity {}",
-            copied.1
-        );
-    }
-
-    let grandchild = fork(address, &forked);
-    prompt(
-        address,
-        &grandchild,
-        "msg_grandchild_prompt",
-        "grandchild task",
-    );
-    manual_compaction::assert_carried(
-        &root,
-        "msg_grandchild_prompt",
-        "session.execution.succeeded.1",
-    );
-    wait_session_idle(address, &grandchild);
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 4);
-    let grandchild_request = request_body(&provider, 3);
+/// Every request of the parent, its fork and the fork's fork keeps one
+/// cache key and session header, and extends the first request's input.
+fn assert_one_cache_affinity(provider: &ProviderFixture, sessions: [&String; 4]) {
     let requests: Vec<serde_json::Value> = (0..4)
         .map(|index| {
-            serde_json::from_str(&request_body(&provider, index))
+            serde_json::from_str(&request_body(provider, index))
                 .unwrap_or_else(|error| panic!("request JSON: {error}"))
         })
         .collect();
@@ -244,7 +155,7 @@ fn a_prompt_in_a_fork_carries_the_parent_conversation_and_settles() {
         );
     }
     let heads = locked(&provider.heads);
-    for (head, session) in heads.iter().zip([&parent, &parent, &forked, &grandchild]) {
+    for (head, session) in heads.iter().zip(sessions) {
         super::cache_scope::assert_thread_headers(head, session);
         let session_header = head
             .lines()
@@ -273,6 +184,122 @@ fn a_prompt_in_a_fork_carries_the_parent_conversation_and_settles() {
             "fork/resume rewrote the retained request prefix"
         );
     }
+}
+
+/// The fork holds the parent's conversation up to the fork point, then its
+/// own turns, under fresh identities; the parent's history is unchanged.
+/// Returns the fork's turns.
+fn assert_fork_owns_its_copy(
+    address: SocketAddr,
+    parent: &str,
+    forked: &str,
+) -> Vec<(String, String, String)> {
+    let fork_turns = turns(address, forked);
+    assert_eq!(
+        texts(&fork_turns),
+        vec![
+            ("user", "parent task"),
+            ("assistant", "parent answer"),
+            ("user", "fork task"),
+            ("assistant", "fork answer"),
+        ],
+        "the fork's history is not its parent's conversation up to the fork point, then its own"
+    );
+    let parent_turns = turns(address, parent);
+    assert_eq!(
+        texts(&parent_turns),
+        vec![
+            ("user", "parent task"),
+            ("assistant", "parent answer"),
+            ("user", "parent later task"),
+            ("assistant", "parent later answer"),
+        ],
+        "the fork changed its parent's history"
+    );
+    // Copied messages are the fork's own: fresh identities, never the parent's.
+    for copied in &fork_turns[..2] {
+        assert!(
+            parent_turns.iter().all(|turn| turn.1 != copied.1),
+            "the fork reused the parent's message identity {}",
+            copied.1
+        );
+    }
+    fork_turns
+}
+
+/// A prompt in a fork reaches the provider with the parent's conversation up
+/// to the fork point and nothing after it; the parent is unaffected; a fork of
+/// the fork carries both.
+#[test]
+fn a_prompt_in_a_fork_carries_the_parent_conversation_and_settles() {
+    let _journey = process_journey_custody();
+    let root = root("fork-execution");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 120_000);
+    let provider = ProviderFixture::start(vec![
+        Script::SuccessText("parent answer"),
+        Script::SuccessText("parent later answer"),
+        Script::SuccessText("fork answer"),
+        Script::SuccessText("grandchild answer"),
+    ]);
+    let mut product = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut product);
+    let _approver = approval::Attachment::open(address, "*");
+
+    let parent = create(address);
+    prompt_succeeded(&root, address, &parent, "msg_parent_prompt", "parent task");
+    let through = latest_seq(&root, &parent);
+    // Branch after the source advances: only the selected earlier prefix is copied.
+    prompt_succeeded(
+        &root,
+        address,
+        &parent,
+        "msg_parent_later",
+        "parent later task",
+    );
+    let forked = fork_through(address, &parent, through);
+    let by_prompt = json(
+        address,
+        "POST",
+        &format!("/api/session/{parent}/fork"),
+        r#"{"beforeMessageID":"msg_parent_later"}"#,
+    );
+    let by_prompt = by_prompt["data"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("prompt-selected fork named no Session"));
+    assert_eq!(
+        texts(&turns(address, by_prompt)),
+        vec![("user", "parent task"), ("assistant", "parent answer")]
+    );
+    prompt_succeeded(&root, address, &forked, "msg_fork_prompt", "fork task");
+
+    assert_eq!(
+        provider.calls.load(Ordering::SeqCst),
+        3,
+        "FSE101 the forked prompt never reached the provider"
+    );
+    let fork_request = request_body(&provider, 2);
+    assert!(
+        fork_request.contains("parent task") && fork_request.contains("parent answer"),
+        "FSE102/FSE103 the fork's provider request lost the parent conversation"
+    );
+    assert!(
+        !fork_request.contains("parent later"),
+        "the fork's provider request carries parent turns after the fork point"
+    );
+    let fork_turns = assert_fork_owns_its_copy(address, &parent, &forked);
+
+    let grandchild = fork(address, &forked);
+    prompt_succeeded(
+        &root,
+        address,
+        &grandchild,
+        "msg_grandchild_prompt",
+        "grandchild task",
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 4);
+    let grandchild_request = request_body(&provider, 3);
+    assert_one_cache_affinity(&provider, [&parent, &parent, &forked, &grandchild]);
 
     assert!(
         ["parent task", "parent answer", "fork task", "fork answer"]
@@ -441,8 +468,87 @@ fn approve_call_once(address: SocketAddr, session: &str, call: &str) {
 /// first turn is not refused the parent's work. The parent's live authority
 /// is never carried. The child's rows survive a service restart, and its
 /// session reopens.
+/// The fork's first request carries the parent's conversation, its tool
+/// result and the inherited call's declared name, and no answer of its own.
+fn assert_fork_request_inherits_tool_history(provider: &ProviderFixture) {
+    let fork_request = request_body(provider, 2);
+    let fork_input: serde_json::Value = serde_json::from_str(&fork_request)
+        .unwrap_or_else(|error| panic!("fork request is not JSON: {error}"));
+    assert!(
+        fork_request.contains("parent tool task") && fork_request.contains("parent answer"),
+        "CPK101 the fork's provider request lost the parent conversation"
+    );
+    assert!(
+        fork_request.contains("parent notes payload"),
+        "CPK101 the fork's provider request lost the parent's tool result"
+    );
+    let inherited_read = fork_input["input"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|item| item["type"] == "function_call" && item["name"] == "read");
+    assert!(
+        inherited_read,
+        "CPK102 the inherited tool call lost its declared name: {fork_input}"
+    );
+    assert!(
+        !fork_request.contains("fork answer"),
+        "the fork answered its own prompt twice"
+    );
+}
+
+/// The fork's history is the parent's tool conversation under fresh
+/// identities, then its own; the parent and its permissions are untouched.
+fn assert_fork_copies_tool_turns(
+    address: SocketAddr,
+    parent: &str,
+    forked: &str,
+    parent_turns: &[(String, String, String)],
+) {
+    let fork_turns = turns(address, forked);
+    assert_eq!(
+        texts(&fork_turns),
+        vec![
+            ("user", "parent tool task"),
+            (
+                "assistant",
+                numbered_read("parent notes payload\n").as_str()
+            ),
+            ("assistant", "parent answer"),
+            ("user", "fork task"),
+            ("assistant", "fork answer"),
+        ],
+        "the fork's history is not the parent's tool conversation, then its own"
+    );
+    // Copied rows are the fork's own: fresh message identities, never the parent's.
+    for (parent_row, fork_row) in parent_turns.iter().zip(fork_turns.iter()) {
+        assert_ne!(
+            parent_row.1, fork_row.1,
+            "the fork reused the parent's message identity {}",
+            parent_row.1
+        );
+    }
+    assert_eq!(
+        turns(address, parent),
+        parent_turns,
+        "the fork changed its parent's history"
+    );
+    let child_pending = json(
+        address,
+        "GET",
+        &format!("/api/session/{forked}/permission"),
+        "",
+    )["data"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        child_pending.is_empty(),
+        "the fork inherited or re-raised the parent's permission: {child_pending:?}"
+    );
+}
+
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn a_tool_using_parent_forks_and_the_child_executes_its_own_plan() {
     let _journey = process_journey_custody();
     let root = root("fork-execution-tools");
@@ -499,71 +605,8 @@ fn a_tool_using_parent_forks_and_the_child_executes_its_own_plan() {
         3,
         "CPK101 the fork's first turn never reached the provider: the parent's tool history was refused"
     );
-    let fork_request = request_body(&provider, 2);
-    let fork_input: serde_json::Value = serde_json::from_str(&fork_request)
-        .unwrap_or_else(|error| panic!("fork request is not JSON: {error}"));
-    assert!(
-        fork_request.contains("parent tool task") && fork_request.contains("parent answer"),
-        "CPK101 the fork's provider request lost the parent conversation"
-    );
-    assert!(
-        fork_request.contains("parent notes payload"),
-        "CPK101 the fork's provider request lost the parent's tool result"
-    );
-    let inherited_read = fork_input["input"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|item| item["type"] == "function_call" && item["name"] == "read");
-    assert!(
-        inherited_read,
-        "CPK102 the inherited tool call lost its declared name: {fork_input}"
-    );
-    assert!(
-        !fork_request.contains("fork answer"),
-        "the fork answered its own prompt twice"
-    );
-    let fork_turns = turns(address, &forked);
-    assert_eq!(
-        texts(&fork_turns),
-        vec![
-            ("user", "parent tool task"),
-            (
-                "assistant",
-                numbered_read("parent notes payload\n").as_str()
-            ),
-            ("assistant", "parent answer"),
-            ("user", "fork task"),
-            ("assistant", "fork answer"),
-        ],
-        "the fork's history is not the parent's tool conversation, then its own"
-    );
-    // Copied rows are the fork's own: fresh message identities, never the parent's.
-    for (parent_row, fork_row) in parent_turns.iter().zip(fork_turns.iter()) {
-        assert_ne!(
-            parent_row.1, fork_row.1,
-            "the fork reused the parent's message identity {}",
-            parent_row.1
-        );
-    }
-    assert_eq!(
-        turns(address, &parent),
-        parent_turns,
-        "the fork changed its parent's history"
-    );
-    let child_pending = json(
-        address,
-        "GET",
-        &format!("/api/session/{forked}/permission"),
-        "",
-    )["data"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    assert!(
-        child_pending.is_empty(),
-        "the fork inherited or re-raised the parent's permission: {child_pending:?}"
-    );
+    assert_fork_request_inherits_tool_history(&provider);
+    assert_fork_copies_tool_turns(address, &parent, &forked, &parent_turns);
 
     // The child's rows are durable: a restarted service reopens its session.
     product.stop_after_witness(&root);

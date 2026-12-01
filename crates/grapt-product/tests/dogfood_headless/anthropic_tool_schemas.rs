@@ -2,27 +2,11 @@
 use super::*;
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn default_anthropic_tools_with_stateengine_have_flat_wire_schemas(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
     let root = root("anthropic-tool-schemas");
-    prepare(&root, 120_000);
-    context_quality::configure_anthropic(&root, 200_000);
-    let catalog_path = root.join("model-catalog.json");
-    let mut catalog: serde_json::Value = serde_json::from_slice(&fs::read(&catalog_path)?)?;
-    catalog["anthropic"]["models"]["claude-live"]["modalities"]["input"] =
-        serde_json::json!(["text", "image"]);
-    fs::write(catalog_path, serde_json::to_vec(&catalog)?)?;
-    let path = root.join("grapt.jsonc");
-    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-    let script =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/anthropic-schema-peer.py");
-    config["mcp"] = serde_json::json!({"stateengine": {
-        "type":"local", "command":["python3",script,root.join("mcp-call-marker")], "codemode":false
-    }});
-    config["permission"] = serde_json::json!({"stateengine_*":"allow"});
-    fs::write(path, config.to_string())?;
+    configure_schema_peer(&root)?;
     let provider = ProviderFixture::start(vec![
         Script::Raw(context_quality::anthropic_stream(
             &[
@@ -67,7 +51,43 @@ fn default_anthropic_tools_with_stateengine_have_flat_wire_schemas(
         !root.join("mcp-call-marker").exists(),
         "invalid Atlas arguments reached tools/call instead of failing locally"
     );
-    let continuation: serde_json::Value = serde_json::from_str(&bodies[1])?;
+    assert_failure_returned_locally(&serde_json::from_str(&bodies[1])?)?;
+    let body: serde_json::Value = serde_json::from_str(&bodies[0])?;
+    assert_flat_published_catalog(&body)?;
+    // Optional diagnostic export is only the public tool definitions, never
+    // request headers, credentials, prompts or Session data.
+    if let Ok(destination) = std::env::var("GRAPT_TEST_ANTHROPIC_TOOLS_EXPORT") {
+        fs::write(destination, serde_json::to_vec(&body["tools"])?)?;
+    }
+    process_fixture::cleanup(&root);
+    Ok(())
+}
+
+/// An image-capable Anthropic model with the schema peer as StateEngine.
+fn configure_schema_peer(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    prepare(root, 120_000);
+    context_quality::configure_anthropic(root, 200_000);
+    let catalog_path = root.join("model-catalog.json");
+    let mut catalog: serde_json::Value = serde_json::from_slice(&fs::read(&catalog_path)?)?;
+    catalog["anthropic"]["models"]["claude-live"]["modalities"]["input"] =
+        serde_json::json!(["text", "image"]);
+    fs::write(catalog_path, serde_json::to_vec(&catalog)?)?;
+    let path = root.join("grapt.jsonc");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/anthropic-schema-peer.py");
+    config["mcp"] = serde_json::json!({"stateengine": {
+        "type":"local", "command":["python3",script,root.join("mcp-call-marker")], "codemode":false
+    }});
+    config["permission"] = serde_json::json!({"stateengine_*":"allow"});
+    fs::write(path, config.to_string())?;
+    Ok(())
+}
+
+/// The continuation carries exactly one local schema failure as its tool result.
+fn assert_failure_returned_locally(
+    continuation: &serde_json::Value,
+) -> Result<(), Box<dyn std::error::Error>> {
     let results: Vec<_> = continuation["messages"]
         .as_array()
         .ok_or("messages")?
@@ -82,7 +102,13 @@ fn default_anthropic_tools_with_stateengine_have_flat_wire_schemas(
         .as_str()
         .ok_or("tool failure detail")?
         .contains("tool input does not match its published schema"));
-    let body: serde_json::Value = serde_json::from_str(&bodies[0])?;
+    Ok(())
+}
+
+/// Every core catalog tool is published, each with a flat object schema.
+fn assert_flat_published_catalog(
+    body: &serde_json::Value,
+) -> Result<(), Box<dyn std::error::Error>> {
     let tools = body["tools"].as_array().ok_or("tools missing")?;
     let atlas = tools
         .iter()
@@ -113,11 +139,5 @@ fn default_anthropic_tools_with_stateengine_have_flat_wire_schemas(
         .as_str()
         .ok_or("Atlas description")?
         .contains("oneOf"));
-    // Optional diagnostic export is only the public tool definitions, never
-    // request headers, credentials, prompts or Session data.
-    if let Ok(destination) = std::env::var("GRAPT_TEST_ANTHROPIC_TOOLS_EXPORT") {
-        fs::write(destination, serde_json::to_vec(&body["tools"])?)?;
-    }
-    process_fixture::cleanup(&root);
     Ok(())
 }

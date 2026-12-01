@@ -13,7 +13,6 @@ fn stdout_line(run: &super::cli_continuity::CliRun) -> &str {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn the_typescript_run_service_and_resume_forms_work_against_the_real_product() {
     let _journey = process_journey_custody();
     let root = root("cls-cli-compatibility");
@@ -27,50 +26,8 @@ fn the_typescript_run_service_and_resume_forms_work_against_the_real_product() {
     let mut product = spawn(&root, provider.address);
     let address = await_ready(&root, &mut product);
 
-    // `service status` prints the live service URL on one line.
-    let status = cli(&root, &["service", "status", "--service", &service]);
-    assert_eq!(
-        status.code,
-        Some(0),
-        "service status failed: {}",
-        status.stderr
-    );
-    let url = stdout_line(&status);
-    assert!(
-        url.trim_end_matches('/') == format!("http://{address}"),
-        "service status printed {url:?}, not the live endpoint {address}"
-    );
-
-    // `run <message...>`, no selector: a new Session; stdout is the answer alone.
-    let first = cli(&root, &["run", "--service", &service, "first", "task"]);
-    assert_eq!(first.code, Some(0), "text run failed: {}", first.stderr);
-    assert_eq!(first.stdout, "first answer through the CLI\n");
-    assert!(
-        first.stderr.contains("> "),
-        "the step label did not reach stderr: {}",
-        first.stderr
-    );
-    let session = cli(
-        &root,
-        &["attach", "--service", &service, "--resume", "--jsonl"],
-    )
-    .receipt()["session"]
-        .as_str()
-        .unwrap_or_else(|| panic!("attach --resume named no Session"))
-        .to_owned();
-
-    // `-c` continues that same Session.
-    let continued = cli(
-        &root,
-        &["run", "--service", &service, "-c", "--jsonl", "go", "on"],
-    );
-    assert_eq!(
-        continued.code,
-        Some(0),
-        "-c run failed: {}",
-        continued.stderr
-    );
-    assert_eq!(continued.receipt()["session"], session.as_str());
+    assert_status_names(&root, &service, address);
+    run_then_continue(&root, &service);
     assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
 
     product.stop_after_witness(&root);
@@ -86,8 +43,7 @@ fn the_typescript_run_service_and_resume_forms_work_against_the_real_product() {
 
     // `service start` launches the product as the service owner and prints its URL.
     let product_binary = env!("CARGO_BIN_EXE_grapt-server");
-    let asked = tokio::time::Instant::now();
-    let started = with_provider(
+    let (started, ready, pid) = start_through_pipe(
         &root,
         &[
             "service",
@@ -98,29 +54,9 @@ fn the_typescript_run_service_and_resume_forms_work_against_the_real_product() {
             product_binary,
         ],
         provider.address,
-    );
-    let waited = asked.elapsed();
-    assert_eq!(
-        started.status.code(),
-        Some(0),
-        "service start failed: {}",
-        String::from_utf8_lossy(&started.stderr)
-    );
-    // Read through a pipe, `service start` returns once the service is up; the
-    // service it leaves running must not hold the pipe its caller reads.
-    assert!(
-        waited < CAPTURED_START_BOUND,
-        "a caller reading service start through a pipe waited {waited:?}"
+        "service start",
     );
     let started_url = String::from_utf8_lossy(&started.stdout).into_owned();
-    let ready: serde_json::Value = serde_json::from_slice(
-        &fs::read(root.join("serve-ready.json"))
-            .unwrap_or_else(|error| panic!("service start published no readiness: {error}")),
-    )
-    .unwrap_or_else(|error| panic!("readiness receipt is not JSON: {error}"));
-    let pid = ready["pid"]
-        .as_u64()
-        .unwrap_or_else(|| panic!("readiness names no pid"));
     let status_after = cli(&root, &["service", "status", "--service", &service]);
     stop_started_service(pid, &root);
     let endpoint = ready["observed_endpoint"].as_str().unwrap_or_default();
@@ -132,47 +68,34 @@ fn the_typescript_run_service_and_resume_forms_work_against_the_real_product() {
     assert_eq!(status_after.stdout, started_url);
 
     // `launch` is the same start, rendered as `launched <url>`.
-    let asked = tokio::time::Instant::now();
-    let launched = with_provider(
+    let (launched, _, launched_pid) = start_through_pipe(
         &root,
         &["launch", "--service", &service, "--product", product_binary],
         provider.address,
+        "launch",
     );
-    let waited = asked.elapsed();
-    assert_eq!(
-        launched.status.code(),
-        Some(0),
-        "launch failed: {}",
-        String::from_utf8_lossy(&launched.stderr)
-    );
-    assert!(
-        waited < CAPTURED_START_BOUND,
-        "a caller reading launch through a pipe waited {waited:?}"
-    );
-    let launched_ready: serde_json::Value = serde_json::from_slice(
-        &fs::read(root.join("serve-ready.json"))
-            .unwrap_or_else(|error| panic!("launch published no readiness: {error}")),
-    )
-    .unwrap_or_else(|error| panic!("readiness receipt is not JSON: {error}"));
-    let launched_pid = launched_ready["pid"]
-        .as_u64()
-        .unwrap_or_else(|| panic!("readiness names no pid"));
     stop_started_service(launched_pid, &root);
     assert!(
         String::from_utf8_lossy(&launched.stdout).starts_with("launched http://"),
         "launch did not report its started service: {}",
         String::from_utf8_lossy(&launched.stdout)
     );
+    run_embedded(&root, &service, product_binary, provider.address);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+    drop(provider);
+    process_fixture::cleanup(&root);
+}
 
-    // `--embedded` (the oracle's `--standalone`) runs against a private
-    // product the CLI starts and ends.
+/// `--embedded` (the oracle's `--standalone`) runs against a private
+/// product the CLI starts and ends.
+fn run_embedded(root: &Path, service: &str, product_binary: &str, provider: SocketAddr) {
     let embedded = with_provider(
-        &root,
+        root,
         &[
             "run",
             "--embedded",
             "--service",
-            &service,
+            service,
             "--product",
             product_binary,
             "-c",
@@ -180,7 +103,7 @@ fn the_typescript_run_service_and_resume_forms_work_against_the_real_product() {
             "embedded",
             "turn",
         ],
-        provider.address,
+        provider,
     );
     assert_eq!(
         embedded.status.code(),
@@ -192,9 +115,91 @@ fn the_typescript_run_service_and_resume_forms_work_against_the_real_product() {
         String::from_utf8_lossy(&embedded.stdout).contains("embedded answer"),
         "the embedded run did not reach its private product"
     );
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
-    drop(provider);
-    process_fixture::cleanup(&root);
+}
+
+/// `service status` prints the live service URL on one line.
+fn assert_status_names(root: &Path, service: &str, address: SocketAddr) {
+    let status = cli(root, &["service", "status", "--service", service]);
+    assert_eq!(
+        status.code,
+        Some(0),
+        "service status failed: {}",
+        status.stderr
+    );
+    let url = stdout_line(&status);
+    assert!(
+        url.trim_end_matches('/') == format!("http://{address}"),
+        "service status printed {url:?}, not the live endpoint {address}"
+    );
+}
+
+/// `run <message...>` with no selector starts a new Session whose stdout is
+/// the answer alone, and `-c` continues that same Session.
+fn run_then_continue(root: &Path, service: &str) {
+    let first = cli(root, &["run", "--service", service, "first", "task"]);
+    assert_eq!(first.code, Some(0), "text run failed: {}", first.stderr);
+    assert_eq!(first.stdout, "first answer through the CLI\n");
+    assert!(
+        first.stderr.contains("> "),
+        "the step label did not reach stderr: {}",
+        first.stderr
+    );
+    let session = cli(
+        root,
+        &["attach", "--service", service, "--resume", "--jsonl"],
+    )
+    .receipt()["session"]
+        .as_str()
+        .unwrap_or_else(|| panic!("attach --resume named no Session"))
+        .to_owned();
+
+    // `-c` continues that same Session.
+    let continued = cli(
+        root,
+        &["run", "--service", service, "-c", "--jsonl", "go", "on"],
+    );
+    assert_eq!(
+        continued.code,
+        Some(0),
+        "-c run failed: {}",
+        continued.stderr
+    );
+    assert_eq!(continued.receipt()["session"], session.as_str());
+}
+
+/// Run a service-starting command through a pipe: it must succeed and return
+/// well inside the serve window, and the started service publishes its
+/// readiness receipt and pid.
+fn start_through_pipe(
+    root: &Path,
+    arguments: &[&str],
+    provider: SocketAddr,
+    what: &str,
+) -> (std::process::Output, serde_json::Value, u64) {
+    let asked = tokio::time::Instant::now();
+    let output = with_provider(root, arguments, provider);
+    let waited = asked.elapsed();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{what} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Read through a pipe, the command returns once the service is up; the
+    // service it leaves running must not hold the pipe its caller reads.
+    assert!(
+        waited < CAPTURED_START_BOUND,
+        "a caller reading {what} through a pipe waited {waited:?}"
+    );
+    let ready: serde_json::Value = serde_json::from_slice(
+        &fs::read(root.join("serve-ready.json"))
+            .unwrap_or_else(|error| panic!("{what} published no readiness: {error}")),
+    )
+    .unwrap_or_else(|error| panic!("readiness receipt is not JSON: {error}"));
+    let pid = ready["pid"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("readiness names no pid"));
+    (output, ready, pid)
 }
 
 /// `run --fork` against the real product: the forked prompt executes and

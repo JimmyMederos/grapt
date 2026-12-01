@@ -42,7 +42,6 @@ pub(super) fn bind_config(address: SocketAddr, root: &Path, session: &str) {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn bound_session_discovers_and_loads_an_installed_skill() {
     let _journey = process_journey_custody();
     for anthropic in [false, true] {
@@ -53,43 +52,11 @@ fn bound_session_discovers_and_loads_an_installed_skill() {
         });
         prepare(&root, 120_000);
         attended(&root);
-        let skill = root.join(".agents/skills/stateengine/SKILL.md");
-        fs::create_dir_all(skill.parent().unwrap_or_else(|| panic!("skill parent")))
-            .unwrap_or_else(|error| panic!("skill directory: {error}"));
-        fs::write(skill, format!("---\nname: stateengine\ndescription: StateEngine messages resume and inbox.\n---\n{}\nRead native mail through the governed tools.\n",skill_activation::BODY_MARKER))
-            .unwrap_or_else(|error| panic!("installed skill: {error}"));
+        install_skill(&root);
         if anthropic {
             context_quality::configure_anthropic(&root, 200_000);
         }
-        let calls = [
-            (
-                "call_skill_dot",
-                serde_json::json!({"id":".","file":".","query":"stateengine messages resume","cursor":0}),
-            ),
-            (
-                "call_skill_x",
-                serde_json::json!({"id":"x","file":"x","query":"stateengine","cursor":0}),
-            ),
-            (
-                "call_bound_skill_discover",
-                serde_json::json!({"id":" ","file":" ","query":"stateengine","cursor":0}),
-            ),
-            (
-                "call_bound_skill_load",
-                serde_json::json!({"id":"stateengine","file":null,"query":null,"cursor":null}),
-            ),
-        ];
-        let mut scripts:Vec<_> = calls.into_iter().map(|(call,arguments)| {
-            if anthropic {
-                Script::Raw(context_quality::anthropic_stream(&[serde_json::json!({"type":"tool_use","id":call,"name":"skill","input":arguments})],"tool_use",serde_json::json!({"input_tokens":20})))
-            } else { Script::ToolInput {call,tool:"skill",arguments} }
-        }).collect();
-        scripts.push(if anthropic {
-            context_quality::anthropic_text("done", serde_json::json!({"input_tokens":20}))
-        } else {
-            Script::Success
-        });
-        let provider = ProviderFixture::start(scripts);
+        let provider = ProviderFixture::start(skill_scripts(anthropic));
         let mut child = spawn(&root, provider.address);
         let address = await_ready(&root, &mut child);
         let _approver = approval::Attachment::open(address, "*");
@@ -107,52 +74,133 @@ fn bound_session_discovers_and_loads_an_installed_skill() {
         );
         permission_residuals::wait_session_idle(address, &session);
         let bodies = locked(&provider.bodies);
-        assert_eq!(bodies.len(), 5);
-        for body in &bodies[1..3] {
-            assert!(
-                body.contains("skill discovery and loading are exclusive; omit id/file to search"),
-                "{body}"
-            );
-        }
-        assert!(
-            bodies[3].contains("StateEngine messages resume and inbox."),
-            "{}",
-            bodies[3]
-        );
-        assert!(
-            bodies[4].contains(skill_activation::BODY_MARKER),
-            "{}",
-            bodies[4]
-        );
-        let first: serde_json::Value =
-            serde_json::from_str(&bodies[0]).unwrap_or_else(|e| panic!("body:{e}"));
-        let tool = first["tools"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|tool| tool["name"] == "skill")
-            .unwrap_or_else(|| panic!("skill schema missing"));
-        let schema = &tool[if anthropic {
-            "input_schema"
-        } else {
-            "parameters"
-        }];
-        for field in ["id", "file", "query", "cursor"] {
-            assert!(
-                schema["properties"][field]["type"]
-                    .as_array()
-                    .is_some_and(|types| types.iter().any(|t| t == "null")),
-                "{schema}"
-            );
-        }
-        for keyword in ["oneOf", "anyOf", "allOf"] {
-            assert!(schema.get(keyword).is_none(), "{schema}");
-        }
+        assert_skill_requests(&bodies, anthropic);
         drop(bodies);
         child.stop_after_witness(&root);
         drop(child);
         process_fixture::cleanup(&root);
     }
+}
+
+fn install_skill(root: &Path) {
+    let skill = root.join(".agents/skills/stateengine/SKILL.md");
+    fs::create_dir_all(skill.parent().unwrap_or_else(|| panic!("skill parent")))
+        .unwrap_or_else(|error| panic!("skill directory: {error}"));
+    fs::write(skill, format!("---\nname: stateengine\ndescription: StateEngine messages resume and inbox.\n---\n{}\nRead native mail through the governed tools.\n",skill_activation::BODY_MARKER))
+        .unwrap_or_else(|error| panic!("installed skill: {error}"));
+}
+
+/// Two mixed and one empty discovery-or-load call, a valid discovery, then a
+/// load, in the selected provider's wire shape.
+fn skill_scripts(anthropic: bool) -> Vec<Script> {
+    let calls = [
+        (
+            "call_skill_dot",
+            serde_json::json!({"id":".","file":".","query":"stateengine messages resume","cursor":0}),
+        ),
+        (
+            "call_skill_x",
+            serde_json::json!({"id":"x","file":"x","query":"stateengine","cursor":0}),
+        ),
+        (
+            "call_bound_skill_discover",
+            serde_json::json!({"id":" ","file":" ","query":"stateengine","cursor":0}),
+        ),
+        (
+            "call_bound_skill_load",
+            serde_json::json!({"id":"stateengine","file":null,"query":null,"cursor":null}),
+        ),
+    ];
+    let mut scripts:Vec<_> = calls.into_iter().map(|(call,arguments)| {
+            if anthropic {
+                Script::Raw(context_quality::anthropic_stream(&[serde_json::json!({"type":"tool_use","id":call,"name":"skill","input":arguments})],"tool_use",serde_json::json!({"input_tokens":20})))
+            } else { Script::ToolInput {call,tool:"skill",arguments} }
+        }).collect();
+    scripts.push(if anthropic {
+        context_quality::anthropic_text("done", serde_json::json!({"input_tokens":20}))
+    } else {
+        Script::Success
+    });
+    scripts
+}
+
+/// Mixed requests are refused, discovery finds the skill, loading returns
+/// its body, and the advertised schema keeps every field nullable without
+/// a combinator.
+fn assert_skill_requests(bodies: &[String], anthropic: bool) {
+    assert_eq!(bodies.len(), 5);
+    for body in &bodies[1..3] {
+        assert!(
+            body.contains("skill discovery and loading are exclusive; omit id/file to search"),
+            "{body}"
+        );
+    }
+    assert!(
+        bodies[3].contains("StateEngine messages resume and inbox."),
+        "{}",
+        bodies[3]
+    );
+    assert!(
+        bodies[4].contains(skill_activation::BODY_MARKER),
+        "{}",
+        bodies[4]
+    );
+    let first: serde_json::Value =
+        serde_json::from_str(&bodies[0]).unwrap_or_else(|e| panic!("body:{e}"));
+    let tool = first["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|tool| tool["name"] == "skill")
+        .unwrap_or_else(|| panic!("skill schema missing"));
+    let schema = &tool[if anthropic {
+        "input_schema"
+    } else {
+        "parameters"
+    }];
+    for field in ["id", "file", "query", "cursor"] {
+        assert!(
+            schema["properties"][field]["type"]
+                .as_array()
+                .is_some_and(|types| types.iter().any(|t| t == "null")),
+            "{schema}"
+        );
+    }
+    for keyword in ["oneOf", "anyOf", "allOf"] {
+        assert!(schema.get(keyword).is_none(), "{schema}");
+    }
+}
+
+/// The same command through the shell tool, a piped exec and a PTY exec.
+fn three_command_paths(calls: [&'static str; 3], command: &str) -> Vec<Script> {
+    vec![
+        Script::ToolInput {
+            call: calls[0],
+            tool: "shell",
+            arguments: serde_json::json!({"command":command}),
+        },
+        Script::ToolInput {
+            call: calls[1],
+            tool: "exec_command",
+            arguments: serde_json::json!({"cmd":command,"tty":false,"yield_time_ms":30000}),
+        },
+        Script::ToolInput {
+            call: calls[2],
+            tool: "exec_command",
+            arguments: serde_json::json!({"cmd":command,"tty":true,"yield_time_ms":30000}),
+        },
+        Script::Success,
+    ]
+}
+
+/// The output the product returned to the provider for one function call.
+fn call_output<'b>(body: &'b serde_json::Value, call: &str) -> Option<&'b str> {
+    body["input"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|item| item["type"] == "function_call_output" && item["call_id"] == call)
+        .and_then(|item| item["output"].as_str())
 }
 
 #[test]
@@ -175,24 +223,10 @@ fn bound_session_shell_pipe_and_pty_stamp_only_their_own_identity() {
     } else {
         "test -z \"${STATEENGINE_AGENT_ID+x}${SECODE_STATEENGINE_SEAT_LAUNCH_PIN+x}${CODEX_THREAD_ID+x}${CLAUDE_CODE_SESSION_ID+x}\" || exit 9; printf 'SC_SESSION=%s\\nSC_SURFACE=%s\\n' \"$SECODE_SESSION_ID\" \"$STATEENGINE_SEAT_SURFACE\""
     };
-    let provider = ProviderFixture::start(vec![
-        Script::ToolInput {
-            call: "call_bound_shell",
-            tool: "shell",
-            arguments: serde_json::json!({"command":command}),
-        },
-        Script::ToolInput {
-            call: "call_bound_pipe",
-            tool: "exec_command",
-            arguments: serde_json::json!({"cmd":command,"tty":false,"yield_time_ms":30000}),
-        },
-        Script::ToolInput {
-            call: "call_bound_pty",
-            tool: "exec_command",
-            arguments: serde_json::json!({"cmd":command,"tty":true,"yield_time_ms":30000}),
-        },
-        Script::Success,
-    ]);
+    let provider = ProviderFixture::start(three_command_paths(
+        ["call_bound_shell", "call_bound_pipe", "call_bound_pty"],
+        command,
+    ));
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let _approver = approval::Attachment::open(address, "*");
@@ -214,13 +248,7 @@ fn bound_session_shell_pipe_and_pty_stamp_only_their_own_identity() {
     {
         let body: serde_json::Value = serde_json::from_str(&bodies[index + 1])
             .unwrap_or_else(|error| panic!("body: {error}"));
-        let output = body["input"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|item| item["type"] == "function_call_output" && item["call_id"] == *call)
-            .and_then(|item| item["output"].as_str())
-            .unwrap_or_else(|| panic!("missing {call} output"));
+        let output = call_output(&body, call).unwrap_or_else(|| panic!("missing {call} output"));
         assert!(
             output.contains(&format!("SC_SESSION={session}")),
             "{call}: {output}"
@@ -237,7 +265,6 @@ fn bound_session_shell_pipe_and_pty_stamp_only_their_own_identity() {
 /// Requires the actual StateEngine checkout; never substitutes a mock authenticator.
 #[test]
 #[ignore = "set SECODE_STATEENGINE_SOURCE to a StateEngine checkout and run with --ignored"]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn native_bound_session_shell_authenticates_real_se_msg_list(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
@@ -257,53 +284,20 @@ fn native_bound_session_shell_authenticates_real_se_msg_list(
         source.display(),
         descriptor.display()
     );
-    let provider = ProviderFixture::start(vec![
-        Script::ToolInput {
-            call: "call_real_se_shell",
-            tool: "shell",
-            arguments: serde_json::json!({"command":command}),
-        },
-        Script::ToolInput {
-            call: "call_real_se_pipe",
-            tool: "exec_command",
-            arguments: serde_json::json!({"cmd":command,"tty":false,"yield_time_ms":30000}),
-        },
-        Script::ToolInput {
-            call: "call_real_se_pty",
-            tool: "exec_command",
-            arguments: serde_json::json!({"cmd":command,"tty":true,"yield_time_ms":30000}),
-        },
-        Script::Success,
-    ]);
+    let provider = ProviderFixture::start(three_command_paths(
+        [
+            "call_real_se_shell",
+            "call_real_se_pipe",
+            "call_real_se_pty",
+        ],
+        &command,
+    ));
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let _approver = approval::Attachment::open(address, "*");
     let session = stateengine_binding::create_native(address, &root);
     bind_config(address, &root, &session);
-    let mut setup = Command::new("node");
-    setup
-        .args([
-            script.as_os_str(),
-            "setup".as_ref(),
-            source.as_os_str(),
-            descriptor.as_os_str(),
-            session.as_ref(),
-        ])
-        .stdin(Stdio::piped());
-    grapt_service::launcher_environment::scrub(&mut setup);
-    let mut fixture = process_fixture::spawn_captured(&root, &mut setup);
-    let wait = PollDeadline::within(Duration::from_secs(30));
-    assert!(
-        wait.poll(Duration::from_millis(10), || {
-            assert!(
-                fixture.try_wait().is_ok_and(|exit| exit.is_none()),
-                "real sender fixture exited"
-            );
-            descriptor.is_file().then_some(())
-        })
-        .is_some(),
-        "real sender fixture was not ready"
-    );
+    let mut fixture = start_sender_fixture(&root, &script, &source, &descriptor, &session);
     json(address,"POST",&format!("/api/session/{session}/prompt"),
         &serde_json::json!({"id":"msg_real_se_shell","text":"List disposable fixture mail.","delivery":"queue","resume":true}).to_string());
     compaction_continuity::approve_batch(
@@ -327,13 +321,7 @@ fn native_bound_session_shell_authenticates_real_se_msg_list(
     .enumerate()
     {
         let body: serde_json::Value = serde_json::from_str(&bodies[index + 1])?;
-        let output = body["input"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|item| item["type"] == "function_call_output" && item["call_id"] == *call)
-            .and_then(|item| item["output"].as_str())
-            .ok_or("real se output missing")?;
+        let output = call_output(&body, call).ok_or("real se output missing")?;
         assert!(
             output.contains("REAL_SE_MSG_LIST_AUTHENTICATED=restart-seat"),
             "{call}: {output}"
@@ -351,4 +339,40 @@ fn native_bound_session_shell_authenticates_real_se_msg_list(
     drop(child);
     process_fixture::cleanup(&root);
     Ok(())
+}
+
+/// Start the real sender fixture for this session and wait until it has
+/// written its descriptor, failing if it exits first.
+fn start_sender_fixture(
+    root: &Path,
+    script: &Path,
+    source: &Path,
+    descriptor: &Path,
+    session: &str,
+) -> process_fixture::ManagedChild {
+    let mut setup = Command::new("node");
+    setup
+        .args([
+            script.as_os_str(),
+            "setup".as_ref(),
+            source.as_os_str(),
+            descriptor.as_os_str(),
+            session.as_ref(),
+        ])
+        .stdin(Stdio::piped());
+    grapt_service::launcher_environment::scrub(&mut setup);
+    let mut fixture = process_fixture::spawn_captured(root, &mut setup);
+    let wait = PollDeadline::within(Duration::from_secs(30));
+    assert!(
+        wait.poll(Duration::from_millis(10), || {
+            assert!(
+                fixture.try_wait().is_ok_and(|exit| exit.is_none()),
+                "real sender fixture exited"
+            );
+            descriptor.is_file().then_some(())
+        })
+        .is_some(),
+        "real sender fixture was not ready"
+    );
+    fixture
 }

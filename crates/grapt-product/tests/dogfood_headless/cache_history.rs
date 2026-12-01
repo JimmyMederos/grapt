@@ -174,58 +174,11 @@ fn capture(family: Family, bodies: &[String]) {
     }
 }
 
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 fn journey(family: Family) {
     let root = root(&format!("cache05-history-{}", family.name()));
     prepare(&root, 60_000);
-    unattended(&root);
-    first_request_budget::install_large_catalog(&root);
-    fs::write(
-        root.join("AGENTS.md"),
-        "SC_CACHE05_REQUIRED_PROJECT_CONTEXT\n".repeat(400),
-    )
-    .unwrap_or_else(|error| panic!("project context: {error}"));
-    for index in 0..20 {
-        let directory = root.join(format!(".agents/skills/fixture-{index}"));
-        fs::create_dir_all(&directory).unwrap_or_else(|error| panic!("skill directory: {error}"));
-        fs::write(directory.join("SKILL.md"), format!(
-            "---\nname: Fixture {index}\ndescription: SC_CACHE05_OPTIONAL_METADATA {}\n---\nSC_CACHE05_SKILL_BODY", "metadata ".repeat(100)))
-            .unwrap_or_else(|error| panic!("skill: {error}"));
-    }
-    if let Family::Anthropic = family {
-        context_quality::configure_anthropic(&root, 200_000);
-    } else {
-        let path = root.join("grapt.jsonc");
-        let mut config: Value = serde_json::from_slice(
-            &fs::read(&path).unwrap_or_else(|error| panic!("fixture config: {error}")),
-        )
-        .unwrap_or_else(|error| panic!("fixture config: {error}"));
-        config["provider"]["protocol_family"] = value!("chatgpt-codex");
-        fs::write(path, config.to_string())
-            .unwrap_or_else(|error| panic!("fixture config: {error}"));
-    }
-    let provider = ProviderFixture::start(vec![
-        family.tool(
-            "call_history_discover",
-            "return catalog.describe('auxiliary_tool_119');",
-        ),
-        family.tool(
-            "call_history_invoke",
-            "return await tools.auxiliary_tool_119({value:'boundary-ok'});",
-        ),
-        family.text("SC_CACHE05_STEER handled"),
-        family.text(SUMMARY),
-        family.tool(
-            "call_history_rediscover",
-            "return catalog.describe('auxiliary_tool_119');",
-        ),
-        family.tool(
-            "call_history_reinvoke",
-            "return await tools.auxiliary_tool_119({value:'boundary-ok'});",
-        ),
-        family.text("SC_CACHE05_POST_COMPACT handled"),
-        family.text("SC_CACHE05_FOLLOWUP handled"),
-    ]);
+    install_fixture(&root, family);
+    let provider = ProviderFixture::start(scripts(family));
     let mut service = process_fixture::spawn_controlled(&root, provider.address);
     let address = await_ready(&root, &mut service);
     let _approver = approval::Attachment::open(address, "*");
@@ -286,6 +239,74 @@ fn journey(family: Family) {
         "the queued followup never reached the provider"
     );
     permission_residuals::wait_session_idle(address, &session);
+    assert_usage_stays_unobserved(address, &session);
+    service.stop_after_witness(&root);
+    let bodies = locked(&provider.bodies).clone();
+    capture(family, &bodies);
+    assert_wire(family, &bodies);
+    drop(service);
+    process_fixture::cleanup(&root);
+}
+
+/// Unattended service with a large catalog, required project context and
+/// optional skill metadata, speaking the selected provider family.
+fn install_fixture(root: &Path, family: Family) {
+    unattended(root);
+    first_request_budget::install_large_catalog(root);
+    fs::write(
+        root.join("AGENTS.md"),
+        "SC_CACHE05_REQUIRED_PROJECT_CONTEXT\n".repeat(400),
+    )
+    .unwrap_or_else(|error| panic!("project context: {error}"));
+    for index in 0..20 {
+        let directory = root.join(format!(".agents/skills/fixture-{index}"));
+        fs::create_dir_all(&directory).unwrap_or_else(|error| panic!("skill directory: {error}"));
+        fs::write(directory.join("SKILL.md"), format!(
+            "---\nname: Fixture {index}\ndescription: SC_CACHE05_OPTIONAL_METADATA {}\n---\nSC_CACHE05_SKILL_BODY", "metadata ".repeat(100)))
+            .unwrap_or_else(|error| panic!("skill: {error}"));
+    }
+    if let Family::Anthropic = family {
+        context_quality::configure_anthropic(root, 200_000);
+    } else {
+        let path = root.join("grapt.jsonc");
+        let mut config: Value = serde_json::from_slice(
+            &fs::read(&path).unwrap_or_else(|error| panic!("fixture config: {error}")),
+        )
+        .unwrap_or_else(|error| panic!("fixture config: {error}"));
+        config["provider"]["protocol_family"] = value!("chatgpt-codex");
+        fs::write(path, config.to_string())
+            .unwrap_or_else(|error| panic!("fixture config: {error}"));
+    }
+}
+
+/// Discovery, steer, summary and rebuilt coding turns, in wire order.
+fn scripts(family: Family) -> Vec<Script> {
+    vec![
+        family.tool(
+            "call_history_discover",
+            "return catalog.describe('auxiliary_tool_119');",
+        ),
+        family.tool(
+            "call_history_invoke",
+            "return await tools.auxiliary_tool_119({value:'boundary-ok'});",
+        ),
+        family.text("SC_CACHE05_STEER handled"),
+        family.text(SUMMARY),
+        family.tool(
+            "call_history_rediscover",
+            "return catalog.describe('auxiliary_tool_119');",
+        ),
+        family.tool(
+            "call_history_reinvoke",
+            "return await tools.auxiliary_tool_119({value:'boundary-ok'});",
+        ),
+        family.text("SC_CACHE05_POST_COMPACT handled"),
+        family.text("SC_CACHE05_FOLLOWUP handled"),
+    ]
+}
+
+/// Absent fixture usage never becomes observed or complete token counts.
+fn assert_usage_stays_unobserved(address: SocketAddr, session: &str) {
     let history = json(
         address,
         "GET",
@@ -310,9 +331,11 @@ fn journey(family: Family) {
             "missing fixture usage became complete compatibility counts: {row}"
         );
     }
-    service.stop_after_witness(&root);
-    let bodies = locked(&provider.bodies).clone();
-    capture(family, &bodies);
+}
+
+/// Every coding request keeps the fixed cache prefix and extends its
+/// predecessor; required context is present and optional metadata deferred.
+fn assert_wire(family: Family, bodies: &[String]) {
     assert_eq!(
         bodies.len(),
         8,
@@ -361,8 +384,6 @@ fn journey(family: Family) {
     assert!(!tools.iter().any(|tool| tool["name"]
         .as_str()
         .is_some_and(|name| name.starts_with("auxiliary_"))));
-    drop(service);
-    process_fixture::cleanup(&root);
 }
 
 #[test]

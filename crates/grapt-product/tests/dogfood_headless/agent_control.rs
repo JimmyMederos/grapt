@@ -359,12 +359,28 @@ fn result_mail(body: &str) -> Vec<String> {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn wait_receives_child_result_without_user_speech_and_keeps_it_across_restart_and_compaction() {
     let _journey = process_journey_custody();
     let mut pair = RunningPair::start("background-result-mail");
     pair.parent_release.release();
     permission_residuals::wait_session_idle(pair.address, &pair.parent);
+    let delivered = wait_delivers_result_once(&pair);
+    assert_foreign_session_unmailed(&pair);
+    pair.provider
+        .settle_terminal_workers()
+        .unwrap_or_else(|error| panic!("{error}"));
+    pair.process.stop_after_witness(&pair.root);
+    drop(pair.process);
+
+    assert_restart_keeps_result(&pair.root, &pair.provider, &pair.parent, &delivered);
+
+    assert_compaction_keeps_result(&pair.root, &pair.provider, &pair.parent, &delivered);
+    process_fixture::cleanup(&pair.root);
+}
+
+/// A parent waiting on its child receives the result once as operation
+/// mail, never as user speech.
+fn wait_delivers_result_once(pair: &RunningPair) -> Vec<String> {
     pair.provider.append(vec![
         Script::ToolInput {
             call: "call_wait",
@@ -401,6 +417,11 @@ fn wait_receives_child_result_without_user_speech_and_keeps_it_across_restart_an
         2,
         "a child result became user speech"
     );
+    delivered
+}
+
+/// Another Session of the same process never sees the child result.
+fn assert_foreign_session_unmailed(pair: &RunningPair) {
     let other = create(pair.address);
     pair.call(
         &other,
@@ -416,28 +437,27 @@ fn wait_receives_child_result_without_user_speech_and_keeps_it_across_restart_an
         result_mail(&other_body).is_empty(),
         "a foreign session received the result"
     );
-    pair.provider
-        .settle_terminal_workers()
-        .unwrap_or_else(|error| panic!("{error}"));
-    pair.process.stop_after_witness(&pair.root);
-    drop(pair.process);
+}
 
-    pair.provider.append(vec![Script::Success]);
-    let mut resumed = spawn(&pair.root, pair.provider.address);
-    let address = await_ready(&pair.root, &mut resumed);
+/// A restarted process replays the captured result bytes unchanged.
+fn assert_restart_keeps_result(
+    root: &Path,
+    provider: &ProviderFixture,
+    parent: &str,
+    delivered: &[String],
+) {
+    provider.append(vec![Script::Success]);
+    let mut resumed = spawn(root, provider.address);
+    let address = await_ready(root, &mut resumed);
     let _approver = approval::Attachment::open(address, "*");
     json(
         address,
         "POST",
-        &format!("/api/session/{}/prompt", pair.parent),
+        &format!("/api/session/{}/prompt", parent),
         r#"{"id":"msg_result_restart","text":"continue with the child report","delivery":"queue","resume":true}"#,
     );
-    manual_compaction::assert_carried(
-        &pair.root,
-        "msg_result_restart",
-        "session.execution.succeeded.1",
-    );
-    let body = locked(&pair.provider.bodies)
+    manual_compaction::assert_carried(root, "msg_result_restart", "session.execution.succeeded.1");
+    let body = locked(&provider.bodies)
         .last()
         .cloned()
         .unwrap_or_else(|| panic!("resumed provider request missing"));
@@ -446,32 +466,41 @@ fn wait_receives_child_result_without_user_speech_and_keeps_it_across_restart_an
         delivered,
         "restart changed the captured result bytes"
     );
-    resumed.stop_after_witness(&pair.root);
+    resumed.stop_after_witness(root);
     drop(resumed);
+}
 
-    manual_compaction::admit_offline(&pair.root, &pair.parent);
-    let before = pair.provider.calls.load(Ordering::SeqCst);
-    pair.provider.append(vec![
+/// Manual compaction carries the child result in its summary input or the
+/// retained suffix.
+fn assert_compaction_keeps_result(
+    root: &Path,
+    provider: &ProviderFixture,
+    parent: &str,
+    delivered: &[String],
+) {
+    manual_compaction::admit_offline(root, parent);
+    let before = provider.calls.load(Ordering::SeqCst);
+    provider.append(vec![
         Script::SuccessText(
             "## Objective\n- Keep the completed child report and continue the repository task.",
         ),
         Script::Success,
     ]);
-    let mut compacted = spawn(&pair.root, pair.provider.address);
-    let address = await_ready(&pair.root, &mut compacted);
+    let mut compacted = spawn(root, provider.address);
+    let address = await_ready(root, &mut compacted);
     let _approver = approval::Attachment::open(address, "*");
     json(
         address,
         "POST",
-        &format!("/api/session/{}/prompt", pair.parent),
+        &format!("/api/session/{}/prompt", parent),
         r#"{"id":"msg_result_compaction","text":"retain the child report through compaction","delivery":"queue","resume":true}"#,
     );
     manual_compaction::assert_carried(
-        &pair.root,
+        root,
         "msg_result_compaction",
         "session.execution.succeeded.1",
     );
-    let bodies = locked(&pair.provider.bodies).clone();
+    let bodies = locked(&provider.bodies).clone();
     assert_eq!(
         bodies.len(),
         before + 2,
@@ -498,9 +527,8 @@ fn wait_receives_child_result_without_user_speech_and_keeps_it_across_restart_an
         bodies[before + 1].contains("Keep the completed child report"),
         "the coding request lost the retained result summary"
     );
-    compacted.stop_after_witness(&pair.root);
+    compacted.stop_after_witness(root);
     drop(compacted);
-    process_fixture::cleanup(&pair.root);
 }
 
 fn await_completed_input(root: &Path, session: &str, input: &str) {

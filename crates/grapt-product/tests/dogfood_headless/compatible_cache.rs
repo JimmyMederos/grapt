@@ -64,6 +64,22 @@ pub(super) fn configure_openrouter(root: &Path, model: &str) {
     );
 }
 
+/// Select OpenRouter's `model` for `session`; the product must accept it.
+fn select_openrouter(address: SocketAddr, session: &str, model: &str) {
+    let (status, response) = request(
+        address,
+        "POST",
+        &format!("/api/session/{session}/model"),
+        &serde_json::json!({"model": {"providerID": "openrouter", "id": model}}).to_string(),
+    );
+    assert_eq!(
+        status,
+        204,
+        "selection refused: {}",
+        String::from_utf8_lossy(&response)
+    );
+}
+
 /// Two user turns on `model`, the first reading a file through a tool.
 fn bodies_for(label: &str, model: &str) -> Vec<serde_json::Value> {
     let _journey = process_journey_custody();
@@ -80,18 +96,7 @@ fn bodies_for(label: &str, model: &str) -> Vec<serde_json::Value> {
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let session = create(address);
-    let (status, response) = request(
-        address,
-        "POST",
-        &format!("/api/session/{session}/model"),
-        &serde_json::json!({"model": {"providerID": "openrouter", "id": model}}).to_string(),
-    );
-    assert_eq!(
-        status,
-        204,
-        "selection refused: {}",
-        String::from_utf8_lossy(&response)
-    );
+    select_openrouter(address, &session, model);
     for (id, text, call) in [
         ("msg_compat_one", "read a.txt", Some("call_compat_a")),
         ("msg_compat_two", "now answer", None),
@@ -236,7 +241,6 @@ fn assistants(messages: &serde_json::Value) -> Vec<serde_json::Value> {
 /// field keeps cache write absent in both the public usage and the durable
 /// observation, never an observed zero.
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn an_openrouter_usage_reports_cache_writes_and_absence_stays_absent(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
@@ -252,20 +256,7 @@ fn an_openrouter_usage_reports_cache_writes_and_absence_stays_absent(
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let session = create(address);
-    let (status, response) = request(
-        address,
-        "POST",
-        &format!("/api/session/{session}/model"),
-        &serde_json::json!({"model": {"providerID": "openrouter",
-            "id": "anthropic/claude-haiku-5.5"}})
-        .to_string(),
-    );
-    assert_eq!(
-        status,
-        204,
-        "selection refused: {}",
-        String::from_utf8_lossy(&response)
-    );
+    select_openrouter(address, &session, "anthropic/claude-haiku-5.5");
     for id in ["msg_compat_usage_one", "msg_compat_usage_two"] {
         json(
             address,
@@ -299,15 +290,7 @@ fn an_openrouter_usage_reports_cache_writes_and_absence_stays_absent(
     );
     child.stop_after_witness(&root);
     drop(child);
-    let store = EventStore::open(&root.join("database.sqlite3"), "compat-usage-writes")?;
-    let mut statement = store
-        .connection()
-        .prepare("SELECT data FROM event WHERE type = 'session.usage.observed.2' ORDER BY seq")?;
-    let observed = statement
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    drop(statement);
-    drop(store);
+    let observed = context_quality::observed_usage(&root, "compat-usage-writes")?;
     assert_eq!(observed.len(), 2, "{observed:?}");
     let first: serde_json::Value = serde_json::from_str(&observed[0])?;
     let second: serde_json::Value = serde_json::from_str(&observed[1])?;

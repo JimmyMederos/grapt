@@ -1,7 +1,6 @@
 //! Explicit bypass executes an authority-file edit despite repository denials.
 use super::*;
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn authority_edit(
     label: &str,
     selected: bool,
@@ -17,38 +16,9 @@ fn authority_edit(
     let denied = r#"{"permission_preset":"inspect","permission":"deny"}"#;
     fs::write(&target, denied)?;
     if !selected {
-        if profile {
-            let path = root.join("service.conf");
-            let mut config = fs::read_to_string(&path)?;
-            config.push_str("permission_preset=bypass\n");
-            fs::write(path, config)?;
-        } else {
-            fs::create_dir_all(root.join("global-config"))?;
-            fs::write(
-                root.join("global-config/grapt.json"),
-                r#"{"permission_preset":"bypass"}"#,
-            )?;
-        }
+        configure_bypass(&root, profile)?;
     }
-    let mut script = vec![
-        Script::ToolInput {
-            call: "call_seat02_authority_edit",
-            tool: "write",
-            arguments: serde_json::json!({"path":target,"content":"{}"}),
-        },
-        Script::SuccessText("bypass edit completed"),
-    ];
-    if delegated {
-        script.insert(
-            0,
-            Script::ToolSubagent {
-                call: "call_seat02_child",
-                task: "edit the authority config",
-            },
-        );
-        script.push(Script::SuccessText("parent completed"));
-    }
-    let provider = ProviderFixture::start(script);
+    let provider = ProviderFixture::start(edit_script(&target, delegated));
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let session = json(
@@ -99,24 +69,7 @@ fn authority_edit(
         if delegated { 4 } else { 2 }
     );
     if delegated {
-        let page = json(address, "GET", "/api/session", "");
-        let children = page["data"]
-            .as_array()
-            .ok_or("session list absent")?
-            .iter()
-            .filter(|row| row["parentID"] == session)
-            .collect::<Vec<_>>();
-        assert_eq!(children.len(), 1, "bypass did not delegate");
-        let child_id = children[0]["id"].as_str().ok_or("child identity absent")?;
-        assert_eq!(
-            json(
-                address,
-                "GET",
-                &format!("/api/session/{child_id}/preset"),
-                ""
-            )["data"]["effective"],
-            "bypass"
-        );
+        assert_child_inherits_bypass(address, &session)?;
     }
     assert_eq!(
         json(
@@ -130,6 +83,73 @@ fn authority_edit(
     child.stop_after_witness(&root);
     drop(child);
     process_fixture::cleanup(&root);
+    Ok(())
+}
+
+/// Select bypass outside the session: in the service profile, or in the
+/// user's global config.
+fn configure_bypass(root: &Path, profile: bool) -> Result<(), Box<dyn std::error::Error>> {
+    if profile {
+        let path = root.join("service.conf");
+        let mut config = fs::read_to_string(&path)?;
+        config.push_str("permission_preset=bypass\n");
+        fs::write(path, config)?;
+    } else {
+        fs::create_dir_all(root.join("global-config"))?;
+        fs::write(
+            root.join("global-config/grapt.json"),
+            r#"{"permission_preset":"bypass"}"#,
+        )?;
+    }
+    Ok(())
+}
+
+/// The authority-file write, optionally performed by a delegated child.
+fn edit_script(target: &Path, delegated: bool) -> Vec<Script> {
+    let mut script = vec![
+        Script::ToolInput {
+            call: "call_seat02_authority_edit",
+            tool: "write",
+            arguments: serde_json::json!({"path":target,"content":"{}"}),
+        },
+        Script::SuccessText("bypass edit completed"),
+    ];
+    if delegated {
+        script.insert(
+            0,
+            Script::ToolSubagent {
+                call: "call_seat02_child",
+                task: "edit the authority config",
+            },
+        );
+        script.push(Script::SuccessText("parent completed"));
+    }
+    script
+}
+
+/// Exactly one child was delegated, and it runs under bypass too.
+fn assert_child_inherits_bypass(
+    address: SocketAddr,
+    session: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let page = json(address, "GET", "/api/session", "");
+    let children = page["data"]
+        .as_array()
+        .ok_or("session list absent")?
+        .iter()
+        .filter(|row| row["parentID"] == session)
+        .collect::<Vec<_>>();
+    assert_eq!(children.len(), 1, "bypass did not delegate");
+    let child_id = children[0]["id"].as_str().ok_or("child identity absent")?;
+    assert_eq!(
+        json(
+            address,
+            "GET",
+            &format!("/api/session/{child_id}/preset"),
+            ""
+        )["data"]["effective"],
+        "bypass"
+    );
     Ok(())
 }
 

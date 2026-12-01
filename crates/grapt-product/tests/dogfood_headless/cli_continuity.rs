@@ -160,8 +160,6 @@ fn process_loss_terminals(root: &Path, session: &str) -> (i64, i64) {
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn a_crashed_session_resumes_through_the_shipped_cli_and_refuses_named_mismatches() {
     let _journey = process_journey_custody();
     let root = root("j02-cli-continuity");
@@ -182,12 +180,47 @@ fn a_crashed_session_resumes_through_the_shipped_cli_and_refuses_named_mismatche
 
     let mut child = spawn(&root, provider.address);
     await_ready(&root, &mut child);
+    let session = run_new_session(&root, &service);
+    crash_during_attempt(&root, &service, &session, child, &entered, &release);
+
+    let mut restarted = spawn(&root, provider.address);
+    let address_after = await_ready(&root, &mut restarted);
+    let history_path = format!("/api/session/{session}/message");
+    resume_after_restart(&root, &service, &session, address_after, &provider);
+
+    // Named mismatches refuse without mutation.
+    let database = root.join("database.sqlite3");
+    let stable = json(address_after, "GET", &history_path, "");
+    assert_mismatches_refused(&root, &service, &session, address_after);
+    assert_eq!(json(address_after, "GET", &history_path, ""), stable);
+    restarted.stop_after_witness(&root);
+    drop(restarted);
+
+    let good = rollback_image(&database);
+    assert_newer_schema_refused(&root, &database, provider.address);
+    assert_corruption_refused(&root, &database, &good, provider.address);
+
+    fs::write(&database, &good).unwrap_or_else(|error| panic!("database restore failed: {error}"));
+    let mut recovered = spawn(&root, provider.address);
+    let address_recovered = await_ready(&root, &mut recovered);
+    assert_eq!(
+        json(address_recovered, "GET", &history_path, ""),
+        stable,
+        "refused launches changed the durable Session"
+    );
+    recovered.stop_after_witness(&root);
+    drop(recovered);
+    process_fixture::cleanup(&root);
+}
+
+/// A fresh CLI run creates and prompts a new Session; return its id.
+fn run_new_session(root: &Path, service: &str) -> String {
     let created = cli(
-        &root,
+        root,
         &[
             "run",
             "--service",
-            &service,
+            service,
             "--new",
             "--prompt",
             "first task",
@@ -205,12 +238,23 @@ fn a_crashed_session_resumes_through_the_shipped_cli_and_refuses_named_mismatche
         .unwrap_or_else(|| panic!("the run receipt named no Session: {}", created.stdout))
         .to_owned();
     assert_eq!(created.receipt()["prompted"], true);
+    session
+}
 
-    // Crash the product while the second prompt's Physical Attempt is live.
+/// Crash the product while the second prompt's Physical Attempt is live:
+/// the CLI run exits Remote, promptly.
+fn crash_during_attempt(
+    root: &Path,
+    service: &str,
+    session: &str,
+    mut child: process_fixture::ManagedChild,
+    entered: &Barrier,
+    release: &Barrier,
+) {
     let crashing = {
-        let root = root.clone();
-        let service = service.clone();
-        let session = session.clone();
+        let root = root.to_path_buf();
+        let service = service.to_owned();
+        let session = session.to_owned();
         thread::spawn(move || {
             cli(
                 &root,
@@ -228,7 +272,7 @@ fn a_crashed_session_resumes_through_the_shipped_cli_and_refuses_named_mismatche
         })
     };
     let _ = entered.wait();
-    child.stop_after_witness(&root);
+    child.stop_after_witness(root);
     let lost = tokio::time::Instant::now();
     drop(child);
     let _ = release.wait();
@@ -246,12 +290,21 @@ fn a_crashed_session_resumes_through_the_shipped_cli_and_refuses_named_mismatche
         exited_after <= SERVER_LOSS_EXIT_BOUND,
         "the CLI took {exited_after:?} to leave its lost server, beyond {SERVER_LOSS_EXIT_BOUND:?}"
     );
+}
 
-    let mut restarted = spawn(&root, provider.address);
-    let address_after = await_ready(&root, &mut restarted);
+/// `attach --resume` selects the crashed Session, whose lost attempt settled
+/// once as process loss; a further run continues it without duplicating or
+/// resurrecting a terminal.
+fn resume_after_restart(
+    root: &Path,
+    service: &str,
+    session: &str,
+    address_after: SocketAddr,
+    provider: &ProviderFixture,
+) {
     let attached = cli(
-        &root,
-        &["attach", "--service", &service, "--resume", "--jsonl"],
+        root,
+        &["attach", "--service", service, "--resume", "--jsonl"],
     );
     assert_eq!(
         attached.code,
@@ -261,10 +314,10 @@ fn a_crashed_session_resumes_through_the_shipped_cli_and_refuses_named_mismatche
     );
     assert_eq!(
         attached.receipt()["session"],
-        session.as_str(),
+        session,
         "`attach --resume` did not select the crashed Session"
     );
-    let (lost, ended) = process_loss_terminals(&root, &session);
+    let (lost, ended) = process_loss_terminals(root, session);
     assert_eq!(
         lost, 1,
         "the lost attempt did not settle exactly once as process loss"
@@ -277,13 +330,13 @@ fn a_crashed_session_resumes_through_the_shipped_cli_and_refuses_named_mismatche
     let history_path = format!("/api/session/{session}/message");
     let before = json(address_after, "GET", &history_path, "");
     let resumed = cli(
-        &root,
+        root,
         &[
             "run",
             "--service",
-            &service,
+            service,
             "--session",
-            &session,
+            session,
             "--prompt",
             "third task",
             "--jsonl",
@@ -295,9 +348,9 @@ fn a_crashed_session_resumes_through_the_shipped_cli_and_refuses_named_mismatche
         "CLI run after restart failed: {}",
         resumed.stderr
     );
-    assert_eq!(resumed.receipt()["session"], session.as_str());
+    assert_eq!(resumed.receipt()["session"], session);
     assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
-    let (lost, ended) = process_loss_terminals(&root, &session);
+    let (lost, ended) = process_loss_terminals(root, session);
     assert_eq!(
         (lost, ended),
         (1, 2),
@@ -306,18 +359,19 @@ fn a_crashed_session_resumes_through_the_shipped_cli_and_refuses_named_mismatche
     let history = json(address_after, "GET", &history_path, "");
     assert!(history.to_string().contains("answer after restart"));
     assert_ne!(history, before, "the resumed run left no durable history");
+}
 
-    // Named mismatches refuse without mutation.
-    let database = root.join("database.sqlite3");
-    let stable = json(address_after, "GET", &history_path, "");
+/// A wrong project, a wrong service root and a foreign history cursor each
+/// refuse with an actionable diagnostic.
+fn assert_mismatches_refused(root: &Path, service: &str, session: &str, address: SocketAddr) {
     let wrong_project = cli(
-        &root,
+        root,
         &[
             "attach",
             "--service",
-            &service,
+            service,
             "--session",
-            &session,
+            session,
             "--project",
             "prj_foreign",
             "--jsonl",
@@ -334,13 +388,13 @@ fn a_crashed_session_resumes_through_the_shipped_cli_and_refuses_named_mismatche
     let other_root = root.join("not-a-service");
     fs::create_dir_all(&other_root).unwrap_or_else(|error| panic!("foreign root failed: {error}"));
     let wrong_root = cli(
-        &root,
+        root,
         &[
             "attach",
             "--service",
             &other_root.to_string_lossy(),
             "--session",
-            &session,
+            session,
             "--jsonl",
         ],
     );
@@ -358,9 +412,9 @@ fn a_crashed_session_resumes_through_the_shipped_cli_and_refuses_named_mismatche
     let foreign_cursor =
         URL_SAFE_NO_PAD.encode(br#"{"id":"msg_foreign","order":"desc","direction":"next"}"#);
     let (status, body) = request(
-        address_after,
+        address,
         "GET",
-        &format!("{history_path}?cursor={foreign_cursor}"),
+        &format!("/api/session/{session}/message?cursor={foreign_cursor}"),
         "",
     );
     assert_eq!(
@@ -375,23 +429,27 @@ fn a_crashed_session_resumes_through_the_shipped_cli_and_refuses_named_mismatche
         "a stale cursor was not refused actionably: {}",
         String::from_utf8_lossy(&body)
     );
-    assert_eq!(json(address_after, "GET", &history_path, ""), stable);
-    restarted.stop_after_witness(&root);
-    drop(restarted);
+}
 
-    // The real crash/resume journey above uses the live WAL policy. The
-    // following corruption fixtures replace main-file bytes, so settle the
-    // WAL and explicitly select rollback journaling before taking that image.
+/// The real crash/resume journey uses the live WAL policy. The corruption
+/// fixtures replace main-file bytes, so settle the WAL and explicitly select
+/// rollback journaling before taking that image; return the good image.
+fn rollback_image(database: &Path) -> Vec<u8> {
     {
-        let connection = rusqlite::Connection::open(&database)
+        let connection = rusqlite::Connection::open(database)
             .unwrap_or_else(|error| panic!("corruption fixture open failed: {error}"));
         connection
             .execute_batch("PRAGMA journal_mode = DELETE;")
             .unwrap_or_else(|error| panic!("corruption fixture journal mode failed: {error}"));
     }
-    let good = fs::read(&database).unwrap_or_else(|error| panic!("database read failed: {error}"));
+    fs::read(database).unwrap_or_else(|error| panic!("database read failed: {error}"))
+}
+
+/// A migration from a newer engine is named by launch and profile check,
+/// and neither mutates the store.
+fn assert_newer_schema_refused(root: &Path, database: &Path, provider: SocketAddr) {
     {
-        let connection = rusqlite::Connection::open(&database)
+        let connection = rusqlite::Connection::open(database)
             .unwrap_or_else(|error| panic!("version fixture open failed: {error}"));
         connection
             .execute(
@@ -400,66 +458,56 @@ fn a_crashed_session_resumes_through_the_shipped_cli_and_refuses_named_mismatche
             )
             .unwrap_or_else(|error| panic!("version fixture insert failed: {error}"));
     }
-    let newer = digest(&database);
-    let refused = refused_launch(&root, provider.address);
+    let newer = digest(database);
+    let refused = refused_launch(root, provider);
     assert!(
         refused.contains("9999_from_a_newer_engine"),
         "an incompatible schema version was not named: {refused}"
     );
     recovery_follows_cause(&refused, "9999_from_a_newer_engine");
-    let checked = refused_profile_check(&root);
+    let checked = refused_profile_check(root);
     recovery_follows_cause(&checked, "9999_from_a_newer_engine");
     assert_eq!(
-        digest(&database),
+        digest(database),
         newer,
         "the version refusal mutated the store"
     );
+}
 
-    let mut corrupt = good.clone();
+/// A corrupt store header is refused actionably by launch and profile
+/// check, and neither mutates the store.
+fn assert_corruption_refused(root: &Path, database: &Path, good: &[u8], provider: SocketAddr) {
+    let mut corrupt = good.to_vec();
     corrupt[..16].copy_from_slice(b"not a sqlite db\0");
-    fs::write(&database, &corrupt)
-        .unwrap_or_else(|error| panic!("corrupt fixture failed: {error}"));
-    let refused = refused_launch(&root, provider.address);
+    fs::write(database, &corrupt).unwrap_or_else(|error| panic!("corrupt fixture failed: {error}"));
+    let refused = refused_launch(root, provider);
     assert!(
-        refused.to_ascii_lowercase().contains("corrupt") || refused.contains("not a database"),
+        names_corruption(&refused),
         "corrupt durable state was not refused actionably: {refused}"
     );
-    recovery_follows_cause(
-        &refused,
-        if refused.contains("not a database") {
-            "not a database"
-        } else {
-            "corrupt"
-        },
-    );
-    let checked = refused_profile_check(&root);
+    recovery_follows_cause(&refused, corruption_cause(&refused));
+    let checked = refused_profile_check(root);
     assert!(
-        checked.to_ascii_lowercase().contains("corrupt") || checked.contains("not a database"),
+        names_corruption(&checked),
         "profile check lost the corruption cause: {checked}"
     );
-    recovery_follows_cause(
-        &checked,
-        if checked.contains("not a database") {
-            "not a database"
-        } else {
-            "corrupt"
-        },
-    );
+    recovery_follows_cause(&checked, corruption_cause(&checked));
     assert_eq!(
-        fs::read(&database).ok(),
+        fs::read(database).ok(),
         Some(corrupt),
         "the corruption refusal mutated the store"
     );
+}
 
-    fs::write(&database, &good).unwrap_or_else(|error| panic!("database restore failed: {error}"));
-    let mut recovered = spawn(&root, provider.address);
-    let address_recovered = await_ready(&root, &mut recovered);
-    assert_eq!(
-        json(address_recovered, "GET", &history_path, ""),
-        stable,
-        "refused launches changed the durable Session"
-    );
-    recovered.stop_after_witness(&root);
-    drop(recovered);
-    process_fixture::cleanup(&root);
+fn names_corruption(message: &str) -> bool {
+    message.to_ascii_lowercase().contains("corrupt") || message.contains("not a database")
+}
+
+/// The cause phrase a corruption refusal used.
+fn corruption_cause(message: &str) -> &'static str {
+    if message.contains("not a database") {
+        "not a database"
+    } else {
+        "corrupt"
+    }
 }

@@ -29,23 +29,15 @@ fn configure(service: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn formatter_runs_after_edit_write_patch_and_preserves_failed_edits_and_undo(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let _journey = process_journey_custody();
-    let service = root("formatter-service");
-    prepare(&service, 200_000);
-    configure(&service)?;
-    let workspace = root("formatter-workspace");
-    process_fixture::cleanup(&workspace);
-    fs::create_dir_all(&workspace)?;
+/// Write, edit and patch a formatted file, then write a file whose
+/// formatter fails.
+fn formatted_edits() -> Vec<Script> {
     let input = |call, tool, arguments| Script::ToolInput {
         call,
         tool,
         arguments,
     };
-    let provider = ProviderFixture::start(vec![
+    vec![
         input(
             "call_format_write",
             "write",
@@ -67,7 +59,64 @@ fn formatter_runs_after_edit_write_patch_and_preserves_failed_edits_and_undo(
             serde_json::json!({"path":"notes.fail","content":"retained\n"}),
         ),
         Script::Success,
-    ]);
+    ]
+}
+
+/// The tool's receipt reports the formatted final text and size, never the
+/// pre-format bytes.
+fn assert_formatted_receipt(
+    provider: &ProviderFixture,
+    workspace: &Path,
+    call: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let output = permission_boundaries::output(provider, call);
+    assert!(
+        output.contains("formatted") && output.contains("formatting"),
+        "{output}"
+    );
+    assert!(!output.contains("undoUnavailable"), "{output}");
+    let result: serde_json::Value = serde_json::from_str(&output)?;
+    let files = result["files"]
+        .as_array()
+        .ok_or("final file receipts absent")?;
+    assert_eq!(files.len(), 1, "{output}");
+    let diff = &files[0]["diff"];
+    assert_eq!(
+        diff["newText"].as_str().map(|s| s.replace("\r\n", "\n")),
+        Some("formatted\n".into())
+    );
+    if call == "call_format_write" {
+        assert_eq!(
+            result["bytes"],
+            fs::metadata(workspace.join("notes.d.fmt"))?.len()
+        );
+        assert_eq!(diff["oldText"], "");
+    } else if call == "call_format_edit" {
+        assert_eq!(
+            result["afterBytes"],
+            fs::metadata(workspace.join("notes.d.fmt"))?.len()
+        );
+        assert!(
+            !diff["newText"]
+                .as_str()
+                .is_some_and(|text| text.contains("edited")),
+            "{output}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn formatter_runs_after_edit_write_patch_and_preserves_failed_edits_and_undo(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let service = root("formatter-service");
+    prepare(&service, 200_000);
+    configure(&service)?;
+    let workspace = root("formatter-workspace");
+    process_fixture::cleanup(&workspace);
+    fs::create_dir_all(&workspace)?;
+    let provider = ProviderFixture::start(formatted_edits());
     let mut child = spawn(&service, provider.address);
     let address = await_ready(&service, &mut child);
     let session = json(
@@ -98,40 +147,7 @@ fn formatter_runs_after_edit_write_patch_and_preserves_failed_edits_and_undo(
     );
     assert_eq!(fs::read(workspace.join("format-count"))?, b"xxxx");
     for call in ["call_format_write", "call_format_edit", "call_format_patch"] {
-        let output = permission_boundaries::output(&provider, call);
-        assert!(
-            output.contains("formatted") && output.contains("formatting"),
-            "{output}"
-        );
-        assert!(!output.contains("undoUnavailable"), "{output}");
-        let result: serde_json::Value = serde_json::from_str(&output)?;
-        let files = result["files"]
-            .as_array()
-            .ok_or("final file receipts absent")?;
-        assert_eq!(files.len(), 1, "{output}");
-        let diff = &files[0]["diff"];
-        assert_eq!(
-            diff["newText"].as_str().map(|s| s.replace("\r\n", "\n")),
-            Some("formatted\n".into())
-        );
-        if call == "call_format_write" {
-            assert_eq!(
-                result["bytes"],
-                fs::metadata(workspace.join("notes.d.fmt"))?.len()
-            );
-            assert_eq!(diff["oldText"], "");
-        } else if call == "call_format_edit" {
-            assert_eq!(
-                result["afterBytes"],
-                fs::metadata(workspace.join("notes.d.fmt"))?.len()
-            );
-            assert!(
-                !diff["newText"]
-                    .as_str()
-                    .is_some_and(|text| text.contains("edited")),
-                "{output}"
-            );
-        }
+        assert_formatted_receipt(&provider, &workspace, call)?;
     }
     let output = permission_boundaries::output(&provider, "call_format_failure");
     assert!(

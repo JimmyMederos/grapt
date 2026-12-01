@@ -230,8 +230,27 @@ fn diagnostics_observe_formatted_write_edit_and_apply_patch_bytes() -> TestResul
     Ok(())
 }
 
+/// A server that answered reports its version (unless unversioned) and its
+/// items, or a clean document.
+fn assert_observed(mode: &str, observation: &Value, output: &Value) -> TestResult {
+    assert_eq!(observation["versioned"], mode != "unversioned", "{output}");
+    let version = observation.get("version").ok_or("version absent")?;
+    assert_eq!(version.is_null(), mode == "unversioned", "{output}");
+    if mode != "unversioned" {
+        assert!(version.as_i64().is_some_and(|v| v > 0));
+    }
+    let clean = mode == "clean";
+    let status = if clean { "clean" } else { "reported" };
+    assert_eq!(observation["status"], status, "{output}");
+    let items = observation["items"].as_array().ok_or("items absent")?;
+    assert_eq!(items.len(), usize::from(!clean));
+    if !clean {
+        assert_eq!(items[0]["message"], mode, "{output}");
+    }
+    Ok(())
+}
+
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
 fn diagnostics_distinguish_current_unversioned_clean_silent_and_invalid() -> TestResult {
     let _journey = process_journey_custody();
     let (service, workspace) = fixture("modes", false)?;
@@ -289,20 +308,7 @@ fn diagnostics_distinguish_current_unversioned_clean_silent_and_invalid() -> Tes
             text
         };
         assert!(observed_exits.iter().any(|e| e["text"] == witness));
-        assert_eq!(observation["versioned"], mode != "unversioned", "{output}");
-        let version = observation.get("version").ok_or("version absent")?;
-        assert_eq!(version.is_null(), mode == "unversioned", "{output}");
-        if mode != "unversioned" {
-            assert!(version.as_i64().is_some_and(|v| v > 0));
-        }
-        let clean = mode == "clean";
-        let status = if clean { "clean" } else { "reported" };
-        assert_eq!(observation["status"], status, "{output}");
-        let items = observation["items"].as_array().ok_or("items absent")?;
-        assert_eq!(items.len(), usize::from(!clean));
-        if !clean {
-            assert_eq!(items[0]["message"], mode, "{output}");
-        }
+        assert_observed(mode, observation, &output)?;
     }
     assert_eq!(observed_exits.len(), 5);
     process_fixture::cleanup(&service);

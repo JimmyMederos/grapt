@@ -56,33 +56,12 @@ fn child_read(body: &str) -> Script {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn spawned_worktree_uses_committed_nested_cwd_and_parent_keeps_dirty_files() {
     let _journey = process_journey_custody();
     let root = root("agent-worktree");
     prepare(&root, 200_000);
     attended(&root);
-    let source = root.join("repository");
-    fs::create_dir(&source).unwrap_or_else(|error| panic!("{error}"));
-    git(&source, &["init", "--quiet"]);
-    fs::create_dir(source.join("nested")).unwrap_or_else(|error| panic!("{error}"));
-    fs::write(source.join("nested/file.txt"), "committed child content")
-        .unwrap_or_else(|error| panic!("{error}"));
-    git(&source, &["add", "nested/file.txt"]);
-    git(
-        &source,
-        &[
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.invalid",
-            "commit",
-            "-m",
-            "initial",
-        ],
-    );
-    fs::write(source.join("nested/file.txt"), "dirty parent content")
-        .unwrap_or_else(|error| panic!("{error}"));
+    let source = dirty_repository(&root);
     let provider = ProviderFixture::start(vec![
         Script::ToolInput {
             call: "call_spawn",
@@ -124,22 +103,7 @@ fn spawned_worktree_uses_committed_nested_cwd_and_parent_keeps_dirty_files() {
         .as_str()
         .unwrap_or_else(|| panic!("child omitted: {result}"));
     permission_residuals::wait_session_idle(address, child);
-    let directory = PathBuf::from(
-        result["directory"]
-            .as_str()
-            .unwrap_or_else(|| panic!("placement omitted: {result}")),
-    );
-    assert!(directory.ends_with("nested"));
-    assert!(fs::canonicalize(&directory)
-        .unwrap_or_else(|error| panic!("{error}"))
-        .starts_with(
-            fs::canonicalize(root.join("worktrees")).unwrap_or_else(|error| panic!("{error}"))
-        ));
-    assert!(directory
-        .parent()
-        .unwrap_or_else(|| panic!("checkout root missing"))
-        .join(".git")
-        .is_file());
+    assert_checkout_placement(&root, &result);
     let record = json(address, "GET", &format!("/api/session/{child}"), "");
     assert_eq!(record["data"]["location"]["directory"], result["directory"]);
     assert_eq!(record["data"]["parentID"], parent);
@@ -159,21 +123,7 @@ fn spawned_worktree_uses_committed_nested_cwd_and_parent_keeps_dirty_files() {
     assert!(permission_boundaries::output(&provider, "call_parent_read")
         .contains("dirty parent content"));
     for session in [parent, child] {
-        let history = json(
-            address,
-            "GET",
-            &format!("/api/session/{session}/message"),
-            "",
-        );
-        let rows = history["data"]
-            .as_array()
-            .unwrap_or_else(|| panic!("session history missing: {history}"));
-        assert!(rows
-            .iter()
-            .all(|row| row["metadata"]["executionFailure"] != true));
-        assert!(history
-            .to_string()
-            .contains("Hello from the live provider."));
+        assert_history_completed(address, session);
     }
     assert_eq!(
         fs::read_to_string(source.join("nested/file.txt"))
@@ -183,4 +133,71 @@ fn spawned_worktree_uses_committed_nested_cwd_and_parent_keeps_dirty_files() {
     process.stop_after_witness(&root);
     drop(process);
     process_fixture::cleanup(&root);
+}
+
+/// A repository whose committed `nested/file.txt` differs from its dirty
+/// working copy.
+fn dirty_repository(root: &Path) -> PathBuf {
+    let source = root.join("repository");
+    fs::create_dir(&source).unwrap_or_else(|error| panic!("{error}"));
+    git(&source, &["init", "--quiet"]);
+    fs::create_dir(source.join("nested")).unwrap_or_else(|error| panic!("{error}"));
+    fs::write(source.join("nested/file.txt"), "committed child content")
+        .unwrap_or_else(|error| panic!("{error}"));
+    git(&source, &["add", "nested/file.txt"]);
+    git(
+        &source,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-m",
+            "initial",
+        ],
+    );
+    fs::write(source.join("nested/file.txt"), "dirty parent content")
+        .unwrap_or_else(|error| panic!("{error}"));
+    source
+}
+
+/// The child runs in the nested directory of a linked checkout under the
+/// product's worktree root.
+fn assert_checkout_placement(root: &Path, result: &serde_json::Value) {
+    let directory = PathBuf::from(
+        result["directory"]
+            .as_str()
+            .unwrap_or_else(|| panic!("placement omitted: {result}")),
+    );
+    assert!(directory.ends_with("nested"));
+    assert!(fs::canonicalize(&directory)
+        .unwrap_or_else(|error| panic!("{error}"))
+        .starts_with(
+            fs::canonicalize(root.join("worktrees")).unwrap_or_else(|error| panic!("{error}"))
+        ));
+    assert!(directory
+        .parent()
+        .unwrap_or_else(|| panic!("checkout root missing"))
+        .join(".git")
+        .is_file());
+}
+
+/// The Session's history completed without an execution failure.
+fn assert_history_completed(address: SocketAddr, session: &str) {
+    let history = json(
+        address,
+        "GET",
+        &format!("/api/session/{session}/message"),
+        "",
+    );
+    let rows = history["data"]
+        .as_array()
+        .unwrap_or_else(|| panic!("session history missing: {history}"));
+    assert!(rows
+        .iter()
+        .all(|row| row["metadata"]["executionFailure"] != true));
+    assert!(history
+        .to_string()
+        .contains("Hello from the live provider."));
 }

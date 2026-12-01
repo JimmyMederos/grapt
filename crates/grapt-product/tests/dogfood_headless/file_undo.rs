@@ -84,15 +84,27 @@ fn git(workspace: &Path, arguments: &[&str]) -> String {
 fn update(path: &str, before: &str, after: &str) -> serde_json::Value {
     serde_json::json!({"op":"update","path":path,"before_sha256":hash(before.as_bytes()),"old_text":before,"new_text":after})
 }
-#[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn pu_native_file_undo_preserves_human_edits_and_reconciles_after_restart() {
-    let _journey = process_journey_custody();
-    let service = root("undo-positive-service");
-    prepare(&service, 120_000);
-    attended(&service);
-    let workspace = workspace("undo-positive-workspace");
+const SEEDED: &[&str] = &["modify.txt", "delete.txt", "move.txt", "human.txt"];
+
+/// Commit `paths` as the fixture identity.
+fn commit(workspace: &Path, message: &str, paths: &[&str]) {
+    let mut arguments = vec![
+        "-c",
+        "user.name=Undo fixture",
+        "-c",
+        "user.email=undo-fixture@example.invalid",
+        "commit",
+        "--quiet",
+        "-m",
+        message,
+        "--",
+    ];
+    arguments.extend(paths);
+    git(workspace, &arguments);
+}
+
+/// Seed the four tracked files, commit them, and return the captured HEAD.
+fn seed_committed(workspace: &Path) -> String {
     write(&workspace.join("modify.txt"), "before");
     write(&workspace.join("delete.txt"), "deleted bytes");
     write(&workspace.join("move.txt"), "moved bytes");
@@ -106,38 +118,17 @@ fn pu_native_file_undo_preserves_human_edits_and_reconciles_after_restart() {
         )
         .unwrap_or_else(|error| panic!("fixture mode: {error}"));
     }
-    git(&workspace, &["init", "--quiet"]);
-    git(
-        &workspace,
-        &[
-            "add",
-            "--",
-            "modify.txt",
-            "delete.txt",
-            "move.txt",
-            "human.txt",
-        ],
-    );
-    git(
-        &workspace,
-        &[
-            "-c",
-            "user.name=Undo fixture",
-            "-c",
-            "user.email=undo-fixture@example.invalid",
-            "commit",
-            "--quiet",
-            "-m",
-            "seed",
-            "--",
-            "modify.txt",
-            "delete.txt",
-            "move.txt",
-            "human.txt",
-        ],
-    );
-    let captured_head = git(&workspace, &["rev-parse", "HEAD"]);
-    let provider = ProviderFixture::start(vec![
+    git(workspace, &["init", "--quiet"]);
+    let mut add = vec!["add", "--"];
+    add.extend(SEEDED);
+    git(workspace, &add);
+    commit(workspace, "seed", SEEDED);
+    git(workspace, &["rev-parse", "HEAD"])
+}
+
+/// A modify-and-create patch, then a modify, delete and rename patch.
+fn two_patches() -> Vec<Script> {
+    vec![
         Script::ToolInput {
             call: "call_undo_first",
             tool: "patch",
@@ -149,7 +140,87 @@ fn pu_native_file_undo_preserves_human_edits_and_reconciles_after_restart() {
             arguments: serde_json::json!({"operations":[update("modify.txt", "middle", "after"), {"op":"delete","path":"delete.txt","before_sha256":hash(b"deleted bytes")}, {"op":"rename","from":"move.txt","to":"moved.txt","before_sha256":hash(b"moved bytes")}]}),
         },
         Script::Success,
-    ]);
+    ]
+}
+
+/// Undo and its preview both refuse a later human edit with guidance.
+fn assert_later_edit_refused(address: SocketAddr, session: &str, body: &str) {
+    let path = format!("/api/session/{session}/undo");
+    for route in [&path, &format!("/api/session/{session}/undo/preview")] {
+        let (status, response) = request(
+            address,
+            "POST",
+            route,
+            if route.ends_with("/preview") {
+                "{}"
+            } else {
+                body
+            },
+        );
+        assert_eq!(
+            status, 409,
+            "undo must refuse a later human edit before any restore"
+        );
+        let refusal: serde_json::Value = serde_json::from_slice(&response)
+            .unwrap_or_else(|error| panic!("undo conflict is not JSON: {error}"));
+        let message = refusal["message"]
+            .as_str()
+            .unwrap_or_else(|| panic!("undo conflict has no message: {refusal}"));
+        assert!(message.contains("files changed"), "{refusal}");
+        assert!(message.contains("Inspect your edits"), "{refusal}");
+    }
+}
+
+/// Every captured path is back, and the untouched human file is intact.
+fn assert_restored(workspace: &Path) {
+    assert_eq!(read(&workspace.join("modify.txt")), "before");
+    assert_eq!(read(&workspace.join("delete.txt")), "deleted bytes");
+    assert_eq!(read(&workspace.join("move.txt")), "moved bytes");
+    assert!(!workspace.join("created.txt").exists());
+    assert!(!workspace.join("moved.txt").exists());
+    assert_eq!(read(&workspace.join("human.txt")), "unrelated human data");
+}
+
+#[cfg(unix)]
+fn assert_restored_mode(workspace: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        fs::metadata(workspace.join("modify.txt"))
+            .unwrap_or_else(|error| panic!("restored metadata: {error}"))
+            .permissions()
+            .mode()
+            & 0o777,
+        0o640
+    );
+}
+
+/// Conversation rewind hides the original prompt, while the independent
+/// patch receipt and completed restore remain physical history.
+fn rewind_one_prompt(address: SocketAddr, session: &str) {
+    let cut = json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/rewind/preview"),
+        r#"{"prompts":1}"#,
+    );
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/rewind"),
+        &serde_json::json!({"messageID":cut["data"]["messageID"],"tip":cut["data"]["tip"]})
+            .to_string(),
+    );
+}
+
+#[test]
+fn pu_native_file_undo_preserves_human_edits_and_reconciles_after_restart() {
+    let _journey = process_journey_custody();
+    let service = root("undo-positive-service");
+    prepare(&service, 120_000);
+    attended(&service);
+    let workspace = workspace("undo-positive-workspace");
+    let captured_head = seed_committed(&workspace);
+    let provider = ProviderFixture::start(two_patches());
     let mut child = spawn(&service, provider.address);
     let address = await_ready(&service, &mut child);
     let _approver = approval::Attachment::open(address, "*");
@@ -174,21 +245,7 @@ fn pu_native_file_undo_preserves_human_edits_and_reconciles_after_restart() {
     let path = format!("/api/session/{session}/undo");
     write(&workspace.join("branch-marker.txt"), "unrelated Git commit");
     git(&workspace, &["add", "--", "branch-marker.txt"]);
-    git(
-        &workspace,
-        &[
-            "-c",
-            "user.name=Undo fixture",
-            "-c",
-            "user.email=undo-fixture@example.invalid",
-            "commit",
-            "--quiet",
-            "-m",
-            "move baseline",
-            "--",
-            "branch-marker.txt",
-        ],
-    );
+    commit(&workspace, "move baseline", &["branch-marker.txt"]);
     assert_ne!(git(&workspace, &["rev-parse", "HEAD"]), captured_head);
     let baseline_refusal = json(address, "POST", &path, &body);
     assert_eq!(
@@ -199,29 +256,7 @@ fn pu_native_file_undo_preserves_human_edits_and_reconciles_after_restart() {
     assert_eq!(read(&workspace.join("modify.txt")), "after");
     git(&workspace, &["reset", "--soft", &captured_head]);
     write(&workspace.join("modify.txt"), "later human edit");
-    for route in [&path, &format!("/api/session/{session}/undo/preview")] {
-        let (status, response) = request(
-            address,
-            "POST",
-            route,
-            if route.ends_with("/preview") {
-                "{}"
-            } else {
-                &body
-            },
-        );
-        assert_eq!(
-            status, 409,
-            "undo must refuse a later human edit before any restore"
-        );
-        let refusal: serde_json::Value = serde_json::from_slice(&response)
-            .unwrap_or_else(|error| panic!("undo conflict is not JSON: {error}"));
-        let message = refusal["message"]
-            .as_str()
-            .unwrap_or_else(|| panic!("undo conflict has no message: {refusal}"));
-        assert!(message.contains("files changed"), "{refusal}");
-        assert!(message.contains("Inspect your edits"), "{refusal}");
-    }
+    assert_later_edit_refused(address, &session, &body);
     assert_eq!(read(&workspace.join("modify.txt")), "later human edit");
     assert!(
         workspace.join("created.txt").exists(),
@@ -230,45 +265,16 @@ fn pu_native_file_undo_preserves_human_edits_and_reconciles_after_restart() {
     write(&workspace.join("modify.txt"), "after");
     let receipt = json(address, "POST", &path, &body);
     assert_eq!(receipt["data"]["status"], "applied");
-    assert_eq!(read(&workspace.join("modify.txt")), "before");
-    assert_eq!(read(&workspace.join("delete.txt")), "deleted bytes");
-    assert_eq!(read(&workspace.join("move.txt")), "moved bytes");
-    assert!(!workspace.join("created.txt").exists());
-    assert!(!workspace.join("moved.txt").exists());
-    assert_eq!(read(&workspace.join("human.txt")), "unrelated human data");
+    assert_restored(&workspace);
     assert_eq!(
         history(address, &session),
         before_history,
         "file undo changed conversation history"
     );
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            fs::metadata(workspace.join("modify.txt"))
-                .unwrap_or_else(|error| panic!("restored metadata: {error}"))
-                .permissions()
-                .mode()
-                & 0o777,
-            0o640
-        );
-    }
+    assert_restored_mode(&workspace);
     write(&workspace.join("modify.txt"), "human edit after undo");
-    // Conversation rewind hides the original prompt, while the independent
-    // patch receipt and completed restore remain physical history.
-    let cut = json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/rewind/preview"),
-        r#"{"prompts":1}"#,
-    );
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/rewind"),
-        &serde_json::json!({"messageID":cut["data"]["messageID"],"tip":cut["data"]["tip"]})
-            .to_string(),
-    );
+    rewind_one_prompt(address, &session);
     assert_eq!(read(&workspace.join("modify.txt")), "human edit after undo");
     before_history = history(address, &session);
     child.stop_after_witness(&service);

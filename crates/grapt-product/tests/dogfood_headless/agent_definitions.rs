@@ -303,13 +303,44 @@ fn a_terminal_role_cannot_rewrite_its_tool_authority_before_or_after_restart(
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn an_ordinary_session_runs_a_claude_markdown_agent_as_loaded(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
     let root = root("claude-markdown-agent");
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
     prepare(&root, 120_000);
+    write_claude_agents(&root)?;
+    let provider = ProviderFixture::start(vec![Script::Success]);
+    let mut service = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut service);
+    assert_claude_roster(address, &root)?;
+    let session = create(address);
+    assert_eq!(
+        request(
+            address,
+            "POST",
+            &format!("/api/session/{session}/agent"),
+            r#"{"agent":"claude-helper"}"#
+        )
+        .0,
+        204
+    );
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"text":"Report on the workspace"}"#,
+    );
+    permission_residuals::wait_session_idle(address, &session);
+    let bodies = locked(&provider.bodies);
+    assert_helper_request(&serde_json::from_str(&bodies[0])?)?;
+    drop(bodies);
+    service.stop_after_witness(&root);
+    Ok(())
+}
+
+/// Project, user and built-in-shadowing Claude agent definitions.
+fn write_claude_agents(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(root.join(".claude/agents"))?;
     fs::write(
         root.join(".claude/agents/claude-helper.md"),
@@ -336,9 +367,15 @@ fn an_ordinary_session_runs_a_claude_markdown_agent_as_loaded(
         root.join("home/.claude/agents/user-helper.md"),
         "---\nname: user-helper\ndescription: User Claude helper\nmodel: inherit\n---\nUSER HELPER BODY\n",
     )?;
-    let provider = ProviderFixture::start(vec![Script::Success]);
-    let mut service = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut service);
+    Ok(())
+}
+
+/// The roster lists each Claude agent with its source, and ours shadows the
+/// built-in of the same name.
+fn assert_claude_roster(
+    address: SocketAddr,
+    root: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
     let inventory = json(address, "GET", "/api/agent", "");
     let home = root.join("home");
     let home_inventory = json(
@@ -376,26 +413,12 @@ fn an_ordinary_session_runs_a_claude_markdown_agent_as_loaded(
         row("worker")["system"],
         "Complete the assigned work; preserve unrelated edits by other workers."
     );
-    let session = create(address);
-    assert_eq!(
-        request(
-            address,
-            "POST",
-            &format!("/api/session/{session}/agent"),
-            r#"{"agent":"claude-helper"}"#
-        )
-        .0,
-        204
-    );
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        r#"{"text":"Report on the workspace"}"#,
-    );
-    permission_residuals::wait_session_idle(address, &session);
-    let bodies = locked(&provider.bodies);
-    let request = serde_json::from_str::<serde_json::Value>(&bodies[0])?;
+    Ok(())
+}
+
+/// The helper's request inherits the Session model, carries its system text,
+/// and has no shell under its read-only ceiling.
+fn assert_helper_request(request: &serde_json::Value) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(
         request["model"], "gpt-live",
         "the sonnet alias inherits the session model, it does not route"
@@ -417,8 +440,6 @@ fn an_ordinary_session_runs_a_claude_markdown_agent_as_loaded(
             .any(|tool| tool["name"] == "exec_command"),
         "the read-only ceiling must exclude the shell"
     );
-    drop(bodies);
-    service.stop_after_witness(&root);
     Ok(())
 }
 
