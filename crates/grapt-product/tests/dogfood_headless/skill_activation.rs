@@ -355,7 +355,6 @@ fn skd_a_malformed_skill_catalog_is_reported_not_offered_as_empty() {
 /// project), while ordinary reads stay inside the project and a skill file
 /// path cannot climb out of its skill.
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn skd_installed_skill_files_reach_the_next_request_through_the_skill() {
     let _journey = process_journey_custody();
     let root = root("skd-skill-files");
@@ -448,6 +447,12 @@ fn skd_installed_skill_files_reach_the_next_request_through_the_skill() {
     }
     permission_residuals::wait_session_idle(address, &session);
 
+    assert_skill_assets_reach_provider(&provider);
+    service.stop_after_witness(&root);
+    fs::remove_dir_all(&outside).unwrap_or_else(|error| panic!("outside cleanup: {error}"));
+}
+
+fn assert_skill_assets_reach_provider(provider: &ProviderFixture) {
     let bodies = locked(&provider.bodies).clone();
     assert_eq!(bodies.len(), 7, "the skill-file request sequence changed");
     assert!(
@@ -480,6 +485,4 @@ fn skd_installed_skill_files_reach_the_next_request_through_the_skill() {
         bodies[6].contains("tool path resolves outside the project root"),
         "ordinary reads keep workspace containment"
     );
-    service.stop_after_witness(&root);
-    fs::remove_dir_all(&outside).unwrap_or_else(|error| panic!("outside cleanup: {error}"));
 }

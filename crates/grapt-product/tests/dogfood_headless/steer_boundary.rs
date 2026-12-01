@@ -31,7 +31,6 @@ fn message_text(value: &serde_json::Value) -> String {
     }
 }
 
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 fn steer_during_approval(label: &str, anthropic: bool) {
     let _journey = process_journey_custody();
     let root = root(&format!("steer-approval-{label}"));
@@ -84,6 +83,47 @@ fn steer_during_approval(label: &str, anthropic: bool) {
         &format!("/api/session/{session}/prompt"),
         &serde_json::json!({"id":"msg_steer_probe","text":"run the probe command","delivery":"queue","resume":true}).to_string(),
     );
+    admit_steer_during_tool_approval(&root, call, &provider, address, &session);
+
+    assert_steer_provider_requests(anthropic, call, &provider);
+
+    let db = rusqlite::Connection::open_with_flags(
+        root.join("database.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap_or_else(|error| panic!("steer boundary store: {error}"));
+    let promoted: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM event
+             WHERE aggregate_family = 'session' AND aggregate_id = ?1
+               AND type = 'session.input.promoted.1'
+               AND json_extract(data, '$.inputID') = ?2",
+            (session.as_str(), "msg_steer_mid_approval"),
+            |row| row.get(0),
+        )
+        .unwrap_or_else(|error| panic!("steer promotion count: {error}"));
+    assert_eq!(promoted, 1, "the steer promotes exactly once");
+    let pending: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM session_pending WHERE session_id = ?1 AND id = ?2",
+            (session.as_str(), "msg_steer_mid_approval"),
+            |row| row.get(0),
+        )
+        .unwrap_or_else(|error| panic!("steer pending count: {error}"));
+    assert_eq!(pending, 0, "the admitted steer leaves no pending input");
+
+    drop(child);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    process_fixture::cleanup(&root);
+}
+
+fn admit_steer_during_tool_approval(
+    root: &Path,
+    call: &str,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session: &str,
+) {
     // The steer joins only while the tool's ask is genuinely pending: a
     // steer sent after approval would be a later boundary, not this one.
     let asked = permission_residuals::wait_until(
@@ -119,10 +159,12 @@ fn steer_during_approval(label: &str, anthropic: bool) {
         &format!("/api/session/{session}/prompt"),
         &serde_json::json!({"id":"msg_steer_mid_approval","text":STEER,"delivery":"steer","resume":true}).to_string(),
     );
-    compaction_continuity::approve(address, &session, call);
-    permission_residuals::wait_session_idle(address, &session);
-    manual_compaction::assert_carried(&root, "msg_steer_probe", "session.execution.succeeded.1");
+    compaction_continuity::approve(address, session, call);
+    permission_residuals::wait_session_idle(address, session);
+    manual_compaction::assert_carried(root, "msg_steer_probe", "session.execution.succeeded.1");
+}
 
+fn assert_steer_provider_requests(anthropic: bool, call: &str, provider: &ProviderFixture) {
     let bodies = locked(&provider.bodies).clone();
     assert_eq!(
         bodies.len(),
@@ -189,33 +231,4 @@ fn steer_during_approval(label: &str, anthropic: bool) {
             "the steer must sit after the tool exchange: {next}"
         );
     }
-
-    let db = rusqlite::Connection::open_with_flags(
-        root.join("database.sqlite3"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap_or_else(|error| panic!("steer boundary store: {error}"));
-    let promoted: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM event
-             WHERE aggregate_family = 'session' AND aggregate_id = ?1
-               AND type = 'session.input.promoted.1'
-               AND json_extract(data, '$.inputID') = ?2",
-            (session.as_str(), "msg_steer_mid_approval"),
-            |row| row.get(0),
-        )
-        .unwrap_or_else(|error| panic!("steer promotion count: {error}"));
-    assert_eq!(promoted, 1, "the steer promotes exactly once");
-    let pending: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM session_pending WHERE session_id = ?1 AND id = ?2",
-            (session.as_str(), "msg_steer_mid_approval"),
-            |row| row.get(0),
-        )
-        .unwrap_or_else(|error| panic!("steer pending count: {error}"));
-    assert_eq!(pending, 0, "the admitted steer leaves no pending input");
-
-    drop(child);
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
-    process_fixture::cleanup(&root);
 }

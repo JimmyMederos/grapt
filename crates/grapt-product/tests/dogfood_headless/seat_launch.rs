@@ -64,8 +64,6 @@ fn run(root: &Path) -> super::cli_continuity::CliRun {
 }
 
 #[test]
-#[cfg_attr(not(windows), expect(clippy::cognitive_complexity, reason = "legacy"))]
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 fn shipped_seat_provision_packet_and_restart_keep_failures_before_provider() {
     let _journey = process_journey_custody();
     for mode in ["ready", "seat-required-reads", "packet-bad-ack", "corrupt"] {
@@ -91,19 +89,7 @@ fn shipped_seat_provision_packet_and_restart_keep_failures_before_provider() {
         } else {
             vec![]
         });
-        let stopped = provision_command(&root, &pointer)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap_or_else(|error| panic!("stopped service probe: {error}"));
-        assert!(
-            !stopped.status.success(),
-            "provision silently started a missing service"
-        );
-        let diagnostic = String::from_utf8_lossy(&stopped.stderr);
-        assert!(
-            diagnostic.contains("unavailable")
-                && diagnostic.contains("start the configured service")
-        );
+        assert_provision_requires_service(&root, &pointer);
         let mut child = spawn(&root, provider.address);
         let address = await_ready(&root, &mut child);
         let provisioned = provision(&root, &pointer);
@@ -124,89 +110,131 @@ fn shipped_seat_provision_packet_and_restart_keep_failures_before_provider() {
         );
         assert!(entries.to_string().contains("stateengine-packet"));
         assert!(!entries.to_string().contains("NATIVE_FIXTURE_CAPABILITY"));
-        if successful {
-            let mut changed = pointer.clone();
-            changed["sha256"] = serde_json::json!("0".repeat(64));
-            let duplicate = provision(&root, &changed);
-            assert!(
-                !duplicate.status.success(),
-                "duplicate launch adopted a Session"
-            );
-            assert!(String::from_utf8_lossy(&duplicate.stderr).contains("already claimed"));
-            assert_eq!(
-                json(
-                    address,
-                    "GET",
-                    &format!("/api/session/{SESSION}/instructions/entries"),
-                    ""
-                ),
-                entries,
-                "duplicate launch changed the existing binding"
-            );
-            assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
-        }
+        assert_provisioned_session_can_be_selected(
+            successful, &root, pointer, &provider, address, entries,
+        );
         let first = run(&root);
-        if successful {
-            assert_eq!(first.code, Some(0), "seat run: {}", first.stderr);
-            fs::remove_file(&path).unwrap_or_else(|error| panic!("packet removal: {error}"));
-            let second = run(&root);
-            assert_eq!(
-                second.code,
-                Some(0),
-                "cached packet reread: {}",
-                second.stderr
-            );
-            assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
-            let bodies = provider
-                .bodies
-                .lock()
-                .unwrap_or_else(|_| panic!("request evidence poisoned"));
-            assert_eq!(bodies.len(), 2);
-            for body in bodies.iter() {
-                assert!(body.contains("SEAT_PACKET_TASK"));
-                assert!(!body.contains("NATIVE_FIXTURE_CAPABILITY"));
-                assert!(!body.contains("NATIVE_FIXTURE_PRIVATE_CURSOR"));
-            }
-            drop(bodies);
-        } else {
-            assert_ne!(first.code, Some(0), "invalid packet admitted execution");
-            assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
-        }
+        assert_first_seat_run(successful, &root, path, &provider, first);
         child.stop_after_witness(&root);
         drop(child);
-        if successful {
-            let mut restarted = spawn(&root, provider.address);
-            let address = await_ready(&root, &mut restarted);
-            assert_ne!(
-                run(&root).code,
-                Some(0),
-                "restart retained a process capability"
-            );
-            let (status, _) = request(
-                address,
-                "PUT",
-                &format!("/api/session/{SESSION}/stateengine/capability"),
-                r#"{"capability":"NATIVE_FIXTURE_CAPABILITY"}"#,
-            );
-            assert_eq!(status, 204);
-            assert_ne!(
-                run(&root).code,
-                Some(0),
-                "rebind resurrected absent packet bytes"
-            );
-            assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
-            let history = json(
+        assert_seat_restart(successful, &root, &provider);
+        process_fixture::cleanup(&root);
+    }
+}
+
+fn assert_provision_requires_service(root: &Path, pointer: &serde_json::Value) {
+    let stopped = provision_command(root, pointer)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap_or_else(|error| panic!("stopped service probe: {error}"));
+    assert!(
+        !stopped.status.success(),
+        "provision silently started a missing service"
+    );
+    let diagnostic = String::from_utf8_lossy(&stopped.stderr);
+    assert!(
+        diagnostic.contains("unavailable") && diagnostic.contains("start the configured service")
+    );
+}
+
+fn assert_provisioned_session_can_be_selected(
+    successful: bool,
+    root: &Path,
+    pointer: serde_json::Value,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    entries: serde_json::Value,
+) {
+    if successful {
+        let mut changed = pointer.clone();
+        changed["sha256"] = serde_json::json!("0".repeat(64));
+        let duplicate = provision(root, &changed);
+        assert!(
+            !duplicate.status.success(),
+            "duplicate launch adopted a Session"
+        );
+        assert!(String::from_utf8_lossy(&duplicate.stderr).contains("already claimed"));
+        assert_eq!(
+            json(
                 address,
                 "GET",
-                &format!("/api/session/{SESSION}/message?order=asc&limit=50"),
-                "",
-            );
-            assert!(history.to_string().contains("launch packet is absent"));
-            assert!(!history.to_string().contains("NATIVE_FIXTURE_CAPABILITY"));
-            restarted.stop_after_witness(&root);
-            drop(restarted);
+                &format!("/api/session/{SESSION}/instructions/entries"),
+                ""
+            ),
+            entries,
+            "duplicate launch changed the existing binding"
+        );
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+fn assert_first_seat_run(
+    successful: bool,
+    root: &Path,
+    path: PathBuf,
+    provider: &ProviderFixture,
+    first: cli_continuity::CliRun,
+) {
+    if successful {
+        assert_eq!(first.code, Some(0), "seat run: {}", first.stderr);
+        fs::remove_file(&path).unwrap_or_else(|error| panic!("packet removal: {error}"));
+        let second = run(root);
+        assert_eq!(
+            second.code,
+            Some(0),
+            "cached packet reread: {}",
+            second.stderr
+        );
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+        let bodies = provider
+            .bodies
+            .lock()
+            .unwrap_or_else(|_| panic!("request evidence poisoned"));
+        assert_eq!(bodies.len(), 2);
+        for body in bodies.iter() {
+            assert!(body.contains("SEAT_PACKET_TASK"));
+            assert!(!body.contains("NATIVE_FIXTURE_CAPABILITY"));
+            assert!(!body.contains("NATIVE_FIXTURE_PRIVATE_CURSOR"));
         }
-        process_fixture::cleanup(&root);
+        drop(bodies);
+    } else {
+        assert_ne!(first.code, Some(0), "invalid packet admitted execution");
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+fn assert_seat_restart(successful: bool, root: &Path, provider: &ProviderFixture) {
+    if successful {
+        let mut restarted = spawn(root, provider.address);
+        let address = await_ready(root, &mut restarted);
+        assert_ne!(
+            run(root).code,
+            Some(0),
+            "restart retained a process capability"
+        );
+        let (status, _) = request(
+            address,
+            "PUT",
+            &format!("/api/session/{SESSION}/stateengine/capability"),
+            r#"{"capability":"NATIVE_FIXTURE_CAPABILITY"}"#,
+        );
+        assert_eq!(status, 204);
+        assert_ne!(
+            run(root).code,
+            Some(0),
+            "rebind resurrected absent packet bytes"
+        );
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+        let history = json(
+            address,
+            "GET",
+            &format!("/api/session/{SESSION}/message?order=asc&limit=50"),
+            "",
+        );
+        assert!(history.to_string().contains("launch packet is absent"));
+        assert!(!history.to_string().contains("NATIVE_FIXTURE_CAPABILITY"));
+        restarted.stop_after_witness(root);
+        drop(restarted);
     }
 }
 

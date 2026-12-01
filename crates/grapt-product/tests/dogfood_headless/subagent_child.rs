@@ -48,7 +48,6 @@ pub(crate) fn approve_the_subagent_ask(address: SocketAddr, session_id: &str) ->
 /// CHILD's own turn is answered, and the parent then finishes with the tool
 /// result in hand. The child really runs; its answer is not mocked.
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn a_subagent_tool_call_runs_a_real_child_and_returns_its_answer() {
     let _journey = process_journey_custody();
     let root = root("subagent-child");
@@ -106,6 +105,11 @@ fn a_subagent_tool_call_runs_a_real_child_and_returns_its_answer() {
     );
     permission_residuals::wait_session_idle(address, &session_id);
 
+    assert_child_and_parent_transcripts(address, session_id);
+    scenario.finish();
+}
+
+fn assert_child_and_parent_transcripts(address: SocketAddr, session_id: String) {
     // A CHILD SESSION EXISTS, AND IT RECORDS ITS PARENT. The tool did not
     // answer out of its own head: a real Session was minted, ran, and is
     // attributed to the Session that asked for it.
@@ -184,7 +188,6 @@ fn a_subagent_tool_call_runs_a_real_child_and_returns_its_answer() {
         failed.is_empty(),
         "sessions ended in a product-recorded execution failure: {failed:?}"
     );
-    scenario.finish();
 }
 
 /// The counterexample for the durable-terminal gate.
@@ -313,7 +316,6 @@ fn a_child_whose_own_turn_fails_does_not_answer_its_parent() {
 
 /// Direct child prompts steer its current work and remain usable after it ends.
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn a_running_subagent_accepts_a_direct_human_prompt() {
     let _journey = process_journey_custody();
     let root = root("subagent-child-human");
@@ -364,6 +366,59 @@ fn a_running_subagent_accepts_a_direct_human_prompt() {
     );
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
     wait_calls(&provider.calls, 1);
+    let child = admit_child_during_preparation(root, address, &parent);
+    let prompt_path =
+        assert_child_prompt_admission_and_refusals(entered, release, &provider, address, &child);
+    permission_residuals::wait_session_idle(address, &parent);
+    permission_residuals::wait_session_idle(address, &child);
+    let parent_path = format!("/api/session/{parent}/message");
+    let parent_history = json(address, "GET", &parent_path, "");
+    assert!(
+        parent_history
+            .to_string()
+            .contains("The child followed the human direction."),
+        "{parent_history}"
+    );
+    assert!(
+        !parent_history
+            .to_string()
+            .contains("The busy queued answer belongs only to the child."),
+        "{parent_history}"
+    );
+    let child_history = json(address, "GET", &format!("/api/session/{child}/message"), "");
+    assert!(
+        child_history
+            .to_string()
+            .contains("The busy queued answer belongs only to the child."),
+        "{child_history}"
+    );
+    assert!(locked(&provider.bodies)
+        .iter()
+        .any(|body| body.contains("Follow the human direction instead.")));
+    let (status, body) = request(
+        address,
+        "POST",
+        &prompt_path,
+        r#"{"text":"Now answer an independent followup.","resume":true}"#,
+    );
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    permission_residuals::wait_session_idle(address, &child);
+    let history = json(address, "GET", &format!("/api/session/{child}/message"), "");
+    assert!(
+        history
+            .to_string()
+            .contains("An independent child followup."),
+        "{history}"
+    );
+    assert_eq!(
+        json(address, "GET", &parent_path, ""),
+        parent_history,
+        "a later child execution must not replace the original tool answer"
+    );
+    scenario.finish();
+}
+
+fn admit_child_during_preparation(root: PathBuf, address: SocketAddr, parent: &str) -> String {
     let marker = root.join("child-preparing");
     let path = root.join("grapt.jsonc");
     let mut config: serde_json::Value =
@@ -376,7 +431,7 @@ fn a_running_subagent_accepts_a_direct_human_prompt() {
         "timeout":{"startup":5_000,"catalog":1_000}
     }});
     fs::write(&path, config.to_string()).unwrap_or_else(|error| panic!("{error}"));
-    approve_the_subagent_ask(address, &parent);
+    approve_the_subagent_ask(address, parent);
     let child = PollDeadline::new()
         .poll(Duration::from_millis(10), || {
             let sessions = json(address, "GET", "/api/session", "");
@@ -387,13 +442,23 @@ fn a_running_subagent_accepts_a_direct_human_prompt() {
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .find(|row| row["parentID"].as_str() == Some(parent.as_str()))
+                        .find(|row| row["parentID"].as_str() == Some(parent))
                         .and_then(|row| row["id"].as_str())
                         .map(str::to_owned)
                 })
                 .flatten()
         })
         .unwrap_or_else(|| panic!("child never reached MCP preparation"));
+    child
+}
+
+fn assert_child_prompt_admission_and_refusals(
+    entered: Arc<terminal_coordination::Phase>,
+    release: Arc<terminal_coordination::Phase>,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    child: &str,
+) -> String {
     let prompt_path = format!("/api/session/{child}/prompt");
     let (early_status, early_body) = request(
         address,
@@ -442,51 +507,5 @@ fn a_running_subagent_accepts_a_direct_human_prompt() {
         "{}",
         String::from_utf8_lossy(&queued_body)
     );
-    permission_residuals::wait_session_idle(address, &parent);
-    permission_residuals::wait_session_idle(address, &child);
-    let parent_path = format!("/api/session/{parent}/message");
-    let parent_history = json(address, "GET", &parent_path, "");
-    assert!(
-        parent_history
-            .to_string()
-            .contains("The child followed the human direction."),
-        "{parent_history}"
-    );
-    assert!(
-        !parent_history
-            .to_string()
-            .contains("The busy queued answer belongs only to the child."),
-        "{parent_history}"
-    );
-    let child_history = json(address, "GET", &format!("/api/session/{child}/message"), "");
-    assert!(
-        child_history
-            .to_string()
-            .contains("The busy queued answer belongs only to the child."),
-        "{child_history}"
-    );
-    assert!(locked(&provider.bodies)
-        .iter()
-        .any(|body| body.contains("Follow the human direction instead.")));
-    let (status, body) = request(
-        address,
-        "POST",
-        &prompt_path,
-        r#"{"text":"Now answer an independent followup.","resume":true}"#,
-    );
-    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
-    permission_residuals::wait_session_idle(address, &child);
-    let history = json(address, "GET", &format!("/api/session/{child}/message"), "");
-    assert!(
-        history
-            .to_string()
-            .contains("An independent child followup."),
-        "{history}"
-    );
-    assert_eq!(
-        json(address, "GET", &parent_path, ""),
-        parent_history,
-        "a later child execution must not replace the original tool answer"
-    );
-    scenario.finish();
+    prompt_path
 }

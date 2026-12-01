@@ -95,8 +95,6 @@ fn reopen(root: &Path, session: &str) -> Result<(), Box<dyn std::error::Error>> 
     Ok(())
 }
 
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn journey(cut: Cut, label: &str) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
     let root = root(label);
@@ -125,11 +123,45 @@ fn journey(cut: Cut, label: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut service = spawn(&root, provider.address);
     let mut address = await_ready(&root, &mut service);
     let session = create(address);
+    let history_path = start_and_hold_compaction(&root, entered, &provider, address, &session)?;
+
+    let admitted = admit_queued_input(&root, &provider, address, &session)?;
+
+    settle_compaction_at_cut(
+        cut,
+        &root,
+        (&release, &disconnect),
+        &provider,
+        (&mut service, &mut address),
+        &session,
+        admitted,
+    )?;
+    let expected_counts = assert_drained_queue(cut, &root, &provider, address, &session)?;
+    assert_retry_does_not_repeat_queue(
+        cut,
+        &root,
+        &provider,
+        address,
+        session,
+        history_path,
+        expected_counts,
+    )?;
+    service.stop_after_witness(&root);
+    Ok(())
+}
+
+fn start_and_hold_compaction(
+    root: &Path,
+    entered: Arc<terminal_coordination::Phase>,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
     for index in 0..SEEDS {
         let id = format!("msg_rel19_seed_{index}");
-        prompt(address, &session, &id, &format!("complete seed {index}"));
-        manual_compaction::assert_carried(&root, &id, "session.execution.succeeded.1");
-        permission_residuals::wait_session_idle(address, &session);
+        prompt(address, session, &id, &format!("complete seed {index}"));
+        manual_compaction::assert_carried(root, &id, "session.execution.succeeded.1");
+        permission_residuals::wait_session_idle(address, session);
     }
     let history_path = format!("/api/session/{session}/message");
     let history = json(address, "GET", &history_path, "");
@@ -141,7 +173,7 @@ fn journey(cut: Cut, label: &str) -> Result<(), Box<dyn std::error::Error>> {
         50
     );
     assert_eq!(
-        events(&root, &session, "session.assistant-message.opened.2")?,
+        events(root, session, "session.assistant-message.opened.2")?,
         SEEDS as i64
     );
     json(
@@ -152,36 +184,51 @@ fn journey(cut: Cut, label: &str) -> Result<(), Box<dyn std::error::Error>> {
     );
     prompt(
         address,
-        &session,
+        session,
         ACTIVE,
         "compact this long session, then finish",
     );
     entered.wait("queued-input summary arrival", &provider.stop)?;
     assert!(locked(&provider.bodies)[SEEDS].contains(SUMMARY));
+    Ok(history_path)
+}
 
-    let first = prompt(address, &session, QUEUED, MARKER);
-    let retry = prompt(address, &session, QUEUED, MARKER);
+fn admit_queued_input(
+    root: &Path,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session: &str,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    let first = prompt(address, session, QUEUED, MARKER);
+    let retry = prompt(address, session, QUEUED, MARKER);
     let admitted = first["data"]["admittedSeq"]
         .as_u64()
         .ok_or("queued admission sequence absent")?;
     assert_eq!(retry["data"]["admittedSeq"].as_u64(), Some(admitted));
-    assert_eq!(pending(&root, &session)?, 1);
-    assert_eq!(
-        input_events(&root, &session, "session.input.admitted.1")?,
-        1
-    );
-    assert_eq!(
-        input_events(&root, &session, "session.input.promoted.1")?,
-        0
-    );
-    reopen(&root, &session)?;
+    assert_eq!(pending(root, session)?, 1);
+    assert_eq!(input_events(root, session, "session.input.admitted.1")?, 1);
+    assert_eq!(input_events(root, session, "session.input.promoted.1")?, 0);
+    reopen(root, session)?;
     assert_eq!(provider.calls.load(Ordering::SeqCst), SEEDS + 1);
+    Ok(admitted)
+}
 
+fn settle_compaction_at_cut(
+    cut: Cut,
+    root: &Path,
+    compaction: (&terminal_coordination::Phase, &AtomicBool),
+    provider: &ProviderFixture,
+    running_service: (&mut process_fixture::ManagedChild, &mut SocketAddr),
+    session: &str,
+    admitted: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (release, disconnect) = compaction;
+    let (service, address) = running_service;
     match cut {
         Cut::Complete => release.release(),
         Cut::Cancel => {
             let interrupted = request(
-                address,
+                *address,
                 "POST",
                 &format!("/api/session/{session}/interrupt"),
                 "{}",
@@ -189,11 +236,11 @@ fn journey(cut: Cut, label: &str) -> Result<(), Box<dyn std::error::Error>> {
             disconnect.store(true, Ordering::SeqCst);
             release.release();
             assert_eq!(interrupted.0, 204);
-            manual_compaction::assert_carried(&root, ACTIVE, "session.execution.interrupted.1");
-            permission_residuals::wait_session_idle(address, &session);
+            manual_compaction::assert_carried(root, ACTIVE, "session.execution.interrupted.1");
+            permission_residuals::wait_session_idle(*address, session);
         }
         Cut::ProcessLoss => {
-            service.stop_after_witness(&root);
+            service.stop_after_witness(root);
             disconnect.store(true, Ordering::SeqCst);
             release.release();
             // Model the service manager's stale-registration cleanup, as the
@@ -209,15 +256,15 @@ fn journey(cut: Cut, label: &str) -> Result<(), Box<dyn std::error::Error>> {
                     fs::remove_file(path)?;
                 }
             }
-            service = spawn(&root, provider.address);
-            address = await_ready(&root, &mut service);
+            *service = spawn(root, provider.address);
+            *address = await_ready(root, service);
             assert_eq!(
-                events(&root, &session, "session.step.failed.2")?,
+                events(root, session, "session.step.failed.2")?,
                 1,
                 "startup did not settle the interrupted physical attempt"
             );
             assert!(
-                json(address, "GET", "/api/session/active", "")["data"][&session].is_null(),
+                json(*address, "GET", "/api/session/active", "")["data"][&session].is_null(),
                 "restart resurrected a dead execution as active"
             );
         }
@@ -225,15 +272,22 @@ fn journey(cut: Cut, label: &str) -> Result<(), Box<dyn std::error::Error>> {
     if !matches!(cut, Cut::Complete) {
         // Interrupt stops the drain; reconnect alone must not execute pending
         // work. Retrying its stable identity explicitly resumes that same input.
-        assert_eq!(pending(&root, &session)?, 1);
-        assert_eq!(
-            input_events(&root, &session, "session.input.promoted.1")?,
-            0
-        );
-        reopen(&root, &session)?;
-        let resumed = prompt(address, &session, QUEUED, MARKER);
+        assert_eq!(pending(root, session)?, 1);
+        assert_eq!(input_events(root, session, "session.input.promoted.1")?, 0);
+        reopen(root, session)?;
+        let resumed = prompt(*address, session, QUEUED, MARKER);
         assert_eq!(resumed["data"]["admittedSeq"].as_u64(), Some(admitted));
     }
+    Ok(())
+}
+
+fn assert_drained_queue(
+    cut: Cut,
+    root: &Path,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session: &str,
+) -> Result<(usize, usize), Box<dyn std::error::Error>> {
     // A live drain owns one execution across queued inputs. A stable retry
     // after cancellation or restart opens a new drain of its own.
     let carrying = if matches!(cut, Cut::Complete) {
@@ -241,26 +295,20 @@ fn journey(cut: Cut, label: &str) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         QUEUED
     };
-    manual_compaction::assert_carried(&root, carrying, "session.execution.succeeded.1");
-    permission_residuals::wait_session_idle(address, &session);
+    manual_compaction::assert_carried(root, carrying, "session.execution.succeeded.1");
+    permission_residuals::wait_session_idle(address, session);
     let expected_calls = SEEDS + 2 + usize::from(!matches!(cut, Cut::Cancel));
     let expected_executions = SEEDS + 1 + usize::from(!matches!(cut, Cut::Complete));
     assert_eq!(provider.calls.load(Ordering::SeqCst), expected_calls);
-    assert_eq!(pending(&root, &session)?, 0);
+    assert_eq!(pending(root, session)?, 0);
+    assert_eq!(input_events(root, session, "session.input.admitted.1")?, 1);
+    assert_eq!(input_events(root, session, "session.input.promoted.1")?, 1);
     assert_eq!(
-        input_events(&root, &session, "session.input.admitted.1")?,
-        1
-    );
-    assert_eq!(
-        input_events(&root, &session, "session.input.promoted.1")?,
-        1
-    );
-    assert_eq!(
-        events(&root, &session, "session.execution.started.1")?,
+        events(root, session, "session.execution.started.1")?,
         expected_executions as i64
     );
     assert_eq!(
-        events(&root, &session, "session.compaction.ended.2")?,
+        events(root, session, "session.compaction.ended.2")?,
         i64::from(!matches!(cut, Cut::Cancel))
     );
     let bodies = locked(&provider.bodies);
@@ -289,9 +337,22 @@ fn journey(cut: Cut, label: &str) -> Result<(), Box<dyn std::error::Error>> {
         1
     );
     drop(bodies);
+    Ok((expected_calls, expected_executions))
+}
+
+fn assert_retry_does_not_repeat_queue(
+    cut: Cut,
+    root: &Path,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session: String,
+    history_path: String,
+    expected_counts: (usize, usize),
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (expected_calls, expected_executions) = expected_counts;
     let before = json(address, "GET", &history_path, "");
     assert!(before.to_string().contains(ANSWER));
-    reopen(&root, &session)?;
+    reopen(root, &session)?;
     prompt(address, &session, QUEUED, MARKER);
     permission_residuals::wait_session_idle(address, &session);
     assert_eq!(
@@ -300,20 +361,19 @@ fn journey(cut: Cut, label: &str) -> Result<(), Box<dyn std::error::Error>> {
         "reconnect or completed-input retry executed twice"
     );
     assert_eq!(
-        events(&root, &session, "session.execution.started.1")?,
+        events(root, &session, "session.execution.started.1")?,
         expected_executions as i64,
         "completed-input retry opened another execution"
     );
-    let terminals = events(&root, &session, "session.execution.succeeded.1")?
-        + events(&root, &session, "session.execution.interrupted.1")?
-        + events(&root, &session, "session.execution.failed.1")?;
+    let terminals = events(root, &session, "session.execution.succeeded.1")?
+        + events(root, &session, "session.execution.interrupted.1")?
+        + events(root, &session, "session.execution.failed.1")?;
     assert_eq!(
         terminals,
         (expected_executions - usize::from(matches!(cut, Cut::ProcessLoss))) as i64,
         "a live drain was lost or settled twice; process loss settles its Step on startup"
     );
     assert_eq!(json(address, "GET", &history_path, ""), before);
-    service.stop_after_witness(&root);
     Ok(())
 }
 

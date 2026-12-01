@@ -2,7 +2,6 @@
 use super::*;
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn rel14_long_write_stdin_poll_completes_without_killing_the_execution(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
@@ -47,6 +46,33 @@ fn rel14_long_write_stdin_poll_completes_without_killing_the_execution(
     let operation = started["session_id"]
         .as_str()
         .ok_or("terminal handle absent")?;
+    assert_long_empty_poll_keeps_terminal_running(&root, &provider, address, &session, operation)?;
+    let finished: serde_json::Value = serde_json::from_str(&tool(
+        &root,
+        &provider,
+        address,
+        &session,
+        "call_rel14_finish",
+        "write_stdin",
+        serde_json::json!({"session_id":operation,"chars":"finish\n","yield_time_ms":5000}),
+    )?)?;
+    assert_eq!(finished["exit_code"], 0);
+    assert_eq!(finished["done"], true);
+    assert_eq!(finished["cleanup"], "complete");
+    assert_eq!(finished["output"], "grapt-rel14:finish");
+    service.stop_after_witness(&root);
+    drop(service);
+    process_fixture::cleanup(&root);
+    Ok(())
+}
+
+fn assert_long_empty_poll_keeps_terminal_running(
+    root: &Path,
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session: &str,
+    operation: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let window = grapt_runtime::StepPolicy::ruled_default()?.no_progress_timeout();
     let yield_ms = u64::try_from(window.as_millis())?
         .checked_add(5_000)
@@ -76,14 +102,14 @@ fn rel14_long_write_stdin_poll_completes_without_killing_the_execution(
             !active["data"]
                 .as_object()
                 .unwrap_or_else(|| panic!("active execution response is not an object"))
-                .contains_key(&session)
+                .contains_key(session)
         },
     );
     assert!(
         ended.is_some(),
         "long poll did not settle within its own bound"
     );
-    manual_compaction::assert_carried(&root, input, "session.execution.succeeded.1");
+    manual_compaction::assert_carried(root, input, "session.execution.succeeded.1");
     assert!(
         began.elapsed() >= window,
         "the fixture did not cross the provider watchdog window"
@@ -110,21 +136,5 @@ fn rel14_long_write_stdin_poll_completes_without_killing_the_execution(
     assert_eq!(output["done"], false);
     assert_eq!(output["status"], "running");
     assert_eq!(output["output"], "");
-    let finished: serde_json::Value = serde_json::from_str(&tool(
-        &root,
-        &provider,
-        address,
-        &session,
-        "call_rel14_finish",
-        "write_stdin",
-        serde_json::json!({"session_id":operation,"chars":"finish\n","yield_time_ms":5000}),
-    )?)?;
-    assert_eq!(finished["exit_code"], 0);
-    assert_eq!(finished["done"], true);
-    assert_eq!(finished["cleanup"], "complete");
-    assert_eq!(finished["output"], "grapt-rel14:finish");
-    service.stop_after_witness(&root);
-    drop(service);
-    process_fixture::cleanup(&root);
     Ok(())
 }

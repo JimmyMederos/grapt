@@ -21,7 +21,6 @@ use super::*;
 /// mid-run at the moment the parent is interrupted; the release afterwards lets
 /// the fixture finish rather than leaving the assertion to a timeout.
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn interrupting_a_parent_cancels_the_child_it_is_waiting_on() {
     let _journey = process_journey_custody();
     let root = root("subagent-child-interrupt");
@@ -62,6 +61,28 @@ fn interrupting_a_parent_cancels_the_child_it_is_waiting_on() {
 
     approve_the_subagent_ask(address, &session_id);
 
+    let child_id =
+        cancel_parent_while_child_is_held(child_entered, release_child, address, &session_id);
+
+    let _ = prompt
+        .join()
+        .unwrap_or_else(|_| panic!("the subagent prompt thread panicked"));
+    permission_residuals::wait_session_idle(address, &session_id);
+    permission_residuals::wait_session_idle(address, &child_id);
+
+    assert_interrupted_child_and_parent_history(address, session_id, child_id);
+
+    assert_live_cancelled_operation(&root, child);
+
+    assert_restart_preserves_cancelled_operation(root, &provider);
+}
+
+fn cancel_parent_while_child_is_held(
+    child_entered: Arc<Barrier>,
+    release_child: Arc<Barrier>,
+    address: SocketAddr,
+    session_id: &str,
+) -> String {
     // THE CHILD IS NOW GENUINELY RUNNING: its own provider request has arrived
     // and is being held. Interrupting before this point would prove nothing
     // about a running child.
@@ -71,10 +92,10 @@ fn interrupting_a_parent_cancels_the_child_it_is_waiting_on() {
         .as_object()
         .unwrap_or_else(|| panic!("active projection was not an object: {active}"))
         .keys()
-        .find(|id| *id != &session_id)
+        .find(|id| *id != session_id)
         .unwrap_or_else(|| panic!("the child is not active while its turn is held: {active}"))
         .to_owned();
-    let execution = active["data"][&session_id]["executionID"]
+    let execution = active["data"][session_id]["executionID"]
         .as_str()
         .unwrap_or_else(|| panic!("the parent has no active execution: {active}"))
         .to_owned();
@@ -104,13 +125,14 @@ fn interrupting_a_parent_cancels_the_child_it_is_waiting_on() {
         cancelled,
         "the interrupted parent left its child running: {active_now}"
     );
+    child_id
+}
 
-    let _ = prompt
-        .join()
-        .unwrap_or_else(|_| panic!("the subagent prompt thread panicked"));
-    permission_residuals::wait_session_idle(address, &session_id);
-    permission_residuals::wait_session_idle(address, &child_id);
-
+fn assert_interrupted_child_and_parent_history(
+    address: SocketAddr,
+    session_id: String,
+    child_id: String,
+) {
     // THE CHILD'S OWN STEP DID NOT SUCCEED. Its provider turn was released
     // after the cancellation, so a child that had merely been left alone would
     // have finished and committed that text as an ordinary answer.
@@ -158,7 +180,9 @@ fn interrupting_a_parent_cancels_the_child_it_is_waiting_on() {
         call["state"]["status"], "error",
         "an interrupted subagent call must not report a result: {call}"
     );
+}
 
+fn assert_live_cancelled_operation(root: &Path, mut child: process_fixture::ManagedChild) {
     // AND THE OPERATION ROW SAYS SO, WHILE THIS RUNTIME IS STILL THE LIVE ONE.
     //
     // Review blocker B1, and the half I had missed. The settlement sits after the
@@ -202,7 +226,9 @@ fn interrupting_a_parent_cancels_the_child_it_is_waiting_on() {
         .unwrap_or_else(|error| panic!("interrupt inspection count failed: {error}"));
     assert_eq!(rows, 1, "one call admitted one operation, settled once");
     drop(store);
+}
 
+fn assert_restart_preserves_cancelled_operation(root: PathBuf, provider: &ProviderFixture) {
     // AND A LATER RUNTIME LEAVES IT ALONE. The settlement and the drop guard
     // can both fire for one operation, and startup recovery runs over every
     // row it finds — so the question a reader actually has is whether any of
@@ -255,7 +281,6 @@ fn interrupting_a_parent_cancels_the_child_it_is_waiting_on() {
 /// the child is the admission that finds nothing left. Nothing here lowers a
 /// bound to make the refusal appear.
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn a_child_that_cannot_be_admitted_fails_the_call_instead_of_waiting() {
     let _journey = process_journey_custody();
     const HELD: usize = 63;
@@ -297,6 +322,50 @@ fn a_child_that_cannot_be_admitted_fails_the_call_instead_of_waiting() {
     // Finish durable session creation before the first provider hold starts.
     let sessions: Vec<_> = (0..HELD).map(|_| create(address)).collect();
     let session_id = create(address);
+    fill_child_execution_capacity(entered, address, &sessions);
+
+    let prompt_path = format!("/api/session/{session_id}/prompt");
+    let prompt_address = address;
+    let prompt = thread::spawn(move || {
+        request_with_read_timeout(
+            prompt_address,
+            "POST",
+            &prompt_path,
+            r#"{"id":"msg_subagent_capacity","text":"delegate this","delivery":"queue","resume":true}"#,
+            Duration::from_secs(60),
+        )
+    });
+
+    approve_the_subagent_ask(address, &session_id);
+
+    assert_child_capacity_refusal(provider_bodies, address, &session_id);
+
+    let active = json(address, "GET", "/api/session/active", "");
+    for session in &sessions {
+        assert!(
+            active["data"].get(session).is_some(),
+            "capacity holder {session} ended before the refusal"
+        );
+    }
+    let _ = release.wait();
+    prompt
+        .join()
+        .unwrap_or_else(|_| panic!("capacity parent request panicked"));
+    for session in sessions.iter().chain(std::iter::once(&session_id)) {
+        permission_residuals::wait_session_idle(address, session);
+    }
+    drop(approver);
+    let output = child
+        .wait_with_output()
+        .unwrap_or_else(|error| panic!("capacity service cleanup failed: {error}"));
+    assert!(
+        output.status.success(),
+        "capacity service refused cleanup: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn fill_child_execution_capacity(entered: Arc<Barrier>, address: SocketAddr, sessions: &[String]) {
     // Admit requests one at a time; the provider turns remain concurrent.
     // A burst would test the HTTP in-flight bound before execution capacity.
     for (index, session) in sessions.iter().enumerate() {
@@ -320,21 +389,13 @@ fn a_child_that_cannot_be_admitted_fails_the_call_instead_of_waiting() {
     // Every one of them has reached the provider, so every slot is taken before
     // the parent asks for a child.
     let _ = entered.wait();
+}
 
-    let prompt_path = format!("/api/session/{session_id}/prompt");
-    let prompt_address = address;
-    let prompt = thread::spawn(move || {
-        request_with_read_timeout(
-            prompt_address,
-            "POST",
-            &prompt_path,
-            r#"{"id":"msg_subagent_capacity","text":"delegate this","delivery":"queue","resume":true}"#,
-            Duration::from_secs(60),
-        )
-    });
-
-    approve_the_subagent_ask(address, &session_id);
-
+fn assert_child_capacity_refusal(
+    provider_bodies: Arc<Mutex<Vec<String>>>,
+    address: SocketAddr,
+    session_id: &str,
+) {
     // THE CALL ENDS WHILE EVERY SLOT IS STILL HELD. A tool that waited for
     // capacity would still be blocked here, and this join would not return
     // until the release below — which is the deadlock this proves against.
@@ -397,30 +458,6 @@ fn a_child_that_cannot_be_admitted_fails_the_call_instead_of_waiting() {
     assert!(
         named,
         "the refusal must name the admission, not some later failure"
-    );
-
-    let active = json(address, "GET", "/api/session/active", "");
-    for session in &sessions {
-        assert!(
-            active["data"].get(session).is_some(),
-            "capacity holder {session} ended before the refusal"
-        );
-    }
-    let _ = release.wait();
-    prompt
-        .join()
-        .unwrap_or_else(|_| panic!("capacity parent request panicked"));
-    for session in sessions.iter().chain(std::iter::once(&session_id)) {
-        permission_residuals::wait_session_idle(address, session);
-    }
-    drop(approver);
-    let output = child
-        .wait_with_output()
-        .unwrap_or_else(|error| panic!("capacity service cleanup failed: {error}"));
-    assert!(
-        output.status.success(),
-        "capacity service refused cleanup: {}",
-        String::from_utf8_lossy(&output.stderr)
     );
 }
 

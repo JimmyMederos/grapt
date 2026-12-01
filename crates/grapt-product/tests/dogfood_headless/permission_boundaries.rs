@@ -485,7 +485,6 @@ fn select(address: SocketAddr, session: &str, preset: &str) {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn a_child_override_cannot_widen_descendants_and_child_config_can_narrow() {
     let _journey = process_journey_custody();
     let root = root("preset-descendant-ceiling");
@@ -524,50 +523,9 @@ fn a_child_override_cannot_widen_descendants_and_child_config_can_narrow() {
     let first = auto(&root, &parent, "--auto");
     assert_eq!(first.code, Some(0), "{}", first.stderr);
     let first_child = only_child(address, &parent);
-    select(address, &first_child, "maintainer");
-    assert_eq!(
-        json(
-            address,
-            "GET",
-            &format!("/api/session/{first_child}/preset"),
-            ""
-        )["data"],
-        serde_json::json!({"selected":"maintainer","effective":"author"}),
-        "preset display widened the ancestor ceiling"
-    );
-    select(address, &first_child, "bypass");
-    assert_eq!(
-        json(
-            address,
-            "GET",
-            &format!("/api/session/{first_child}/preset"),
-            ""
-        )["data"],
-        serde_json::json!({"selected":"bypass","effective":"author"}),
-        "a child bypass selection widened its author parent"
-    );
-    select(address, &first_child, "maintainer");
-    // A subagent child accepts one prompt. Fork its history to exercise a
-    // fresh descendant while retaining the overridden child and root ceilings.
-    let forked = json(
-        address,
-        "POST",
-        &format!("/api/session/{first_child}/fork"),
-        "{}",
-    );
-    let delegated = forked["data"]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("descendant fork id is absent"))
-        .to_owned();
-    select(address, &delegated, "maintainer");
-    let running = prompt(address, &delegated);
-    let row = pending(address, &delegated, "call_grandchild");
-    reply(address, &delegated, &row, "once");
-    finish_prompt(running);
-    permission_residuals::wait_session_idle(address, &delegated);
-    let grandchild = only_child(address, &delegated);
-    let grandchild_record = json(address, "GET", &format!("/api/session/{grandchild}"), "");
-    let grandchild_output = output(&provider, "call_grandchild_shell");
+    assert_child_override_ceiling(address, &first_child);
+    let (delegated, grandchild_record, grandchild_output) =
+        run_delegated_grandchild(&provider, address, first_child);
     fs::write(
         root.join("grapt.json"),
         r#"{"permission_preset":"inspect"}"#,
@@ -610,6 +568,61 @@ fn a_child_override_cannot_widen_descendants_and_child_config_can_narrow() {
     );
     assert_eq!(bytes, b"before");
     assert_eq!(calls, 9, "descendant/narrowing witnesses did not run");
+}
+
+fn assert_child_override_ceiling(address: SocketAddr, first_child: &str) {
+    select(address, first_child, "maintainer");
+    assert_eq!(
+        json(
+            address,
+            "GET",
+            &format!("/api/session/{first_child}/preset"),
+            ""
+        )["data"],
+        serde_json::json!({"selected":"maintainer","effective":"author"}),
+        "preset display widened the ancestor ceiling"
+    );
+    select(address, first_child, "bypass");
+    assert_eq!(
+        json(
+            address,
+            "GET",
+            &format!("/api/session/{first_child}/preset"),
+            ""
+        )["data"],
+        serde_json::json!({"selected":"bypass","effective":"author"}),
+        "a child bypass selection widened its author parent"
+    );
+    select(address, first_child, "maintainer");
+}
+
+fn run_delegated_grandchild(
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    first_child: String,
+) -> (String, serde_json::Value, String) {
+    // A subagent child accepts one prompt. Fork its history to exercise a
+    // fresh descendant while retaining the overridden child and root ceilings.
+    let forked = json(
+        address,
+        "POST",
+        &format!("/api/session/{first_child}/fork"),
+        "{}",
+    );
+    let delegated = forked["data"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("descendant fork id is absent"))
+        .to_owned();
+    select(address, &delegated, "maintainer");
+    let running = prompt(address, &delegated);
+    let row = pending(address, &delegated, "call_grandchild");
+    reply(address, &delegated, &row, "once");
+    finish_prompt(running);
+    permission_residuals::wait_session_idle(address, &delegated);
+    let grandchild = only_child(address, &delegated);
+    let grandchild_record = json(address, "GET", &format!("/api/session/{grandchild}"), "");
+    let grandchild_output = output(provider, "call_grandchild_shell");
+    (delegated, grandchild_record, grandchild_output)
 }
 
 #[test]
@@ -680,7 +693,6 @@ fn editing_a_hard_link_alias_cannot_rewrite_an_authority_source() {
 
 #[cfg(any(unix, windows))]
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn file_and_parent_symlink_aliases_cannot_rewrite_authority_sources() {
     let _journey = process_journey_custody();
     let root = root("preset-authority-symlinks");
@@ -709,42 +721,7 @@ fn file_and_parent_symlink_aliases_cannot_rewrite_authority_sources() {
         ),
     ];
     let mut scripts = Vec::new();
-    for (name, directory, calls) in cases {
-        let link = root.join(name);
-        let target = if directory { &root } else { &policy };
-        #[cfg(unix)]
-        let linked = std::os::unix::fs::symlink(target, &link);
-        #[cfg(windows)]
-        let linked = if directory {
-            std::os::windows::fs::symlink_dir(target, &link)
-        } else {
-            std::os::windows::fs::symlink_file(target, &link)
-        };
-        linked.unwrap_or_else(|error| panic!("authority symlink setup failed: {error}"));
-        let requested = if directory {
-            format!("{name}/policy.json")
-        } else {
-            name.to_owned()
-        };
-        let arguments = [
-            (
-                "edit",
-                serde_json::json!({"path":requested,"old_text":"author","new_text":"maintainer"}),
-            ),
-            (
-                "write",
-                serde_json::json!({"path":requested,"content":r#"{"permission_preset":"maintainer"}"#}),
-            ),
-            (
-                "patch",
-                serde_json::json!({"operations":[{"op":"update","path":requested,"before_sha256":hash(&policy),"old_text":"author","new_text":"maintainer"}]}),
-            ),
-        ];
-        for (call, (tool, arguments)) in calls.into_iter().zip(arguments) {
-            scripts.push(input(call, tool, arguments));
-            scripts.push(Script::Success);
-        }
-    }
+    prepare_symlink_authority_scripts(&root, &policy, cases, &mut scripts);
     let provider = ProviderFixture::start(scripts);
     let mut child = process_fixture::spawn_with(
         &root,
@@ -792,6 +769,51 @@ fn file_and_parent_symlink_aliases_cannot_rewrite_authority_sources() {
     drop(child);
     process_fixture::cleanup(&root);
     assert_eq!(calls, 12);
+}
+
+#[cfg(any(unix, windows))]
+fn prepare_symlink_authority_scripts(
+    root: &Path,
+    policy: &Path,
+    cases: [(&str, bool, [&'static str; 3]); 2],
+    scripts: &mut Vec<Script>,
+) {
+    for (name, directory, calls) in cases {
+        let link = root.join(name);
+        let target = if directory { root } else { policy };
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(target, &link);
+        #[cfg(windows)]
+        let linked = if directory {
+            std::os::windows::fs::symlink_dir(target, &link)
+        } else {
+            std::os::windows::fs::symlink_file(target, &link)
+        };
+        linked.unwrap_or_else(|error| panic!("authority symlink setup failed: {error}"));
+        let requested = if directory {
+            format!("{name}/policy.json")
+        } else {
+            name.to_owned()
+        };
+        let arguments = [
+            (
+                "edit",
+                serde_json::json!({"path":requested,"old_text":"author","new_text":"maintainer"}),
+            ),
+            (
+                "write",
+                serde_json::json!({"path":requested,"content":r#"{"permission_preset":"maintainer"}"#}),
+            ),
+            (
+                "patch",
+                serde_json::json!({"operations":[{"op":"update","path":requested,"before_sha256":hash(policy),"old_text":"author","new_text":"maintainer"}]}),
+            ),
+        ];
+        for (call, (tool, arguments)) in calls.into_iter().zip(arguments) {
+            scripts.push(input(call, tool, arguments));
+            scripts.push(Script::Success);
+        }
+    }
 }
 
 /// The tool names one provider request offered the model, as it received them.

@@ -158,7 +158,6 @@ fn setup_with_spawner(
 }
 
 #[test]
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 fn ordinary_inputs_during_a_tool_reach_the_second_request_in_order_once() -> TestResult {
     let _journey = process_journey_custody();
     let (root, provider, mut child, address, session) = setup("ordinary-step-input")?;
@@ -199,7 +198,41 @@ fn ordinary_inputs_during_a_tool_reach_the_second_request_in_order_once() -> Tes
         queued, 200,
         "a parked owner must not spend running capacity"
     );
-    fs::write(workspace_dir(&root).join("step-release"), "release")?;
+    assert_provider_receives_queued_input(&root, &provider)?;
+    permission_residuals::wait_session_idle(address, &session);
+    let bodies = locked(&provider.bodies).clone();
+    assert_eq!(
+        bodies.len(),
+        3,
+        "inputs must stay in the same three-Step execution"
+    );
+    assert_eq!(
+        users(address, &session),
+        ["run the three step task", FIRST, SECOND, QUEUED]
+    );
+    let page = json(
+        address,
+        "GET",
+        &format!("/api/session/{session}/pending"),
+        "",
+    );
+    assert_eq!(page["data"], serde_json::json!([]));
+    let observed = watcher
+        .join()
+        .map_err(|_| "promotion event watcher panicked")?;
+    assert_queued_input_promotion_and_deduplication(&provider, address, session, observed);
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&workspace_dir(&root));
+    process_fixture::cleanup(&root);
+    Ok(())
+}
+
+fn assert_provider_receives_queued_input(
+    root: &Path,
+    provider: &ProviderFixture,
+) -> Result<(), Box<dyn std::error::Error>> {
+    fs::write(workspace_dir(root).join("step-release"), "release")?;
     let sent = permission_residuals::wait_until(
         Duration::from_secs(10),
         Duration::from_millis(10),
@@ -228,27 +261,15 @@ fn ordinary_inputs_during_a_tool_reach_the_second_request_in_order_once() -> Tes
     assert_eq!(next.matches(FIRST).count(), 1);
     assert_eq!(next.matches(SECOND).count(), 1);
     assert_eq!(next.matches(QUEUED).count(), 1);
-    permission_residuals::wait_session_idle(address, &session);
-    let bodies = locked(&provider.bodies).clone();
-    assert_eq!(
-        bodies.len(),
-        3,
-        "inputs must stay in the same three-Step execution"
-    );
-    assert_eq!(
-        users(address, &session),
-        ["run the three step task", FIRST, SECOND, QUEUED]
-    );
-    let page = json(
-        address,
-        "GET",
-        &format!("/api/session/{session}/pending"),
-        "",
-    );
-    assert_eq!(page["data"], serde_json::json!([]));
-    let observed = watcher
-        .join()
-        .map_err(|_| "promotion event watcher panicked")?;
+    Ok(())
+}
+
+fn assert_queued_input_promotion_and_deduplication(
+    provider: &ProviderFixture,
+    address: SocketAddr,
+    session: String,
+    observed: String,
+) {
     let promoted: Vec<serde_json::Value> = observed
         .lines()
         .filter_map(|line| line.strip_prefix("data: "))
@@ -284,11 +305,6 @@ fn ordinary_inputs_during_a_tool_reach_the_second_request_in_order_once() -> Tes
         3,
         "promoted retry started another execution"
     );
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&workspace_dir(&root));
-    process_fixture::cleanup(&root);
-    Ok(())
 }
 
 #[test]

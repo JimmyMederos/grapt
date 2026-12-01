@@ -21,7 +21,6 @@ fn history(address: SocketAddr, session: &str) -> String {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn rw_restart_and_compaction_cannot_resurrect_discarded_context() {
     let _journey = process_journey_custody();
     let root = root("rewind-restart");
@@ -44,68 +43,11 @@ fn rw_restart_and_compaction_cannot_resurrect_discarded_context() {
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let session = create(address);
-    prompt(
-        address,
-        &session,
-        "msg_rewind_kept",
-        "read seed.txt; KEPT_USER_MARKER",
-    );
-    compaction_continuity::approve(address, &session, "call_rewind_seed");
-    wait_calls(&provider.calls, 2);
-    permission_residuals::wait_session_idle(address, &session);
-    prompt(
-        address,
-        &session,
-        "msg_rewind_discarded",
-        &format!("DISCARDED_USER_MARKER {}", "detail ".repeat(300)),
-    );
-    wait_calls(&provider.calls, 3);
-    permission_residuals::wait_session_idle(address, &session);
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/compact"),
-        "{}",
-    );
-    prompt(
-        address,
-        &session,
-        "msg_rewind_carrying",
-        "CARRYING_USER_MARKER",
-    );
-    wait_calls(&provider.calls, 5);
-    permission_residuals::wait_session_idle(address, &session);
-    assert!(history(address, &session).contains("TAINTED_SUMMARY_MARKER"));
+    seed_discarded_summary(&provider, address, &session);
 
     fs::write(root.join("seed.txt"), "human edit")
         .unwrap_or_else(|error| panic!("human edit: {error}"));
-    let preview = json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/rewind/preview"),
-        r#"{"prompts":2}"#,
-    );
-    assert_eq!(preview["data"]["messageID"], "msg_rewind_discarded");
-    let request =
-        serde_json::json!({"messageID":preview["data"]["messageID"],"tip":preview["data"]["tip"]})
-            .to_string();
-    let committed = json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/rewind"),
-        &request,
-    );
-    let after = history(address, &session);
-    assert!(after.contains("KEPT_USER_MARKER"));
-    for removed in [
-        "DISCARDED_USER_MARKER",
-        "DISCARDED_ASSISTANT_MARKER",
-        "TAINTED_SUMMARY_MARKER",
-        "CARRYING_USER_MARKER",
-        "CARRYING_ANSWER_MARKER",
-    ] {
-        assert!(!after.contains(removed), "history resurrected {removed}");
-    }
+    let (request, committed, after) = rewind_discarded_history(address, &session);
     child.stop_after_witness(&root);
     drop(child);
     let mut child = spawn(&root, provider.address);
@@ -164,6 +106,80 @@ fn rw_restart_and_compaction_cannot_resurrect_discarded_context() {
     );
     child.stop_after_witness(&root);
     drop(child);
+    assert_durable_rewind_epochs(&root);
+    process_fixture::cleanup(&root);
+}
+
+fn rewind_discarded_history(
+    address: SocketAddr,
+    session: &str,
+) -> (String, serde_json::Value, String) {
+    let preview = json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/rewind/preview"),
+        r#"{"prompts":2}"#,
+    );
+    assert_eq!(preview["data"]["messageID"], "msg_rewind_discarded");
+    let request =
+        serde_json::json!({"messageID":preview["data"]["messageID"],"tip":preview["data"]["tip"]})
+            .to_string();
+    let committed = json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/rewind"),
+        &request,
+    );
+    let after = history(address, session);
+    assert!(after.contains("KEPT_USER_MARKER"));
+    for removed in [
+        "DISCARDED_USER_MARKER",
+        "DISCARDED_ASSISTANT_MARKER",
+        "TAINTED_SUMMARY_MARKER",
+        "CARRYING_USER_MARKER",
+        "CARRYING_ANSWER_MARKER",
+    ] {
+        assert!(!after.contains(removed), "history resurrected {removed}");
+    }
+    (request, committed, after)
+}
+
+fn seed_discarded_summary(provider: &ProviderFixture, address: SocketAddr, session: &str) {
+    prompt(
+        address,
+        session,
+        "msg_rewind_kept",
+        "read seed.txt; KEPT_USER_MARKER",
+    );
+    compaction_continuity::approve(address, session, "call_rewind_seed");
+    wait_calls(&provider.calls, 2);
+    permission_residuals::wait_session_idle(address, session);
+    prompt(
+        address,
+        session,
+        "msg_rewind_discarded",
+        &format!("DISCARDED_USER_MARKER {}", "detail ".repeat(300)),
+    );
+    wait_calls(&provider.calls, 3);
+    permission_residuals::wait_session_idle(address, session);
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/compact"),
+        "{}",
+    );
+    prompt(
+        address,
+        session,
+        "msg_rewind_carrying",
+        "CARRYING_USER_MARKER",
+    );
+    wait_calls(&provider.calls, 5);
+    permission_residuals::wait_session_idle(address, session);
+    assert!(history(address, session).contains("TAINTED_SUMMARY_MARKER"));
+}
+
+fn assert_durable_rewind_epochs(root: &Path) {
     let db = rusqlite::Connection::open_with_flags(
         root.join("database.sqlite3"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -187,5 +203,4 @@ fn rw_restart_and_compaction_cannot_resurrect_discarded_context() {
         "rewind must preserve physical compaction generations"
     );
     drop(db);
-    process_fixture::cleanup(&root);
 }

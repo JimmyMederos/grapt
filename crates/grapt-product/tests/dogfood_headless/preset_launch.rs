@@ -33,7 +33,6 @@ fn event_count(root: &Path) -> i64 {
 }
 
 #[test]
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 fn preset_read_distinguishes_selection_from_config_and_writes_nothing() {
     let _journey = process_journey_custody();
     let root = root("preset-resolved-read");
@@ -102,6 +101,23 @@ fn preset_read_distinguishes_selection_from_config_and_writes_nothing() {
         r#"{"permission_preset":"inspect"}"#,
         "selection rewrote repository defaults"
     );
+    assert_invalid_preset_reads(project, address, session);
+    assert_eq!(
+        event_count(&root),
+        selected,
+        "resolved or failed reads appended events"
+    );
+    assert_eq!(
+        provider.calls.load(Ordering::SeqCst),
+        0,
+        "display started an execution"
+    );
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&root);
+}
+
+fn assert_invalid_preset_reads(project: PathBuf, address: SocketAddr, session: String) {
     let (status, _) = request(address, "GET", "/api/session/ses_missing/preset", "");
     assert_eq!(
         status, 404,
@@ -134,19 +150,6 @@ fn preset_read_distinguishes_selection_from_config_and_writes_nothing() {
         String::from_utf8_lossy(&body).contains("grapt.json"),
         "read error lost its config path"
     );
-    assert_eq!(
-        event_count(&root),
-        selected,
-        "resolved or failed reads appended events"
-    );
-    assert_eq!(
-        provider.calls.load(Ordering::SeqCst),
-        0,
-        "display started an execution"
-    );
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
 }
 
 fn tools(body: &str) -> std::collections::BTreeSet<String> {

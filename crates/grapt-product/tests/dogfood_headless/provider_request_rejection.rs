@@ -4,7 +4,6 @@ use super::*;
 use std::io::{BufRead, BufReader};
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn rejected_provider_framing_settles_the_session_with_a_visible_failure() {
     let _journey = process_journey_custody();
     let root = root("provider-framing-rejection");
@@ -19,6 +18,50 @@ fn rejected_provider_framing_settles_the_session_with_a_visible_failure() {
     let proxy_address = listener
         .local_addr()
         .unwrap_or_else(|error| panic!("framing proxy address: {error}"));
+    let proxy = start_rejecting_proxy(fixture_address, listener);
+    let mut child = spawn(&root, proxy_address);
+    let address = await_ready(&root, &mut child);
+    let session = create(address);
+    let (events, connected) = event_stream(address);
+    let collector = thread::spawn(move || collect(events, connected, "execution.failed"));
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"text":"show the provider rejection"}"#,
+    );
+    permission_residuals::wait_session_idle(address, &session);
+    proxy
+        .join()
+        .unwrap_or_else(|_| panic!("framing proxy panicked"));
+    let observed = collector
+        .join()
+        .unwrap_or_else(|_| panic!("framing failure collector panicked"));
+    assert!(
+        observed.contains("ExecutionFailed"),
+        "framing refusal lost its visible failure: {observed}"
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    let refused = std::mem::take(&mut *locked(&provider.refused));
+    assert_eq!(
+        refused.len(),
+        1,
+        "framing rejection was not recorded exactly once: {refused:?}"
+    );
+    assert!(
+        refused[0].contains("POST /responses HTTP/1.1"),
+        "{refused:?}"
+    );
+    assert!(refused[0].contains("Transfer-Encoding=None"), "{refused:?}");
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&root);
+}
+
+fn start_rejecting_proxy(
+    fixture_address: SocketAddr,
+    listener: TcpListener,
+) -> thread::JoinHandle<()> {
     let proxy = thread::spawn(move || {
         let (mut client, _) = PollDeadline::within(client_allowance::CLI_REQUEST_ALLOWANCE)
             .poll(Duration::from_millis(10), || match listener.accept() {
@@ -76,43 +119,7 @@ fn rejected_provider_framing_settles_the_session_with_a_visible_failure() {
             .write_all(&response)
             .unwrap_or_else(|error| panic!("framing proxy relay: {error}"));
     });
-    let mut child = spawn(&root, proxy_address);
-    let address = await_ready(&root, &mut child);
-    let session = create(address);
-    let (events, connected) = event_stream(address);
-    let collector = thread::spawn(move || collect(events, connected, "execution.failed"));
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        r#"{"text":"show the provider rejection"}"#,
-    );
-    permission_residuals::wait_session_idle(address, &session);
     proxy
-        .join()
-        .unwrap_or_else(|_| panic!("framing proxy panicked"));
-    let observed = collector
-        .join()
-        .unwrap_or_else(|_| panic!("framing failure collector panicked"));
-    assert!(
-        observed.contains("ExecutionFailed"),
-        "framing refusal lost its visible failure: {observed}"
-    );
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
-    let refused = std::mem::take(&mut *locked(&provider.refused));
-    assert_eq!(
-        refused.len(),
-        1,
-        "framing rejection was not recorded exactly once: {refused:?}"
-    );
-    assert!(
-        refused[0].contains("POST /responses HTTP/1.1"),
-        "{refused:?}"
-    );
-    assert!(refused[0].contains("Transfer-Encoding=None"), "{refused:?}");
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
 }
 
 #[test]

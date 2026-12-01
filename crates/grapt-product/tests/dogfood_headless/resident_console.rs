@@ -105,7 +105,6 @@ impl Drop for Release {
     }
 }
 
-#[cfg_attr(windows, expect(clippy::too_many_lines, reason = "legacy"))]
 fn resident_in_private_console(break_event: bool) -> TestResult {
     // Catch the broadcast in this helper too; custom handlers are not inherited
     // by the CLI. Neither process uses NEW_PROCESS_GROUP, which disables Ctrl+C.
@@ -130,47 +129,10 @@ fn resident_in_private_console(break_event: bool) -> TestResult {
         },
     ]);
     let _release = Release(release);
-    let mut command = grapt_service::launcher_environment::command(shipped_cli::product_binary());
-    command
-        .args(["serve-terminal", "--service"])
-        .arg(&root)
-        .args(["--port", "0"])
-        .stdin(Stdio::piped())
-        .env(
-            "GRAPT_LIVE_HEADLESS_LOOPBACK",
-            format!("http://{}", provider.address),
-        )
-        .env("GRAPT_TEST_CATALOG_ROOT", &root)
-        .env("GRAPT_TEST_HOME", &root)
-        .env("GRAPT_CONFIG_DIR", root.join("global-config"));
-    // A console-wide event must never reach the separately owned service.
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    let mut product = process_fixture::spawn_captured(&root, &mut command);
+    let mut product = start_isolated_product(&root, provider.address);
     let address = await_ready(&root, &mut product);
     let session = create(address);
-    let mut command = grapt_service::launcher_environment::command(shipped_cli::cli_binary());
-    command
-        .args(["run", "--service"])
-        .arg(&root)
-        .args(["--session", &session, "--stdin", "--jsonl", "--resident"])
-        .env("GRAPT_TEST_HOME", &root)
-        .env("GRAPT_CONFIG_DIR", root.join("global-config"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::from(fs::File::create(
-            root.join("resident-stderr.log"),
-        )?));
-    let mut resident = Resident(command.spawn()?);
-    let mut input = resident.0.stdin.take().ok_or("resident stdin absent")?;
-    input.write_all(INITIAL.as_bytes())?;
-    drop(input); // Real initial stdin EOF.
-    drop(resident.0.stdout.take().ok_or("resident stdout absent")?);
-    wait_calls(&provider.calls, 1);
-    permission_residuals::wait_session_idle(address, &session);
-    assert!(
-        resident.0.try_wait()?.is_none(),
-        "stdout loss ended the resident at idle"
-    );
+    let mut resident = start_resident_client(&root, address, &session, &provider)?;
     let path = format!("/api/session/{session}/prompt");
     let later = thread::spawn(move || {
         request(
@@ -180,33 +142,7 @@ fn resident_in_private_console(break_event: bool) -> TestResult {
             r#"{"text":"later console task","delivery":"queue","resume":true}"#,
         )
     });
-    entered.wait("later running task", &AtomicBool::new(false))?;
-    let active = json(address, "GET", "/api/session/active", "");
-    let execution = active["data"][&session]["executionID"]
-        .as_str()
-        .ok_or("later execution absent")?;
-    let (events, connected) = event_stream(address);
-    assert!(
-        resident.0.try_wait()?.is_none(),
-        "resident ended before console delivery"
-    );
-    // Zero means this freshly created console, never an ambient console or a
-    // nonzero group for Ctrl+C (whose API success does not imply receipt).
-    winconsole::console::generate_ctrl_event(break_event, None)?;
-    let observed = collect(events, connected, "session.execution.interrupted");
-    let events = observed
-        .lines()
-        .filter_map(|line| line.strip_prefix("data:"))
-        .map(|line| serde_json::from_str::<serde_json::Value>(line.trim()))
-        .collect::<Result<Vec<_>, _>>()?;
-    assert!(
-        events
-            .iter()
-            .any(|event| event["type"] == "session.execution.interrupted"
-                && event["data"]["sessionID"] == session
-                && event["data"]["executionID"] == execution),
-        "authenticated readback did not interrupt the selected execution"
-    );
+    assert_console_interrupt(&entered, &mut resident, address, &session, break_event)?;
     let deadline = PollDeadline::within(Duration::from_secs(5));
     let status = loop {
         if let Some(status) = resident.0.try_wait()? {
@@ -262,5 +198,96 @@ fn resident_in_private_console(break_event: bool) -> TestResult {
         );
         thread::sleep(Duration::from_millis(10));
     }
+    Ok(())
+}
+
+fn start_isolated_product(
+    root: &Path,
+    provider_address: SocketAddr,
+) -> process_fixture::ManagedChild {
+    let mut command = grapt_service::launcher_environment::command(shipped_cli::product_binary());
+    command
+        .args(["serve-terminal", "--service"])
+        .arg(root)
+        .args(["--port", "0"])
+        .stdin(Stdio::piped())
+        .env(
+            "GRAPT_LIVE_HEADLESS_LOOPBACK",
+            format!("http://{}", provider_address),
+        )
+        .env("GRAPT_TEST_CATALOG_ROOT", root)
+        .env("GRAPT_TEST_HOME", root)
+        .env("GRAPT_CONFIG_DIR", root.join("global-config"));
+    // A console-wide event must never reach the separately owned service.
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    process_fixture::spawn_captured(root, &mut command)
+}
+
+fn start_resident_client(
+    root: &Path,
+    address: SocketAddr,
+    session: &str,
+    provider: &ProviderFixture,
+) -> Result<Resident, Box<dyn std::error::Error>> {
+    let mut command = grapt_service::launcher_environment::command(shipped_cli::cli_binary());
+    command
+        .args(["run", "--service"])
+        .arg(root)
+        .args(["--session", session, "--stdin", "--jsonl", "--resident"])
+        .env("GRAPT_TEST_HOME", root)
+        .env("GRAPT_CONFIG_DIR", root.join("global-config"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(fs::File::create(
+            root.join("resident-stderr.log"),
+        )?));
+    let mut resident = Resident(command.spawn()?);
+    let mut input = resident.0.stdin.take().ok_or("resident stdin absent")?;
+    input.write_all(INITIAL.as_bytes())?;
+    drop(input); // Real initial stdin EOF.
+    drop(resident.0.stdout.take().ok_or("resident stdout absent")?);
+    wait_calls(&provider.calls, 1);
+    permission_residuals::wait_session_idle(address, session);
+    assert!(
+        resident.0.try_wait()?.is_none(),
+        "stdout loss ended the resident at idle"
+    );
+    Ok(resident)
+}
+
+fn assert_console_interrupt(
+    entered: &terminal_coordination::Phase,
+    resident: &mut Resident,
+    address: SocketAddr,
+    session: &str,
+    break_event: bool,
+) -> TestResult {
+    entered.wait("later running task", &AtomicBool::new(false))?;
+    let active = json(address, "GET", "/api/session/active", "");
+    let execution = active["data"][session]["executionID"]
+        .as_str()
+        .ok_or("later execution absent")?;
+    let (events, connected) = event_stream(address);
+    assert!(
+        resident.0.try_wait()?.is_none(),
+        "resident ended before console delivery"
+    );
+    // Zero means this freshly created console, never an ambient console or a
+    // nonzero group for Ctrl+C (whose API success does not imply receipt).
+    winconsole::console::generate_ctrl_event(break_event, None)?;
+    let observed = collect(events, connected, "session.execution.interrupted");
+    let events = observed
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .map(|line| serde_json::from_str::<serde_json::Value>(line.trim()))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert!(
+        events
+            .iter()
+            .any(|event| event["type"] == "session.execution.interrupted"
+                && event["data"]["sessionID"] == session
+                && event["data"]["executionID"] == execution),
+        "authenticated readback did not interrupt the selected execution"
+    );
     Ok(())
 }

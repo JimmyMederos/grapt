@@ -79,8 +79,6 @@ fn effect_census(address: SocketAddr, session: &str) -> Vec<(String, String)> {
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn skd_repository_task_uses_scope_skill_and_delegation_across_compaction_and_restart(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
@@ -102,52 +100,7 @@ fn skd_repository_task_uses_scope_skill_and_delegation_across_compaction_and_res
         fs::write(root.join(path), text_lines(b'x', LARGE_READ))?;
     }
     let template = serde_json::json!({"id": "release-notes", "file": "template.md"});
-    let provider = ProviderFixture::start(vec![
-        Script::Raw(tool_call(
-            "call_skd_discover",
-            "skill",
-            serde_json::json!({"query":"release notes"}),
-        )),
-        // Objective: read inside the package, load the skill and its template,
-        // delegate a question, then make the code change.
-        Script::ToolRead {
-            call: "call_skd_pkg",
-            path: "pkg/lib.txt",
-        },
-        Script::Raw(skill_call("call_skd_skill", "release-notes")),
-        Script::Raw(tool_call("call_skd_template", "skill", template.clone())),
-        Script::ToolSubagent {
-            call: "call_skd_child",
-            task: "list the package files",
-        },
-        Script::Success,
-        Script::Raw(tool_call(
-            "call_skd_edit",
-            "edit",
-            serde_json::json!({"path": "pkg/lib.txt", "old_text": "version = 1", "new_text": "version = 2"}),
-        )),
-        Script::SuccessText("version bumped; notes next"),
-        // The superseding instruction: grouped reads force one compaction,
-        // then the scope and the template are deliberately reloaded and the
-        // notes are written where the human now wants them.
-        Script::ToolReads {
-            calls: READS.to_vec(),
-        },
-        Script::Output(5_645),
-        Script::ToolRead {
-            call: "call_skd_pkg_again",
-            path: "pkg/lib.txt",
-        },
-        Script::Raw(tool_call("call_skd_template_again", "skill", template)),
-        Script::Raw(tool_call(
-            "call_skd_write",
-            "write",
-            serde_json::json!({"path": "CHANGES.md", "content": NOTES}),
-        )),
-        Script::SuccessText("notes written to CHANGES.md"),
-        // After the restart.
-        Script::SuccessText("status after restart"),
-    ]);
+    let provider = workflow_provider(template);
     let environment = [("GRAPT_TEST_HOME", home.as_str())];
     let mut service = spawn_with(&root, provider.address, &environment);
     let address = await_ready(&root, &mut service);
@@ -201,6 +154,65 @@ fn skd_repository_task_uses_scope_skill_and_delegation_across_compaction_and_res
     prompt(address, &session, "msg_skd_status", "Report status.");
     permission_residuals::wait_session_idle(address, &session);
 
+    let text = assert_workflow_provider_context(&provider)?;
+    assert_workflow_effects_after_restart(&root, session, address)?;
+    assert!(text[13].contains("Report status."));
+    restarted.stop_after_witness(&root);
+    Ok(())
+}
+
+fn workflow_provider(template: serde_json::Value) -> ProviderFixture {
+    ProviderFixture::start(vec![
+        Script::Raw(tool_call(
+            "call_skd_discover",
+            "skill",
+            serde_json::json!({"query":"release notes"}),
+        )),
+        // Objective: read inside the package, load the skill and its template,
+        // delegate a question, then make the code change.
+        Script::ToolRead {
+            call: "call_skd_pkg",
+            path: "pkg/lib.txt",
+        },
+        Script::Raw(skill_call("call_skd_skill", "release-notes")),
+        Script::Raw(tool_call("call_skd_template", "skill", template.clone())),
+        Script::ToolSubagent {
+            call: "call_skd_child",
+            task: "list the package files",
+        },
+        Script::Success,
+        Script::Raw(tool_call(
+            "call_skd_edit",
+            "edit",
+            serde_json::json!({"path": "pkg/lib.txt", "old_text": "version = 1", "new_text": "version = 2"}),
+        )),
+        Script::SuccessText("version bumped; notes next"),
+        // The superseding instruction: grouped reads force one compaction,
+        // then the scope and the template are deliberately reloaded and the
+        // notes are written where the human now wants them.
+        Script::ToolReads {
+            calls: READS.to_vec(),
+        },
+        Script::Output(5_645),
+        Script::ToolRead {
+            call: "call_skd_pkg_again",
+            path: "pkg/lib.txt",
+        },
+        Script::Raw(tool_call("call_skd_template_again", "skill", template)),
+        Script::Raw(tool_call(
+            "call_skd_write",
+            "write",
+            serde_json::json!({"path": "CHANGES.md", "content": NOTES}),
+        )),
+        Script::SuccessText("notes written to CHANGES.md"),
+        // After the restart.
+        Script::SuccessText("status after restart"),
+    ])
+}
+
+fn assert_workflow_provider_context(
+    provider: &ProviderFixture,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let bodies = locked(&provider.bodies)
         .iter()
         .map(|body| serde_json::from_str::<serde_json::Value>(body))
@@ -210,19 +222,14 @@ fn skd_repository_task_uses_scope_skill_and_delegation_across_compaction_and_res
     assert!(initial.contains("use the skill tool to discover it"));
     assert!(!initial.contains("Draft release notes from the change log."));
     assert!(!initial.contains(BODY_MARKER));
-    // The discovery call adds metadata before the established repository flow.
     let bodies = &bodies[1..];
     let text: Vec<String> = bodies.iter().map(ToString::to_string).collect();
-
-    // Scope: the root rule and the precedence statement are ambient; the
-    // package rule is not, until a read enters the package.
     assert!(text[0].contains("SKD-ROOT-RULE") && text[0].contains("AGENTS.md precedence:"));
     assert!(!text[0].contains("SKD-PACKAGE-RULE"));
     assert!(
         text[1].contains("SKD-PACKAGE-RULE"),
         "the package rule rode on the read"
     );
-    // Skill: offered by metadata, loaded on activation, its template loaded on purpose.
     assert!(
         text[0].contains("release-notes")
             && text[0].contains("Draft release notes from the change log.")
@@ -233,7 +240,6 @@ fn skd_repository_task_uses_scope_skill_and_delegation_across_compaction_and_res
         text[3].contains("SKD-TEMPLATE-ASSET"),
         "the skill's template reached the request"
     );
-    // Delegation: the child ran on the selected model, under the same scope.
     assert_eq!(model(&bodies[3]), "gpt-live");
     assert_eq!(
         model(&bodies[4]),
@@ -246,7 +252,6 @@ fn skd_repository_task_uses_scope_skill_and_delegation_across_compaction_and_res
         text[5].contains("Hello from the live provider."),
         "the child's answer returned"
     );
-    // Compaction: one summary request.
     assert!(text[8].contains("Output exactly the Markdown structure shown inside <template>"));
     assert_eq!(
         text.iter()
@@ -255,8 +260,6 @@ fn skd_repository_task_uses_scope_skill_and_delegation_across_compaction_and_res
             .count(),
         1
     );
-    // After compaction the superseding instruction and ambient scope hold,
-    // and the package rule and the template are back because they were reloaded.
     for body in &text[9..] {
         assert!(body.contains("SKD-ROOT-RULE"), "ambient scope was lost");
         assert!(
@@ -276,7 +279,14 @@ fn skd_repository_task_uses_scope_skill_and_delegation_across_compaction_and_res
         text[11].contains("SKD-TEMPLATE-ASSET"),
         "the template was reloaded"
     );
-    // The artifact: the code change and the notes, at the superseding destination.
+    Ok(text)
+}
+
+fn assert_workflow_effects_after_restart(
+    root: &Path,
+    session: String,
+    address: SocketAddr,
+) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(
         fs::read_to_string(root.join("pkg/lib.txt"))?,
         "version = 2\n"
@@ -286,7 +296,6 @@ fn skd_repository_task_uses_scope_skill_and_delegation_across_compaction_and_res
         !root.join("NOTES.md").exists(),
         "the superseded destination was written"
     );
-    // Restart: every completed effect is recorded once and none ran again.
     let census = effect_census(address, &session);
     for effect in EFFECTS {
         let rows: Vec<_> = census.iter().filter(|(id, _)| id == effect).collect();
@@ -308,8 +317,6 @@ fn skd_repository_task_uses_scope_skill_and_delegation_across_compaction_and_res
         .cloned()
         .collect();
     assert_eq!(children.len(), 1, "a completed child ran again");
-    assert!(text[13].contains("Report status."));
-    restarted.stop_after_witness(&root);
     Ok(())
 }
 

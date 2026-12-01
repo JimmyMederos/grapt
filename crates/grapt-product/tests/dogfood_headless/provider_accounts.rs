@@ -2,14 +2,67 @@
 use super::*;
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn selected_secondary_account_crosses_production_composition_and_restart(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
     let root = root("secondary-account");
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
     prepare(&root, 120_000);
+    prepare_secondary_account(&root)?;
+    let provider =
+        ProviderFixture::start(vec![Script::CompatibleSuccess, Script::CompatibleSuccess]);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = create(address);
+    select_secondary_model_and_agent(address, &session);
+    let path = format!("/api/session/{session}/prompt");
+    let prompt =
+        r#"{"id":"msg_secondary_first","text":"hello secondary","delivery":"queue","resume":true}"#;
+    json(address, "POST", &path, prompt);
+    permission_residuals::wait_session_idle(address, &session);
+    assert_eq!(
+        provider.calls.load(Ordering::SeqCst),
+        1,
+        "selected account never dispatched"
+    );
+    let (message_path, fetched) = assert_secondary_account_history(address, &session)?;
+    assert_secondary_account_request(&provider)?;
+
+    child.stop_after_witness(&root);
+    drop(child);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    assert_eq!(json(address, "GET", &message_path, ""), fetched);
+    json(address, "POST", &path, prompt);
+    assert_eq!(
+        provider.calls.load(Ordering::SeqCst),
+        1,
+        "completed input resurrected on restart"
+    );
+    json(
+        address,
+        "POST",
+        &path,
+        r#"{"id":"msg_secondary_second","text":"continue secondary","delivery":"queue","resume":true}"#,
+    );
+    permission_residuals::wait_session_idle(address, &session);
+    assert_eq!(
+        provider.calls.load(Ordering::SeqCst),
+        2,
+        "persisted selection lost on restart"
+    );
+    let body: serde_json::Value = serde_json::from_str(&locked(&provider.bodies)[1])?;
+    assert_eq!(body["model"], "vendor-model-a");
+    assert!(
+        body["messages"]
+            .to_string()
+            .contains("Secondary account reached."),
+        "durable compatible history lost"
+    );
+    Ok(())
+}
+
+fn prepare_secondary_account(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let mut config: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join("grapt.jsonc"))?)?;
     config["catalog"] = serde_json::json!({"source":"models.dev-chatgpt"});
@@ -49,11 +102,10 @@ fn selected_secondary_account_crosses_production_composition_and_restart(
         root.join("model-catalog.json"),
         serde_json::to_vec(&catalog)?,
     )?;
-    let provider =
-        ProviderFixture::start(vec![Script::CompatibleSuccess, Script::CompatibleSuccess]);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
-    let session = create(address);
+    Ok(())
+}
+
+fn select_secondary_model_and_agent(address: SocketAddr, session: &str) {
     let (events, connected) = event_stream(address);
     let (status, response) = request(
         address,
@@ -101,16 +153,12 @@ fn selected_secondary_account_crosses_production_composition_and_restart(
         durable_seq(&agent, "session.agent.selected"),
         selected_seq + 1
     );
-    let path = format!("/api/session/{session}/prompt");
-    let prompt =
-        r#"{"id":"msg_secondary_first","text":"hello secondary","delivery":"queue","resume":true}"#;
-    json(address, "POST", &path, prompt);
-    permission_residuals::wait_session_idle(address, &session);
-    assert_eq!(
-        provider.calls.load(Ordering::SeqCst),
-        1,
-        "selected account never dispatched"
-    );
+}
+
+fn assert_secondary_account_history(
+    address: SocketAddr,
+    session: &str,
+) -> Result<(String, serde_json::Value), Box<dyn std::error::Error>> {
     let messages = json(
         address,
         "GET",
@@ -146,7 +194,7 @@ fn selected_secondary_account_crosses_production_composition_and_restart(
     let foreign = create(address);
     for (owner, id, tag) in [
         (foreign.as_str(), message_id, "MessageNotFoundError"),
-        (session.as_str(), "msg_missing", "MessageNotFoundError"),
+        (session, "msg_missing", "MessageNotFoundError"),
         ("ses_missing", message_id, "SessionNotFoundError"),
     ] {
         let (status, bytes) = request(
@@ -163,6 +211,12 @@ fn selected_secondary_account_crosses_production_composition_and_restart(
             assert_eq!(error["messageID"], id);
         }
     }
+    Ok((message_path, fetched))
+}
+
+fn assert_secondary_account_request(
+    provider: &ProviderFixture,
+) -> Result<(), Box<dyn std::error::Error>> {
     let heads = locked(&provider.heads);
     assert!(heads[0]
         .to_ascii_lowercase()
@@ -178,38 +232,6 @@ fn selected_secondary_account_crosses_production_composition_and_restart(
     );
     assert!(body.get("input").is_none());
     drop(bodies);
-
-    child.stop_after_witness(&root);
-    drop(child);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
-    assert_eq!(json(address, "GET", &message_path, ""), fetched);
-    json(address, "POST", &path, prompt);
-    assert_eq!(
-        provider.calls.load(Ordering::SeqCst),
-        1,
-        "completed input resurrected on restart"
-    );
-    json(
-        address,
-        "POST",
-        &path,
-        r#"{"id":"msg_secondary_second","text":"continue secondary","delivery":"queue","resume":true}"#,
-    );
-    permission_residuals::wait_session_idle(address, &session);
-    assert_eq!(
-        provider.calls.load(Ordering::SeqCst),
-        2,
-        "persisted selection lost on restart"
-    );
-    let body: serde_json::Value = serde_json::from_str(&locked(&provider.bodies)[1])?;
-    assert_eq!(body["model"], "vendor-model-a");
-    assert!(
-        body["messages"]
-            .to_string()
-            .contains("Secondary account reached."),
-        "durable compatible history lost"
-    );
     Ok(())
 }
 

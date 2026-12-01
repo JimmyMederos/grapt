@@ -1,5 +1,8 @@
 //! Native structural admission and compaction recovery past the raised bounds.
 use super::*;
+const LATE_EXECUTION_PAIRS: usize = 24_501;
+const EARLY_EXECUTION_PAIRS: usize = 500;
+const PROMOTED_INPUTS: usize = 1281;
 const STRUCTURAL_CALLS: usize = 1281;
 // Restarts and committed summaries replace the confirmed prefix. Leave room
 // for conservative admission so these journeys isolate structural row bounds.
@@ -156,7 +159,6 @@ fn seed_execution_pairs(
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn swr_j03_structural_call_bound_compacts_and_rebuilds_the_ordinary_request() {
     let _journey = process_journey_custody();
     let root = root("swr-structural-compaction");
@@ -227,13 +229,23 @@ fn swr_j03_structural_call_bound_compacts_and_rebuilds_the_ordinary_request() {
     );
     child.stop_after_witness(&root);
     drop(child);
+    recover_history_across_second_structural_compaction(&root, &provider, id);
+    assert_structural_selection_evidence(&root, id);
+    process_fixture::cleanup(&root);
+}
+
+fn recover_history_across_second_structural_compaction(
+    root: &Path,
+    provider: &ProviderFixture,
+    id: &str,
+) {
     // The working tail can retain several complete response groups. Count its
     // actual calls so history, new reads and the final failure cross exactly
     // the second 1,281-call window instead of compacting mid-script.
     let session_id = id
         .parse::<SessionId>()
         .unwrap_or_else(|error| panic!("created Session identity is invalid: {error}"));
-    let retained_calls = retained_call_count(&root, &session_id);
+    let retained_calls = retained_call_count(root, &session_id);
     let second_count = STRUCTURAL_CALLS - retained_calls - 2;
     let second_calls: Vec<&'static str> = (1..=second_count)
         .map(|ordinal| &*Box::leak(format!("call_c_again_{ordinal:03}").into_boxed_str()))
@@ -255,8 +267,8 @@ fn swr_j03_structural_call_bound_compacts_and_rebuilds_the_ordinary_request() {
     ));
     scripts.push(Script::Success);
     provider.append(scripts);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
+    let mut child = spawn(root, provider.address);
+    let address = await_ready(root, &mut child);
     json(
         address,
         "POST",
@@ -298,8 +310,11 @@ fn swr_j03_structural_call_bound_compacts_and_rebuilds_the_ordinary_request() {
             && second_rebuilt.contains("recover the omitted fact and continue"),
         "the second rebuilt request lost summary, unresolved failure, recovered fact or current input: {second_rebuilt}"
     );
-    child.stop_after_witness(&root);
+    child.stop_after_witness(root);
     drop(child);
+}
+
+fn assert_structural_selection_evidence(root: &Path, id: &str) {
     let store = EventStore::open(&root.join("database.sqlite3"), "swr-j03-diagnosis")
         .unwrap_or_else(|error| panic!("compaction evidence store is unreadable: {error}"));
     let session = id
@@ -313,7 +328,7 @@ fn swr_j03_structural_call_bound_compacts_and_rebuilds_the_ordinary_request() {
         descriptor.retention_policy().as_str(),
         "scc-original-users-v4"
     );
-    let selection = selection_artifact(&root, &descriptor);
+    let selection = selection_artifact(root, &descriptor);
     assert_eq!(selection["admission"]["trigger"], "structuralBound");
     assert_eq!(selection["admission"]["estimateBasis"], "structural-window");
     assert_eq!(selection["admission"]["estimate"], 1281);
@@ -338,16 +353,11 @@ fn swr_j03_structural_call_bound_compacts_and_rebuilds_the_ordinary_request() {
         "the joined journey did not commit two compactions"
     );
     drop(store);
-    process_fixture::cleanup(&root);
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn swr_j03_promoted_and_event_bounds_each_run_the_actual_compactor() {
     let _journey = process_journey_custody();
-    const PROMOTED_INPUTS: usize = 1281;
-    const EARLY_EXECUTION_PAIRS: usize = 500;
-    const LATE_EXECUTION_PAIRS: usize = 24_501;
     let root = root("swr-promoted-event-compaction");
     prepare(&root, 700_000);
     prepare_model_inventory(&root, STRUCTURAL_CONTEXT_TOKENS);
@@ -424,13 +434,23 @@ fn swr_j03_promoted_and_event_bounds_each_run_the_actual_compactor() {
     child.stop_after_witness(&root);
     drop(child);
 
+    exercise_event_bound_after_restart(&root, &provider, id, wait_for_completion);
+    process_fixture::cleanup(&root);
+}
+
+fn exercise_event_bound_after_restart(
+    root: &Path,
+    provider: &ProviderFixture,
+    id: &str,
+    wait_for_completion: impl Fn(SocketAddr, usize),
+) {
     let session = id
         .parse::<SessionId>()
         .unwrap_or_else(|error| panic!("created Session identity is invalid: {error}"));
-    append_execution_pairs(&root, &session, 0, EARLY_EXECUTION_PAIRS);
+    append_execution_pairs(root, &session, 0, EARLY_EXECUTION_PAIRS);
 
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
+    let mut child = spawn(root, provider.address);
+    let address = await_ready(root, &mut child);
     json(
         address,
         "POST",
@@ -439,12 +459,12 @@ fn swr_j03_promoted_and_event_bounds_each_run_the_actual_compactor() {
     );
     wait_for_completion(address, PROMOTED_INPUTS + 2);
     assert_eq!(provider.calls.load(Ordering::SeqCst), PROMOTED_INPUTS + 2);
-    child.stop_after_witness(&root);
+    child.stop_after_witness(root);
     drop(child);
 
-    append_execution_pairs(&root, &session, EARLY_EXECUTION_PAIRS, LATE_EXECUTION_PAIRS);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
+    append_execution_pairs(root, &session, EARLY_EXECUTION_PAIRS, LATE_EXECUTION_PAIRS);
+    let mut child = spawn(root, provider.address);
+    let address = await_ready(root, &mut child);
     json(
         address,
         "POST",
@@ -464,7 +484,6 @@ fn swr_j03_promoted_and_event_bounds_each_run_the_actual_compactor() {
             && bodies[PROMOTED_INPUTS + 3].contains("continue after 50002 valid suffix events"),
         "the event-bound rebuild lost its labelled summary or current authority"
     );
-    child.stop_after_witness(&root);
+    child.stop_after_witness(root);
     drop(child);
-    process_fixture::cleanup(&root);
 }
