@@ -2,7 +2,6 @@
 use super::*;
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn explicit_endpoints_verify_before_install_and_only_local_http_accepts_empty_keys() -> TestResult {
     let root = root("explicit-local-endpoints");
     reset(&root);
@@ -52,106 +51,10 @@ fn explicit_endpoints_verify_before_install_and_only_local_http_accepts_empty_ke
     let listener = TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
     let base = format!("http://{}/v1", listener.local_addr()?);
-    let before = grapt_connections::store::Store::read_snapshot(&profile)?;
-    for (provider, endpoint) in [
-        ("lmstudio", base.replacen("http://", "https://", 1)),
-        ("lmstudio", "http://example.invalid/v1".into()),
-        ("lmstudio", format!("{base}?key=fixture")),
-        (
-            "lmstudio",
-            format!("http://fixture@{}/v1", listener.local_addr()?),
-        ),
-        ("infomaniak", base.clone()),
-        ("neon", base.clone()),
-        ("snowflake-cortex", base.clone()),
-        ("custom", base.replacen("http://", "https://", 1)),
-    ] {
-        let body = json!({"key":"","custom":{
-            "endpoint":endpoint,"model":"fixture-model","context_window":65536
-        }})
-        .to_string();
-        let route = format!("/api/integration/{provider}/connect/key");
-        assert_eq!(
-            client.response("POST", &route, &body, true)?.0,
-            400,
-            "{provider}"
-        );
-        assert_eq!(
-            grapt_connections::store::Store::read_snapshot(&profile)?,
-            before
-        );
-    }
-    assert!(
-        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
-    );
+    assert_invalid_endpoints_leave_store_unchanged(&client, &profile, &listener, &base)?;
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = Arc::clone(&calls);
-    let fixture = thread::spawn(
-        move || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-            let mut expected: std::collections::VecDeque<&str> = [
-                "local",
-                "synthetic-endpoint-token",
-                "synthetic-endpoint-token",
-            ]
-            .into_iter()
-            .collect();
-            while let Some(wanted) = expected.pop_front() {
-                let mut accepted = None;
-                for _ in 0..3000 {
-                    match listener.accept() {
-                        Ok((socket, _)) => {
-                            accepted = Some(socket);
-                            break;
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(10))
-                        }
-                        Err(error) => return Err(error.into()),
-                    }
-                }
-                let mut socket = accepted.ok_or("model verification absent")?;
-                socket.set_nonblocking(false)?;
-                socket.set_read_timeout(Some(Duration::from_secs(5)))?;
-                let mut head = Vec::new();
-                while !head.ends_with(b"\r\n\r\n") && head.len() < 8192 {
-                    let mut byte = [0];
-                    socket.read_exact(&mut byte)?;
-                    head.push(byte[0]);
-                }
-                let head = String::from_utf8(head)?.to_ascii_lowercase();
-                // The connect may ask for the endpoint's optional catalogue on
-                // its way to the completion check. That read is best effort and
-                // is not what this test witnesses, so it is answered without
-                // consuming an expected verification; the POST below is still
-                // required once per connect, in order.
-                if head.starts_with("get /v1/models http/1.1\r\n") {
-                    let body = r#"{"data":[{"id":"fixture-model"}]}"#;
-                    write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
-                    // Re-queue this connect's verification expectation.
-                    expected.push_front(wanted);
-                    continue;
-                }
-                assert!(head.starts_with("post /v1/chat/completions http/1.1\r\n"));
-                assert!(head.contains(&format!("authorization: bearer {wanted}\r\n")));
-                assert!(!head.contains("x-api-key:"));
-                let length = head
-                    .lines()
-                    .find_map(|line| line.strip_prefix("content-length: "))
-                    .ok_or("body length absent")?
-                    .parse::<usize>()?;
-                assert!(length <= 8192);
-                let mut bytes = vec![0; length];
-                socket.read_exact(&mut bytes)?;
-                let body: Value = serde_json::from_slice(&bytes)?;
-                assert_eq!(body["model"], "fixture-model");
-                assert_eq!(body["stream"], false);
-                observed.fetch_add(1, Ordering::SeqCst);
-                let body = r#"{"choices":[{"message":{"role":"assistant","content":"ready"},"finish_reason":"stop"}]}"#;
-                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len())?;
-            }
-            Ok(())
-        },
-    );
+    let fixture = thread::spawn(move || verify_destination_requests(listener, &observed));
     for (provider, key) in [
         ("lmstudio", ""),
         ("infomaniak", "synthetic-endpoint-token"),
@@ -199,6 +102,115 @@ fn explicit_endpoints_verify_before_install_and_only_local_http_accepts_empty_ke
     );
     process.kill_and_reap();
     fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+fn assert_invalid_endpoints_leave_store_unchanged(
+    client: &Client,
+    profile: &Path,
+    listener: &TcpListener,
+    base: &str,
+) -> TestResult {
+    let before = grapt_connections::store::Store::read_snapshot(profile)?;
+    for (provider, endpoint) in [
+        ("lmstudio", base.replacen("http://", "https://", 1)),
+        ("lmstudio", "http://example.invalid/v1".into()),
+        ("lmstudio", format!("{base}?key=fixture")),
+        (
+            "lmstudio",
+            format!("http://fixture@{}/v1", listener.local_addr()?),
+        ),
+        ("infomaniak", base.to_owned()),
+        ("neon", base.to_owned()),
+        ("snowflake-cortex", base.to_owned()),
+        ("custom", base.replacen("http://", "https://", 1)),
+    ] {
+        let body = json!({"key":"","custom":{
+            "endpoint":endpoint,"model":"fixture-model","context_window":65536
+        }})
+        .to_string();
+        let route = format!("/api/integration/{provider}/connect/key");
+        assert_eq!(
+            client.response("POST", &route, &body, true)?.0,
+            400,
+            "{provider}"
+        );
+        assert_eq!(
+            grapt_connections::store::Store::read_snapshot(profile)?,
+            before
+        );
+    }
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+    Ok(())
+}
+
+fn verify_destination_requests(
+    listener: TcpListener,
+    observed: &AtomicUsize,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut expected: std::collections::VecDeque<&str> = [
+        "local",
+        "synthetic-endpoint-token",
+        "synthetic-endpoint-token",
+    ]
+    .into_iter()
+    .collect();
+    while let Some(wanted) = expected.pop_front() {
+        let mut accepted = None;
+        for _ in 0..3000 {
+            match listener.accept() {
+                Ok((socket, _)) => {
+                    accepted = Some(socket);
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10))
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let mut socket = accepted.ok_or("model verification absent")?;
+        socket.set_nonblocking(false)?;
+        socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") && head.len() < 8192 {
+            let mut byte = [0];
+            socket.read_exact(&mut byte)?;
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8(head)?.to_ascii_lowercase();
+        // The connect may ask for the endpoint's optional catalogue on
+        // its way to the completion check. That read is best effort and
+        // is not what this test witnesses, so it is answered without
+        // consuming an expected verification; the POST below is still
+        // required once per connect, in order.
+        if head.starts_with("get /v1/models http/1.1\r\n") {
+            let body = r#"{"data":[{"id":"fixture-model"}]}"#;
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
+            // Re-queue this connect's verification expectation.
+            expected.push_front(wanted);
+            continue;
+        }
+        assert!(head.starts_with("post /v1/chat/completions http/1.1\r\n"));
+        assert!(head.contains(&format!("authorization: bearer {wanted}\r\n")));
+        assert!(!head.contains("x-api-key:"));
+        let length = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .ok_or("body length absent")?
+            .parse::<usize>()?;
+        assert!(length <= 8192);
+        let mut bytes = vec![0; length];
+        socket.read_exact(&mut bytes)?;
+        let body: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(body["model"], "fixture-model");
+        assert_eq!(body["stream"], false);
+        observed.fetch_add(1, Ordering::SeqCst);
+        let body = r#"{"choices":[{"message":{"role":"assistant","content":"ready"},"finish_reason":"stop"}]}"#;
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len())?;
+    }
     Ok(())
 }
 

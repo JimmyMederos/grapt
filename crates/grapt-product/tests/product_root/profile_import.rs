@@ -173,50 +173,11 @@ fn released(source: &Path, record: &grapt_connections::store::Connection) -> Tes
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn managed_import_retains_bound_oauth_keys_environment_and_selected_model() -> TestResult {
     let fixture = Fixture::new("managed-import-complete")?;
     let mut records = fixture.managed(true, Some("https://api.example/v1"))?;
     let source = fixture.source();
-    let mut secondary = records.connections[0].clone();
-    secondary.id = ProviderId::new("secondary-key").ok_or("fixture id")?;
-    secondary.family = Family::OpenaiResponses;
-    secondary.method = AuthMethod::Key;
-    secondary.oauth_file = None;
-    let binding = DestinationBinding::key(ApiDestination::parse("https://key.example/v1")?);
-    secondary.endpoint = Some("https://key.example/v1".into());
-    secondary.credential_format = CredentialFormat::Vault {
-        binding: binding.clone(),
-    };
-    (secondary.credential_file, secondary.discovery_file) =
-        next_key_files(&secondary.id, None, "secondary")?;
-    records.connections.push(secondary.clone());
-    let mut store = Store::open(&source)?;
-    let commit = store.install_key(
-        &records,
-        &secondary.id,
-        VaultSecret::api_key(KEY.to_owned().into())?,
-        &binding,
-        br#"{"data":[{"id":"secondary-model"}]}"#,
-        Timestamp::from_millis(456),
-    )?;
-    assert!(commit.cleanup_error.is_none() && commit.durability_error.is_none());
-    let mut environment = secondary.clone();
-    environment.id = ProviderId::new("environment-key").ok_or("fixture id")?;
-    environment.method = AuthMethod::Env {
-        name: "SYNTHETIC_IMPORT_ENV_KEY".into(),
-    };
-    environment.credential_format = CredentialFormat::LegacyFile;
-    environment.credential_file = "environment.credential".into();
-    environment.discovery_file = "environment-models.json".into();
-    fixture.write(
-        &environment.discovery_file,
-        br#"{"data":[{"id":"environment-model"}]}"#,
-    )?;
-    records.connections.push(environment);
-    store.save(&records)?;
-    drop(store);
+    let binding = add_key_import_fixtures(&fixture, &source, &mut records)?;
     let original = fs::read(source.join("connections.json"))?;
     let original_oauth = fs::read(
         source.join(
@@ -249,7 +210,87 @@ fn managed_import_retains_bound_oauth_keys_environment_and_selected_model() -> T
     let imported = Store::read_snapshot(&target)?.ok_or("destination records absent")?;
     assert_eq!(imported.default_model, records.default_model);
     assert_eq!(imported.connections.len(), 3);
-    let vault = SealedFileVault::open(&target)?;
+    assert_imported_credentials(
+        &source,
+        &target,
+        &records,
+        &imported,
+        &binding,
+        &original_oauth,
+    )?;
+    assert_eq!(fs::read(source.join("connections.json"))?, original);
+    assert_eq!(
+        fs::read(
+            source.join(
+                records.connections[0]
+                    .oauth_file
+                    .as_deref()
+                    .ok_or("OAuth absent")?
+            )
+        )?,
+        original_oauth
+    );
+    assert!(!source.join("database.sqlite3").exists());
+    released(&source, &records.connections[0])?;
+    drop(Store::open(&target)?);
+    Ok(())
+}
+
+fn add_key_import_fixtures(
+    fixture: &Fixture,
+    source: &Path,
+    records: &mut Connections,
+) -> TestResult<DestinationBinding> {
+    let mut secondary = records.connections[0].clone();
+    secondary.id = ProviderId::new("secondary-key").ok_or("fixture id")?;
+    secondary.family = Family::OpenaiResponses;
+    secondary.method = AuthMethod::Key;
+    secondary.oauth_file = None;
+    let binding = DestinationBinding::key(ApiDestination::parse("https://key.example/v1")?);
+    secondary.endpoint = Some("https://key.example/v1".into());
+    secondary.credential_format = CredentialFormat::Vault {
+        binding: binding.clone(),
+    };
+    (secondary.credential_file, secondary.discovery_file) =
+        next_key_files(&secondary.id, None, "secondary")?;
+    records.connections.push(secondary.clone());
+    let mut store = Store::open(source)?;
+    let commit = store.install_key(
+        records,
+        &secondary.id,
+        VaultSecret::api_key(KEY.to_owned().into())?,
+        &binding,
+        br#"{"data":[{"id":"secondary-model"}]}"#,
+        Timestamp::from_millis(456),
+    )?;
+    assert!(commit.cleanup_error.is_none() && commit.durability_error.is_none());
+    let mut environment = secondary.clone();
+    environment.id = ProviderId::new("environment-key").ok_or("fixture id")?;
+    environment.method = AuthMethod::Env {
+        name: "SYNTHETIC_IMPORT_ENV_KEY".into(),
+    };
+    environment.credential_format = CredentialFormat::LegacyFile;
+    environment.credential_file = "environment.credential".into();
+    environment.discovery_file = "environment-models.json".into();
+    fixture.write(
+        &environment.discovery_file,
+        br#"{"data":[{"id":"environment-model"}]}"#,
+    )?;
+    records.connections.push(environment);
+    store.save(records)?;
+    drop(store);
+    Ok(binding)
+}
+
+fn assert_imported_credentials(
+    source: &Path,
+    target: &Path,
+    records: &Connections,
+    imported: &Connections,
+    binding: &DestinationBinding,
+    _original_oauth: &[u8],
+) -> TestResult {
+    let vault = SealedFileVault::open(target)?;
     for (before, after) in records.connections.iter().zip(&imported.connections) {
         let mut normalized = after.clone();
         normalized.credential_file = before.credential_file.clone();
@@ -262,7 +303,7 @@ fn managed_import_retains_bound_oauth_keys_environment_and_selected_model() -> T
             fs::read(target.join(&after.discovery_file))?
         );
         if after.method == AuthMethod::OauthDevice {
-            let tokens = files(after)?.load(&target)?.ok_or("OAuth material lost")?;
+            let tokens = files(after)?.load(target)?.ok_or("OAuth material lost")?;
             assert!(tokens.access == ACCESS && tokens.refresh == REFRESH);
             assert_eq!(tokens.account, "test-account");
             assert_eq!(tokens.expires_at.as_millis(), 2_000_000_000_000);
@@ -282,13 +323,13 @@ fn managed_import_retains_bound_oauth_keys_environment_and_selected_model() -> T
             {
                 let stored = fs::read(target.join(state))?;
                 assert!(profile_security::is_protected(&stored));
-                assert_ne!(stored, original_oauth);
+                assert_ne!(stored, _original_oauth);
             }
         } else if after.method == AuthMethod::Key {
             let secret = vault
                 .get(
                     &VaultKey::new(after.id.clone(), &after.credential_file)?,
-                    &binding,
+                    binding,
                 )?
                 .ok_or("key lost")?;
             assert!(matches!(secret.expose(), CredentialView::ApiKey(value) if value == KEY));
@@ -299,21 +340,6 @@ fn managed_import_retains_bound_oauth_keys_environment_and_selected_model() -> T
             );
         }
     }
-    assert_eq!(fs::read(source.join("connections.json"))?, original);
-    assert_eq!(
-        fs::read(
-            source.join(
-                records.connections[0]
-                    .oauth_file
-                    .as_deref()
-                    .ok_or("OAuth absent")?
-            )
-        )?,
-        original_oauth
-    );
-    assert!(!source.join("database.sqlite3").exists());
-    released(&source, &records.connections[0])?;
-    drop(Store::open(&target)?);
     Ok(())
 }
 

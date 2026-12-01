@@ -100,8 +100,6 @@ fn issuer(
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn fresh_profile_chatgpt_oauth_cancels_without_installing_then_activates_in_place() -> TestResult {
     let root = root("connection-oauth");
     reset(&root);
@@ -162,6 +160,35 @@ fn fresh_profile_chatgpt_oauth_cancels_without_installing_then_activates_in_plac
     };
     let route = "/api/integration/openai/connect/oauth";
     let body = r#"{"methodID":"chatgpt-device","inputs":{}}"#;
+    assert_device_attempt_cancelled(
+        &client,
+        &profile,
+        route,
+        body,
+        &issuer_calls,
+        &poll_started,
+        &cancelled,
+    )?;
+    assert_device_connection_activated(&client, &profile, route, body, &issuer_calls)?;
+    let session = client.request("POST", "/api/session", &json!({"id":null,"location":{"directory":root.to_string_lossy().replace('\\', "/")},"model":{"providerID":"chatgpt","id":"gpt-5.6"}}).to_string())?;
+    assert!(session["data"]["id"].is_string());
+    assert!(process.0.try_wait()?.is_none());
+    provider.join().map_err(|_| "issuer fixture panicked")??;
+    process.0.kill()?;
+    process.0.wait()?;
+    reset(&root);
+    Ok(())
+}
+
+fn assert_device_attempt_cancelled(
+    client: &Client,
+    profile: &Path,
+    route: &str,
+    body: &str,
+    issuer_calls: &AtomicUsize,
+    poll_started: &std::sync::mpsc::Receiver<()>,
+    cancelled: &std::sync::mpsc::SyncSender<()>,
+) -> TestResult {
     assert_eq!(client.response("POST", route, body, false)?.0, 401);
     assert_eq!(
         client
@@ -208,10 +235,20 @@ fn fresh_profile_chatgpt_oauth_cancels_without_installing_then_activates_in_plac
             .0,
         204
     );
-    assert!(grapt_connections::store::Store::read_snapshot(&profile)?
+    assert!(grapt_connections::store::Store::read_snapshot(profile)?
         .ok_or("connections absent")?
         .connections
         .is_empty());
+    Ok(())
+}
+
+fn assert_device_connection_activated(
+    client: &Client,
+    profile: &Path,
+    route: &str,
+    body: &str,
+    issuer_calls: &AtomicUsize,
+) -> TestResult {
     let start = client.request("POST", route, body)?;
     let id = start["data"]["attemptID"]
         .as_str()
@@ -249,7 +286,7 @@ fn fresh_profile_chatgpt_oauth_cancels_without_installing_then_activates_in_plac
         "chatgpt"
     );
     let records =
-        grapt_connections::store::Store::read_snapshot(&profile)?.ok_or("connections absent")?;
+        grapt_connections::store::Store::read_snapshot(profile)?.ok_or("connections absent")?;
     assert_eq!(records.connections.len(), 1);
     assert!(matches!(
         records.connections[0].credential_format,
@@ -258,12 +295,5 @@ fn fresh_profile_chatgpt_oauth_cancels_without_installing_then_activates_in_plac
     assert!(!profile
         .join(&records.connections[0].credential_file)
         .exists());
-    let session = client.request("POST", "/api/session", &json!({"id":null,"location":{"directory":root.to_string_lossy().replace('\\', "/")},"model":{"providerID":"chatgpt","id":"gpt-5.6"}}).to_string())?;
-    assert!(session["data"]["id"].is_string());
-    assert!(process.0.try_wait()?.is_none());
-    provider.join().map_err(|_| "issuer fixture panicked")??;
-    process.0.kill()?;
-    process.0.wait()?;
-    reset(&root);
     Ok(())
 }

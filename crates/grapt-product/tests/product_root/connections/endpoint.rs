@@ -1,7 +1,6 @@
 use super::*;
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn cortex_claude_setup_verifies_bearer_messages_and_keeps_its_canonical_destination() -> TestResult
 {
     let root = root("cortex-messages");
@@ -22,53 +21,7 @@ fn cortex_claude_setup_verifies_bearer_messages_and_keeps_its_canonical_destinat
     let listener = TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
     let base = format!("http://{}/api/v2/cortex/v1", listener.local_addr()?);
-    let fixture = thread::spawn(move || -> std::io::Result<()> {
-        let mut accepted = None;
-        for _ in 0..3000 {
-            match listener.accept() {
-                Ok((socket, _)) => {
-                    accepted = Some(socket);
-                    break;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(10))
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        let mut socket = accepted.ok_or_else(|| std::io::Error::other("Messages check absent"))?;
-        socket.set_nonblocking(false)?;
-        socket.set_read_timeout(Some(Duration::from_secs(5)))?;
-        let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") && head.len() < 8192 {
-            let mut byte = [0];
-            socket.read_exact(&mut byte)?;
-            head.push(byte[0]);
-        }
-        let head = String::from_utf8(head).map_err(std::io::Error::other)?;
-        assert!(head.starts_with("POST /api/v2/cortex/v1/messages HTTP/1.1\r\n"));
-        let lower = head.to_ascii_lowercase();
-        assert!(lower.contains("authorization: bearer fixture-cortex-pat\r\n"));
-        assert!(!lower.contains("x-api-key:"));
-        let length = head
-            .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.eq_ignore_ascii_case("content-length")
-                    .then(|| value.trim().parse::<usize>().ok())
-                    .flatten()
-            })
-            .filter(|length| *length <= 4096)
-            .ok_or_else(|| std::io::Error::other("completion body exceeds its bound"))?;
-        let mut bytes = vec![0; length];
-        socket.read_exact(&mut bytes)?;
-        let body: Value = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
-        assert_eq!(body["model"], "claude-sonnet-5");
-        assert_eq!(body["stream"], false);
-        let body = r#"{"content":[{"type":"text","text":"ready"}],"stop_reason":"end_turn"}"#;
-        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
-        Ok(())
-    });
+    let fixture = thread::spawn(move || verify_messages_request(listener));
     let approval = grapt_platform::profile_configuration::ProfileConfiguration::capture(&profile)?
         .approval()
         .encoded()?;
@@ -123,5 +76,53 @@ fn cortex_claude_setup_verifies_bearer_messages_and_keeps_its_canonical_destinat
     fixture.join().map_err(|_| "Messages fixture stopped")??;
     process.kill_and_reap();
     fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+fn verify_messages_request(listener: TcpListener) -> std::io::Result<()> {
+    let mut accepted = None;
+    for _ in 0..3000 {
+        match listener.accept() {
+            Ok((socket, _)) => {
+                accepted = Some(socket);
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(10))
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let mut socket = accepted.ok_or_else(|| std::io::Error::other("Messages check absent"))?;
+    socket.set_nonblocking(false)?;
+    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") && head.len() < 8192 {
+        let mut byte = [0];
+        socket.read_exact(&mut byte)?;
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8(head).map_err(std::io::Error::other)?;
+    assert!(head.starts_with("POST /api/v2/cortex/v1/messages HTTP/1.1\r\n"));
+    let lower = head.to_ascii_lowercase();
+    assert!(lower.contains("authorization: bearer fixture-cortex-pat\r\n"));
+    assert!(!lower.contains("x-api-key:"));
+    let length = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .filter(|length| *length <= 4096)
+        .ok_or_else(|| std::io::Error::other("completion body exceeds its bound"))?;
+    let mut bytes = vec![0; length];
+    socket.read_exact(&mut bytes)?;
+    let body: Value = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
+    assert_eq!(body["model"], "claude-sonnet-5");
+    assert_eq!(body["stream"], false);
+    let body = r#"{"content":[{"type":"text","text":"ready"}],"stop_reason":"end_turn"}"#;
+    write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
     Ok(())
 }

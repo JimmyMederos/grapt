@@ -97,8 +97,6 @@ fn write_inputs(root: &Path) {
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn ready_store_serves_registers_probes_drains_and_releases() {
     let root = root("positive");
     reset(&root);
@@ -117,7 +115,7 @@ fn ready_store_serves_registers_probes_drains_and_releases() {
         Err(error) => panic!("ready database migration failed: {error}"),
     }
     write_inputs(&root);
-    let mut child =
+    let child =
         match grapt_service::launcher_environment::command(env!("CARGO_BIN_EXE_grapt-server"))
             .arg("serve")
             .arg("--service")
@@ -131,6 +129,49 @@ fn ready_store_serves_registers_probes_drains_and_releases() {
             Ok(child) => child,
             Err(error) => panic!("product launch failed: {error}"),
         };
+    let (mut child, ready) = await_positive_ready(child, &root);
+    assert_eq!(
+        ready["schema"], "secode.product.ready.v2",
+        "ready receipt schema drifted"
+    );
+    assert_eq!(ready["operation"], "serve", "ready receipt verb drifted");
+    assert_eq!(
+        ready["serve_window_ms"], 1000,
+        "ready receipt did not echo the bounded serve window"
+    );
+    assert_eq!(
+        ready["build"], "build-a",
+        "ready receipt lost product build attribution"
+    );
+    assert_eq!(ready["environment"], "internal-alpha");
+    assert_eq!(ready["service_instance"], "instance-a");
+    assert_eq!(ready["service_slot"], "product");
+    assert_eq!(ready["service_generation"], 0);
+    let ready_text = ready.to_string();
+    assert!(
+        !ready_text.contains("zephyr"),
+        "ready receipt leaked a credential"
+    );
+    assert!(
+        matches!(child.try_wait(), Ok(None)),
+        "product was not serving when its ready receipt became visible"
+    );
+    let address: SocketAddr = match ready["observed_endpoint"]
+        .as_str()
+        .and_then(|raw| raw.strip_prefix("http://"))
+        .and_then(|raw| raw.parse::<SocketAddr>().ok())
+    {
+        Some(address) if address.port() != 0 => address,
+        _ => panic!("ready receipt omitted the OS-observed address: {ready}"),
+    };
+    assert_ready_location(address, &root);
+    assert_positive_shutdown(child, &root, &database, address);
+}
+
+fn await_positive_ready(
+    mut child: std::process::Child,
+    root: &Path,
+) -> (std::process::Child, serde_json::Value) {
     let child_pid = child.id();
     let ready_path = root.join("serve-ready.json");
     let mut ready = None;
@@ -178,40 +219,10 @@ fn ready_store_serves_registers_probes_drains_and_releases() {
             );
         }
     };
-    assert_eq!(
-        ready["schema"], "secode.product.ready.v2",
-        "ready receipt schema drifted"
-    );
-    assert_eq!(ready["operation"], "serve", "ready receipt verb drifted");
-    assert_eq!(
-        ready["serve_window_ms"], 1000,
-        "ready receipt did not echo the bounded serve window"
-    );
-    assert_eq!(
-        ready["build"], "build-a",
-        "ready receipt lost product build attribution"
-    );
-    assert_eq!(ready["environment"], "internal-alpha");
-    assert_eq!(ready["service_instance"], "instance-a");
-    assert_eq!(ready["service_slot"], "product");
-    assert_eq!(ready["service_generation"], 0);
-    let ready_text = ready.to_string();
-    assert!(
-        !ready_text.contains("zephyr"),
-        "ready receipt leaked a credential"
-    );
-    assert!(
-        matches!(child.try_wait(), Ok(None)),
-        "product was not serving when its ready receipt became visible"
-    );
-    let address: SocketAddr = match ready["observed_endpoint"]
-        .as_str()
-        .and_then(|raw| raw.strip_prefix("http://"))
-        .and_then(|raw| raw.parse::<SocketAddr>().ok())
-    {
-        Some(address) if address.port() != 0 => address,
-        _ => panic!("ready receipt omitted the OS-observed address: {ready}"),
-    };
+    (child, ready)
+}
+
+fn assert_ready_location(address: SocketAddr, root: &Path) {
     let live = TcpStream::connect(address)
         .unwrap_or_else(|error| panic!("ready receipt named no live host: {error}"));
     drop(live);
@@ -253,6 +264,14 @@ fn ready_store_serves_registers_probes_drains_and_releases() {
             refusal.unwrap_or_else(|| panic!("location refusal had no evidence body: {path}"));
         assert_eq!(refusal["_tag"], "InvalidRequestError");
     }
+}
+
+fn assert_positive_shutdown(
+    child: std::process::Child,
+    root: &Path,
+    database: &Path,
+    address: SocketAddr,
+) {
     let output = match child.wait_with_output() {
         Ok(output) => output,
         Err(error) => panic!("product output collection failed: {error}"),
@@ -275,11 +294,11 @@ fn ready_store_serves_registers_probes_drains_and_releases() {
         "registration survived shutdown"
     );
     assert!(
-        !ready_path.exists(),
+        !root.join("serve-ready.json").exists(),
         "ready receipt survived its matching service generation"
     );
     assert!(
-        matches!(preflight_read_only(&database), StoreReadiness::Ready),
+        matches!(preflight_read_only(database), StoreReadiness::Ready),
         "owned product open did not settle back to a ready store"
     );
     let endpoint = match receipt["endpoint"].as_str() {
@@ -549,8 +568,6 @@ fn restart_response(
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn killed_service_restarts_same_store_and_cannot_resurrect_prior_custody() {
     let root = root("crash-restart");
     reset(&root);
@@ -573,6 +590,55 @@ fn killed_service_restarts_same_store_and_cannot_resurrect_prior_custody() {
     .unwrap_or_else(|error| panic!("serve window write failed: {error}"));
     let mut first = RestartProcess::launch(&root);
     let first_ready = first.ready(&root);
+    let (witness, first_registration) = establish_restart_witness(&root, &first_ready);
+    let first_receipt = fs::read(root.join("serve-ready.json"))
+        .unwrap_or_else(|error| panic!("first receipt absent: {error}"));
+    // A second process must not alter either of the serving owner's files.
+    let live_inspection = inspect_restart(&root, "instance-a");
+    assert!(
+        !live_inspection.status.success(),
+        "inspection admitted a live predecessor"
+    );
+    let mut competitor = RestartProcess::launch(&root);
+    assert!(!competitor.exit().success(), "live owner was replaced");
+    assert_eq!(
+        fs::read(root.join("registration")).unwrap_or_else(|error| panic!("{error}")),
+        first_registration
+    );
+    assert_eq!(
+        fs::read(root.join("serve-ready.json")).unwrap_or_else(|error| panic!("{error}")),
+        first_receipt
+    );
+    first.kill_and_reap();
+    assert_crash_custody(&root, &database);
+
+    for generation in 1..=3 {
+        verify_restart_generation(&root, generation, &original_config, &witness);
+    }
+    drop(competitor);
+    drop(first);
+    fs::remove_dir_all(root)
+        .unwrap_or_else(|error| panic!("restart fixture cleanup failed: {error}"));
+}
+
+struct SelectedRestartSession {
+    directory: String,
+    input: String,
+    session: serde_json::Value,
+    path: String,
+    original: serde_json::Value,
+}
+
+struct RestartWitness {
+    path: String,
+    entries_path: String,
+    entries: serde_json::Value,
+    pending_path: String,
+    pending_page: serde_json::Value,
+    admitted_session: serde_json::Value,
+}
+
+fn select_restart_session(root: &Path, first_ready: &serde_json::Value) -> SelectedRestartSession {
     let selected_directory = root.join("selected-project");
     fs::create_dir_all(&selected_directory)
         .unwrap_or_else(|error| panic!("selected directory: {error}"));
@@ -587,7 +653,7 @@ fn killed_service_restarts_same_store_and_cannot_resurrect_prior_custody() {
     );
     let selected_directory = selected_directory.to_string_lossy().replace('\\', "/");
     let input = serde_json::json!({"id":null,"location":{"directory":selected_directory},"model":{"providerID":"openai","id":"gpt-5.6"}}).to_string();
-    let session = restart_request(&first_ready, "POST", "/api/session", &input);
+    let session = restart_request(first_ready, "POST", "/api/session", &input);
     assert_eq!(session["data"]["location"]["directory"], selected_directory);
     assert_eq!(
         session["data"]["model"],
@@ -602,49 +668,44 @@ fn killed_service_restarts_same_store_and_cannot_resurrect_prior_custody() {
         .unwrap_or_else(|| panic!("created session identity absent: {session}"));
     let path = format!("/api/session/{session_id}");
     restart_request(
-        &first_ready,
+        first_ready,
         "POST",
         &format!("{path}/agent"),
         r#"{"agent":"agt_live_headless1"}"#,
     );
     restart_request(
-        &first_ready,
+        first_ready,
         "POST",
         &format!("{path}/model"),
         r#"{"model":{"providerID":"openai","id":"gpt-5.6","variant":"default"}}"#,
     );
-    let original = restart_request(&first_ready, "GET", &path, "");
+    let original = restart_request(first_ready, "GET", &path, "");
     assert_eq!(original["data"]["agent"], "agt_live_headless1");
     assert_eq!(
         original["data"]["model"], session["data"]["model"],
         "equivalent default model selection must be idempotent"
     );
-    let capability_path = format!("{path}/stateengine/capability");
-    restart_request(
-        &first_ready,
-        "PUT",
-        &capability_path,
-        r#"{"capability":"process-private-capability-witness"}"#,
-    );
-    let entry_path = format!("{path}/instructions/entries/stateengine-identity");
-    let context = serde_json::json!({"scope":"project", "packet":"c".repeat(32_768)});
-    restart_request(
-        &first_ready,
-        "PUT",
-        &entry_path,
-        &serde_json::json!({"value":context}).to_string(),
-    );
-    let entries_path = format!("{path}/instructions/entries");
-    let entries = restart_request(&first_ready, "GET", &entries_path, "");
-    assert_eq!(
-        entries,
-        serde_json::json!({"data":[{"key":"stateengine-identity", "value":context}]})
-    );
-    let second = restart_request(&first_ready, "POST", "/api/session", &input);
+    SelectedRestartSession {
+        directory: selected_directory,
+        input,
+        session,
+        path,
+        original,
+    }
+}
+
+fn assert_restart_location_pages(
+    root: &Path,
+    first_ready: &serde_json::Value,
+    selected_directory: &str,
+    input: &str,
+    session: &serde_json::Value,
+) {
+    let second = restart_request(first_ready, "POST", "/api/session", input);
     let mut permission_query = url::form_urlencoded::Serializer::new(String::new());
-    permission_query.append_pair("location[directory]", &selected_directory);
+    permission_query.append_pair("location[directory]", selected_directory);
     let permission_page = restart_request(
-        &first_ready,
+        first_ready,
         "GET",
         &format!("/api/permission/request?{}", permission_query.finish()),
         "",
@@ -653,9 +714,9 @@ fn killed_service_restarts_same_store_and_cannot_resurrect_prior_custody() {
     assert_eq!(permission_page["data"], serde_json::json!([]));
     assert_eq!(permission_page["hasMore"], false);
     let mut shell_query = url::form_urlencoded::Serializer::new(String::new());
-    shell_query.append_pair("location[directory]", &selected_directory);
+    shell_query.append_pair("location[directory]", selected_directory);
     let shell_page = restart_request(
-        &first_ready,
+        first_ready,
         "GET",
         &format!("/api/shell?{}", shell_query.finish()),
         "",
@@ -666,12 +727,12 @@ fn killed_service_restarts_same_store_and_cannot_resurrect_prior_custody() {
         .as_str()
         .unwrap_or_else(|| panic!("session id absent"));
     assert_eq!(
-        restart_request(&first_ready, "GET", &format!("/api/session/{sid}/form"), "")["data"],
+        restart_request(first_ready, "GET", &format!("/api/session/{sid}/form"), "")["data"],
         serde_json::json!([])
     );
     assert_eq!(
         restart_request(
-            &first_ready,
+            first_ready,
             "GET",
             &format!("/api/session/{sid}/pending"),
             ""
@@ -679,7 +740,7 @@ fn killed_service_restarts_same_store_and_cannot_resurrect_prior_custody() {
         serde_json::json!([])
     );
     assert_eq!(
-        restart_request(&first_ready, "GET", "/api/permission/saved", "")["data"],
+        restart_request(first_ready, "GET", "/api/permission/saved", "")["data"],
         serde_json::json!([])
     );
     let nested = root.join("selected-project/nested");
@@ -687,15 +748,15 @@ fn killed_service_restarts_same_store_and_cannot_resurrect_prior_custody() {
     let foreign_input =
         serde_json::json!({"location":{"directory":nested.to_string_lossy().replace('\\', "/")}})
             .to_string();
-    let foreign = restart_request(&first_ready, "POST", "/api/session", &foreign_input);
+    let foreign = restart_request(first_ready, "POST", "/api/session", &foreign_input);
     let mut query = url::form_urlencoded::Serializer::new(String::new());
     query
-        .append_pair("directory", &selected_directory)
+        .append_pair("directory", selected_directory)
         .append_pair("parentID", "null")
         .append_pair("order", "asc")
         .append_pair("limit", "1");
     let first_page = restart_request(
-        &first_ready,
+        first_ready,
         "GET",
         &format!("/api/session?{}", query.finish()),
         "",
@@ -712,7 +773,7 @@ fn killed_service_restarts_same_store_and_cannot_resurrect_prior_custody() {
         )
         .append_pair("limit", "1");
     let next_page = restart_request(
-        &first_ready,
+        first_ready,
         "GET",
         &format!("/api/session?{}", cursor_query.finish()),
         "",
@@ -730,64 +791,32 @@ fn killed_service_restarts_same_store_and_cannot_resurrect_prior_custody() {
         )
         .append_pair("limit", "1");
     let previous = restart_request(
-        &first_ready,
+        first_ready,
         "GET",
         &format!("/api/session?{}", previous_query.finish()),
         "",
     );
     assert_eq!(previous["data"], first_page["data"]);
-    let first_registration = fs::read(root.join("registration"))
-        .unwrap_or_else(|error| panic!("first registration absent: {error}"));
-    let pending_path = format!("/api/session/{sid}/pending");
-    let pending_text = "queued\tprose\nremains pending across restart";
-    let admitted = restart_request(&first_ready, "POST", &format!("/api/session/{sid}/prompt"),
-        &serde_json::json!({"text":pending_text,"files":[],"agents":[],"resume":false,"delivery":"queue"}).to_string());
-    // Successful human admission now gives an unnamed Session its durable
-    // first-prompt title. Restart must preserve that admitted truth.
-    let admitted_session = restart_request(&first_ready, "GET", &path, "");
-    assert_eq!(admitted_session["data"]["title"], "queued prose");
-    assert_eq!(original["data"]["title"], "New session");
-    let pending_page = restart_request(&first_ready, "GET", &pending_path, "");
-    assert_eq!(pending_page["data"].as_array().map(Vec::len), Some(1));
-    assert_eq!(pending_page["data"][0]["id"], admitted["data"]["id"]);
-    assert_eq!(pending_page["data"][0]["data"]["text"], pending_text);
-    assert_eq!(pending_page["data"][0]["delivery"], "queue");
-    assert_eq!(pending_page["data"][0]["sessionID"], sid);
-    let first_receipt = fs::read(root.join("serve-ready.json"))
-        .unwrap_or_else(|error| panic!("first receipt absent: {error}"));
-    // A second process must not alter either of the serving owner's files.
-    let inspection = |instance: &str| {
-        grapt_service::launcher_environment::command(env!("CARGO_BIN_EXE_grapt-server"))
-            .args(["startup", "--service"])
-            .arg(&root)
-            .args([
-                "--slot",
-                "product",
-                "--environment",
-                "internal-alpha",
-                "--instance",
-                instance,
-            ])
-            .output()
-            .unwrap_or_else(|error| panic!("startup inspection failed: {error}"))
-    };
-    let live_inspection = inspection("instance-a");
-    assert!(
-        !live_inspection.status.success(),
-        "inspection admitted a live predecessor"
-    );
-    let mut competitor = RestartProcess::launch(&root);
-    assert!(!competitor.exit().success(), "live owner was replaced");
-    assert_eq!(
-        fs::read(root.join("registration")).unwrap_or_else(|error| panic!("{error}")),
-        first_registration
-    );
-    assert_eq!(
-        fs::read(root.join("serve-ready.json")).unwrap_or_else(|error| panic!("{error}")),
-        first_receipt
-    );
-    first.kill_and_reap();
-    for file in [&database, &root.join("database.sqlite3-wal")] {
+}
+
+fn inspect_restart(root: &Path, instance: &str) -> std::process::Output {
+    grapt_service::launcher_environment::command(env!("CARGO_BIN_EXE_grapt-server"))
+        .args(["startup", "--service"])
+        .arg(root)
+        .args([
+            "--slot",
+            "product",
+            "--environment",
+            "internal-alpha",
+            "--instance",
+            instance,
+        ])
+        .output()
+        .unwrap_or_else(|error| panic!("startup inspection failed: {error}"))
+}
+
+fn assert_crash_custody(root: &Path, database: &Path) {
+    for file in [database, &root.join("database.sqlite3-wal")] {
         if file.exists() {
             let bytes = fs::read(file)
                 .unwrap_or_else(|error| panic!("capability persistence witness: {error}"));
@@ -807,92 +836,163 @@ fn killed_service_restarts_same_store_and_cannot_resurrect_prior_custody() {
         root.join("serve-ready.json").is_file(),
         "crash did not leave ready evidence"
     );
+}
 
-    for generation in 1..=3 {
-        let prior_registration =
-            fs::read(root.join("registration")).unwrap_or_else(|error| panic!("{error}"));
-        let prior_receipt =
-            fs::read(root.join("serve-ready.json")).unwrap_or_else(|error| panic!("{error}"));
-        let mut foreign: serde_json::Value =
-            serde_json::from_slice(&prior_receipt).unwrap_or_else(|error| panic!("{error}"));
-        foreign["service_generation"] = serde_json::json!(generation + 50);
-        fs::write(root.join("serve-ready.json"), foreign.to_string())
-            .unwrap_or_else(|error| panic!("{error}"));
-        assert!(
-            !inspection("instance-a").status.success(),
-            "inspection accepted mismatched predecessor custody"
-        );
-        fs::write(root.join("serve-ready.json"), &prior_receipt)
-            .unwrap_or_else(|error| panic!("{error}"));
-        let inspected = inspection("instance-a");
-        assert!(
-            inspected.status.success(),
-            "dead predecessor inspection refused: {}",
-            String::from_utf8_lossy(&inspected.stdout)
-        );
-        let advice: serde_json::Value = serde_json::from_slice(&inspected.stdout)
-            .unwrap_or_else(|error| panic!("invalid advice: {error}"));
-        assert_eq!(
-            advice["generation"], generation,
-            "startup advice reset recovery generation"
-        );
-        assert_eq!(
-            advice["instance"],
-            format!("instance-a-restart-{generation}"),
-            "startup advice lost recovery instance"
-        );
-        assert_eq!(
-            fs::read(root.join("registration")).unwrap_or_else(|error| panic!("{error}")),
-            prior_registration,
-            "inspection mutated registration"
-        );
-        assert_eq!(
-            fs::read(root.join("serve-ready.json")).unwrap_or_else(|error| panic!("{error}")),
-            prior_receipt,
-            "inspection retired predecessor custody"
-        );
-        if generation == 3 {
-            fs::write(root.join("service.conf"), &original_config)
-                .unwrap_or_else(|error| panic!("final serve window write failed: {error}"));
-        }
-        let mut successor = RestartProcess::launch(&root);
-        let ready = successor.ready(&root);
-        assert_eq!(
-            restart_request(&ready, "GET", &pending_path, ""),
-            pending_page,
-            "restart altered durable pending inputs"
-        );
-        assert_eq!(
-            restart_request(&ready, "GET", &entries_path, ""),
-            entries,
-            "process loss changed durable instruction context"
-        );
-        assert_eq!(ready["service_generation"], generation);
-        assert_eq!(
-            ready["service_instance"],
-            format!("instance-a-restart-{generation}")
-        );
-        assert_eq!(
-            restart_request(&ready, "GET", &path, ""),
-            admitted_session,
-            "restart changed durable Session truth"
-        );
-        if generation < 3 {
-            successor.kill_and_reap();
-        } else {
-            assert!(
-                successor.exit().success(),
-                "final successor failed clean shutdown: {}",
-                successor.stdout()
-            );
-            assert!(!root.join("registration").exists());
-            assert!(!root.join("serve-ready.json").exists());
-        }
+fn assert_restart_advice_preserves_custody(root: &Path, generation: u64) {
+    let prior_registration =
+        fs::read(root.join("registration")).unwrap_or_else(|error| panic!("{error}"));
+    let prior_receipt =
+        fs::read(root.join("serve-ready.json")).unwrap_or_else(|error| panic!("{error}"));
+    let mut foreign: serde_json::Value =
+        serde_json::from_slice(&prior_receipt).unwrap_or_else(|error| panic!("{error}"));
+    foreign["service_generation"] = serde_json::json!(generation + 50);
+    fs::write(root.join("serve-ready.json"), foreign.to_string())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        !inspect_restart(root, "instance-a").status.success(),
+        "inspection accepted mismatched predecessor custody"
+    );
+    fs::write(root.join("serve-ready.json"), &prior_receipt)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let inspected = inspect_restart(root, "instance-a");
+    assert!(
+        inspected.status.success(),
+        "dead predecessor inspection refused: {}",
+        String::from_utf8_lossy(&inspected.stdout)
+    );
+    let advice: serde_json::Value = serde_json::from_slice(&inspected.stdout)
+        .unwrap_or_else(|error| panic!("invalid advice: {error}"));
+    assert_eq!(
+        advice["generation"], generation,
+        "startup advice reset recovery generation"
+    );
+    assert_eq!(
+        advice["instance"],
+        format!("instance-a-restart-{generation}"),
+        "startup advice lost recovery instance"
+    );
+    assert_eq!(
+        fs::read(root.join("registration")).unwrap_or_else(|error| panic!("{error}")),
+        prior_registration,
+        "inspection mutated registration"
+    );
+    assert_eq!(
+        fs::read(root.join("serve-ready.json")).unwrap_or_else(|error| panic!("{error}")),
+        prior_receipt,
+        "inspection retired predecessor custody"
+    );
+}
+
+fn verify_restart_generation(
+    root: &Path,
+    generation: u64,
+    original_config: &str,
+    witness: &RestartWitness,
+) {
+    assert_restart_advice_preserves_custody(root, generation);
+    if generation == 3 {
+        fs::write(root.join("service.conf"), original_config)
+            .unwrap_or_else(|error| panic!("final serve window write failed: {error}"));
     }
-    drop(competitor);
-    drop(first);
-    fs::remove_dir_all(root)
-        .unwrap_or_else(|error| panic!("restart fixture cleanup failed: {error}"));
+    let mut successor = RestartProcess::launch(root);
+    let ready = successor.ready(root);
+    assert_eq!(
+        restart_request(&ready, "GET", &witness.pending_path, ""),
+        witness.pending_page,
+        "restart altered durable pending inputs"
+    );
+    assert_eq!(
+        restart_request(&ready, "GET", &witness.entries_path, ""),
+        witness.entries,
+        "process loss changed durable instruction context"
+    );
+    assert_eq!(ready["service_generation"], generation);
+    assert_eq!(
+        ready["service_instance"],
+        format!("instance-a-restart-{generation}")
+    );
+    assert_eq!(
+        restart_request(&ready, "GET", &witness.path, ""),
+        witness.admitted_session,
+        "restart changed durable Session truth"
+    );
+    if generation < 3 {
+        successor.kill_and_reap();
+    } else {
+        assert!(
+            successor.exit().success(),
+            "final successor failed clean shutdown: {}",
+            successor.stdout()
+        );
+        assert!(!root.join("registration").exists());
+        assert!(!root.join("serve-ready.json").exists());
+    }
+}
+
+fn establish_restart_witness(
+    root: &Path,
+    first_ready: &serde_json::Value,
+) -> (RestartWitness, Vec<u8>) {
+    let SelectedRestartSession {
+        directory: selected_directory,
+        input,
+        session,
+        path,
+        original,
+    } = select_restart_session(root, first_ready);
+    let capability_path = format!("{path}/stateengine/capability");
+    restart_request(
+        first_ready,
+        "PUT",
+        &capability_path,
+        r#"{"capability":"process-private-capability-witness"}"#,
+    );
+    let entry_path = format!("{path}/instructions/entries/stateengine-identity");
+    let context = serde_json::json!({"scope":"project", "packet":"c".repeat(32_768)});
+    restart_request(
+        first_ready,
+        "PUT",
+        &entry_path,
+        &serde_json::json!({"value":context}).to_string(),
+    );
+    let entries_path = format!("{path}/instructions/entries");
+    let entries = restart_request(first_ready, "GET", &entries_path, "");
+    assert_eq!(
+        entries,
+        serde_json::json!({"data":[{"key":"stateengine-identity", "value":context}]})
+    );
+    assert_restart_location_pages(root, first_ready, &selected_directory, &input, &session);
+    let first_registration = fs::read(root.join("registration"))
+        .unwrap_or_else(|error| panic!("first registration absent: {error}"));
+    let sid = session["data"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("session id absent"));
+    let pending_path = format!("/api/session/{sid}/pending");
+    let pending_text = "queued\tprose\nremains pending across restart";
+    let admitted = restart_request(first_ready, "POST", &format!("/api/session/{sid}/prompt"),
+        &serde_json::json!({"text":pending_text,"files":[],"agents":[],"resume":false,"delivery":"queue"}).to_string());
+    // Successful human admission now gives an unnamed Session its durable
+    // first-prompt title. Restart must preserve that admitted truth.
+    let admitted_session = restart_request(first_ready, "GET", &path, "");
+    assert_eq!(admitted_session["data"]["title"], "queued prose");
+    assert_eq!(original["data"]["title"], "New session");
+    let pending_page = restart_request(first_ready, "GET", &pending_path, "");
+    assert_eq!(pending_page["data"].as_array().map(Vec::len), Some(1));
+    assert_eq!(pending_page["data"][0]["id"], admitted["data"]["id"]);
+    assert_eq!(pending_page["data"][0]["data"]["text"], pending_text);
+    assert_eq!(pending_page["data"][0]["delivery"], "queue");
+    assert_eq!(pending_page["data"][0]["sessionID"], sid);
+    (
+        RestartWitness {
+            path,
+            entries_path,
+            entries,
+            pending_path,
+            pending_page,
+            admitted_session,
+        },
+        first_registration,
+    )
 }
 
 #[test]

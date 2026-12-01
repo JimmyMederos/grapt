@@ -123,7 +123,6 @@ impl Client {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn public_ephemeral_server_patches_without_creating_session_or_harness_files() -> TestResult {
     let root = root("ephemeral-absence");
     reset(&root);
@@ -196,71 +195,9 @@ fn public_ephemeral_server_patches_without_creating_session_or_harness_files() -
             .stderr(Stdio::piped())
             .spawn()?,
     );
-    let stdout = process
-        .0
-        .stdout
-        .take()
-        .ok_or("volatile readiness pipe absent")?;
-    let (send, receive) = mpsc::sync_channel(1);
-    let reader = thread::spawn(move || {
-        let mut line = String::new();
-        let result = BufReader::new(stdout.take(16 * 1024))
-            .read_line(&mut line)
-            .map(|_| line);
-        let _ = send.send(result);
-    });
-    let mut ready = None;
-    for _ in 0..1000 {
-        assert_no_harness_state(&fixture.root)?;
-        match receive.recv_timeout(Duration::from_millis(10)) {
-            Ok(line) => {
-                ready = Some(serde_json::from_str::<Value>(&line?)?);
-                break;
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    let ready = ready.ok_or("volatile readiness timed out")?;
-    reader
-        .join()
-        .map_err(|_| "volatile readiness reader panicked")?;
+    let ready = await_ephemeral_ready(&mut process, &fixture.root)?;
     let client = Client::from_ready(&ready)?;
-    let session = client.request(
-        "POST",
-        "/api/session",
-        &json!({"location":{"directory":workspace},
-        "model":{"providerID":"openai", "id":"gpt-5.6"}})
-        .to_string(),
-    )?;
-    let id = session["data"]["id"]
-        .as_str()
-        .ok_or("volatile session absent")?;
-    client.request("POST", &format!("/api/session/{id}/prompt"),
-        r#"{"text":"create user.txt using the patch tool","files":[],"agents":[],"resume":true,"delivery":"queue"}"#)?;
-    let mut completed = false;
-    for _ in 0..500 {
-        assert_no_harness_state(&fixture.root)?;
-        let messages = client.request("GET", &format!("/api/session/{id}/message"), "")?;
-        let active = client.request("GET", "/api/session/active", "")?;
-        let messages = messages["data"].as_array().ok_or("message page absent")?;
-        let active = active["data"].as_object().ok_or("active page absent")?;
-        if messages
-            .iter()
-            .any(|message| message["type"] == "assistant" && message["finish"] == "stop")
-            && active.get(id).is_none_or(Value::is_null)
-        {
-            completed = true;
-            break;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert!(completed, "volatile prompt did not complete");
-    assert_eq!(
-        fs::read(workspace.join("user.txt"))?,
-        b"intentional user effect\n"
-    );
-    assert_no_harness_state(&fixture.root)?;
+    assert_patch_completes_without_harness_state(&client, &fixture.root, &workspace)?;
     drop(process.0.stdin.take());
     let mut stopped = false;
     for _ in 0..500 {
@@ -284,5 +221,81 @@ fn public_ephemeral_server_patches_without_creating_session_or_harness_files() -
         fs::read(workspace.join("user.txt"))?,
         b"intentional user effect\n"
     );
+    Ok(())
+}
+
+fn await_ephemeral_ready(process: &mut RestartProcess, root: &Path) -> TestResult<Value> {
+    let stdout = process
+        .0
+        .stdout
+        .take()
+        .ok_or("volatile readiness pipe absent")?;
+    let (send, receive) = mpsc::sync_channel(1);
+    let reader = thread::spawn(move || {
+        let mut line = String::new();
+        let result = BufReader::new(stdout.take(16 * 1024))
+            .read_line(&mut line)
+            .map(|_| line);
+        let _ = send.send(result);
+    });
+    let mut ready = None;
+    for _ in 0..1000 {
+        assert_no_harness_state(root)?;
+        match receive.recv_timeout(Duration::from_millis(10)) {
+            Ok(line) => {
+                ready = Some(serde_json::from_str::<Value>(&line?)?);
+                break;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let ready = ready.ok_or("volatile readiness timed out")?;
+    reader
+        .join()
+        .map_err(|_| "volatile readiness reader panicked")?;
+    Ok(ready)
+}
+
+fn assert_patch_completes_without_harness_state(
+    client: &Client,
+    root: &Path,
+    workspace: &Path,
+) -> TestResult {
+    let session = client.request(
+        "POST",
+        "/api/session",
+        &json!({"location":{"directory":workspace},
+        "model":{"providerID":"openai", "id":"gpt-5.6"}})
+        .to_string(),
+    )?;
+    let id = session["data"]["id"]
+        .as_str()
+        .ok_or("volatile session absent")?;
+    client.request("POST", &format!("/api/session/{id}/prompt"),
+        r#"{"text":"create user.txt using the patch tool","files":[],"agents":[],"resume":true,"delivery":"queue"}"#)?;
+    let mut completed = false;
+    for _ in 0..500 {
+        assert_no_harness_state(root)?;
+        let messages = client.request("GET", &format!("/api/session/{id}/message"), "")?;
+        let active = client.request("GET", "/api/session/active", "")?;
+        let messages = messages["data"].as_array().ok_or("message page absent")?;
+        let active = active["data"].as_object().ok_or("active page absent")?;
+        if messages
+            .iter()
+            .any(|message| message["type"] == "assistant" && message["finish"] == "stop")
+            && active.get(id).is_none_or(Value::is_null)
+        {
+            completed = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(completed, "volatile prompt did not complete");
+    assert_eq!(
+        fs::read(workspace.join("user.txt"))?,
+        b"intentional user effect\n"
+    );
+    assert_no_harness_state(root)?;
     Ok(())
 }

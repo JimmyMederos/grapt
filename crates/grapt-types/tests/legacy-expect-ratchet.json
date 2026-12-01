@@ -311,13 +311,6 @@
     "crates/grapt-product/src/dogfood/workspace_worktree_tests.rs": {
       "fn worktree_lifecycle_uses_saved_source_and_excludes_admitted_work_in_both_checkouts :: clippy::too_many_lines": 1
     },
-    "crates/grapt-product/tests/capture.rs": {
-      "fn capture_replay_crosses_live_and_resumes_exactly_once :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/tests/dogfood_headless.rs": {
-      "fn run_live_headless_journey :: clippy::cognitive_complexity": 1,
-      "fn run_live_headless_journey :: clippy::too_many_lines": 1
-    },
     "crates/grapt-product/tests/dogfood_headless/acp_publication.rs": {
       "fn a_real_publication_gap_backfills_without_an_extra_terminal_close :: clippy::too_many_lines": 1
     },
@@ -600,63 +593,6 @@
     "crates/grapt-product/tests/dogfood_headless/workflow_journey.rs": {
       "fn skd_repository_task_uses_scope_skill_and_delegation_across_compaction_and_restart :: clippy::cognitive_complexity": 1,
       "fn skd_repository_task_uses_scope_skill_and_delegation_across_compaction_and_restart :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/tests/handover_journey.rs": {
-      "fn live_product_handover_preserves_a_product_created_database :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/tests/handover_journey/crashes.rs": {
-      "fn post_commit_crash_restarts_without_discarding_postactivation_work :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/tests/live_usage_accounting.rs": {
-      "fn fixture :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/tests/live_usage_accounting_dispatch.rs": {
-      "fn sc_acct01_failed_compactions_and_unpublished_failures_remain_reconciled :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/tests/plugin_compatibility.rs": {
-      "fn explicit_plugin_registers_and_project_code_is_blocked_then_cleanup_runs :: clippy::cognitive_complexity": 1,
-      "fn explicit_plugin_registers_and_project_code_is_blocked_then_cleanup_runs :: clippy::too_many_lines": 1,
-      "fn write_service :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/tests/product_root.rs": {
-      "fn killed_service_restarts_same_store_and_cannot_resurrect_prior_custody :: clippy::cognitive_complexity": 1,
-      "fn killed_service_restarts_same_store_and_cannot_resurrect_prior_custody :: clippy::too_many_lines": 1,
-      "fn ready_store_serves_registers_probes_drains_and_releases :: clippy::cognitive_complexity": 1,
-      "fn ready_store_serves_registers_probes_drains_and_releases :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/tests/product_root/connections.rs": {
-      "fn fresh_profile_connects_and_replaces_keys_without_restarting_or_losing_a_session :: clippy::cognitive_complexity": 1,
-      "fn fresh_profile_connects_and_replaces_keys_without_restarting_or_losing_a_session :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/tests/product_root/connections/cli.rs": {
-      "fn copied_cli_connects_an_absent_profile_then_changes_and_removes_the_live_connection :: clippy::cognitive_complexity": 1,
-      "fn copied_cli_connects_an_absent_profile_then_changes_and_removes_the_live_connection :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/tests/product_root/connections/cli/oauth/browser.rs": {
-      "fn copied_cli_interrupt_during_browser_launch_cancels_the_borrowed_services_attempt :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/tests/product_root/connections/endpoint.rs": {
-      "fn cortex_claude_setup_verifies_bearer_messages_and_keeps_its_canonical_destination :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/tests/product_root/connections/local_endpoint.rs": {
-      "fn explicit_endpoints_verify_before_install_and_only_local_http_accepts_empty_keys :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/tests/product_root/connections/oauth.rs": {
-      "fn fresh_profile_chatgpt_oauth_cancels_without_installing_then_activates_in_place :: clippy::cognitive_complexity": 1,
-      "fn fresh_profile_chatgpt_oauth_cancels_without_installing_then_activates_in_place :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/tests/product_root/connections/oauth/browser.rs": {
-      "fn browser_callback_checks_state_and_host_before_exchanging_and_activating :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/tests/product_root/ephemeral.rs": {
-      "fn public_ephemeral_server_patches_without_creating_session_or_harness_files :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/tests/product_root/profile_import.rs": {
-      "fn managed_import_retains_bound_oauth_keys_environment_and_selected_model :: clippy::cognitive_complexity": 1,
-      "fn managed_import_retains_bound_oauth_keys_environment_and_selected_model :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/tests/startup_inspection.rs": {
-      "fn native_startup_advice_proves_dead_owner_without_retiring_custody :: clippy::too_many_lines": 1
     },
     "crates/grapt-product/tests/support/native_mail_peer.rs": {
       "fn serve_controlled :: clippy::cognitive_complexity": 1,
