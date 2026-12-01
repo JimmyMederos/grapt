@@ -107,10 +107,11 @@ impl NativeMailPlan {
                 .begin(&context.session)
         };
         let refreshed = if self.service_owned {
-            context.prepare_retained(step)
+            self.prepare_retained(step).await
         } else {
             context.refresh(step).await
         };
+        let context = self.lease.as_mut().ok_or(E::Incomplete)?;
         if let Some(retry) = retry {
             retry.finish(match &refreshed {
                 Ok(()) if matches!(context.attention, MailAttentionInfo::Ready { .. }) => "live",
@@ -128,13 +129,8 @@ impl NativeMailPlan {
                 context.prepared = true;
                 context.attention = context.blocked_attention();
                 if let Some(action) = context.recovery_action {
-                    let write_pending = context.runtime.as_ref().is_some_and(|runtime| {
-                        runtime.delivery_work_pending() || runtime.delivery_debt_pending()
-                    });
                     let mut recovery = self.owner.recovery.lock().map_err(|_| E::Transport)?;
-                    context.close_pending = recovery.escalate(action, write_pending)
-                        == super::recovery::Action::Reconnect;
-                    recovery.defer(&context.session);
+                    context.escalate_refusal(&mut recovery, action);
                     drop(recovery);
                     context.attention = MailAttentionInfo::Retrying;
                     context.verified_revision = None;
@@ -174,6 +170,27 @@ impl NativeMailPlan {
         }
         self.owner.cache_attention(context);
         Ok(())
+    }
+    /// Retained preparation reads its scan with the context released, so the
+    /// retained owner's other users go on while store readers are contended.
+    async fn prepare_retained(&mut self, step: StepNumber) -> Result<(), E> {
+        let context = self.lease.as_mut().ok_or(E::Incomplete)?;
+        let Some(scan) = context.begin_retained(step)? else {
+            return Ok(());
+        };
+        self.lease = None;
+        let read = scan.read().await;
+        let context = self
+            .lease
+            .insert(self.owner.context.clone().lock_owned().await);
+        let owner_fenced = self.owner.superseded.load(Ordering::SeqCst)
+            || self
+                .owner
+                .recovery
+                .lock()
+                .map_err(|_| E::Transport)?
+                .waiting();
+        context.finish_observed(read, owner_fenced)
     }
     pub(in crate::dogfood) fn decode_warning(&self) -> Result<Option<String>, E> {
         // A degraded step reports its outage from take_batch instead.

@@ -1,6 +1,5 @@
 use super::*;
 use grapt_types::{DeterministicAuthorities, IdAuthority, ProjectId};
-use std::sync::Arc;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 struct Root(PathBuf);
@@ -47,13 +46,16 @@ async fn worktree_lifecycle_uses_saved_source_and_excludes_admitted_work_in_both
         crate::dogfood::plugins::PluginRuntime::empty(),
     )?;
     let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
-    let session = grapt_runtime::SessionPorts::new(Arc::clone(&application.inbox), &authorities)
-        .create(&grapt_session::SessionSeed::new(
-            ProjectId::new("worktree-project").ok_or("project")?,
-            source.to_str().ok_or("source encoding")?,
-            "worktree",
-        )?)?
-        .session;
+    let session = grapt_runtime::SessionPorts::new(
+        &mut crate::dogfood::hold_inbox(&application.inbox),
+        &authorities,
+    )
+    .create(&grapt_session::SessionSeed::new(
+        ProjectId::new("worktree-project").ok_or("project")?,
+        source.to_str().ok_or("source encoding")?,
+        "worktree",
+    )?)?
+    .session;
     let query: ProjectCurrentLocationQueryDto =
         decode(json!({"session":session.as_str(),"location":{"directory":repo}}))?;
     let create = || {

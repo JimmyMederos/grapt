@@ -282,7 +282,7 @@ impl LiveExecutor {
         });
         let policy = step_policy().map_err(ExecutionRefusal::Compose)?;
         let application = RuntimeApplication::new_authority_adapted(
-            Arc::clone(&inbox),
+            grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
             Arc::new(OneLocation(Arc::clone(&location))),
             Arc::new(RuntimeEventIds(Arc::clone(&ids))),
             Arc::new(RuntimeClock(Arc::clone(&clock))),

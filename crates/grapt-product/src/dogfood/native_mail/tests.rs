@@ -60,6 +60,61 @@ pub(in crate::dogfood::native_mail) fn context_at(
     .map_err(|e| e.to_string())?)
 }
 #[tokio::test]
+async fn a_refused_preparation_never_cancels_a_queued_close() -> TestResult {
+    let mut context = context(None, false)?;
+    let mut recovery = recovery::Recovery::default();
+    context.close_pending = true;
+    context.escalate_refusal(&mut recovery, recovery::Action::Local);
+    assert!(
+        context.close_pending,
+        "a local refusal dropped the queued close"
+    );
+    context.close_pending = false;
+    context.escalate_refusal(&mut recovery, recovery::Action::Local);
+    assert!(
+        !context.close_pending,
+        "a local refusal queued a peer close"
+    );
+    Ok(())
+}
+#[test]
+fn a_refused_unlocked_scan_keeps_a_rebind_raised_meanwhile() -> TestResult {
+    let raw = r#"{"project_id":"secode","agent_id":"coder"}"#;
+    let mut context = context(Some(raw), true)?;
+    // The peer revoked the credential while the scan read without the context:
+    // the service parks the revision it observed.
+    let revision = Arc::new(());
+    context.require_rebind();
+    context.blocked_revision = Some(Arc::clone(&revision));
+    context.verified_revision = Some(Arc::clone(&revision));
+    context.attention = MailAttentionInfo::RebindRequired;
+    let refused = ObservedRead {
+        read: Err(RemoteMailboxError::StoreUnavailable),
+        expected: MailBindingExpectation::new(
+            InstructionKey::new("stateengine-identity").ok_or("key")?,
+            raw.into(),
+        )?,
+    };
+    context
+        .finish_observed(refused, false)
+        .map_err(|error| format!("a fenced refusal became a transport failure: {error:?}"))?;
+    assert!(context
+        .blocked_revision
+        .as_ref()
+        .is_some_and(|blocked| Arc::ptr_eq(blocked, &revision)));
+    assert!(context
+        .verified_revision
+        .as_ref()
+        .is_some_and(|verified| Arc::ptr_eq(verified, &revision)));
+    assert_eq!(context.attention, MailAttentionInfo::RebindRequired);
+    assert_eq!(
+        context.recovery_action, None,
+        "a local retry replaced the rebind"
+    );
+    assert!(context.batch.is_none() && context.pending);
+    Ok(())
+}
+#[tokio::test]
 async fn absent_and_incognito_identity_disable_mail_without_open_or_consumption() -> TestResult {
     for binding in [None, Some(r#"{"scope":"incognito"}"#)] {
         let mut context = context(binding, false)?;

@@ -60,7 +60,7 @@ fn owner(
 ) -> Result<RemoteMailboxRuntime<DeterministicTransport>, Box<dyn std::error::Error>> {
     Ok(RemoteMailboxRuntime::new(
         DeterministicTransport::new(script),
-        inbox,
+        InboxGateway::shared(inbox),
         scope()?,
         OpenRequest::new(
             scope()?.projects.target().clone(),
@@ -118,11 +118,13 @@ async fn nmv2_mixed_page_records_gaps_without_ack_or_notification_authority() ->
             .count(),
         1
     );
-    let batch = owner.prepare_notifications(
-        &"ses_notification".parse()?,
-        grapt_types::StepNumber::new(1).ok_or("step")?,
-        notification_binding()?,
-    )?;
+    let batch = owner
+        .prepare_notifications(
+            &"ses_notification".parse()?,
+            grapt_types::StepNumber::new(1).ok_or("step")?,
+            notification_binding()?,
+        )
+        .await?;
     assert_eq!(batch.batch.ok_or("batch")?.count(), 1);
     Ok(())
 }
@@ -620,11 +622,13 @@ async fn local_unknown_kind_crash_recovery_retains_cursor_without_ack_authority(
             .count(),
         1
     );
-    let batch = resumed.prepare_notifications(
-        &"ses_notification".parse()?,
-        grapt_types::StepNumber::new(1).ok_or("step")?,
-        notification_binding()?,
-    )?;
+    let batch = resumed
+        .prepare_notifications(
+            &"ses_notification".parse()?,
+            grapt_types::StepNumber::new(1).ok_or("step")?,
+            notification_binding()?,
+        )
+        .await?;
     assert_eq!(batch.batch.ok_or("batch")?.count(), 1);
     Ok(())
 }
@@ -674,11 +678,13 @@ async fn local_unknown_only_page_is_bounded_progress_and_has_no_notification() -
         c,
         PortCall::AcknowledgeDelivery { .. } | PortCall::Dismiss { .. }
     )));
-    let scan = owner.prepare_notifications(
-        &"ses_notification".parse()?,
-        grapt_types::StepNumber::new(1).ok_or("step")?,
-        notification_binding()?,
-    )?;
+    let scan = owner
+        .prepare_notifications(
+            &"ses_notification".parse()?,
+            grapt_types::StepNumber::new(1).ok_or("step")?,
+            notification_binding()?,
+        )
+        .await?;
     assert!(scan.batch.is_none());
     Ok(())
 }
@@ -708,8 +714,9 @@ async fn interleaved_capture_orders_mail_by_admission() -> ResultTest {
     }
     assert!(!owner.delivery_work_pending());
     let step = grapt_types::StepNumber::new(1).ok_or("step")?;
-    let scan =
-        owner.prepare_notifications(&"ses_notification".parse()?, step, notification_binding()?)?;
+    let scan = owner
+        .prepare_notifications(&"ses_notification".parse()?, step, notification_binding()?)
+        .await?;
     let attempt = grapt_types::PhysicalAttemptId::new("pat_a").ok_or("attempt")?;
     scan.batch.ok_or("batch")?.presentation(&attempt, step)?;
     Ok(())

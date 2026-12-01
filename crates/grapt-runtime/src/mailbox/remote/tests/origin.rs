@@ -85,11 +85,13 @@ async fn mixed_origin_equal_ids_admit_ack_and_present_once() -> ResultTest {
     assert_eq!(rows[0].ack(), &a);
     assert_eq!(rows[1].ack(), &b);
     assert!(rows.iter().all(|row| !row.delivery_pending()));
-    let scan = owner.prepare_notifications(
-        &"ses_mixed_origin".parse()?,
-        grapt_types::StepNumber::new(1).ok_or("step")?,
-        notification_binding()?,
-    )?;
+    let scan = owner
+        .prepare_notifications(
+            &"ses_mixed_origin".parse()?,
+            grapt_types::StepNumber::new(1).ok_or("step")?,
+            notification_binding()?,
+        )
+        .await?;
     let batch = scan.batch.ok_or("mixed-origin batch")?;
     assert_eq!(batch.count(), 2);
     assert!(batch.content().contains("source_project: \"origin-one\""));

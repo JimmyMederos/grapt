@@ -7,17 +7,20 @@ mod io;
 mod presentation;
 mod progress;
 mod snapshot;
-pub use presentation::{render_notification, MailNotificationScan, NativeMailBatch};
+pub use presentation::{
+    render_notification, MailNotificationScan, NativeMailBatch, NotificationRead,
+    PendingNotificationScan,
+};
 
-use grapt_inbox::Inbox;
+use grapt_inbox::InboxGateway;
 use grapt_mail_transport::operation::OperationFailure;
 use grapt_mail_transport::{
     ArmedMailboxSubscription, ChangeSignal, ExclusiveSourceCursor, MailBinding, OpenRequest,
     ProviderLimits, RemoteSeatMailTransportV1Port, SafeReplayOrigin, ShutdownReceipt,
 };
-use grapt_store::{RemoteMailboxScope, WriteError};
+use grapt_store::{EventStore, RemoteMailboxScope, WriteError};
 use grapt_types::{InterruptionSource, MailboxAdmissionSeq, MailboxCursor};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use tokio::sync::watch;
 
 /// Closed local failures; source JSON and credentials never enter this owner.
@@ -29,6 +32,10 @@ pub enum RemoteMailboxError {
     Store(#[from] WriteError),
     #[error("remote mailbox shared store is unavailable")]
     StoreUnavailable,
+    /// A store write may have committed. The owner forgot its coordinates,
+    /// so the next slice re-derives them from durable state.
+    #[error("remote mailbox store write outcome is unknown")]
+    StoreOutcomeUnknown,
     #[error("remote mailbox binding does not match the expected scope")]
     ForeignBinding,
     #[error("remote mailbox message or receipt does not match its binding")]
@@ -86,7 +93,7 @@ impl Default for RecoveryScan {
 #[derive(Debug)]
 pub struct RemoteMailboxRuntime<P> {
     port: P,
-    inbox: Arc<Mutex<Inbox>>,
+    gateway: InboxGateway,
     expected: RemoteMailboxScope,
     request: OpenRequest,
     requested_limits: ProviderLimits,
@@ -113,6 +120,16 @@ pub struct RemoteMailboxRuntime<P> {
     /// explains the count. Bounded and never content: a cursor names a position
     /// in the source, not the mail.
     decode_failure_positions: Vec<ExclusiveSourceCursor>,
+    store_write: StoreWrite,
+}
+
+/// Whether the last store write's answer reached this owner. A write left
+/// unanswered had its future dropped, so the coordinates may trail durable
+/// state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoreWrite {
+    Answered,
+    Unanswered,
 }
 
 /// A mark that lets a reader see `seq` again: rows above a reader's mark are
@@ -129,7 +146,7 @@ const DECODE_FAILURE_POSITIONS: usize = 4;
 impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
     pub fn new(
         port: P,
-        inbox: Arc<Mutex<Inbox>>,
+        gateway: InboxGateway,
         expected: RemoteMailboxScope,
         request: OpenRequest,
         requested_limits: ProviderLimits,
@@ -141,7 +158,7 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
         }
         Ok(Self {
             port,
-            inbox,
+            gateway,
             expected,
             request,
             requested_limits,
@@ -163,6 +180,7 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
             integrity_gaps: 0,
             decode_failures: 0,
             decode_failure_positions: Vec::new(),
+            store_write: StoreWrite::Answered,
         })
     }
 
@@ -245,10 +263,49 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
         self.snapshot_done && self.binding.is_some()
     }
 
-    fn store(&self) -> Result<MutexGuard<'_, Inbox>, RemoteMailboxError> {
-        self.inbox
-            .lock()
-            .map_err(|_| RemoteMailboxError::StoreUnavailable)
+    /// One read on its own store snapshot. A read commits nothing, so a
+    /// gateway refusal is plainly unavailable.
+    async fn read<R, F>(&self, work: F) -> Result<R, RemoteMailboxError>
+    where
+        F: FnOnce(&EventStore) -> Result<R, RemoteMailboxError> + Send + 'static,
+        R: Send + 'static,
+    {
+        self.gateway
+            .read_store(work)
+            .await
+            .map_err(|_| RemoteMailboxError::StoreUnavailable)?
+    }
+
+    /// One store mutation alone on the writer. Each store method commits its
+    /// own transaction under the durability it declares. An answer that
+    /// cannot rule out a commit fails closed: the coordinates are forgotten.
+    async fn write<R, F>(&mut self, work: F) -> Result<R, RemoteMailboxError>
+    where
+        F: FnOnce(&mut EventStore) -> Result<R, WriteError> + Send + 'static,
+        R: Send + 'static,
+    {
+        self.store_write = StoreWrite::Unanswered;
+        let answer = self
+            .gateway
+            .exclusive(move |inbox| work(inbox.store_mut()))
+            .await;
+        self.store_write = StoreWrite::Answered;
+        match answer {
+            Ok(result) => result.map_err(RemoteMailboxError::Store),
+            Err(error) if error.nothing_committed() => Err(RemoteMailboxError::StoreUnavailable),
+            Err(_) => {
+                self.reset_scan();
+                Err(RemoteMailboxError::StoreOutcomeUnknown)
+            }
+        }
+    }
+
+    /// Forget the coordinates of a slice whose store write was dropped
+    /// unanswered.
+    fn settle_dropped_write(&mut self) {
+        if self.store_write == StoreWrite::Unanswered {
+            self.reset_scan();
+        }
     }
     fn limits(&self) -> ProviderLimits {
         self.binding
@@ -273,6 +330,7 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
         self.integrity_gaps = 0;
         self.decode_failures = 0;
         self.decode_failure_positions.clear();
+        self.store_write = StoreWrite::Answered;
     }
 
     /// Re-observe the source after an accepted advisory, keeping the durable
@@ -387,8 +445,9 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
         if self.is_v2() && self.progress_clock.is_none() {
             return Err(RemoteMailboxError::ForeignBinding);
         }
+        self.settle_dropped_write();
         self.ensure_open(cancel).await?;
-        self.prepare_progress()?;
+        self.prepare_progress().await?;
         let limits = self.limits();
         let mut result = RemoteMailboxSlice::default();
         while result.pages < limits.max_pages_per_runtime_slice().get()
@@ -415,7 +474,8 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
                         .await?;
                 }
             } else if !self.recovery.checkpoint_done {
-                self.checkpoint_page(remaining_rows, remaining_bytes, &mut result)?;
+                self.checkpoint_page(remaining_rows, remaining_bytes, &mut result)
+                    .await?;
             } else {
                 if remaining_bytes < limits.max_decoded_page_bytes_including_metadata().get() {
                     if result.pages == 0 {

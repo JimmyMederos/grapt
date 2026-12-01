@@ -616,7 +616,7 @@ fn build(
     }
 
     let application = RuntimeApplication::new_internal(
-        Arc::clone(&inbox),
+        grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
         Arc::clone(&map),
         ids.clone(),
         clock.clone(),

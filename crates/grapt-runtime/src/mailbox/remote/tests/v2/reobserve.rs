@@ -45,11 +45,13 @@ async fn review_public_reobserve(snapshot_request: bool) -> ResultTest {
     );
     assert_eq!(owner.validated_checkpoint()?, Some(&last));
     assert_eq!(owner.recorded_integrity_gaps(), 1);
-    let scan = owner.prepare_notifications(
-        &"ses_public_reobserve".parse()?,
-        grapt_types::StepNumber::new(1).ok_or("step")?,
-        notification_binding()?,
-    )?;
+    let scan = owner
+        .prepare_notifications(
+            &"ses_public_reobserve".parse()?,
+            grapt_types::StepNumber::new(1).ok_or("step")?,
+            notification_binding()?,
+        )
+        .await?;
     assert_eq!(
         scan.batch
             .ok_or("later healthy mail was not deliverable")?

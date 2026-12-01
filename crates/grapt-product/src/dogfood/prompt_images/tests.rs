@@ -103,9 +103,12 @@ async fn inline_images_cross_authenticated_ingress_without_widening_ordinary_req
         root.0.to_str().ok_or("directory")?,
         "image ingress",
     )?;
-    let session = SessionPorts::new(application.inbox.clone(), &authorities)
-        .create(&seed)?
-        .session;
+    let session = SessionPorts::new(
+        &mut crate::dogfood::hold_inbox(&application.inbox),
+        &authorities,
+    )
+    .create(&seed)?
+    .session;
     // Deterministic, poorly compressible pixels make a real PNG larger than the ordinary limit.
     let mut state = 1_u32;
     let pixels = ::image::RgbImage::from_fn(192, 192, |_, _| {

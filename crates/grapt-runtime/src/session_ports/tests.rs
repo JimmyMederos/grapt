@@ -22,6 +22,7 @@ use grapt_types::{
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Debug)]
 struct FrozenClock;
@@ -254,18 +255,22 @@ async fn the_vertical_creates_admits_settles_and_reads_back() {
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let inbox = scratch.inbox();
-    let ports = SessionPorts::new(Arc::clone(&inbox), &authorities);
 
-    let created = match ports.create(&seed()) {
+    let created = match SessionPorts::new(&mut held(&inbox), &authorities).create(&seed()) {
         Ok(created) => created,
         Err(error) => panic!("create must succeed: {error}"),
     };
     // The seed is the aggregate's FIRST fact.
     assert_eq!(created.seq, 0);
 
-    assert_session_visible_in_catalog(&ports, &scratch, &created);
+    assert_session_visible_in_catalog(&inbox, &authorities, &scratch, &created);
     // PROMPT admits durably and advises a wake; it starts no drain.
-    let admitted = match ports.prompt(&created.session, "do the thing", DeliveryMode::Steer, true) {
+    let admitted = match SessionPorts::new(&mut held(&inbox), &authorities).prompt(
+        &created.session,
+        "do the thing",
+        DeliveryMode::Steer,
+        true,
+    ) {
         Ok(outcome) => outcome,
         Err(error) => panic!("prompt must succeed: {error}"),
     };
@@ -273,17 +278,18 @@ async fn the_vertical_creates_admits_settles_and_reads_back() {
 
     // HISTORY is empty until a Step produces content — an admitted prompt is
     // not an assistant message.
-    match ports.history(&created.session) {
+    match SessionPorts::new(&mut held(&inbox), &authorities).history(&created.session) {
         Ok(messages) => assert!(messages.is_empty()),
         Err(error) => panic!("history must succeed: {error}"),
     }
 
     run_step(&inbox, &scratch, &clock, &ids, &created.session, "answered").await;
 
-    let messages = match ports.history(&created.session) {
-        Ok(messages) => messages,
-        Err(error) => panic!("history must succeed: {error}"),
-    };
+    let messages =
+        match SessionPorts::new(&mut held(&inbox), &authorities).history(&created.session) {
+            Ok(messages) => messages,
+            Err(error) => panic!("history must succeed: {error}"),
+        };
     assert_eq!(messages.len(), 1);
     let content = match &messages[0].content {
         Some(content) => content,
@@ -299,13 +305,21 @@ async fn the_vertical_creates_admits_settles_and_reads_back() {
     ));
 }
 
+fn held(inbox: &Mutex<Inbox>) -> MutexGuard<'_, Inbox> {
+    match inbox.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
 fn assert_session_visible_in_catalog(
-    ports: &SessionPorts<'_>,
+    inbox: &Mutex<Inbox>,
+    authorities: &DeterministicAuthorities<'_>,
     scratch: &Scratch,
     created: &SessionCreated,
 ) {
     // GET reads the durable record, not a cache.
-    let record = match ports.get(&created.session) {
+    let record = match SessionPorts::new(&mut held(inbox), authorities).get(&created.session) {
         Ok(record) => record,
         Err(error) => panic!("get must succeed: {error}"),
     };
@@ -319,7 +333,7 @@ fn assert_session_visible_in_catalog(
     );
 
     // LIST sees it too, because create projected in the same transaction.
-    let page = match ports.list(&scratch.criteria()) {
+    let page = match SessionPorts::new(&mut held(inbox), authorities).list(&scratch.criteria()) {
         Ok(page) => page,
         Err(error) => panic!("list must succeed: {error}"),
     };
@@ -339,45 +353,52 @@ async fn every_read_survives_closing_and_reopening_the_store_file() {
 
     let (session, before_record, before_page, before_history) = {
         let inbox = scratch.inbox();
-        let ports = SessionPorts::new(Arc::clone(&inbox), &authorities);
-        let created = match ports.create(&seed()) {
+        let created = match SessionPorts::new(&mut held(&inbox), &authorities).create(&seed()) {
             Ok(created) => created,
             Err(error) => panic!("create must succeed: {error}"),
         };
-        if let Err(error) = ports.prompt(&created.session, "before", DeliveryMode::Queue, false) {
+        if let Err(error) = SessionPorts::new(&mut held(&inbox), &authorities).prompt(
+            &created.session,
+            "before",
+            DeliveryMode::Queue,
+            false,
+        ) {
             panic!("prompt must succeed: {error}");
         }
         run_step(&inbox, &scratch, &clock, &ids, &created.session, "durable").await;
-        let record = match ports.get(&created.session) {
+        let record = match SessionPorts::new(&mut held(&inbox), &authorities).get(&created.session)
+        {
             Ok(record) => record,
             Err(error) => panic!("get must succeed: {error}"),
         };
-        let page = match ports.list(&scratch.criteria()) {
-            Ok(page) => page,
-            Err(error) => panic!("list must succeed: {error}"),
-        };
-        let history = match ports.history(&created.session) {
-            Ok(history) => history,
-            Err(error) => panic!("history must succeed: {error}"),
-        };
+        let page =
+            match SessionPorts::new(&mut held(&inbox), &authorities).list(&scratch.criteria()) {
+                Ok(page) => page,
+                Err(error) => panic!("list must succeed: {error}"),
+            };
+        let history =
+            match SessionPorts::new(&mut held(&inbox), &authorities).history(&created.session) {
+                Ok(history) => history,
+                Err(error) => panic!("history must succeed: {error}"),
+            };
         (created.session, record, page, history)
     };
     // The inbox — and with it the store — is dropped here. The next line opens
     // the same file from scratch.
 
     let reopened = scratch.inbox();
-    let ports = SessionPorts::new(Arc::clone(&reopened), &authorities);
 
-    let after_record = match ports.get(&session) {
+    let after_record = match SessionPorts::new(&mut held(&reopened), &authorities).get(&session) {
         Ok(record) => record,
         Err(error) => panic!("get must succeed after restart: {error}"),
     };
     assert_eq!(after_record, before_record);
 
-    let after_page = match ports.list(&scratch.criteria()) {
-        Ok(page) => page,
-        Err(error) => panic!("list must succeed after restart: {error}"),
-    };
+    let after_page =
+        match SessionPorts::new(&mut held(&reopened), &authorities).list(&scratch.criteria()) {
+            Ok(page) => page,
+            Err(error) => panic!("list must succeed after restart: {error}"),
+        };
     assert_eq!(after_page.items().len(), before_page.items().len());
     assert_eq!(
         after_page.items()[0].key.session_id(),
@@ -385,10 +406,11 @@ async fn every_read_survives_closing_and_reopening_the_store_file() {
     );
     assert_eq!(after_page.items()[0].title, before_page.items()[0].title);
 
-    let after_history = match ports.history(&session) {
-        Ok(history) => history,
-        Err(error) => panic!("history must succeed after restart: {error}"),
-    };
+    let after_history =
+        match SessionPorts::new(&mut held(&reopened), &authorities).history(&session) {
+            Ok(history) => history,
+            Err(error) => panic!("history must succeed after restart: {error}"),
+        };
     assert_eq!(after_history, before_history);
 
     // ZERO TERMINAL RESURRECTION: reading the history again after a restart
@@ -411,12 +433,12 @@ fn getting_an_unknown_session_refuses_rather_than_returning_an_empty_record() {
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let inbox = scratch.inbox();
-    let ports = SessionPorts::new(inbox, &authorities);
     let absent: SessionId = match "ses_absent".parse() {
         Ok(session) => session,
         Err(error) => panic!("ses_absent parses: {error}"),
     };
-    match ports.get(&absent) {
+    let read = SessionPorts::new(&mut held(&inbox), &authorities).get(&absent);
+    match read {
         Err(SessionPortError::Read {
             source: grapt_session::SessionStoreError::Unknown { .. },
         }) => {}
@@ -452,13 +474,22 @@ fn two_prompts_with_the_same_text_are_two_admissions() {
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let inbox = scratch.inbox();
-    let ports = SessionPorts::new(inbox, &authorities);
-    let created = match ports.create(&seed()) {
+    let created = match SessionPorts::new(&mut held(&inbox), &authorities).create(&seed()) {
         Ok(created) => created,
         Err(error) => panic!("create must succeed: {error}"),
     };
-    let first = ports.prompt(&created.session, "same", DeliveryMode::Steer, false);
-    let second = ports.prompt(&created.session, "same", DeliveryMode::Steer, false);
+    let first = SessionPorts::new(&mut held(&inbox), &authorities).prompt(
+        &created.session,
+        "same",
+        DeliveryMode::Steer,
+        false,
+    );
+    let second = SessionPorts::new(&mut held(&inbox), &authorities).prompt(
+        &created.session,
+        "same",
+        DeliveryMode::Steer,
+        false,
+    );
     match (first, second) {
         (Ok(AdmitOutcome::Admitted { seq: a, .. }), Ok(AdmitOutcome::Admitted { seq: b, .. })) => {
             assert_ne!(a, b, "two admissions occupy two sequences")

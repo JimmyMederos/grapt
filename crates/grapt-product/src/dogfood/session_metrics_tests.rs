@@ -91,7 +91,7 @@ fn a_committed_manual_title_change_notifies_idle_catalog_readers_once() -> TestR
         root.0.to_str().ok_or("directory")?.to_owned(),
         "Before",
     )?;
-    let owner = SessionPorts::new(Arc::clone(&app.inbox), &authorities)
+    let owner = SessionPorts::new(&mut crate::dogfood::hold_inbox(&app.inbox), &authorities)
         .create(&seed)?
         .session;
     let feed = app.hub.subscribe_host()?;
@@ -167,7 +167,8 @@ fn check_list_and_detail_metrics(persistent: bool) -> TestResult {
             directory.to_owned(),
             title,
         )?;
-        let created = SessionPorts::new(Arc::clone(&app.inbox), &authorities).create(&seed)?;
+        let created = SessionPorts::new(&mut crate::dogfood::hold_inbox(&app.inbox), &authorities)
+            .create(&seed)?;
         sessions.push(created.session);
     }
 
@@ -254,7 +255,7 @@ fn review_public_session_does_not_invent_reasoning_from_an_inclusive_stamp() -> 
             root.0.to_str().ok_or("directory")?.to_owned(),
             "Accounting",
         )?;
-        let session = SessionPorts::new(Arc::clone(&app.inbox), &authorities)
+        let session = SessionPorts::new(&mut crate::dogfood::hold_inbox(&app.inbox), &authorities)
             .create(&seed)?
             .session;
         let field = |n| TokenCount::new(n).map(UsageField::reported);

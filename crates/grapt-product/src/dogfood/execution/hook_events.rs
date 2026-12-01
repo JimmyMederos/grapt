@@ -17,7 +17,7 @@ impl LiveExecutor {
             return Ok(None);
         }
         let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-        let record = SessionPorts::new(Arc::clone(&self.inbox), &authorities)
+        let record = SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
             .get(session)
             .map_err(|error| error.to_string())?;
         let root = std::fs::canonicalize(record.placement.directory())

@@ -257,7 +257,7 @@ impl LiveLocation {
     ) -> Result<ProviderAttemptSource<P>, String> {
         let mut attempts = ProviderAttemptSource::new(
             Arc::clone(opener),
-            Arc::clone(&self.inbox),
+            grapt_inbox::InboxGateway::shared(Arc::clone(&self.inbox)),
             Arc::clone(&self.ids) as Arc<dyn IdAuthority + Send + Sync>,
             Arc::clone(&self.runtime_clock) as Arc<dyn Clock>,
             session.clone(),

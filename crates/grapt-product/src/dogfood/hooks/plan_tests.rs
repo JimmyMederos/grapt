@@ -329,10 +329,11 @@ fn warning_runtime(fixture: &Fixture, value: &serde_json::Value) -> Result<Warne
         "hook warning",
     )
     .map_err(|e| e.to_string())?;
-    let session = grapt_runtime::SessionPorts::new(Arc::clone(&inbox), &authorities)
-        .create(&seed)
-        .map_err(|e| e.to_string())?
-        .session;
+    let session =
+        grapt_runtime::SessionPorts::new(&mut crate::dogfood::hold_inbox(&inbox), &authorities)
+            .create(&seed)
+            .map_err(|e| e.to_string())?
+            .session;
     let runtime = HookRuntime {
         settings,
         environment: Some(Environment::parent()?),

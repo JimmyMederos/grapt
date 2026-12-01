@@ -28,14 +28,10 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
         {
             return Err(RemoteMailboxError::ForeignReceipt);
         }
-        self.store()?
-            .store_mut()
-            .settle_remote_mailbox_delivery(
-                &self.expected.for_origin(ack.projects().source().clone()),
-                &ack,
-                receipt.projection(),
-            )
-            .map_err(RemoteMailboxError::Store)
+        let scope = self.expected.for_origin(ack.projects().source().clone());
+        let projection = receipt.projection();
+        self.write(move |store| store.settle_remote_mailbox_delivery(&scope, &ack, projection))
+            .await
     }
 
     pub(super) async fn recover_page(
@@ -48,16 +44,18 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
         let limit = remaining_rows
             .min(self.limits().max_ack_debt_items_per_recovery_page().get())
             .min(64);
+        let expected = self.expected.clone();
+        let after = self.recovery.after;
         let page = self
-            .store()?
-            .store()
-            .read_remote_mailbox_for_binding(
-                &self.expected,
-                self.recovery.after,
-                limit as usize,
-                remaining_bytes,
-            )
-            .map_err(RemoteMailboxError::Store)?;
+            .read(move |store| {
+                Ok(store.read_remote_mailbox_for_binding(
+                    &expected,
+                    after,
+                    limit as usize,
+                    remaining_bytes,
+                )?)
+            })
+            .await?;
         for record in &page.records {
             io::check_cancel(cancel)?;
             if record.delivery_pending() || record.repair_pending() {
@@ -79,23 +77,25 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
         Ok(())
     }
 
-    pub(super) fn checkpoint_page(
+    pub(super) async fn checkpoint_page(
         &mut self,
         remaining_rows: u32,
         remaining_bytes: usize,
         result: &mut RemoteMailboxSlice,
     ) -> Result<(), RemoteMailboxError> {
         let limit = remaining_rows.min(64);
+        let expected = self.expected.clone();
+        let before = self.recovery.checkpoint_before;
         let page = self
-            .store()?
-            .store()
-            .remote_mailbox_checkpoint_page_for_binding(
-                &self.expected,
-                self.recovery.checkpoint_before,
-                limit as usize,
-                remaining_bytes,
-            )
-            .map_err(RemoteMailboxError::Store)?;
+            .read(move |store| {
+                Ok(store.remote_mailbox_checkpoint_page_for_binding(
+                    &expected,
+                    before,
+                    limit as usize,
+                    remaining_bytes,
+                )?)
+            })
+            .await?;
         // Descending pages: retain the first/latest matching candidate while
         // validating every older prefix page before exposing it.
         if self.recovery.checkpoint_candidate.is_none() {
@@ -297,18 +297,27 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
                     .ok_or(RemoteMailboxError::ForeignBinding)?
                     .now()
                     .as_millis();
-                let original_debt = self.store()?.store_mut().record_remote_mail_page(
-                    grapt_store::mailbox::remote::progress::RecordMailPage {
-                        scope: &self.expected,
-                        protocol: grapt_mail_transport::MailTransportVersion::V2,
-                        previous: self.source_after.as_ref(),
-                        checkpoint: last,
-                        messages: &inputs,
-                        gaps: page.refused_rows(),
-                        decode_failures: page.decode_failures(),
-                        created_ms: created,
-                    },
-                )?;
+                let expected = self.expected.clone();
+                let previous = self.source_after.clone();
+                let checkpoint = last.clone();
+                let gaps = page.refused_rows().to_vec();
+                let decode_failures = page.decode_failures().to_vec();
+                let original_debt = self
+                    .write(move |store| {
+                        store.record_remote_mail_page(
+                            grapt_store::mailbox::remote::progress::RecordMailPage {
+                                scope: &expected,
+                                protocol: grapt_mail_transport::MailTransportVersion::V2,
+                                previous: previous.as_ref(),
+                                checkpoint: &checkpoint,
+                                messages: &inputs,
+                                gaps: &gaps,
+                                decode_failures: &decode_failures,
+                                created_ms: created,
+                            },
+                        )
+                    })
+                    .await?;
                 // A re-report keeps its original admission, possibly below a
                 // reader's mark, and may have changed quiet attention to wake.
                 for (message, ack) in page.messages().iter().zip(&original_debt) {
@@ -329,10 +338,8 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
                 io::check_cancel(cancel)?;
                 let incoming = input(&self.expected, message);
                 let admitted = self
-                    .store()?
-                    .store_mut()
-                    .admit_remote_mailbox(&incoming.scope, &incoming)
-                    .map_err(RemoteMailboxError::Store)?;
+                    .write(move |store| store.admit_remote_mailbox(&incoming.scope, &incoming))
+                    .await?;
                 let admission = admitted.ack.local_admission();
                 self.acknowledge(cancel, admitted.ack).await?;
                 if message.attention() == grapt_mail_transport::MailAttention::Wake {

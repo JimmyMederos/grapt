@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::sync::Arc;
 
 use grapt_api::u3a::{NoContent, SessionLookupApplicationError};
 use grapt_runtime::SessionPorts;
@@ -109,14 +108,17 @@ pub(crate) fn agent(
 ) -> Result<NoContent, SessionLookupApplicationError> {
     let agent = request.agent().get().as_inner();
     let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
-    let record = SessionPorts::new(Arc::clone(&application.inbox), &authorities)
-        .get(&session)
-        .map_err(|error| match error {
-            grapt_runtime::SessionPortError::Read { source } => {
-                failure(SelectionError::Read(source), &session)
-            }
-            other => SessionLookupApplicationError::InvalidRequest(invalid(other)),
-        })?;
+    let record = SessionPorts::new(
+        &mut crate::dogfood::hold_inbox(&application.inbox),
+        &authorities,
+    )
+    .get(&session)
+    .map_err(|error| match error {
+        grapt_runtime::SessionPortError::Read { source } => {
+            failure(SelectionError::Read(source), &session)
+        }
+        other => SessionLookupApplicationError::InvalidRequest(invalid(other)),
+    })?;
     let child = {
         let inbox = application.lock_inbox();
         grapt_subagent::SubagentService::child_context_on(inbox.store(), &session)
@@ -152,15 +154,24 @@ pub(crate) fn preset_get(
     session: SessionId,
 ) -> Result<grapt_api::u3a::SessionPresetResponseDto, SessionLookupApplicationError> {
     let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
-    let ports = SessionPorts::new(Arc::clone(&application.inbox), &authorities);
-    let record = ports.get(&session).map_err(|error| match error {
+    let record = SessionPorts::new(
+        &mut crate::dogfood::hold_inbox(&application.inbox),
+        &authorities,
+    )
+    .get(&session)
+    .map_err(|error| match error {
         grapt_runtime::SessionPortError::Read { source } => {
             failure(SelectionError::Read(source), &session)
         }
         other => SessionLookupApplicationError::InvalidRequest(invalid(other)),
     })?;
     let policy = permission_preset::effective(application.plugins.service_root(), &record, |id| {
-        ports.get(id).map_err(|error| error.to_string())
+        SessionPorts::new(
+            &mut crate::dogfood::hold_inbox(&application.inbox),
+            &authorities,
+        )
+        .get(id)
+        .map_err(|error| error.to_string())
     })
     .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
     decode(json!({"data":{"selected":record.preset,"effective":policy.preset.name()}}))

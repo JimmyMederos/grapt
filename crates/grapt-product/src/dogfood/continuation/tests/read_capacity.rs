@@ -253,7 +253,7 @@ async fn read_capacity_driver_waits_without_an_attempt_then_recovers_same_plan(
         .fencing_token(&grapt_store::AggregateId::Session(fixture.session.clone()))?;
     let mut source = ProviderAttemptSource::new(
         Arc::new(opener),
-        Arc::clone(fixture.inbox()?),
+        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
         ids.clone(),
         Arc::new(RuntimeClock),
         fixture.session.clone(),

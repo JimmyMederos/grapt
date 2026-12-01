@@ -32,15 +32,14 @@
 //! holds the coordinator, which is where the live drain actually is; these
 //! ports hold durable state only.
 //!
-//! # Why the inbox is the shared handle
+//! # Why the ports borrow the inbox
 //!
-//! [`Inbox`] owns either the writer or a pooled read-only snapshot. Mutation
-//! ports retain the writer's shared lock; a finite read projection supplies a
-//! private inbox whose queries all observe the same WAL transaction.
+//! The caller owns access to the [`Inbox`]: a lent inbox inside a store
+//! gateway's exclusive turn, or a guard it already holds. The ports borrow it
+//! for one composition and never lock, so no port can hide a second route to
+//! the writer. Reads take `&self`; writes take `&mut self`.
 
-use std::sync::{Arc, Mutex, MutexGuard};
-
-use grapt_inbox::{AdmitOutcome, AdmitRequest, Inbox, InboxError};
+use grapt_inbox::{AdmitOutcome, AdmitRequest, ExposedStore, Inbox, InboxError, OwnedStore};
 use grapt_session::{
     create_session, AssistantMessage, HistoryReadError, SessionCreateError, SessionCreated,
     SessionHistoryStore, SessionListCriteria, SessionListError, SessionListPage,
@@ -80,10 +79,10 @@ pub enum SessionPortError {
     Identity { what: &'static str },
 }
 
-/// The application ports over one open [`Inbox`].
+/// The application ports over one borrowed [`Inbox`].
 #[derive(Debug)]
-pub struct SessionPorts<'a> {
-    inbox: Arc<Mutex<Inbox>>,
+pub struct SessionPorts<'a, S: ExposedStore = OwnedStore> {
+    inbox: &'a mut Inbox<S>,
     authorities: &'a DeterministicAuthorities<'a>,
 }
 
@@ -94,21 +93,11 @@ pub struct PromptAdmission {
     pub outcome: AdmitOutcome,
 }
 
-impl<'a> SessionPorts<'a> {
+impl<'a, S: ExposedStore> SessionPorts<'a, S> {
     /// There is no zero-argument constructor: the authorities are required,
     /// which is ownership probe #11 expressed in a signature.
-    pub fn new(inbox: Arc<Mutex<Inbox>>, authorities: &'a DeterministicAuthorities<'a>) -> Self {
+    pub fn new(inbox: &'a mut Inbox<S>, authorities: &'a DeterministicAuthorities<'a>) -> Self {
         Self { inbox, authorities }
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Inbox> {
-        // A poisoned lock means a sibling panicked. The store's own
-        // transactions rolled back, so the DATA is not in doubt, and refusing
-        // every later call would turn one panic into a dead process.
-        match self.inbox.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
     }
 
     /// Creates one Session, durably, and projects it into the session list in
@@ -119,11 +108,10 @@ impl<'a> SessionPorts<'a> {
     /// project would make this surface self-inconsistent — the Session would
     /// exist for `get` and not for `list` — and a caller has no way to know
     /// that from the signature.
-    pub fn create(&self, seed: &SessionSeed) -> Result<SessionCreated, SessionPortError> {
-        let mut guard = self.lock();
+    pub fn create(&mut self, seed: &SessionSeed) -> Result<SessionCreated, SessionPortError> {
         let mut projector = SessionListProjector;
         create_session(
-            guard.store_mut(),
+            self.inbox.store_mut(),
             self.authorities,
             seed,
             &mut [&mut projector],
@@ -133,19 +121,17 @@ impl<'a> SessionPorts<'a> {
 
     /// One Session's durable record.
     pub fn get(&self, session: &SessionId) -> Result<SessionRecord, SessionPortError> {
-        let guard = self.lock();
-        SessionStore::over(guard.store())
+        SessionStore::over(self.inbox.store())
             .record(session)
             .map_err(|source| SessionPortError::Read { source })
     }
 
     /// One bounded page of the session list.
     pub fn list(
-        &self,
+        &mut self,
         criteria: &SessionListCriteria,
     ) -> Result<SessionListPage, SessionPortError> {
-        let mut guard = self.lock();
-        SessionListStore::over(guard.store_mut())
+        SessionListStore::over(self.inbox.store_mut())
             .list(criteria)
             .map_err(|source| SessionPortError::List { source })
     }
@@ -156,8 +142,7 @@ impl<'a> SessionPorts<'a> {
     /// [`grapt_session::history`] — and it is what makes the restart equality
     /// law testable rather than merely asserted.
     pub fn history(&self, session: &SessionId) -> Result<Vec<AssistantMessage>, SessionPortError> {
-        let guard = self.lock();
-        let history = SessionHistoryStore::over(guard.store())
+        let history = SessionHistoryStore::over(self.inbox.store())
             .fold(session)
             .map_err(|source| SessionPortError::History { source })?;
         history
@@ -174,7 +159,7 @@ impl<'a> SessionPorts<'a> {
     /// caller may advise a wake; it starts no drain, opens no provider stream,
     /// and boots no Location.
     pub fn prompt(
-        &self,
+        &mut self,
         session: &SessionId,
         text: &str,
         delivery: DeliveryMode,
@@ -194,7 +179,7 @@ impl<'a> SessionPorts<'a> {
     /// therefore lose the response or sever its event stream without buying a
     /// second provider call.
     pub fn prompt_with_id(
-        &self,
+        &mut self,
         session: &SessionId,
         input: MessageId,
         text: &str,
@@ -210,7 +195,7 @@ impl<'a> SessionPorts<'a> {
         reason = "typed prompt admission coordinates plus captured images"
     )]
     pub fn prompt_with_images(
-        &self,
+        &mut self,
         session: &SessionId,
         input: MessageId,
         text: &str,
@@ -235,7 +220,7 @@ impl<'a> SessionPorts<'a> {
         reason = "typed prompt admission coordinates and presentation provenance"
     )]
     pub fn prompt_with_origin(
-        &self,
+        &mut self,
         session: &SessionId,
         input: MessageId,
         text: &str,
@@ -259,7 +244,7 @@ impl<'a> SessionPorts<'a> {
     }
 
     pub fn prompt_with_options(
-        &self,
+        &mut self,
         session: &SessionId,
         input: MessageId,
         text: &str,
@@ -271,8 +256,8 @@ impl<'a> SessionPorts<'a> {
             .parse()
             .map_err(|_| SessionPortError::Identity { what: "event" })?;
         let created_ms = self.authorities.now().as_millis();
-        let mut guard = self.lock();
-        let outcome = guard
+        let outcome = self
+            .inbox
             .admit_with_options(
                 AdmitRequest {
                     event_id: &event,

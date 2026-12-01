@@ -70,7 +70,7 @@ fn source(
         .fencing_token(&grapt_store::AggregateId::Session(session.clone()))?;
     let mut source = ProviderAttemptSource::new(
         Arc::new(opener),
-        inbox,
+        grapt_inbox::InboxGateway::shared(inbox),
         Arc::new(grapt_store::OsRandomIds::seed()?),
         Arc::new(Clock),
         session,

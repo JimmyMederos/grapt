@@ -298,22 +298,23 @@ impl ServerApplication {
         } else {
             grapt_inbox::UserInputOrigin::Human
         };
-        let admission = SessionPorts::new(Arc::clone(&self.inbox), &authorities)
-            .prompt_with_options(
-                session,
-                input.clone(),
-                text,
-                delivery,
-                resume,
-                grapt_inbox::UserInputOptions {
-                    images,
-                    origin,
-                    max_steps,
-                },
-            )
-            .map_err(|error| {
-                SessionPromptApplicationError::Conflict(conflict(error.to_string()))
-            })?;
+        let admission =
+            SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
+                .prompt_with_options(
+                    session,
+                    input.clone(),
+                    text,
+                    delivery,
+                    resume,
+                    grapt_inbox::UserInputOptions {
+                        images,
+                        origin,
+                        max_steps,
+                    },
+                )
+                .map_err(|error| {
+                    SessionPromptApplicationError::Conflict(conflict(error.to_string()))
+                })?;
         let (seq, created_ms) = match &admission.outcome {
             AdmitOutcome::Admitted { seq, .. } => (*seq, admission.created_ms),
             AdmitOutcome::Reconciled { .. } => {

@@ -1,6 +1,5 @@
 //! A saved Session supplies its binding; Git is optional repository metadata.
 use std::path::Path;
-use std::sync::Arc;
 
 use grapt_api::u3a::ProjectCurrentLocationQueryDto;
 use grapt_runtime::SessionPorts;
@@ -36,10 +35,12 @@ pub(crate) async fn resolve_for(
     // This is the same canonical record as SessionGet, never a client-supplied
     // project ID or a Session inferred from whichever cwd happens to match.
     let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
-    let ports = SessionPorts::new(Arc::clone(&application.inbox), &authorities);
-    let record = ports
-        .get(session.as_inner())
-        .map_err(|error| error.to_string())?;
+    let record = SessionPorts::new(
+        &mut crate::dogfood::hold_inbox(&application.inbox),
+        &authorities,
+    )
+    .get(session.as_inner())
+    .map_err(|error| error.to_string())?;
     let saved = Path::new(record.placement.directory());
     let boundary =
         projects::project_directory(saved).ok_or("Saved Session directory is unreadable")?;

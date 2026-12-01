@@ -155,7 +155,9 @@ impl LiveExecutor {
             producer,
         ) = {
             let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-            let Ok(record) = SessionPorts::new(Arc::clone(&self.inbox), &authorities).get(session)
+            let Ok(record) =
+                SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
+                    .get(session)
             else {
                 return (
                     mcp::PublishedTools {

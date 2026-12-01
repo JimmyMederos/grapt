@@ -30,7 +30,7 @@ fn session(app: &ServerApplication, root: &Root) -> Result<SessionId, Box<dyn st
     )?;
     let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
     Ok(
-        grapt_runtime::SessionPorts::new(Arc::clone(&app.inbox), &authorities)
+        grapt_runtime::SessionPorts::new(&mut crate::dogfood::hold_inbox(&app.inbox), &authorities)
             .create(&seed)?
             .session,
     )

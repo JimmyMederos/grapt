@@ -50,7 +50,7 @@ fn fixture() -> Result<Fixture> {
         directory,
         "revision fixture",
     )?;
-    let session = SessionPorts::new(Arc::clone(&inbox), &authorities)
+    let session = SessionPorts::new(&mut crate::dogfood::hold_inbox(&inbox), &authorities)
         .create(&seed)?
         .session;
     let emitter = SessionStatusEmitter::journaled(&ids, &clock, &hub, &inbox);

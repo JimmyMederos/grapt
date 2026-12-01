@@ -19,15 +19,16 @@ fn source(label: &str) -> Harness {
     )
 }
 
-#[test]
-fn a_wait_dropped_before_its_first_poll_cannot_stage_an_unreserved_attempt() {
+#[tokio::test]
+async fn a_wait_dropped_before_its_first_poll_cannot_stage_an_unreserved_attempt() {
     let mut harness = source("ses_capacity_unpolled");
     let ids = Arc::new(SeqAttemptIds(AtomicUsize::new(0)));
     harness.source.ids = ids.clone();
     drop(harness.source.reserve_capacity());
     let preparation = harness
         .source
-        .prepare(harness.step, 1, crate::HistoryGeneration::new(0));
+        .admit(harness.step, 1, crate::HistoryGeneration::new(0))
+        .await;
     let (_handle, cancellation) = step_interrupt();
     let prepared = crate::attempt_admission::AttemptProtocol::prepare(
         preparation,
@@ -63,7 +64,8 @@ async fn an_acquired_reservation_clears_the_prior_discarded_wait_refusal() {
     harness.source.reserve_capacity().await;
     let preparation = harness
         .source
-        .prepare(harness.step, 1, crate::HistoryGeneration::new(0));
+        .admit(harness.step, 1, crate::HistoryGeneration::new(0))
+        .await;
     let (_handle, cancellation) = step_interrupt();
     assert!(
         crate::attempt_admission::AttemptProtocol::prepare(
@@ -132,7 +134,8 @@ async fn a_wedged_holder_expires_retryably_without_minting_an_attempt() {
     );
     let preparation = harness
         .source
-        .prepare(harness.step, 1, crate::HistoryGeneration::new(0));
+        .admit(harness.step, 1, crate::HistoryGeneration::new(0))
+        .await;
     let (_handle, cancellation) = step_interrupt();
     match crate::attempt_admission::AttemptProtocol::prepare(
         preparation,

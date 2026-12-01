@@ -15,9 +15,12 @@ async fn another(
         "replacement seat",
     )?
     .with_agent("default")?;
-    let session = grapt_runtime::SessionPorts::new(application.inbox.clone(), &authorities)
-        .create(&seed)?
-        .session;
+    let session = grapt_runtime::SessionPorts::new(
+        &mut crate::dogfood::hold_inbox(&application.inbox),
+        &authorities,
+    )
+    .create(&seed)?
+    .session;
     InstructionService::put_entry(
         application.lock_inbox().store_mut(),
         &session,

@@ -18,14 +18,10 @@ fn mail(
     Ok(row)
 }
 
-fn admit(
-    owner: &RemoteMailboxRuntime<DeterministicTransport>,
-    row: &grapt_store::RemoteMailboxInput,
-) -> ResultTest {
-    let mut inbox = owner.inbox.lock().map_err(|_| "inbox")?;
-    let ack = inbox.store_mut().admit_remote_mailbox(&row.scope, row)?.ack;
-    inbox
-        .store_mut()
+fn admit(inbox: &Mutex<Inbox>, row: &grapt_store::RemoteMailboxInput) -> ResultTest {
+    let mut held = inbox.lock().map_err(|_| "inbox")?;
+    let ack = held.store_mut().admit_remote_mailbox(&row.scope, row)?.ack;
+    held.store_mut()
         .settle_remote_mailbox_delivery(&row.scope, &ack, None)?;
     Ok(())
 }
@@ -101,9 +97,9 @@ fn replay(store: &EventStore, number: u32) -> Result<String, Box<dyn std::error:
 #[tokio::test]
 async fn later_superseding_mail_reaches_model_handoff_and_preserves_captured_history() -> ResultTest
 {
-    let mut owner = notification_owner(vec![mail("instruction-a", None)?]).await?;
+    let (mut owner, inbox) = notification_owner(vec![mail("instruction-a", None)?]).await?;
     {
-        let mut inbox = owner.inbox.lock().map_err(|_| "inbox")?;
+        let mut inbox = inbox.lock().map_err(|_| "inbox")?;
         inbox
             .store_mut()
             .elect_writer(&AggregateId::Session("ses_notification".parse()?))?;
@@ -116,20 +112,18 @@ async fn later_superseding_mail_reaches_model_handoff_and_preserves_captured_his
     }
     let session = "ses_notification".parse()?;
     let first = owner
-        .prepare_notifications(&session, step(1)?, notification_binding()?)?
+        .prepare_notifications(&session, step(1)?, notification_binding()?)
+        .await?
         .batch
         .ok_or("first handoff")?;
     assert_eq!(first.count(), 1);
     assert!(!first.content().contains("withdrawn"));
-    capture(
-        owner.inbox.lock().map_err(|_| "inbox")?.store_mut(),
-        &first,
-        1,
-    )?;
-    let old_history = replay(owner.inbox.lock().map_err(|_| "inbox")?.store(), 1)?;
-    admit(&owner, &mail("instruction-b", Some("instruction-a"))?)?;
+    capture(inbox.lock().map_err(|_| "inbox")?.store_mut(), &first, 1)?;
+    let old_history = replay(inbox.lock().map_err(|_| "inbox")?.store(), 1)?;
+    admit(&inbox, &mail("instruction-b", Some("instruction-a"))?)?;
     let second = owner
-        .prepare_notifications(&session, step(2)?, notification_binding()?)?
+        .prepare_notifications(&session, step(2)?, notification_binding()?)
+        .await?
         .batch
         .ok_or("second handoff")?;
     assert_eq!(second.count(), 1);
@@ -145,13 +139,9 @@ async fn later_superseding_mail_reaches_model_handoff_and_preserves_captured_his
         model_message.content.contains("instruction-b")
             && model_message.content.contains("instruction-a")
     );
-    capture(
-        owner.inbox.lock().map_err(|_| "inbox")?.store_mut(),
-        &second,
-        2,
-    )?;
-    admit(&owner, &mail("instruction-c", Some("instruction-b"))?)?;
-    let inbox = owner.inbox.lock().map_err(|_| "inbox")?;
+    capture(inbox.lock().map_err(|_| "inbox")?.store_mut(), &second, 2)?;
+    admit(&inbox, &mail("instruction-c", Some("instruction-b"))?)?;
+    let inbox = inbox.lock().map_err(|_| "inbox")?;
     assert_eq!(replay(inbox.store(), 1)?, old_history);
     assert_eq!(replay(inbox.store(), 2)?, second.content());
     Ok(())
@@ -170,18 +160,19 @@ async fn either_arrival_order_names_source_identity_and_preserves_other_origins(
         foreign.scope = foreign
             .scope
             .for_origin(SourceProjectId::try_new("independent-origin")?);
-        let mut owner = notification_owner(rows).await?;
-        admit(&owner, &foreign)?;
+        let (mut owner, inbox) = notification_owner(rows).await?;
+        admit(&inbox, &foreign)?;
         let batch = owner
             .prepare_notifications(
                 &"ses_notification".parse()?,
                 step(1)?,
                 notification_binding()?,
-            )?
+            )
+            .await?
             .batch
             .ok_or("handoff")?;
         assert_eq!(batch.count(), 2);
-        let inbox = owner.inbox.lock().map_err(|_| "inbox")?;
+        let inbox = inbox.lock().map_err(|_| "inbox")?;
         let records = inbox
             .store()
             .read_remote_mailbox_for_binding(&scope()?, MailboxCursor::START, 64, 4194304)?

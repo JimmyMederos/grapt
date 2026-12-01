@@ -2,7 +2,7 @@
 use super::*;
 use grapt_mail_transport::MailTransportVersion;
 impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
-    pub(super) fn prepare_progress(&mut self) -> Result<(), RemoteMailboxError> {
+    pub(super) async fn prepare_progress(&mut self) -> Result<(), RemoteMailboxError> {
         if self.progress_prepared {
             return Ok(());
         }
@@ -10,13 +10,15 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
             if self.progress_clock.is_none() {
                 return Err(RemoteMailboxError::ForeignBinding);
             }
-            self.store()?
-                .store_mut()
-                .prepare_remote_mail_progress(&self.expected, MailTransportVersion::V2)?;
+            let expected = self.expected.clone();
+            self.write(move |store| {
+                store.prepare_remote_mail_progress(&expected, MailTransportVersion::V2)
+            })
+            .await?;
         } else {
-            self.store()?
-                .store()
-                .require_v1_mail_context(&self.expected)?;
+            let expected = self.expected.clone();
+            self.read(move |store| Ok(store.require_v1_mail_context(&expected)?))
+                .await?;
         }
         self.progress_prepared = true;
         Ok(())
@@ -32,13 +34,20 @@ impl<P: RemoteSeatMailTransportV1Port> RemoteMailboxRuntime<P> {
             result.pages = self.limits().max_pages_per_runtime_slice().get();
             return Ok(());
         }
-        let page = match self.store()?.store().remote_mail_progress_page(
-            &self.expected,
-            MailTransportVersion::V2,
-            self.progress_after,
-            remaining_rows,
-            remaining_bytes,
-        ) {
+        let expected = self.expected.clone();
+        let after = self.progress_after;
+        let page = self
+            .read(move |store| {
+                Ok(store.remote_mail_progress_page(
+                    &expected,
+                    MailTransportVersion::V2,
+                    after,
+                    remaining_rows,
+                    remaining_bytes,
+                ))
+            })
+            .await?;
+        let page = match page {
             Ok(page) => page,
             Err(grapt_store::WriteError::RemoteMailProgressBudget) => {
                 if result.pages == 0 {

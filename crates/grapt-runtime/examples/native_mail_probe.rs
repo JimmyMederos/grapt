@@ -178,7 +178,7 @@ async fn main() -> Result<(), Error> {
     );
     let mut owner = RemoteMailboxRuntime::new(
         HttpMailTransport::with_protocol(port, capability, transport_version)?,
-        inbox.clone(),
+        grapt_inbox::InboxGateway::shared(inbox.clone()),
         expected.clone(),
         request,
         limits,
