@@ -14,7 +14,6 @@ const MAX_REGISTRATION_BYTES: usize = 8_512;
 
 pub(crate) const HELP: &str = "usage: grapt-server retire-service --service <absolute-profile> --expected-registration <captured-record>\n\nRetire only the captured registration after its service has stopped. Supply the\nprofile's username:secret credential on stdin, never as an argument. A live\nservice, changed registration or foreign ready receipt refuses. No process is\nstarted or signaled, and no database is opened. An already-empty slot is an\nobservation, not proof that this invocation performed an earlier retirement.";
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(crate) fn run(arguments: &[String]) -> Result<String, String> {
     if arguments.len() != 4
         || arguments[0] != "--service"
@@ -37,26 +36,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<String, String> {
     let expected_bytes = read_regular(Path::new(&arguments[3]), MAX_REGISTRATION_BYTES)?;
     let expected = RegistrationRecord::decode(&expected_bytes).map_err(detail)?;
 
-    let stdin = std::io::stdin();
-    if stdin.is_terminal() {
-        return Err("pipe the profile username:secret credential to stdin; terminal entry is refused to avoid echoing it".into());
-    }
-    let mut presented = Vec::new();
-    stdin
-        .lock()
-        .take(387)
-        .read_to_end(&mut presented)
-        .map_err(|_| {
-            "credential stdin could not be read; supply one username:secret record".to_owned()
-        })?;
-    if presented.len() > 386 {
-        return Err("credential stdin exceeds its bound".into());
-    }
-    let presented = credential_record(&presented)?;
-    let header = format!(
-        "Basic {}",
-        base64::engine::general_purpose::STANDARD.encode(presented)
-    );
+    let header = read_credential_header()?;
     // Authenticate before election creates its lock file, then revalidate
     // under election so a credential rotation cannot leave old authority live.
     authenticate(&root, &header)?;
@@ -145,6 +125,29 @@ pub(crate) fn run(arguments: &[String]) -> Result<String, String> {
             Err("registration disappeared before release; retry to observe the slot".into())
         }
     }
+}
+
+fn read_credential_header() -> Result<String, String> {
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        return Err("pipe the profile username:secret credential to stdin; terminal entry is refused to avoid echoing it".into());
+    }
+    let mut presented = Vec::new();
+    stdin
+        .lock()
+        .take(387)
+        .read_to_end(&mut presented)
+        .map_err(|_| {
+            "credential stdin could not be read; supply one username:secret record".to_owned()
+        })?;
+    if presented.len() > 386 {
+        return Err("credential stdin exceeds its bound".into());
+    }
+    let presented = credential_record(&presented)?;
+    Ok(format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(presented)
+    ))
 }
 
 fn authenticate(root: &Path, header: &str) -> Result<(), String> {

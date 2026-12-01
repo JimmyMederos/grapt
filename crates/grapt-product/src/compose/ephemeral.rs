@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
-use grapt_api::{PreparedApiHost, TokioDeadlineDriver};
+use grapt_api::{PreparedApiHost, RunningApiHost, TokioDeadlineDriver};
 use grapt_store::{EventStore, OsRandomIds};
 use grapt_types::{service::ProcessId, IdAuthority};
 
@@ -16,7 +16,6 @@ use crate::input::{read_config, Credential};
 use crate::product_refusal::ProductRefusal;
 use crate::server_composition::{ServerComposition, ServiceDriver};
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(crate) fn run(root: &Path) -> Result<(), ProductRefusal> {
     #[cfg(feature = "loopback-provider-testkit")]
     if std::env::var_os("GRAPT_NT_PATCH_INTERRUPTION") == Some("1".into()) {
@@ -46,13 +45,7 @@ pub(crate) fn run(root: &Path) -> Result<(), ProductRefusal> {
         .enable_all()
         .build()
         .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
-    let mut store =
-        EventStore::open_in_memory().map_err(|error| ProductRefusal::Compose(error.to_string()))?;
-    store
-        .connection()
-        .pragma_update(None, "temp_store", "MEMORY")
-        .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
-    crate::commit_executor::install(&mut store);
+    let store = prepare_volatile_store()?;
     let hub = crate::dogfood::event_hub().map_err(ProductRefusal::Compose)?;
     let plugins = crate::dogfood::plugins::PluginRuntime::compose_ephemeral(root);
     let (application, driver) = crate::dogfood::assembly::open(
@@ -97,22 +90,7 @@ pub(crate) fn run(root: &Path) -> Result<(), ProductRefusal> {
         )
         .map_err(|error| ProductRefusal::Compose(error.to_string()))?
         .start();
-        let ready = serde_json::json!({
-            "schema":"grapt.ephemeral-ready.v1",
-            "pid":pid.value(),
-            "endpoint":format!("http://{}", host.ready().observed_address()),
-            "username":credential.username,
-            "secret":credential.secret,
-        });
-        let publish = (|| {
-            let mut output = std::io::stdout().lock();
-            serde_json::to_writer(&mut output, &ready).map_err(|error| error.to_string())?;
-            output
-                .write_all(b"\n")
-                .and_then(|()| output.flush())
-                .map_err(|error| error.to_string())
-        })();
-        if let Err(error) = publish {
+        if let Err(error) = publish_ready(&host, &credential, pid) {
             hub.shutdown();
             let _exit = host.stop().await;
             return Err(ProductRefusal::Compose(error));
@@ -126,4 +104,36 @@ pub(crate) fn run(root: &Path) -> Result<(), ProductRefusal> {
         }
         Ok(())
     })
+}
+
+fn prepare_volatile_store() -> Result<EventStore, ProductRefusal> {
+    let mut store =
+        EventStore::open_in_memory().map_err(|error| ProductRefusal::Compose(error.to_string()))?;
+    store
+        .connection()
+        .pragma_update(None, "temp_store", "MEMORY")
+        .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
+    crate::commit_executor::install(&mut store);
+    Ok(store)
+}
+
+fn publish_ready(
+    host: &RunningApiHost,
+    credential: &Credential,
+    pid: ProcessId,
+) -> Result<(), String> {
+    let ready = serde_json::json!({
+        "schema":"grapt.ephemeral-ready.v1",
+        "pid":pid.value(),
+        "endpoint":format!("http://{}", host.ready().observed_address()),
+        "username":credential.username,
+        "secret":credential.secret,
+    });
+
+    let mut output = std::io::stdout().lock();
+    serde_json::to_writer(&mut output, &ready).map_err(|error| error.to_string())?;
+    output
+        .write_all(b"\n")
+        .and_then(|()| output.flush())
+        .map_err(|error| error.to_string())
 }

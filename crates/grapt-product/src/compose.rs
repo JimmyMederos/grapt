@@ -1,8 +1,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use grapt_api::{PreparedApiHost, TokioDeadlineDriver};
-use grapt_service::{AuthenticatedHealthProbe, HealthExpectation, ServiceController};
+use grapt_api::{DogfoodEventHub, PreparedApiHost, RunningApiHost, TokioDeadlineDriver};
+use grapt_service::{
+    AuthenticatedHealthProbe, ElectedControllerAuthority, HealthExpectation, ProbeOutcome,
+    ServiceController,
+};
 use grapt_store::SystemClock;
 use grapt_types::service::{
     Endpoint, EnvironmentReceipt, OwnerReceipt, ProcessId, ServiceRegistrationVersion,
@@ -18,7 +21,8 @@ pub(crate) use crate::product_refusal::ProductRefusal;
 use crate::ready;
 use crate::receipt::LaunchReceipt;
 pub(crate) use crate::server_composition::ServerComposition;
-use crate::startup::Admission;
+use crate::server_composition::ServiceDriver;
+use crate::startup::{Admission, StartupSnapshot};
 
 mod endpoint;
 pub(crate) mod ephemeral;
@@ -177,7 +181,6 @@ async fn run_ready_on_listener(
     .await
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn run_ready_on_listener_inner(
     service_root: &Path,
     mut config: ServiceConfig,
@@ -189,13 +192,12 @@ async fn run_ready_on_listener_inner(
 ) -> Result<LaunchReceipt, ProductRefusal> {
     let pid = ProcessId::new(std::process::id())
         .ok_or_else(|| ProductRefusal::Compose("process id was zero".to_owned()))?;
-    let mut handover_receipt = None;
     let slot = id(ServiceSlotId::new(config.slot.clone()), "service slot")?;
     let environment = id(
         EnvironmentReceipt::new(config.environment.clone()),
         "environment receipt",
     )?;
-    let startup = crate::startup::StartupSnapshot::read(service_root, &slot, &environment)?;
+    let startup = StartupSnapshot::read(service_root, &slot, &environment)?;
     let instance = match &handover {
         Admission::Handover(proof) => proof.successor().clone(),
         Admission::Ordinary(_) => startup.instance(&config.instance)?,
@@ -244,67 +246,132 @@ async fn run_ready_on_listener_inner(
         }
     };
     let declared = OwnerReceipt::new(
-        slot.clone(),
-        instance.clone(),
-        environment.clone(),
+        slot,
+        instance,
+        environment,
         startup.generation(),
         pid,
-        endpoint.clone(),
+        endpoint,
     );
-    let expectation = match HealthExpectation::new(declared.clone(), config.build.clone()) {
-        Ok(expectation) => expectation,
-        Err(error) => {
-            return stop_and_refuse(host, ProductRefusal::Probe(error.to_string())).await;
-        }
-    };
-    let probe =
-        match AuthenticatedHealthProbe::new(credential.username.clone(), probe_secret, expectation)
-        {
-            Ok(probe) => probe,
-            Err(error) => {
-                return stop_and_refuse(host, ProductRefusal::Probe(error.to_string())).await;
-            }
-        };
-    let probe_outcome = match probe.probe().await {
+    // Keep the startup election through listener shutdown if the probe refuses.
+    let probe_outcome = match probe_ready_owner(
+        &declared,
+        &config.build,
+        credential.username,
+        probe_secret,
+    )
+    .await
+    {
         Ok(outcome) => outcome,
-        Err(error) => {
-            return stop_and_refuse(host, ProductRefusal::Probe(error.to_string())).await;
-        }
+        Err(error) => return stop_and_refuse(host, error).await,
     };
-    // Both paths consume the measured probe and retain the same election.
-    let authority = match handover {
-        Admission::Ordinary(Some(authority)) => match startup
-            .commit_elected(service_root, &declared, probe_outcome, &version, authority)
-            .await
-        {
-            Ok(authority) => authority,
-            Err(error) => return stop_and_refuse(host, error).await,
-        },
-        Admission::Ordinary(None) => match startup
-            .commit(service_root, &declared, probe_outcome, &version)
-            .await
-        {
-            Ok(authority) => authority,
-            Err(error) => return stop_and_refuse(host, error).await,
-        },
+    let registration = match register_ready_owner(
+        service_root,
+        declared,
+        startup,
+        handover,
+        &version,
+        probe_outcome,
+    )
+    .await
+    {
+        Ok(registration) => registration,
+        Err(error) => return stop_and_refuse(host, error).await,
+    };
+    finish_ready_host(
+        service_root,
+        config,
+        registration,
+        host,
+        lifetime,
+        prompt_driver,
+        shutdown_hub,
+    )
+    .await
+}
+
+struct ReadyRegistration {
+    declared: OwnerReceipt,
+    authority: ElectedControllerAuthority,
+    handover: Option<crate::handover::HandoverReceipt>,
+}
+
+async fn probe_ready_owner(
+    declared: &OwnerReceipt,
+    build: &str,
+    username: String,
+    probe_secret: String,
+) -> Result<ProbeOutcome, ProductRefusal> {
+    let expectation = HealthExpectation::new(declared.clone(), build.to_owned())
+        .map_err(|error| ProductRefusal::Probe(error.to_string()))?;
+    let probe = AuthenticatedHealthProbe::new(username, probe_secret, expectation)
+        .map_err(|error| ProductRefusal::Probe(error.to_string()))?;
+    probe
+        .probe()
+        .await
+        .map_err(|error| ProductRefusal::Probe(error.to_string()))
+}
+
+async fn register_ready_owner(
+    service_root: &Path,
+    declared: OwnerReceipt,
+    startup: StartupSnapshot,
+    handover: Admission,
+    version: &ServiceRegistrationVersion,
+    probe_outcome: ProbeOutcome,
+) -> Result<ReadyRegistration, ProductRefusal> {
+    let (authority, handover) = match handover {
+        Admission::Ordinary(Some(authority)) => (
+            startup
+                .commit_elected(service_root, &declared, probe_outcome, version, authority)
+                .await?,
+            None,
+        ),
+        Admission::Ordinary(None) => (
+            startup
+                .commit(service_root, &declared, probe_outcome, version)
+                .await?,
+            None,
+        ),
         Admission::Handover(validated) => {
-            match crate::handover::acquire_and_elect(
+            let (authority, receipt) = crate::handover::acquire_and_elect(
                 *validated,
                 service_root,
                 &declared,
                 probe_outcome,
-                &version,
-            ) {
-                Ok((authority, receipt)) => {
-                    handover_receipt = Some(receipt);
-                    authority
-                }
-                Err(error) => return stop_and_refuse(host, error).await,
-            }
+                version,
+            )?;
+            (authority, Some(receipt))
         }
     };
+    Ok(ReadyRegistration {
+        declared,
+        authority,
+        handover,
+    })
+}
+
+async fn finish_ready_host(
+    service_root: &Path,
+    config: ServiceConfig,
+    registration: ReadyRegistration,
+    host: RunningApiHost,
+    lifetime: Lifetime,
+    mut prompt_driver: Option<ServiceDriver>,
+    shutdown_hub: Option<Arc<DogfoodEventHub>>,
+) -> Result<LaunchReceipt, ProductRefusal> {
+    let ReadyRegistration {
+        declared,
+        authority,
+        handover,
+    } = registration;
     let clock = SystemClock;
-    let controller = ServiceController::new(slot, environment, &authority, &clock);
+    let controller = ServiceController::new(
+        declared.slot().clone(),
+        declared.environment().clone(),
+        &authority,
+        &clock,
+    );
     fixture_seam::hold(HoldPoint::ServeBeforeReady).await;
     let ready_refusal = ready::publish(
         service_root,
@@ -374,13 +441,13 @@ async fn run_ready_on_listener_inner(
     Ok(LaunchReceipt {
         schema: "grapt.product.launch.v1",
         outcome: "served",
-        pid: pid.value(),
-        endpoint: endpoint.as_str().to_owned(),
+        pid: declared.pid().value(),
+        endpoint: declared.endpoint().as_str().to_owned(),
         build: config.build,
         environment: config.environment,
         service_instance: config.instance,
         registration_released,
-        handover: handover_receipt.map(crate::handover::HandoverReceipt::into_evidence),
+        handover: handover.map(crate::handover::HandoverReceipt::into_evidence),
     })
 }
 

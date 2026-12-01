@@ -1,7 +1,6 @@
 use super::*;
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn every_checked_overflow_refuses_with_a_byte_identical_scorecard() -> TestResult {
     let empty = usage(None, UsageField::ABSENT, UsageField::ABSENT)?;
     let read = usage(
@@ -26,74 +25,7 @@ fn every_checked_overflow_refuses_with_a_byte_identical_scorecard() -> TestResul
         "attempts",
     )?;
 
-    let mut profile_attempts = CacheScorecard::new();
-    profile_attempts.profiles.insert(
-        "responses".to_owned(),
-        CacheProfileScore {
-            attempts: u32::MAX,
-            ..CacheProfileScore::default()
-        },
-    );
-    assert_atomic_overflow(
-        profile_attempts,
-        &empty,
-        PrefixTruth::Missing,
-        CostTruth::Unavailable,
-        "profile-attempts",
-    )?;
-
-    let mut profile_hits = CacheScorecard::new();
-    profile_hits.profiles.insert(
-        "responses".to_owned(),
-        CacheProfileScore {
-            verified_hits: u32::MAX,
-            ..CacheProfileScore::default()
-        },
-    );
-    assert_atomic_overflow(
-        profile_hits,
-        &read,
-        PrefixTruth::Verified(verified("same")?),
-        CostTruth::Unavailable,
-        "profile-verified-hits",
-    )?;
-
-    for (field, held, observed) in [
-        (
-            "profile-read-tokens",
-            CacheProfileScore {
-                read_tokens: u64::MAX,
-                ..CacheProfileScore::default()
-            },
-            &read,
-        ),
-        (
-            "profile-fresh-tokens",
-            CacheProfileScore {
-                fresh_tokens: u64::MAX,
-                ..CacheProfileScore::default()
-            },
-            &fresh,
-        ),
-        (
-            "profile-write-tokens",
-            CacheProfileScore {
-                write_tokens: u64::MAX,
-                ..CacheProfileScore::default()
-            },
-            &write,
-        ),
-    ] {
-        let mut scorecard = CacheScorecard::new();
-        scorecard.profiles.insert("responses".to_owned(), held);
-        assert_atomic_overflow(
-            scorecard,
-            observed,
-            PrefixTruth::Missing,
-            CostTruth::Unavailable,
-            field,
-        )?;
-    }
+    assert_profile_overflows(&empty, &read, &fresh, &write)?;
 
     let mut verified_hits = CacheScorecard::new();
     verified_hits.verified_hits = u32::MAX;
@@ -155,5 +87,83 @@ fn every_checked_overflow_refuses_with_a_byte_identical_scorecard() -> TestResul
         }
         assert_atomic_overflow(scorecard, &read, PrefixTruth::Missing, cost, field)?;
     }
+    Ok(())
+}
+
+fn assert_profile_overflows(
+    empty: &ReconciledUsage,
+    read: &ReconciledUsage,
+    fresh: &ReconciledUsage,
+    write: &ReconciledUsage,
+) -> TestResult {
+    let mut profile_attempts = CacheScorecard::new();
+    profile_attempts.profiles.insert(
+        "responses".to_owned(),
+        CacheProfileScore {
+            attempts: u32::MAX,
+            ..CacheProfileScore::default()
+        },
+    );
+    assert_atomic_overflow(
+        profile_attempts,
+        empty,
+        PrefixTruth::Missing,
+        CostTruth::Unavailable,
+        "profile-attempts",
+    )?;
+
+    let mut profile_hits = CacheScorecard::new();
+    profile_hits.profiles.insert(
+        "responses".to_owned(),
+        CacheProfileScore {
+            verified_hits: u32::MAX,
+            ..CacheProfileScore::default()
+        },
+    );
+    assert_atomic_overflow(
+        profile_hits,
+        read,
+        PrefixTruth::Verified(verified("same")?),
+        CostTruth::Unavailable,
+        "profile-verified-hits",
+    )?;
+
+    for (field, held, observed) in [
+        (
+            "profile-read-tokens",
+            CacheProfileScore {
+                read_tokens: u64::MAX,
+                ..CacheProfileScore::default()
+            },
+            read,
+        ),
+        (
+            "profile-fresh-tokens",
+            CacheProfileScore {
+                fresh_tokens: u64::MAX,
+                ..CacheProfileScore::default()
+            },
+            fresh,
+        ),
+        (
+            "profile-write-tokens",
+            CacheProfileScore {
+                write_tokens: u64::MAX,
+                ..CacheProfileScore::default()
+            },
+            write,
+        ),
+    ] {
+        let mut scorecard = CacheScorecard::new();
+        scorecard.profiles.insert("responses".to_owned(), held);
+        assert_atomic_overflow(
+            scorecard,
+            observed,
+            PrefixTruth::Missing,
+            CostTruth::Unavailable,
+            field,
+        )?;
+    }
+
     Ok(())
 }

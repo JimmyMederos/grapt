@@ -161,6 +161,26 @@ pub struct CacheProfileScore {
 }
 
 impl CacheProfileScore {
+    fn with_observation(
+        &self,
+        verified_hit: bool,
+        read_count: u64,
+        fresh_count: u64,
+        write_count: u64,
+    ) -> Result<Self, CacheMeasurementError> {
+        Ok(Self {
+            attempts: add_u32(self.attempts, 1, "profile-attempts")?,
+            verified_hits: add_u32(
+                self.verified_hits,
+                u32::from(verified_hit),
+                "profile-verified-hits",
+            )?,
+            read_tokens: add_u64(self.read_tokens, read_count, "profile-read-tokens")?,
+            fresh_tokens: add_u64(self.fresh_tokens, fresh_count, "profile-fresh-tokens")?,
+            write_tokens: add_u64(self.write_tokens, write_count, "profile-write-tokens")?,
+        })
+    }
+
     pub fn attempts(&self) -> u32 {
         self.attempts
     }
@@ -235,7 +255,6 @@ impl CacheScorecard {
         self.profiles.get(name)
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn observe(
         &mut self,
         bounds: CacheMeasurementBounds,
@@ -244,28 +263,7 @@ impl CacheScorecard {
         if let PrefixTruth::Corrupt(reason) = &attempt.prefix {
             return Err(CacheMeasurementError::CorruptPrefix(reason.clone()));
         }
-        let next_attempts = self
-            .attempts
-            .checked_add(1)
-            .ok_or(CacheMeasurementError::ArithmeticOverflow { field: "attempts" })?;
-        if next_attempts > bounds.max_attempts {
-            return Err(CacheMeasurementError::AttemptBound {
-                limit: bounds.max_attempts,
-                offered: next_attempts,
-            });
-        }
-        if !self.profiles.contains_key(attempt.profile.as_str())
-            && self.profiles.len() >= usize::from(bounds.max_profiles)
-        {
-            return Err(CacheMeasurementError::ProfileBound {
-                limit: bounds.max_profiles,
-                offered: self.profiles.len().checked_add(1).ok_or(
-                    CacheMeasurementError::ArithmeticOverflow {
-                        field: "profile-count",
-                    },
-                )?,
-            });
-        }
+        let next_attempts = self.next_attempt_count(bounds, &attempt.profile)?;
 
         let eligibility = match &attempt.prefix {
             PrefixTruth::Missing => EligibilityClass::Missing,
@@ -293,33 +291,20 @@ impl CacheScorecard {
         // Stage every fallible delta against immutable state. No scorecard
         // field or profile entry is committed until every checked add and
         // bound has succeeded, so every refusal is byte-for-byte atomic.
-        let held_profile = self
+        let next_profile = self
             .profiles
             .get(attempt.profile.as_str())
             .cloned()
-            .unwrap_or_default();
-        let next_profile = CacheProfileScore {
-            attempts: add_u32(held_profile.attempts, 1, "profile-attempts")?,
-            verified_hits: add_u32(
-                held_profile.verified_hits,
-                u32::from(verified_hit),
-                "profile-verified-hits",
-            )?,
-            read_tokens: add_u64(held_profile.read_tokens, read_count, "profile-read-tokens")?,
-            fresh_tokens: add_u64(
-                held_profile.fresh_tokens,
+            .unwrap_or_default()
+            .with_observation(
+                verified_hit,
+                read_count,
                 attempt
                     .usage
                     .input_fresh()
                     .map_or(0, |field| field.count().value()),
-                "profile-fresh-tokens",
-            )?,
-            write_tokens: add_u64(
-                held_profile.write_tokens,
                 write_count,
-                "profile-write-tokens",
-            )?,
-        };
+            )?;
         let next_verified_hits =
             add_u32(self.verified_hits, u32::from(verified_hit), "verified-hits")?;
         let next_misses = add_u32(self.misses, u32::from(!verified_hit), "misses")?;
@@ -367,6 +352,37 @@ impl CacheScorecard {
             verified_hit,
             unattributed_positive_read,
         })
+    }
+
+    fn next_attempt_count(
+        &self,
+        bounds: CacheMeasurementBounds,
+        profile: &CacheProfile,
+    ) -> Result<u32, CacheMeasurementError> {
+        let next_attempts = self
+            .attempts
+            .checked_add(1)
+            .ok_or(CacheMeasurementError::ArithmeticOverflow { field: "attempts" })?;
+        if next_attempts > bounds.max_attempts {
+            return Err(CacheMeasurementError::AttemptBound {
+                limit: bounds.max_attempts,
+                offered: next_attempts,
+            });
+        }
+        if !self.profiles.contains_key(profile.as_str())
+            && self.profiles.len() >= usize::from(bounds.max_profiles)
+        {
+            return Err(CacheMeasurementError::ProfileBound {
+                limit: bounds.max_profiles,
+                offered: self.profiles.len().checked_add(1).ok_or(
+                    CacheMeasurementError::ArithmeticOverflow {
+                        field: "profile-count",
+                    },
+                )?,
+            });
+        }
+
+        Ok(next_attempts)
     }
 }
 
@@ -450,7 +466,6 @@ mod tests {
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn verified(kind: &str) -> TestResult<VerifiedPrefixComparison> {
         let owner = PrefixIdentityAuthority::new(
             PrefixKeyRealm::new("scorecard")?,
@@ -491,68 +506,43 @@ mod tests {
             original[1],
         ];
         let reversed = [original[1], original[0]];
-        let (comparer, offered_adapter, offered_protocol, offered_policy, offered_parts) =
-            match kind {
-                "same" => (
-                    &owner,
-                    adapter.clone(),
-                    protocol.clone(),
-                    policy.clone(),
-                    &original[..],
-                ),
-                "contribution-changed" => (
-                    &owner,
-                    adapter.clone(),
-                    protocol.clone(),
-                    policy.clone(),
-                    &changed[..],
-                ),
-                "order-changed" => (
-                    &owner,
-                    adapter.clone(),
-                    protocol.clone(),
-                    policy.clone(),
-                    &reversed[..],
-                ),
-                "adapter-changed" => (
-                    &owner,
-                    AdapterVersion::new("adapter-2").ok_or("adapter")?,
-                    protocol.clone(),
-                    policy.clone(),
-                    &original[..],
-                ),
-                "protocol-changed" => (
-                    &owner,
-                    adapter.clone(),
-                    ProtocolVersion::new("protocol-2").ok_or("protocol")?,
-                    policy.clone(),
-                    &original[..],
-                ),
-                "policy-changed" => (
-                    &owner,
-                    adapter.clone(),
-                    protocol.clone(),
-                    PolicyVersion::new("policy-2").ok_or("policy")?,
-                    &original[..],
-                ),
-                "key-rotated" => {
-                    let replacement = PrefixIdentityAuthority::new(
-                        PrefixKeyRealm::new("scorecard")?,
-                        PrefixKeyVersion::new("v1")?,
-                        Secret::new(b"replacement-key".to_vec()),
-                    );
-                    return Ok(replacement.compare_committed_prefix(
-                        &receipt,
-                        &namespace,
-                        ContextEpoch::new(1),
-                        &adapter,
-                        &protocol,
-                        &policy,
-                        &original,
-                    )?);
-                }
-                other => return Err(format!("unknown comparison fixture {other}").into()),
-            };
+        let mut offered_adapter = adapter;
+        let mut offered_protocol = protocol;
+        let mut offered_policy = policy;
+        let mut offered_parts = &original;
+        let replacement;
+        let comparer = match kind {
+            "same" => &owner,
+            "contribution-changed" => {
+                offered_parts = &changed;
+                &owner
+            }
+            "order-changed" => {
+                offered_parts = &reversed;
+                &owner
+            }
+            "adapter-changed" => {
+                offered_adapter = AdapterVersion::new("adapter-2").ok_or("adapter")?;
+                &owner
+            }
+            "protocol-changed" => {
+                offered_protocol = ProtocolVersion::new("protocol-2").ok_or("protocol")?;
+                &owner
+            }
+            "policy-changed" => {
+                offered_policy = PolicyVersion::new("policy-2").ok_or("policy")?;
+                &owner
+            }
+            "key-rotated" => {
+                replacement = PrefixIdentityAuthority::new(
+                    PrefixKeyRealm::new("scorecard")?,
+                    PrefixKeyVersion::new("v1")?,
+                    Secret::new(b"replacement-key".to_vec()),
+                );
+                &replacement
+            }
+            other => return Err(format!("unknown comparison fixture {other}").into()),
+        };
         Ok(comparer.compare_committed_prefix(
             &receipt,
             &namespace,
@@ -834,6 +824,46 @@ mod tests {
         cost_class: String,
     }
 
+    impl CorpusAction {
+        fn usage(&self, estimate_policy: &PolicyVersion) -> TestResult<ReconciledUsage> {
+            let read = match (self.cache_read, self.provenance.as_str()) {
+                (None, _) => UsageField::ABSENT,
+                (Some(value), "reported") => UsageField::reported(TokenCount::new(value)?),
+                (Some(value), "derived") => UsageField::derived(
+                    TokenCount::new(value)?,
+                    UsageDerivation::FreshFromInclusiveInput,
+                ),
+                (Some(value), "estimated") => {
+                    UsageField::estimated(TokenCount::new(value)?, estimate_policy.clone())
+                }
+                (_, other) => {
+                    return Err(format!("{} has unknown provenance {other}", self.id).into())
+                }
+            };
+            let write = match self.cache_write {
+                Some(value) => UsageField::reported(TokenCount::new(value)?),
+                None => UsageField::ABSENT,
+            };
+            usage(Some(3), read, write)
+        }
+
+        fn prefix_truth(&self) -> TestResult<PrefixTruth> {
+            Ok(match self.prefix.as_str() {
+                "reusable" | "same" => PrefixTruth::Verified(verified("same")?),
+                "invalidated" | "contribution-changed" => {
+                    PrefixTruth::Verified(verified("contribution-changed")?)
+                }
+                "order-changed" | "adapter-changed" | "protocol-changed" | "policy-changed"
+                | "key-rotated" => PrefixTruth::Verified(verified(self.prefix.as_str())?),
+                "first" => PrefixTruth::FirstObservation,
+                "fieldless" => PrefixTruth::Fieldless,
+                "missing" => PrefixTruth::Missing,
+                "corrupt" => PrefixTruth::Corrupt(PrefixReceiptError::Empty),
+                other => return Err(format!("{} has unknown prefix {other}", self.id).into()),
+            })
+        }
+    }
+
     fn eligibility_tag(value: EligibilityClass) -> &'static str {
         match value {
             EligibilityClass::Reusable => "reusable",
@@ -845,7 +875,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn language_neutral_acceptance_corpus_executes_every_truth_class() -> TestResult {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/rust-reconstruction/cache-usage-product-v1/actions.jsonl");
@@ -857,44 +886,14 @@ mod tests {
         for line in text.lines() {
             let action: CorpusAction = serde_json::from_str(line)?;
             assert!(action.id.len() <= MAX_CACHE_PROFILE_BYTES);
-            let read = match (action.cache_read, action.provenance.as_str()) {
-                (None, _) => UsageField::ABSENT,
-                (Some(value), "reported") => UsageField::reported(TokenCount::new(value)?),
-                (Some(value), "derived") => UsageField::derived(
-                    TokenCount::new(value)?,
-                    UsageDerivation::FreshFromInclusiveInput,
-                ),
-                (Some(value), "estimated") => {
-                    UsageField::estimated(TokenCount::new(value)?, estimate_policy.clone())
-                }
-                (_, other) => {
-                    return Err(format!("{} has unknown provenance {other}", action.id).into())
-                }
-            };
-            let write = match action.cache_write {
-                Some(value) => UsageField::reported(TokenCount::new(value)?),
-                None => UsageField::ABSENT,
-            };
-            let usage = usage(Some(3), read, write)?;
+            let usage = action.usage(&estimate_policy)?;
             let routing = match action.routing.as_str() {
                 "present" => RoutingKeyTruth::Present,
                 "absent" => RoutingKeyTruth::Absent,
                 "unsupported" => RoutingKeyTruth::Unsupported,
                 other => return Err(format!("{} has unknown routing {other}", action.id).into()),
             };
-            let prefix = match action.prefix.as_str() {
-                "reusable" | "same" => PrefixTruth::Verified(verified("same")?),
-                "invalidated" | "contribution-changed" => {
-                    PrefixTruth::Verified(verified("contribution-changed")?)
-                }
-                "order-changed" | "adapter-changed" | "protocol-changed" | "policy-changed"
-                | "key-rotated" => PrefixTruth::Verified(verified(action.prefix.as_str())?),
-                "first" => PrefixTruth::FirstObservation,
-                "fieldless" => PrefixTruth::Fieldless,
-                "missing" => PrefixTruth::Missing,
-                "corrupt" => PrefixTruth::Corrupt(PrefixReceiptError::Empty),
-                other => return Err(format!("{} has unknown prefix {other}", action.id).into()),
-            };
+            let prefix = action.prefix_truth()?;
             let cost = match action.cost.as_str() {
                 "billed" => CostTruth::Billed(MoneyUsd::new(0.01)?),
                 "estimated" => CostTruth::Estimated {

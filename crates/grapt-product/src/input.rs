@@ -66,55 +66,12 @@ pub(crate) fn read_permission_preset(path: &Path) -> Result<Option<String>, Prod
         .map(str::to_owned))
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(crate) fn read_config(
     path: &Path,
     published_build: &str,
 ) -> Result<ServiceConfig, ProductRefusal> {
     let text = read_regular(path, CONFIG_BYTES)?;
-    let mut values = std::collections::BTreeMap::new();
-    for (index, line) in text.lines().enumerate() {
-        let number = index + 1;
-        let (key, value) = line.split_once('=').ok_or_else(|| {
-            ProductRefusal::Input(format!("invalid config line {number}: expected key=value"))
-        })?;
-        if key.is_empty()
-            || !key
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        {
-            return Err(ProductRefusal::Input(format!(
-                "invalid config key at line {number}"
-            )));
-        }
-        if !matches!(
-            key,
-            "slot"
-                | "instance"
-                | "environment"
-                | "version"
-                | "serve_window_ms"
-                | "provider_mode"
-                | "provider_connect_ms"
-                | "provider_response_head_ms"
-                | "provider_active_attempts"
-                | "max_inflight_streams"
-                | "prompt_cache_scope"
-                | "permission_preset"
-                | "provider_error_text"
-                | "close_grace_ms"
-        ) {
-            return Err(ProductRefusal::Input(format!(
-                "unknown config key {:?} at line {number}",
-                diagnostic_token(key)
-            )));
-        }
-        if values.insert(key, (value, number)).is_some() {
-            return Err(ProductRefusal::Input(format!(
-                "duplicate config key {key:?} at line {number}"
-            )));
-        }
-    }
+    let values = parse_config_values(&text)?;
     let value = |key| {
         values
             .get(key)
@@ -192,6 +149,55 @@ pub(crate) fn read_config(
     })
 }
 
+type ConfigValues<'a> = std::collections::BTreeMap<&'a str, (&'a str, usize)>;
+
+fn parse_config_values(text: &str) -> Result<ConfigValues<'_>, ProductRefusal> {
+    let mut values = std::collections::BTreeMap::new();
+    for (index, line) in text.lines().enumerate() {
+        let number = index + 1;
+        let (key, value) = line.split_once('=').ok_or_else(|| {
+            ProductRefusal::Input(format!("invalid config line {number}: expected key=value"))
+        })?;
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            return Err(ProductRefusal::Input(format!(
+                "invalid config key at line {number}"
+            )));
+        }
+        if !matches!(
+            key,
+            "slot"
+                | "instance"
+                | "environment"
+                | "version"
+                | "serve_window_ms"
+                | "provider_mode"
+                | "provider_connect_ms"
+                | "provider_response_head_ms"
+                | "provider_active_attempts"
+                | "max_inflight_streams"
+                | "prompt_cache_scope"
+                | "permission_preset"
+                | "provider_error_text"
+                | "close_grace_ms"
+        ) {
+            return Err(ProductRefusal::Input(format!(
+                "unknown config key {:?} at line {number}",
+                diagnostic_token(key)
+            )));
+        }
+        if values.insert(key, (value, number)).is_some() {
+            return Err(ProductRefusal::Input(format!(
+                "duplicate config key {key:?} at line {number}"
+            )));
+        }
+    }
+    Ok(values)
+}
+
 fn provider_attempts(value: &str) -> Result<usize, ProductRefusal> {
     let attempts = value
         .parse::<usize>()
@@ -205,7 +211,7 @@ fn provider_attempts(value: &str) -> Result<usize, ProductRefusal> {
 }
 
 fn optional_usize(
-    values: &std::collections::BTreeMap<&str, (&str, usize)>,
+    values: &ConfigValues<'_>,
     key: &'static str,
 ) -> Result<Option<usize>, ProductRefusal> {
     values

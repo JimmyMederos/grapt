@@ -207,65 +207,9 @@ fn decode_operation_delivery(
 
 impl InboxEvent {
     /// Returns `Ok(None)` for control facts and non-inbox kinds so callers fold a mixed log.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn decode(kind: &str, version: u32, data: &Value) -> Result<Option<Self>, InboxEventError> {
         match (kind, version) {
-            ("session.input.admitted", 1) => {
-                let input_obj = data
-                    .get("input")
-                    .ok_or(InboxEventError::Missing { field: "input" })?;
-                let input_type = required_str(input_obj, "type")?;
-                if input_type == "agent-message" {
-                    return grapt_store::agent_message::AgentMessage::decode(data)
-                        .map(InboxEvent::AgentMessageAdmitted)
-                        .map(Some)
-                        .map_err(InboxEventError::AgentMessage);
-                }
-                if input_type == "operation-delivery" {
-                    return decode_operation_delivery(data, input_obj).map(Some);
-                }
-                if input_type == "synthetic" {
-                    if input_obj.get("rustAuthorized").and_then(Value::as_bool) == Some(true) {
-                        let delivery = match required_str(input_obj, "delivery")? {
-                            "steer" => DeliveryMode::Steer,
-                            "queue" => DeliveryMode::Queue,
-                            other => {
-                                return Err(InboxEventError::UnknownDelivery {
-                                    value: other.to_owned(),
-                                })
-                            }
-                        };
-                        return Ok(Some(InboxEvent::SyntheticAdmitted {
-                            session: identity(data, "sessionID")?,
-                            input: identity(data, "inputID")?,
-                            delivery,
-                        }));
-                    }
-                    return Ok(Some(InboxEvent::LegacySyntheticAdmitted {
-                        session: identity(data, "sessionID")?,
-                        input: identity(data, "inputID")?,
-                    }));
-                }
-                if input_type != "user" {
-                    return Err(InboxEventError::UnknownInputType {
-                        value: input_type.to_owned(),
-                    });
-                }
-                let delivery = match required_str(input_obj, "delivery")? {
-                    "steer" => DeliveryMode::Steer,
-                    "queue" => DeliveryMode::Queue,
-                    other => {
-                        return Err(InboxEventError::UnknownDelivery {
-                            value: other.to_owned(),
-                        })
-                    }
-                };
-                Ok(Some(InboxEvent::Admitted {
-                    session: identity(data, "sessionID")?,
-                    input: identity(data, "inputID")?,
-                    delivery,
-                }))
-            }
+            ("session.input.admitted", 1) => decode_admitted(data).map(Some),
             ("session.native-mail-state", 1) => {
                 native_mail::validate_state(data)
                     .map_err(|reason| InboxEventError::NativeMailState(reason.into()))?;
@@ -315,6 +259,56 @@ impl InboxEvent {
             }
             _ => Ok(None),
         }
+    }
+}
+
+fn decode_admitted(data: &Value) -> Result<InboxEvent, InboxEventError> {
+    let input_obj = data
+        .get("input")
+        .ok_or(InboxEventError::Missing { field: "input" })?;
+    let input_type = required_str(input_obj, "type")?;
+    if input_type == "agent-message" {
+        return grapt_store::agent_message::AgentMessage::decode(data)
+            .map(InboxEvent::AgentMessageAdmitted)
+            .map_err(InboxEventError::AgentMessage);
+    }
+    if input_type == "operation-delivery" {
+        return decode_operation_delivery(data, input_obj);
+    }
+    if input_type == "synthetic" {
+        if input_obj.get("rustAuthorized").and_then(Value::as_bool) == Some(true) {
+            let delivery = decode_delivery(input_obj)?;
+            return Ok(InboxEvent::SyntheticAdmitted {
+                session: identity(data, "sessionID")?,
+                input: identity(data, "inputID")?,
+                delivery,
+            });
+        }
+        return Ok(InboxEvent::LegacySyntheticAdmitted {
+            session: identity(data, "sessionID")?,
+            input: identity(data, "inputID")?,
+        });
+    }
+    if input_type != "user" {
+        return Err(InboxEventError::UnknownInputType {
+            value: input_type.to_owned(),
+        });
+    }
+    let delivery = decode_delivery(input_obj)?;
+    Ok(InboxEvent::Admitted {
+        session: identity(data, "sessionID")?,
+        input: identity(data, "inputID")?,
+        delivery,
+    })
+}
+
+fn decode_delivery(input: &Value) -> Result<DeliveryMode, InboxEventError> {
+    match required_str(input, "delivery")? {
+        "steer" => Ok(DeliveryMode::Steer),
+        "queue" => Ok(DeliveryMode::Queue),
+        other => Err(InboxEventError::UnknownDelivery {
+            value: other.to_owned(),
+        }),
     }
 }
 

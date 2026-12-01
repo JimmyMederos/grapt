@@ -17,30 +17,6 @@
       "fn assistant_tool_message_in :: clippy::too_many_lines": 1,
       "fn decode_messages :: clippy::too_many_lines": 1
     },
-    "crates/grapt-inbox/src/admission.rs": {
-      "impl Projector for InboxProjector::fn project :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-inbox/src/admission/acceptance.rs": {
-      "fn read_admission :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-inbox/src/admission/existing.rs": {
-      "impl Inbox::fn find_existing :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-inbox/src/admission/operation_delivery.rs": {
-      "fn load_stored_operation_delivery :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-inbox/src/admission/pending.rs": {
-      "impl Inbox::fn pending_inputs_bounded_within :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-inbox/src/event.rs": {
-      "impl InboxEvent::fn decode :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-inbox/src/promoted_read.rs": {
-      "fn window_rows :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-inbox/tests/step_cap.rs": {
-      "fn step_cap_commits_with_the_prompt_survives_restart_and_cannot_be_erased_by_retry :: clippy::too_many_lines": 1
-    },
     "crates/grapt-mail-transport/src/http/decode.rs": {
       "fn binding :: clippy::too_many_lines": 1,
       "fn message :: clippy::too_many_lines": 1
@@ -60,29 +36,6 @@
     },
     "crates/grapt-mail-transport/src/limits.rs": {
       "struct ClampedFields :: clippy::struct_excessive_bools": 1
-    },
-    "crates/grapt-product/src/cache_accounting.rs": {
-      "impl CacheScorecard::fn observe :: clippy::too_many_lines": 1,
-      "mod tests::fn language_neutral_acceptance_corpus_executes_every_truth_class :: clippy::too_many_lines": 1,
-      "mod tests::fn verified :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/cache_accounting/tests/atomic.rs": {
-      "fn every_checked_overflow_refuses_with_a_byte_identical_scorecard :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/checkpoint_fixture.rs": {
-      "fn run_fixture_corpus :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/command.rs": {
-      "fn parse :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/compose.rs": {
-      "fn run_ready_on_listener_inner :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/compose/ephemeral.rs": {
-      "fn run :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/compose/tests.rs": {
-      "fn schema_matches :: clippy::too_many_lines": 1
     },
     "crates/grapt-product/src/dogfood/capture.rs": {
       "fn map_event :: clippy::too_many_lines": 1
@@ -447,22 +400,6 @@
     },
     "crates/grapt-product/src/dogfood/workspace_worktree_tests.rs": {
       "fn worktree_lifecycle_uses_saved_source_and_excludes_admitted_work_in_both_checkouts :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/input.rs": {
-      "fn read_config :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/retire_service.rs": {
-      "fn run :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/server.rs": {
-      "fn run :: clippy::cognitive_complexity": 1,
-      "fn run :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/session_cleanup/evidence/work.rs": {
-      "impl WorkEvidence::fn observe :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/session_cleanup/worked_tests.rs": {
-      "fn public_cleanup_tombstones_completed_work_without_discarding_history_or_pending_work :: clippy::too_many_lines": 1
     },
     "crates/grapt-product/tests/capture.rs": {
       "fn capture_replay_crosses_live_and_resumes_exactly_once :: clippy::too_many_lines": 1

@@ -35,7 +35,6 @@ impl WorkEvidence {
     }
 
     /// False means the event is not understood well enough to permit cleanup.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(super) fn observe(
         &mut self,
         session: &SessionId,
@@ -102,44 +101,7 @@ impl WorkEvidence {
             | EventKind::SessionStepEndedV3
             | EventKind::SessionStepFailedV2
             | EventKind::SessionStepFailedV3 => {
-                self.history
-                    .apply(HistoryRow {
-                        seq,
-                        kind_name: name,
-                        kind_version: version,
-                        data,
-                    })
-                    .map_err(|error| error.to_string())?;
-                self.tools.message(kind, data)?;
-                if kind == EventKind::SessionContentAppendedV1 {
-                    self.tools.content(data)?;
-                }
-                // Check failed terminals even when an opening is missing: the
-                // history fold can legitimately read terminals without messages.
-                let reason = match kind {
-                    EventKind::SessionStepFailedV2 => Some(
-                        grapt_event::session_step_failed::decode(data)
-                            .map_err(|error| error.to_string())?
-                            .reason()
-                            .clone(),
-                    ),
-                    EventKind::SessionStepFailedV3 => {
-                        let observed = grapt_event::session_step_observed::decode_failed(data)
-                            .map_err(|error| error.to_string())?;
-                        self.observed_ms =
-                            self.observed_ms.max(observed.completed_at().as_millis());
-                        Some(observed.fact().reason().clone())
-                    }
-                    EventKind::SessionStepEndedV3 => {
-                        let observed = grapt_event::session_step_observed::decode_ended(data)
-                            .map_err(|error| error.to_string())?;
-                        self.observed_ms =
-                            self.observed_ms.max(observed.completed_at().as_millis());
-                        None
-                    }
-                    _ => None,
-                };
-                self.ambiguous |= reason.as_ref().is_some_and(uncertain);
+                self.observe_message(kind, seq, data)?;
             }
             EventKind::SessionToolInputStartedV1
             | EventKind::SessionToolInputStartedV2
@@ -161,30 +123,8 @@ impl WorkEvidence {
             EventKind::SessionRequestContextV1 => {
                 grapt_event::request_context::decode(data)?;
             }
-            EventKind::SessionConfigBoundV1 => {
-                let binding: Binding =
-                    serde_json::from_value(data.clone()).map_err(|error| error.to_string())?;
-                let bound: SessionId = binding
-                    .session
-                    .parse()
-                    .map_err(|error| format!("invalid config session: {error}"))?;
-                if bound != *session {
-                    return Err("config binding identity differs".into());
-                }
-                return Ok(true);
-            }
-            EventKind::SessionInstructionsUpdatedV2 => {
-                if data.as_object().is_none_or(|object| object.len() != 2)
-                    || data.get("sessionID").and_then(Value::as_str) != Some(session.as_str())
-                {
-                    return Err("instruction delta envelope is malformed".into());
-                }
-                grapt_instruction::InstructionFold::default()
-                    .apply(
-                        session.clone(),
-                        data.get("delta").ok_or("missing instruction delta")?,
-                    )
-                    .map_err(|error| error.to_string())?;
+            EventKind::SessionConfigBoundV1 | EventKind::SessionInstructionsUpdatedV2 => {
+                validate_session_context(kind, session, data)?;
                 return Ok(true);
             }
             // Legacy histories, compaction/revert/fork, native mail and future
@@ -193,6 +133,46 @@ impl WorkEvidence {
         }
         self.last_work = Some(seq);
         Ok(true)
+    }
+
+    fn observe_message(&mut self, kind: EventKind, seq: u64, data: &Value) -> Result<(), String> {
+        self.history
+            .apply(HistoryRow {
+                seq,
+                kind_name: kind.name(),
+                kind_version: kind.version().value(),
+                data,
+            })
+            .map_err(|error| error.to_string())?;
+        self.tools.message(kind, data)?;
+        if kind == EventKind::SessionContentAppendedV1 {
+            self.tools.content(data)?;
+        }
+        // Check failed terminals even when an opening is missing: the
+        // history fold can legitimately read terminals without messages.
+        let reason = match kind {
+            EventKind::SessionStepFailedV2 => Some(
+                grapt_event::session_step_failed::decode(data)
+                    .map_err(|error| error.to_string())?
+                    .reason()
+                    .clone(),
+            ),
+            EventKind::SessionStepFailedV3 => {
+                let observed = grapt_event::session_step_observed::decode_failed(data)
+                    .map_err(|error| error.to_string())?;
+                self.observed_ms = self.observed_ms.max(observed.completed_at().as_millis());
+                Some(observed.fact().reason().clone())
+            }
+            EventKind::SessionStepEndedV3 => {
+                let observed = grapt_event::session_step_observed::decode_ended(data)
+                    .map_err(|error| error.to_string())?;
+                self.observed_ms = self.observed_ms.max(observed.completed_at().as_millis());
+                None
+            }
+            _ => None,
+        };
+        self.ambiguous |= reason.as_ref().is_some_and(uncertain);
+        Ok(())
     }
 
     pub(super) fn unresolved(&self) -> Result<bool, String> {
@@ -262,6 +242,37 @@ impl WorkEvidence {
         *state = terminal;
         Ok(())
     }
+}
+
+fn validate_session_context(
+    kind: EventKind,
+    session: &SessionId,
+    data: &Value,
+) -> Result<(), String> {
+    if kind == EventKind::SessionConfigBoundV1 {
+        let binding: Binding =
+            serde_json::from_value(data.clone()).map_err(|error| error.to_string())?;
+        let bound: SessionId = binding
+            .session
+            .parse()
+            .map_err(|error| format!("invalid config session: {error}"))?;
+        if bound != *session {
+            return Err("config binding identity differs".into());
+        }
+    } else {
+        if data.as_object().is_none_or(|object| object.len() != 2)
+            || data.get("sessionID").and_then(Value::as_str) != Some(session.as_str())
+        {
+            return Err("instruction delta envelope is malformed".into());
+        }
+        grapt_instruction::InstructionFold::default()
+            .apply(
+                session.clone(),
+                data.get("delta").ok_or("missing instruction delta")?,
+            )
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 fn uncertain(reason: &StepTerminalReason) -> bool {
