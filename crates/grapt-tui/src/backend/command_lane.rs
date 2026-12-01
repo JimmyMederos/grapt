@@ -10,6 +10,7 @@ use super::{
     commands::{
         self,
         inspection::{self, Inspection},
+        session::{self as change, Changing},
     },
     delivery::{self, Delivery, Draft, Followup, Retry, Submitted},
     forms,
@@ -70,6 +71,7 @@ enum Job {
     Form(CommandId, Box<forms::Flow>),
     Grant(CommandId, commands::Withdrawal),
     Inspect(CommandId, Box<Inspection>),
+    Change(CommandId, Box<Changing>),
     Draft(Box<Draft>),
     Deliver(Box<delivery::Flow>),
     Retry(Box<Retry>),
@@ -320,18 +322,29 @@ impl Lane {
         self.drive((client, reads), job, first, Fence::default());
     }
 
-    /// Run the read a composer command was planned with, then settle it.
-    pub(super) fn inspect(
+    /// Run the read or Session change a composer command was planned
+    /// with, then settle it.
+    pub(super) fn plan(
         &mut self,
         (client, reads): (&mut Client<Bridge>, &mut Reads),
         id: CommandId,
         done: commands::Completion,
     ) {
-        match inspection::begin(client, done) {
-            Turn::Step(inspection, call) => {
-                let job = Job::Inspect(id, Box::new(inspection));
-                self.drive((client, reads), job, call, Fence::default());
+        let turn = if done.read.is_some() {
+            match inspection::begin(client, done) {
+                Turn::Step(inspection, call) => {
+                    Turn::Step(Job::Inspect(id, Box::new(inspection)), call)
+                }
+                Turn::Settle(done) => Turn::Settle(done),
             }
+        } else {
+            match change::begin(client, done) {
+                Turn::Step(changing, call) => Turn::Step(Job::Change(id, Box::new(changing)), call),
+                Turn::Settle(done) => Turn::Settle(done),
+            }
+        };
+        match turn {
+            Turn::Step(job, call) => self.drive((client, reads), job, call, Fence::default()),
             Turn::Settle(done) => self.completion(id, done),
         }
     }
@@ -374,7 +387,8 @@ impl Lane {
         session: &SessionWireId,
     ) {
         setup::leave_directory(client, directory);
-        let first = client.prepare_open(session).map(Accepted::Next);
+        let stamp = client.selection_stamp();
+        let first = client.prepare_open(session, stamp).map(Accepted::Next);
         let job = Job::Open {
             id,
             session: session.clone(),
@@ -435,8 +449,16 @@ impl Lane {
         let checking = matches!(&job, Job::Deliver(flow) if flow.checking());
         // A read whose result only the closing UI would show is stopped:
         // its answer is not applied and nothing it would write is written.
-        if current && fence.closing && matches!(job, Job::Inspect(..)) {
-            self.drive((client, reads), job, Err(closing_read()), fence);
+        // A Session change's read is stopped too, so a quit never opens
+        // another Session; a write already sent is still applied.
+        let stopped = match &job {
+            Job::Inspect(..) => true,
+            Job::Change(..) => !call.writes(),
+            _ => false,
+        };
+        if current && fence.closing && stopped {
+            let stopped = unsent(&job, &call, closing_read()).map(Accepted::Done);
+            self.drive((client, reads), job, stopped, fence);
         } else if current && interrupted && checking {
             self.drive((client, reads), job, Err(stream_interrupted()), fence);
         } else if current {
@@ -504,15 +526,20 @@ impl Lane {
     ) {
         loop {
             let done = match next {
-                Ok(Accepted::Next(_)) if fence.revoked => Err(reconnected()),
+                Ok(Accepted::Next(call)) if fence.revoked => unsent(&job, &call, reconnected()),
                 Ok(Accepted::Next(call)) if fence.closing && call.writes() => {
                     if let Job::Form(id, flow) = job {
                         return self.form(id, flow.closed());
                     }
-                    Err(ClientError::InvalidInput("Closing; not sent"))
+                    let closing = ClientError::InvalidInput("Closing; not sent");
+                    unsent(&job, &call, closing)
                 }
-                Ok(Accepted::Next(_)) if fence.closing && matches!(job, Job::Inspect(..)) => {
-                    Err(closing_read())
+                // A composer command's later reads are stopped too: only
+                // the closing UI would show them.
+                Ok(Accepted::Next(call))
+                    if fence.closing && matches!(job, Job::Inspect(..) | Job::Change(..)) =>
+                {
+                    unsent(&job, &call, closing_read())
                 }
                 Ok(Accepted::Next(call)) => match (
                     client.peer_mut().stream_interruptions(),
@@ -563,9 +590,14 @@ impl Lane {
                 self.settled.status =
                     Some("Session not opened: the service reconnected; open it again".into());
             }
-            // The prompt, or the draft's Session, may have landed before the
-            // reconnect: the client keeps it uncertain, as for any lost answer.
-            job @ (Job::Draft(_) | Job::Deliver(_) | Job::Retry(_) | Job::Followup(_))
+            // The prompt, the draft's Session or a Session change may have
+            // landed before the reconnect: the client keeps it uncertain, as
+            // for any lost answer.
+            job @ (Job::Draft(_)
+            | Job::Deliver(_)
+            | Job::Retry(_)
+            | Job::Followup(_)
+            | Job::Change(..))
                 if call.writes() =>
             {
                 let lost = TransportError::AfterSend {
@@ -574,7 +606,10 @@ impl Lane {
                 let next = lanes.0.accept(call, Err(lost));
                 self.drive(lanes, job, next, fence);
             }
-            job => self.drive(lanes, job, Err(reconnected()), fence),
+            job => {
+                let next = unsent(&job, &call, reconnected()).map(Accepted::Done);
+                self.drive(lanes, job, next, fence);
+            }
         }
     }
 
@@ -601,6 +636,9 @@ impl Lane {
                     self.settled.outcomes.push((id, Outcome::Session(message)));
                 }
                 self.settled.status = Some(match done {
+                    Ok(Done::OpenedWithoutSubagents(why)) => {
+                        format!("Session opened; its subagent model was not read: {why}")
+                    }
                     Ok(_) => "Connected".into(),
                     Err(error) => error.to_string(),
                 });
@@ -648,6 +686,17 @@ impl Lane {
                 }
                 Turn::Settle(done) => self.completion(id, done),
             },
+            Job::Change(id, changing) => match changing.advance(client, done) {
+                Turn::Step(changing, next) => {
+                    return Some((Job::Change(id, Box::new(changing)), next))
+                }
+                Turn::Settle(done) => {
+                    if matches!(done.view, Some(commands::View::Models)) {
+                        self.settled.models = Some(client.models().to_vec());
+                    }
+                    self.completion(id, done);
+                }
+            },
             Job::Draft(draft) => self.submitted.drafts.push(draft.settle(done)),
             Job::Deliver(flow) => match flow.advance(client, done) {
                 Turn::Step(flow, next) => return Some((Job::Deliver(Box::new(flow)), next)),
@@ -684,7 +733,7 @@ impl Lane {
 
     fn completion(&mut self, id: CommandId, done: commands::Completion) {
         self.settled.status = Some(done.notice.clone());
-        self.outcome(id, Outcome::Command(done));
+        self.outcome(id, Outcome::Command(Box::new(done)));
     }
 }
 
@@ -693,6 +742,19 @@ fn stream_interrupted() -> ClientError {
     ClientError::InvalidInput(
         "Live updates were interrupted while the prompt was checked; draft kept, send it again",
     )
+}
+
+/// What a step left unsent settles. It never hides an earlier attempt
+/// whose effect is unknown, and a Session change whose Session was already
+/// made settles with it; anything else fails with `otherwise`.
+fn unsent(job: &Job, call: &PreparedCall, otherwise: ClientError) -> Result<Done, ClientError> {
+    if let Some(unconfirmed) = call.unsent() {
+        return Err(unconfirmed);
+    }
+    match (job, call.made()) {
+        (Job::Change(..), Some(session)) => Ok(Done::Made(session.clone(), otherwise.to_string())),
+        _ => Err(otherwise),
+    }
 }
 
 /// An inspection a quit overtook.

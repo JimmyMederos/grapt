@@ -187,9 +187,9 @@ pub(crate) fn deliver(ui: &mut Ui, settled: Vec<backend::Settled>, current: bool
             Outcome::Submission(text, accepted, human) => {
                 crate::ui_ops::sending::submission(ui, (text, accepted, human), current)
             }
-            Outcome::Command(done) if current => ui.publish_command_result(Some(done)),
+            Outcome::Command(done) if current => ui.publish_command_result(Some(*done)),
             Outcome::Command(done) if done.sent => ui.settle_sent_command(&done.text),
-            Outcome::Command(done) => ui.defer_safety(done),
+            Outcome::Command(done) => elsewhere(ui, *done),
             Outcome::Model(accepted) if current => {
                 ui.model_update(ui.model.clone(), None, Some(accepted))
             }
@@ -204,4 +204,16 @@ pub(crate) fn deliver(ui: &mut Ui, settled: Vec<backend::Settled>, current: bool
         };
     }
     dirty
+}
+
+/// A command result for a Session the UI no longer shows keeps only its
+/// safety details. An effect that cannot be undone keeps them too, and a
+/// made Session's draft is consumed.
+fn elsewhere(ui: &mut Ui, mut done: backend::commands::Completion) -> bool {
+    let mut changed = false;
+    if done.keep_as_safety() && matches!(done.effect, backend::commands::Effect::Made(_)) {
+        changed = ui.settle_sent_command(&done.text);
+        done.consume = false;
+    }
+    ui.defer_safety(done) || changed
 }

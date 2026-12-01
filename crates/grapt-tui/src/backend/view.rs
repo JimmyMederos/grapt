@@ -101,7 +101,7 @@ pub enum Outcome {
     Image(crate::images::Settlement),
     /// The prompt text, whether it was accepted, and whether a human wrote it.
     Submission(String, bool, bool),
-    Command(commands::Completion),
+    Command(Box<commands::Completion>),
     Model(bool),
     Form(crate::forms::Reply),
     Session(crate::sessions::Message),
@@ -134,7 +134,7 @@ impl Ledger {
             self.push(id, Outcome::Submission(text, accepted, human));
         }
         if let Some((id, done)) = submissions.command.take() {
-            self.push(id, Outcome::Command(done));
+            self.push(id, Outcome::Command(Box::new(done)));
         }
         if let Some((id, accepted)) = model_result.take() {
             self.push(id, Outcome::Model(accepted));
@@ -156,7 +156,7 @@ impl Ledger {
         self.settled
             .iter_mut()
             .filter_map(|settled| match &mut settled.outcome {
-                Outcome::Command(done) => Some(done),
+                Outcome::Command(done) => Some(&mut **done),
                 _ => None,
             })
     }

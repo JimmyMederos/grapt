@@ -12,7 +12,7 @@ struct State {
     allow_expired: bool,
     /// Operations whose next answer is dropped after the service applied it.
     dropped: Vec<Operation>,
-    calls: [usize; 15],
+    calls: [usize; 17],
 }
 #[derive(Default)]
 pub(super) struct Gate {
@@ -36,6 +36,8 @@ fn index(operation: Operation) -> Option<usize> {
         Operation::SandboxGrantRevoke => Some(12),
         Operation::SessionPrompt => Some(13),
         Operation::WorkspaceDiff => Some(14),
+        Operation::SessionRewind => Some(15),
+        Operation::SessionSubagentModelGet => Some(16),
         _ => None,
     }
 }

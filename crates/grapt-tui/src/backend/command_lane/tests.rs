@@ -50,7 +50,8 @@ fn a_not_found_open_from_a_revoked_attachment_forgets_nothing() -> Result {
     let mut reads = Reads::start(wake)?;
     let session = grapt_client::wire::session_id("ses_000000000009")?;
     let id = Handoff::default().envelope(Command::Commands).0;
-    let call = client.prepare_open(&session)?;
+    let stamp = client.selection_stamp();
+    let call = client.prepare_open(&session, stamp)?;
     let mut lane = Lane {
         in_flight: Some(InFlight {
             job: Job::Open { id, session },

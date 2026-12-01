@@ -1,4 +1,5 @@
 //! Native file undo keeps the exact preview across uncertain transport replies.
+use super::prepared::{Accepted, Done, PreparedCall, Restore, Route, SelectionStamp, Step};
 use super::*;
 
 impl<C: Connection> Client<C> {
@@ -8,7 +9,9 @@ impl<C: Connection> Client<C> {
         })
     }
 
-    pub fn preview_file_undo(&mut self) -> Result<String, ClientError> {
+    /// Build `/undo`: the preview of the files the last turn changed.
+    /// Nothing is reviewed until the preview is answered.
+    pub fn prepare_file_undo(&mut self) -> Result<PreparedCall, ClientError> {
         if self.undo.uncertain {
             return Err(ClientError::UndoUnconfirmed);
         }
@@ -19,13 +22,24 @@ impl<C: Connection> Client<C> {
         if self.pending.contains_key(&session) {
             return Err(ClientError::Unconfirmed);
         }
-        let bytes = self.ingest(
-            Operation::SessionUndoPreview,
-            Some(&session),
-            None,
-            Some(b"{}".to_vec()),
-            None,
-            None,
+        let route = Route {
+            body: Some(b"{}".to_vec()),
+            ..Route::new(Operation::SessionUndoPreview, Some(&session))
+        };
+        let stamp = self.selection_stamp;
+        self.prepare_call(Step::UndoPreview(session.clone(), stamp), route)
+    }
+
+    /// Install the preview for review, while its Session is still selected.
+    pub(super) fn accept_undo_preview(
+        &mut self,
+        (session, stamp): (SessionWireId, SelectionStamp),
+        answer: Result<Vec<u8>, ClientError>,
+    ) -> Result<Accepted, ClientError> {
+        let bytes = answer?;
+        self.still_selected(
+            stamp,
+            "The selection changed before its file undo was read; run /undo again.",
         )?;
         let selected = crate::wire::decode_undo_preview(&bytes)?;
         if selected.session != session {
@@ -42,10 +56,11 @@ impl<C: Connection> Client<C> {
         let summary = format!("File undo: {} writes, {} deletes. {}.{} Use /undo apply to restore these files. Conversation stays unchanged.", selected.writes, selected.deletes, selected.paths.join(", "), coverage);
         self.undo.preview = Some(selected);
         self.undo.review_open = true;
-        Ok(summary)
+        Ok(Accepted::Done(Done::Reported(summary)))
     }
 
-    pub fn apply_file_undo(&mut self) -> Result<crate::wire::UndoReceipt, ClientError> {
+    /// Build `/undo apply` for the reviewed preview of the selected Session.
+    pub fn prepare_apply_file_undo(&mut self) -> Result<PreparedCall, ClientError> {
         let selected = self
             .undo
             .preview
@@ -63,33 +78,35 @@ impl<C: Connection> Client<C> {
         if self.pending.contains_key(&selected.session) {
             return Err(ClientError::Unconfirmed);
         }
-        let body = crate::wire::encode_undo(selected)?;
-        let session = selected.session.clone();
-        // The server reconciles the checkpoint target through its existing
-        // journal. One uncertain reply retries the identical reviewed target.
-        let mut result = self.ingest(
-            Operation::SessionUndo,
-            Some(&session),
-            None,
-            Some(body.clone()),
-            None,
-            None,
-        );
-        if result.as_ref().is_err_and(submission::uncertain) {
-            // A retry refusal does not settle the first request's effects.
-            // Only a verified journal receipt can clear this uncertainty.
-            self.undo.uncertain = true;
-            result = self.ingest(
-                Operation::SessionUndo,
-                Some(&session),
-                None,
-                Some(body),
-                None,
-                None,
-            );
-        }
-        let bytes = match result {
+        let restore = Restore {
+            body: crate::wire::encode_undo(selected)?,
+            session: selected.session.clone(),
+            stamp: self.selection_stamp,
+            retried: false,
+        };
+        self.restore_step(restore)
+    }
+
+    /// Apply the restore. The server reconciles the checkpoint target
+    /// through its journal, so one uncertain answer retries the identical
+    /// reviewed target. Only a verified journal receipt clears the
+    /// uncertainty, even when the retry is refused or never sent.
+    pub(super) fn accept_undo(
+        &mut self,
+        mut restore: Restore,
+        answer: Result<Vec<u8>, ClientError>,
+    ) -> Result<Accepted, ClientError> {
+        let bytes = match answer {
             Ok(bytes) => bytes,
+            Err(error) if !restore.retried && submission::uncertain(&error) => {
+                self.undo.uncertain = true;
+                // No retry once another selection followed.
+                if !self.unmoved(restore.stamp) {
+                    return Err(ClientError::UndoUnconfirmed);
+                }
+                restore.retried = true;
+                return self.restore_step(restore).map(Accepted::Next);
+            }
             Err(error) => {
                 if self.undo.uncertain || submission::uncertain(&error) {
                     self.undo.uncertain = true;
@@ -98,22 +115,29 @@ impl<C: Connection> Client<C> {
                 return Err(error);
             }
         };
-        let selected = self
+        let receipt = self
             .undo
             .preview
             .as_ref()
-            .ok_or(ClientError::UndoUnconfirmed)?;
-        let receipt = match crate::wire::decode_undone(&bytes, selected) {
-            Ok(receipt) => receipt,
-            Err(_) => {
-                self.undo.uncertain = true;
-                return Err(ClientError::UndoUnconfirmed);
-            }
+            .filter(|preview| preview.session == restore.session)
+            .map(|preview| crate::wire::decode_undone(&bytes, preview));
+        let Some(Ok(receipt)) = receipt else {
+            self.undo.uncertain = true;
+            return Err(ClientError::UndoUnconfirmed);
         };
         self.undo.uncertain = false;
         self.undo.review_open = false;
         // Retain the immutable preview so another explicit apply can reconcile
         // the same terminal journal receipt; it cannot restore another turn.
-        Ok(receipt)
+        Ok(Accepted::Done(Done::Reported(receipt.message)))
+    }
+
+    fn restore_step(&mut self, restore: Restore) -> Result<PreparedCall, ClientError> {
+        let session = restore.session.clone();
+        let route = Route {
+            body: Some(restore.body.clone()),
+            ..Route::new(Operation::SessionUndo, Some(&session))
+        };
+        self.prepare_call(Step::Undo(Box::new(restore)), route)
     }
 }

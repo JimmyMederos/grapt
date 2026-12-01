@@ -10,10 +10,40 @@ use ratatui::{
 const MAX_BYTES: usize = 262_144;
 const MAX_ROWS: usize = 8_192;
 const MAX_WRAPPED: usize = 65_536;
+/// The most display bytes `literal` turns one source byte into: a one-byte
+/// control character is shown as `\u{7f}`.
+const MAX_ESCAPE: usize = 6;
 const TRUNCATED: &str = "[Result truncated in this view]";
+
+/// What a pane retains.
+#[derive(Clone, Copy)]
+struct Bounds {
+    rows: usize,
+    wrapped: usize,
+    /// Count the bytes of the text rows came from, not of their display.
+    by_source: bool,
+}
+
+/// An ordinary result: bounded by its display.
+const RESULT: Bounds = Bounds {
+    rows: MAX_ROWS,
+    wrapped: MAX_WRAPPED,
+    by_source: false,
+};
+
+/// Safety details: bounded by the bytes of their text alone, never by how
+/// it displays or how many lines it has. Each retained row costs at least
+/// its line break, and wraps to at most its display bytes, at most
+/// `MAX_ESCAPE` per source byte, plus one physical row.
+const SAFETY: Bounds = Bounds {
+    rows: MAX_BYTES,
+    wrapped: (MAX_ESCAPE + 1) * MAX_BYTES,
+    by_source: true,
+};
 
 pub struct Pane {
     rows: Vec<String>,
+    bounds: Bounds,
     wrapped: Vec<String>,
     width: usize,
     scroll: usize,
@@ -21,24 +51,37 @@ pub struct Pane {
 }
 impl Pane {
     pub fn new(rows: Vec<String>) -> Self {
+        Self::bounded(rows, RESULT)
+    }
+
+    /// The safety details of an effect that cannot be undone, such as a
+    /// rewind's reopened prompt. Bounded by the bytes of its text alone, so
+    /// text within that bound, which every prompt is, is never cut by its
+    /// line count or by how its control characters display.
+    pub fn safety(rows: Vec<String>) -> Self {
+        Self::bounded(rows, SAFETY)
+    }
+
+    fn bounded(rows: Vec<String>, bounds: Bounds) -> Self {
         let mut kept = Vec::new();
         let mut bytes = 0;
         let mut rows = rows.into_iter().peekable();
-        while let Some(row) = rows.next() {
-            let mut row = crate::transcript::markdown::literal(&row);
+        while let Some(mut row) = rows.next() {
             let remaining = MAX_BYTES.saturating_sub(bytes);
-            let truncated = row.len() > remaining;
-            if truncated {
-                let mut end = remaining;
-                while !row.is_char_boundary(end) {
-                    end = end.saturating_sub(1);
-                }
-                row.truncate(end);
-            }
-            bytes += row.len();
+            let truncated = if bounds.by_source {
+                let truncated = cut(&mut row, remaining);
+                bytes += row.len();
+                row = crate::transcript::markdown::literal(&row);
+                truncated
+            } else {
+                row = crate::transcript::markdown::literal(&row);
+                let truncated = cut(&mut row, remaining);
+                bytes += row.len();
+                truncated
+            };
             kept.push(row);
             if truncated
-                || ((kept.len() >= MAX_ROWS || bytes >= MAX_BYTES) && rows.peek().is_some())
+                || ((kept.len() >= bounds.rows || bytes >= MAX_BYTES) && rows.peek().is_some())
             {
                 kept.push(TRUNCATED.into());
                 break;
@@ -46,6 +89,7 @@ impl Pane {
         }
         Self {
             rows: kept,
+            bounds,
             wrapped: Vec::new(),
             width: 0,
             scroll: 0,
@@ -53,7 +97,7 @@ impl Pane {
         }
     }
     pub fn replace(&mut self, rows: Vec<String>) -> bool {
-        let mut next = Self::new(rows);
+        let mut next = Self::bounded(rows, self.bounds);
         if next.rows == self.rows {
             return false;
         }
@@ -100,9 +144,9 @@ impl Pane {
                 self.wrapped.extend(
                     wrapped
                         .into_iter()
-                        .take(MAX_WRAPPED.saturating_sub(self.wrapped.len())),
+                        .take(self.bounds.wrapped.saturating_sub(self.wrapped.len())),
                 );
-                if self.wrapped.len() >= MAX_WRAPPED {
+                if self.wrapped.len() >= self.bounds.wrapped {
                     self.wrapped.push(TRUNCATED.into());
                     break;
                 }
@@ -137,6 +181,20 @@ impl Pane {
             },
         );
     }
+}
+
+/// Cut `row` to at most `limit` bytes on a character boundary; whether it
+/// was cut.
+fn cut(row: &mut String, limit: usize) -> bool {
+    if row.len() <= limit {
+        return false;
+    }
+    let mut end = limit;
+    while !row.is_char_boundary(end) {
+        end = end.saturating_sub(1);
+    }
+    row.truncate(end);
+    true
 }
 
 #[cfg(test)]

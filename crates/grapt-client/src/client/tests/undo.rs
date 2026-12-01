@@ -81,21 +81,32 @@ fn fixture(lose: usize, status: &'static str) -> Client<UndoConnection> {
         .unwrap_or_else(|error| panic!("Session: {error}"));
     client
 }
+fn preview(client: &mut Client<UndoConnection>) -> Result<String, ClientError> {
+    let first = client.prepare_file_undo();
+    reported(run_steps(client, first)?)
+}
+
+fn apply(client: &mut Client<UndoConnection>) -> Result<String, ClientError> {
+    let first = client.prepare_apply_file_undo();
+    reported(run_steps(client, first)?)
+}
+
+fn reported(done: Done) -> Result<String, ClientError> {
+    match done {
+        Done::Reported(message) => Ok(message),
+        _ => Err(ClientError::InvalidInput(
+            "file undo settled without its report",
+        )),
+    }
+}
 #[test]
 fn pu_undo_requires_a_preview_and_retries_only_its_exact_target() {
     let mut client = fixture(1, "applied");
-    assert!(client.apply_file_undo().is_err());
-    client
-        .preview_file_undo()
-        .unwrap_or_else(|error| panic!("preview: {error}"));
+    assert!(apply(&mut client).is_err());
+    preview(&mut client).unwrap_or_else(|error| panic!("preview: {error}"));
     assert!(client.visible_file_undo().is_some());
-    let receipt = client
-        .apply_file_undo()
-        .unwrap_or_else(|error| panic!("apply: {error}"));
-    assert_eq!(
-        receipt.status,
-        grapt_api::u3a::SessionUndoStatusDto::Applied
-    );
+    let receipt = apply(&mut client).unwrap_or_else(|error| panic!("apply: {error}"));
+    assert_eq!(receipt, "fixture journal outcome");
     assert!(client.visible_file_undo().is_none());
     assert_eq!(client.connection.commits.len(), 2);
     assert_eq!(client.connection.commits[0], client.connection.commits[1]);
@@ -103,11 +114,9 @@ fn pu_undo_requires_a_preview_and_retries_only_its_exact_target() {
 #[test]
 fn pu_lost_undo_replies_block_prompts_until_the_same_journal_receipt_arrives() {
     let mut client = fixture(2, "quarantined");
-    client
-        .preview_file_undo()
-        .unwrap_or_else(|error| panic!("preview: {error}"));
+    preview(&mut client).unwrap_or_else(|error| panic!("preview: {error}"));
     assert!(matches!(
-        client.apply_file_undo(),
+        apply(&mut client),
         Err(ClientError::UndoUnconfirmed)
     ));
     assert_eq!(
@@ -115,20 +124,15 @@ fn pu_lost_undo_replies_block_prompts_until_the_same_journal_receipt_arrives() {
         Err(ClientError::UndoUnconfirmed)
     );
     assert!(matches!(
-        client.preview_file_undo(),
+        preview(&mut client),
         Err(ClientError::UndoUnconfirmed)
     ));
     assert!(matches!(
-        client.rewind(1),
+        client.prepare_rewind(1),
         Err(ClientError::UndoUnconfirmed)
     ));
-    let receipt = client
-        .apply_file_undo()
-        .unwrap_or_else(|error| panic!("reconcile: {error}"));
-    assert_eq!(
-        receipt.status,
-        grapt_api::u3a::SessionUndoStatusDto::Quarantined
-    );
+    let receipt = apply(&mut client).unwrap_or_else(|error| panic!("reconcile: {error}"));
+    assert_eq!(receipt, "fixture journal outcome");
     assert!(client
         .connection
         .commits
@@ -173,11 +177,9 @@ fn pu_undo_refusal_preserves_its_cause_without_hiding_uncertain_server_failures(
 fn pu_undo_retry_conflict_does_not_disprove_the_lost_requests_effects() {
     let mut client = fixture(1, "applied");
     client.connection.conflicts = 1;
-    client
-        .preview_file_undo()
-        .unwrap_or_else(|error| panic!("preview: {error}"));
+    preview(&mut client).unwrap_or_else(|error| panic!("preview: {error}"));
     assert!(matches!(
-        client.apply_file_undo(),
+        apply(&mut client),
         Err(ClientError::UndoUnconfirmed)
     ));
     assert_eq!(
@@ -185,16 +187,11 @@ fn pu_undo_retry_conflict_does_not_disprove_the_lost_requests_effects() {
         Err(ClientError::UndoUnconfirmed)
     );
     assert!(matches!(
-        client.preview_file_undo(),
+        preview(&mut client),
         Err(ClientError::UndoUnconfirmed)
     ));
-    let receipt = client
-        .apply_file_undo()
-        .unwrap_or_else(|error| panic!("reconcile: {error}"));
-    assert_eq!(
-        receipt.status,
-        grapt_api::u3a::SessionUndoStatusDto::Applied
-    );
+    let receipt = apply(&mut client).unwrap_or_else(|error| panic!("reconcile: {error}"));
+    assert_eq!(receipt, "fixture journal outcome");
     assert!(!client.undo.uncertain);
     assert_eq!(client.connection.commits.len(), 3);
     assert!(client
@@ -205,11 +202,9 @@ fn pu_undo_retry_conflict_does_not_disprove_the_lost_requests_effects() {
 
     let mut known_refusal = fixture(0, "applied");
     known_refusal.connection.conflicts = 1;
-    known_refusal
-        .preview_file_undo()
-        .unwrap_or_else(|error| panic!("preview: {error}"));
+    preview(&mut known_refusal).unwrap_or_else(|error| panic!("preview: {error}"));
     assert!(matches!(
-        known_refusal.apply_file_undo(),
+        apply(&mut known_refusal),
         Err(ClientError::Refused { status: 409, .. })
     ));
     assert!(
@@ -237,4 +232,19 @@ fn a_prompt_refused_by_a_lost_tool_run_names_reconcile() {
             "{operation:?}: {error:?}"
         );
     }
+}
+
+/// Previews read; only the restore and the cut write. A quit stops a held
+/// read, so a preview must never count as a write.
+#[test]
+fn pu_previews_are_reads_whatever_verb_carries_them() {
+    let mut client = fixture(0, "applied");
+    let undo = client
+        .prepare_file_undo()
+        .unwrap_or_else(|error| panic!("undo preview: {error}"));
+    assert!(!undo.writes());
+    let rewind = client
+        .prepare_rewind(1)
+        .unwrap_or_else(|error| panic!("rewind preview: {error}"));
+    assert!(!rewind.writes());
 }

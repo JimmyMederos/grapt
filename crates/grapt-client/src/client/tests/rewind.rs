@@ -85,14 +85,26 @@ fn fixture(lose: usize) -> Client<LostRewind> {
     client
 }
 
+/// Rewind the latest prompt as the command lane would; the reopened prompt.
+fn rewind(client: &mut Client<LostRewind>) -> Result<String, ClientError> {
+    let first = client.prepare_rewind(1);
+    match run_steps(client, first)? {
+        Done::Rewound(prompt) => Ok(prompt),
+        _ => Err(ClientError::InvalidInput(
+            "rewind settled without its prompt",
+        )),
+    }
+}
+
 #[test]
 fn rw_lost_reply_retries_the_same_cut_once_and_rebuilds_history() {
     let mut client = fixture(1);
-    let edit = client
-        .rewind(1)
-        .unwrap_or_else(|error| panic!("rewind: {error}"));
-    assert_eq!(edit.prompt, "reopen this");
-    assert_eq!(edit.history, RewindHistory::Refreshed);
+    let prompt = rewind(&mut client).unwrap_or_else(|error| panic!("rewind: {error}"));
+    assert_eq!(prompt, "reopen this");
+    client
+        .pump()
+        .unwrap_or_else(|error| panic!("history reload: {error}"));
+    assert_rewound_transcript(&client);
     assert_eq!(client.connection.commits.len(), 2);
     assert_eq!(client.connection.commits[0], client.connection.commits[1]);
     let session = client
@@ -106,11 +118,11 @@ fn rw_lost_reply_retries_the_same_cut_once_and_rebuilds_history() {
 fn rw_unknown_outcome_requires_reload_before_more_edits_or_prompts() {
     let mut client = fixture(2);
     assert!(matches!(
-        client.rewind(1),
+        rewind(&mut client),
         Err(ClientError::RewindUnconfirmed)
     ));
     assert!(matches!(
-        client.rewind(1),
+        rewind(&mut client),
         Err(ClientError::RewindUnconfirmed)
     ));
     assert_eq!(
@@ -133,7 +145,7 @@ fn rw_unknown_outcome_requires_reload_before_more_edits_or_prompts() {
 }
 
 #[test]
-fn rw_reconnecting_history_reloads_without_another_cut_or_idle_timer() {
+fn rw_reconnecting_history_reloads_without_another_cut() {
     let mut client = fixture(0);
     browse_before_rewind(&mut client);
     let revision = client.history_revision();
@@ -149,9 +161,13 @@ fn rw_reconnecting_history_reloads_without_another_cut_or_idle_timer() {
         .cloned()
         .unwrap_or_else(|| panic!("retained input identity"));
     client.connection.refuse_history = true;
-    let edit = client.rewind(1).unwrap_or_else(|e| panic!("rewind: {e}"));
-    assert_eq!(edit.prompt, "reopen this");
-    assert_eq!(edit.history, RewindHistory::Recovering);
+    let prompt = rewind(&mut client).unwrap_or_else(|e| panic!("rewind: {e}"));
+    assert_eq!(prompt, "reopen this");
+    assert!(client.recovery.history.is_some(), "the reload is queued");
+    // A refused read leaves the reload due again, never dropped.
+    client
+        .pump()
+        .unwrap_or_else(|e| panic!("refused history read: {e}"));
     assert!(!client.browsing_history());
     assert!(client.history_revision() > revision);
     assert_eq!(client.history_edges(), (false, false));
@@ -159,15 +175,17 @@ fn rw_reconnecting_history_reloads_without_another_cut_or_idle_timer() {
         client.display_view().is_none(),
         "the stale reading page must be gone"
     );
-    assert!(client.recovery.history.is_some());
-    assert!(client.recovery_wait().is_some());
+    let wait = client
+        .recovery_wait()
+        .unwrap_or_else(|| panic!("the reload is retried"));
     assert!(
         client.view().is_none(),
         "old conversation must not survive the cut"
     );
     client.connection.refuse_history = false;
+    let due = client.recovery.started.elapsed() + wait;
     client
-        .pump()
+        .pump_at(due)
         .unwrap_or_else(|e| panic!("history recovery: {e}"));
     assert_rewound_transcript(&client);
     assert!(client.recovery.history.is_none());
@@ -191,9 +209,9 @@ fn rw_reconnecting_history_reloads_without_another_cut_or_idle_timer() {
 fn rw_malformed_history_reports_failure_and_preserves_the_reopened_prompt() {
     let mut client = fixture(0);
     client.connection.corrupt_history = true;
-    let edit = client.rewind(1).unwrap_or_else(|e| panic!("rewind: {e}"));
-    assert_eq!(edit.prompt, "reopen this");
-    assert!(matches!(edit.history, RewindHistory::Failed(_)));
+    let prompt = rewind(&mut client).unwrap_or_else(|e| panic!("rewind: {e}"));
+    assert_eq!(prompt, "reopen this");
+    assert!(client.pump().is_err(), "a malformed history is reported");
     assert!(client.recovery.history.is_none());
     assert_eq!(client.connection.commits.len(), 1);
 }
@@ -233,10 +251,100 @@ fn rw_immediate_history_refresh_replaces_the_browsed_page_at_the_confirmed_cut()
     let mut client = fixture(0);
     browse_before_rewind(&mut client);
     let revision = client.history_revision();
-    let edit = client.rewind(1).unwrap_or_else(|e| panic!("rewind: {e}"));
-    assert_eq!(edit.prompt, "reopen this");
-    assert_eq!(edit.history, RewindHistory::Refreshed);
+    let prompt = rewind(&mut client).unwrap_or_else(|e| panic!("rewind: {e}"));
+    assert_eq!(prompt, "reopen this");
+    client
+        .pump()
+        .unwrap_or_else(|e| panic!("history reload: {e}"));
     assert!(client.history_revision() > revision);
     assert_rewound_transcript(&client);
     assert_eq!(client.connection.commits.len(), 1);
+}
+
+#[test]
+fn rw_a_preview_answered_after_the_session_moved_cuts_nothing() {
+    let mut client = fixture(0);
+    let preview = client
+        .prepare_rewind(1)
+        .unwrap_or_else(|e| panic!("prepare: {e}"));
+    let response = client.connection.call(&preview.request);
+    let other = client
+        .create_session()
+        .unwrap_or_else(|e| panic!("other session: {e}"));
+    assert!(client.accept(preview, response).is_err());
+    assert_eq!(client.selected(), Some(&other));
+    assert!(client.connection.commits.is_empty(), "no cut was sent");
+    assert!(client.rewind_uncertain.is_none());
+}
+
+/// The cut and the Session it was run for, after its preview was answered.
+fn cut_for(client: &mut Client<LostRewind>) -> (PreparedCall, SessionWireId) {
+    let session = client
+        .selected()
+        .cloned()
+        .unwrap_or_else(|| panic!("session"));
+    let preview = client
+        .prepare_rewind(1)
+        .unwrap_or_else(|e| panic!("prepare: {e}"));
+    let answer = client.connection.call(&preview.request);
+    let Ok(Accepted::Next(cut)) = client.accept(preview, answer) else {
+        panic!("the preview leads to the cut");
+    };
+    (cut, session)
+}
+
+#[test]
+fn rw_no_retry_is_sent_once_the_selection_moved() {
+    let mut client = fixture(1);
+    let (cut, session) = cut_for(&mut client);
+    let lost = client.connection.call(&cut.request);
+    client
+        .create_session()
+        .unwrap_or_else(|e| panic!("other session: {e}"));
+    assert!(matches!(
+        client.accept(cut, lost),
+        Err(ClientError::RewindUnconfirmed)
+    ));
+    assert_eq!(client.connection.commits.len(), 1, "no retry was sent");
+    assert_eq!(client.rewind_uncertain, Some(session));
+}
+
+#[test]
+fn rw_a_cut_landing_after_the_selection_moved_keeps_its_prompt() {
+    let mut client = fixture(0);
+    let (cut, _) = cut_for(&mut client);
+    let answer = client.connection.call(&cut.request);
+    let other = client
+        .create_session()
+        .unwrap_or_else(|e| panic!("other session: {e}"));
+    let done = client.accept(cut, answer);
+    assert!(
+        matches!(&done, Ok(Accepted::Done(Done::Rewound(prompt))) if prompt == "reopen this"),
+        "{done:?}"
+    );
+    assert_eq!(client.selected(), Some(&other));
+}
+
+/// A preview read before leaving the Session and coming back authorizes no
+/// cut: the stamp is taken before the preview is sent.
+#[test]
+fn rw_a_preview_answered_after_a_round_trip_cuts_nothing() {
+    let mut client = fixture(0);
+    let session = client
+        .selected()
+        .cloned()
+        .unwrap_or_else(|| panic!("session"));
+    let preview = client
+        .prepare_rewind(1)
+        .unwrap_or_else(|e| panic!("prepare: {e}"));
+    let answer = client.connection.call(&preview.request);
+    client
+        .create_session()
+        .unwrap_or_else(|e| panic!("away: {e}"));
+    client
+        .select(&session)
+        .unwrap_or_else(|e| panic!("back: {e}"));
+    assert!(client.accept(preview, answer).is_err());
+    assert!(client.connection.commits.is_empty(), "no cut was sent");
+    assert_eq!(client.selected(), Some(&session));
 }

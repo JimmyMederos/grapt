@@ -28,6 +28,8 @@ fn completion(
         notice: "test".into(),
         sent: false,
         read: None,
+        change: None,
+        effect: crate::backend::commands::Effect::None,
     }
 }
 #[test]

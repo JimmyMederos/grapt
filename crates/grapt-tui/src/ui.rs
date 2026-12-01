@@ -349,7 +349,7 @@ impl Ui {
         self.picker = None;
         self.models = None;
         self.command_notice = Some(notice);
-        self.command_pane = Some(crate::command_pane::Pane::new(rows));
+        self.command_pane = Some(crate::command_pane::Pane::safety(rows));
     }
 
     pub fn command_update(&mut self, done: crate::backend::commands::Completion) {

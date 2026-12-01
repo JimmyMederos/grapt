@@ -300,7 +300,7 @@ fn review_ledger_submissions_and_completions_apply_in_both_settlement_orders() {
         let mut completion = done("draft", commands::View::Status);
         completion.replacement = Some("expanded".into());
         let submission = settled(Outcome::Submission("draft".into(), true, true));
-        let completion = settled(Outcome::Command(completion));
+        let completion = settled(Outcome::Command(Box::new(completion)));
         let outcomes = if submission_first {
             vec![submission, completion]
         } else {
@@ -332,10 +332,10 @@ fn review_ledger_search_and_opening_completion_apply_in_both_orders() -> Result 
                 reach: grapt_client::CatalogReach::Read,
             },
         )));
-        let open = settled(Outcome::Command(done(
+        let open = settled(Outcome::Command(Box::new(done(
             "/sessions",
             commands::View::Sessions,
-        )));
+        ))));
         let outcomes = if search_first {
             vec![search, open]
         } else {
@@ -364,10 +364,10 @@ fn review_ledger_models_open_before_same_view_rows_fill_the_picker() -> Result {
     let mut ui = Ui::new(false);
     crate::deliver(
         &mut ui,
-        vec![settled(Outcome::Command(done(
+        vec![settled(Outcome::Command(Box::new(done(
             "/models",
             commands::View::Models,
-        )))],
+        ))))],
         true,
     );
     ui.model_update(
@@ -423,9 +423,12 @@ fn review_ledger_not_current_only_defers_safety_and_still_settles_submissions() 
         },
     );
     let outcomes = vec![
-        settled(Outcome::Command(done("old", commands::View::Status))),
+        settled(Outcome::Command(Box::new(done(
+            "old",
+            commands::View::Status,
+        )))),
         settled(Outcome::Model(true)),
-        settled(Outcome::Command(safety)),
+        settled(Outcome::Command(Box::new(safety))),
         settled(Outcome::Submission("old draft".into(), true, true)),
     ];
     crate::deliver(&mut ui, outcomes, false);
@@ -463,7 +466,7 @@ fn a_sent_command_settling_after_navigation_still_consumes_its_draft() {
         let mut sent = commands::Completion::new("/review the change");
         sent.consume = true;
         sent.sent = true;
-        vec![settled(Outcome::Command(sent))]
+        vec![settled(Outcome::Command(Box::new(sent)))]
     };
     crate::deliver(&mut ui, sent(), false);
     assert_eq!(ui.composer.lines(), &[""]);

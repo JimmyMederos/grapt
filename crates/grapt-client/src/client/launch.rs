@@ -17,6 +17,7 @@ impl<C: Connection> Client<C> {
         &mut self,
         session: &SessionWireId,
     ) -> Result<(), ClientError> {
+        self.selection_stamp = self.selection_stamp.next();
         self.sandbox_worktree_config_preview = None;
         self.reset_history_window();
         self.promoted_inputs.clear();
@@ -192,6 +193,7 @@ impl<C: Connection> Client<C> {
     }
 
     pub(super) fn clear_attachment(&mut self) {
+        self.selection_stamp = self.selection_stamp.next();
         self.sandbox_worktree_config_preview = None;
         self.catalog_refresh.binding = None;
         self.selected = None;

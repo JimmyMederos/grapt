@@ -2,7 +2,9 @@
 //! Session open. Each runs as prepared steps (see [`super::prepared`]). An
 //! open takes several requests; the current Session stays selected until
 //! all of them have validated, and installing the new one starts no request.
-use super::prepared::{Accepted, Done, Open, OpenStep, Opened, PreparedCall, Reply, Route, Step};
+use super::prepared::{
+    Accepted, Done, Open, OpenStep, Opened, PreparedCall, Reply, Route, SelectionStamp, Step,
+};
 use super::*;
 use crate::wire::{ModelRow, PermissionReplyChoice};
 
@@ -41,9 +43,16 @@ impl<C: Connection> Client<C> {
         Ok(Accepted::Done(Done::Applied))
     }
 
-    /// Build the first request of opening `session`.
-    pub fn prepare_open(&mut self, session: &SessionWireId) -> Result<PreparedCall, ClientError> {
-        self.open_step(OpenStep::Session, session, None, None)
+    /// Build the first request of opening `session`, bound to the selection
+    /// `stamp` was taken in: once another selection follows, the open
+    /// installs nothing.
+    pub fn prepare_open(
+        &mut self,
+        session: &SessionWireId,
+        stamp: SelectionStamp,
+    ) -> Result<PreparedCall, ClientError> {
+        self.still_selected(stamp, OPEN_MOVED)?;
+        self.open_step(OpenStep::Session, (session, stamp), None, None)
     }
 
     /// Apply one step's answer: the next step, or `Done` once the Session is
@@ -54,13 +63,26 @@ impl<C: Connection> Client<C> {
         mut open: Open,
         answer: Result<Vec<u8>, ClientError>,
     ) -> Result<Accepted, ClientError> {
+        // A stale answer changes nothing, not even the catalog.
+        self.still_selected(open.stamp, OPEN_MOVED)?;
         if open.step == OpenStep::Session
             && matches!(&answer, Err(ClientError::Status { status: 404, .. }))
         {
             self.forget_session(&open.session);
         }
+        if open.step == OpenStep::Subagents {
+            let subagents =
+                answer.and_then(|bytes| Ok(crate::wire::decode_subagent_model(&bytes)?));
+            let Some(opened) = open.opened.take() else {
+                return Err(ClientError::NotOffered {
+                    what: "requested session",
+                });
+            };
+            return self.install_subagents(&open.session, opened, subagents);
+        }
         let bytes = answer?;
         let session = open.session.clone();
+        let stamp = open.stamp;
         let next = match (open.step, open.opened.take()) {
             (OpenStep::Session, _) => {
                 let saved = crate::wire::decode_session_attachment(&bytes)?;
@@ -81,10 +103,15 @@ impl<C: Connection> Client<C> {
                         && project.worktree == opened.saved.project.worktree
                 });
                 if resolved {
-                    self.open_step(OpenStep::Subagents, &session, None, Some(opened))?
+                    self.open_step(OpenStep::Subagents, (&session, stamp), None, Some(opened))?
                 } else {
                     let worktree = opened.saved.project.worktree.clone();
-                    self.open_step(OpenStep::Project, &session, Some(&worktree), Some(opened))?
+                    self.open_step(
+                        OpenStep::Project,
+                        (&session, stamp),
+                        Some(&worktree),
+                        Some(opened),
+                    )?
                 }
             }
             (OpenStep::Project, Some(mut opened)) => {
@@ -95,21 +122,9 @@ impl<C: Connection> Client<C> {
                     });
                 }
                 opened.saved.project.worktree = worktree;
-                self.open_step(OpenStep::Subagents, &session, None, Some(opened))?
+                self.open_step(OpenStep::Subagents, (&session, stamp), None, Some(opened))?
             }
-            (OpenStep::Subagents, Some(opened)) => {
-                let subagents = crate::wire::decode_subagent_model(&bytes)?;
-                // As in an interactive resume, a launch effort bound to a
-                // Session is not reapplied.
-                let effort = self
-                    .launch_effort
-                    .take()
-                    .filter(|effort| effort.session.is_none());
-                let installed = self.install_open(&session, opened, subagents);
-                self.launch_effort = effort;
-                return installed.map(|()| Accepted::Done(Done::Applied));
-            }
-            (OpenStep::Project | OpenStep::Subagents, None) => {
+            (OpenStep::Subagents, _) | (OpenStep::Project, None) => {
                 return Err(ClientError::NotOffered {
                     what: "requested session",
                 })
@@ -118,10 +133,38 @@ impl<C: Connection> Client<C> {
         Ok(Accepted::Next(next))
     }
 
+    /// Install the open once its subagent read settled. That read is
+    /// optional: a failed or lost one still opens the saved Session, with its
+    /// subagent model unknown, and settles saying why. As in
+    /// an interactive resume, a launch effort bound to a Session is not
+    /// reapplied.
+    fn install_subagents(
+        &mut self,
+        session: &SessionWireId,
+        opened: Opened,
+        subagents: Result<Option<ModelRow>, ClientError>,
+    ) -> Result<Accepted, ClientError> {
+        let effort = self
+            .launch_effort
+            .take()
+            .filter(|effort| effort.session.is_none());
+        let read = subagents.as_ref().ok().cloned().flatten();
+        let installed = self.install_open(session, opened, read);
+        self.launch_effort = effort;
+        installed?;
+        Ok(Accepted::Done(match subagents {
+            Ok(_) => Done::Applied,
+            Err(error) => {
+                self.subagent_model = None;
+                Done::OpenedWithoutSubagents(error.to_string())
+            }
+        }))
+    }
+
     fn open_step(
         &mut self,
         step: OpenStep,
-        session: &SessionWireId,
+        (session, stamp): (&SessionWireId, SelectionStamp),
         location: Option<&str>,
         opened: Option<Opened>,
     ) -> Result<PreparedCall, ClientError> {
@@ -129,6 +172,7 @@ impl<C: Connection> Client<C> {
             step,
             session: session.clone(),
             opened,
+            stamp,
         };
         let route = Route {
             location,
@@ -154,3 +198,6 @@ impl<C: Connection> Client<C> {
         Ok(())
     }
 }
+
+/// Why an open installs nothing once another selection followed it.
+const OPEN_MOVED: &str = "The selection changed before the Session opened; nothing was installed.";

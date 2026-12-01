@@ -76,7 +76,7 @@ pub(super) fn refuse(
                 let mut done = Completion::new("");
                 done.session = Some(request.session);
                 done.notice = "Closing; no consent was withdrawn.".into();
-                Outcome::Command(done)
+                Outcome::Command(Box::new(done))
             }
             Command::Select(_) => {
                 *selection = (*selection).max(Some(id));

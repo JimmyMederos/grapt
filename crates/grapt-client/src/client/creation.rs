@@ -1,5 +1,5 @@
 //! Delay a cached new conversation's write until the user sends its draft.
-use super::prepared::{Accepted, Done, Route, Step};
+use super::prepared::{Accepted, Done, Made, PreparedCall, Route, SelectionStamp, Step};
 use super::*;
 
 #[derive(Debug, Default)]
@@ -81,21 +81,26 @@ impl<C: Connection> Client<C> {
         if !self.draft_ready()? {
             return Ok(Accepted::Done(Done::Applied));
         }
-        let body = self.launch_create_body().map_err(draft_unfinished)?;
+        // The draft stays ready until the creation is answered: a step the
+        // host never sends leaves nothing uncertain.
+        self.prepare_create_session()
+            .map(Accepted::Next)
+            .map_err(draft_unfinished)
+    }
+
+    /// Build `/new`: the create, the Session list, then entering the new
+    /// Session with the current project, agent and model.
+    pub fn prepare_create_session(&mut self) -> Result<PreparedCall, ClientError> {
+        let body = self.launch_create_body()?;
         if self.worktree.creation_uncertain {
-            return Err(draft_unfinished(ClientError::Worktree(
-                self.worktree_uncertainty(),
-            )));
+            return Err(ClientError::Worktree(self.worktree_uncertainty()));
         }
         let route = Route {
             body: Some(body),
             ..Route::new(Operation::SessionCreate, None)
         };
-        // The draft stays ready until the creation is answered: a step the
-        // host never sends leaves nothing uncertain.
-        self.prepare_call(Step::Create, route)
-            .map(Accepted::Next)
-            .map_err(draft_unfinished)
+        let stamp = self.selection_stamp;
+        self.prepare_call(Step::Create(stamp), route)
     }
 
     /// Whether the draft still needs its Session, refused with the draft's
@@ -118,10 +123,11 @@ impl<C: Connection> Client<C> {
         Ok(true)
     }
 
-    /// Apply the draft's creation answer: next, the Session list. Until the
+    /// Apply a creation's answer: next, the Session list. Until the
     /// open installs the Session, the creation stays unconfirmed.
     pub(super) fn accept_create(
         &mut self,
+        stamp: SelectionStamp,
         answer: Result<Vec<u8>, ClientError>,
     ) -> Result<Accepted, ClientError> {
         // This classification belongs to the creation request itself. A failed
@@ -130,51 +136,96 @@ impl<C: Connection> Client<C> {
         if matches!(self.draft_creation, Draft::Ready) && !unsent {
             self.draft_creation = Draft::Unconfirmed;
         }
-        let id = crate::wire::decode_session(&answer?)?.id;
+        let session = crate::wire::decode_session(&answer?)?.id;
+        self.prepare_enter_created(&session, stamp)
+    }
+
+    /// Enter a Session the service made from the current choices, such as
+    /// a fork of the selected one: the Session list, then its subagent
+    /// model. The current project, agent and model are kept. It is entered
+    /// only while the selection `stamp` was taken in holds; otherwise, or
+    /// when a step of its entry fails, it settles as [`Done::Made`], so the
+    /// made Session is always named.
+    pub fn prepare_enter_created(
+        &mut self,
+        session: &SessionWireId,
+        stamp: SelectionStamp,
+    ) -> Result<Accepted, ClientError> {
+        let made = Made {
+            session: session.clone(),
+            stamp,
+        };
+        if let Some(unentered) = self.moved(&made) {
+            return Ok(unentered);
+        }
         let route = Route::new(Operation::SessionList, None);
-        self.prepare_call(Step::Created(id), route)
-            .map(Accepted::Next)
+        match self.prepare_call(Step::Created(made), route) {
+            Ok(call) => Ok(Accepted::Next(call)),
+            Err(error) => Ok(unentered(session, &error.to_string())),
+        }
+    }
+
+    /// The settlement of a made Session whose selection moved: a Session,
+    /// worktree or project chosen meanwhile, even the same one again, is
+    /// never replaced, and its catalog is never overwritten.
+    fn moved(&self, made: &Made) -> Option<Accepted> {
+        (!self.unmoved(made.stamp))
+            .then(|| unentered(&made.session, "the selection changed before it was entered"))
     }
 
     /// Apply the Session list read after a creation: next, its subagent
     /// model.
     pub(super) fn accept_created(
         &mut self,
-        session: &SessionWireId,
+        made: Made,
         answer: Result<Vec<u8>, ClientError>,
     ) -> Result<Accepted, ClientError> {
-        self.accept_sessions(&answer?)?;
-        let route = Route::new(Operation::SessionSubagentModelGet, Some(session));
-        self.prepare_call(Step::CreatedSubagents(session.clone()), route)
-            .map(Accepted::Next)
+        if let Some(unentered) = self.moved(&made) {
+            return Ok(unentered);
+        }
+        let listed = answer.and_then(|bytes| self.accept_sessions(&bytes));
+        if let Err(error) = listed {
+            return Ok(unentered(&made.session, &error.to_string()));
+        }
+        let session = made.session.clone();
+        let route = Route::new(Operation::SessionSubagentModelGet, Some(&session));
+        match self.prepare_call(Step::CreatedSubagents(made), route) {
+            Ok(call) => Ok(Accepted::Next(call)),
+            Err(error) => Ok(unentered(&session, &error.to_string())),
+        }
     }
 
     /// Enter the created Session. Creation saved the current project, agent
     /// and model, so they are kept as they are: a saved Session's open
-    /// would rebind the catalog and could drop them.
+    /// would rebind the catalog and could drop them. The subagent model is
+    /// optional: a failed read still enters, and is reported.
     pub(super) fn accept_created_subagents(
         &mut self,
-        session: &SessionWireId,
+        made: Made,
         answer: Result<Vec<u8>, ClientError>,
     ) -> Result<Accepted, ClientError> {
+        if let Some(unentered) = self.moved(&made) {
+            return Ok(unentered);
+        }
+        let session = &made.session;
         let subagents = answer.and_then(|bytes| Ok(crate::wire::decode_subagent_model(&bytes)?));
         // Entering clears the model; the creation saved exactly this one.
         let model = self.model.clone();
-        let entered = match subagents {
-            Ok(subagents) => self.enter_opened(session, subagents),
-            // The Session exists: enter it anyway, as a failed optional read
-            // never keeps the user out of what was created.
-            Err(error) => self.enter_session(session).and_then(|()| {
-                self.request_history();
-                Err(error)
-            }),
+        let entered = match &subagents {
+            Ok(read) => self.enter_opened(session, read.clone()),
+            Err(_) => self.enter_session(session).map(|()| self.request_history()),
         };
         if self.selected.as_ref() == Some(session) {
             self.model = model;
         }
-        entered?;
+        if let Err(error) = entered {
+            return Ok(unentered(session, &error.to_string()));
+        }
         self.draft_creation = Draft::Inactive;
-        Ok(Accepted::Done(Done::Applied))
+        Ok(Accepted::Done(match subagents {
+            Ok(_) => Done::Applied,
+            Err(error) => Done::OpenedWithoutSubagents(error.to_string()),
+        }))
     }
 
     /// The creation body for the launch directory, or the project's own.
@@ -217,6 +268,11 @@ pub(super) fn absolute_backend_directory(directory: &str) -> bool {
             && bytes[0].is_ascii_alphabetic()
             && bytes[1] == b':'
             && matches!(bytes[2], b'/' | b'\\'))
+}
+
+/// A made Session that was not entered, and why.
+fn unentered(session: &SessionWireId, why: &str) -> Accepted {
+    Accepted::Done(Done::Made(session.clone(), why.into()))
 }
 
 /// The notice a draft's Session creation leaves when one of its steps fails.

@@ -398,6 +398,7 @@ impl<C: Connection> Client<C> {
         self.raise_session_forms(true);
         // A location change ends any resume of the stream it scoped.
         self.drop_resume();
+        self.selection_stamp = self.selection_stamp.next();
         self.project = Some(project.clone());
         self.agent = None;
         self.model = None;

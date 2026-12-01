@@ -9,6 +9,24 @@ use super::*;
 use crate::double::{ContractDouble, Fault};
 use crate::projection::{ExecutionState, Outcome, SliceKind, Usage};
 use crate::transport::TransportError;
+/// Run a command's prepared steps on the client's own connection, as a
+/// host's command lane would.
+fn run_steps<C: Connection>(
+    client: &mut Client<C>,
+    first: Result<PreparedCall, ClientError>,
+) -> Result<Done, ClientError> {
+    let mut next = first.map(Accepted::Next);
+    loop {
+        match next? {
+            Accepted::Next(call) => {
+                let response = client.connection.call(&call.request);
+                next = client.accept(call, response);
+            }
+            Accepted::Done(done) => return Ok(done),
+        }
+    }
+}
+
 fn client() -> Client<ContractDouble> {
     let mut client = Client::new(ContractDouble::new(), Bounds::PRODUCTION);
     // Every witness below reaches a session, and a session cannot be created
