@@ -396,8 +396,6 @@ fn live_headless_wire_failure_and_resurrection_witnesses() {
     run_live_headless_journey("wire", true);
 }
 
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn run_live_headless_journey(label: &str, retry_before_restart: bool) {
     let root = root(label);
     prepare(&root, 120_000);
@@ -416,6 +414,61 @@ fn run_live_headless_journey(label: &str, retry_before_restart: bool) {
     let messages_path = format!("/api/session/{success}/message?order=asc");
     let prompt =
         r#"{"id":"msg_live_success","text":"hello wire","delivery":"queue","resume":true}"#;
+    let first = assert_first_turn_after_gap(
+        address,
+        &provider,
+        &success,
+        &prompt_path,
+        &messages_path,
+        prompt,
+        retry_before_restart,
+    );
+
+    assert_live_turn_events(address, &provider);
+    assert_provider_failure_events(address, &provider);
+    let interrupted = interrupt_live_turn(address, &provider);
+    assert_provider_requests(&provider);
+
+    let before = json(address, "GET", &messages_path, "");
+    child.stop_after_witness(&root);
+    assert_interruption_committed(&root, interrupted);
+    let calls_before_restart = provider.calls.load(Ordering::SeqCst);
+    let mut restarted = spawn(&root, provider.address);
+    let restarted_address = await_ready(&root, &mut restarted);
+    assert_eq!(json(restarted_address, "GET", &messages_path, ""), before);
+    let (retry_status, retry_body) = request(restarted_address, "POST", &prompt_path, prompt);
+    assert_eq!(
+        retry_status,
+        200,
+        "stable prompt retry did not reconcile across restart: {}",
+        String::from_utf8_lossy(&retry_body)
+    );
+    let retry = serde_json::from_slice::<serde_json::Value>(&retry_body)
+        .unwrap_or_else(|error| panic!("restart retry response was not JSON: {error}"));
+    assert_eq!(
+        provider.calls.load(Ordering::SeqCst),
+        calls_before_restart,
+        "restart/replay repeated provider call"
+    );
+    assert_eq!(
+        retry, first,
+        "stable prompt retry did not reconcile exactly"
+    );
+    restarted.stop_after_witness(&root);
+    drop(restarted);
+    drop(child);
+    process_fixture::cleanup(&root);
+}
+
+fn assert_first_turn_after_gap(
+    address: SocketAddr,
+    provider: &ProviderFixture,
+    success: &str,
+    prompt_path: &str,
+    messages_path: &str,
+    prompt: &str,
+    retry_before_restart: bool,
+) -> serde_json::Value {
     let (events, connected) = event_stream(address);
     assert!(
         String::from_utf8_lossy(&connected).contains("server.connected"),
@@ -423,26 +476,26 @@ fn run_live_headless_journey(label: &str, retry_before_restart: bool) {
     );
     drop(events);
     drop(connected);
-    let first = json(address, "POST", &prompt_path, prompt);
+    let first = json(address, "POST", prompt_path, prompt);
     assert_eq!(
         first["data"]["id"], "msg_live_success",
         "stable prompt identity was not preserved"
     );
-    permission_residuals::wait_session_idle(address, &success);
+    permission_residuals::wait_session_idle(address, success);
     assert_eq!(
         provider.calls.load(Ordering::SeqCst),
         1,
         "first admitted prompt must reach the provider exactly once"
     );
     if retry_before_restart {
-        assert_eq!(json(address, "POST", &prompt_path, prompt), first);
+        assert_eq!(json(address, "POST", prompt_path, prompt), first);
         assert_eq!(
             provider.calls.load(Ordering::SeqCst),
             1,
             "stable retry repeated provider call"
         );
     }
-    let messages = json(address, "GET", &messages_path, "");
+    let messages = json(address, "GET", messages_path, "");
     assert!(
         messages.to_string().contains("Because."),
         "durable re-list lost reasoning committed across the SSE gap"
@@ -496,7 +549,10 @@ fn run_live_headless_journey(label: &str, retry_before_restart: bool) {
     assert_eq!(session["data"]["tokens"]["reasoning"], 3.0);
     assert_eq!(session["data"]["tokens"]["cache"]["read"], 2.0);
     assert_eq!(session["data"]["tokens"]["cache"]["write"], 1.0);
+    first
+}
 
+fn assert_live_turn_events(address: SocketAddr, provider: &ProviderFixture) {
     let live = create(address);
     let live_prompt_path = format!("/api/session/{live}/prompt");
     let live_prompt =
@@ -526,7 +582,9 @@ fn run_live_headless_journey(label: &str, retry_before_restart: bool) {
         "live SSE invented a zero cost to complete the coupled usage event: {observed}"
     );
     assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+}
 
+fn assert_provider_failure_events(address: SocketAddr, provider: &ProviderFixture) {
     let excluded = create(address);
     let excluded_path = format!("/api/session/{excluded}/prompt");
     let (excluded_status, _) = request(
@@ -565,7 +623,15 @@ fn run_live_headless_journey(label: &str, retry_before_restart: bool) {
         );
         assert_eq!(provider.calls.load(Ordering::SeqCst), expected_calls);
     }
+}
 
+struct InterruptedTurn {
+    session: String,
+    execution: String,
+    seq: u64,
+}
+
+fn interrupt_live_turn(address: SocketAddr, provider: &ProviderFixture) -> InterruptedTurn {
     let interrupted = create(address);
     let interrupt_prompt = format!("/api/session/{interrupted}/prompt");
     let interrupt_path = format!("/api/session/{interrupted}/interrupt");
@@ -630,7 +696,14 @@ fn run_live_headless_journey(label: &str, retry_before_restart: bool) {
         &format!("/api/session/{interrupted}/message"),
         "",
     ));
+    InterruptedTurn {
+        session: interrupted,
+        execution,
+        seq: public_interrupt_seq,
+    }
+}
 
+fn assert_provider_requests(provider: &ProviderFixture) {
     let heads = locked(&provider.heads).clone();
     assert_eq!(heads.len(), 5);
     assert!(
@@ -659,16 +732,16 @@ fn run_live_headless_journey(label: &str, retry_before_restart: bool) {
         "live request content drifted before provider"
     );
     assert!(bodies[1].contains("hello live events"));
+}
 
-    let before = json(address, "GET", &messages_path, "");
-    child.stop_after_witness(&root);
-    let interrupted_session: SessionId = match interrupted.parse() {
+fn assert_interruption_committed(root: &Path, interrupted: InterruptedTurn) {
+    let interrupted_session: SessionId = match interrupted.session.parse() {
         Ok(session) => session,
         Err(_) => panic!("the interrupted Session identity is valid"),
     };
     let terminal_store = EventStore::open(&root.join("database.sqlite3"), "live-headless1")
         .unwrap_or_else(|error| panic!("terminal witness store reopen failed: {error}"));
-    let execution_id = grapt_types::ExecutionId::new(execution.clone())
+    let execution_id = grapt_types::ExecutionId::new(interrupted.execution)
         .unwrap_or_else(|| panic!("execution id invalid"));
     let observations = grapt_session::execution::read(
         terminal_store.connection(),
@@ -681,36 +754,10 @@ fn run_live_headless_journey(label: &str, retry_before_restart: bool) {
         .find(|row| row.outcome == Some(grapt_session::execution::Outcome::Interrupted))
         .unwrap_or_else(|| panic!("pre-first-fragment interrupt has no typed execution terminal"));
     assert_eq!(
-        public_interrupt_seq, committed_interrupt.position.seq,
+        interrupted.seq, committed_interrupt.position.seq,
         "execution.interrupted must reference its exact durable execution terminal, not admission or Step"
     );
     drop(terminal_store);
-    let calls_before_restart = provider.calls.load(Ordering::SeqCst);
-    let mut restarted = spawn(&root, provider.address);
-    let restarted_address = await_ready(&root, &mut restarted);
-    assert_eq!(json(restarted_address, "GET", &messages_path, ""), before);
-    let (retry_status, retry_body) = request(restarted_address, "POST", &prompt_path, prompt);
-    assert_eq!(
-        retry_status,
-        200,
-        "stable prompt retry did not reconcile across restart: {}",
-        String::from_utf8_lossy(&retry_body)
-    );
-    let retry = serde_json::from_slice::<serde_json::Value>(&retry_body)
-        .unwrap_or_else(|error| panic!("restart retry response was not JSON: {error}"));
-    assert_eq!(
-        provider.calls.load(Ordering::SeqCst),
-        calls_before_restart,
-        "restart/replay repeated provider call"
-    );
-    assert_eq!(
-        retry, first,
-        "stable prompt retry did not reconcile exactly"
-    );
-    restarted.stop_after_witness(&root);
-    drop(restarted);
-    drop(child);
-    process_fixture::cleanup(&root);
 }
 
 #[test]

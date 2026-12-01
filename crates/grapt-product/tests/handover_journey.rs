@@ -598,7 +598,6 @@ fn wrong_build_refuses_before_rehearsal_or_store_mutation() {
 
 #[cfg(feature = "handover-crash-fixture")]
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn live_product_handover_preserves_a_product_created_database() {
     let build = "secode-rust@live-product";
     let root = product_installation("live-product", build, 2000);
@@ -608,119 +607,129 @@ fn live_product_handover_preserves_a_product_created_database() {
     // lands inside the product's own 3 s bound (E3). Every cycle must preserve
     // domain state and release both receipts.
     for cycle in 0..4 {
-        let mut incumbent = Held::spawn(
-            "incumbent",
-            grapt_service::launcher_environment::command(env!("CARGO_BIN_EXE_grapt-server"))
-                .args(["serve", "--service"])
-                .arg(&root)
-                .args(["--port", "0"])
-                .env("GRAPT_FIXTURE_HOLD_AT", "serve-window-end")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null()),
-        );
-        let child_pid = incumbent.pid();
-        let ready_path = root.join("serve-ready.json");
-        let ready = await_ready(&ready_path, OBSERVATION_BUDGET, || incumbent.exited())
-            .unwrap_or_else(|state| {
-                panic!(
-                    "cycle={cycle}: incumbent never became ready: {}",
-                    incumbent.failure(&state)
-                )
-            });
-        let ready_ms = ready.elapsed.as_millis();
-        let ready: serde_json::Value = serde_json::from_slice(&ready.bytes)
-            .unwrap_or_else(|error| panic!("ready receipt: {error}"));
-        assert_eq!(ready["pid"], child_pid);
-        let before = grapt_release::domain_fingerprint(&root.join("database.sqlite3"))
-            .unwrap_or_else(|error| panic!("domain before: {error}"));
-        let mut successor = Held::spawn(
-            "handover",
-            grapt_service::launcher_environment::command(env!("CARGO_BIN_EXE_grapt-server"))
-                .args(["handover", "--service"])
-                .arg(&root)
-                .arg("--run-root")
-                .arg(root.join(format!("run-{cycle}")))
-                .args(["--run-id", &format!("shv-live-product-{cycle}")])
-                .args(["--engine-version", build])
-                .env("GRAPT_FIXTURE_ANNOUNCE_AT", "before-retirement")
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped()),
-        );
-        let mut stdout = lifecycle::Pipe::watch(successor.stdout(), None);
-        let mut stderr = lifecycle::Pipe::watch(successor.stderr(), Some(lifecycle::ANNOUNCE));
-        let (announce, announce_elapsed) =
-            stderr
-                .await_marker(OBSERVATION_BUDGET)
-                .unwrap_or_else(|state| {
-                    panic!(
-                        "cycle={cycle}: {}; {}; stderr={}",
-                        successor.failure(&state),
-                        incumbent.failure("released by teardown"),
-                        stderr.render()
-                    )
-                });
-        // RT1: the handover read the registration naming THIS incumbent. Only
-        // then is the incumbent released, so no release precedes that read.
-        assert_eq!(
-            announce.strip_prefix(lifecycle::ANNOUNCE),
-            Some(child_pid.to_string().as_str()),
-            "RT1 announced a different incumbent: cycle={cycle}"
-        );
-        assert!(ready_path.is_file() && root.join("registration").is_file());
-        incumbent.release();
-        let (status, retired) = incumbent
-            .await_exit(OBSERVATION_BUDGET)
-            .unwrap_or_else(|state| panic!("cycle={cycle}: {}", incumbent.failure(&state)));
-        assert!(status.success(), "cycle={cycle}: incumbent exit {status:?}");
-        let (handover_status, _) =
-            successor
-                .await_exit(OBSERVATION_BUDGET)
-                .unwrap_or_else(|state| {
-                    panic!(
-                        "cycle={cycle}: {}; stdout={}",
-                        successor.failure(&state),
-                        stdout.render()
-                    )
-                });
-        let (text, drained) = stdout.settle();
-        let result = receipt_line(&text);
-        assert!(
-            handover_status.success(),
-            "cycle={cycle}: live product handover {handover_status:?}: {result}; stdout {drained}; \
-             stderr={}",
-            stderr.render()
-        );
-        assert_eq!(
-            result["handover"]["retired_incumbent"],
-            true,
-            "cycle={cycle}: incumbent {child_pid} not retired; exited {}ms after release; \
-             result={result}",
-            retired.as_millis()
-        );
-        assert_ne!(result["pid"], child_pid);
-        assert_ne!(
-            result["service_instance"], ready["service_instance"],
-            "a successor must have a fresh owner identity even after clean registration release"
-        );
-        assert_eq!(result["registration_released"], true);
-        assert_eq!(
-            grapt_release::domain_fingerprint(&root.join("database.sqlite3"))
-                .unwrap_or_else(|error| panic!("domain after: {error}")),
-            before
-        );
-        assert!(!ready_path.exists());
-        assert!(!root.join("registration").exists());
-        let (entries, bytes) = fixture_storage(&root);
-        println!(
-            "SHV_CYCLE {}",
-            serde_json::json!({"cycle": cycle, "incumbent": ready,
-            "readiness_elapsed_ms": ready_ms,
-            "announce_elapsed_ms": announce_elapsed.as_millis(),
-            "incumbent_exit_after_release_ms": retired.as_millis(),
-            "successor": result, "domain": before.as_str(), "entries": entries, "bytes": bytes})
-        );
+        verify_live_handover_cycle(&root, build, cycle);
     }
     fs::remove_dir_all(root).unwrap_or_else(|error| panic!("cleanup: {error}"));
+}
+
+#[cfg(feature = "handover-crash-fixture")]
+fn verify_live_handover_cycle(root: &Path, build: &str, cycle: usize) {
+    let mut incumbent = Held::spawn(
+        "incumbent",
+        grapt_service::launcher_environment::command(env!("CARGO_BIN_EXE_grapt-server"))
+            .args(["serve", "--service"])
+            .arg(root)
+            .args(["--port", "0"])
+            .env("GRAPT_FIXTURE_HOLD_AT", "serve-window-end")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    );
+    let child_pid = incumbent.pid();
+    let ready_path = root.join("serve-ready.json");
+    let ready = await_ready(&ready_path, OBSERVATION_BUDGET, || incumbent.exited()).unwrap_or_else(
+        |state| {
+            panic!(
+                "cycle={cycle}: incumbent never became ready: {}",
+                incumbent.failure(&state)
+            )
+        },
+    );
+    let ready_ms = ready.elapsed.as_millis();
+    let ready: serde_json::Value = serde_json::from_slice(&ready.bytes)
+        .unwrap_or_else(|error| panic!("ready receipt: {error}"));
+    assert_eq!(ready["pid"], child_pid);
+    let before = grapt_release::domain_fingerprint(&root.join("database.sqlite3"))
+        .unwrap_or_else(|error| panic!("domain before: {error}"));
+    let mut successor = spawn_live_handover_successor(root, build, cycle);
+    let mut stdout = lifecycle::Pipe::watch(successor.stdout(), None);
+    let mut stderr = lifecycle::Pipe::watch(successor.stderr(), Some(lifecycle::ANNOUNCE));
+    let (announce, announce_elapsed) =
+        stderr
+            .await_marker(OBSERVATION_BUDGET)
+            .unwrap_or_else(|state| {
+                panic!(
+                    "cycle={cycle}: {}; {}; stderr={}",
+                    successor.failure(&state),
+                    incumbent.failure("released by teardown"),
+                    stderr.render()
+                )
+            });
+    // RT1: the handover read the registration naming THIS incumbent. Only
+    // then is the incumbent released, so no release precedes that read.
+    assert_eq!(
+        announce.strip_prefix(lifecycle::ANNOUNCE),
+        Some(child_pid.to_string().as_str()),
+        "RT1 announced a different incumbent: cycle={cycle}"
+    );
+    assert!(ready_path.is_file() && root.join("registration").is_file());
+    incumbent.release();
+    let (status, retired) = incumbent
+        .await_exit(OBSERVATION_BUDGET)
+        .unwrap_or_else(|state| panic!("cycle={cycle}: {}", incumbent.failure(&state)));
+    assert!(status.success(), "cycle={cycle}: incumbent exit {status:?}");
+    let (handover_status, _) = successor
+        .await_exit(OBSERVATION_BUDGET)
+        .unwrap_or_else(|state| {
+            panic!(
+                "cycle={cycle}: {}; stdout={}",
+                successor.failure(&state),
+                stdout.render()
+            )
+        });
+    let (text, drained) = stdout.settle();
+    let result = receipt_line(&text);
+    assert!(
+        handover_status.success(),
+        "cycle={cycle}: live product handover {handover_status:?}: {result}; stdout {drained}; \
+         stderr={}",
+        stderr.render()
+    );
+    assert_eq!(
+        result["handover"]["retired_incumbent"],
+        true,
+        "cycle={cycle}: incumbent {child_pid} not retired; exited {}ms after release; \
+         result={result}",
+        retired.as_millis()
+    );
+    assert_ne!(result["pid"], child_pid);
+    assert_ne!(
+        result["service_instance"], ready["service_instance"],
+        "a successor must have a fresh owner identity even after clean registration release"
+    );
+    assert_eq!(result["registration_released"], true);
+    assert_eq!(
+        grapt_release::domain_fingerprint(&root.join("database.sqlite3"))
+            .unwrap_or_else(|error| panic!("domain after: {error}")),
+        before
+    );
+    assert!(!ready_path.exists());
+    assert!(!root.join("registration").exists());
+    let (entries, bytes) = fixture_storage(root);
+    println!(
+        "SHV_CYCLE {}",
+        serde_json::json!({"cycle": cycle, "incumbent": ready,
+        "readiness_elapsed_ms": ready_ms,
+        "announce_elapsed_ms": announce_elapsed.as_millis(),
+        "incumbent_exit_after_release_ms": retired.as_millis(),
+        "successor": result, "domain": before.as_str(), "entries": entries, "bytes": bytes})
+    );
+}
+
+#[cfg(feature = "handover-crash-fixture")]
+fn spawn_live_handover_successor(root: &Path, build: &str, cycle: usize) -> Held {
+    Held::spawn(
+        "handover",
+        grapt_service::launcher_environment::command(env!("CARGO_BIN_EXE_grapt-server"))
+            .args(["handover", "--service"])
+            .arg(root)
+            .arg("--run-root")
+            .arg(root.join(format!("run-{cycle}")))
+            .args(["--run-id", &format!("shv-live-product-{cycle}")])
+            .args(["--engine-version", build])
+            .env("GRAPT_FIXTURE_ANNOUNCE_AT", "before-retirement")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped()),
+    )
 }
 
 #[test]

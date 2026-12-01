@@ -273,7 +273,6 @@ fn build_changed_during_retirement_refuses_before_first_write_contact() {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn post_commit_crash_restarts_without_discarding_postactivation_work() {
     let root = scratch("post-commit-crash");
     let build = "secode-rust@post-commit";
@@ -300,43 +299,7 @@ fn post_commit_crash_restarts_without_discarding_postactivation_work() {
         service.replace("serve_window_ms=250", "serve_window_ms=1"),
     )
     .unwrap_or_else(|error| panic!("window: {error}"));
-    // E2: a 1 ms window held at its end, never released before the crash cut,
-    // so a clean exit cannot release the registration first.
-    let mut child = Held::spawn(
-        "post-commit-candidate",
-        grapt_service::launcher_environment::command(env!("CARGO_BIN_EXE_grapt-server"))
-            .args(["handover", "--service"])
-            .arg(&root)
-            .arg("--run-root")
-            .arg(&run_root)
-            .args(["--run-id", "shv-post-commit", "--engine-version", build])
-            .env("GRAPT_FIXTURE_HOLD_AT", "serve-window-end")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null()),
-    );
-    let ready = await_ready(&root.join("serve-ready.json"), OBSERVATION_BUDGET, || {
-        child.exited()
-    })
-    .map(|ready| ready.elapsed.as_millis())
-    .map_err(|state| child.failure(&state));
-    println!("SHV_POST_COMMIT readiness_elapsed_ms={ready:?}");
-    let write = if ready.is_ok() {
-        Some(Command::new(PYTHON).args(["-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute(\"UPDATE kv SET value='postactivation' WHERE key='theme'\"); c.commit(); c.close()"])
-            .arg(&source).status().unwrap_or_else(|error| panic!("postactivation write: {error}")))
-    } else {
-        None
-    };
-    // The crash cut, held until here. A failed readiness was already cut.
-    if ready.is_ok() {
-        child
-            .kill()
-            .unwrap_or_else(|error| panic!("crash cut: {error}"));
-    }
-    assert!(
-        ready.is_ok(),
-        "RT3 candidate did not hold readiness to the crash cut: {ready:?}"
-    );
-    assert!(write.is_some_and(|status| status.success()));
+    let _crashed = crash_after_postactivation_write(&root, &run_root, &source, build);
     let observed = grapt_release::domain_fingerprint(&source)
         .unwrap_or_else(|error| panic!("observed domain: {error}"));
     let disposition = eligibility
@@ -364,13 +327,7 @@ fn post_commit_crash_restarts_without_discarding_postactivation_work() {
             .unwrap_or_else(|error| panic!("domain after refusal: {error}")),
         observed
     );
-    let config_path = root.join("grapt.jsonc");
-    let config = fs::read_to_string(&config_path).unwrap_or_else(|error| panic!("config: {error}"));
-    fs::write(
-        &config_path,
-        config.replace("\"migrate\"", "\"open-ready\""),
-    )
-    .unwrap_or_else(|error| panic!("recovery authority: {error}"));
+    authorize_ready(&root);
     fs::write(&service_path, service).unwrap_or_else(|error| panic!("recovery window: {error}"));
     let restarted =
         grapt_service::launcher_environment::command(env!("CARGO_BIN_EXE_grapt-server"))
@@ -392,4 +349,50 @@ fn post_commit_crash_restarts_without_discarding_postactivation_work() {
     assert!(!root.join("registration").exists());
     assert!(!root.join("serve-ready.json").exists());
     fs::remove_dir_all(root).unwrap_or_else(|error| panic!("cleanup: {error}"));
+}
+
+fn crash_after_postactivation_write(
+    root: &Path,
+    run_root: &Path,
+    source: &Path,
+    build: &str,
+) -> Held {
+    // E2: a 1 ms window held at its end, never released before the crash cut,
+    // so a clean exit cannot release the registration first.
+    let mut child = Held::spawn(
+        "post-commit-candidate",
+        grapt_service::launcher_environment::command(env!("CARGO_BIN_EXE_grapt-server"))
+            .args(["handover", "--service"])
+            .arg(root)
+            .arg("--run-root")
+            .arg(run_root)
+            .args(["--run-id", "shv-post-commit", "--engine-version", build])
+            .env("GRAPT_FIXTURE_HOLD_AT", "serve-window-end")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    );
+    let ready = await_ready(&root.join("serve-ready.json"), OBSERVATION_BUDGET, || {
+        child.exited()
+    })
+    .map(|ready| ready.elapsed.as_millis())
+    .map_err(|state| child.failure(&state));
+    println!("SHV_POST_COMMIT readiness_elapsed_ms={ready:?}");
+    let write = if ready.is_ok() {
+        Some(Command::new(PYTHON).args(["-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute(\"UPDATE kv SET value='postactivation' WHERE key='theme'\"); c.commit(); c.close()"])
+            .arg(source).status().unwrap_or_else(|error| panic!("postactivation write: {error}")))
+    } else {
+        None
+    };
+    // The crash cut, held until here. A failed readiness was already cut.
+    if ready.is_ok() {
+        child
+            .kill()
+            .unwrap_or_else(|error| panic!("crash cut: {error}"));
+    }
+    assert!(
+        ready.is_ok(),
+        "RT3 candidate did not hold readiness to the crash cut: {ready:?}"
+    );
+    assert!(write.is_some_and(|status| status.success()));
+    child
 }

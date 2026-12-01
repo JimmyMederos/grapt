@@ -758,7 +758,6 @@ fn capture_replay_and_restart_journey() {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn capture_replay_crosses_live_and_resumes_exactly_once() {
     let _journey = process_journey_custody();
     let root = root("capture-cross");
@@ -854,6 +853,16 @@ fn capture_replay_crosses_live_and_resumes_exactly_once() {
     child.stop_after_witness(&root);
     let truth = durable_rows(&root.join("database.sqlite3"));
 
+    assert_checkpoint_stream_union(stream_1, &stream_2, &rows_1, &rows_2, &truth);
+}
+
+fn assert_checkpoint_stream_union(
+    stream_1: &str,
+    stream_2: &str,
+    rows_1: &[CapturedRow],
+    rows_2: &[CapturedRow],
+    truth: &[(String, u64, String)],
+) {
     let held_1: HashSet<(String, u64)> = rows_1
         .iter()
         .map(|row| (row.aggregate.clone(), row.seq))
@@ -862,7 +871,7 @@ fn capture_replay_crosses_live_and_resumes_exactly_once() {
         .iter()
         .map(|row| (row.aggregate.clone(), row.seq))
         .collect();
-    for row in &rows_2 {
+    for row in rows_2 {
         assert!(
             !held_1.contains(&(row.aggregate.clone(), row.seq)),
             "the resumed stream re-presented a row the first stream already carried: ({}, {})",
@@ -887,8 +896,8 @@ fn capture_replay_crosses_live_and_resumes_exactly_once() {
         union.len(),
         store.len()
     );
-    assert_rows_match_truth(&capture_rows(stream_1), &truth, "stream one rows");
-    assert_rows_match_truth(&capture_rows(&stream_2), &truth, "stream two rows");
+    assert_rows_match_truth(&capture_rows(stream_1), truth, "stream one rows");
+    assert_rows_match_truth(&capture_rows(stream_2), truth, "stream two rows");
 }
 
 #[test]

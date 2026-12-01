@@ -93,7 +93,6 @@ fn product_version_distinguishes_the_loopback_fixture_build(
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn native_startup_advice_proves_dead_owner_without_retiring_custody() {
     let root = std::env::temp_dir().join(format!("grapt-startup-advice-{}", std::process::id()));
     fs::create_dir(&root).unwrap_or_else(|error| panic!("fresh fixture required: {error}"));
@@ -143,73 +142,75 @@ fn native_startup_advice_proves_dead_owner_without_retiring_custody() {
         !inspect(&root).status.success(),
         "inspection accepted mismatched predecessor custody"
     );
-    {
-        // Witness 1: the registration names a live pid under a different
-        // process but holds no election lock. The predecessor is dead — the
-        // lock, not the process table, decides — so the advice must start.
-        let mut command = Command::new(if cfg!(windows) { "ping" } else { "sleep" });
-        if cfg!(windows) {
-            command.args(["-n", "120", "127.0.0.1"]);
-        } else {
-            command.arg("120");
-        }
-        let unrelated = OwnedChild(
-            command
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap_or_else(|error| panic!("unrelated process spawn failed: {error}")),
-        );
-        let stale = publish(&root, unrelated.0.id());
-        let result = inspect(&root);
-        assert!(
-            result.status.success(),
-            "lock-free stale predecessor must be admitted: {}",
-            String::from_utf8_lossy(&result.stdout)
-        );
-        // Read-only advice: the custody bytes stand untouched.
-        assert_eq!(
-            fs::read(root.join("registration")).unwrap_or_else(|error| panic!("{error}")),
-            stale.0
-        );
-        assert_eq!(
-            fs::read(root.join("serve-ready.json")).unwrap_or_else(|error| panic!("{error}")),
-            stale.1
-        );
-        // Witness 2: the same registration with the election lock held by
-        // this test process is a live predecessor and must be refused.
-        // O_CLOEXEC keeps the lock's file description out of the inspect
-        // children this test spawns while it holds the lock; Windows handles
-        // are not inherited by default, so no flag is needed there.
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).read(true).write(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.custom_flags(0o2000000);
-        }
-        let holder = options
-            .open(root.join("registration.elected"))
-            .unwrap_or_else(|error| panic!("election lock open failed: {error}"));
-        holder
-            .try_lock()
-            .unwrap_or_else(|error| panic!("election lock hold failed: {error:?}"));
-        let result = inspect(&root);
-        assert!(
-            !result.status.success(),
-            "inspection admitted a lock-holding predecessor: {}",
-            String::from_utf8_lossy(&result.stdout)
-        );
-        // The refusal is the lock's: releasing it admits the same
-        // registration.
-        drop(holder);
-        let result = inspect(&root);
-        assert!(
-            result.status.success(),
-            "lock release must admit the stale predecessor: {}",
-            String::from_utf8_lossy(&result.stdout)
-        );
-        drop(unrelated);
-    }
+    assert_election_controls_startup_advice(&root);
     fs::remove_dir_all(root).unwrap_or_else(|error| panic!("{error}"));
+}
+
+fn assert_election_controls_startup_advice(root: &Path) {
+    // Witness 1: the registration names a live pid under a different
+    // process but holds no election lock. The predecessor is dead — the
+    // lock, not the process table, decides — so the advice must start.
+    let mut command = Command::new(if cfg!(windows) { "ping" } else { "sleep" });
+    if cfg!(windows) {
+        command.args(["-n", "120", "127.0.0.1"]);
+    } else {
+        command.arg("120");
+    }
+    let unrelated = OwnedChild(
+        command
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap_or_else(|error| panic!("unrelated process spawn failed: {error}")),
+    );
+    let stale = publish(root, unrelated.0.id());
+    let result = inspect(root);
+    assert!(
+        result.status.success(),
+        "lock-free stale predecessor must be admitted: {}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    // Read-only advice: the custody bytes stand untouched.
+    assert_eq!(
+        fs::read(root.join("registration")).unwrap_or_else(|error| panic!("{error}")),
+        stale.0
+    );
+    assert_eq!(
+        fs::read(root.join("serve-ready.json")).unwrap_or_else(|error| panic!("{error}")),
+        stale.1
+    );
+    // Witness 2: the same registration with the election lock held by
+    // this test process is a live predecessor and must be refused.
+    // O_CLOEXEC keeps the lock's file description out of the inspect
+    // children this test spawns while it holds the lock; Windows handles
+    // are not inherited by default, so no flag is needed there.
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).read(true).write(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(0o2000000);
+    }
+    let holder = options
+        .open(root.join("registration.elected"))
+        .unwrap_or_else(|error| panic!("election lock open failed: {error}"));
+    holder
+        .try_lock()
+        .unwrap_or_else(|error| panic!("election lock hold failed: {error:?}"));
+    let result = inspect(root);
+    assert!(
+        !result.status.success(),
+        "inspection admitted a lock-holding predecessor: {}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    // The refusal is the lock's: releasing it admits the same
+    // registration.
+    drop(holder);
+    let result = inspect(root);
+    assert!(
+        result.status.success(),
+        "lock release must admit the stale predecessor: {}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    drop(unrelated);
 }

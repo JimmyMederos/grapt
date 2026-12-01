@@ -12,7 +12,6 @@ use std::path::Path;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn fixture(path: &Path) -> TestResult {
     let mut store = EventStore::open(&path.join("database.sqlite3"), "lua-fixture")?;
     let session: SessionId = "ses_lua_fixture".parse()?;
@@ -22,102 +21,16 @@ fn fixture(path: &Path) -> TestResult {
     let unknown = PhysicalAttemptId::new("pat_lua_reclaimed").ok_or("attempt")?;
     let step = StepNumber::new(1).ok_or("step")?;
     let bound = NonZeroU32::new(4096).ok_or("bound")?;
-    let receipt = DurableAttemptReceipt::reserved(
-        BoundedAttemptId::new(unknown.clone(), bound).map_err(|e| format!("{e:?}"))?,
-        BoundedSessionId::new(session.clone(), bound).map_err(|e| format!("{e:?}"))?,
+    let (unavailable, terminal) = reserve_fixture_attempts(
+        &mut store,
+        &session,
+        writer,
+        (&attempt, &unknown),
         step,
-        AttemptOrdinal::new(2).ok_or("ordinal")?,
-        ReservedMarker::new(Timestamp::from_millis(100)),
-    );
-    let terminal = TerminalCoordinates::new("evt_lua_terminal".parse()?, 100);
-    store.reserve_attempt_receipt(&ReserveInput {
-        receipt: &receipt,
-        writer,
-        terminal: &terminal,
-        ceiling: AttemptRecordCeiling::new(bound),
-    })?;
-    let receipt_only = DurableAttemptReceipt::reserved(
-        BoundedAttemptId::new(
-            PhysicalAttemptId::new("pat_receipt_only").ok_or("attempt")?,
-            bound,
-        )
-        .map_err(|e| format!("{e:?}"))?,
-        BoundedSessionId::new(session.clone(), bound).map_err(|e| format!("{e:?}"))?,
-        StepNumber::new(2).ok_or("step")?,
-        AttemptOrdinal::new(1).ok_or("ordinal")?,
-        ReservedMarker::new(Timestamp::from_millis(300)),
-    );
-    let pending_terminal = TerminalCoordinates::new("evt_pending_terminal".parse()?, 300);
-    store.reserve_attempt_receipt(&ReserveInput {
-        receipt: &receipt_only,
-        writer,
-        terminal: &pending_terminal,
-        ceiling: AttemptRecordCeiling::new(bound),
-    })?;
-    let unavailable = PhysicalAttemptId::new("pat_lua_unavailable").ok_or("attempt")?;
-    for (id, ordinal) in [(&attempt, 1), (&unavailable, 3)] {
-        let receipt = DurableAttemptReceipt::reserved(
-            BoundedAttemptId::new(id.clone(), bound).map_err(|e| format!("{e:?}"))?,
-            BoundedSessionId::new(session.clone(), bound).map_err(|e| format!("{e:?}"))?,
-            step,
-            AttemptOrdinal::new(ordinal).ok_or("ordinal")?,
-            ReservedMarker::new(Timestamp::from_millis(100)),
-        );
-        store.reserve_attempt_receipt(&ReserveInput {
-            receipt: &receipt,
-            writer,
-            terminal: &terminal,
-            ceiling: AttemptRecordCeiling::new(bound),
-        })?;
-    }
-    let tx = store.governed_transaction()?;
-    for (id, at) in [
-        (&attempt, 100),
-        (&unknown, 100),
-        (&unavailable, 100),
-        (receipt_only.attempt(), 300),
-    ] {
-        EventStore::permit_attempt_send_within(
-            &tx,
-            id,
-            writer,
-            AttemptRecordCeiling::new(bound),
-            RequestSentMarker::new(Timestamp::from_millis(at)),
-        )?;
-    }
-    tx.commit()?.discard();
-    let tx = store.governed_transaction()?;
-    let opened = AssistantMessageOpenedFact::new(attempt.clone(), step, "msg_lua".parse()?)
-        .with_selection(AssistantSelection::new(
-            AgentId::new("fixture").ok_or("agent")?,
-            ProviderId::new("fixture").ok_or("provider")?,
-            ModelId::new("deterministic").ok_or("model")?,
-            None,
-        ));
-    grapt_store::session_message::record_opened(
-        &tx,
-        &session,
-        &"evt_lua_open".parse()?,
-        writer,
-        200,
-        &opened,
-        &mut [],
+        bound,
     )?;
-    let block = ContentBlockOpenedFact::new(
-        attempt.clone(),
-        "msg_lua".parse()?,
-        0,
-        ContentBlockKind::Text,
-    );
-    grapt_store::session_message::record_block_opened(
-        &tx,
-        &session,
-        &"evt_lua_block".parse()?,
-        writer,
-        240,
-        &block,
-        &mut [],
-    )?;
+    let tx = store.governed_transaction()?;
+    record_fixture_message_open(&tx, &session, writer, &attempt, step)?;
     let field = |value| TokenCount::new(value).map(UsageField::reported);
     let complete = AttemptUsage::observed(
         field(110)?,
@@ -179,6 +92,122 @@ fn fixture(path: &Path) -> TestResult {
         "real lifecycle failed to reclaim receipt"
     );
     Ok(())
+}
+
+fn record_fixture_message_open(
+    tx: &grapt_store::GovernedTransaction<'_>,
+    session: &SessionId,
+    writer: grapt_store::FencedWriter,
+    attempt: &PhysicalAttemptId,
+    step: StepNumber,
+) -> TestResult {
+    let opened = AssistantMessageOpenedFact::new(attempt.clone(), step, "msg_lua".parse()?)
+        .with_selection(AssistantSelection::new(
+            AgentId::new("fixture").ok_or("agent")?,
+            ProviderId::new("fixture").ok_or("provider")?,
+            ModelId::new("deterministic").ok_or("model")?,
+            None,
+        ));
+    grapt_store::session_message::record_opened(
+        tx,
+        session,
+        &"evt_lua_open".parse()?,
+        writer,
+        200,
+        &opened,
+        &mut [],
+    )?;
+    let block = ContentBlockOpenedFact::new(
+        attempt.clone(),
+        "msg_lua".parse()?,
+        0,
+        ContentBlockKind::Text,
+    );
+    grapt_store::session_message::record_block_opened(
+        tx,
+        session,
+        &"evt_lua_block".parse()?,
+        writer,
+        240,
+        &block,
+        &mut [],
+    )?;
+    Ok(())
+}
+
+fn reserve_fixture_attempts(
+    store: &mut EventStore,
+    session: &SessionId,
+    writer: grapt_store::FencedWriter,
+    (attempt, unknown): (&PhysicalAttemptId, &PhysicalAttemptId),
+    step: StepNumber,
+    bound: NonZeroU32,
+) -> Result<(PhysicalAttemptId, TerminalCoordinates), Box<dyn std::error::Error>> {
+    let receipt = DurableAttemptReceipt::reserved(
+        BoundedAttemptId::new(unknown.clone(), bound).map_err(|e| format!("{e:?}"))?,
+        BoundedSessionId::new(session.clone(), bound).map_err(|e| format!("{e:?}"))?,
+        step,
+        AttemptOrdinal::new(2).ok_or("ordinal")?,
+        ReservedMarker::new(Timestamp::from_millis(100)),
+    );
+    let terminal = TerminalCoordinates::new("evt_lua_terminal".parse()?, 100);
+    store.reserve_attempt_receipt(&ReserveInput {
+        receipt: &receipt,
+        writer,
+        terminal: &terminal,
+        ceiling: AttemptRecordCeiling::new(bound),
+    })?;
+    let receipt_only = DurableAttemptReceipt::reserved(
+        BoundedAttemptId::new(
+            PhysicalAttemptId::new("pat_receipt_only").ok_or("attempt")?,
+            bound,
+        )
+        .map_err(|e| format!("{e:?}"))?,
+        BoundedSessionId::new(session.clone(), bound).map_err(|e| format!("{e:?}"))?,
+        StepNumber::new(2).ok_or("step")?,
+        AttemptOrdinal::new(1).ok_or("ordinal")?,
+        ReservedMarker::new(Timestamp::from_millis(300)),
+    );
+    let pending_terminal = TerminalCoordinates::new("evt_pending_terminal".parse()?, 300);
+    store.reserve_attempt_receipt(&ReserveInput {
+        receipt: &receipt_only,
+        writer,
+        terminal: &pending_terminal,
+        ceiling: AttemptRecordCeiling::new(bound),
+    })?;
+    let unavailable = PhysicalAttemptId::new("pat_lua_unavailable").ok_or("attempt")?;
+    for (id, ordinal) in [(attempt, 1), (&unavailable, 3)] {
+        let receipt = DurableAttemptReceipt::reserved(
+            BoundedAttemptId::new(id.clone(), bound).map_err(|e| format!("{e:?}"))?,
+            BoundedSessionId::new(session.clone(), bound).map_err(|e| format!("{e:?}"))?,
+            step,
+            AttemptOrdinal::new(ordinal).ok_or("ordinal")?,
+            ReservedMarker::new(Timestamp::from_millis(100)),
+        );
+        store.reserve_attempt_receipt(&ReserveInput {
+            receipt: &receipt,
+            writer,
+            terminal: &terminal,
+            ceiling: AttemptRecordCeiling::new(bound),
+        })?;
+    }
+    let tx = store.governed_transaction()?;
+    for (id, at) in [
+        (attempt, 100),
+        (unknown, 100),
+        (&unavailable, 100),
+        (receipt_only.attempt(), 300),
+    ] {
+        EventStore::permit_attempt_send_within(
+            &tx,
+            id,
+            writer,
+            AttemptRecordCeiling::new(bound),
+            RequestSentMarker::new(Timestamp::from_millis(at)),
+        )?;
+    }
+    tx.commit()?.discard();
+    Ok((unavailable, terminal))
 }
 
 fn run(root: &Path, prices: Option<&Path>) -> Result<std::process::Output, std::io::Error> {

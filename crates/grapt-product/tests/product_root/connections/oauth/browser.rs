@@ -16,7 +16,6 @@ fn callback(address: SocketAddr, target: &str, host: &str) -> TestResult<String>
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn browser_callback_checks_state_and_host_before_exchanging_and_activating() -> TestResult {
     let root = root("connection-browser");
     reset(&root);
@@ -36,25 +35,7 @@ fn browser_callback_checks_state_and_host_before_exchanging_and_activating() -> 
     let endpoint = format!("http://{}", listener.local_addr()?);
     let requests = Arc::new(AtomicUsize::new(0));
     let observed = Arc::clone(&requests);
-    let issuer = thread::spawn(move || -> Result<(), String> {
-        (|| -> TestResult {
-            let mut token = accept(&listener)?;
-            let raw = request(&mut token)?;
-            assert!(raw.starts_with("POST /oauth/token "));
-            let body = raw.split_once("\r\n\r\n").ok_or("token body absent")?.1;
-            assert!(body.contains("grant_type=authorization_code"));
-            assert!(body.contains("code=private-browser-code"));
-            assert!(body.contains("code_verifier="));
-            observed.fetch_add(1, Ordering::SeqCst);
-            let expiry = grapt_store::SystemClock.now().as_millis() / 1000 + 3 * 24 * 3600;
-            let access = format!("e30.{}.signature", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json!({"exp":expiry,"https://api.openai.com/auth":{"chatgpt_account_id":"browser-account"}}).to_string()));
-            respond(&mut token, json!({"access_token":access,"refresh_token":"private-browser-refresh","expires_in":3*24*3600}))?;
-            let mut models = accept(&listener)?;
-            assert!(request(&mut models)?.starts_with("GET /models?client_version="));
-            respond(&mut models, json!({"models":[{"slug":"gpt-5.6","context_window":272000,"supported_reasoning_levels":[]}]}))?;
-            Ok(())
-        })().map_err(|error| error.to_string())
-    });
+    let issuer = thread::spawn(move || browser_issuer(listener, &observed));
     let approval = grapt_platform::profile_configuration::ProfileConfiguration::capture(&profile)?
         .approval()
         .encoded()?;
@@ -89,12 +70,48 @@ fn browser_callback_checks_state_and_host_before_exchanging_and_activating() -> 
             .encode(fs::read(profile.join("basic.credential"))?),
     };
     let route = "/api/integration/openai/connect/oauth";
+    assert_browser_listener_released(&client, route, &endpoint, &requests)?;
+    assert_browser_callback_activates(&client, route, &endpoint, &requests)?;
+    assert!(process.0.try_wait()?.is_none());
+    issuer.join().map_err(|_| "browser fixture panicked")??;
+    process.0.kill()?;
+    process.0.wait()?;
+    reset(&root);
+    Ok(())
+}
+
+fn browser_issuer(listener: TcpListener, observed: &AtomicUsize) -> Result<(), String> {
+    (|| -> TestResult {
+        let mut token = accept(&listener)?;
+        let raw = request(&mut token)?;
+        assert!(raw.starts_with("POST /oauth/token "));
+        let body = raw.split_once("\r\n\r\n").ok_or("token body absent")?.1;
+        assert!(body.contains("grant_type=authorization_code"));
+        assert!(body.contains("code=private-browser-code"));
+        assert!(body.contains("code_verifier="));
+        observed.fetch_add(1, Ordering::SeqCst);
+        let expiry = grapt_store::SystemClock.now().as_millis() / 1000 + 3 * 24 * 3600;
+        let access = format!("e30.{}.signature", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json!({"exp":expiry,"https://api.openai.com/auth":{"chatgpt_account_id":"browser-account"}}).to_string()));
+        respond(&mut token, json!({"access_token":access,"refresh_token":"private-browser-refresh","expires_in":3*24*3600}))?;
+        let mut models = accept(&listener)?;
+        assert!(request(&mut models)?.starts_with("GET /models?client_version="));
+        respond(&mut models, json!({"models":[{"slug":"gpt-5.6","context_window":272000,"supported_reasoning_levels":[]}]}))?;
+        Ok(())
+    })().map_err(|error| error.to_string())
+}
+
+fn assert_browser_listener_released(
+    client: &Client,
+    route: &str,
+    endpoint: &str,
+    requests: &AtomicUsize,
+) -> TestResult {
     let cancelled = client.request(
         "POST",
         route,
         r#"{"methodID":"chatgpt-browser","inputs":{}}"#,
     )?;
-    let cancel_url = grapt_login::chatgpt::loopback_client(&endpoint)?
+    let cancel_url = grapt_login::chatgpt::loopback_client(endpoint)?
         .get(
             cancelled["data"]["url"]
                 .as_str()
@@ -135,6 +152,15 @@ fn browser_callback_checks_state_and_host_before_exchanging_and_activating() -> 
         "cancelled browser attempt retained its callback listener"
     );
     assert_eq!(requests.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+fn assert_browser_callback_activates(
+    client: &Client,
+    route: &str,
+    endpoint: &str,
+    requests: &AtomicUsize,
+) -> TestResult {
     let start = client.request(
         "POST",
         route,
@@ -147,7 +173,7 @@ fn browser_callback_checks_state_and_host_before_exchanging_and_activating() -> 
         .as_str()
         .ok_or("attempt absent")?;
     let status = format!("{route}/{id}");
-    let url = grapt_login::chatgpt::loopback_client(&endpoint)?
+    let url = grapt_login::chatgpt::loopback_client(endpoint)?
         .get(start["data"]["url"].as_str().ok_or("URL absent")?)
         .build()?
         .url()
@@ -207,10 +233,5 @@ fn browser_callback_checks_state_and_host_before_exchanging_and_activating() -> 
         client.request("GET", "/api/model/default", "")?["data"]["providerID"],
         "chatgpt"
     );
-    assert!(process.0.try_wait()?.is_none());
-    issuer.join().map_err(|_| "browser fixture panicked")??;
-    process.0.kill()?;
-    process.0.wait()?;
-    reset(&root);
     Ok(())
 }

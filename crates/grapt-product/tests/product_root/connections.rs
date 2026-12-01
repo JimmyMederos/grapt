@@ -226,8 +226,6 @@ fn key_provider_script(
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn fresh_profile_connects_and_replaces_keys_without_restarting_or_losing_a_session() -> TestResult {
     let root = root("connection-setup");
     reset(&root);
@@ -250,7 +248,83 @@ fn fresh_profile_connects_and_replaces_keys_without_restarting_or_losing_a_sessi
         task: provider_task,
         calls: provider_calls,
     } = key_provider()?;
-    let approval = grapt_platform::profile_configuration::ProfileConfiguration::capture(&profile)?
+    let (mut process, client) = launch_connect_service(&profile, &provider)?;
+    assert_connect_catalog_and_command_refusals(&client)?;
+    let key_route = "/api/integration/openai/connect/key";
+    let invalid = r#"{"key":"fixture-invalid"}"#;
+    assert_uninstalled_key_refusals(&client, &profile, key_route, invalid)?;
+    client.request(
+        "POST",
+        key_route,
+        r#"{"key":"fixture-valid-first","label":"First key"}"#,
+    )?;
+    let first = grapt_connections::store::Store::read_snapshot(&profile)?
+        .ok_or("installed connection missing")?;
+    assert_eq!(
+        client.request("GET", "/api/model/default", "")?["data"]["providerID"],
+        "openai"
+    );
+    let input = json!({"id":null,"location":{"directory":root.to_string_lossy().replace('\\', "/")},"model":{"providerID":"openai","id":"gpt-5.6"}});
+    let session = client.request("POST", "/api/session", &input.to_string())?;
+    let id = session["data"]["id"]
+        .as_str()
+        .ok_or("session identity missing")?;
+    assert_unapproved_endpoint_refuses(
+        &client,
+        &profile,
+        &provider_calls,
+        &first,
+        key_route,
+        invalid,
+    )?;
+    client.request(
+        "POST",
+        key_route,
+        r#"{"key":"fixture-valid-replacement","label":"Replacement key"}"#,
+    )?;
+    let replaced = grapt_connections::store::Store::read_snapshot(&profile)?
+        .ok_or("replacement connection missing")?;
+    assert_ne!(
+        first.connections[0].credential_version,
+        replaced.connections[0].credential_version
+    );
+    let credential = "/api/credential/cred_openai";
+    let renamed =
+        assert_label_only_update(&client, &profile, &provider_calls, &replaced, credential)?;
+    let resumed = client.request("GET", &format!("/api/session/{id}"), "")?;
+    assert_eq!(resumed["data"]["id"], id);
+    assert_eq!(resumed["data"]["model"], session["data"]["model"]);
+    let (status, refusal) = client.response("POST", key_route, invalid, true)?;
+    assert_eq!(status, 400);
+    assert!(!refusal.to_string().contains("fixture-invalid"));
+    assert_eq!(
+        refusal,
+        json!({"_tag":"InvalidRequestError","kind":grapt_api::u3a::INTEGRATION_KEY_REJECTED_KIND,"message":"the provider rejected this key"})
+    );
+    assert_eq!(
+        grapt_connections::store::Store::read_snapshot(&profile)?,
+        Some(renamed)
+    );
+    assert_reconnect_preserves_session(
+        &client,
+        &profile,
+        credential,
+        key_route,
+        id,
+        (&first, &replaced),
+    )?;
+    assert!(
+        matches!(process.0.try_wait(), Ok(None)),
+        "setup changed server lifetime"
+    );
+    provider_task.join().map_err(|_| "key fixture stopped")??;
+    process.kill_and_reap();
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+fn launch_connect_service(profile: &Path, provider: &str) -> TestResult<(RestartProcess, Client)> {
+    let approval = grapt_platform::profile_configuration::ProfileConfiguration::capture(profile)?
         .approval()
         .encoded()?;
     let mut process = RestartProcess(
@@ -265,7 +339,7 @@ fn fresh_profile_connects_and_replaces_keys_without_restarting_or_losing_a_sessi
                 &approval,
                 "--service",
             ])
-            .arg(&profile)
+            .arg(profile)
             .args(["--port", "0"])
             .env("MISTRAL_API_KEY", "fixture-catalog-key")
             .env("XAI_API_KEY", "fixture-catalog-key")
@@ -276,7 +350,7 @@ fn fresh_profile_connects_and_replaces_keys_without_restarting_or_losing_a_sessi
             .stderr(Stdio::piped())
             .spawn()?,
     );
-    let ready = process.ready(&profile);
+    let ready = process.ready(profile);
     let client = Client {
         address: ready["observed_endpoint"]
             .as_str()
@@ -286,6 +360,10 @@ fn fresh_profile_connects_and_replaces_keys_without_restarting_or_losing_a_sessi
         authentication: base64::engine::general_purpose::STANDARD
             .encode(fs::read(profile.join("basic.credential"))?),
     };
+    Ok((process, client))
+}
+
+fn assert_connect_catalog_and_command_refusals(client: &Client) -> TestResult {
     let integrations = client.request("GET", "/api/integration", "")?;
     for (id, endpoint, environment) in [
         ("mistral", "https://api.mistral.ai/v1", "MISTRAL_API_KEY"),
@@ -355,8 +433,15 @@ fn fresh_profile_connects_and_replaces_keys_without_restarting_or_losing_a_sessi
     assert_eq!(client.response("GET", &missing, "", true)?.0, 400);
     assert_eq!(client.response("DELETE", &missing, "", true)?.0, 204);
     assert_eq!(client.response("DELETE", &missing, "", true)?.0, 204);
-    let key_route = "/api/integration/openai/connect/key";
-    let invalid = r#"{"key":"fixture-invalid"}"#;
+    Ok(())
+}
+
+fn assert_uninstalled_key_refusals(
+    client: &Client,
+    profile: &Path,
+    key_route: &str,
+    invalid: &str,
+) -> TestResult {
     assert_eq!(client.response("POST", key_route, invalid, false)?.0, 401);
     let (status, refusal) = client.response("POST", key_route, r#"{"key":""}"#, true)?;
     assert_eq!(status, 400);
@@ -388,26 +473,21 @@ fn fresh_profile_connects_and_replaces_keys_without_restarting_or_losing_a_sessi
         json!({"_tag":"InvalidRequestError","kind":grapt_api::u3a::INTEGRATION_KEY_REJECTED_KIND,"message":"the provider rejected this key"})
     );
     assert_eq!(fs::read(profile.join("connections.json"))?, original);
-    client.request(
-        "POST",
-        key_route,
-        r#"{"key":"fixture-valid-first","label":"First key"}"#,
-    )?;
-    let first = grapt_connections::store::Store::read_snapshot(&profile)?
-        .ok_or("installed connection missing")?;
-    assert_eq!(
-        client.request("GET", "/api/model/default", "")?["data"]["providerID"],
-        "openai"
-    );
-    let input = json!({"id":null,"location":{"directory":root.to_string_lossy().replace('\\', "/")},"model":{"providerID":"openai","id":"gpt-5.6"}});
-    let session = client.request("POST", "/api/session", &input.to_string())?;
-    let id = session["data"]["id"]
-        .as_str()
-        .ok_or("session identity missing")?;
+    Ok(())
+}
+
+fn assert_unapproved_endpoint_refuses(
+    client: &Client,
+    profile: &Path,
+    provider_calls: &AtomicUsize,
+    first: &grapt_connections::store::Connections,
+    key_route: &str,
+    invalid: &str,
+) -> TestResult {
     let calls_before = provider_calls.load(Ordering::SeqCst);
     let mut tampered = first.clone();
     tampered.connections[0].endpoint = Some("https://unapproved.example/v1".into());
-    grapt_connections::store::Store::open(&profile)?.save(&tampered)?;
+    grapt_connections::store::Store::open(profile)?.save(&tampered)?;
     assert_eq!(client.response("POST", key_route, invalid, true)?.0, 400);
     assert_eq!(
         provider_calls.load(Ordering::SeqCst),
@@ -431,19 +511,17 @@ fn fresh_profile_connects_and_replaces_keys_without_restarting_or_losing_a_sessi
         "unapproved status recovered connection staging"
     );
     fs::remove_file(staged)?;
-    grapt_connections::store::Store::open(&profile)?.save(&first)?;
-    client.request(
-        "POST",
-        key_route,
-        r#"{"key":"fixture-valid-replacement","label":"Replacement key"}"#,
-    )?;
-    let replaced = grapt_connections::store::Store::read_snapshot(&profile)?
-        .ok_or("replacement connection missing")?;
-    assert_ne!(
-        first.connections[0].credential_version,
-        replaced.connections[0].credential_version
-    );
-    let credential = "/api/credential/cred_openai";
+    grapt_connections::store::Store::open(profile)?.save(first)?;
+    Ok(())
+}
+
+fn assert_label_only_update(
+    client: &Client,
+    profile: &Path,
+    provider_calls: &AtomicUsize,
+    replaced: &grapt_connections::store::Connections,
+    credential: &str,
+) -> TestResult<grapt_connections::store::Connections> {
     let rename = r#"{"label":"Work API key"}"#;
     let secret_before = fs::read(profile.join(&replaced.connections[0].credential_file))?;
     let calls_before_rename = provider_calls.load(Ordering::SeqCst);
@@ -467,23 +545,23 @@ fn fresh_profile_connects_and_replaces_keys_without_restarting_or_losing_a_sessi
     let mut renamed = replaced.clone();
     renamed.connections[0].label = "Work API key".into();
     assert_eq!(
-        grapt_connections::store::Store::read_snapshot(&profile)?,
+        grapt_connections::store::Store::read_snapshot(profile)?,
         Some(renamed.clone())
     );
-    let resumed = client.request("GET", &format!("/api/session/{id}"), "")?;
-    assert_eq!(resumed["data"]["id"], id);
-    assert_eq!(resumed["data"]["model"], session["data"]["model"]);
-    let (status, refusal) = client.response("POST", key_route, invalid, true)?;
-    assert_eq!(status, 400);
-    assert!(!refusal.to_string().contains("fixture-invalid"));
-    assert_eq!(
-        refusal,
-        json!({"_tag":"InvalidRequestError","kind":grapt_api::u3a::INTEGRATION_KEY_REJECTED_KIND,"message":"the provider rejected this key"})
-    );
-    assert_eq!(
-        grapt_connections::store::Store::read_snapshot(&profile)?,
-        Some(renamed)
-    );
+    Ok(renamed)
+}
+
+fn assert_reconnect_preserves_session(
+    client: &Client,
+    profile: &Path,
+    credential: &str,
+    key_route: &str,
+    id: &str,
+    (first, replaced): (
+        &grapt_connections::store::Connections,
+        &grapt_connections::store::Connections,
+    ),
+) -> TestResult {
     assert_eq!(client.response("DELETE", credential, "", false)?.0, 401);
     assert_eq!(client.response("DELETE", credential, "", true)?.0, 204);
     assert_eq!(client.response("DELETE", credential, "", true)?.0, 204);
@@ -498,7 +576,7 @@ fn fresh_profile_connects_and_replaces_keys_without_restarting_or_losing_a_sessi
         client.request("GET", &format!("/api/session/{id}"), "")?["data"]["id"],
         id
     );
-    assert!(grapt_connections::store::Store::read_snapshot(&profile)?
+    assert!(grapt_connections::store::Store::read_snapshot(profile)?
         .ok_or("metadata absent after removal")?
         .connections
         .is_empty());
@@ -512,13 +590,6 @@ fn fresh_profile_connects_and_replaces_keys_without_restarting_or_losing_a_sessi
         client.request("GET", &format!("/api/session/{id}"), "")?["data"]["id"],
         id
     );
-    assert!(
-        matches!(process.0.try_wait(), Ok(None)),
-        "setup changed server lifetime"
-    );
-    provider_task.join().map_err(|_| "key fixture stopped")??;
-    process.kill_and_reap();
-    fs::remove_dir_all(root)?;
     Ok(())
 }
 

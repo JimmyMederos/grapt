@@ -3,7 +3,6 @@ use super::*;
 use std::os::unix::fs::PermissionsExt;
 
 #[test]
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 fn copied_cli_interrupt_during_browser_launch_cancels_the_borrowed_services_attempt() -> TestResult
 {
     let root = root("cli-browser-cancel");
@@ -48,52 +47,14 @@ fn copied_cli_interrupt_during_browser_launch_cancels_the_borrowed_services_atte
         authentication: base64::engine::general_purpose::STANDARD
             .encode(fs::read(profile.join("basic.credential"))?),
     };
-    let launchers = root.join("launchers");
-    fs::create_dir(&launchers)?;
-    let entered = root.join("browser-entered");
-    let launcher = launchers.join("xdg-open");
-    // The controlled child interrupts its parent from inside browser launch,
-    // before that launch finishes. No scheduling delay selects the window.
-    fs::write(
-        &launcher,
-        br##"#!/usr/bin/python3
-import os, select, signal
-with open(os.environ["GRAPT_TEST_BROWSER_ENTERED"], "x") as entered:
-    entered.write("browser launch entered")
-os.kill(os.getppid(), signal.SIGINT)
-select.select([], [], [], 30)
-"##,
-    )?;
-    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700))?;
-    let path = std::env::join_paths(std::iter::once(launchers).chain(std::env::split_paths(
-        &std::env::var_os("PATH").ok_or("PATH absent")?,
-    )))?;
-    let Progress {
-        mut process,
-        output,
-        reader,
-    } = read_progress(RestartProcess(
-        grapt_service::launcher_environment::command(&binary)
-            .env(
-                grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
-                grapt_login::profile_security::isolate_test_keystore()?,
-            )
-            .args([
-                "login",
-                "chatgpt",
-                "--json",
-                "--id",
-                "work-browser",
-                "--profile",
-            ])
-            .arg(&profile)
-            .env("PATH", path)
-            .env("GRAPT_TEST_BROWSER_ENTERED", &entered)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?,
-    ))?;
+    let (
+        Progress {
+            mut process,
+            output,
+            reader,
+        },
+        entered,
+    ) = launch_browser_interrupt(&root, &binary, &profile)?;
     let pending = pending_line(&output)?;
     assert_eq!(pending["status"], "pending");
     let attempt = pending["attemptID"]
@@ -129,6 +90,69 @@ select.select([], [], [], 30)
         service.0.try_wait()?.is_none(),
         "CLI stopped the borrowed service"
     );
+    assert_cancelled_browser_is_inert(&client, attempt, callback, &issuer, &profile)?;
+    service.kill_and_reap();
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+fn launch_browser_interrupt(
+    root: &Path,
+    binary: &Path,
+    profile: &Path,
+) -> TestResult<(Progress, PathBuf)> {
+    let launchers = root.join("launchers");
+    fs::create_dir(&launchers)?;
+    let entered = root.join("browser-entered");
+    let launcher = launchers.join("xdg-open");
+    // The controlled child interrupts its parent from inside browser launch,
+    // before that launch finishes. No scheduling delay selects the window.
+    fs::write(
+        &launcher,
+        br##"#!/usr/bin/python3
+import os, select, signal
+with open(os.environ["GRAPT_TEST_BROWSER_ENTERED"], "x") as entered:
+    entered.write("browser launch entered")
+os.kill(os.getppid(), signal.SIGINT)
+select.select([], [], [], 30)
+"##,
+    )?;
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700))?;
+    let path = std::env::join_paths(std::iter::once(launchers).chain(std::env::split_paths(
+        &std::env::var_os("PATH").ok_or("PATH absent")?,
+    )))?;
+    let progress = read_progress(RestartProcess(
+        grapt_service::launcher_environment::command(binary)
+            .env(
+                grapt_login::profile_security::TEST_KEYSTORE_VARIABLE,
+                grapt_login::profile_security::isolate_test_keystore()?,
+            )
+            .args([
+                "login",
+                "chatgpt",
+                "--json",
+                "--id",
+                "work-browser",
+                "--profile",
+            ])
+            .arg(profile)
+            .env("PATH", path)
+            .env("GRAPT_TEST_BROWSER_ENTERED", &entered)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?,
+    ))?;
+    Ok((progress, entered))
+}
+
+fn assert_cancelled_browser_is_inert(
+    client: &Client,
+    attempt: &str,
+    callback: SocketAddr,
+    issuer: &TcpListener,
+    profile: &Path,
+) -> TestResult {
     let route = format!("/api/integration/openai/connect/oauth/{attempt}");
     assert_eq!(client.response("GET", &route, "", true)?.0, 400);
     assert_eq!(
@@ -162,7 +186,7 @@ select.select([], [], [], 30)
         matches!(issuer.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
         "cancelled attempt contacted its issuer"
     );
-    assert!(Store::read_snapshot(&profile)?
+    assert!(Store::read_snapshot(profile)?
         .ok_or("connection metadata absent")?
         .connections
         .is_empty());
@@ -170,7 +194,5 @@ select.select([], [], [], 30)
         client.request("GET", "/api/model/default", "")?["data"],
         Value::Null
     );
-    service.kill_and_reap();
-    fs::remove_dir_all(root)?;
     Ok(())
 }

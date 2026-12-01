@@ -282,7 +282,6 @@ fn runtime_manifest(
     Ok(path)
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn write_service(root: &Path) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
     // The explicit plugin is user-owned; the separate .grapt declaration
     // below remains project-owned and must still be blocked.
@@ -328,6 +327,10 @@ fn write_service(root: &Path) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
             project_plugin.to_string_lossy().replace('\\', "\\\\")
         ),
     )?;
+    write_explicit_plugin(root)
+}
+
+fn write_explicit_plugin(root: &Path) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
     let plugin_output = root.join("plugin-output");
     fs::create_dir_all(&plugin_output)?;
     let cleanup = plugin_output.join("plugin-cleanup.txt");
@@ -596,8 +599,6 @@ fn failure(
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn explicit_plugin_registers_and_project_code_is_blocked_then_cleanup_runs(
 ) -> Result<(), Box<dyn Error>> {
     let scratch = Scratch::new("active")?;
@@ -632,6 +633,34 @@ fn explicit_plugin_registers_and_project_code_is_blocked_then_cleanup_runs(
                 .as_str()
                 .is_some_and(|reason| reason.contains("launch-explicit"))
     }));
+    assert_plugin_agent_and_command(&mut product, address)?;
+    assert_plugin_catalog_effects(&mut product, address)?;
+    let refusals: Vec<String> = product.step("read plugin-event.json", |_| {
+        fs::read(scratch.0.join("plugin-output").join("plugin-event.json"))
+            .map_err(|error| -> Box<dyn Error> { error.into() })
+            .and_then(|bytes| serde_json::from_slice(&bytes).map_err(Into::into))
+    })?;
+    assert_eq!(refusals.len(), 3);
+    assert!(
+        refusals
+            .iter()
+            .all(|refusal| refusal.contains("requires an active plugin call")),
+        "setup-time Session or event authority was not refused for the right reason: {refusals:?}"
+    );
+    product.stop()?;
+    assert!(
+        cleanup.is_file(),
+        "plugin cleanup is absent after clean product shutdown"
+    );
+    assert_eq!(fs::read_to_string(cleanup)?, "cleaned");
+    product.settle()?;
+    Ok(())
+}
+
+fn assert_plugin_agent_and_command(
+    product: &mut Product,
+    address: SocketAddr,
+) -> Result<(), Box<dyn Error>> {
     let (agent_status, agents) =
         product.step("request /api/agent", |_| request(address, "/api/agent"))?;
     assert_eq!(agent_status, 200, "agent request failed: {agents}");
@@ -660,6 +689,13 @@ fn explicit_plugin_registers_and_project_code_is_blocked_then_cleanup_runs(
                 && row["source"] == "Grapt built-in"
                 && row["command"]["description"] == "guided AGENTS.md setup")
         ));
+    Ok(())
+}
+
+fn assert_plugin_catalog_effects(
+    product: &mut Product,
+    address: SocketAddr,
+) -> Result<(), Box<dyn Error>> {
     let (provider_status, providers) = product.step("request /api/provider", |_| {
         request(address, "/api/provider")
     })?;
@@ -711,25 +747,6 @@ fn explicit_plugin_registers_and_project_code_is_blocked_then_cleanup_runs(
     assert!(skills["data"].as_array().is_some_and(|rows| rows
         .iter()
         .any(|skill| skill["id"] == "plugin-skill" && skill["name"] == "Plugin Skill")));
-    let refusals: Vec<String> = product.step("read plugin-event.json", |_| {
-        fs::read(scratch.0.join("plugin-output").join("plugin-event.json"))
-            .map_err(|error| -> Box<dyn Error> { error.into() })
-            .and_then(|bytes| serde_json::from_slice(&bytes).map_err(Into::into))
-    })?;
-    assert_eq!(refusals.len(), 3);
-    assert!(
-        refusals
-            .iter()
-            .all(|refusal| refusal.contains("requires an active plugin call")),
-        "setup-time Session or event authority was not refused for the right reason: {refusals:?}"
-    );
-    product.stop()?;
-    assert!(
-        cleanup.is_file(),
-        "plugin cleanup is absent after clean product shutdown"
-    );
-    assert_eq!(fs::read_to_string(cleanup)?, "cleaned");
-    product.settle()?;
     Ok(())
 }
 
