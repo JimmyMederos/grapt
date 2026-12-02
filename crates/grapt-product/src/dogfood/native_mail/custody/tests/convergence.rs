@@ -25,7 +25,7 @@ fn second_context(
         "second native session",
     )?;
     let session = {
-        let mut inbox = first.inbox.lock().map_err(|_| "inbox")?;
+        let mut inbox = first.test_inbox()?.lock().map_err(|_| "inbox")?;
         let session =
             grapt_session::create_session(inbox.store_mut(), &authorities, &seed, &mut [])?.session;
         InstructionService::put_entry(
@@ -42,14 +42,16 @@ fn second_context(
         .lock()
         .map_err(|_| "capability")?
         .put(session.clone(), "fixture-secret")?;
-    NativeMailContext::new(
+    let inbox = first.test_inbox()?.clone();
+    Ok(NativeMailContext::new(
         session,
-        first.inbox.clone(),
+        grapt_inbox::InboxGateway::shared(inbox.clone()),
         first.custody.clone(),
         Arc::new(SecondIds),
         Arc::new(Clock),
     )
-    .map_err(|e| e.to_string().into())
+    .map_err(|e| e.to_string())?
+    .with_test_inbox(inbox))
 }
 
 async fn reply(socket: &mut TcpStream, value: Value) -> TestResult {
@@ -401,7 +403,7 @@ async fn delayed_pair(
                     .map_err(|error| error.to_string())?
                     .ok_or("scope")?
                     .scope;
-                let inbox = held.inbox.lock().map_err(|_| "inbox")?;
+                let inbox = held.test_inbox()?.lock().map_err(|_| "inbox")?;
                 let page = inbox.store().read_remote_mailbox(
                     &scope,
                     grapt_types::MailboxCursor::START,
@@ -584,7 +586,7 @@ async fn delayed_pair(
             .map_err(|e| e.to_string())?
             .ok_or("scope")?
             .scope;
-        let inbox = context.inbox.lock().map_err(|_| "inbox")?;
+        let inbox = context.test_inbox()?.lock().map_err(|_| "inbox")?;
         let page = inbox.store().read_remote_mailbox(
             &scope,
             grapt_types::MailboxCursor::START,

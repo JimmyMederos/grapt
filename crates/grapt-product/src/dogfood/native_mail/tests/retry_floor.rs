@@ -89,7 +89,7 @@ async fn review_authenticated_rebind_restores_the_floor_retry_allowance() -> Tes
 }
 
 fn identity(context: &NativeMailContext, raw: &str) -> TestResult {
-    let mut inbox = context.inbox.lock().map_err(|_| "inbox")?;
+    let mut inbox = context.test_inbox()?.lock().map_err(|_| "inbox")?;
     InstructionService::put_entry(
         inbox.store_mut(),
         &context.session,

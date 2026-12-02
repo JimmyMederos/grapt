@@ -117,7 +117,7 @@ async fn product_retries_preparation_after_confirmed_native_close_and_succeeds()
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     context.use_test_port(NonZeroU16::new(listener.local_addr()?.port()).ok_or("port")?);
     let mut source = source(
-        context.inbox.clone(),
+        context.test_inbox()?.clone(),
         context.session.clone(),
         NativeMailPlan::private(context),
     )?;

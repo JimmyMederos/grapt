@@ -583,7 +583,7 @@ impl ServerApplication {
                         )
                         .await;
                     if let Some(fence) = &native_wake {
-                        fence.settle(&application, None).await;
+                        fence.settle(None).await;
                     }
                 }
             }),
@@ -630,25 +630,25 @@ impl ServerApplication {
         };
         let Some(reservation) = wake else {
             started.settle_queued("Native inbox execution custody is unavailable.".into());
-            fence.settle(self, None).await;
+            fence.settle(None).await;
             return None;
         };
         let acquired = match reservation.enter(started, receiver).await {
             Ok(Some(guard)) => guard,
             Ok(None) => {
                 started.settle(Ok(()));
-                fence.settle(self, None).await;
+                fence.settle(None).await;
                 return None;
             }
             Err(reason) => {
                 started.settle_queued(reason);
-                fence.settle(self, None).await;
+                fence.settle(None).await;
                 return None;
             }
         };
         if let Err(refusal) = fence.validate_after_wait().await {
             started.settle_queued(refusal.to_string());
-            fence.settle(self, Some(refusal)).await;
+            fence.settle(Some(refusal)).await;
             return None;
         }
         Some(Some(super::wake_custody::WakeCustody::Acquired(acquired)))

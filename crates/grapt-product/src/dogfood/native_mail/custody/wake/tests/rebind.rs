@@ -191,7 +191,7 @@ async fn unbound_preparation(
             // consumer must receive no batch and cannot request a wake.
             assert!(matches!(plan.take_batch(), Ok(None)));
             assert!(!native
-                .inbox
+                .test_inbox
                 .lock()
                 .map_err(|_| "inbox")?
                 .native_mail_wakes_available(session)?);

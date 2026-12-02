@@ -9,7 +9,7 @@ pub(super) mod linked;
 mod rebind;
 mod recovery;
 use grapt_api::u3a::{MailAttentionInfo, MailPendingCount};
-use grapt_inbox::Inbox;
+use grapt_inbox::{Inbox, InboxGateway, LentInbox};
 use grapt_instruction::InstructionService;
 use grapt_mail_transport::operation::{ConnectionFailure, OperationCause, WriteEffect};
 use grapt_runtime::mailbox::remote::credential::{
@@ -28,6 +28,33 @@ use std::{
     num::NonZeroU16,
     sync::{Arc, Mutex},
 };
+
+/// One finite read in the inbox's exclusive turn, where the service already
+/// serializes this work. It never waits for a pooled WAL reader, so reader
+/// saturation cannot stall or refuse it. An unavailable inbox answers
+/// `unavailable`, never an empty read.
+fn read<R, X>(
+    gateway: &InboxGateway,
+    unavailable: X,
+    read: impl for<'s> FnOnce(&mut LentInbox<'s>) -> Result<R, X> + Send + 'static,
+) -> Result<R, X>
+where
+    R: Send + 'static,
+    X: Send + 'static,
+{
+    super::read_projection::blocking(|| gateway.exclusive_blocking(read))
+        .unwrap_or_else(|_| Err(unavailable))
+}
+
+fn placement(gateway: &InboxGateway, session: &SessionId) -> Result<grapt_types::LocationRef, E> {
+    let session = session.clone();
+    read(gateway, E::Binding, move |inbox| {
+        grapt_session::SessionStore::over(inbox.store())
+            .record(&session)
+            .map(|record| record.placement)
+            .map_err(|_| E::Binding)
+    })
+}
 
 struct Binding {
     raw: String,
@@ -55,7 +82,10 @@ fn render_positions(positions: &[grapt_mail_transport::identity::ExclusiveSource
 
 #[expect(clippy::struct_excessive_bools, reason = "legacy")]
 pub(super) struct NativeMailContext {
-    inbox: Arc<Mutex<Inbox>>,
+    gateway: InboxGateway,
+    /// The shared inbox behind `gateway`, so fixtures can seed it directly.
+    #[cfg(test)]
+    test_inbox: Option<Arc<Mutex<Inbox>>>,
     custody: Arc<Mutex<SessionCapabilities>>,
     session: SessionId,
     ids: Arc<dyn IdAuthority + Send + Sync>,
@@ -127,6 +157,19 @@ impl NativeMailContext {
     }
 
     #[cfg(test)]
+    fn with_test_inbox(mut self, inbox: Arc<Mutex<Inbox>>) -> Self {
+        self.test_inbox = Some(inbox);
+        self
+    }
+
+    #[cfg(test)]
+    fn test_inbox(&self) -> Result<&Arc<Mutex<Inbox>>, String> {
+        self.test_inbox
+            .as_ref()
+            .ok_or_else(|| "missing native mail test inbox".to_owned())
+    }
+
+    #[cfg(test)]
     fn use_test_port(&mut self, port: NonZeroU16) {
         self.service_root = None;
         self.port = Ok(port);
@@ -134,18 +177,16 @@ impl NativeMailContext {
 
     pub(super) fn new(
         session: SessionId,
-        inbox: Arc<Mutex<Inbox>>,
+        gateway: InboxGateway,
         custody: Arc<Mutex<SessionCapabilities>>,
         ids: Arc<dyn IdAuthority + Send + Sync>,
         clock: Arc<dyn grapt_types::ClockAuthority + Send + Sync>,
     ) -> Result<Self, E> {
-        let location =
-            grapt_session::SessionStore::over(inbox.lock().map_err(|_| E::Binding)?.store())
-                .record(&session)
-                .map_err(|_| E::Binding)?
-                .placement;
+        let location = placement(&gateway, &session)?;
         Ok(Self {
-            inbox,
+            gateway,
+            #[cfg(test)]
+            test_inbox: None,
             custody,
             session,
             ids,
@@ -181,9 +222,10 @@ impl NativeMailContext {
     }
 
     fn current_binding(&self) -> Result<Option<Binding>, E> {
-        let inbox = self.inbox.lock().map_err(|_| E::Binding)?;
-        let entries =
-            InstructionService::entries(inbox.store(), &self.session).map_err(|_| E::Binding)?;
+        let session = self.session.clone();
+        let entries = read(&self.gateway, E::Binding, move |inbox| {
+            InstructionService::entries(inbox.store(), &session).map_err(|_| E::Binding)
+        })?;
         let Some(entry) = entries
             .into_iter()
             .find(|e| e.key.as_str() == "stateengine-identity")
@@ -235,6 +277,16 @@ impl NativeMailContext {
         }))
     }
 
+    /// Whether this Session's native wakes are neither held nor revoked.
+    fn native_mail_wakes_available(&self) -> Result<bool, E> {
+        let session = self.session.clone();
+        read(&self.gateway, E::Binding, move |inbox| {
+            inbox
+                .native_mail_wakes_available(&session)
+                .map_err(|_| E::Binding)
+        })
+    }
+
     fn require_current(&self) -> Result<(), E> {
         match (&self.binding, self.current_binding()?) {
             (None, None) => Ok(()),
@@ -264,11 +316,7 @@ impl NativeMailContext {
     async fn converge(&mut self) -> Result<bool, E> {
         self.recovery_action = None;
         self.slow_retry = false;
-        self.location =
-            grapt_session::SessionStore::over(self.inbox.lock().map_err(|_| E::Binding)?.store())
-                .record(&self.session)
-                .map_err(|_| E::Binding)?
-                .placement;
+        self.location = placement(&self.gateway, &self.session)?;
         if self.owns_runtime() {
             self.require_current()?;
         } else {
@@ -290,7 +338,7 @@ impl NativeMailContext {
             // Session's selected file only when creating its new transport.
             let selected = match &self.service_root {
                 Some(service) => endpoint::read(
-                    &self.inbox,
+                    &self.gateway,
                     &self.session,
                     std::path::Path::new(self.location.directory()),
                     service,
@@ -312,14 +360,14 @@ impl NativeMailContext {
                     progress::MailTransportVersion::V1 => http_mailbox(
                         port,
                         binding.capability.clone(),
-                        grapt_inbox::InboxGateway::shared(self.inbox.clone()),
+                        self.gateway.clone(),
                         binding.scope.clone(),
                         client,
                     ),
                     progress::MailTransportVersion::V2 => http_mailbox_v2(
                         port,
                         binding.capability.clone(),
-                        grapt_inbox::InboxGateway::shared(self.inbox.clone()),
+                        self.gateway.clone(),
                         binding.scope.clone(),
                         client,
                         self.clock.clone(),
@@ -370,17 +418,19 @@ impl NativeMailContext {
         }
         self.require_current()?;
         let binding = self.binding.as_ref().ok_or(E::Binding)?;
-        let inbox = self.inbox.lock().map_err(|_| E::Binding)?;
-        let page = inbox
-            .store()
-            .read_remote_mailbox_for_binding_rows(
-                &binding.scope,
-                grapt_types::MailboxCursor::START,
-                64,
-                1048576,
-                grapt_store::HistoryRows::Scan,
-            )
-            .map_err(|_| E::Transport)?;
+        let scope = binding.scope.clone();
+        let page = read(&self.gateway, E::Transport, move |inbox| {
+            inbox
+                .store()
+                .read_remote_mailbox_for_binding_rows(
+                    &scope,
+                    grapt_types::MailboxCursor::START,
+                    64,
+                    1048576,
+                    grapt_store::HistoryRows::Scan,
+                )
+                .map_err(|_| E::Transport)
+        })?;
         let count = u8::try_from(page.records.iter().filter(|r| r.actionable()).count())
             .map_err(|_| E::Contract)?;
         Ok(MailAttentionInfo::Ready {

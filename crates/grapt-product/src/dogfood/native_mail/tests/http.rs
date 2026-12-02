@@ -355,7 +355,7 @@ async fn plan_tail(family: ProtocolFamily, lifecycle: Lifecycle) -> TestResult {
     };
     let mut mail = context(Some(raw), true)?;
     mail.use_test_port(NonZeroU16::new(listener.local_addr()?.port()).ok_or("port")?);
-    let inbox = mail.inbox.clone();
+    let inbox = mail.test_inbox()?.clone();
     let scope = mail
         .current_binding()
         .map_err(|e| e.to_string())?

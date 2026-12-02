@@ -25,7 +25,7 @@ fn admitted(
         archive: SourceArchiveDisposition::Active,
         attention,
     };
-    let mut inbox = context.inbox.lock().map_err(|_| "inbox")?;
+    let mut inbox = context.test_inbox()?.lock().map_err(|_| "inbox")?;
     let ack = inbox
         .store_mut()
         .admit_remote_mailbox(&input.scope, &input)?
@@ -75,7 +75,7 @@ fn native_attention_counts_mixed_origins_without_crossing_recipient_authority() 
         }
     );
     context
-        .inbox
+        .test_inbox()?
         .lock()
         .map_err(|_| "inbox")?
         .store_mut()

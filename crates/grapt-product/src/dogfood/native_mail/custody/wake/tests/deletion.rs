@@ -72,7 +72,7 @@ async fn seat03_deletion_between_planning_and_claim_commit_preserves_source_work
             "Session deletion did not commit"
         );
         assert!(
-            NativeMailOwners::commit_wake(&application, &context, &capability, &claim, &input)
+            NativeMailOwners::commit_wake(&application, &context, &capability, claim, &input)
                 .is_err(),
             "deleted Session accepted a new native input"
         );
