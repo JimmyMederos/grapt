@@ -30,7 +30,7 @@ impl LiveExecutor {
             let Some(mut wake) = wake.enter(&session, &started, shutdown).await? else {
                 return Ok(None);
             };
-            let gateway = InboxGateway::shared(Arc::clone(&self.inbox));
+            let gateway = self.location.access.gateway();
             if task_application::already_promoted(&gateway, &session, &input).await? {
                 return Ok(None);
             }
@@ -48,7 +48,7 @@ impl LiveExecutor {
             .await?;
             let workspace = wake.bind_workspace(&self.wake_slots, &checked.tool_root)?;
             let registry_key = super::super::session_config::registry_key(
-                &self.inbox,
+                &self.location.shared_inbox,
                 &session,
                 checked.record.placement.directory(),
             )?;
@@ -154,7 +154,6 @@ impl LiveExecutor {
             }
             let result = woke.map_err(|error| ExecutionRefusal::Run(error.to_string()));
             self.report_dispatch_samples();
-            self.location.persist_calibration(&session);
             let was_interrupted = self.interrupted.take(&session) || scoped_interrupted;
             #[cfg(feature = "handover-crash-fixture")]
             if was_interrupted {
@@ -165,7 +164,20 @@ impl LiveExecutor {
                 // A waiting admission may already be acknowledged. If preparing
                 // its chain fails, record the execution that tried and failed;
                 // this does not assert that an LLM Step or provider call existed.
-                if self
+                // Only the Session's writer records it: a start refused with
+                // the election leaves the writer, and the record, to its owner.
+                // Ownership is read from the store, and an unreadable answer
+                // refuses: a cached token another owner fenced is not ownership.
+                let refusal =
+                    failed_start_refusal(self.location.access.holds_writer(&session).await);
+                if let Some(reason) = refusal {
+                    self.hub.invalidate_session_because(
+                        &session,
+                        &format!(
+                            "session {session}: {reason}, so its failed start was not recorded here"
+                        ),
+                    );
+                } else if self
                     .observe_execution(&session, &execution, None, &failure)
                     .is_ok()
                 {
@@ -205,6 +217,8 @@ impl LiveExecutor {
             }
             drop(settle_span);
             self.report_tail_samples();
+            // Advisory: the calibration write follows the terminal, never delays it.
+            self.location.persist_calibration(&session);
             // This observer follows settlement even when preparation or the provider failed.
             // Its failure cannot turn an already completed child into a retry.
             if let Ok(Some(hooks)) = child_hooks {
@@ -240,5 +254,15 @@ impl LiveExecutor {
                 running.await
             }
         }
+    }
+}
+
+/// Why a failed start may not be recorded here, given whether this instance
+/// is confirmed as the Session's writer: anything short of a durable yes refuses.
+pub(super) fn failed_start_refusal(owned: Result<bool, String>) -> Option<String> {
+    match owned {
+        Ok(true) => None,
+        Ok(false) => Some("another writer holds this Session".to_owned()),
+        Err(error) => Some(format!("its writer could not be confirmed ({error})")),
     }
 }

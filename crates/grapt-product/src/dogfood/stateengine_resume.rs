@@ -54,8 +54,8 @@ pub(super) use grapt_session::execution::ContinuityFailure as ContinuityUnavaila
 
 /// The committed binding marks a Session that cannot admit a provider call
 /// before StateEngine continuity. Configuration alone grants no such role.
-pub(super) fn is_required(
-    inbox: &Inbox,
+pub(super) fn is_required<S: grapt_inbox::ExposedStore>(
+    inbox: &Inbox<S>,
     session: &SessionId,
 ) -> Result<bool, ContinuityUnavailable> {
     let entries = InstructionService::entries(inbox.store(), session)

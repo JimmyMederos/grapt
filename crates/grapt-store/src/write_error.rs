@@ -281,6 +281,14 @@ pub enum WriteError {
     McpCredentialCorrupt,
     #[error("MCP credential revision exhausted")]
     McpCredentialExhausted,
+    /// An election joined to other work could not name the savepoint that
+    /// witnesses its transaction; nothing ran.
+    #[error("could not name the election's savepoint witness: {0}")]
+    ElectionWitness(getrandom::Error),
+    /// The work joined to an election ended its transaction while it ran:
+    /// what the election and the work committed is unknown. Read the store.
+    #[error("the election's transaction ended while its joined work ran; its outcome is unknown")]
+    ElectionOutcomeUnknown,
 }
 
 impl WriteError {

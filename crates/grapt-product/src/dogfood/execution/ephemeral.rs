@@ -51,7 +51,7 @@ impl LiveLocation {
         if record.parent.is_some() {
             return Err("ephemeral sessions do not support existing or child sessions".into());
         }
-        let gateway = InboxGateway::shared(Arc::clone(&self.inbox));
+        let gateway = self.access.gateway();
         let identity = session.clone();
         let bound = gateway
             .exclusive_blocking(move |inbox| {

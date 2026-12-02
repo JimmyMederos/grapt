@@ -3,10 +3,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use grapt_provider::{AttemptFragment, StreamValidator};
-use grapt_runtime::{AttemptPlan, HistoryGeneration, SessionPorts};
-use grapt_types::{
-    ClockAuthority, DeterministicAuthorities, IdAuthority, PhysicalAttemptId, SessionId, StepNumber,
-};
+use grapt_runtime::{AttemptPlan, HistoryGeneration};
+use grapt_types::{ClockAuthority, IdAuthority, PhysicalAttemptId, SessionId, StepNumber};
 
 use super::{LiveExecutor, ProductPlan, MAX_TRANSIENT_GENERATION_BYTES};
 use crate::dogfood::execution_types::TransientContext;
@@ -32,23 +30,12 @@ impl LiveExecutor {
             }
             self.refresh_published_tools(&session).await;
         }
-        let (record, policy) = {
-            let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-            let record =
-                SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
-                    .get(&session)
-                    .map_err(|error| error.to_string())?;
-            let policy = super::super::permission_preset::effective(
-                &self.location.service_root,
-                &record,
-                |id| {
-                    SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
-                        .get(id)
-                        .map_err(|error| error.to_string())
-                },
-            )?;
-            (record, policy)
-        };
+        let record = self.location.access.record(&session).await?;
+        let policy = super::super::permission_preset::effective(
+            &self.location.service_root,
+            &record,
+            |id| self.location.access.record_blocking(id),
+        )?;
         let providers = self.location.provider_snapshot()?;
         let selected = record.model.clone().unwrap_or_else(|| {
             serde_json::json!({
@@ -66,7 +53,7 @@ impl LiveExecutor {
             StepNumber::new(1).ok_or_else(|| "transient Step identity is invalid".to_owned())?;
         let cache = super::super::cache_scope::session_cache_key(
             &self.location.service_root,
-            &self.location.inbox,
+            &self.location.shared_inbox,
             &session,
             &record.project,
             &first_target,
@@ -122,7 +109,7 @@ impl LiveExecutor {
                 )
                 .with_instructions(super::super::instructions::EffectiveInstructions {
                     roots,
-                    gateway: grapt_inbox::InboxGateway::shared(Arc::clone(&self.inbox)),
+                    gateway: self.location.access.gateway(),
                     session: session.clone(),
                     ids: Arc::clone(&self.ids) as Arc<dyn IdAuthority + Send + Sync>,
                     clock: Arc::clone(&self.clock) as Arc<dyn ClockAuthority + Send + Sync>,

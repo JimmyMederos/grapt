@@ -37,6 +37,7 @@ mod writer;
 mod tests;
 
 pub use checkpoint::CheckpointStats;
+pub(crate) use job::savepoint_name;
 pub use job::{exclusive_on, project_read_only, write_on};
 use job::{Exclusive, ExclusiveReply, Job, Write};
 pub use read::PooledReads;

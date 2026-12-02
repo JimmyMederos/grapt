@@ -13,7 +13,7 @@ use grapt_session::notice::Unavailable;
 use grapt_types::SessionId;
 
 use super::super::{connections, mcp, session_config, tools};
-use super::{registry_location, DeterministicAuthorities, LiveExecutor, SessionPorts};
+use super::{registry_location, LiveExecutor};
 
 /// The notice prefixes before a source refusal; each fits
 /// catalog_config::NOTICE_PREFIX_BYTES, so the refusal is never cut.
@@ -83,11 +83,13 @@ impl LiveExecutor {
                 .err()
                 .map(|reason| vec![Unavailable::new("ephemeral integrations", &reason)]);
         }
+        let owner = session.clone();
         let revision = self
-            .inbox
-            .lock()
-            .ok()
-            .and_then(|inbox| session_config::revision(&inbox, session).ok());
+            .location
+            .access
+            .read(move |inbox| session_config::revision(inbox, &owner))
+            .await
+            .ok();
         let Some(revision) = revision else {
             return Some(vec![Unavailable::new(
                 "MCP configuration",
@@ -113,9 +115,10 @@ impl LiveExecutor {
             sources.extend(plugins);
             sources
         });
-        let accepted = session_config::publish_current(&self.inbox, session, revision, || {
-            self.published.set(session, Arc::new(published))
-        });
+        let accepted =
+            session_config::publish_current(&self.location.shared_inbox, session, revision, || {
+                self.published.set(session, Arc::new(published))
+            });
         if let Err(reason) = accepted {
             return Some(vec![Unavailable::new("MCP configuration", &reason)]);
         }
@@ -144,6 +147,22 @@ impl LiveExecutor {
                 )
             }
         };
+        let Ok(record) = self.location.access.record(session).await else {
+            return (
+                mcp::PublishedTools {
+                    refresh_failed: true,
+                    ..Default::default()
+                },
+                None,
+            );
+        };
+        let continuity = continuity_pairing(
+            &self.location.access,
+            Arc::clone(&self.location.session_capabilities),
+            session,
+            revision,
+        )
+        .await;
         let (
             location,
             directory,
@@ -154,29 +173,7 @@ impl LiveExecutor {
             required_continuity,
             producer,
         ) = {
-            let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-            let Ok(record) =
-                SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
-                    .get(session)
-            else {
-                return (
-                    mcp::PublishedTools {
-                        refresh_failed: true,
-                        ..Default::default()
-                    },
-                    None,
-                );
-            };
-            let required_continuity = self.inbox.lock().ok().and_then(|inbox| {
-                if session_config::revision(&inbox, session).ok() != Some(revision) {
-                    return None;
-                }
-                let required =
-                    super::super::stateengine_resume::is_required(&inbox, session).ok()?;
-                let custody = self.location.session_capabilities.lock().ok()?;
-                Some((required, custody.producer_bindings.get(session).cloned()))
-            });
-            let Some((required_continuity, producer)) = required_continuity else {
+            let Some((required_continuity, producer)) = continuity else {
                 return (
                     mcp::PublishedTools {
                         refresh_failed: true,
@@ -188,8 +185,8 @@ impl LiveExecutor {
             let directory = registry_location(&record.placement);
             // A source that cannot be read refuses, as every other reader
             // does: publishing nothing silently looked like no MCP at all.
-            let sources = session_config::sources(
-                &self.inbox,
+            let sources = session_config::sources_via_gateway(
+                &self.location.access.gateway(),
                 session,
                 &self.location.service_root,
                 Path::new(&directory),
@@ -450,4 +447,38 @@ mod prefix_tests {
             );
         }
     }
+}
+
+/// Whether the Session requires continuity, with its live producer token,
+/// read in ONE writer job. Provisioning replaces the identity binding and the
+/// token together while it holds the writer, so the pair is never an old
+/// requirement with a new token, whether or not a config path is selected.
+/// `None` when the config moved since `revision` or either half is unreadable.
+pub(super) async fn continuity_pairing(
+    access: &super::InboxAccess,
+    custody: Arc<std::sync::Mutex<super::super::session_capabilities::SessionCapabilities>>,
+    session: &SessionId,
+    revision: Option<u64>,
+) -> Option<(bool, Option<Arc<std::sync::atomic::AtomicBool>>)> {
+    let session = session.clone();
+    access
+        .read(move |inbox| {
+            if session_config::revision(inbox, &session)? != revision {
+                return Ok(None);
+            }
+            let Ok(required) = super::super::stateengine_resume::is_required(inbox, &session)
+            else {
+                return Ok(None);
+            };
+            let custody = custody
+                .lock()
+                .map_err(|_| "capability custody is poisoned".to_owned())?;
+            Ok(Some((
+                required,
+                custody.producer_bindings.get(&session).cloned(),
+            )))
+        })
+        .await
+        .ok()
+        .flatten()
 }

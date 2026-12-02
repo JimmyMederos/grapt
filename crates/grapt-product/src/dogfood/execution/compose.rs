@@ -157,8 +157,9 @@ impl LiveExecutor {
                 &session_capabilities,
             );
         }
+        // One gateway for the executor, so every route shares its read bound.
+        let gateway = InboxGateway::shared(Arc::clone(&inbox));
         if ephemeral {
-            let gateway = InboxGateway::shared(Arc::clone(&inbox));
             Self::require_memory_inbox(&gateway).map_err(ExecutionRefusal::Compose)?;
         }
         let receipt_bytes = NonZeroU32::new(crate::dogfood::execution_types::ATTEMPT_RECEIPT_BYTES)
@@ -207,15 +208,10 @@ impl LiveExecutor {
             )
         };
         let timing: Arc<dyn grapt_types::timing::TimingObserver> = timing;
-        match inbox.lock() {
-            Ok(mut inbox) => inbox
-                .store_mut()
-                .install_timing_observer(Arc::clone(&timing)),
-            Err(poisoned) => poisoned
-                .into_inner()
-                .store_mut()
-                .install_timing_observer(Arc::clone(&timing)),
-        }
+        let observer = Arc::clone(&timing);
+        gateway
+            .exclusive_blocking(move |inbox| inbox.store_mut().install_timing_observer(observer))
+            .map_err(|error| ExecutionRefusal::Compose(error.to_string()))?;
         let runtime_clock = Arc::new(RuntimeClock(Arc::clone(&clock)));
         let targets = Arc::new(targets);
         let providers = super::provider_generation::Publication::new(
@@ -246,7 +242,8 @@ impl LiveExecutor {
             session_ends: Arc::default(),
             service_root: service_root.to_path_buf(),
             providers,
-            inbox: Arc::clone(&inbox),
+            access: InboxAccess::new(gateway.clone(), Arc::clone(&clock), Arc::clone(&ids)),
+            shared_inbox: inbox,
             ids: Arc::clone(&ids),
             clock: Arc::clone(&clock),
             runtime_clock,
@@ -266,7 +263,7 @@ impl LiveExecutor {
                 super::super::tools::shadow::Ledger::open(service_root, &*ids)
             }),
             terminals: Arc::new(super::super::tools::TerminalRegistry::with_history(
-                grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+                gateway.clone(),
                 Arc::clone(&ids),
                 Arc::clone(&clock),
             )),
@@ -282,7 +279,7 @@ impl LiveExecutor {
         });
         let policy = step_policy().map_err(ExecutionRefusal::Compose)?;
         let application = RuntimeApplication::new_authority_adapted(
-            grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+            gateway,
             Arc::new(OneLocation(Arc::clone(&location))),
             Arc::new(RuntimeEventIds(Arc::clone(&ids))),
             Arc::new(RuntimeClock(Arc::clone(&clock))),
@@ -306,7 +303,6 @@ impl LiveExecutor {
                 principals: Arc::clone(&principals),
             })),
             artifacts,
-            inbox,
             ids,
             clock,
             hub,

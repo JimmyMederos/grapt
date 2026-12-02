@@ -16,18 +16,19 @@ use grapt_provider::{AttemptFragment, AttemptOpener, CodexDeadlines, CodexLimits
 use grapt_runtime::{
     AttemptPlan, Clock, CommittedFactSink, DurableAttemptOwner, DurableFact, EventIds,
     HistoryCursor, HistoryGeneration, LocationError, LocationRuntime, LocationServiceMap,
-    Promotion, ProviderAttemptSource, RuntimeApplication, SessionCoordinator, SessionPorts,
-    StepChain, StepPolicy, WakeOutcome,
+    Promotion, ProviderAttemptSource, RuntimeApplication, SessionCoordinator, StepChain,
+    StepPolicy, WakeOutcome,
 };
 use grapt_store::{AttemptRecordCeiling, OsRandomIds, SystemClock};
 use grapt_types::{
-    AgentId, ClockAuthority, ContentKind, DeterministicAuthorities, EventId, ExecutionId,
-    IdAuthority, LocationId, MessageId, PhysicalAttemptId, ProviderId, ResolvedModelTarget,
-    SessionId, StepNumber,
+    AgentId, ClockAuthority, ContentKind, EventId, ExecutionId, IdAuthority, LocationId, MessageId,
+    PhysicalAttemptId, ProviderId, ResolvedModelTarget, SessionId, StepNumber,
 };
 
 #[cfg(test)]
-use grapt_types::{ToolCallId, ToolTerminalOutcome};
+use grapt_runtime::SessionPorts;
+#[cfg(test)]
+use grapt_types::{DeterministicAuthorities, ToolCallId, ToolTerminalOutcome};
 
 use super::context_trim_notice::TrimFeedback;
 use super::continuation::DurableContinuation;
@@ -50,9 +51,15 @@ mod durable_history;
 mod ephemeral;
 pub(super) mod failure_notice;
 mod hook_events;
+mod inbox_access;
+#[cfg(test)]
+mod inbox_access_tests;
+use inbox_access::InboxAccess;
 mod interrupt_truth;
 mod live_sink;
 mod location;
+#[cfg(test)]
+mod observation_start_tests;
 mod observations;
 #[cfg(test)]
 mod open_chain_tests;
@@ -116,7 +123,7 @@ struct LiveBlock {
 struct LiveSink {
     artifacts: Arc<FilesystemArtifactStore>,
     tools: BTreeMap<grapt_types::ToolCallId, bool>,
-    inbox: Arc<Mutex<Inbox>>,
+    access: InboxAccess,
     hub: Arc<DogfoodEventHub>,
     ids: Arc<OsRandomIds>,
     clock: Arc<SystemClock>,
@@ -160,7 +167,11 @@ struct LiveLocation {
     session_ends: Arc<super::hooks::session_end::SessionEnds>,
     service_root: PathBuf,
     providers: provider_generation::Publication,
-    inbox: Arc<Mutex<Inbox>>,
+    access: InboxAccess,
+    /// Handed only to the configuration, cache-scope, tool-runner and error
+    /// readers outside execution that still take the shared inbox. Execution
+    /// itself reaches the store through `access`.
+    shared_inbox: Arc<Mutex<Inbox>>,
     ids: Arc<OsRandomIds>,
     clock: Arc<SystemClock>,
     runtime_clock: Arc<RuntimeClock>,
@@ -203,11 +214,7 @@ impl LocationRuntime for LiveLocation {
 
     fn input_step_limit(&self, session: &SessionId) -> Result<Option<NonZeroU32>, LocationError> {
         let read = || -> Result<Option<NonZeroU32>, String> {
-            let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-            let record =
-                SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
-                    .get(session)
-                    .map_err(|error| error.to_string())?;
+            let record = self.access.record_blocking(session)?;
             let agents = super::agent_definitions::Catalog::read(
                 &self.service_root,
                 Path::new(record.placement.directory()),
@@ -285,12 +292,7 @@ impl LocationRuntime for LiveLocation {
                 ),
             },
         ));
-        let child = {
-            let inbox = self.inbox.lock().unwrap_or_else(|error| error.into_inner());
-            grapt_subagent::SubagentService::child_context_on(inbox.store(), session)
-                .map_err(|error| refusal(error.to_string()))?
-                .is_some()
-        };
+        let child = self.access.is_child(session).await.map_err(&refusal)?;
         if !child {
             self.session_ends
                 .remember(session, &hooks)
@@ -317,16 +319,19 @@ impl LocationRuntime for LiveLocation {
             &prompt_principal.execution,
             &compaction,
         );
-        {
-            let inbox = match self.inbox.lock() {
-                Ok(held) => held,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            super::input_events::publish_promoted(
-                &inbox,
-                &self.hub,
+        let (hub, owner, message) = (
+            Arc::clone(&self.hub),
+            session.clone(),
+            promotion.input.message().clone(),
+        );
+        let promoted = self.access.read_blocking(move |inbox| {
+            super::input_events::publish_promoted(inbox, &hub, &owner, &message);
+            Ok(())
+        });
+        if let Err(error) = promoted {
+            self.hub.invalidate_session_because(
                 session,
-                promotion.input.message(),
+                &format!("session {session}: promoted input cursor unavailable: {error}"),
             );
         }
         let artifacts = if self.ephemeral {
@@ -347,7 +352,7 @@ impl LocationRuntime for LiveLocation {
         let step = next_step(&gateway, session).await.map_err(&refusal)?;
         let prompt_cache_key = super::cache_scope::session_cache_key(
             &self.service_root,
-            &self.inbox,
+            &self.shared_inbox,
             session,
             &record.project,
             &first_target,
@@ -373,7 +378,7 @@ impl LocationRuntime for LiveLocation {
         let sink = LiveSink {
             artifacts: Arc::clone(&self.tool_artifacts),
             tools: BTreeMap::new(),
-            inbox: Arc::clone(&self.inbox),
+            access: self.access.clone(),
             hub: Arc::clone(&self.hub),
             ids: Arc::clone(&self.ids),
             clock: Arc::clone(&self.clock),
@@ -469,14 +474,14 @@ impl LocationRuntime for LiveLocation {
                         session.clone(),
                         prompt_principal.agent.clone(),
                         super::session_config::registry_key(
-                            &self.inbox,
+                            &self.shared_inbox,
                             session,
                             record.placement.directory(),
                         )
                         .map_err(refusal)?,
                     ),
                     (
-                        grapt_inbox::InboxGateway::shared(Arc::clone(&self.inbox)),
+                        self.access.gateway(),
                         Arc::clone(&self.session_capabilities),
                         Arc::clone(&self.mcp),
                     ),
@@ -531,13 +536,16 @@ impl LocationRuntime for LiveLocation {
         // `placement.directory()` unmodified. On Windows the canonical form
         // is a verbatim \\?\ path, so it never matched and every
         // approved call reported `NoSuchServer` for a connected server.
-        let tool_location =
-            super::session_config::registry_key(&self.inbox, session, record.placement.directory())
-                .map_err(refusal)?;
+        let tool_location = super::session_config::registry_key(
+            &self.shared_inbox,
+            session,
+            record.placement.directory(),
+        )
+        .map_err(refusal)?;
         // Elected after every local setup refusal above, so none of them takes
-        // the Session from a rightful writer. The lifecycle start below still
-        // runs in its own transaction after the election.
-        let writer = grapt_runtime::SessionWriter::elect(gateway.clone(), session.clone())
+        // the Session from a rightful writer, and in one transaction with the
+        // execution's lifecycle start.
+        let (writer, started) = observations::elect_and_start(self, session, &prompt_principal)
             .await
             .map_err(|error| refusal(error.to_string()))?;
         let fenced = writer.writer();
@@ -573,7 +581,7 @@ impl LocationRuntime for LiveLocation {
                         record.project,
                         Arc::clone(&self.permissions),
                         Arc::clone(&self.tool_permissions),
-                        Arc::clone(&self.inbox),
+                        Arc::clone(&self.shared_inbox),
                         Arc::clone(&self.ids),
                         Arc::clone(&self.clock),
                         Arc::clone(&self.tool_artifacts),
@@ -605,8 +613,7 @@ impl LocationRuntime for LiveLocation {
             owner,
             writer: fenced,
         };
-        observations::start(self, session, &prompt_principal)
-            .map_err(|error| refusal(error.to_string()))?;
+        observations::announce_start(self, session, &prompt_principal, started);
         prompt_principal.started.settle(Ok(()));
         Ok(chain)
     }
@@ -631,7 +638,6 @@ pub struct LiveExecutor {
     error_text: grapt_provider::ProviderErrorText,
     coordinator: SessionCoordinator<LiveApplication>,
     artifacts: Arc<FilesystemArtifactStore>,
-    inbox: Arc<Mutex<Inbox>>,
     ids: Arc<OsRandomIds>,
     clock: Arc<SystemClock>,
     hub: Arc<DogfoodEventHub>,

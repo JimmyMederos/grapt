@@ -1,9 +1,6 @@
 use grapt_api::SealedPrincipal;
-use grapt_runtime::{BoundedToolInput, SessionPorts};
-use grapt_types::{
-    AgentId, DeterministicAuthorities, IdAuthority, MessageId, SessionId, ToolCallId,
-    ToolTerminalOutcome,
-};
+use grapt_runtime::BoundedToolInput;
+use grapt_types::{AgentId, IdAuthority, MessageId, SessionId, ToolCallId, ToolTerminalOutcome};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -50,19 +47,14 @@ impl LiveExecutor {
         &self,
         session: &SessionId,
     ) -> Result<(), String> {
-        let record = {
-            let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-            SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
-                .get(session)
-                .map_err(|error| error.to_string())?
-        };
+        let record = self.location.access.record(session).await?;
         let root = std::fs::canonicalize(record.placement.directory())
             .map_err(|error| format!("Session hook directory is unreadable: {error}"))?;
         let runtime =
             self.location
                 .load_hooks(&root)?
                 .with_notices(super::super::hooks::NoticeContext {
-                    gateway: grapt_inbox::InboxGateway::shared(Arc::clone(&self.inbox)),
+                    gateway: self.location.access.gateway(),
                     ids: Arc::clone(&self.ids),
                     clock: Arc::clone(&self.clock),
                     scope: grapt_session::notice::LifecycleHookScope::Session,
@@ -77,7 +69,7 @@ impl LiveExecutor {
     ) -> Result<Arc<super::super::hooks::HookRuntime>, String> {
         Ok(Arc::new(self.location.load_hooks(root)?.with_notices(
             super::super::hooks::NoticeContext {
-                gateway: grapt_inbox::InboxGateway::shared(Arc::clone(&self.inbox)),
+                gateway: self.location.access.gateway(),
                 ids: Arc::clone(&self.ids),
                 clock: Arc::clone(&self.clock),
                 scope: grapt_session::notice::LifecycleHookScope::Input(input.clone()),
@@ -97,12 +89,7 @@ impl LiveExecutor {
         command: String,
     ) -> Result<String, String> {
         self.require_persistent_plugins()?;
-        let record = {
-            let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-            SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
-                .get(&session)
-                .map_err(|error| error.to_string())?
-        };
+        let record = self.location.access.record(&session).await?;
         let root = std::fs::canonicalize(record.placement.directory())
             .map_err(|error| format!("Session tool directory is unreadable: {error}"))?;
         if !root.is_dir() {
@@ -126,7 +113,7 @@ impl LiveExecutor {
             record.project,
             Arc::clone(&self.location.permissions),
             Arc::clone(&self.location.tool_permissions),
-            Arc::clone(&self.inbox),
+            Arc::clone(&self.location.shared_inbox),
             Arc::clone(&self.ids),
             Arc::clone(&self.clock),
             Arc::clone(&self.location.tool_artifacts),
@@ -204,12 +191,7 @@ impl LiveExecutor {
         argv: Vec<String>,
     ) -> Result<String, String> {
         self.require_persistent_plugins()?;
-        let record = {
-            let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-            SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
-                .get(&session)
-                .map_err(|error| error.to_string())?
-        };
+        let record = self.location.access.record(&session).await?;
         let root = std::fs::canonicalize(record.placement.directory())
             .map_err(|error| format!("Session tool directory is unreadable: {error}"))?;
         let hooks = self.plugin_hooks(&root, &message)?;
@@ -230,7 +212,7 @@ impl LiveExecutor {
             record.project,
             Arc::clone(&self.location.permissions),
             Arc::clone(&self.location.tool_permissions),
-            Arc::clone(&self.inbox),
+            Arc::clone(&self.location.shared_inbox),
             Arc::clone(&self.ids),
             Arc::clone(&self.clock),
             Arc::clone(&self.location.tool_artifacts),
@@ -291,11 +273,8 @@ impl LiveExecutor {
         &self,
         record: &grapt_session::SessionRecord,
     ) -> Result<crate::dogfood::permission_preset::ResolvedPolicy, String> {
-        let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
         crate::dogfood::permission_preset::effective(&self.location.service_root, record, |id| {
-            SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
-                .get(id)
-                .map_err(|error| error.to_string())
+            self.location.access.record_blocking(id)
         })
     }
 
