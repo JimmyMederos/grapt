@@ -9,7 +9,7 @@ use grapt_types::{ClockAuthority, EventId, IdAuthority, MessageId, SessionId};
 use serde_json::json;
 
 use super::{
-    context,
+    context, read_projection,
     wire_dto::{conflict, decode, invalid},
     ServerApplication,
 };
@@ -40,8 +40,11 @@ impl ServerApplication {
         let instructions = request
             .instructions()
             .as_present()
-            .map(|text| text.as_str());
-        if instructions.is_some_and(|text| text.trim().is_empty() || text.len() > 16 * 1024) {
+            .map(|text| text.as_str().to_owned());
+        if instructions
+            .as_deref()
+            .is_some_and(|text| text.trim().is_empty() || text.len() > 16 * 1024)
+        {
             return Err(SessionCompactApplicationError::InvalidRequest(invalid(
                 "compaction instructions must contain text and fit within 16 KiB",
             )));
@@ -65,19 +68,30 @@ impl ServerApplication {
             })?;
         self.ensure_session_writer(&session)
             .map_err(|error| SessionCompactApplicationError::Conflict(conflict(error)))?;
-        let admitted = self
-            .lock_inbox()
-            .admit_compaction(grapt_inbox::CompactionAdmitRequest {
-                event_id: &event,
-                session: &session,
-                input: &input,
-                created_ms: self.clock.now().as_millis(),
-                instructions,
+        let (owner, created_ms) = (session.clone(), self.clock.now().as_millis());
+        // Admission runs on the writer, never behind WAL readers.
+        let admitted = read_projection::blocking(|| {
+            self.inbox_gateway().exclusive_blocking(move |inbox| {
+                inbox.admit_compaction(grapt_inbox::CompactionAdmitRequest {
+                    event_id: &event,
+                    session: &owner,
+                    input: &input,
+                    created_ms,
+                    instructions: instructions.as_deref(),
+                })
             })
-            // An id already used by another input, a compaction that already
-            // ran, or a store refusal: none is a request the caller can retry
-            // unchanged, which is the frozen route's 409.
-            .map_err(|error| SessionCompactApplicationError::Conflict(conflict(error)))?;
+        })
+        .map_err(|error| {
+            SessionCompactApplicationError::Conflict(conflict(if error.nothing_committed() {
+                format!("{error}; retry the request")
+            } else {
+                format!("{error}; the compaction may be admitted, reload history before retrying")
+            }))
+        })?
+        // An id already used by another input, a compaction that already
+        // ran, or a store refusal: none is a request the caller can retry
+        // unchanged, which is the frozen route's 409.
+        .map_err(|error| SessionCompactApplicationError::Conflict(conflict(error)))?;
         let pending = admitted.pending();
         let value = json!({"data": {
             "admittedSeq": pending.seq,

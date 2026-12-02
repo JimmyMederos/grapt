@@ -9,15 +9,20 @@ use grapt_api::u3a::{
     SessionUndoResponseDto, WireId,
 };
 use grapt_api::SealedPrincipal;
+use grapt_store::gateway::GatewayError;
 use grapt_types::{SessionId, WorkspaceCheckpointId};
 use serde_json::json;
 
 use super::{
-    context, continuation, execution,
+    context, continuation, execution, read_projection,
     tools::coding::checkpoints,
-    wire_dto::{conflict, decode, invalid, ready, unknown},
+    wire_dto::{conflict, decode, invalid, unknown},
     ServerApplication,
 };
+
+#[cfg(test)]
+#[path = "route_capacity_tests.rs"]
+pub(in crate::dogfood) mod route_capacity_tests;
 
 impl grapt_api::u3a::SessionEditApplicationPort for ServerApplication {
     fn session_rewind_preview(
@@ -29,7 +34,11 @@ impl grapt_api::u3a::SessionEditApplicationPort for ServerApplication {
         grapt_api::u3a::SessionRewindPreviewResponseDto,
         grapt_api::u3a::SessionRewindApplicationError,
     > {
-        ready(self.preview_rewind(session_id, request))
+        let app = self.clone();
+        off_worker(
+            move || app.preview_rewind(session_id, request),
+            |error| grapt_api::u3a::SessionRewindApplicationError::Unknown(unknown(error)),
+        )
     }
 
     fn session_rewind(
@@ -41,7 +50,11 @@ impl grapt_api::u3a::SessionEditApplicationPort for ServerApplication {
         grapt_api::u3a::SessionRewindResponseDto,
         grapt_api::u3a::SessionRewindApplicationError,
     > {
-        ready(self.commit_rewind(session_id, request))
+        let app = self.clone();
+        off_worker(
+            move || app.commit_rewind(session_id, request),
+            |error| grapt_api::u3a::SessionRewindApplicationError::Unknown(unknown(error)),
+        )
     }
 
     fn session_undo_preview(
@@ -50,7 +63,11 @@ impl grapt_api::u3a::SessionEditApplicationPort for ServerApplication {
         session_id: WireId<SessionId>,
         _request: SessionUndoPreviewRequestDto,
     ) -> ApplicationFuture<SessionUndoPreviewResponseDto, Error> {
-        ready(self.preview_undo(session_id.into_inner()))
+        let app = self.clone();
+        off_worker(
+            move || app.preview_undo(session_id.into_inner()),
+            |error| Error::Unknown(unknown(error)),
+        )
     }
     fn session_undo(
         &self,
@@ -58,7 +75,11 @@ impl grapt_api::u3a::SessionEditApplicationPort for ServerApplication {
         session_id: WireId<SessionId>,
         request: SessionUndoRequestDto,
     ) -> ApplicationFuture<SessionUndoResponseDto, Error> {
-        ready(self.commit_undo(principal, session_id.into_inner(), request))
+        let app = self.clone();
+        off_worker(
+            move || app.commit_undo(principal, session_id.into_inner(), request),
+            |error| Error::Unknown(unknown(error)),
+        )
     }
     fn session_reconcile(
         &self,
@@ -69,8 +90,25 @@ impl grapt_api::u3a::SessionEditApplicationPort for ServerApplication {
         grapt_api::u3a::SessionReconcileResponseDto,
         grapt_api::u3a::SessionReconcileApplicationError,
     > {
-        ready(self.reconcile(session_id.into_inner()))
+        let app = self.clone();
+        off_worker(
+            move || app.reconcile(session_id.into_inner()),
+            |error| grapt_api::u3a::SessionReconcileApplicationError::Unknown(unknown(error)),
+        )
     }
+}
+
+/// Edit routes preflight and commit on the writer, which can block: the whole
+/// body runs off the async worker. A task that failed may have committed.
+fn off_worker<T: Send + 'static, E: Send + 'static>(
+    work: impl FnOnce() -> Result<T, E> + Send + 'static,
+    unknown: fn(String) -> E,
+) -> ApplicationFuture<T, E> {
+    Box::pin(async move {
+        tokio::task::spawn_blocking(work)
+            .await
+            .map_err(|error| unknown(format!("the edit task failed: {error}")))?
+    })
 }
 
 fn lookup(application: &ServerApplication, session: &SessionId) -> Result<PathBuf, Error> {
@@ -110,12 +148,19 @@ impl ServerApplication {
             .reserve_workspace_idle(&root)
             .map_err(|error| Error::Conflict(conflict(error)))?;
         let workspace = self.undo_workspace(&root)?;
-        let inbox = self.lock_inbox();
-        continuation::require_resolved_effects(inbox.store(), &session)
-            .map_err(|error| Error::Conflict(conflict(error)))?;
-        let selection = workspace
-            .select(inbox.store(), &session)
-            .map_err(|error| Error::Conflict(conflict(error)))?;
+        let owner = session.clone();
+        // The undo preflight reads on the writer, never behind WAL readers.
+        let (workspace, selection) = read_projection::blocking(|| {
+            self.inbox_gateway().exclusive_blocking(move |inbox| {
+                continuation::require_resolved_effects(inbox.store(), &owner)
+                    .map_err(|error| Error::Conflict(conflict(error)))?;
+                let selection = workspace
+                    .select(inbox.store(), &owner)
+                    .map_err(|error| Error::Conflict(conflict(error)))?;
+                Ok::<_, Error>((workspace, selection))
+            })
+        })
+        .map_err(writer_failure)??;
         let consequences = workspace
             .preview(&selection)
             .map_err(|error| Error::Conflict(conflict(error)))?;
@@ -149,15 +194,16 @@ impl ServerApplication {
             .ok_or_else(|| {
                 Error::InvalidRequest(invalid("file undo requires its reviewed target"))
             })?;
-        let (selection, approval) = workspace
-            .approve_undo(
-                self.lock_inbox().store(),
-                &session,
-                request.input_id().get().as_inner(),
-                &target,
-                principal,
-            )
-            .map_err(restore_error)?;
+        let (owner, input) = (session.clone(), request.input_id().get().as_inner().clone());
+        let (workspace, selection, approval) = read_projection::blocking(|| {
+            self.inbox_gateway().exclusive_blocking(move |inbox| {
+                let (selection, approval) = workspace
+                    .approve_undo(inbox.store(), &owner, &input, &target, principal)
+                    .map_err(restore_error)?;
+                Ok::<_, Error>((workspace, selection, approval))
+            })
+        })
+        .map_err(writer_failure)??;
         let outcome = workspace
             .restore(&selection, &idle, &approval)
             .map_err(restore_error)?;
@@ -170,6 +216,15 @@ impl ServerApplication {
         };
         decode(json!({"data":{"sessionID":session.as_str(),"inputID":selection.input.as_str(),"target":selection.target.as_str(),"status":status,"message":message}}))
             .map_err(|error| Error::Unknown(unknown(error)))
+    }
+}
+
+/// A writer job that never ran is retryable; one that may have run is unknown.
+fn writer_failure(error: GatewayError) -> Error {
+    if error.nothing_committed() {
+        Error::Conflict(conflict(format!("{error}; retry the request")))
+    } else {
+        Error::Unknown(unknown(format!("{error}; preview again before retrying")))
     }
 }
 

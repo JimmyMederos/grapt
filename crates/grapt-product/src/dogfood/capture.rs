@@ -46,8 +46,8 @@ use grapt_types::{
 };
 use serde_json::Value;
 
-use super::support::{decode, ready};
-use super::ServerApplication;
+use super::support::decode;
+use super::{read_projection, ServerApplication};
 
 #[cfg(test)]
 #[path = "capture_agent_mail_tests.rs"]
@@ -63,12 +63,17 @@ impl CaptureApplicationPort for ServerApplication {
         interest: CaptureInterest,
         cursor: CaptureCursor,
     ) -> ApplicationFuture<CapturePage, CapturePageError> {
-        ready((|| {
-            let held = self.lock_inbox();
-            let page = held
-                .store()
-                .read_capture_page(&interest, &cursor, MAX_CAPTURE_PAGE_ROWS)
-                .map_err(map_read_error)?;
+        let gateway = self.inbox_gateway();
+        Box::pin(async move {
+            // Replay pages read on the writer, off the async workers.
+            let page = read_projection::on_inbox_writer(&gateway, move |inbox| {
+                Ok(inbox
+                    .store()
+                    .read_capture_page(&interest, &cursor, MAX_CAPTURE_PAGE_ROWS))
+            })
+            .await
+            .map_err(unavailable)?
+            .map_err(map_read_error)?;
             let rows = page
                 .rows
                 .into_iter()
@@ -78,7 +83,7 @@ impl CaptureApplicationPort for ServerApplication {
                 rows,
                 continuation: page.continuation,
             })
-        })())
+        })
     }
 
     fn count_capture_aggregates(
@@ -86,14 +91,21 @@ impl CaptureApplicationPort for ServerApplication {
         _principal: SealedPrincipal,
         interest: CaptureInterest,
     ) -> ApplicationFuture<u64, CapturePageError> {
-        ready((|| {
-            let held = self.lock_inbox();
-            let width = held
-                .store()
-                .count_capture_aggregates(&interest)
-                .map_err(map_read_error)?;
-            Ok(width)
-        })())
+        let gateway = self.inbox_gateway();
+        Box::pin(async move {
+            read_projection::on_inbox_writer(&gateway, move |inbox| {
+                Ok(inbox.store().count_capture_aggregates(&interest))
+            })
+            .await
+            .map_err(unavailable)?
+            .map_err(map_read_error)
+        })
+    }
+}
+
+fn unavailable(detail: String) -> CapturePageError {
+    CapturePageError::UnreadableStore {
+        detail: bounded_detail(&detail),
     }
 }
 

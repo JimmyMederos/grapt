@@ -609,7 +609,7 @@ async fn execute_catalog(
         ApplicationRequest::ProjectList => json_or(
             application.project_list(principal).await,
             Endpoint::ProjectList.success_status(),
-            bad_request,
+            project_list_error_response,
         ),
         ApplicationRequest::ProjectCurrent(query) => json_or(
             application.project_current(principal, query).await,
@@ -914,6 +914,19 @@ pub(super) fn catalog_error_response(error: CatalogApplicationError) -> Response
         CatalogApplicationError::InvalidRequest(value) => json(StatusCode::BAD_REQUEST, &value),
         CatalogApplicationError::Unavailable(value) => unavailable_response(Ok(value)),
     }
+}
+
+/// A listing refused for want of a free reader is retried shortly.
+pub(super) fn project_list_error_response(error: CatalogApplicationError) -> Response {
+    let retry = matches!(error, CatalogApplicationError::Unavailable(_));
+    let mut response = catalog_error_response(error);
+    if retry {
+        response.headers_mut().insert(
+            axum::http::header::RETRY_AFTER,
+            axum::http::HeaderValue::from_static("1"),
+        );
+    }
+    response
 }
 
 fn history_read_unavailable() -> Response {

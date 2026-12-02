@@ -11,45 +11,80 @@ impl ServerApplication {
         context::require_session(self, &parent)?;
         let value = serde_json::to_value(&request)
             .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
-        let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-        let mut inbox_projector = grapt_inbox::InboxProjector;
-        let mut inbox = self.lock_inbox();
-        let forked = match (
-            value.get("throughSeq").and_then(Value::as_u64),
-            request.before_message_id().as_present(),
-        ) {
-            (Some(_), Some(_)) => {
-                return Err(SessionLookupApplicationError::InvalidRequest(invalid(
-                    "Use throughSeq or beforeMessageID, not both.",
+        let through = value.get("throughSeq").and_then(Value::as_u64);
+        let before = request
+            .before_message_id()
+            .as_present()
+            .map(|id| id.as_inner().clone());
+        if through.is_some() && before.is_some() {
+            return Err(SessionLookupApplicationError::InvalidRequest(invalid(
+                "Use throughSeq or beforeMessageID, not both.",
+            )));
+        }
+        let (clock, ids) = (Arc::clone(&self.clock), Arc::clone(&self.ids));
+        let source = parent.clone();
+        // The copy runs on the writer, never behind WAL readers or a worker.
+        let forked = read_projection::blocking(|| {
+            self.inbox_gateway().exclusive_blocking(move |inbox| {
+                let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+                let mut inbox_projector = grapt_inbox::InboxProjector;
+                match (through, before) {
+                    (_, Some(before)) => grapt_session::fork_session_before_prompt(
+                        inbox.store_mut(),
+                        &authorities,
+                        &source,
+                        &before,
+                        &mut [&mut inbox_projector],
+                    ),
+                    (Some(seq), None) => grapt_session::fork_session_at_seq(
+                        inbox.store_mut(),
+                        &authorities,
+                        &source,
+                        grapt_types::EventSeq::new(seq),
+                        &mut [&mut inbox_projector],
+                    ),
+                    (None, None) => grapt_session::fork_session(
+                        inbox.store_mut(),
+                        &authorities,
+                        &source,
+                        &mut [&mut inbox_projector],
+                    ),
+                }
+                .map(|forked| forked.session)
+                .map_err(refusal)
+            })
+        })
+        .map_err(|error| {
+            if error.nothing_committed() {
+                SessionLookupApplicationError::Unavailable
+            } else {
+                SessionLookupApplicationError::InvalidRequest(invalid(format!(
+                    "The fork's outcome is unknown ({error}); list sessions before retrying."
                 )))
             }
-            (None, Some(before)) => grapt_session::fork_session_before_prompt(
-                inbox.store_mut(),
-                &authorities,
-                &parent,
-                before.as_inner(),
-                &mut [&mut inbox_projector],
-            ),
-            (Some(seq), None) => grapt_session::fork_session_at_seq(
-                inbox.store_mut(),
-                &authorities,
-                &parent,
-                grapt_types::EventSeq::new(seq),
-                &mut [&mut inbox_projector],
-            ),
-            (None, None) => grapt_session::fork_session(
-                inbox.store_mut(),
-                &authorities,
-                &parent,
-                &mut [&mut inbox_projector],
-            ),
-        }
-        .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
-        drop(inbox);
+        })??;
         let record = self
-            .get_record(&forked.session)
+            .get_record(&forked)
             .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
         self.session_response(&record)
             .map_err(SessionLookupApplicationError::InvalidRequest)
+    }
+}
+
+/// A copy refused because another connection held the database lock rolled
+/// back whole: it is retryable. Every other refusal is about the request.
+fn refusal(error: grapt_session::SessionLifecycleError) -> SessionLookupApplicationError {
+    use grapt_session::SessionLifecycleError as Lifecycle;
+    let sqlite = match &error {
+        Lifecycle::Read(error) | Lifecycle::Write(grapt_store::WriteError::Sqlite(error)) => {
+            error.sqlite_error_code()
+        }
+        _ => None,
+    };
+    match sqlite {
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+            SessionLookupApplicationError::Unavailable
+        }
+        _ => SessionLookupApplicationError::InvalidRequest(invalid(error)),
     }
 }

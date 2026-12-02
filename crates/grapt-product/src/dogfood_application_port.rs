@@ -479,7 +479,7 @@ impl ApplicationPort for ServerApplication {
     fn project_list(
         &self,
         _principal: SealedPrincipal,
-    ) -> ApplicationFuture<ProjectListResponseDto, InvalidRequestErrorDto> {
+    ) -> ApplicationFuture<ProjectListResponseDto, CatalogApplicationError> {
         catalog::project_list(self)
     }
 

@@ -1,6 +1,7 @@
 //! Drive the interrupted turns startup recovery queued, and admit each one's
 //! synthetic resume prompt once nothing newer has superseded it.
 use super::*;
+use crate::dogfood::read_projection;
 use grapt_api::SealedPrincipal;
 use grapt_store::EventStore;
 
@@ -9,10 +10,16 @@ use crate::dogfood::startup_recovery::auto_resume::{
     MAX_AUTO_RESUME_ATTEMPTS,
 };
 
+#[cfg(test)]
+#[path = "auto_resume_tests.rs"]
+mod tests;
+
 /// What admitting one synthetic resume prompt did.
 pub(in crate::dogfood) enum AutoResumeAdmission {
     Submitted,
     Superseded(&'static str),
+    /// The admission may have committed; the next claim reads it back.
+    Unconfirmed(String),
 }
 
 impl ServerApplication {
@@ -41,43 +48,60 @@ impl ServerApplication {
             .reserve_for_workspace(&session, Path::new(record.placement.directory()))?;
         let event = self.mint_event()?;
         let created_ms = self.clock.now().as_millis();
-        let (admission, seq) = {
-            let mut inbox = self.lock_inbox();
-            if let Some(reason) = recovery::verify_before_admission(
-                inbox.store().connection(),
-                &session,
-                turn_origin_seq,
-            )? {
-                return Ok(AutoResumeAdmission::Superseded(reason));
-            }
-            let admission = inbox
-                .admit_synthetic(grapt_inbox::SyntheticAdmitRequest {
-                    event_id: &event,
-                    session: &session,
-                    input: &input,
-                    text: &text,
-                    description: description.as_deref(),
-                    metadata: metadata.as_ref(),
-                    delivery: DeliveryMode::Queue,
-                    resume: true,
-                    created_ms,
-                })
-                .map_err(|error| error.to_string())?;
-            let seq = match &admission {
-                AdmitOutcome::Admitted { seq, .. } => *seq,
-                AdmitOutcome::Reconciled { .. } => {
-                    inbox
-                        .admission_coordinates(&input)
-                        .map_err(|error| error.to_string())?
-                        .seq
+        let (owner, admitted_input, hub) = (session.clone(), input.clone(), Arc::clone(&self.hub));
+        // The supersession check and the admission share one writer job, so
+        // no newer human input can land between them. It runs on this task, so
+        // a driver that is aborted and joined leaves no write behind.
+        let gateway = self.inbox_gateway();
+        let admitted = read_projection::blocking(|| {
+            gateway.exclusive_blocking(move |inbox| {
+                if let Some(reason) = recovery::verify_before_admission(
+                    inbox.store().connection(),
+                    &owner,
+                    turn_origin_seq,
+                )? {
+                    return Ok(Err(reason));
                 }
-            };
-            if matches!(admission, AdmitOutcome::Admitted { .. }) {
-                input_events::publish(&inbox, &self.hub, &session, seq);
-                self.agent_activity.send_replace(());
-            }
-            (admission, seq)
+                let admission = inbox
+                    .admit_synthetic(grapt_inbox::SyntheticAdmitRequest {
+                        event_id: &event,
+                        session: &owner,
+                        input: &admitted_input,
+                        text: &text,
+                        description: description.as_deref(),
+                        metadata: metadata.as_ref(),
+                        delivery: DeliveryMode::Queue,
+                        resume: true,
+                        created_ms,
+                    })
+                    .map_err(|error| error.to_string())?;
+                let seq = match &admission {
+                    AdmitOutcome::Admitted { seq, .. } => {
+                        input_events::publish(inbox, &hub, &owner, *seq);
+                        *seq
+                    }
+                    AdmitOutcome::Reconciled { .. } => {
+                        inbox
+                            .admission_coordinates(&admitted_input)
+                            .map_err(|error| error.to_string())?
+                            .seq
+                    }
+                };
+                Ok::<_, String>(Ok((admission, seq)))
+            })
+        });
+        let admitted = match admitted {
+            Ok(admitted) => admitted?,
+            Err(error) if error.nothing_committed() => return Err(error.to_string()),
+            Err(error) => return Ok(AutoResumeAdmission::Unconfirmed(error.to_string())),
         };
+        let (admission, seq) = match admitted {
+            Ok(admitted) => admitted,
+            Err(reason) => return Ok(AutoResumeAdmission::Superseded(reason)),
+        };
+        if matches!(admission, AdmitOutcome::Admitted { .. }) {
+            self.agent_activity.send_replace(());
+        }
         if matches!(
             admission,
             AdmitOutcome::Reconciled {
@@ -117,14 +141,11 @@ pub(in crate::dogfood) async fn drive(
 ) {
     let mut cursor = String::new();
     loop {
-        let page = {
-            let inbox = application.lock_inbox();
-            recovery::list_runnable_after(
-                inbox.store().connection(),
-                &cursor,
-                AUTO_RESUME_PAGE_SIZE,
-            )
-        };
+        let after = cursor.clone();
+        // Recovery scans the writer: a saturated reader pool must not stall it.
+        let page = on_writer(&application, move |inbox| {
+            recovery::list_runnable_after(inbox.store().connection(), &after, AUTO_RESUME_PAGE_SIZE)
+        });
         let rows = match page {
             Ok(rows) if rows.is_empty() => break,
             Ok(rows) => rows,
@@ -152,20 +173,40 @@ fn settle_drive_outcome(
     state: ResumeState,
     reason: &str,
 ) {
-    let retired = {
-        let mut inbox = application.lock_inbox();
-        let now_ms = application.clock.now().as_millis();
-        recovery::upsert_row(
-            inbox.store_mut(),
-            &row.session,
-            row.turn_origin_seq,
-            &row.interrupted_execution_id,
-            attempt,
-            state,
-            Some(reason),
-            now_ms,
-        )
-        .unwrap_or(0)
+    let now_ms = application.clock.now().as_millis();
+    let (settled, reason_text) = (row.clone(), reason.to_owned());
+    let retired = read_projection::blocking(|| {
+        application
+            .inbox_gateway()
+            .exclusive_blocking(move |inbox| {
+                recovery::upsert_row(
+                    inbox.store_mut(),
+                    &settled.session,
+                    settled.turn_origin_seq,
+                    &settled.interrupted_execution_id,
+                    attempt,
+                    state,
+                    Some(&reason_text),
+                    now_ms,
+                )
+            })
+    });
+    let retired = match retired {
+        Ok(Ok(retired)) => retired,
+        Ok(Err(error)) => {
+            crate::server_log::warn(format_args!(
+                "session {}: automatic resume outcome was not recorded: {error}",
+                row.session
+            ));
+            0
+        }
+        Err(error) => {
+            crate::server_log::warn(format_args!(
+                "session {}: automatic resume outcome is unconfirmed: {error}",
+                row.session
+            ));
+            0
+        }
     };
     if retired > 0 {
         application.hub.invalidate_session_because(
@@ -183,10 +224,11 @@ async fn drive_one(
     principal: &SealedPrincipal,
     row: PendingRow,
 ) {
-    let claim = {
-        let mut inbox = application.lock_inbox();
-        claim_row(application, inbox.store_mut(), &row)
-    };
+    let (claimant, claimed) = (Arc::clone(application), row.clone());
+    // A claim is a durable recovery write: it runs on the writer.
+    let claim = on_writer(application, move |inbox| {
+        claim_row(&claimant, inbox.store_mut(), &claimed)
+    });
     let attempt = match claim {
         Ok(ClaimOutcome::Launch { attempt }) => attempt,
         Ok(ClaimOutcome::Skip) => return,
@@ -245,6 +287,13 @@ async fn drive_one(
                 row.session
             ));
         }
+        Ok(AutoResumeAdmission::Unconfirmed(error)) => {
+            // Left running: the next claim reads back whether it was admitted.
+            crate::server_log::warn(format_args!(
+                "session {}: automatic resume admission is unconfirmed: {error}",
+                row.session
+            ));
+        }
         Err(error) => {
             settle_drive_outcome(
                 application,
@@ -259,6 +308,17 @@ async fn drive_one(
             ));
         }
     }
+}
+
+/// A recovery writer job run on the driver's own task: aborting and joining
+/// the driver cannot leave it running.
+fn on_writer<T: Send + 'static>(
+    application: &ServerApplication,
+    work: impl FnOnce(&mut grapt_inbox::LentInbox<'_>) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let gateway = application.inbox_gateway();
+    read_projection::blocking(|| gateway.exclusive_blocking(work))
+        .map_err(|error| error.to_string())?
 }
 
 enum ClaimOutcome {

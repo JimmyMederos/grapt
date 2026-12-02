@@ -9,11 +9,12 @@
 
 use std::path::{Path, PathBuf};
 
-use grapt_api::u3a::ProjectListResponseDto;
+use grapt_api::u3a::{ApplicationFuture, CatalogApplicationError, ProjectListResponseDto};
 use grapt_session::SessionListStore;
 use serde_json::{json, Value};
 
-use super::support::decode;
+use super::application_read::ApplicationRead;
+use super::support::{decode, invalid};
 use super::ServerApplication;
 
 /// The most projects listed; the TUI keeps the same number of catalog rows.
@@ -22,14 +23,31 @@ pub(crate) const MAX_PROJECTS: usize = 128;
 /// (project, directory) pairs read to find them: four directories a project.
 const MAX_LOCATIONS: usize = 4 * MAX_PROJECTS;
 
-pub(crate) fn list(application: &ServerApplication) -> Result<ProjectListResponseDto, String> {
-    let rows = {
-        let mut inbox = application.lock_inbox();
-        SessionListStore::over(inbox.store_mut())
-            .recent_projects(MAX_LOCATIONS)
-            .map_err(|error| error.to_string())?
-    };
-    let provider_catalog = application.catalog_snapshot();
+impl ServerApplication {
+    /// The listing on one pooled snapshot, off the async workers. A store that
+    /// answers wrongly is a bad listing; a reader that never came free is
+    /// retryable.
+    pub(crate) fn project_list(
+        &self,
+    ) -> ApplicationFuture<ProjectListResponseDto, CatalogApplicationError> {
+        self.read_projection(
+            |read| {
+                list(read).map_err(|error| CatalogApplicationError::InvalidRequest(invalid(error)))
+            },
+            |detail| match grapt_api::u3a::ApplicationUnavailable::try_new("project-list") {
+                Ok(unavailable) => CatalogApplicationError::Unavailable(unavailable),
+                Err(_) => CatalogApplicationError::InvalidRequest(invalid(detail)),
+            },
+        )
+    }
+}
+
+/// Reads whatever inbox `read` holds, inside a read projection.
+fn list(read: &ApplicationRead<'_>) -> Result<ProjectListResponseDto, String> {
+    let rows = SessionListStore::over(read.lock_inbox().store_mut())
+        .recent_projects(MAX_LOCATIONS)
+        .map_err(|error| error.to_string())?;
+    let provider_catalog = read.app().catalog_snapshot();
     let service_root = Path::new(&provider_catalog.directory);
     let mut seen = std::collections::HashSet::<String>::new();
     let mut projects = Vec::new();
@@ -86,6 +104,7 @@ fn within(path: &Path, root: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dogfood::test_readers::HeldReaders;
 
     #[test]
     fn the_service_root_and_everything_inside_it_are_never_a_project() {
@@ -95,5 +114,34 @@ mod tests {
         assert!(!within(Path::new("/srv/profile-other"), root));
         assert!(!within(Path::new("/srv"), root));
         assert!(!within(Path::new("/"), root));
+    }
+
+    /// A listing refused for want of a reader is retryable, never a bad
+    /// request, and lists again once a reader is free.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_saturated_reader_pool_makes_the_project_list_retryable(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let store =
+            grapt_store::EventStore::open(&root.path().join("projects.sqlite3"), "projects")?;
+        let pool = store.read_pool()?.ok_or("reader pool")?;
+        let (app, _driver) = crate::dogfood::test_provider::open(
+            root.path(),
+            store,
+            &crate::dogfood::production::tests::projection_target()?,
+            crate::dogfood::event_hub()?,
+            crate::dogfood::plugins::PluginRuntime::empty(),
+        )?;
+        let held = HeldReaders::new(pool)?;
+        let busy = app.project_list().await;
+        drop(held);
+        assert!(
+            matches!(busy, Err(CatalogApplicationError::Unavailable(_))),
+            "a busy listing was not retryable: {busy:?}"
+        );
+        app.project_list()
+            .await
+            .map_err(|error| format!("the listing did not recover: {error:?}"))?;
+        Ok(())
     }
 }

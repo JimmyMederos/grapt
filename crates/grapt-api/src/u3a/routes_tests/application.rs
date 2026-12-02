@@ -444,7 +444,7 @@ impl ApplicationPort for NeverApplication {
     fn project_list(
         &self,
         _principal: SealedPrincipal,
-    ) -> ApplicationFuture<ProjectListResponseDto, InvalidRequestErrorDto> {
+    ) -> ApplicationFuture<ProjectListResponseDto, CatalogApplicationError> {
         never!()
     }
 

@@ -156,6 +156,12 @@ fn each_route_specific_error_union_emits_only_its_frozen_statuses() {
         catalog_error_response(CatalogApplicationError::Unavailable(unavailable)).status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
+    let busy = project_list_error_response(CatalogApplicationError::Unavailable(unavailable));
+    assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        busy.headers().get(axum::http::header::RETRY_AFTER),
+        Some(&axum::http::HeaderValue::from_static("1"))
+    );
     assert_eq!(
         session_list_error_response(SessionListApplicationError::InvalidRequest(invalid()))
             .status(),

@@ -15,10 +15,10 @@ use grapt_api::u3a::{
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::dogfood::support::{decode, invalid, ready};
+use crate::dogfood::support::{decode, invalid};
 use crate::dogfood::{
-    catalogs, command_catalog_route, form_catalog, hook_import, locations, plugins, projects,
-    saved_location, selection, workspace_diff, workspace_worktree, ServerApplication,
+    catalogs, command_catalog_route, form_catalog, hook_import, locations, plugins, saved_location,
+    selection, workspace_diff, workspace_worktree, ServerApplication,
 };
 
 async fn resolve_transformed_catalog<Q: Serialize>(
@@ -164,8 +164,8 @@ pub(super) fn location_get(
 
 pub(super) fn project_list(
     application: &ServerApplication,
-) -> ApplicationFuture<ProjectListResponseDto, InvalidRequestErrorDto> {
-    ready(projects::list(application).map_err(invalid))
+) -> ApplicationFuture<ProjectListResponseDto, CatalogApplicationError> {
+    application.project_list()
 }
 
 pub(super) fn project_current(

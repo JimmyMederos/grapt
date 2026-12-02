@@ -49,8 +49,8 @@ use super::{
 use dispatch::{
     catalog_error_response, form_cancel_error_response, form_create_error_response,
     form_lookup_error_response, form_reply_error_response, permission_error_response,
-    session_active_error_response, session_list_error_response, session_lookup_error_response,
-    session_messages_error_response, session_prompt_error_response,
+    project_list_error_response, session_active_error_response, session_list_error_response,
+    session_lookup_error_response, session_messages_error_response, session_prompt_error_response,
 };
 
 #[derive(Debug, Error)]
