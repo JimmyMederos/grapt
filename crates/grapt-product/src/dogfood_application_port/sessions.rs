@@ -253,7 +253,19 @@ pub(super) fn session_fork(
     session_id: WireId<SessionId>,
     request: SessionForkRequestDto,
 ) -> ApplicationFuture<SessionResponseDto, SessionLookupApplicationError> {
-    ready(application.fork_session_request(session_id.into_inner(), request))
+    let application = application.clone();
+    // The copy and its acknowledgment block on the writer: off the worker.
+    Box::pin(async move {
+        tokio::task::spawn_blocking(move || {
+            application.fork_session_request(session_id.into_inner(), request)
+        })
+        .await
+        .map_err(|error| {
+            SessionLookupApplicationError::InvalidRequest(invalid(format!(
+                "The fork task failed ({error}); list sessions before retrying."
+            )))
+        })?
+    })
 }
 
 pub(super) fn session_messages_view(

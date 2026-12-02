@@ -44,7 +44,12 @@ pub(crate) fn accounting(
         .as_ref()
         .filter(|_| !application.is_pinned())
     {
-        let mut read = pool.checkout().map_err(|error| error.to_string())?;
+        // Accounting needs a read-only snapshot, which the writer is not. A
+        // committed write's acknowledgment takes a reader only if one is free
+        // now: it never waits on reader capacity, and its cost is then unknown.
+        let mut read = pool
+            .checkout_within(|| std::time::Duration::ZERO)
+            .map_err(|error| error.to_string())?;
         let result = read
             .store_mut()
             .pooled_read_snapshot()

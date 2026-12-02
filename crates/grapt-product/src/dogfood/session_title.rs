@@ -4,23 +4,34 @@ use grapt_api::u3a::{NoContent, SessionLookupApplicationError};
 use grapt_session::title::{name_from_first_prompt, rename_session, TitleError};
 use grapt_session::SessionStoreError;
 use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, SessionId};
+use std::sync::Arc;
 
 use super::{
+    read_projection,
     wire_dto::{invalid, not_found},
     ServerApplication,
 };
 
 pub(crate) fn automatic(application: &ServerApplication, session: &SessionId) {
-    let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
-    let mut held = application.lock_inbox();
-    let result = name_from_first_prompt(held.store_mut(), &authorities, session);
-    drop(held);
+    let (clock, ids) = (Arc::clone(&application.clock), Arc::clone(&application.ids));
+    let owner = session.clone();
+    let result = read_projection::blocking(|| {
+        application
+            .inbox_gateway()
+            .exclusive_blocking(move |inbox| {
+                let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+                name_from_first_prompt(inbox.store_mut(), &authorities, &owner)
+                    .map_err(|error| error.to_string())
+            })
+    })
+    .map_err(|error| error.to_string())
+    .and_then(|named| named);
     match result {
         Ok(Some(_)) => announce(application, session),
         Ok(None) => {}
         Err(error) => {
             // The prompt is already admitted; its independent name can retry.
-            let reason: String = error.to_string().chars().take(512).collect();
+            let reason: String = error.chars().take(512).collect();
             crate::diagnostics::report(format!(
                 "session {session}: admitted prompt title could not be saved: {reason}"
             ));
@@ -33,21 +44,33 @@ pub(crate) fn manual(
     session: SessionId,
     request: grapt_api::u3a::SessionRenameRequestDto,
 ) -> Result<NoContent, SessionLookupApplicationError> {
-    let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
-    let mut held = application.lock_inbox();
-    let changed = rename_session(
-        held.store_mut(),
-        &authorities,
-        &session,
-        request.title().get().as_str(),
-    )
-    .map_err(|error| match error {
-        TitleError::Read(SessionStoreError::Unknown { .. }) => {
-            SessionLookupApplicationError::SessionNotFound(not_found(&session))
+    let (clock, ids) = (Arc::clone(&application.clock), Arc::clone(&application.ids));
+    let owner = session.clone();
+    let title = request.title().get().as_str().to_owned();
+    let changed = read_projection::blocking(|| {
+        application
+            .inbox_gateway()
+            .exclusive_blocking(move |inbox| {
+                let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+                rename_session(inbox.store_mut(), &authorities, &owner, &title).map_err(|error| {
+                    match error {
+                        TitleError::Read(SessionStoreError::Unknown { .. }) => {
+                            SessionLookupApplicationError::SessionNotFound(not_found(&owner))
+                        }
+                        other => SessionLookupApplicationError::InvalidRequest(invalid(other)),
+                    }
+                })
+            })
+    })
+    .map_err(|error| {
+        if error.nothing_committed() {
+            SessionLookupApplicationError::Unavailable
+        } else {
+            SessionLookupApplicationError::InvalidRequest(invalid(format!(
+                "{error}; the title may be saved, reload the Session before retrying"
+            )))
         }
-        other => SessionLookupApplicationError::InvalidRequest(invalid(other)),
-    })?;
-    drop(held);
+    })??;
     if changed.is_some() {
         announce(application, &session);
     }

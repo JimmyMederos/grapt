@@ -3,8 +3,9 @@ use grapt_api::u3a::{
     HostNoticeBindingDto, NativeMailResumeRequestDto, SessionPromptApplicationError,
 };
 use grapt_types::{ClockAuthority, SessionId};
+use std::sync::Arc;
 
-use super::{host_registration::refusal, wire_dto::not_found, ServerApplication};
+use super::{host_registration::refusal, read_projection, wire_dto::not_found, ServerApplication};
 
 impl ServerApplication {
     pub(super) fn resume_host_native_mail(
@@ -22,32 +23,40 @@ impl ServerApplication {
         }
         self.ensure_session_writer(session).map_err(refusal)?;
         let event = self.mint_event().map_err(refusal)?;
-        {
-            // Match capability replacement's Inbox-then-custody lock order.
-            // Both guards cover the durable release; neither crosses async I/O.
-            let mut inbox = self.lock_inbox();
-            let custody = self
-                .session_capabilities
-                .lock()
-                .map_err(|_| refusal("Session capability custody is unavailable"))?;
-            if !custody.values.contains_key(session)
-                || !custody.native_principals.contains_key(session)
-            {
-                return Err(refusal(
-                    "Session requires an authenticated capability rebind",
-                ));
-            }
-            inbox
-                .resume_native_mail_target(grapt_inbox::NativeMailResume {
-                    session,
-                    hold: request.hold_id().get().as_inner(),
-                    target: request.target_id().get().as_inner(),
-                    binding: request.binding().get().as_str(),
-                    event: &event,
-                    created_ms: self.clock.now().as_millis(),
-                })
-                .map_err(refusal)?;
-        }
+        let custody = Arc::clone(&self.session_capabilities);
+        let owner = session.clone();
+        let hold = request.hold_id().get().as_inner().clone();
+        let target = request.target_id().get().as_inner().clone();
+        let binding = request.binding().get().as_str().to_owned();
+        let created_ms = self.clock.now().as_millis();
+        // Match capability replacement's Inbox-then-custody order: the writer
+        // job holds the inbox, and custody is held only inside it.
+        read_projection::blocking(|| {
+            self.control_gateway().exclusive_blocking(move |inbox| {
+                let custody = custody
+                    .lock()
+                    .map_err(|_| refusal("Session capability custody is unavailable"))?;
+                if !custody.values.contains_key(&owner)
+                    || !custody.native_principals.contains_key(&owner)
+                {
+                    return Err(refusal(
+                        "Session requires an authenticated capability rebind",
+                    ));
+                }
+                inbox
+                    .resume_native_mail_target(grapt_inbox::NativeMailResume {
+                        session: &owner,
+                        hold: &hold,
+                        target: &target,
+                        binding: &binding,
+                        event: &event,
+                        created_ms,
+                    })
+                    .map_err(refusal)
+            })
+        })
+        // The gateway's own words keep an unconfirmed release distinct.
+        .map_err(refusal)??;
         // Release is not an execution claim. Existing keyed notice reconciliation
         // is the only path that requests a new external wake owner.
         self.host_notice_binding(session)

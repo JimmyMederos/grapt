@@ -9,7 +9,7 @@ use grapt_types::{ClockAuthority, SessionId};
 use serde_json::Value;
 
 use super::{
-    wake_custody,
+    read_projection, wake_custody,
     wire_dto::{invalid, not_found, ready},
     ServerApplication,
 };
@@ -29,12 +29,23 @@ impl ServerApplication {
     /// line. Only a user's explicit resume clears the hold.
     pub(crate) fn hold_after_stop(&self, session: &SessionId) -> Result<(), String> {
         self.wake_slots.cancel_waiters(session);
-        self.ensure_session_writer(session).and_then(|()| {
-            self.lock_inbox()
-                .hold_native_mail_wakes(session, self.clock.now().as_millis())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
+        self.ensure_session_writer(session)?;
+        let (owner, created_ms) = (session.clone(), self.clock.now().as_millis());
+        // A stop records its hold on the writer, never behind WAL readers.
+        read_projection::blocking(|| {
+            self.inbox_gateway()
+                .exclusive_blocking(move |inbox| inbox.hold_native_mail_wakes(&owner, created_ms))
         })
+        .map_err(|error| error.to_string())?
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    }
+
+    /// The stop's hold, run on the calling task off the async worker: a
+    /// shutdown that aborts and joins that task cannot outlive the write, so
+    /// the fence the task owns is never released before the hold commits.
+    pub(super) fn hold_on_this_task(&self, session: &SessionId) -> Result<(), String> {
+        read_projection::blocking(|| self.hold_after_stop(session))
     }
 
     /// The complete stop the last window's close owes its Session.
@@ -73,11 +84,28 @@ impl ServerApplication {
         request: InterruptRequestDto,
     ) -> ApplicationFuture<NoContent, SessionLookupApplicationError> {
         let session = session_id.into_inner();
-        if self.get_record(&session).is_err() {
-            return ready(Err(SessionLookupApplicationError::SessionNotFound(
-                not_found(&session),
-            )));
-        }
+        let app = self.clone();
+        // The record read is blocking work: it runs off the async worker.
+        Box::pin(async move {
+            let (reader, target) = (app.clone(), session.clone());
+            let known = tokio::task::spawn_blocking(move || reader.get_record(&target).is_ok())
+                .await
+                .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
+            if !known {
+                return Err(SessionLookupApplicationError::SessionNotFound(not_found(
+                    &session,
+                )));
+            }
+            app.stop_known(principal, session, request).await
+        })
+    }
+
+    fn stop_known(
+        &self,
+        principal: SealedPrincipal,
+        session: SessionId,
+        request: InterruptRequestDto,
+    ) -> ApplicationFuture<NoContent, SessionLookupApplicationError> {
         let stop_processes = request
             .stop_processes()
             .as_present()
@@ -121,11 +149,12 @@ impl ServerApplication {
         if stop_processes {
             self.executor.cancel_processes(&session);
         }
-        let held = self.hold_after_stop(&session);
         let app = self.clone();
         let response = fence.receipt();
         // The driver, not the HTTP request, owns the fence and all cleanup waits.
         control.submit_control(Box::pin(async move {
+            // The fence still holds admission, so no wake slips in first.
+            let held = app.hold_on_this_task(&session);
             let drained = fence.drained().await;
             let mut failures = Vec::new();
             if let Err(reason) = &drained { failures.push(reason.clone()); }
@@ -183,20 +212,24 @@ impl ServerApplication {
         wake: wake_custody::WakeReservation,
     ) -> Result<(), String> {
         let record = self.get_record(&session)?;
-        let pending = self
-            .lock_inbox()
-            .pending_inputs(&session)
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .find(|row| {
-                row.kind == grapt_inbox::PromotedInputKind::User
-                    && row
-                        .metadata
-                        .as_ref()
-                        .and_then(|metadata| metadata.get("origin"))
-                        .and_then(Value::as_str)
-                        != Some("seat-startup")
-            });
+        let owner = session.clone();
+        // Resume after a stop reads on the writer, never behind WAL readers.
+        let pending = read_projection::on_inbox_writer(&self.inbox_gateway(), move |inbox| {
+            inbox
+                .pending_inputs(&owner)
+                .map_err(|error| error.to_string())
+        })
+        .await?
+        .into_iter()
+        .find(|row| {
+            row.kind == grapt_inbox::PromotedInputKind::User
+                && row
+                    .metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.get("origin"))
+                    .and_then(Value::as_str)
+                    != Some("seat-startup")
+        });
         let Some(pending) = pending else {
             return Ok(());
         };

@@ -215,9 +215,9 @@ fn ineligible_reason(
     Ok(None)
 }
 
-/// Atomic pre-admission guard called under `ServerApplication::lock_inbox()`
-/// right before `admit_synthetic`, preventing a race with a concurrent user
-/// prompt or newly-active execution.
+/// Atomic pre-admission guard run in the same writer job as `admit_synthetic`,
+/// right before it, preventing a race with a concurrent user prompt or
+/// newly-active execution.
 pub(in crate::dogfood) fn verify_before_admission(
     conn: &rusqlite::Connection,
     session: &SessionId,

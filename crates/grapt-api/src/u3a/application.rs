@@ -683,7 +683,7 @@ pub trait ApplicationPort:
     fn project_list(
         &self,
         principal: SealedPrincipal,
-    ) -> ApplicationFuture<ProjectListResponseDto, InvalidRequestErrorDto>;
+    ) -> ApplicationFuture<ProjectListResponseDto, CatalogApplicationError>;
 
     fn project_current(
         &self,

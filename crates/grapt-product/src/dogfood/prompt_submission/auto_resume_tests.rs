@@ -1,0 +1,114 @@
+//! Recovery writes run on the driver's own task: aborting and joining the
+//! driver cannot leave one to commit afterwards.
+use super::*;
+use std::time::Duration;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_aborted_driver_cannot_join_before_its_recovery_write_lands() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let store = grapt_store::EventStore::open(&root.path().join("resume.sqlite3"), "resume")?;
+    let (app, _driver) = crate::dogfood::test_provider::open(
+        root.path(),
+        store,
+        &crate::dogfood::production::tests::projection_target()?,
+        crate::dogfood::event_hub()?,
+        crate::dogfood::plugins::PluginRuntime::empty(),
+    )?;
+    let session = app.create_session_record(&grapt_session::SessionSeed::new(
+        app.catalog_snapshot().project.clone(),
+        root.path().to_str().ok_or("workspace path")?.to_owned(),
+        "aborted resume fixture",
+    )?)?;
+    // Another owner holds the inbox, so the recovery write waits for it.
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (locked, holding) = std::sync::mpsc::channel::<()>();
+    let inbox = Arc::clone(&app.inbox);
+    let holder = std::thread::spawn(move || {
+        let _held = crate::dogfood::hold_inbox(&inbox);
+        let _ = locked.send(());
+        let _ = released.recv();
+    });
+    holding.recv()?;
+    let (started, running) = tokio::sync::oneshot::channel();
+    let (writer, target) = (Arc::clone(&app), session.clone());
+    let mut task = tokio::spawn(async move {
+        let _ = started.send(());
+        on_writer(&writer, move |inbox| {
+            inbox
+                .hold_native_mail_wakes(&target, 1)
+                .map_err(|error| error.to_string())
+        })
+    });
+    running.await?;
+    task.abort();
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut task).await;
+    release.send(())?;
+    holder.join().map_err(|_| "inbox holder panicked")?;
+    let written = task.await;
+    assert!(early.is_err(), "the aborted driver joined before its write");
+    written?.map_err(|error| format!("the recovery write failed: {error}"))?;
+    let hold = app
+        .inbox_gateway()
+        .exclusive_blocking(move |inbox| inbox.native_mail_hold(&session))??;
+    assert!(hold.is_some(), "the recovery write was not durable at join");
+    Ok(())
+}
+
+#[derive(Debug)]
+struct PanicAfterCommit(std::sync::atomic::AtomicBool);
+
+impl grapt_store::commit_executor::CommitExecutor for PanicAfterCommit {
+    fn execute(&self, work: &mut dyn FnMut()) {
+        work();
+        if self.0.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            panic!("injected panic after COMMIT");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_admission_whose_answer_is_lost_stays_unconfirmed() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let store = grapt_store::EventStore::open(&root.path().join("lost.sqlite3"), "lost")?;
+    let (app, _driver) = crate::dogfood::test_provider::open(
+        root.path(),
+        store,
+        &crate::dogfood::production::tests::projection_target()?,
+        crate::dogfood::event_hub()?,
+        crate::dogfood::plugins::PluginRuntime::empty(),
+    )?;
+    let session = app.create_session_record(&grapt_session::SessionSeed::new(
+        app.catalog_snapshot().project.clone(),
+        root.path().to_str().ok_or("workspace path")?.to_owned(),
+        "lost admission fixture",
+    )?)?;
+    let principal =
+        crate::dogfood::undo_route::route_capacity_tests::host_principal(root.path(), &app)?;
+    app.ensure_session_writer(&session)?;
+    crate::dogfood::hold_inbox(&app.inbox)
+        .store_mut()
+        .install_commit_executor(Arc::new(PanicAfterCommit(true.into())));
+    let input: MessageId = "msg_lost_resume".parse()?;
+    let admitted = app
+        .submit_auto_resume(
+            principal,
+            session,
+            input.clone(),
+            0,
+            "resume".into(),
+            None,
+            None,
+        )
+        .await;
+    match admitted {
+        Ok(AutoResumeAdmission::Unconfirmed(_)) => {}
+        Ok(_) => return Err("a lost admission answer was reported as settled".into()),
+        Err(error) => return Err(format!("a lost admission answer was refused: {error}").into()),
+    }
+    // It did commit: the next claim finds it rather than retiring it blind.
+    app.inbox_gateway()
+        .exclusive_blocking(move |inbox| inbox.admission_coordinates(&input))??;
+    Ok(())
+}
