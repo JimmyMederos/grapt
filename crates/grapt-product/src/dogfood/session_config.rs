@@ -165,6 +165,7 @@ pub(super) fn document(
     })
 }
 
+#[cfg(test)]
 pub(super) fn sources(
     inbox: &Mutex<grapt_inbox::Inbox>,
     session: &SessionId,
