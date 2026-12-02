@@ -4,23 +4,14 @@ use grapt_inbox::InboxGateway;
 use grapt_subagent::{DeliveryLimits, SubagentService};
 use grapt_types::SessionId;
 
-pub(super) async fn reconcile(gateway: &InboxGateway, parent: &SessionId) -> Result<bool, String> {
-    let parent = parent.clone();
-    gateway
-        .exclusive(move |inbox| reconcile_on(inbox.store_mut(), &parent))
-        .await
-        .map_err(|error| error.to_string())?
-}
-
-fn reconcile_on(store: &mut grapt_store::EventStore, parent: &SessionId) -> Result<bool, String> {
-    SubagentService::acknowledge_presented_on(store, parent).map_err(|error| error.to_string())?;
-    if OperationMailBatch::has_unpresented_results(store, parent)? {
-        return Ok(true);
-    }
+pub(super) fn reconcile_on(
+    store: &mut grapt_store::EventStore,
+    parent: &SessionId,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<bool>, String> {
     let limits = DeliveryLimits::new(64, 1024 * 1024).ok_or("invalid agent mailbox bounds")?;
-    SubagentService::publish_background_on(store, parent, limits)
-        .map_err(|error| error.to_string())?;
-    OperationMailBatch::has_unpresented(store, parent)
+    SubagentService::reconcile_mail_on(store, parent, limits, cancelled)
+        .map_err(|error| error.to_string())
 }
 
 pub(super) fn prepare(
@@ -31,7 +22,7 @@ pub(super) fn prepare(
     let parent = parent.clone();
     super::read_projection::blocking(|| {
         gateway.exclusive_blocking(move |inbox| {
-            reconcile_on(inbox.store_mut(), &parent)?;
+            reconcile_on(inbox.store_mut(), &parent, &|| false)?;
             prepare_on(inbox.store(), &parent, step)
         })
     })

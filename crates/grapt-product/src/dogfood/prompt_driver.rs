@@ -44,7 +44,7 @@ pub(crate) struct PromptDriver {
     session_ends: Option<Arc<super::hooks::session_end::SessionEnds>>,
     mcp: Option<Arc<super::mcp::McpRegistry>>,
     /// The writer that builds the mailbox scan indexes once, after readiness.
-    scan_indexes: Option<Arc<Mutex<grapt_inbox::Inbox>>>,
+    scan_indexes: Option<Box<grapt_inbox::InboxGateway>>,
     /// Post-readiness automatic resume for crash-interrupted turns.
     auto_resume_app: Option<Arc<super::ServerApplication>>,
     auto_resume_principal: Option<grapt_api::SealedPrincipal>,
@@ -64,14 +64,11 @@ struct TaskCustody {
     failed: Cancel,
 }
 
-fn build_scan_indexes(inbox: &Mutex<grapt_inbox::Inbox>) {
-    let built = match inbox.lock() {
-        Ok(mut inbox) => inbox
-            .store_mut()
-            .build_mailbox_scan_indexes()
-            .map_err(|error| error.to_string()),
-        Err(_) => Err("the inbox lock is poisoned".to_owned()),
-    };
+fn build_scan_indexes(gateway: &grapt_inbox::InboxGateway) {
+    let built = gateway
+        .exclusive_blocking(|inbox| inbox.store_mut().build_mailbox_scan_indexes())
+        .map_err(|error| error.to_string())
+        .and_then(|result| result.map_err(|error| error.to_string()));
     if let Err(error) = built {
         crate::diagnostics::report(format!("mailbox scan indexes were not built: {error}"));
     }
@@ -211,8 +208,13 @@ impl PromptDriver {
     pub(super) fn attach_mcp(&mut self, mcp: Arc<super::mcp::McpRegistry>) {
         self.mcp = Some(mcp);
     }
+    // Assembly passes the shared writer until the product owns a gateway.
     pub(super) fn attach_scan_indexes(&mut self, inbox: Arc<Mutex<grapt_inbox::Inbox>>) {
-        self.scan_indexes = Some(inbox);
+        self.attach_scan_gateway(grapt_inbox::InboxGateway::shared(inbox));
+    }
+
+    pub(super) fn attach_scan_gateway(&mut self, gateway: grapt_inbox::InboxGateway) {
+        self.scan_indexes = Some(Box::new(gateway));
     }
     pub(super) fn attach_auto_resume_app(&mut self, application: Arc<super::ServerApplication>) {
         self.auto_resume_app = Some(application);
@@ -334,11 +336,11 @@ impl PromptDriver {
     /// Start the post-readiness work: the detached scan index build and the
     /// automatic resume driver, whose handle the caller stops at shutdown.
     fn start_after_readiness(&mut self) -> Option<tokio::task::JoinHandle<()>> {
-        if let Some(inbox) = self.scan_indexes.take() {
+        if let Some(gateway) = self.scan_indexes.take() {
             // The driver starts after readiness, so this build is outside the
             // launch window. Detached: the reads work without the indexes.
             drop(tokio::task::spawn_blocking(move || {
-                build_scan_indexes(&inbox)
+                build_scan_indexes(&gateway)
             }));
         }
         match (

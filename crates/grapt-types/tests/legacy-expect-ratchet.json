@@ -231,9 +231,6 @@
       "fn server :: clippy::cognitive_complexity": 1,
       "fn server :: clippy::too_many_lines": 1
     },
-    "crates/grapt-product/src/dogfood/subagent/admission.rs": {
-      "fn admit_with_options :: clippy::too_many_lines": 1
-    },
     "crates/grapt-product/src/dogfood/tools/codemode/worker.rs": {
       "impl WorkerRegistry::fn stop_session :: clippy::too_many_lines": 1
     },

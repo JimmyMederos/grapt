@@ -194,9 +194,9 @@ pub(super) fn sources_via_gateway(
 ) -> Result<CatalogSources, String> {
     sources_with(
         || {
-            let session = session.clone();
             gateway
-                .exclusive_blocking(move |inbox| current(inbox, &session))
+                .snapshot_source()
+                .and_then(|source| source.project(|inbox| current(inbox, session)))
                 .map_err(|error| error.to_string())?
         },
         session,
@@ -205,7 +205,17 @@ pub(super) fn sources_via_gateway(
     )
 }
 
-fn sources_with(
+pub(super) fn current_via_writer(
+    gateway: &grapt_inbox::InboxGateway,
+    session: &SessionId,
+) -> Result<Option<Selection>, String> {
+    let session = session.clone();
+    gateway
+        .exclusive_blocking(move |inbox| current(inbox, &session))
+        .map_err(|error| error.to_string())?
+}
+
+pub(super) fn sources_with(
     mut current_binding: impl FnMut() -> Result<Option<Selection>, String>,
     session: &SessionId,
     service: &Path,
@@ -282,13 +292,27 @@ pub(super) fn validate_registry_key(
     session: &SessionId,
     key: &str,
 ) -> Result<(), String> {
-    let Some(sequence) = revision(inbox, session)? else {
+    validate_registry_key_on(inbox, session, key)
+}
+
+pub(super) fn validate_registry_key_on<S: grapt_inbox::ExposedStore>(
+    inbox: &grapt_inbox::Inbox<S>,
+    session: &SessionId,
+    key: &str,
+) -> Result<(), String> {
+    let Some(selection) = current(inbox, session)? else {
         return Ok(());
     };
     let record = grapt_session::SessionStore::new(inbox.store().connection())
         .record(session)
         .map_err(|_| "Session placement is unreadable")?;
-    if key != key_for_revision(session, record.placement.directory(), Some(sequence)) {
+    if key
+        != key_for_revision(
+            session,
+            record.placement.directory(),
+            Some(selection.sequence),
+        )
+    {
         return Err("Session config was rebound; retry with its current MCP catalog".into());
     }
     Ok(())

@@ -46,6 +46,7 @@ pub(crate) fn request(
                 .map_err(super::support::invalid)?;
         selection
             .validate_current(&application)
+            .await
             .map_err(super::support::invalid)?;
         let location = selection.location.directory;
         tokio::task::spawn_blocking(move || {

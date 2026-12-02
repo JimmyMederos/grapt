@@ -50,6 +50,8 @@ pub enum SubagentError {
     AgentMessage { reason: String },
     #[error("agent mail presentation: {reason}")]
     MailPresentation { reason: String },
+    #[error("agent mail reconciliation was cancelled")]
+    MailReconciliationCancelled,
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]

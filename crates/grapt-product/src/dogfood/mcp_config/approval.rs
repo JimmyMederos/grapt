@@ -73,7 +73,10 @@ pub(crate) fn preview(
         let project = selected(&selection.sources, &selection.location.directory, &name)
             .map_err(invalid)?
             .ok_or_else(|| invalid("MCP project declaration is unavailable"))?;
-        selection.validate_current(&application).map_err(invalid)?;
+        selection
+            .validate_current(&application)
+            .await
+            .map_err(invalid)?;
         Ok(McpApprovalPreviewDto {
             fingerprint: BoundedString::try_new(project.fingerprint).map_err(invalid)?,
             source: BoundedString::try_new(project.source).map_err(invalid)?,

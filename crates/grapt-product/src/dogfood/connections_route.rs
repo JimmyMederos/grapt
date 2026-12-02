@@ -112,7 +112,10 @@ pub(crate) fn reconnect(
             .map_err(invalid)?;
         let snapshot = McpSnapshot::read(&selection.sources, &selection.location.directory)
             .map_err(invalid)?;
-        selection.validate_current(&application).map_err(invalid)?;
+        selection
+            .validate_current(&application)
+            .await
+            .map_err(invalid)?;
         application
             .mcp
             .reconnect(&selection.registry_key, &server, &snapshot.declared)
@@ -155,7 +158,10 @@ pub(crate) fn add_runtime(
                 |_| (),
             )
             .await;
-        selection.validate_current(&application).map_err(invalid)?;
+        selection
+            .validate_current(&application)
+            .await
+            .map_err(invalid)?;
         Ok(NoContent)
     })
 }
@@ -198,11 +204,14 @@ pub(crate) fn response<T: DeserializeOwned + Send + 'static>(
                 () = tokio::time::sleep(std::time::Duration::from_millis(50)) => {
                     // Dropping this read drops its startup reservation and live
                     // form owner; a stale Session revision cannot accept input.
-                    selection.validate_current(&application).map_err(invalid)?;
+                    selection.validate_current(&application).await.map_err(invalid)?;
                 }
             }
         };
-        selection.validate_current(&application).map_err(invalid)?;
+        selection
+            .validate_current(&application)
+            .await
+            .map_err(invalid)?;
         let mut response = json!({"location":location.wire(), "data":data});
         if matches!(kind, Kind::McpInspection) {
             response["subscriptions"] = json!(

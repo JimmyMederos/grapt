@@ -113,36 +113,42 @@ impl<ResumeProof> SessionCapabilityStore<ResumeProof> {
 /// capability as needing a rebind, so a window sees it before any turn.
 pub(in crate::dogfood) fn seed_rebind<ResumeProof>(
     attention: &super::continuity_attention::ContinuityAttention,
-    inbox: &Mutex<grapt_inbox::Inbox>,
+    inbox: &Arc<Mutex<grapt_inbox::Inbox>>,
     custody: &Mutex<SessionCapabilityStore<ResumeProof>>,
 ) {
-    // Collected under inbox then custody, the service's order, and
-    // published only after both are released.
-    let unbound: Vec<(SessionId, LocationRef)> = {
-        let (Ok(inbox), Ok(custody)) = (inbox.lock(), custody.lock()) else {
-            crate::diagnostics::report(
-                "stateengine-continuity rebind seeding skipped: a lock is poisoned".to_owned(),
-            );
-            return;
-        };
-        let sessions = match inbox.continuity_bound_sessions(HELD) {
-            Ok(sessions) => sessions,
-            Err(error) => {
-                crate::diagnostics::report(format!(
-                    "stateengine-continuity rebind seeding skipped: {error}"
-                ));
-                return;
-            }
-        };
-        let store = grapt_session::SessionStore::over(inbox.store());
-        sessions
-            .into_iter()
-            .filter(|session| !custody.values.contains_key(session))
-            .filter_map(|session| {
-                let placement = store.record(&session).ok()?.placement;
-                Some((session, placement))
+    // Transitional composition adapter until the executor receives a gateway.
+    let gateway = grapt_inbox::InboxGateway::shared(Arc::clone(inbox));
+    let unbound = gateway
+        .snapshot_source()
+        .and_then(|snapshot| {
+            snapshot.project(|inbox| {
+                let custody = custody
+                    .lock()
+                    .map_err(|_| "capability custody lock is poisoned".to_owned())?;
+                let sessions = inbox
+                    .continuity_bound_sessions(HELD)
+                    .map_err(|error| error.to_string())?;
+                let store = grapt_session::SessionStore::over(inbox.store());
+                sessions
+                    .into_iter()
+                    .filter(|session| !custody.values.contains_key(session))
+                    .map(|session| {
+                        let record = store.record(&session).map_err(|error| error.to_string())?;
+                        Ok((session, record.placement))
+                    })
+                    .collect::<Result<Vec<(SessionId, LocationRef)>, String>>()
             })
-            .collect()
+        })
+        .map_err(|error| error.to_string())
+        .and_then(|result| result);
+    let unbound = match unbound {
+        Ok(unbound) => unbound,
+        Err(error) => {
+            crate::diagnostics::report(format!(
+                "stateengine-continuity rebind seeding skipped: {error}"
+            ));
+            return;
+        }
     };
     let rebind = ContinuityAttentionInfo::Degraded {
         reason: ContinuityDegradedReason::Capability,
@@ -154,8 +160,8 @@ pub(in crate::dogfood) fn seed_rebind<ResumeProof>(
 
 /// Only this product boundary knows the StateEngine metadata keys. An absent
 /// process capability for a durable binding is a rebind refusal.
-pub(in crate::dogfood) fn call_metadata<ResumeProof>(
-    inbox: &grapt_inbox::Inbox,
+pub(in crate::dogfood) fn call_metadata<ResumeProof, S: grapt_inbox::ExposedStore>(
+    inbox: &grapt_inbox::Inbox<S>,
     custody: &SessionCapabilityStore<ResumeProof>,
     session: &SessionId,
     server: &str,

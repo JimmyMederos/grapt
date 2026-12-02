@@ -12,10 +12,21 @@ struct Fixture {
 
 impl Fixture {
     fn new(mode: SubagentMode) -> Result<Self, Box<dyn std::error::Error>> {
-        let root = Root::new()?;
+        Self::with_store(
+            Root::new()?,
+            grapt_store::EventStore::open_in_memory()?,
+            mode,
+        )
+    }
+
+    fn with_store(
+        root: Root,
+        store: grapt_store::EventStore,
+        mode: SubagentMode,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let (app, driver) = crate::dogfood::test_provider::open(
             &root.0,
-            grapt_store::EventStore::open_in_memory()?,
+            store,
             &target()?,
             crate::dogfood::event_hub()?,
             crate::dogfood::plugins::PluginRuntime::empty(),
@@ -137,6 +148,224 @@ async fn a_wait_times_out_or_cancels_without_retaining_a_subscription() -> TestR
     assert!(wait.await.is_err());
     assert_eq!(fixture.app.agent_activity.receiver_count(), 0);
     Ok(())
+}
+
+#[test]
+fn a_wait_stopped_behind_the_writer_cannot_publish_mail_after_returning() -> TestResult {
+    use grapt_inbox::operation_mail::OperationMailBatch;
+    use std::{future::Future as _, time::Duration};
+
+    for cancel_during_wait in [false, true] {
+        let fixture = Fixture::new(SubagentMode::Background)?;
+        claim_single_prompt(&fixture.app, &fixture.child)?;
+        let (_child_cancel, receiver) = tokio::sync::watch::channel(false);
+        drop(
+            BackgroundChild::for_prompt(&fixture.app, &fixture.child, 1, receiver)?
+                .ok_or("custody")?,
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let (ready, acquired) = tokio::sync::oneshot::channel();
+            let (release, released) = tokio::sync::oneshot::channel();
+            let app = Arc::clone(&fixture.app);
+            let holder = tokio::task::spawn_blocking(move || {
+                let held = app.lock_inbox();
+                let _ = ready.send(());
+                let result = released.blocking_recv();
+                drop(held);
+                result
+            });
+            acquired.await?;
+            let seam = wait_seam(&fixture)?;
+            let (cancel, cancellation) = grapt_runtime::ToolCancellation::channel();
+            let mut wait = Box::pin(crate::dogfood::tools::agent_wait::run(
+                &seam,
+                &fixture.parent,
+                1000,
+                &cancellation,
+            ));
+            std::future::poll_fn(|cx| {
+                assert!(wait.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            if cancel_during_wait {
+                cancel.send_replace(Some(grapt_types::InterruptionSource::User));
+            }
+            let result = tokio::time::timeout(Duration::from_secs(3), wait).await?;
+            if cancel_during_wait {
+                assert_eq!(result.as_deref(), Err(&"agent wait cancelled".to_owned()));
+            } else {
+                let result: serde_json::Value = serde_json::from_slice(&result?)?;
+                assert_eq!(result["timed_out"], true);
+            }
+            release.send(()).map_err(|()| "release writer")?;
+            holder.await??;
+            Ok::<_, Box<dyn std::error::Error>>(())
+        })?;
+        drop(runtime); // Join every blocking job before looking for a late write.
+        let held = fixture.app.lock_inbox();
+        assert!(!OperationMailBatch::has_unpresented_results(
+            held.store(),
+            &fixture.parent
+        )?);
+    }
+    Ok(())
+}
+
+#[test]
+fn dropping_a_wait_during_sqlite_write_admission_leaves_no_durable_mail() -> TestResult {
+    use grapt_inbox::operation_mail::OperationMailBatch;
+    use grapt_types::timing::{TimingObserver, TimingSample};
+
+    #[derive(Debug, Default)]
+    struct BeginWitness(tokio::sync::Notify);
+
+    impl TimingObserver for BeginWitness {
+        fn now(&self) -> grapt_types::Timestamp {
+            self.0.notify_one();
+            grapt_types::Timestamp::from_millis(0)
+        }
+
+        fn record(&self, _: TimingSample) {}
+    }
+
+    let (fixture, path) = settled_mail_on_disk()?;
+    let owner = fixture.app.lock_inbox().store().owner().clone();
+    let mut competitor = grapt_store::EventStore::open_as(&path, "mail-fixture", &owner)?;
+    let began = Arc::new(BeginWitness::default());
+    fixture
+        .app
+        .lock_inbox()
+        .store_mut()
+        .install_timing_observer(began.clone());
+
+    let lock = competitor.governed_transaction()?;
+    drop_wait_at(&fixture, &began.0, || {
+        drop(lock);
+        Ok(())
+    })?;
+    let held = fixture.app.lock_inbox();
+    assert!(!OperationMailBatch::has_unpresented_results(
+        held.store(),
+        &fixture.parent
+    )?);
+    Ok(())
+}
+
+#[test]
+fn dropping_a_wait_during_commit_preparation_rolls_back_mail() -> TestResult {
+    use grapt_event::EventKind;
+    use grapt_store::commit_projection::{
+        CommittedReadProjection, PreparedReadProjection, ProjectionConnection,
+    };
+
+    #[derive(Debug, Default)]
+    struct DeliveryProjection {
+        entered: tokio::sync::Notify,
+        resume: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    }
+
+    #[derive(Debug)]
+    struct Prepared;
+    impl PreparedReadProjection for Prepared {
+        fn publish(self: Box<Self>) {}
+    }
+
+    impl CommittedReadProjection for DeliveryProjection {
+        fn affected(&self, kind: EventKind) -> bool {
+            kind == EventKind::SessionInputAdmittedV1
+        }
+
+        fn prepare(&self, _: &ProjectionConnection) -> Box<dyn PreparedReadProjection> {
+            let resume = self
+                .resume
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take();
+            if let Some(resume) = resume {
+                self.entered.notify_one();
+                let _ = resume.blocking_recv();
+            }
+            Box::new(Prepared)
+        }
+    }
+
+    let (fixture, _) = settled_mail_on_disk()?;
+    let projection = Arc::new(DeliveryProjection::default());
+    let pool = {
+        let mut inbox = fixture.app.lock_inbox();
+        inbox
+            .store_mut()
+            .install_read_projection(projection.clone());
+        inbox.store().read_pool()?.ok_or("independent read pool")?
+    };
+    let (release, resume) = tokio::sync::oneshot::channel();
+    *projection
+        .resume
+        .lock()
+        .map_err(|_| "projection gate poisoned")? = Some(resume);
+    drop_wait_at(&fixture, &projection.entered, || {
+        release
+            .send(())
+            .map_err(|()| "projection stopped before release".into())
+    })?;
+
+    let reader = pool.checkout()?;
+    let pending: i64 = reader.store().connection().query_row(
+        "SELECT COUNT(*) FROM session_operation_delivery_pending WHERE session_id = ?1",
+        [fixture.parent.as_str()],
+        |row| row.get(0),
+    )?;
+    reader.finish()?;
+    assert_eq!(
+        pending, 0,
+        "the dropped wait published durable background mail"
+    );
+    Ok(())
+}
+
+fn settled_mail_on_disk() -> Result<(Fixture, std::path::PathBuf), Box<dyn std::error::Error>> {
+    let root = Root::new()?;
+    let path = root.0.join("mail.sqlite3");
+    let store = grapt_store::EventStore::open(&path, "mail-fixture")?;
+    let fixture = Fixture::with_store(root, store, SubagentMode::Background)?;
+    claim_single_prompt(&fixture.app, &fixture.child)?;
+    let (_child_cancel, receiver) = tokio::sync::watch::channel(false);
+    drop(BackgroundChild::for_prompt(&fixture.app, &fixture.child, 1, receiver)?.ok_or("custody")?);
+    Ok((fixture, path))
+}
+
+fn drop_wait_at(
+    fixture: &Fixture,
+    reached: &tokio::sync::Notify,
+    release: impl FnOnce() -> TestResult,
+) -> TestResult {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let seam = wait_seam(fixture)?;
+    let (_cancel, cancellation) = grapt_runtime::ToolCancellation::channel();
+    let mut wait = Box::pin(crate::dogfood::tools::agent_wait::run(
+        &seam,
+        &fixture.parent,
+        60_000,
+        &cancellation,
+    ));
+    let observed = runtime.block_on(async {
+        tokio::select! {
+            () = reached.notified() => Ok(()),
+            response = &mut wait => Err(format!("wait returned before reaching the gate: {response:?}")),
+            () = tokio::time::sleep(std::time::Duration::from_secs(3)) => Err("wait never reached the gate".to_owned()),
+        }
+    });
+    drop(wait);
+    let released = release();
+    drop(runtime); // Join the admitted worker before inspecting its durable effects.
+    observed?;
+    released
 }
 
 #[test]
@@ -355,8 +584,12 @@ async fn queued_messages_do_not_hold_back_a_new_child_result() -> TestResult {
         )?;
     }
     drop(guard);
-    let gateway = grapt_inbox::InboxGateway::shared(fixture.app.inbox.clone());
-    assert!(crate::dogfood::agent_mail::reconcile(&gateway, &fixture.parent).await?);
+    let seam = wait_seam(&fixture)?;
+    let (_cancel, cancellation) = grapt_runtime::ToolCancellation::channel();
+    let result =
+        crate::dogfood::tools::agent_wait::run(&seam, &fixture.parent, 1000, &cancellation).await?;
+    let result: serde_json::Value = serde_json::from_slice(&result)?;
+    assert_eq!(result["message"], "Wait completed.");
     let held = fixture.app.lock_inbox();
     let batch = OperationMailBatch::prepare(
         held.store(),

@@ -2,7 +2,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use grapt_api::u3a::{NativeNoticeRequestDto, SessionPromptApplicationError};
+use grapt_api::u3a::{DogfoodEvent, NativeNoticeRequestDto, SessionPromptApplicationError};
 use grapt_inbox::{Inbox, InboxGateway, SyntheticAdmitRequest};
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::remote_mail::RemoteMailboxMessageId;
@@ -99,6 +99,12 @@ pub(super) struct PreparedNotice<'request> {
     metadata: Value,
 }
 
+pub(super) struct AdmittedNotice {
+    pub(super) sequence: u64,
+    pub(super) fence: Option<ExternalNoticeFence>,
+    pub(super) event: Result<DogfoodEvent, String>,
+}
+
 impl<'request> PreparedNotice<'request> {
     pub(super) fn prepare(
         request: &'request NativeNoticeRequestDto,
@@ -163,7 +169,7 @@ impl<'request> PreparedNotice<'request> {
         session: SessionId,
         event: EventId,
         clock: Arc<SystemClock>,
-    ) -> Result<(u64, Option<ExternalNoticeFence>), SessionPromptApplicationError> {
+    ) -> Result<AdmittedNotice, SessionPromptApplicationError> {
         let input = self.request.id().get().as_inner().clone();
         let target = self.request.target_id().get().as_inner().clone();
         let binding = self.request.binding().get().as_str().to_owned();
@@ -209,6 +215,9 @@ impl<'request> PreparedNotice<'request> {
                     .any(|row| row.input == input);
                 let capability = Arc::clone(capability);
                 drop(held);
+                // The admission is durable. A projection failure invalidates
+                // advisory streams and cannot undo this notice.
+                let event = super::input_events::project(inbox, &session, sequence);
                 let fence = pending.then(|| ExternalNoticeFence {
                     gateway: fence_gateway,
                     custody,
@@ -218,7 +227,11 @@ impl<'request> PreparedNotice<'request> {
                     binding,
                     capability,
                 });
-                Ok((sequence, fence))
+                Ok(AdmittedNotice {
+                    sequence,
+                    fence,
+                    event,
+                })
             })
             .await
             .map_err(|error| {

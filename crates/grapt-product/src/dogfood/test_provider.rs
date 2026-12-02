@@ -61,6 +61,26 @@ pub(super) fn open(
     hub: Arc<DogfoodEventHub>,
     plugins: Arc<plugins::PluginRuntime>,
 ) -> Result<(Arc<ServerApplication>, prompt_driver::PromptDriver), ServerRefusal> {
+    open_in_mode(
+        root,
+        store,
+        target,
+        hub,
+        plugins,
+        super::assembly::Mode::Persistent {
+            external_host: false,
+        },
+    )
+}
+
+pub(super) fn open_in_mode(
+    root: &Path,
+    store: grapt_store::EventStore,
+    target: &ResolvedModelTarget,
+    hub: Arc<DogfoodEventHub>,
+    plugins: Arc<plugins::PluginRuntime>,
+    mode: super::assembly::Mode,
+) -> Result<(Arc<ServerApplication>, prompt_driver::PromptDriver), ServerRefusal> {
     let failure = |error: String| ServerRefusal::Compose(error);
     let plugins = if plugins.service_root().as_os_str().is_empty() {
         plugins::PluginRuntime::compose(root).map_err(failure)?
@@ -117,9 +137,7 @@ pub(super) fn open(
         },
         hub,
         plugins,
-        crate::dogfood::assembly::Mode::Persistent {
-            external_host: false,
-        },
+        mode,
     )?;
     binding.bind(&app).map_err(failure)?;
     app._test_provider

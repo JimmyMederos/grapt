@@ -97,16 +97,23 @@ impl PermissionToolRunner {
         prepared: &PreparedEffect,
     ) -> Result<bool, String> {
         let permissions = lock(&self.permissions);
-        let inbox = lock(&self.inbox);
-        let preview = permissions.preview_tool(
-            inbox.store(),
-            &self.session,
-            &plan.layers,
-            &self.project,
-            &prepared.action,
-            &plan.resources,
-            plan.consequences.as_deref(),
-        );
+        let preview = self
+            .gateway
+            .snapshot_source()
+            .and_then(|snapshot| {
+                snapshot.project(|inbox| {
+                    permissions.preview_tool(
+                        inbox.store(),
+                        &self.session,
+                        &plan.layers,
+                        &self.project,
+                        &prepared.action,
+                        &plan.resources,
+                        plan.consequences.as_deref(),
+                    )
+                })
+            })
+            .map_err(|error| error.to_string())?;
         match preview {
             Ok(effect) => Ok(effect == PermissionCreateEffect::Ask),
             // Keep an existing denial on the ordinary authorization path. It

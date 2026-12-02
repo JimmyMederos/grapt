@@ -7,7 +7,7 @@ pub(super) async fn readmit(
     registry: &crate::dogfood::mcp::McpRegistry,
     location: &str,
     route: &crate::dogfood::mcp::McpRoute,
-    forms: &crate::dogfood::elicitation::FormProducer,
+    gateway: &InboxGateway,
     session: &SessionId,
     service: Option<&Path>,
     budget: Duration,
@@ -19,17 +19,20 @@ pub(super) async fn readmit(
     };
     let started = tokio::time::Instant::now();
     let service = service.ok_or_else(changed)?;
-    let placement = {
-        let inbox = forms.inbox.lock().map_err(|_| changed())?;
-        session_config::validate_registry_key(&inbox, session, location).map_err(|_| changed())?;
-        grapt_session::SessionStore::new(inbox.store().connection())
-            .record(session)
-            .map_err(|_| changed())?
-            .placement
-    };
+    let source = gateway.snapshot_source().map_err(|_| changed())?;
+    let placement = source
+        .project(|inbox| {
+            session_config::validate_registry_key(inbox, session, location)
+                .map_err(|_| changed())?;
+            grapt_session::SessionStore::over(inbox.store())
+                .record(session)
+                .map(|record| record.placement)
+                .map_err(|_| changed())
+        })
+        .map_err(|_| changed())??;
     let roots_revision = registry.roots_revision().map_err(|_| changed())?;
-    let sources = session_config::sources(
-        &forms.inbox,
+    let sources = session_config::sources_via_gateway(
+        gateway,
         session,
         service,
         Path::new(placement.directory()),
@@ -52,7 +55,9 @@ pub(super) async fn readmit(
             budget.saturating_sub(started.elapsed()),
         )
         .await?;
-    let inbox = forms.inbox.lock().map_err(|_| changed())?;
-    session_config::validate_registry_key(&inbox, session, location).map_err(|_| changed())?;
+    source
+        .project(|inbox| session_config::validate_registry_key(inbox, session, location))
+        .map_err(|_| changed())?
+        .map_err(|_| changed())?;
     Ok(human_paused)
 }

@@ -1,11 +1,10 @@
 use std::path::Path;
 
 use grapt_api::u3a::{NoContent, SessionLookupApplicationError};
-use grapt_runtime::SessionPorts;
 use grapt_session::selection::{
     select_agent_committed, select_model_committed, select_preset_committed, SelectionError,
 };
-use grapt_session::{SessionListProjector, SessionStoreError};
+use grapt_session::{SessionListProjector, SessionStore, SessionStoreError};
 use grapt_types::{DeterministicAuthorities, SessionId};
 use serde_json::{json, Value};
 
@@ -61,15 +60,54 @@ fn failure(error: SelectionError, session: &SessionId) -> SessionLookupApplicati
     }
 }
 
+fn unavailable(error: impl ToString) -> SessionLookupApplicationError {
+    SessionLookupApplicationError::InvalidRequest(invalid(error))
+}
+
+fn commit_selection(
+    application: &ServerApplication,
+    session: SessionId,
+    commit: impl FnOnce(
+            &mut grapt_store::EventStore,
+            &DeterministicAuthorities<'_>,
+            &SessionId,
+        ) -> Result<Option<u64>, SelectionError>
+        + Send
+        + 'static,
+) -> Result<NoContent, SessionLookupApplicationError> {
+    let app = application.clone();
+    application
+        .control_gateway()
+        .exclusive_blocking(move |inbox| {
+            let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
+            if let Some(seq) = commit(inbox.store_mut(), &authorities, &session)
+                .map_err(|error| failure(error, &session))?
+            {
+                input_events::publish(inbox, &app.hub, &session, seq);
+            }
+            Ok(NoContent)
+        })
+        .map_err(unavailable)?
+}
+
 pub(crate) fn subagent_get(
     application: &ServerApplication,
     session: SessionId,
-) -> Result<grapt_api::u3a::SessionSubagentModelResponseDto, SessionLookupApplicationError> {
-    let held = application.lock_inbox();
-    let model = grapt_session::selection::subagent_model(held.store().connection(), &session)
-        .map_err(|error| failure(SelectionError::Read(error), &session))?;
-    decode(json!({"data":model}))
-        .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))
+) -> grapt_api::u3a::ApplicationFuture<
+    grapt_api::u3a::SessionSubagentModelResponseDto,
+    SessionLookupApplicationError,
+> {
+    application.read_projection(
+        move |read| {
+            let model = grapt_session::selection::subagent_model(
+                read.lock_inbox().store().connection(),
+                &session,
+            )
+            .map_err(|error| failure(SelectionError::Read(error), &session))?;
+            decode(json!({"data":model})).map_err(unavailable)
+        },
+        |_| SessionLookupApplicationError::Unavailable,
+    )
 }
 
 pub(crate) fn subagent_set(
@@ -86,19 +124,9 @@ pub(crate) fn subagent_set(
         .map(|model| resolve_model(application, model))
         .transpose()
         .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
-    let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
-    let mut held = application.lock_inbox();
-    let seq = grapt_session::selection::select_subagent_model(
-        held.store_mut(),
-        &authorities,
-        &session,
-        model.as_ref(),
-    )
-    .map_err(|error| failure(error, &session))?;
-    if let Some(seq) = seq {
-        input_events::publish(&held, &application.hub, &session, seq);
-    }
-    Ok(NoContent)
+    commit_selection(application, session, move |store, authorities, session| {
+        grapt_session::selection::select_subagent_model(store, authorities, session, model.as_ref())
+    })
 }
 
 pub(crate) fn agent(
@@ -106,25 +134,17 @@ pub(crate) fn agent(
     session: SessionId,
     request: grapt_api::u3a::SessionAgentSelectDto,
 ) -> Result<NoContent, SessionLookupApplicationError> {
-    let agent = request.agent().get().as_inner();
-    let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
-    let record = SessionPorts::new(
-        &mut crate::dogfood::hold_inbox(&application.inbox),
-        &authorities,
-    )
-    .get(&session)
-    .map_err(|error| match error {
-        grapt_runtime::SessionPortError::Read { source } => {
-            failure(SelectionError::Read(source), &session)
-        }
-        other => SessionLookupApplicationError::InvalidRequest(invalid(other)),
-    })?;
-    let child = {
-        let inbox = application.lock_inbox();
-        grapt_subagent::SubagentService::child_context_on(inbox.store(), &session)
-            .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?
-            .is_some()
-    };
+    let agent = request.agent().get().as_inner().clone();
+    let record = super::context::stored_record(application, &session)?;
+    let target = session.clone();
+    let child = application
+        .control_gateway()
+        .exclusive_blocking(move |inbox| {
+            grapt_subagent::SubagentService::child_context_on(inbox.store(), &target)
+        })
+        .map_err(unavailable)?
+        .map_err(unavailable)?
+        .is_some();
     validate_agent(
         application.plugins.service_root(),
         Path::new(record.placement.directory()),
@@ -132,50 +152,41 @@ pub(crate) fn agent(
         child,
     )
     .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
-    let mut held = application.lock_inbox();
-    let seq = select_agent_committed(
-        held.store_mut(),
-        &authorities,
-        &session,
-        agent,
-        &mut [&mut SessionListProjector],
-    )
-    .map_err(|error| failure(error, &session))?;
-    if let Some(seq) = seq {
-        input_events::publish(&held, &application.hub, &session, seq);
-    }
-    Ok(NoContent)
+    commit_selection(application, session, move |store, authorities, session| {
+        select_agent_committed(
+            store,
+            authorities,
+            session,
+            &agent,
+            &mut [&mut SessionListProjector],
+        )
+    })
 }
 
 /// Read selection and effective trust from the same resolver used at execution
-/// admission. Release each store read before looking up an ancestor.
+/// admission. Use the same snapshot for the Session and its ancestors.
 pub(crate) fn preset_get(
     application: &ServerApplication,
     session: SessionId,
-) -> Result<grapt_api::u3a::SessionPresetResponseDto, SessionLookupApplicationError> {
-    let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
-    let record = SessionPorts::new(
-        &mut crate::dogfood::hold_inbox(&application.inbox),
-        &authorities,
+) -> grapt_api::u3a::ApplicationFuture<
+    grapt_api::u3a::SessionPresetResponseDto,
+    SessionLookupApplicationError,
+> {
+    application.read_projection(
+        move |read| {
+            let selected = super::context::projected_record(read, &session)?;
+            let policy =
+                permission_preset::effective(read.app().plugins.service_root(), &selected, |id| {
+                    SessionStore::over(read.lock_inbox().store())
+                        .record(id)
+                        .map_err(|error| error.to_string())
+                })
+                .map_err(unavailable)?;
+            decode(json!({"data":{"selected":selected.preset,"effective":policy.preset.name()}}))
+                .map_err(unavailable)
+        },
+        |_| SessionLookupApplicationError::Unavailable,
     )
-    .get(&session)
-    .map_err(|error| match error {
-        grapt_runtime::SessionPortError::Read { source } => {
-            failure(SelectionError::Read(source), &session)
-        }
-        other => SessionLookupApplicationError::InvalidRequest(invalid(other)),
-    })?;
-    let policy = permission_preset::effective(application.plugins.service_root(), &record, |id| {
-        SessionPorts::new(
-            &mut crate::dogfood::hold_inbox(&application.inbox),
-            &authorities,
-        )
-        .get(id)
-        .map_err(|error| error.to_string())
-    })
-    .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
-    decode(json!({"data":{"selected":record.preset,"effective":policy.preset.name()}}))
-        .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))
 }
 
 /// Set the Session's permission preset. A mistyped name says which exist,
@@ -195,17 +206,16 @@ pub(crate) fn preset(
             available.join(", ")
         )))
     })?;
-    let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
-    let mut held = application.lock_inbox();
-    select_preset_committed(
-        held.store_mut(),
-        &authorities,
-        &session,
-        Some(preset.name()),
-        &mut [&mut SessionListProjector],
-    )
-    .map_err(|error| failure(error, &session))?;
-    Ok(NoContent)
+    commit_selection(application, session, move |store, authorities, session| {
+        select_preset_committed(
+            store,
+            authorities,
+            session,
+            Some(preset.name()),
+            &mut [&mut SessionListProjector],
+        )
+        .map(|_| None)
+    })
 }
 
 pub(crate) fn model(
@@ -217,20 +227,15 @@ pub(crate) fn model(
         .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
     let model = resolve_model(application, &model)
         .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
-    let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
-    let mut held = application.lock_inbox();
-    let seq = select_model_committed(
-        held.store_mut(),
-        &authorities,
-        &session,
-        &model,
-        &mut [&mut SessionListProjector],
-    )
-    .map_err(|error| failure(error, &session))?;
-    if let Some(seq) = seq {
-        input_events::publish(&held, &application.hub, &session, seq);
-    }
-    Ok(NoContent)
+    commit_selection(application, session, move |store, authorities, session| {
+        select_model_committed(
+            store,
+            authorities,
+            session,
+            &model,
+            &mut [&mut SessionListProjector],
+        )
+    })
 }
 
 /// The product's agent inventory, shared by the HTTP route and plugin hosts so

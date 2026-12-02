@@ -8,7 +8,7 @@ use grapt_types::{
     SessionId, SubagentOperationId, ToolCallId,
 };
 
-use super::{child_routing, AdmittedChild, ServerApplication};
+use super::{child_routing, AdmittedChild, ChildRouting, ServerApplication};
 
 /// Options for the shared admission seam. Placement defaults to the parent.
 #[derive(Debug)]
@@ -55,7 +55,6 @@ impl ChildOptions {
 
 /// Create the child before recording an operation that refers to it.
 /// A later admission failure leaves an inert, visible Session for inspection.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(in crate::dogfood) fn admit_with_options(
     application: &ServerApplication,
     parent: &SessionId,
@@ -71,16 +70,97 @@ pub(in crate::dogfood) fn admit_with_options(
     {
         return Err("the history source must be this child admission's tool call".into());
     }
-    let record = application.get_record(parent)?;
+    let record = application
+        .control_record(parent)
+        .map_err(|error| format!("{error:?}"))?;
     // Placement was prepared before admission. Refuse a mismatched parent or
     // source before any child Session or operation can be written.
     let directory = options.directory(parent, record.placement.directory())?;
     let provider_catalog = application.catalog_snapshot();
     let service_root = std::path::Path::new(&provider_catalog.directory);
-    let parent_policy = super::super::permission_preset::effective(service_root, &record, |id| {
-        application.get_record(id)
-    })?;
-    let agents = super::super::agent_definitions::Catalog::read(
+    let parent_policy =
+        crate::dogfood::permission_preset::effective(service_root, &record, |id| {
+            application
+                .control_record(id)
+                .map_err(|error| format!("{error:?}"))
+        })?;
+    let routing = admission_routing(application, parent, agent, &record, directory, service_root)?;
+    let seed = SessionSeed::new(record.project.clone(), directory.to_owned(), description)
+        .map_err(|error| error.to_string())?
+        .with_parent(parent.clone())
+        .with_agent(agent.as_str())
+        .map_err(|error| error.to_string())?;
+
+    let fork = options
+        .history_before_call
+        .as_ref()
+        .map(|call| {
+            let placement = if options.worktree.is_some() {
+                seed.placement().map_err(|error| error.to_string())?
+            } else {
+                record.placement
+            };
+            Ok::<_, String>((call.clone(), placement))
+        })
+        .transpose()?;
+    let app = application.clone();
+    let parent = parent.clone();
+    let agent = agent.clone();
+    let description = description.to_owned();
+    let preset = parent_policy.preset.name();
+    let mode = options.mode;
+    application
+        .control_gateway()
+        .exclusive_blocking(move |inbox| {
+            let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
+            let session = create_child_session(
+                inbox,
+                &authorities,
+                &parent,
+                &agent,
+                &description,
+                &seed,
+                fork,
+            )?;
+            grapt_session::selection::select_preset_committed(
+                inbox.store_mut(),
+                &authorities,
+                &session,
+                Some(preset),
+                &mut [&mut grapt_session::SessionListProjector],
+            )
+            .map_err(|error| {
+                format!("the child permission ceiling could not be selected: {error}")
+            })?;
+            let model_seq = select_child_model(inbox, &authorities, &session, routing.selection)?;
+            if let Some(seq) = model_seq {
+                crate::dogfood::input_events::publish(inbox, &app.hub, &session, seq);
+            }
+            let operation = register_operation(
+                inbox.store(),
+                &app,
+                session.clone(),
+                parent,
+                agent,
+                routing.target,
+                description,
+                mode,
+                tool_call,
+            )?;
+            Ok(AdmittedChild { session, operation })
+        })
+        .map_err(|error| error.to_string())?
+}
+
+fn admission_routing(
+    application: &ServerApplication,
+    parent: &SessionId,
+    agent: &AgentId,
+    record: &grapt_session::SessionRecord,
+    directory: &str,
+    service_root: &std::path::Path,
+) -> Result<ChildRouting, String> {
+    let agents = crate::dogfood::agent_definitions::Catalog::read(
         service_root,
         std::path::Path::new(directory),
     )?;
@@ -89,7 +169,7 @@ pub(in crate::dogfood) fn admit_with_options(
         .map(|definition| definition.model())
         .transpose()?
         .flatten();
-    let parent_agents = super::super::agent_definitions::Catalog::read(
+    let parent_agents = crate::dogfood::agent_definitions::Catalog::read(
         service_root,
         std::path::Path::new(record.placement.directory()),
     )?;
@@ -98,127 +178,110 @@ pub(in crate::dogfood) fn admit_with_options(
         .map(|definition| definition.model())
         .transpose()?
         .flatten();
-    let routing = child_routing(
+    child_routing(
         application,
         parent,
         record.model.as_ref().or(parent_definition_model.as_ref()),
         definition_model.as_ref(),
-    )?;
-    let seed = SessionSeed::new(record.project.clone(), directory.to_owned(), description)
-        .map_err(|error| error.to_string())?
-        .with_parent(parent.clone())
-        .with_agent(agent.as_str())
-        .map_err(|error| error.to_string())?;
+    )
+}
 
-    let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
-    let session = if let Some(call) = &options.history_before_call {
-        let placement = if options.worktree.is_some() {
-            seed.placement().map_err(|error| error.to_string())?
-        } else {
-            record.placement.clone()
-        };
-        let mut held = application.lock_inbox();
-        let forked = grapt_session::fork_session_before_call_at_location(
-            held.store_mut(),
-            &authorities,
-            parent,
-            call,
-            &placement,
-            &mut [&mut grapt_inbox::InboxProjector],
-        )
-        .map_err(|error| format!("the child's history could not be forked: {error}"))?;
-        grapt_session::selection::select_agent_committed(
-            held.store_mut(),
-            &authorities,
-            &forked.session,
-            agent,
-            &mut [&mut grapt_session::SessionListProjector],
-        )
-        .map_err(|error| format!("the child agent could not be selected: {error}"))?;
-        grapt_session::title::rename_session(
-            held.store_mut(),
-            &authorities,
-            &forked.session,
-            description,
-        )
-        .map_err(|error| format!("the child task could not be named: {error}"))?;
-        forked.session
-    } else {
-        SessionPorts::new(
-            &mut crate::dogfood::hold_inbox(&application.inbox),
-            &authorities,
-        )
-        .create(&seed)
-        .map_err(|error| error.to_string())?
-        .session
+fn create_child_session(
+    inbox: &mut grapt_inbox::LentInbox<'_>,
+    authorities: &DeterministicAuthorities<'_>,
+    parent: &SessionId,
+    agent: &AgentId,
+    description: &str,
+    seed: &SessionSeed,
+    fork: Option<(ToolCallId, grapt_types::LocationRef)>,
+) -> Result<SessionId, String> {
+    let Some((call, placement)) = fork else {
+        return SessionPorts::new(inbox, authorities)
+            .create(seed)
+            .map(|created| created.session)
+            .map_err(|error| error.to_string());
     };
-    {
-        let mut held = application.lock_inbox();
-        grapt_session::selection::select_preset_committed(
-            held.store_mut(),
-            &authorities,
-            &session,
-            Some(parent_policy.preset.name()),
-            &mut [&mut grapt_session::SessionListProjector],
-        )
-        .map_err(|error| format!("the child permission ceiling could not be selected: {error}"))?;
-    }
-    if let Some(model) = &routing.selection {
-        // The child's own Steps resolve their target from this selection, so
-        // the routed model is the one that actually runs.
-        let mut held = application.lock_inbox();
-        let seq = grapt_session::selection::select_model_committed(
-            held.store_mut(),
-            &authorities,
-            &session,
-            model,
-            &mut [&mut grapt_session::SessionListProjector],
-        )
-        .map_err(|error| format!("the child model could not be selected: {error}"))?;
-        if let Some(seq) = seq {
-            super::super::input_events::publish(&held, &application.hub, &session, seq);
-        }
-    }
+    let forked = grapt_session::fork_session_before_call_at_location(
+        inbox.store_mut(),
+        authorities,
+        parent,
+        &call,
+        &placement,
+        &mut [&mut grapt_inbox::InboxProjector],
+    )
+    .map_err(|error| format!("the child's history could not be forked: {error}"))?;
+    grapt_session::selection::select_agent_committed(
+        inbox.store_mut(),
+        authorities,
+        &forked.session,
+        agent,
+        &mut [&mut grapt_session::SessionListProjector],
+    )
+    .map_err(|error| format!("the child agent could not be selected: {error}"))?;
+    grapt_session::title::rename_session(
+        inbox.store_mut(),
+        authorities,
+        &forked.session,
+        description,
+    )
+    .map_err(|error| format!("the child task could not be named: {error}"))?;
+    Ok(forked.session)
+}
 
-    // Three DISTINCT identities, none derived from another. The operation
-    // family, the subagent address and the child Session are separate
-    // coordinates on purpose: the oracle keyed the operation by child session
-    // id, and that impersonation is exactly what these newtypes remove.
+fn select_child_model(
+    inbox: &mut grapt_inbox::LentInbox<'_>,
+    authorities: &DeterministicAuthorities<'_>,
+    session: &SessionId,
+    selection: Option<serde_json::Value>,
+) -> Result<Option<u64>, String> {
+    let Some(model) = selection else {
+        return Ok(None);
+    };
+    grapt_session::selection::select_model_committed(
+        inbox.store_mut(),
+        authorities,
+        session,
+        &model,
+        &mut [&mut grapt_session::SessionListProjector],
+    )
+    .map_err(|error| format!("the child model could not be selected: {error}"))
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "typed child operation coordinates"
+)]
+fn register_operation(
+    store: &grapt_store::EventStore,
+    application: &ServerApplication,
+    child: SessionId,
+    parent: SessionId,
+    agent: AgentId,
+    model: Option<grapt_types::ModelRef>,
+    description: String,
+    mode: SubagentMode,
+    tool_call: Option<ToolCallId>,
+) -> Result<SubagentOperationId, String> {
     let operation = OperationId::new(format!("opr_{}", application.ids.mint().as_str()))
-        .ok_or_else(|| "minted operation id is invalid".to_owned())?;
+        .ok_or("minted operation id is invalid")?;
     let subagent = SubagentOperationId::new(format!("sub_{}", application.ids.mint().as_str()))
-        .ok_or_else(|| "minted subagent operation id is invalid".to_owned())?;
+        .ok_or("minted subagent id is invalid")?;
     let effective_graph = EffectiveGraphId::new(format!("efg_{}", application.ids.mint().as_str()))
-        .ok_or_else(|| "minted effective graph id is invalid".to_owned())?;
-
+        .ok_or("minted effective graph id is invalid")?;
     let admission = SubagentAdmission {
         operation,
         subagent: subagent.clone(),
-        child: session.clone(),
-        parent: parent.clone(),
-        agent: agent.clone(),
-        // The target snapshotted at admission (amendment §7.5): the explicit
-        // Subagent model selection, or the parent's own target.
-        model: routing.target,
-        description: description.to_owned(),
-        mode: options.mode,
+        child,
+        parent,
+        agent,
+        model,
+        description,
+        mode,
         tool_call,
         effective_graph,
     };
-
-    let created_ms = application.clock.now().as_millis();
-    let held = application.lock_inbox();
-    // The subagent tables live in the SAME database the inbox owns — delivery
-    // admits on the parent — so the schema is installed on the borrowed store
-    // rather than by opening a second connection. A second connection would put
-    // these writes under the store's writer election instead of the inbox's
-    // borrow, which is a governance change nothing here needs.
-    SubagentService::ensure_schema_on(held.store()).map_err(|error| error.to_string())?;
-    SubagentService::open_on(held.store(), &admission, created_ms)
+    SubagentService::ensure_schema_on(store).map_err(|error| error.to_string())?;
+    SubagentService::open_on(store, &admission, application.clock.now().as_millis())
         .map_err(|error| error.to_string())?;
-
-    Ok(AdmittedChild {
-        session,
-        operation: subagent,
-    })
+    Ok(subagent)
 }

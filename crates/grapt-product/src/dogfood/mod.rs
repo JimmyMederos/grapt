@@ -138,6 +138,7 @@ mod usage;
 mod wake_admission;
 mod wake_custody;
 pub(crate) mod wire_dto;
+mod writer_observation;
 // Existing route imports use this path for wire DTOs.
 pub(crate) use wire_dto as support;
 mod web_search;
@@ -221,6 +222,7 @@ pub struct ServerApplication {
     verified_carries: Arc<carry::VerifiedSessions>,
     prompt_mailbox: prompt_driver::PromptMailbox,
     agent_activity: tokio::sync::watch::Sender<()>,
+    writer_observations: writer_observation::WriterObservations,
     hub: Arc<DogfoodEventHub>,
     inbox: Arc<Mutex<Inbox>>,
     sandbox_worktree_notices: sandbox_worktree_notices::SandboxWorktreeNotices,
