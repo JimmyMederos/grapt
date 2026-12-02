@@ -37,7 +37,9 @@ struct AttentionSnapshot {
 
 pub(in crate::dogfood) struct NativeMailOwners {
     external_host: bool,
-    inbox: Arc<Mutex<Inbox>>,
+    gateway: InboxGateway,
+    #[cfg(test)]
+    test_inbox: Arc<Mutex<Inbox>>,
     custody: Arc<Mutex<SessionCapabilities>>,
     ids: Arc<dyn IdAuthority + Send + Sync>,
     clock: Arc<dyn ClockAuthority + Send + Sync>,
@@ -58,6 +60,9 @@ pub(in crate::dogfood) struct Owner {
     planning: AtomicUsize,
     target_scope: Mutex<Option<RemoteMailboxScope>>,
     target_registered: AtomicBool,
+    /// A selection may have committed without confirmation. Nothing starts
+    /// authenticated transport for this owner until a selection confirms.
+    selection_unconfirmed: AtomicBool,
     superseded: AtomicBool,
     wake_scheduled: AtomicBool,
     wake_blocked: Mutex<Option<BlockedNativeWake>>,
@@ -136,6 +141,7 @@ impl Owner {
             planning: AtomicUsize::new(0),
             target_scope: Mutex::new(None),
             target_registered: AtomicBool::new(false),
+            selection_unconfirmed: AtomicBool::new(false),
             superseded: AtomicBool::new(false),
             wake_scheduled: AtomicBool::new(false),
             wake_blocked: Mutex::new(None),
@@ -177,6 +183,8 @@ impl NativeMailOwners {
         Self::with_external_host(inbox, custody, ids, clock, hub, service_root, false)
     }
 
+    /// The service still shares its inbox; this owner reaches it only
+    /// through the gateway.
     pub(in crate::dogfood) fn with_external_host(
         inbox: Arc<Mutex<Inbox>>,
         custody: Arc<Mutex<SessionCapabilities>>,
@@ -188,7 +196,9 @@ impl NativeMailOwners {
     ) -> Arc<Self> {
         Arc::new(Self {
             external_host,
-            inbox,
+            #[cfg(test)]
+            test_inbox: inbox.clone(),
+            gateway: InboxGateway::shared(inbox),
             custody,
             ids,
             clock,
@@ -202,17 +212,22 @@ impl NativeMailOwners {
             retirement_cleanup_failed: AtomicBool::new(false),
         })
     }
-    pub(in crate::dogfood) fn plan(&self, session: &SessionId) -> Result<NativeMailPlan, String> {
-        // Anonymous sessions have no remote connection to retain and do not
-        // spend native connection capacity. The same private owner closes them.
+    fn context(&self, session: &SessionId) -> Result<NativeMailContext, E> {
         let context = NativeMailContext::new(
             session.clone(),
-            self.inbox.clone(),
+            self.gateway.clone(),
             self.custody.clone(),
             self.ids.clone(),
             self.clock.clone(),
-        )
-        .map_err(|e| e.to_string())?;
+        )?;
+        #[cfg(test)]
+        let context = context.with_test_inbox(self.test_inbox.clone());
+        Ok(context)
+    }
+    pub(in crate::dogfood) fn plan(&self, session: &SessionId) -> Result<NativeMailPlan, String> {
+        // Anonymous sessions have no remote connection to retain and do not
+        // spend native connection capacity. The same private owner closes them.
+        let context = self.context(session).map_err(|e| e.to_string())?;
         if self.external_host {
             // External notices are admitted by the independent host. Never
             // open a second mail transport or replace its selected target.
@@ -245,11 +260,19 @@ impl NativeMailOwners {
         )?;
         if !owner.target_registered.load(Ordering::SeqCst) {
             if let Some(binding) = target_binding {
-                if let Err(error) = self.select_target(&owners, session, &owner, binding) {
-                    if inserted {
-                        owners.remove(session);
+                match self.select_target(&owners, session, &owner, binding) {
+                    Ok(()) => {}
+                    Err(target::TargetFailure::Refused(cause)) => {
+                        if inserted {
+                            owners.remove(session);
+                        }
+                        return Err(cause);
                     }
-                    return Err(error);
+                    // A possibly committed selection keeps its owner, fenced.
+                    Err(failure) => {
+                        owner.selection_unconfirmed.store(true, Ordering::SeqCst);
+                        return Err(failure.into());
+                    }
                 }
             }
         }
@@ -298,16 +321,15 @@ impl NativeMailOwners {
         if self.external_host {
             return;
         }
-        // The guard drops before `plan`, which reads the binding itself.
-        let selected = self
-            .inbox
-            .lock()
-            .map_err(|_| "native inbox is unavailable".to_owned())
-            .and_then(|inbox| {
+        let selected = super::read(
+            &self.gateway,
+            "native inbox is unavailable".to_owned(),
+            move |inbox| {
                 inbox
                     .selected_native_mail_sessions(OWNER_CAP)
                     .map_err(|error| error.to_string())
-            });
+            },
+        );
         let sessions = match selected {
             Ok(sessions) => sessions,
             Err(cause) => {
@@ -325,13 +347,7 @@ impl NativeMailOwners {
     /// next provision can supply it. Until then the owner parks visibly as
     /// RebindRequired; provision's `plan()` then sees a capability and opens.
     fn restore(&self, session: &SessionId) -> bool {
-        let Ok(mut context) = NativeMailContext::new(
-            session.clone(),
-            self.inbox.clone(),
-            self.custody.clone(),
-            self.ids.clone(),
-            self.clock.clone(),
-        ) else {
+        let Ok(mut context) = self.context(session) else {
             return false;
         };
         if !matches!(context.current_binding(), Err(E::Capability)) {
@@ -464,7 +480,9 @@ impl NativeMailOwners {
         if owner.planning.load(Ordering::SeqCst) != 0 {
             return DriveState::Idle;
         }
-        if owner.retire_if_superseded().await {
+        // Retirement and close never wait on authenticated drive eligibility.
+        if owner.retire_if_superseded().await || owner.selection_unconfirmed.load(Ordering::SeqCst)
+        {
             return DriveState::Idle;
         }
         let Ok(revision) = owner.revision() else {
@@ -497,7 +515,7 @@ impl NativeMailOwners {
                 drop(context);
                 return DriveState::Idle;
             }
-            if context.close_pending {
+            if context.close_pending || owner.selection_unconfirmed.load(Ordering::SeqCst) {
                 owner.cache_attention(&context);
                 drop(context);
                 return DriveState::Idle;

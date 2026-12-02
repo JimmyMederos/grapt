@@ -35,14 +35,7 @@ impl NativeMailPlan {
         self.lease = Some(self.owner.context.clone().lock_owned().await);
         let revision = self.owner.revision().map_err(|_| E::Binding)?;
         let context = self.lease.as_mut().ok_or(E::Incomplete)?;
-        if self.owner.superseded.load(Ordering::SeqCst)
-            || !context
-                .inbox
-                .lock()
-                .map_err(|_| E::Binding)?
-                .native_mail_wakes_available(&context.session)
-                .map_err(|_| E::Binding)?
-        {
+        if self.owner.superseded.load(Ordering::SeqCst) || !context.native_mail_wakes_available()? {
             context.batch = None;
             context.prepared = true;
             self.owner.cache_attention(context);
@@ -220,13 +213,7 @@ impl NativeMailPlan {
             return Ok(None);
         }
         let context = self.lease.as_mut().ok_or(E::Incomplete)?;
-        if !context
-            .inbox
-            .lock()
-            .map_err(|_| E::Binding)?
-            .native_mail_wakes_available(&context.session)
-            .map_err(|_| E::Binding)?
-        {
+        if !context.native_mail_wakes_available()? {
             return Ok(None);
         }
         context.take_batch()

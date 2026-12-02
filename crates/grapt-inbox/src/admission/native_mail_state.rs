@@ -107,6 +107,13 @@ pub(super) fn notice_target(
     Ok(Some((target, binding, state.held)))
 }
 
+/// The event a selection writes to revoke one superseded target.
+fn revocation(old: &SessionId, selection: &EventId) -> Result<EventId, InboxError> {
+    format!("evt_native_revoke_{}_{}", old.as_str(), selection.as_str())
+        .parse()
+        .map_err(|_| InboxError::PendingBound("native mail revocation identity"))
+}
+
 fn append(
     tx: &GovernedTransaction<'_>,
     held: &HeldWriters,
@@ -277,6 +284,36 @@ impl Inbox {
 }
 
 impl<S: InboxStore> Inbox<S> {
+    /// Whether this exact registry transition committed, however many came
+    /// after it.
+    pub fn native_mail_transition_recorded(
+        &self,
+        session: &SessionId,
+        event: &EventId,
+    ) -> Result<bool, InboxError> {
+        Ok(self.store.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM event WHERE aggregate_family='session'
+               AND aggregate_id=?1 AND type='session.native-mail-state.1' AND id=?2)",
+            [session.as_str(), event.as_str()],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether `old` still holds the revoked generation the `selection`
+    /// transition wrote. A stop or hold keeps that generation; a rebind,
+    /// reprovision or later revocation replaces it with its own target.
+    pub fn native_mail_still_revoked_by(
+        &self,
+        old: &SessionId,
+        selection: &EventId,
+    ) -> Result<bool, InboxError> {
+        if !self.native_mail_transition_recorded(old, &revocation(old, selection)?)? {
+            return Ok(false);
+        }
+        let (_, state) = latest(self.store.connection(), old)?;
+        Ok(state.target.as_ref() == Some(selection) && state.binding.is_none())
+    }
+
     /// The current stop generation, not the selected target generation.
     pub fn native_mail_hold(&self, session: &SessionId) -> Result<Option<EventId>, InboxError> {
         let (event, state) = latest(self.store.connection(), session)?;
@@ -361,9 +398,7 @@ impl<S: InboxStore> Inbox<S> {
             // Keep a distinct revoked generation even for a legacy owner.
             state.target = Some(event.clone());
             state.binding = None;
-            let revoked: EventId = format!("evt_native_revoke_{}_{}", old.as_str(), event.as_str())
-                .parse()
-                .map_err(|_| InboxError::PendingBound("native mail revocation identity"))?;
+            let revoked = revocation(old, event)?;
             append(&tx, &held, old, &revoked, &state, created_ms)?;
         }
         let (_, mut state) = latest(&tx, session)?;

@@ -1,7 +1,7 @@
 //! The generated user configuration declares the existing loopback mail door.
 use crate::dogfood::catalog_config::{user_owned, CatalogDocument};
 use grapt_types::SessionId;
-use std::{fmt, num::NonZeroU16, path::Path, sync::Mutex};
+use std::{fmt, num::NonZeroU16, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Refusal {
@@ -21,13 +21,20 @@ impl fmt::Display for Refusal {
 }
 
 pub(super) fn read(
-    inbox: &Mutex<grapt_inbox::Inbox>,
+    gateway: &grapt_inbox::InboxGateway,
     session: &SessionId,
     directory: &Path,
     service_root: &Path,
 ) -> Result<NonZeroU16, Refusal> {
-    let sources = crate::dogfood::session_config::sources(inbox, session, service_root, directory)
-        .map_err(|_| Refusal::Unreadable)?;
+    let sources = crate::dogfood::read_projection::blocking(|| {
+        crate::dogfood::session_config::sources_via_gateway(
+            gateway,
+            session,
+            service_root,
+            directory,
+        )
+    })
+    .map_err(|_| Refusal::Unreadable)?;
     configured(&sources.documents)
 }
 

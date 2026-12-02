@@ -127,6 +127,7 @@ impl Owner {
             // runtime or fenced this revision while the HTTP future was held.
             if self.planning.load(Ordering::SeqCst) != 0
                 || self.superseded.load(Ordering::SeqCst)
+                || self.selection_unconfirmed.load(Ordering::SeqCst)
                 || !self
                     .revision()
                     .is_ok_and(|current| Arc::ptr_eq(&current, revision))

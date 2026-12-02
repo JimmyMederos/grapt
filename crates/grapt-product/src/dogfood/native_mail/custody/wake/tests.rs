@@ -147,7 +147,7 @@ async fn seat03_a_known_remote_refusal_blocks_a_previously_admitted_wake() -> Te
                     InstructionKey::new("stateengine-identity").ok_or("key")?,
                     binding.raw.clone(),
                 )?;
-                let mut inbox = context.inbox.lock().map_err(|_| "inbox")?;
+                let mut inbox = context.test_inbox()?.lock().map_err(|_| "inbox")?;
                 let claim = inbox
                     .store()
                     .prepare_remote_mail_wake(

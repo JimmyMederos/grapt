@@ -35,13 +35,9 @@ impl NativeWakeFence {
         }
     }
 
-    pub(in crate::dogfood) async fn settle(
-        &self,
-        application: &ServerApplication,
-        refusal: Option<NativeWakeRefusal>,
-    ) {
+    pub(in crate::dogfood) async fn settle(&self, refusal: Option<NativeWakeRefusal>) {
         if let Self::Transport(fence) = self {
-            fence.settle(application, refusal).await;
+            fence.settle(refusal).await;
         }
         // External notices retain the original queued key. Only an
         // authenticated host reconciliation may request another wake.
@@ -101,37 +97,39 @@ impl TransportWakeFence {
         if !context.has_live_runtime() {
             return Err(NativeWakeRefusal::Connection);
         }
-        {
-            let inbox = context
-                .inbox
-                .lock()
-                .map_err(|_| NativeWakeRefusal::Binding)?;
-            let pending = inbox
-                .pending_inputs(&context.session)
-                .map_err(|_| NativeWakeRefusal::Binding)?;
-            let Some(input) = pending.iter().find(|input| input.input == self.input) else {
-                return Err(NativeWakeRefusal::Binding);
-            };
-            if !Inbox::native_mail_input_eligible_within(
-                inbox.store().connection(),
-                &context.session,
-                input,
-            )
-            .map_err(|_| NativeWakeRefusal::Binding)?
-            {
-                return Err(NativeWakeRefusal::Binding);
-            }
+        let session = context.session.clone();
+        let wake = self.input.clone();
+        let eligible = crate::dogfood::native_mail::read(
+            &context.gateway,
+            NativeWakeRefusal::Binding,
+            move |inbox| {
+                let pending = inbox
+                    .pending_inputs(&session)
+                    .map_err(|_| NativeWakeRefusal::Binding)?;
+                let Some(input) = pending.iter().find(|input| input.input == wake) else {
+                    return Ok(false);
+                };
+                Inbox::native_mail_input_eligible_within(
+                    inbox.store().connection(),
+                    &session,
+                    input,
+                )
+                .map_err(|_| NativeWakeRefusal::Binding)
+            },
+        )?;
+        if eligible {
+            Ok(())
+        } else {
+            Err(NativeWakeRefusal::Binding)
         }
-        Ok(())
     }
 
-    pub(in crate::dogfood) async fn settle(
-        &self,
-        application: &ServerApplication,
-        refusal: Option<NativeWakeRefusal>,
-    ) {
+    async fn settle(&self, refusal: Option<NativeWakeRefusal>) {
         let context = self.owner.context.lock().await;
-        let pending = application.lock_inbox().pending_inputs(&context.session);
+        let session = context.session.clone();
+        let pending = crate::dogfood::native_mail::read(&context.gateway, (), move |inbox| {
+            inbox.pending_inputs(&session).map_err(|_| ())
+        });
         if pending.is_ok_and(|rows| !rows.iter().any(|row| row.input == self.input)) {
             return;
         }
@@ -209,7 +207,10 @@ impl NativeMailOwners {
                 .active_executions()
                 .iter()
                 .any(|(running, _)| running == session);
-            if owner.superseded.load(Ordering::SeqCst) || (scheduled && !active) {
+            if owner.superseded.load(Ordering::SeqCst)
+                || owner.selection_unconfirmed.load(Ordering::SeqCst)
+                || (scheduled && !active)
+            {
                 continue;
             }
             let Ok(mut context) = owner.context.try_lock() else {
@@ -258,9 +259,8 @@ impl NativeMailOwners {
         revision: Arc<()>,
     ) -> Result<(), String> {
         if owner.superseded.load(Ordering::SeqCst)
-            || !application
-                .lock_inbox()
-                .native_mail_wakes_available(&context.session)
+            || !context
+                .native_mail_wakes_available()
                 .map_err(|_| "native wake hold unavailable")?
         {
             return Ok(());
@@ -300,10 +300,15 @@ impl NativeMailOwners {
         let record = application.get_record(&context.session)?;
         let agent = grapt_types::AgentId::new(record.agent.ok_or("governed seat has no agent")?)
             .ok_or("governed seat agent is invalid")?;
-        let pending = application
-            .lock_inbox()
-            .pending_native_mail_wake(&context.session)
-            .map_err(|_| "native wake pending inputs are unreadable")?;
+        let unreadable = "native wake pending inputs are unreadable";
+        let pending = {
+            let session = context.session.clone();
+            crate::dogfood::native_mail::read(&context.gateway, unreadable, move |inbox| {
+                inbox
+                    .pending_native_mail_wake(&session)
+                    .map_err(|_| unreadable)
+            })
+        }?;
         let active = application
             .executor
             .active_executions()
@@ -342,17 +347,23 @@ impl NativeMailOwners {
         let input = match pending {
             Some(input) => input,
             None => {
-                let scan = application
-                    .lock_inbox()
-                    .store()
-                    .prepare_recent_remote_mail_wake(
-                        &context.session,
-                        &binding.scope,
-                        expectation,
-                        context.wake_before,
-                        context.wake_floor,
-                    )
-                    .map_err(|_| "native wake scan failed")?;
+                let failed = "native wake scan failed";
+                let scan = {
+                    let (session, scope) = (context.session.clone(), binding.scope.clone());
+                    let (wake_before, wake_floor) = (context.wake_before, context.wake_floor);
+                    crate::dogfood::native_mail::read(&context.gateway, failed, move |inbox| {
+                        inbox
+                            .store()
+                            .prepare_recent_remote_mail_wake(
+                                &session,
+                                &scope,
+                                expectation,
+                                wake_before,
+                                wake_floor,
+                            )
+                            .map_err(|_| failed)
+                    })
+                }?;
                 if context.wake_before.is_none() {
                     context.wake_top = scan.top;
                 }
@@ -404,7 +415,7 @@ impl NativeMailOwners {
             // second executor that would wait until the entire chain ends.
             application.ensure_session_writer(&context.session)?;
             if let Some(claim) = claim {
-                Self::commit_wake(application, context, &capability, &claim, &input)?;
+                Self::commit_wake(application, context, &capability, claim, &input)?;
                 context.wake_before = before;
             }
             drop(reservation);
@@ -434,7 +445,7 @@ impl NativeMailOwners {
         };
         let mut seq = input.seq;
         if let Some(claim) = claim {
-            seq = Self::commit_wake(application, context, &capability, &claim, &input)?;
+            seq = Self::commit_wake(application, context, &capability, claim, &input)?;
             context.wake_before = before;
         }
         fence.notify = true;
@@ -473,55 +484,71 @@ impl NativeMailOwners {
         application: &ServerApplication,
         context: &NativeMailContext,
         capability: &Arc<Secret<String>>,
-        claim: &RemoteMailWakeClaim,
+        claim: RemoteMailWakeClaim,
         input: &PendingInput,
     ) -> Result<u64, String> {
         let event = application.mint_event()?;
-        let mut inbox = application.lock_inbox();
-        // This lock also serializes Session deletion in the service. A prior
-        // planning read cannot authorize admission after a deletion commits.
-        grapt_session::SessionStore::over(inbox.store())
-            .record(&context.session)
-            .map_err(|_| "native wake Session unavailable before admission")?;
-        // Lock order matches current_binding: inbox, then private custody.
-        // Neither synchronous guard crosses an await.
-        let custody = context
-            .custody
-            .lock()
-            .map_err(|_| "native wake capability unavailable")?;
-        if custody
-            .values
-            .get(&context.session)
-            .is_none_or(|current| !Arc::ptr_eq(current, capability))
-        {
-            return Err("native wake capability changed before admission".into());
-        }
-        let outcome = inbox
-            .admit_native_mail_wake(
-                claim,
-                SyntheticAdmitRequest {
-                    event_id: &event,
-                    session: &context.session,
-                    input: &input.input,
-                    text: &input.text,
-                    description: input.description.as_deref(),
-                    metadata: input.metadata.as_ref(),
-                    delivery: input.delivery,
-                    resume: true,
-                    created_ms: input.created_ms,
-                },
-            )
-            .map_err(|_| "native wake atomic admission failed")?;
-        let seq = match outcome {
-            AdmitOutcome::Admitted { seq, .. } => seq,
-            AdmitOutcome::Reconciled { .. } => {
-                inbox
-                    .admission_coordinates(&input.input)
-                    .map_err(|_| "native wake admission coordinates")?
-                    .seq
+        let session = context.session.clone();
+        let custody = context.custody.clone();
+        let capability = capability.clone();
+        let input = input.clone();
+        let hub = application.hub.clone();
+        // An unconfirmed admission is not retried here: if it committed, the
+        // next pass finds its pending input before scanning for new mail.
+        crate::dogfood::read_projection::blocking(|| {
+            context.gateway.exclusive_blocking(move |inbox| {
+                // The exclusive commit also serializes Session deletion. A prior
+                // planning read cannot authorize admission after a deletion commits.
+                grapt_session::SessionStore::over(inbox.store())
+                    .record(&session)
+                    .map_err(|_| "native wake Session unavailable before admission")?;
+                // Inbox, then private custody: the service's order.
+                let custody = custody
+                    .lock()
+                    .map_err(|_| "native wake capability unavailable")?;
+                if custody
+                    .values
+                    .get(&session)
+                    .is_none_or(|current| !Arc::ptr_eq(current, &capability))
+                {
+                    return Err("native wake capability changed before admission");
+                }
+                let outcome = inbox
+                    .admit_native_mail_wake(
+                        &claim,
+                        SyntheticAdmitRequest {
+                            event_id: &event,
+                            session: &session,
+                            input: &input.input,
+                            text: &input.text,
+                            description: input.description.as_deref(),
+                            metadata: input.metadata.as_ref(),
+                            delivery: input.delivery,
+                            resume: true,
+                            created_ms: input.created_ms,
+                        },
+                    )
+                    .map_err(|_| "native wake atomic admission failed")?;
+                let seq = match outcome {
+                    AdmitOutcome::Admitted { seq, .. } => seq,
+                    AdmitOutcome::Reconciled { .. } => {
+                        inbox
+                            .admission_coordinates(&input.input)
+                            .map_err(|_| "native wake admission coordinates")?
+                            .seq
+                    }
+                };
+                input_events::publish(inbox, &hub, &session, seq);
+                Ok(seq)
+            })
+        })
+        .map_err(|error| {
+            if error.nothing_committed() {
+                "native wake admission unavailable"
+            } else {
+                "native wake admission unconfirmed"
             }
-        };
-        input_events::publish(&inbox, &application.hub, &context.session, seq);
-        Ok(seq)
+        })?
+        .map_err(str::to_owned)
     }
 }

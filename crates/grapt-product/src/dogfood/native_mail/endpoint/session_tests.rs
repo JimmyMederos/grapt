@@ -73,7 +73,11 @@ impl Drop for Root {
 fn bind(context: &crate::dogfood::native_mail::NativeMailContext, path: &Path) -> TestResult {
     let authorities = DeterministicAuthorities::new(&*context.clock, &*context.ids);
     config_binding::bind(
-        context.inbox.lock().map_err(|_| "inbox")?.store_mut(),
+        context
+            .test_inbox()?
+            .lock()
+            .map_err(|_| "inbox")?
+            .store_mut(),
         &authorities,
         &context.session,
         ConfigBinding {
@@ -155,7 +159,7 @@ async fn bound_endpoint_wins_and_retained_context_uses_the_rebound_file() -> Tes
 
     let other_session = {
         let authorities = DeterministicAuthorities::new(&*context.clock, &*context.ids);
-        let mut inbox = context.inbox.lock().map_err(|_| "inbox")?;
+        let mut inbox = context.test_inbox()?.lock().map_err(|_| "inbox")?;
         let seed = grapt_session::SessionSeed::new(
             grapt_types::ProjectId::new("prj_other").ok_or("project")?,
             context.location.directory(),
@@ -174,7 +178,7 @@ async fn bound_endpoint_wins_and_retained_context_uses_the_rebound_file() -> Tes
     };
     assert_eq!(
         read(
-            &context.inbox,
+            &context.gateway,
             &other_session,
             Path::new(context.location.directory()),
             &service
@@ -204,7 +208,7 @@ async fn bound_endpoint_wins_and_retained_context_uses_the_rebound_file() -> Tes
         std::fs::write(&selected, serde_json::to_vec(&value)?)?;
         assert_eq!(
             read(
-                &context.inbox,
+                &context.gateway,
                 &context.session,
                 Path::new(context.location.directory()),
                 &service
@@ -230,7 +234,7 @@ async fn bound_endpoint_wins_and_retained_context_uses_the_rebound_file() -> Tes
     let bad = root.config("second.json", &context.session, "http://192.0.2.1:49321")?;
     assert_eq!(
         read(
-            &context.inbox,
+            &context.gateway,
             &context.session,
             Path::new(context.location.directory()),
             &service
@@ -250,7 +254,7 @@ async fn bound_endpoint_wins_and_retained_context_uses_the_rebound_file() -> Tes
     std::fs::remove_file(bad)?;
     assert_eq!(
         read(
-            &context.inbox,
+            &context.gateway,
             &context.session,
             Path::new(context.location.directory()),
             &service

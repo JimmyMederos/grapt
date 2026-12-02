@@ -52,12 +52,13 @@ pub(in crate::dogfood::native_mail) fn context_at(
     }
     Ok(NativeMailContext::new(
         session,
-        inbox,
+        grapt_inbox::InboxGateway::shared(inbox.clone()),
         custody,
         Arc::new(Ids),
         Arc::new(super::custody::tests::Clock),
     )
-    .map_err(|e| e.to_string())?)
+    .map_err(|e| e.to_string())?
+    .with_test_inbox(inbox))
 }
 #[tokio::test]
 async fn a_refused_preparation_never_cancels_a_queued_close() -> TestResult {
@@ -157,7 +158,7 @@ fn durable_binding_change_cannot_reuse_old_native_mail_scope() -> TestResult {
     let mut context = context(Some(r#"{"project_id":"secode","agent_id":"coder"}"#), true)?;
     context.binding = context.current_binding().map_err(|e| e.to_string())?;
     context.prepared = true;
-    let mut inbox = context.inbox.lock().map_err(|_| "inbox")?;
+    let mut inbox = context.test_inbox()?.lock().map_err(|_| "inbox")?;
     InstructionService::put_entry(
         inbox.store_mut(),
         &context.session,
@@ -175,7 +176,7 @@ fn changing_only_binding_metadata_revokes_the_prepared_batch() -> TestResult {
     let mut context = context(Some(r#"{"project_id":"secode","agent_id":"coder"}"#), true)?;
     context.binding = context.current_binding().map_err(|e| e.to_string())?;
     context.prepared = true;
-    let mut inbox = context.inbox.lock().map_err(|_| "inbox")?;
+    let mut inbox = context.test_inbox()?.lock().map_err(|_| "inbox")?;
     InstructionService::put_entry(
         inbox.store_mut(),
         &context.session,
@@ -192,7 +193,7 @@ fn changing_only_binding_metadata_revokes_the_prepared_batch() -> TestResult {
 fn unreadable_instruction_owner_is_not_an_absent_binding() -> TestResult {
     let context = context(None, false)?;
     context
-        .inbox
+        .test_inbox()?
         .lock()
         .map_err(|_| "inbox")?
         .store()
