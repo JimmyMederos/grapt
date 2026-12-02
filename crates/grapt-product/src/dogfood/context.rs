@@ -2,11 +2,11 @@
 //! are write-only, process-private custody and are never a persisted identity.
 
 use grapt_api::u3a::{
-    InstructionEntryKeyDto, InstructionEntryListDto, InstructionEntryPutDto, NoContent,
-    SessionCapabilityPutDto, SessionLookupApplicationError,
+    ApplicationFuture, InstructionEntryKeyDto, InstructionEntryListDto, InstructionEntryPutDto,
+    InstructionInspectionDto, NoContent, SessionCapabilityPutDto, SessionLookupApplicationError,
 };
 use grapt_instruction::InstructionService;
-use grapt_runtime::{SessionPortError, SessionPorts};
+use grapt_runtime::SessionPortError;
 use grapt_session::SessionStoreError;
 use grapt_types::{
     ClockAuthority, DeterministicAuthorities, IdAuthority, InstructionKey, SessionId,
@@ -16,26 +16,44 @@ use serde_json::{json, Value};
 use super::support::{decode, invalid, not_found};
 use super::ServerApplication;
 
+impl ServerApplication {
+    // Composition still owns a shared inbox until the final gateway cutover.
+    pub(super) fn control_gateway(&self) -> grapt_inbox::InboxGateway {
+        grapt_inbox::InboxGateway::shared(std::sync::Arc::clone(&self.inbox))
+    }
+
+    pub(super) fn control_record(
+        &self,
+        session: &SessionId,
+    ) -> Result<grapt_session::SessionRecord, SessionLookupApplicationError> {
+        let record = stored_record(self, session)?;
+        if let Some(launch) = record.launch {
+            self.launches.remember(session, launch);
+        }
+        Ok(record)
+    }
+}
+
 /// Delete the durable session before releasing its process-private resources.
 pub(crate) fn delete_session(
     application: &ServerApplication,
     session: SessionId,
 ) -> Result<NoContent, SessionLookupApplicationError> {
-    if application.get_record(&session).is_err() {
-        return Err(SessionLookupApplicationError::SessionNotFound(not_found(
-            &session,
-        )));
-    }
+    stored_record(application, &session)?;
     application
         .executor
         .interrupt(&session, None)
         .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
-    let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
-    {
-        let mut inbox = application.lock_inbox();
-        grapt_session::delete_session(inbox.store_mut(), &authorities, &session)
-    }
-    .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
+    let app = application.clone();
+    let target = session.clone();
+    application
+        .control_gateway()
+        .exclusive_blocking(move |inbox| {
+            let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
+            grapt_session::delete_session(inbox.store_mut(), &authorities, &target)
+        })
+        .map_err(refused)?
+        .map_err(refused)?;
     application.executor.close_terminals(&session);
     remove_session(application, &session);
     Ok(NoContent)
@@ -110,17 +128,20 @@ fn record_refusal(error: SessionPortError, session: &SessionId) -> SessionLookup
     }
 }
 
-fn stored_record(
+pub(super) fn stored_record(
     application: &ServerApplication,
     session: &SessionId,
 ) -> Result<grapt_session::SessionRecord, SessionLookupApplicationError> {
-    let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
-    SessionPorts::new(
-        &mut crate::dogfood::hold_inbox(&application.inbox),
-        &authorities,
-    )
-    .get(session)
-    .map_err(|error| record_refusal(error, session))
+    let target = session.clone();
+    // Mutation preflights and post-commit acknowledgments must work even
+    // while every independent reader is leased.
+    application
+        .control_gateway()
+        .exclusive_blocking(move |inbox| {
+            grapt_session::SessionStore::over(inbox.store()).record(&target)
+        })
+        .map_err(refused)?
+        .map_err(|source| record_refusal(SessionPortError::Read { source }, session))
 }
 
 pub(crate) fn capability(
@@ -134,48 +155,15 @@ pub(crate) fn capability(
         .ensure_session_writer(&session)
         .map_err(refused)?;
     super::host_control::prepare_binding(application, &session).map_err(refused)?;
-    // Existing mail readers take inbox before capability custody too. Keep that
-    // order while publishing the durable selection and process-private secret.
-    let mut inbox = application.lock_inbox();
-    let mut held = application
-        .session_capabilities
-        .lock()
-        .map_err(|_| refused("StateEngine capability custody lock is poisoned"))?;
-    held.check_put(&session, request.capability().get().expose())
-        .map_err(refused)?;
-    if let Some(path) = request.config_path().as_present() {
-        let (project, agent) =
-            super::session_config::identity(&inbox, &session).map_err(refused)?;
-        let binding = grapt_session::config_binding::ConfigBinding {
-            path: path.as_str().to_owned(),
-            project,
-            agent,
-        };
-        let record = grapt_session::SessionStore::over(inbox.store())
-            .record(&session)
-            .map_err(refused)?;
-        super::session_config::document(
-            &binding,
-            &session,
-            std::path::Path::new(record.placement.directory()),
-            std::path::Path::new(&application.catalog_snapshot().directory),
-        )
-        .map_err(refused)?;
-        let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
-        grapt_session::config_binding::bind(inbox.store_mut(), &authorities, &session, binding)
-            .map_err(refused)?;
-        application.mcp.end_resource_subscriptions(Some(&session));
-    }
-    revoke_native_target(application, &mut inbox, &session)?;
-    super::host_control::select_binding(application, &mut inbox, &session).map_err(refused)?;
-    held.put(session.clone(), request.capability().get().expose())
-        .map_err(refused)?;
-    held.native_principals
-        .insert(session.clone(), principal.clone());
-    let attention = held.attention.clone();
-    drop(held);
-    application.executor.invalidate_config(&session);
-    drop(inbox);
+    let binding = prepare_config_binding(application, &session, &request)?;
+    let app = application.clone();
+    let target = session.clone();
+    let attention = application
+        .control_gateway()
+        .exclusive_blocking(move |inbox| {
+            commit_capability(&app, inbox, &target, principal, &request, binding)
+        })
+        .map_err(refused)??;
     if let Some(attention) = attention {
         attention.clear(&session);
     }
@@ -183,44 +171,149 @@ pub(crate) fn capability(
     Ok(NoContent)
 }
 
+fn prepare_config_binding(
+    application: &ServerApplication,
+    session: &SessionId,
+    request: &SessionCapabilityPutDto,
+) -> Result<
+    Option<(grapt_session::config_binding::ConfigBinding, String)>,
+    SessionLookupApplicationError,
+> {
+    let Some(path) = request.config_path().as_present() else {
+        return Ok(None);
+    };
+    let target = session.clone();
+    let path = path.as_str().to_owned();
+    let (binding, directory) = application
+        .control_gateway()
+        .exclusive_blocking(move |inbox| {
+            let (project, agent) =
+                super::session_config::identity(inbox, &target).map_err(refused)?;
+            let record = grapt_session::SessionStore::over(inbox.store())
+                .record(&target)
+                .map_err(refused)?;
+            let binding = grapt_session::config_binding::ConfigBinding {
+                path,
+                project,
+                agent,
+            };
+            Ok::<_, SessionLookupApplicationError>((
+                binding,
+                record.placement.directory().to_owned(),
+            ))
+        })
+        .map_err(refused)??;
+    super::session_config::document(
+        &binding,
+        session,
+        std::path::Path::new(&directory),
+        std::path::Path::new(&application.catalog_snapshot().directory),
+    )
+    .map_err(refused)?;
+    Ok(Some((binding, directory)))
+}
+
+fn commit_capability(
+    application: &ServerApplication,
+    inbox: &mut grapt_inbox::LentInbox<'_>,
+    session: &SessionId,
+    principal: grapt_api::SealedPrincipal,
+    request: &SessionCapabilityPutDto,
+    binding: Option<(grapt_session::config_binding::ConfigBinding, String)>,
+) -> Result<
+    Option<std::sync::Arc<super::continuity_attention::ContinuityAttention>>,
+    SessionLookupApplicationError,
+> {
+    // Mail writers use the same writer-before-custody order.
+    let mut custody = application
+        .session_capabilities
+        .lock()
+        .map_err(|_| refused("StateEngine capability custody lock is poisoned"))?;
+    let capability = request.capability().get().expose();
+    custody.check_put(session, capability).map_err(refused)?;
+    if let Some((binding, directory)) = binding {
+        let (project, agent) = super::session_config::identity(inbox, session).map_err(refused)?;
+        let record = grapt_session::SessionStore::over(inbox.store())
+            .record(session)
+            .map_err(refused)?;
+        if (project, agent) != (binding.project.clone(), binding.agent.clone())
+            || directory != record.placement.directory()
+        {
+            return Err(refused(
+                "Session config binding changed while validating; retry",
+            ));
+        }
+        let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
+        grapt_session::config_binding::bind(inbox.store_mut(), &authorities, session, binding)
+            .map_err(refused)?;
+        application.mcp.end_resource_subscriptions(Some(session));
+    }
+    revoke_native_target(application, inbox, session)?;
+    super::host_control::select_binding(application, inbox, session).map_err(refused)?;
+    custody.put(session.clone(), capability).map_err(refused)?;
+    custody.native_principals.insert(session.clone(), principal);
+    let attention = custody.attention.clone();
+    drop(custody);
+    application.executor.invalidate_config(session);
+    Ok(attention)
+}
+
 /// Inspect the last durable capture without resampling files or changing epochs.
 /// Session-entry values (including private seat packets) are deliberately absent.
 pub(crate) fn inspect(
     application: &ServerApplication,
     session: SessionId,
-) -> Result<grapt_api::u3a::InstructionInspectionDto, SessionLookupApplicationError> {
-    require_session(application, &session)?;
-    let inbox = application.lock_inbox();
-    let current = InstructionService::current(inbox.store(), &session).map_err(refused)?;
-    super::instructions::warn_skipped(&current.skipped);
-    let current = current.values;
-    let captured = current.is_some();
-    let mut ambient = String::new();
-    let mut keys = Vec::new();
-    for entry in current.into_iter().flatten() {
-        if entry.key.as_str() == "core/instructions" {
-            ambient = entry.value;
-        }
-        keys.push(entry.key.as_str().to_owned());
-    }
-    decode(json!({"captured":captured,"ambient":ambient,"keys":keys})).map_err(refused)
+) -> ApplicationFuture<InstructionInspectionDto, SessionLookupApplicationError> {
+    application.read_projection(
+        move |read| {
+            require_instruction_read(read, &session)?;
+            let current = InstructionService::current(read.lock_inbox().store(), &session)
+                .map_err(refused)?;
+            super::instructions::warn_skipped(&current.skipped);
+            let captured = current.values.is_some();
+            let mut ambient = String::new();
+            let mut keys = Vec::new();
+            for entry in current.values.into_iter().flatten() {
+                if entry.key.as_str() == "core/instructions" {
+                    ambient = entry.value;
+                }
+                keys.push(entry.key.as_str().to_owned());
+            }
+            decode(json!({"captured":captured,"ambient":ambient,"keys":keys})).map_err(refused)
+        },
+        |_| SessionLookupApplicationError::Unavailable,
+    )
 }
 
 pub(crate) fn entries(
     application: &ServerApplication,
     session: SessionId,
-) -> Result<InstructionEntryListDto, SessionLookupApplicationError> {
-    require_session(application, &session)?;
-    let inbox = application.lock_inbox();
-    let entries = InstructionService::entries(inbox.store(), &session).map_err(refused)?;
-    let mut data = Vec::with_capacity(entries.len());
-    for entry in entries {
-        // A corrupt stored JSON value is not an absent entry or an empty list.
-        let value: grapt_api::u3a::InstructionJsonDto =
-            serde_json::from_str(&entry.value).map_err(refused)?;
-        data.push(json!({"key":entry.key.as_str(), "value":value}));
-    }
-    decode(json!({"data":data})).map_err(refused)
+) -> ApplicationFuture<InstructionEntryListDto, SessionLookupApplicationError> {
+    application.read_projection(
+        move |read| {
+            require_instruction_read(read, &session)?;
+            let entries = InstructionService::entries(read.lock_inbox().store(), &session)
+                .map_err(refused)?;
+            let mut data = Vec::with_capacity(entries.len());
+            for entry in entries {
+                // A corrupt stored JSON value must fail the read.
+                let value: grapt_api::u3a::InstructionJsonDto =
+                    serde_json::from_str(&entry.value).map_err(refused)?;
+                data.push(json!({"key":entry.key.as_str(), "value":value}));
+            }
+            decode(json!({"data":data})).map_err(refused)
+        },
+        |_| SessionLookupApplicationError::Unavailable,
+    )
+}
+
+fn require_instruction_read(
+    read: &super::application_read::ApplicationRead<'_>,
+    session: &SessionId,
+) -> Result<(), SessionLookupApplicationError> {
+    projected_record(read, session)?;
+    read.verify_carry(session, super::carry::Depth::Digest)
+        .map_err(refused)
 }
 
 pub(crate) fn put(
@@ -238,17 +331,24 @@ pub(crate) fn put(
         .map_or(Value::Null, |value| value.value().clone());
     let value = serde_json::to_string(&value).map_err(refused)?;
     let updated_ms = application.clock.now().as_millis();
-    let mut inbox = application.lock_inbox();
-    if key.as_str() == "stateengine-identity" {
-        revoke_native_target(application, &mut inbox, &session)?;
-    }
-    InstructionService::put_entry(inbox.store_mut(), &session, &key, &value, updated_ms)
-        .map_err(refused)?;
-    if key.as_str() == "stateengine-identity" {
-        retire_producer(application, &session);
-    }
-    drop(inbox);
-    if key.as_str() == "stateengine-identity" {
+    let rebind = key.as_str() == "stateengine-identity";
+    let app = application.clone();
+    let target = session.clone();
+    application
+        .control_gateway()
+        .exclusive_blocking(move |inbox| {
+            if rebind {
+                revoke_native_target(&app, inbox, &target)?;
+            }
+            InstructionService::put_entry(inbox.store_mut(), &target, &key, &value, updated_ms)
+                .map_err(refused)?;
+            if rebind {
+                retire_producer(&app, &target);
+            }
+            Ok::<_, SessionLookupApplicationError>(())
+        })
+        .map_err(refused)??;
+    if rebind {
         native_binding_changed(application, &session);
     }
     Ok(NoContent)
@@ -263,17 +363,24 @@ pub(crate) fn remove(
     let key =
         InstructionKey::new(key.as_str()).ok_or_else(|| refused("instruction key invalid"))?;
     let updated_ms = application.clock.now().as_millis();
-    let mut inbox = application.lock_inbox();
-    if key.as_str() == "stateengine-identity" {
-        revoke_native_target(application, &mut inbox, &session)?;
-    }
-    InstructionService::remove_entry(inbox.store_mut(), &session, &key, updated_ms)
-        .map_err(refused)?;
-    if key.as_str() == "stateengine-identity" {
-        retire_producer(application, &session);
-    }
-    drop(inbox);
-    if key.as_str() == "stateengine-identity" {
+    let rebind = key.as_str() == "stateengine-identity";
+    let app = application.clone();
+    let target = session.clone();
+    application
+        .control_gateway()
+        .exclusive_blocking(move |inbox| {
+            if rebind {
+                revoke_native_target(&app, inbox, &target)?;
+            }
+            InstructionService::remove_entry(inbox.store_mut(), &target, &key, updated_ms)
+                .map_err(refused)?;
+            if rebind {
+                retire_producer(&app, &target);
+            }
+            Ok::<_, SessionLookupApplicationError>(())
+        })
+        .map_err(refused)??;
+    if rebind {
         native_binding_changed(application, &session);
     }
     Ok(NoContent)
@@ -281,7 +388,7 @@ pub(crate) fn remove(
 
 fn revoke_native_target(
     application: &ServerApplication,
-    inbox: &mut grapt_inbox::Inbox,
+    inbox: &mut grapt_inbox::LentInbox<'_>,
     session: &SessionId,
 ) -> Result<(), SessionLookupApplicationError> {
     if application.native_mail.is_some() || application.external_host {

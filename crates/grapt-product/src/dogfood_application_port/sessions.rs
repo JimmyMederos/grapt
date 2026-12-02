@@ -63,7 +63,7 @@ pub(super) fn session_preset_get(
     application: &ServerApplication,
     session_id: WireId<SessionId>,
 ) -> ApplicationFuture<SessionPresetResponseDto, SessionLookupApplicationError> {
-    ready(selection::preset_get(application, session_id.into_inner()))
+    selection::preset_get(application, session_id.into_inner())
 }
 
 pub(super) fn session_preset_select(
@@ -82,10 +82,7 @@ pub(super) fn session_subagent_model_get(
     application: &ServerApplication,
     session_id: WireId<SessionId>,
 ) -> ApplicationFuture<SessionSubagentModelResponseDto, SessionLookupApplicationError> {
-    ready(selection::subagent_get(
-        application,
-        session_id.into_inner(),
-    ))
+    selection::subagent_get(application, session_id.into_inner())
 }
 
 pub(super) fn session_subagent_model_set(
@@ -128,14 +125,14 @@ pub(super) fn instruction_entry_list(
     application: &ServerApplication,
     session_id: WireId<SessionId>,
 ) -> ApplicationFuture<InstructionEntryListDto, SessionLookupApplicationError> {
-    ready(context::entries(application, session_id.into_inner()))
+    context::entries(application, session_id.into_inner())
 }
 
 pub(super) fn instruction_inspect(
     application: &ServerApplication,
     session_id: WireId<SessionId>,
 ) -> ApplicationFuture<InstructionInspectionDto, SessionLookupApplicationError> {
-    ready(context::inspect(application, session_id.into_inner()))
+    context::inspect(application, session_id.into_inner())
 }
 
 pub(super) fn instruction_entry_put(

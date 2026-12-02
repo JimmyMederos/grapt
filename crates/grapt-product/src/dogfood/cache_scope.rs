@@ -16,7 +16,19 @@ use crate::input::{read_prompt_cache_scope, PromptCacheScope};
 /// `service_root`.
 pub(super) fn session_cache_key(
     service_root: &Path,
-    inbox: &std::sync::Mutex<grapt_inbox::Inbox>,
+    inbox: &std::sync::Arc<std::sync::Mutex<grapt_inbox::Inbox>>,
+    session: &SessionId,
+    project: &ProjectId,
+    target: &ResolvedModelTarget,
+) -> Result<PromptCacheKey, String> {
+    // Execution supplies the shared writer until it receives the gateway.
+    let gateway = grapt_inbox::InboxGateway::shared(inbox.clone());
+    session_cache_key_via_gateway(service_root, &gateway, session, project, target)
+}
+
+pub(super) fn session_cache_key_via_gateway(
+    service_root: &Path,
+    gateway: &grapt_inbox::InboxGateway,
     session: &SessionId,
     project: &ProjectId,
     target: &ResolvedModelTarget,
@@ -25,12 +37,16 @@ pub(super) fn session_cache_key(
     let scope = read_prompt_cache_scope(&service_root.join("service.conf"))
         .map_err(|error| error.to_string())?;
     if scope == PromptCacheScope::Session {
-        let inbox = inbox
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let origin = grapt_session::SessionStore::over(inbox.store())
-            .history_fork_origin(session)
-            .map_err(|e| e.to_string())?;
+        let session = session.clone();
+        // A promoted input must open its execution even when the WAL readers
+        // are leased. Resolve immutable ancestry on the same writer lane.
+        let origin = super::read_projection::blocking(|| {
+            gateway.exclusive_blocking(move |inbox| {
+                grapt_session::SessionStore::over(inbox.store()).history_fork_origin(&session)
+            })
+        })
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
         // ChatGPT routes prompt caching by session-id, not only the body key.
         // Both affinity values must agree.
         // CodexTurn still supplies this Session's thread/client-request IDs.

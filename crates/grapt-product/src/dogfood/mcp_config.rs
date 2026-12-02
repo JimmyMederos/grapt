@@ -55,7 +55,10 @@ pub(crate) fn request(
             .map_err(invalid)?,
             McpConfigurationRequestDto::RevokeProjectApproval {} => Edit::RevokeProjectApproval,
         };
-        selection.validate_current(&application).map_err(invalid)?;
+        selection
+            .validate_current(&application)
+            .await
+            .map_err(invalid)?;
         // User server edits apply to every workspace. Project approval edits
         // apply to every private Session scope of this exact workspace.
         let workspace = matches!(

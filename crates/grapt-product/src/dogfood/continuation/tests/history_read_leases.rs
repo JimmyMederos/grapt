@@ -5,7 +5,6 @@ use super::{long_session, text_step};
 use crate::dogfood::ServerApplication;
 use base64::Engine;
 use grapt_store::read_pool::{ReadLease, ReadPool, READ_CAPACITY};
-use serde_json::json;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
@@ -78,15 +77,16 @@ async fn fork_and_create_acknowledgments_do_not_need_a_free_reader() -> Result<(
         send(address, "POST", "/api/session", "{}"),
     )
     .await;
-    let forked = app
-        .fork_session_request(
-            fixture.session.clone(),
-            crate::dogfood::decode(json!({})).map_err(|error| format!("{error:?}"))?,
-        )
-        .map_err(|error| format!("fork failed with every reader held: {error:?}"));
+    let path = format!("/api/session/{}/fork", fixture.session);
+    let forked =
+        tokio::time::timeout(Duration::from_secs(3), send(address, "POST", &path, "{}")).await;
     drop(held);
     host.stop().await;
-    forked?;
+    let forked = forked.map_err(|_| "fork waited for a reader")??;
+    assert!(
+        forked.starts_with("HTTP/1.1 200 "),
+        "fork failed with every reader held: {forked}"
+    );
     let created = created.map_err(|_| "create waited for a reader")??;
     assert!(
         created.starts_with("HTTP/1.1 200 "),
@@ -100,6 +100,69 @@ async fn pending_list_waits_for_a_reader_without_parking_the_runtime() -> Result
     let (fixture, app, _driver) = long_session("pending-reader-wait").await?;
     let (host, address) = start(&app).await?;
     let held = every_reader(&pool(&app)?).ok_or("pool was not idle")?;
+    let result = assert_reader_busy(
+        address,
+        &format!("/api/session/{}/pending", fixture.session),
+    )
+    .await;
+    drop(held);
+    host.stop().await;
+    result
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn session_control_gets_return_retryable_busy_without_parking_the_runtime(
+) -> Result<(), String> {
+    let (fixture, app, _driver) = long_session("session-control-reader-pressure").await?;
+    let directory = fixture._scratch.0.to_str().ok_or("fixture path")?;
+    let session = app
+        .create_session_record(
+            &grapt_session::SessionSeed::new(
+                app.catalog_snapshot().project.clone(),
+                directory,
+                "control read fixture",
+            )
+            .map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+    let (host, address) = start(&app).await?;
+    let held = every_reader(&pool(&app)?).ok_or("pool was not idle")?;
+    let paths = [
+        "subagent-model",
+        "preset",
+        "instructions/entries",
+        "instructions/inspect",
+    ]
+    .map(|route| format!("/api/session/{session}/{route}"));
+    for path in &paths {
+        assert_reader_busy(address, path).await?;
+    }
+
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("session", session.as_str())
+        .append_pair("location[directory]", directory)
+        .finish();
+    for route in ["/api/mcp", "/api/form/request"] {
+        let path = format!("{route}?{query}");
+        let response = tokio::time::timeout(Duration::from_secs(3), get(address, &path))
+            .await
+            .map_err(|_| format!("{route} waited for a WAL reader"))??;
+        assert!(response.starts_with("HTTP/1.1 200 "), "{route}: {response}");
+    }
+
+    drop(held);
+    for path in &paths {
+        let recovered = get(address, path).await?;
+        assert!(
+            recovered.starts_with("HTTP/1.1 200 "),
+            "{path}: {recovered}"
+        );
+    }
+    host.stop().await;
+    Ok(())
+}
+
+async fn assert_reader_busy(address: SocketAddr, path: &str) -> Result<(), String> {
     let ticks = Arc::new(AtomicU64::new(0));
     let counted = Arc::clone(&ticks);
     let ticker = tokio::spawn(async move {
@@ -123,28 +186,28 @@ async fn pending_list_waits_for_a_reader_without_parking_the_runtime() -> Result
         }
         (longest, seen)
     });
-    let path = format!("/api/session/{}/pending", fixture.session);
-    let response = tokio::time::timeout(Duration::from_secs(3), get(address, &path)).await;
+    let response = tokio::time::timeout(Duration::from_secs(3), get(address, path)).await;
     let _sent = finished.send(());
     ticker.abort();
     let (longest, progressed) = watcher.join().map_err(|_| "watcher panicked")?;
-    drop(held);
-    host.stop().await;
     // Eight quiet samples is 200 ms, well inside the route's 500 ms reader
     // deadline, so a checkout that holds the runtime for that deadline fails.
     assert!(
         longest <= 8,
-        "the pending route parked the runtime for {longest} samples"
+        "the read route parked the runtime for {longest} samples"
     );
     assert!(
         progressed >= 10,
         "the runtime ticked only {progressed} times while the request waited"
     );
-    let response = response.map_err(|_| "the pending route outlived its read deadline")??;
+    let response = response.map_err(|_| "the read route outlived its read deadline")??;
     assert!(
         response.starts_with("HTTP/1.1 503 "),
-        "a busy pool was not a retryable refusal: {response}"
+        "{path} did not return a retryable refusal: {response}"
     );
+    assert!(response
+        .lines()
+        .any(|line| line.eq_ignore_ascii_case("retry-after: 1")));
     Ok(())
 }
 

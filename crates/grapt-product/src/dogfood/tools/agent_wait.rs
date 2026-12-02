@@ -3,6 +3,7 @@
 // Modified by Grapt: durable result checks and bounded advisory activity.
 
 use super::*;
+use crate::dogfood::writer_observation::{Observation, ObservationLimit, Stop};
 
 pub(super) const WAIT_AGENT_TOOL: &str = "wait_agent";
 pub(super) const WAIT_AGENT_DESCRIPTION: &str = "Wait for mail, input or timeout_ms (default 30000, range 1000–60000). Results/messages arrive automatically.";
@@ -46,35 +47,55 @@ pub(in crate::dogfood) async fn run(
     // Subscribe before the durable read: a later change either appears in that
     // read or remains an unseen advisory. Advisories never own mailbox truth.
     let mut activity = application.agent_activity.subscribe();
-    let mut cancellation = cancellation.clone();
-    let gateway = InboxGateway::shared(Arc::clone(&application.inbox));
-    let deadline = tokio::time::sleep(Duration::from_millis(timeout_ms));
-    tokio::pin!(deadline);
+    let gateway = application.control_gateway();
+    let limit = ObservationLimit::new(
+        tokio::time::Instant::now() + Duration::from_millis(timeout_ms),
+        cancellation,
+    );
     let (message, timed_out) = loop {
-        if cancellation.cancelled_by().is_some() {
-            return Err("agent wait cancelled".into());
-        }
-        if crate::dogfood::agent_mail::reconcile(&gateway, parent).await? {
-            break ("Wait completed.", false);
-        }
-        if !application
-            .lock_inbox()
-            .pending_inputs(parent)
-            .map_err(|error| error.to_string())?
-            .is_empty()
+        let target = parent.clone();
+        let stop = match application
+            .writer_observations
+            .observe(&gateway, &limit, move |inbox, cancelled| {
+                observe(inbox, &target, cancelled)
+            })
+            .await?
         {
-            break ("Wait interrupted by new input.", false);
-        }
-        tokio::select! {
-            biased;
-            _ = &mut deadline => break ("Wait timed out.", true),
-            _ = cancellation.changed() => return Err("agent wait cancelled".into()),
-            changed = activity.changed() => {
-                changed.map_err(|_| "agent activity is unavailable")?;
+            Observation::Ready(Some(message)) => break (message, false),
+            Observation::Ready(None) => tokio::select! {
+                biased;
+                stop = limit.wait() => stop,
+                changed = activity.changed() => {
+                    changed.map_err(|_| "agent activity is unavailable")?;
+                    continue;
+                }
+            },
+            Observation::Stopped(stop) => stop,
+        };
+        match stop {
+            Stop::Deadline => break ("Wait timed out.", true),
+            Stop::Cancelled(_) => {
+                return Err("agent wait cancelled".into());
             }
         }
     };
     serde_json::to_vec(&serde_json::json!({"message":message,"timed_out":timed_out}))
+        .map_err(|error| error.to_string())
+}
+
+fn observe(
+    inbox: &mut grapt_inbox::LentInbox<'_>,
+    parent: &SessionId,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<&'static str>, String> {
+    match crate::dogfood::agent_mail::reconcile_on(inbox.store_mut(), parent, cancelled)? {
+        Some(true) => return Ok(Some("Wait completed.")),
+        None => return Ok(None),
+        Some(false) => {}
+    }
+    inbox
+        .pending_inputs(parent)
+        .map(|inputs| (!inputs.is_empty()).then_some("Wait interrupted by new input."))
         .map_err(|error| error.to_string())
 }
 

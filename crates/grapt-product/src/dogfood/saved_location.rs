@@ -2,8 +2,8 @@
 use std::path::Path;
 
 use grapt_api::u3a::ProjectCurrentLocationQueryDto;
+#[cfg(test)]
 use grapt_runtime::SessionPorts;
-use grapt_types::DeterministicAuthorities;
 
 use super::{
     locations::{self, ResolvedLocation, MAX_PATH_BYTES},
@@ -34,17 +34,30 @@ pub(crate) async fn resolve_for(
     grapt_types::LocationRef::new(directory.as_str(), None).map_err(|error| error.to_string())?;
     // This is the same canonical record as SessionGet, never a client-supplied
     // project ID or a Session inferred from whichever cwd happens to match.
-    let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
-    let record = SessionPorts::new(
-        &mut crate::dogfood::hold_inbox(&application.inbox),
-        &authorities,
-    )
-    .get(session.as_inner())
-    .map_err(|error| error.to_string())?;
+    let session = session.as_inner().clone();
+    let directory = directory.as_str().to_owned();
+    let gateway = application.control_gateway();
+    tokio::task::spawn_blocking(move || {
+        let record = gateway
+            .exclusive_blocking(move |inbox| {
+                grapt_session::SessionStore::over(inbox.store()).record(&session)
+            })
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        resolve_saved(record, &directory)
+    })
+    .await
+    .map_err(|error| format!("Session location lookup failed: {error}"))?
+}
+
+fn resolve_saved(
+    record: grapt_session::SessionRecord,
+    directory: &str,
+) -> Result<ResolvedLocation, String> {
     let saved = Path::new(record.placement.directory());
     let boundary =
         projects::project_directory(saved).ok_or("Saved Session directory is unreadable")?;
-    let actual = std::fs::canonicalize(directory.as_str())
+    let actual = std::fs::canonicalize(directory)
         .map_err(|error| format!("Session directory is unreadable: {error}"))?;
     let saved_path = std::fs::canonicalize(saved)
         .map_err(|error| format!("Saved Session directory is unreadable: {error}"))?;

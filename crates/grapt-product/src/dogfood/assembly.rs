@@ -241,6 +241,7 @@ pub(crate) fn open(
         wake_slots,
         prompt_mailbox,
         agent_activity: tokio::sync::watch::channel(()).0,
+        writer_observations: super::writer_observation::WriterObservations::new(),
         hub,
         inbox,
         sandbox_worktree_notices,

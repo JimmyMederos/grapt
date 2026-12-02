@@ -5,7 +5,7 @@ use std::sync::Arc;
 use grapt_api::u3a::{
     ApplicationFuture, HostControlRequest, HostControlResponse, HostInputReadbackDto,
     HostNoticeBindingDto, HostServiceIdentityDto, NativeNoticeRequestDto,
-    SessionPromptApplicationError,
+    SessionLookupApplicationError, SessionPromptApplicationError,
 };
 use grapt_api::SealedPrincipal;
 use grapt_store::AggregateId;
@@ -14,11 +14,14 @@ use serde_json::json;
 
 use super::{
     host_registration::{refusal, service_identity},
-    input_events, native_mail,
-    native_notice_fence::PreparedNotice,
-    wire_dto::{decode, not_found, ready},
+    native_mail,
+    native_notice_fence::{AdmittedNotice, PreparedNotice},
+    wire_dto::{decode, ready},
     ServerApplication,
 };
+
+#[cfg(test)]
+mod tests;
 
 impl grapt_api::u3a::HostControlApplicationPort for ServerApplication {
     fn host_control(
@@ -34,14 +37,26 @@ impl grapt_api::u3a::HostControlApplicationPort for ServerApplication {
                 self.resume_host_native_mail(session.as_inner(), request)
                     .map(HostControlResponse::Binding),
             ),
-            HostControlRequest::Input { session, input } => ready(
-                self.host_input_readback(session.as_inner(), input.as_inner())
-                    .map(HostControlResponse::Acceptance),
-            ),
-            HostControlRequest::Binding { session } => ready(
-                self.host_notice_binding(session.as_inner())
-                    .map(HostControlResponse::Binding),
-            ),
+            HostControlRequest::Input { session, input } => {
+                let application = self.clone();
+                Box::pin(async move {
+                    application
+                        .host_input_readback(session.into_inner(), input.into_inner())
+                        .await
+                        .map(HostControlResponse::Acceptance)
+                })
+            }
+            HostControlRequest::Binding { session } => {
+                let application = self.clone();
+                Box::pin(async move {
+                    tokio::task::spawn_blocking(move || {
+                        application.host_notice_binding(session.as_inner())
+                    })
+                    .await
+                    .map_err(refusal)?
+                    .map(HostControlResponse::Binding)
+                })
+            }
             HostControlRequest::Notice { session, request } => {
                 let application = self.clone();
                 Box::pin(async move {
@@ -62,17 +77,30 @@ impl ServerApplication {
         service_identity(&self.service_root, &self.ids)
     }
 
-    fn host_input_readback(
+    async fn host_input_readback(
         &self,
-        session: &SessionId,
-        input: &MessageId,
+        session: SessionId,
+        input: MessageId,
     ) -> Result<HostInputReadbackDto, SessionPromptApplicationError> {
-        self.get_record(session)
-            .map_err(|_| SessionPromptApplicationError::SessionNotFound(not_found(session)))?;
+        let application = self.clone();
+        tokio::task::spawn_blocking(move || application.read_host_input(session, input))
+            .await
+            .map_err(refusal)?
+    }
+
+    fn read_host_input(
+        &self,
+        session: SessionId,
+        input: MessageId,
+    ) -> Result<HostInputReadbackDto, SessionPromptApplicationError> {
+        self.host_record(&session)?;
         let service = self.host_service_identity()?;
+        // This route recovers an uncertain admission by its original key.
+        // Independent history readers can all be busy after that commit.
         let receipt = self
-            .lock_inbox()
-            .input_acceptance(session, input)
+            .control_gateway()
+            .exclusive_blocking(move |inbox| inbox.input_acceptance(&session, &input))
+            .map_err(refusal)?
             .map_err(refusal)?;
         let data = receipt.map(|receipt| {
             json!({
@@ -107,36 +135,59 @@ impl ServerApplication {
         &self,
         session: &SessionId,
     ) -> Result<HostNoticeBindingDto, SessionPromptApplicationError> {
-        self.get_record(session)
-            .map_err(|_| SessionPromptApplicationError::SessionNotFound(not_found(session)))?;
+        self.host_record(session)?;
         let service = self.host_service_identity()?;
-        let inbox = self.lock_inbox();
-        let custody = self
-            .session_capabilities
-            .lock()
-            .map_err(|_| refusal("Session capability custody is unavailable"))?;
-        let bound =
-            custody.values.contains_key(session) && custody.native_principals.contains_key(session);
-        let target = inbox.native_notice_target(session).map_err(refusal)?;
-        let (target, binding, status) = match target {
-            Some((target, binding, held)) if bound => (
-                Some(target),
-                Some(binding),
-                if held { "held" } else { "ready" },
-            ),
-            _ => (None, None, "rebind-required"),
-        };
-        let hold = if target.is_some() {
-            inbox.native_mail_hold(session).map_err(refusal)?
-        } else {
-            None
-        };
+        let custody = Arc::clone(&self.session_capabilities);
+        let target_session = session.clone();
+        // The target fence and private capability must come from one binding.
+        let (target, binding, status, hold) = self
+            .control_gateway()
+            .exclusive_blocking(move |inbox| {
+                let custody = custody
+                    .lock()
+                    .map_err(|_| refusal("Session capability custody is unavailable"))?;
+                let bound = custody.values.contains_key(&target_session)
+                    && custody.native_principals.contains_key(&target_session);
+                let target = inbox
+                    .native_notice_target(&target_session)
+                    .map_err(refusal)?;
+                let (target, binding, status) = match target {
+                    Some((target, binding, held)) if bound => (
+                        Some(target),
+                        Some(binding),
+                        if held { "held" } else { "ready" },
+                    ),
+                    _ => (None, None, "rebind-required"),
+                };
+                let hold = if target.is_some() {
+                    inbox.native_mail_hold(&target_session).map_err(refusal)?
+                } else {
+                    None
+                };
+                Ok::<_, SessionPromptApplicationError>((target, binding, status, hold))
+            })
+            .map_err(refusal)??;
         decode(json!({
             "service":service,"sessionID":session.as_str(),
             "targetID":target.as_ref().map(EventId::as_str),
             "binding":binding,"status":status,"holdID":hold.as_ref().map(EventId::as_str),
         }))
         .map_err(refusal)
+    }
+
+    fn host_record(
+        &self,
+        session: &SessionId,
+    ) -> Result<grapt_session::SessionRecord, SessionPromptApplicationError> {
+        self.control_record(session).map_err(|error| match error {
+            SessionLookupApplicationError::SessionNotFound(error) => {
+                SessionPromptApplicationError::SessionNotFound(error)
+            }
+            SessionLookupApplicationError::InvalidRequest(error) => {
+                refusal(error.message().get().as_str())
+            }
+            SessionLookupApplicationError::Unavailable => refusal("Session lookup is unavailable"),
+        })
     }
 
     async fn offer_host_notice(
@@ -148,7 +199,7 @@ impl ServerApplication {
         let notice = PreparedNotice::prepare(&request, &self.service_root, &self.ids)?;
         self.ensure_session_writer(&session).map_err(refusal)?;
         let input = request.id().get().as_inner().clone();
-        let record = self.get_record(&session).map_err(refusal)?;
+        let record = self.host_record(&session)?;
         let agent = grapt_types::AgentId::new(record.agent.unwrap_or_else(|| "default".into()))
             .ok_or_else(|| refusal("Session agent identity is invalid"))?;
         let reservation = self.prompt_mailbox.reserve().map_err(refusal)?;
@@ -157,16 +208,24 @@ impl ServerApplication {
             .reserve_for_workspace(&session, Path::new(record.placement.directory()))
             .map_err(refusal)?;
         let event = self.mint_event().map_err(refusal)?;
-        let (sequence, fence) = notice
+        let AdmittedNotice {
+            sequence,
+            fence,
+            event,
+        } = notice
             .admit(
-                &grapt_inbox::InboxGateway::shared(Arc::clone(&self.inbox)),
+                &self.control_gateway(),
                 Arc::clone(&self.session_capabilities),
                 session.clone(),
                 event,
                 Arc::clone(&self.clock),
             )
             .await?;
-        input_events::publish(&self.lock_inbox(), &self.hub, &session, sequence);
+        if let Err(error) =
+            event.and_then(|event| self.hub.publish(&event).map_err(|error| error.to_string()))
+        {
+            self.hub.invalidate_session_because(&session, &error);
+        }
         self.agent_activity.send_replace(());
         if let Some(fence) = fence {
             let fence = native_mail::custody::NativeWakeFence::External(fence);
@@ -188,7 +247,7 @@ impl ServerApplication {
                 .map_err(|_| refusal("notice custody is unconfirmed; read back its original key"))?
                 .map_err(refusal)?;
         }
-        self.host_input_readback(&session, &input)
+        self.host_input_readback(session, input).await
     }
 }
 
@@ -198,9 +257,11 @@ pub(super) fn prepare_binding(
     session: &SessionId,
 ) -> Result<(), String> {
     if application.external_host {
+        let target = session.clone();
         let superseded = application
-            .lock_inbox()
-            .native_notice_superseded(session)
+            .control_gateway()
+            .exclusive_blocking(move |inbox| inbox.native_notice_superseded(&target))
+            .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
         for peer in superseded {
             application.ensure_session_writer(&peer)?;
@@ -212,7 +273,7 @@ pub(super) fn prepare_binding(
 /// Capability replacement establishes a new target; old notices keep their old fence.
 pub(super) fn select_binding(
     application: &ServerApplication,
-    inbox: &mut grapt_inbox::Inbox,
+    inbox: &mut grapt_inbox::LentInbox<'_>,
     session: &SessionId,
 ) -> Result<(), String> {
     if !application.external_host {

@@ -111,7 +111,10 @@ pub(crate) fn response<T: DeserializeOwned + Send + 'static>(
             value["warnings"] = json!(warnings);
             value["mcp_scope"] = json!(catalog_mcp::scope(&selection.registry_key));
         }
-        selection.validate_current(&application).map_err(invalid)?;
+        selection
+            .validate_current(&application)
+            .await
+            .map_err(invalid)?;
         value["data"] = json!(rows);
         decode(value).map_err(invalid)
     })

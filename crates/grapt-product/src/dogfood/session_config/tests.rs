@@ -346,7 +346,7 @@ async fn mcp_inspection_uses_the_selected_session_and_refuses_stale_or_mismatche
     let replacement = root.config("private/replacement.json", &alice, "alice")?;
     bind(&app, &alice, &replacement, true).await?;
     assert!(
-        stale.validate_current(&app).is_err(),
+        stale.validate_current(&app).await.is_err(),
         "old MCP inspection survived rebind"
     );
     root.config("private/replacement.json", &bob, "bob")?;

@@ -1,8 +1,77 @@
 //! Claim, deliver and acknowledge through one durable subagent owner.
 
 use super::*;
+use grapt_inbox::operation_mail::OperationMailBatch;
+use grapt_store::GovernedTransaction;
+
+struct MailWriter<'a> {
+    store: &'a mut EventStore,
+    cancelled: &'a dyn Fn() -> bool,
+}
+
+impl<'a> MailWriter<'a> {
+    fn unconditional(store: &'a mut EventStore) -> Self {
+        Self {
+            store,
+            cancelled: &|| false,
+        }
+    }
+
+    // Check on both sides of BEGIN IMMEDIATE, which can wait for SQLite's lock.
+    fn check(cancelled: &dyn Fn() -> bool) -> Result<(), SubagentError> {
+        if cancelled() {
+            return Err(SubagentError::MailReconciliationCancelled);
+        }
+        Ok(())
+    }
+
+    fn commit(
+        tx: GovernedTransaction<'_>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), SubagentError> {
+        Self::check(cancelled)?;
+        tx.commit_unless_cancelled(cancelled)?
+            .ok_or(SubagentError::MailReconciliationCancelled)?
+            .discard();
+        Ok(())
+    }
+}
 
 impl SubagentService {
+    /// Reconcile the parent's mailbox, or return `None` when the observer
+    /// abandons the work. Each claim, delivery and acknowledgment keeps its
+    /// own durable transaction and checks cancellation at the write boundary.
+    pub fn reconcile_mail_on(
+        store: &mut EventStore,
+        parent: &SessionId,
+        limits: DeliveryLimits,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<bool>, SubagentError> {
+        let mut writer = MailWriter { store, cancelled };
+        let result = Self::reconcile_mail(&mut writer, parent, limits);
+        match result {
+            Err(SubagentError::MailReconciliationCancelled) => Ok(None),
+            result => result.map(Some),
+        }
+    }
+
+    fn reconcile_mail(
+        writer: &mut MailWriter<'_>,
+        parent: &SessionId,
+        limits: DeliveryLimits,
+    ) -> Result<bool, SubagentError> {
+        MailWriter::check(writer.cancelled)?;
+        let presentation_error = |reason| SubagentError::MailPresentation { reason };
+        Self::acknowledge_presented_using(writer, parent)?;
+        if OperationMailBatch::has_unpresented_results(writer.store, parent)
+            .map_err(presentation_error)?
+        {
+            return Ok(true);
+        }
+        Self::publish_background_using(writer, parent, limits)?;
+        OperationMailBatch::has_unpresented(writer.store, parent).map_err(presentation_error)
+    }
+
     /// Publish at most eight finished background operations. Stable identities
     /// let a crash between claim and delivery resume that exact handoff.
     pub fn publish_background_on(
@@ -10,14 +79,22 @@ impl SubagentService {
         parent: &SessionId,
         limits: DeliveryLimits,
     ) -> Result<usize, SubagentError> {
-        let installed: bool = store.connection().query_row(
+        Self::publish_background_using(&mut MailWriter::unconditional(store), parent, limits)
+    }
+
+    fn publish_background_using(
+        writer: &mut MailWriter<'_>,
+        parent: &SessionId,
+        limits: DeliveryLimits,
+    ) -> Result<usize, SubagentError> {
+        let installed: bool = writer.store.connection().query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='subagent_operation')",
             [], |row| row.get(0),
         )?;
         if !installed {
             return Ok(0);
         }
-        let mut query = store.connection().prepare(
+        let mut query = writer.store.connection().prepare(
             "SELECT CASE WHEN length(CAST(operation_id AS BLOB))<=512 THEN operation_id END,
              time_updated FROM subagent_operation WHERE parent_session_id=?1
              AND mode='background' AND status IN ('completed','failed','cancelled','ambiguous')
@@ -37,7 +114,7 @@ impl SubagentService {
                     reason: "invalid background delivery address".into(),
                 }
             })?;
-            let row = Self::decode_bounded_row(store.connection(), &operation)?;
+            let row = Self::decode_bounded_row(writer.store.connection(), &operation)?;
             let corrupt = |reason: &str| SubagentError::Corruption {
                 operation: operation.clone(),
                 reason: reason.into(),
@@ -76,12 +153,12 @@ impl SubagentService {
                     generation,
                 },
             };
-            let _outcome = Self::claim_on(store, &operation, &claim, created_ms)?;
+            let _outcome = Self::claim_using(writer, &operation, &claim, created_ms)?;
             let event: EventId = format!("evt_delivery_{}", operation.as_str())
                 .parse()
                 .map_err(|_| corrupt("delivery event identity"))?;
-            if Self::deliver_on(
-                store, limits, &operation, &claim.id, generation, &event, created_ms,
+            if Self::deliver_using(
+                writer, limits, &operation, &claim.id, generation, &event, created_ms,
             )? == CasOutcome::Applied
             {
                 published += 1;
@@ -95,18 +172,24 @@ impl SubagentService {
         store: &mut EventStore,
         parent: &SessionId,
     ) -> Result<(), SubagentError> {
-        for (receipt, created_ms) in
-            grapt_inbox::operation_mail::OperationMailBatch::captured_receipts(store, parent)
-                .map_err(|reason| SubagentError::MailPresentation { reason })?
+        Self::acknowledge_presented_using(&mut MailWriter::unconditional(store), parent)
+    }
+
+    fn acknowledge_presented_using(
+        writer: &mut MailWriter<'_>,
+        parent: &SessionId,
+    ) -> Result<(), SubagentError> {
+        for (receipt, created_ms) in OperationMailBatch::captured_receipts(writer.store, parent)
+            .map_err(|reason| SubagentError::MailPresentation { reason })?
         {
-            let row = Self::decode_bounded_row(store.connection(), &receipt.operation)?;
+            let row = Self::decode_bounded_row(writer.store.connection(), &receipt.operation)?;
             if row.parent != *parent {
                 return Err(SubagentError::ClaimParentMismatch {
                     operation: receipt.operation,
                 });
             }
-            Self::acknowledge_on(
-                store,
+            Self::acknowledge_using(
+                writer,
                 &receipt.operation,
                 &receipt.claim,
                 receipt.generation,
@@ -134,7 +217,24 @@ impl SubagentService {
         claim: &DeliveryClaim,
         updated_ms: i64,
     ) -> Result<ClaimOutcome, SubagentError> {
-        let tx = store.governed_transaction()?;
+        Self::claim_using(
+            &mut MailWriter::unconditional(store),
+            operation,
+            claim,
+            updated_ms,
+        )
+    }
+
+    fn claim_using(
+        writer: &mut MailWriter<'_>,
+        operation: &SubagentOperationId,
+        claim: &DeliveryClaim,
+        updated_ms: i64,
+    ) -> Result<ClaimOutcome, SubagentError> {
+        let cancelled = writer.cancelled;
+        MailWriter::check(cancelled)?;
+        let tx = writer.store.governed_transaction()?;
+        MailWriter::check(cancelled)?;
         // Bind the claim to the operation's IMMUTABLE admission facts before any
         // write: the route must match the mode (background -> operation delivery,
         // foreground -> tool-result), and the claim's parent must be the
@@ -186,7 +286,7 @@ impl SubagentService {
                 updated_ms,
             ],
         )?;
-        tx.commit()?.discard();
+        MailWriter::commit(tx, cancelled)?;
         Ok(if n == 1 {
             ClaimOutcome::Won
         } else {
@@ -225,10 +325,33 @@ impl SubagentService {
         event_id: &EventId,
         created_ms: i64,
     ) -> Result<CasOutcome, SubagentError> {
+        Self::deliver_using(
+            &mut MailWriter::unconditional(store),
+            limits,
+            operation,
+            claim_id,
+            generation,
+            event_id,
+            created_ms,
+        )
+    }
+
+    fn deliver_using(
+        writer: &mut MailWriter<'_>,
+        limits: DeliveryLimits,
+        operation: &SubagentOperationId,
+        claim_id: &DeliveryClaimId,
+        generation: RuntimeGeneration,
+        event_id: &EventId,
+        created_ms: i64,
+    ) -> Result<CasOutcome, SubagentError> {
         // The parent session is only known after the row read below, so the
         // store's held tokens are snapshotted before the transaction borrows it.
-        let held = store.held_writers();
-        let tx = store.governed_transaction()?;
+        let held = writer.store.held_writers();
+        let cancelled = writer.cancelled;
+        MailWriter::check(cancelled)?;
+        let tx = writer.store.governed_transaction()?;
+        MailWriter::check(cancelled)?;
         let outcome = match Self::decode_row(&tx, operation)? {
             None => CasOutcome::NotLive,
             Some(row) => {
@@ -314,7 +437,7 @@ impl SubagentService {
                 }
             }
         };
-        tx.commit()?.discard();
+        MailWriter::commit(tx, cancelled)?;
         Ok(outcome)
     }
 
@@ -344,7 +467,26 @@ impl SubagentService {
         generation: RuntimeGeneration,
         acknowledged_ms: i64,
     ) -> Result<CasOutcome, SubagentError> {
-        let tx = store.governed_transaction()?;
+        Self::acknowledge_using(
+            &mut MailWriter::unconditional(store),
+            operation,
+            claim_id,
+            generation,
+            acknowledged_ms,
+        )
+    }
+
+    fn acknowledge_using(
+        writer: &mut MailWriter<'_>,
+        operation: &SubagentOperationId,
+        claim_id: &DeliveryClaimId,
+        generation: RuntimeGeneration,
+        acknowledged_ms: i64,
+    ) -> Result<CasOutcome, SubagentError> {
+        let cancelled = writer.cancelled;
+        MailWriter::check(cancelled)?;
+        let tx = writer.store.governed_transaction()?;
+        MailWriter::check(cancelled)?;
         let outcome = match Self::decode_row(&tx, operation)? {
             Some(DecodedRow {
                 delivery:
@@ -396,7 +538,7 @@ impl SubagentService {
             }
             _ => CasOutcome::NotLive,
         };
-        tx.commit()?.discard();
+        MailWriter::commit(tx, cancelled)?;
         Ok(outcome)
     }
 }

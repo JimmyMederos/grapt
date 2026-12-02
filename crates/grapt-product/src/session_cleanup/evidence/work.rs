@@ -18,7 +18,7 @@ use super::tools;
 
 #[derive(Debug, Default)]
 pub(super) struct WorkEvidence {
-    inbox: InboxFold,
+    inbox_fold: InboxFold,
     permissions: PermissionFold,
     history: MessageHistory,
     tools: tools::Tools,
@@ -68,7 +68,7 @@ impl WorkEvidence {
                 ) {
                     return Ok(false);
                 }
-                self.inbox.apply(event, seq);
+                self.inbox_fold.apply(event, seq);
             }
             EventKind::PermissionAskedV1
             | EventKind::PermissionAskedV2
@@ -176,8 +176,8 @@ impl WorkEvidence {
     }
 
     pub(super) fn unresolved(&self) -> Result<bool, String> {
-        if !self.inbox.violations.is_empty()
-            || !self.inbox.unmatched_promotions.is_empty()
+        if !self.inbox_fold.violations.is_empty()
+            || !self.inbox_fold.unmatched_promotions.is_empty()
             || !self.permissions.violations.is_empty()
             || !self.permissions.unmatched_references.is_empty()
             || self.history.orphaned_items() != 0
@@ -188,7 +188,7 @@ impl WorkEvidence {
         let messages = self.history.messages().map_err(|error| error.to_string())?;
         Ok(self.ambiguous
             || self.tools.unresolved()
-            || !self.inbox.pending.is_empty()
+            || !self.inbox_fold.pending.is_empty()
             || self.forms.values().any(|state| !state.is_terminal())
             || permission.still_issued != 0
             || permission.still_suspended != 0

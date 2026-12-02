@@ -101,7 +101,10 @@ pub(crate) fn respond(
                 }
             }
         };
-        selection.validate_current(&application).map_err(invalid)?;
+        selection
+            .validate_current(&application)
+            .await
+            .map_err(invalid)?;
         Ok(response)
     })
 }

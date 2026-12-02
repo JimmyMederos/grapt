@@ -8,10 +8,15 @@ use std::sync::{Arc, Mutex};
 use grapt_subagent::{SubagentMode, SubagentService};
 use grapt_types::{AgentId, ClockAuthority, SessionId, SubagentOperationId, ToolCallId};
 
-use super::ServerApplication;
+use super::{
+    writer_observation::{Observation, ObservationLimit, Stop},
+    ServerApplication,
+};
 
 mod admission;
 mod placement;
+#[cfg(test)]
+mod reader_tests;
 mod run_output;
 pub(super) use admission::{admit_with_options, ChildOptions};
 pub(super) use run_output::child_output_for_execution;
@@ -108,11 +113,14 @@ fn child_routing(
     parent_model: Option<&serde_json::Value>,
     definition_model: Option<&serde_json::Value>,
 ) -> Result<ChildRouting, String> {
-    let explicit = {
-        let held = application.lock_inbox();
-        grapt_session::selection::subagent_model(held.store().connection(), parent)
-            .map_err(|error| format!("the Subagent model selection is unreadable: {error}"))?
-    };
+    let target = parent.clone();
+    let explicit = application
+        .control_gateway()
+        .exclusive_blocking(move |inbox| {
+            grapt_session::selection::subagent_model(inbox.store().connection(), &target)
+        })
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("the Subagent model selection is unreadable: {error}"))?;
     let selection = match explicit {
         Some(model) => {
             let model = super::selection::resolve_model(application, &model).map_err(|error| {
@@ -143,21 +151,23 @@ fn child_routing(
 ///
 /// The generation is one past the highest ever recorded, so this process cannot
 /// be mistaken for its predecessor and cannot settle its OWN live operations.
+// Transitional assembly adapter, removed when composition passes a gateway.
 pub(super) fn adopt_runtime(
-    inbox: &Mutex<grapt_inbox::Inbox>,
+    inbox: &Arc<Mutex<grapt_inbox::Inbox>>,
     now_ms: i64,
 ) -> Result<grapt_types::RuntimeGeneration, String> {
-    let mut held = inbox
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    SubagentService::ensure_schema_on(held.store()).map_err(|error| error.to_string())?;
-    let generation =
-        SubagentService::next_generation_on(held.store()).map_err(|error| error.to_string())?;
-    SubagentService::settle_dead_generation_on(held.store_mut(), generation, now_ms)
-        .map_err(|error| error.to_string())?;
-    SubagentService::cancel_stale_followups_on(held.store_mut(), generation, now_ms)
-        .map_err(|error| error.to_string())?;
-    Ok(generation)
+    grapt_inbox::InboxGateway::shared(Arc::clone(inbox))
+        .exclusive_blocking(move |inbox| {
+            SubagentService::ensure_schema_on(inbox.store()).map_err(|error| error.to_string())?;
+            let generation = SubagentService::next_generation_on(inbox.store())
+                .map_err(|error| error.to_string())?;
+            SubagentService::settle_dead_generation_on(inbox.store_mut(), generation, now_ms)
+                .map_err(|error| error.to_string())?;
+            SubagentService::cancel_stale_followups_on(inbox.store_mut(), generation, now_ms)
+                .map_err(|error| error.to_string())?;
+            Ok(generation)
+        })
+        .map_err(|error| error.to_string())?
 }
 
 /// Only the initial tool submission claims the operation. Its answer and
@@ -169,35 +179,37 @@ pub(super) fn claim_single_prompt(
     use grapt_types::CasOutcome;
 
     let now = application.clock.now().as_millis();
-    let mut held = application.lock_inbox();
-    let Some((operation, _status)) =
-        SubagentService::child_operation_on(held.store(), session).map_err(|e| e.to_string())?
-    else {
-        return Ok(());
-    };
-    // Started under THIS PROCESS's generation, so a restart can tell the
-    // operations it owns from the ones a dead runtime left behind. `settle`
-    // still calls `start_on` for the operation whose run failed BEFORE it was
-    // ever prompted, where this claim never ran; that call is a no-op CAS once
-    // this one has applied.
-    match SubagentService::start_on(
-        held.store_mut(),
-        &operation,
-        application.runtime_generation,
-        now,
-    )
-    .map_err(|e| e.to_string())?
-    {
-        CasOutcome::Applied => Ok(()),
-        CasOutcome::AlreadyTerminal => Err(format!(
-            "subagent operation {} already has its initial prompt",
-            operation.as_str()
-        )),
-        CasOutcome::NotLive => Err(format!(
-            "subagent operation {} disappeared between reading and claiming it",
-            operation.as_str()
-        )),
-    }
+    let session = session.clone();
+    let generation = application.runtime_generation;
+    application
+        .control_gateway()
+        .exclusive_blocking(move |inbox| {
+            let Some((operation, _status)) =
+                SubagentService::child_operation_on(inbox.store(), &session)
+                    .map_err(|e| e.to_string())?
+            else {
+                return Ok(());
+            };
+            // Started under THIS PROCESS's generation, so a restart can tell the
+            // operations it owns from the ones a dead runtime left behind. `settle`
+            // still calls `start_on` for the operation whose run failed BEFORE it was
+            // ever prompted, where this claim never ran; that call is a no-op CAS once
+            // this one has applied.
+            match SubagentService::start_on(inbox.store_mut(), &operation, generation, now)
+                .map_err(|e| e.to_string())?
+            {
+                CasOutcome::Applied => Ok(()),
+                CasOutcome::AlreadyTerminal => Err(format!(
+                    "subagent operation {} already has its initial prompt",
+                    operation.as_str()
+                )),
+                CasOutcome::NotLive => Err(format!(
+                    "subagent operation {} disappeared between reading and claiming it",
+                    operation.as_str()
+                )),
+            }
+        })
+        .map_err(|error| error.to_string())?
 }
 
 /// Human input uses the normal Session inbox once initial custody is claimed.
@@ -207,11 +219,12 @@ pub(super) fn allow_human_prompt(
     session: &SessionId,
 ) -> Result<(), String> {
     use grapt_subagent::OperationStatus;
-    let context = {
-        let held = application.lock_inbox();
-        SubagentService::child_context_on(held.store(), session)
-            .map_err(|error| error.to_string())?
-    };
+    let target = session.clone();
+    let context = application
+        .control_gateway()
+        .exclusive_blocking(move |inbox| SubagentService::child_context_on(inbox.store(), &target))
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
     match context.map(|context| context.status) {
         Some(OperationStatus::ExternallyAmbiguous(_)) => {
             Err("the subagent outcome is ambiguous; resolve it before prompting".into())
@@ -235,7 +248,7 @@ pub(super) fn allow_human_prompt(
 }
 
 /// Resolve a direct child for interruption, cancelling an unclaimed prompt
-/// while the same inbox guard excludes `claim_single_prompt`.
+/// while the same writer excludes `claim_single_prompt`.
 pub(super) fn interrupt_target_context(
     application: &ServerApplication,
     parent: &SessionId,
@@ -244,43 +257,50 @@ pub(super) fn interrupt_target_context(
     use grapt_subagent::{OperationStatus, SubagentCancelReason, SubagentTerminal};
     use grapt_types::CasOutcome;
 
-    let mut held = application.lock_inbox();
-    let context = SubagentService::child_context_on(held.store(), child)
+    let app = application.clone();
+    let parent = parent.clone();
+    let child = child.clone();
+    application
+        .control_gateway()
+        .exclusive_blocking(move |inbox| {
+            let context = SubagentService::child_context_on(inbox.store(), &child)
+                .map_err(|error| error.to_string())?
+                .filter(|context| context.parent == parent)
+                .ok_or("the target is not a direct child of this session")?;
+            // The writer orders this cancellation against every followup claim.
+            SubagentService::cancel_child_followups_on(
+                inbox.store_mut(),
+                &child,
+                app.clock.now().as_millis(),
+            )
+            .map_err(|error| error.to_string())?;
+            app.wake_slots.cancel_waiters(&child);
+            if context.status == OperationStatus::Admitted {
+                let now = app.clock.now().as_millis();
+                let started = SubagentService::start_on(
+                    inbox.store_mut(),
+                    &context.operation,
+                    app.runtime_generation,
+                    now,
+                )
+                .map_err(|error| error.to_string())?;
+                if started != CasOutcome::Applied {
+                    return Err("the child's admission changed; retry its interruption".into());
+                }
+                let settled = SubagentService::settle_on(
+                    inbox.store_mut(),
+                    &context.operation,
+                    &SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted),
+                    now,
+                )
+                .map_err(|error| error.to_string())?;
+                if settled != CasOutcome::Applied {
+                    return Err("the child's cancellation could not be recorded".into());
+                }
+            }
+            Ok(context)
+        })
         .map_err(|error| error.to_string())?
-        .filter(|context| &context.parent == parent)
-        .ok_or("the target is not a direct child of this session")?;
-    // One inbox guard orders this cancellation against every followup claim.
-    SubagentService::cancel_child_followups_on(
-        held.store_mut(),
-        child,
-        application.clock.now().as_millis(),
-    )
-    .map_err(|error| error.to_string())?;
-    application.wake_slots.cancel_waiters(child);
-    if context.status == OperationStatus::Admitted {
-        let now = application.clock.now().as_millis();
-        let started = SubagentService::start_on(
-            held.store_mut(),
-            &context.operation,
-            application.runtime_generation,
-            now,
-        )
-        .map_err(|error| error.to_string())?;
-        if started != CasOutcome::Applied {
-            return Err("the child's admission changed; retry its interruption".into());
-        }
-        let settled = SubagentService::settle_on(
-            held.store_mut(),
-            &context.operation,
-            &SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted),
-            now,
-        )
-        .map_err(|error| error.to_string())?;
-        if settled != CasOutcome::Applied {
-            return Err("the child's cancellation could not be recorded".into());
-        }
-    }
-    Ok(context)
 }
 
 /// Record what the child's run actually became.
@@ -298,19 +318,20 @@ pub(super) fn settle(
     terminal: &grapt_subagent::SubagentTerminal,
 ) -> Result<(), String> {
     let now = application.clock.now().as_millis();
-    let mut held = application.lock_inbox();
-    // This process's generation: the same one the prompt claim used, so a
-    // settlement here cannot look like a different runtime's.
-    SubagentService::start_on(
-        held.store_mut(),
-        operation,
-        application.runtime_generation,
-        now,
-    )
-    .map_err(|error| error.to_string())?;
-    SubagentService::settle_on(held.store_mut(), operation, terminal, now)
-        .map_err(|error| error.to_string())?;
-    drop(held);
+    let generation = application.runtime_generation;
+    let operation = operation.clone();
+    let terminal = terminal.clone();
+    application
+        .control_gateway()
+        .exclusive_blocking(move |inbox| {
+            // Keep settlement in the same generation as the initial prompt claim.
+            SubagentService::start_on(inbox.store_mut(), &operation, generation, now)
+                .map_err(|error| error.to_string())?;
+            SubagentService::settle_on(inbox.store_mut(), &operation, &terminal, now)
+                .map_err(|error| error.to_string())?;
+            Ok::<_, String>(())
+        })
+        .map_err(|error| error.to_string())??;
     application.agent_activity.send_replace(());
     Ok(())
 }
@@ -448,7 +469,7 @@ async fn waited(
     // Bounded. A child that never settles must fail this call rather than hold
     // the parent's Step open forever — and under a gate, a deadlock has to
     // surface as a failure rather than as a hang.
-    let deadline = tokio::time::Instant::now() + budget;
+    let limit = ObservationLimit::new(tokio::time::Instant::now() + budget, cancellation);
 
     // Parent liveness still covers cancellation when its tool future survives.
     // A durable terminal below handles a child too fast to observe live.
@@ -463,11 +484,6 @@ async fn waited(
         armed: std::cell::Cell::new(true),
     };
     loop {
-        if let Some(source) = cancellation.cancelled_by() {
-            return Err(ChildOutcome::Cancelled(format!(
-                "the parent was interrupted ({source:?})"
-            )));
-        }
         if parent_execution.is_some() && live_execution(application, parent) != parent_execution {
             // The Step that asked for this child is gone, so its answer can no
             // longer be delivered to anyone. Stop waiting; the guard cancels.
@@ -475,32 +491,52 @@ async fn waited(
                 "the parent's execution ended before its child did".to_owned(),
             ));
         }
-        if settled_execution(application, child, &execution).map_err(ChildOutcome::Failed)? {
-            break;
+        match settled_execution(application, child, &execution, &limit)
+            .await
+            .map_err(ChildOutcome::Failed)?
+        {
+            Observation::Ready(true) => break,
+            Observation::Ready(false) => {}
+            Observation::Stopped(stop) => return Err(stopped_child(stop)),
         }
-        if tokio::time::Instant::now() >= deadline {
-            // A tool call that timed out and walked away would leave the child
-            // running against a parent Step that has already failed — an orphan
-            // spending capacity and provider budget for an answer nobody will
-            // read. The guard cancels it on the way out.
-            return Err(ChildOutcome::Budget(
-                "the child did not settle within its budget".to_owned(),
-            ));
+        tokio::select! {
+            biased;
+            stop = limit.wait() => return Err(stopped_child(stop)),
+            () = tokio::time::sleep(CHILD_POLL) => {}
         }
-        tokio::time::sleep(CHILD_POLL).await;
     }
 
     // Settled on its own: there is nothing left to cancel, and interrupting a
     // Session that has already finished would publish an interruption that did
     // not happen.
     cancel.disarm();
-    let answer = child_output_for_execution(application, child, &execution)?;
+    let app = application.clone();
+    let child = child.clone();
+    let execution = execution.clone();
+    let answer =
+        tokio::task::spawn_blocking(move || child_output_for_execution(&app, &child, &execution))
+            .await
+            .map_err(|error| {
+                ChildOutcome::Failed(format!("child output task failed: {error}"))
+            })??;
     if answer.trim().is_empty() {
         return Err(ChildOutcome::Failed(
             "the child settled without producing an answer".into(),
         ));
     }
     Ok(answer)
+}
+
+fn stopped_child(stop: Stop) -> ChildOutcome {
+    match stop {
+        Stop::Deadline => ChildOutcome::Budget("the child did not settle within its budget".into()),
+        Stop::Cancelled(Some(source)) => {
+            ChildOutcome::Cancelled(format!("the parent was interrupted ({source:?})"))
+        }
+        Stop::Cancelled(None) => {
+            ChildOutcome::Cancelled("the parent's execution ended before its child did".into())
+        }
+    }
 }
 
 /// Cancellation follows the original execution, never a later human followup.
@@ -550,16 +586,22 @@ fn live_execution(
 
 /// Poll without blocking the async tool on an inbox owned by the child.
 /// A closed observation is final even if a successor is already active.
-fn settled_execution(
+async fn settled_execution(
     application: &ServerApplication,
     child: &SessionId,
     execution: &grapt_types::ExecutionId,
-) -> Result<bool, String> {
-    let Ok(held) = application.inbox.try_lock() else {
-        return Ok(false);
-    };
-    let observations = grapt_session::execution::read(held.store().connection(), child, execution)?;
-    Ok(observations.last().is_some_and(|row| row.outcome.is_some()))
+    limit: &ObservationLimit,
+) -> Result<Observation<bool>, String> {
+    let child = child.clone();
+    let execution = execution.clone();
+    application
+        .writer_observations
+        .observe(&application.control_gateway(), limit, move |inbox, _| {
+            let observations =
+                grapt_session::execution::read(inbox.store().connection(), &child, &execution)?;
+            Ok(observations.last().is_some_and(|row| row.outcome.is_some()))
+        })
+        .await
 }
 
 /// What the child said, read from its own durable history.

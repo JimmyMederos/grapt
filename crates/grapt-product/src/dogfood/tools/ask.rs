@@ -204,10 +204,7 @@ pub(super) async fn run(
     }
     loop {
         // A committed answer wins against a disconnect, as permission replies do.
-        let state = form_by_id(lock(&live.producer.inbox).store(), session, &live.id)
-            .map_err(|e| e.to_string())?
-            .ok_or("live question disappeared")?
-            .state;
+        let state = live.state().await?;
         match state {
             FormState::Answered(answer) => {
                 live.pending = false;
@@ -223,7 +220,10 @@ pub(super) async fn run(
             FormState::Pending => {}
         }
         if !approvals.available().map_err(|e| e.to_string())? {
-            match live.retire()? {
+            let retired = tokio::task::spawn_blocking(move || live.retire())
+                .await
+                .map_err(|error| format!("question retirement task failed: {error}"))??;
+            match retired {
                 Some(FormState::Answered(answer)) => return encode(args.answered(answer)?),
                 Some(FormState::Cancelled) => {
                     return encode(outcome("declined", "The user declined to answer."))
@@ -243,6 +243,7 @@ pub(super) async fn run(
 }
 
 struct LiveQuestion {
+    gateway: InboxGateway,
     producer: super::super::elicitation::FormProducer,
     session: SessionId,
     id: FormId,
@@ -264,6 +265,7 @@ impl LiveQuestion {
             .parse()
             .map_err(|_| "question form identity")?;
         let mut live = Self {
+            gateway: InboxGateway::shared(Arc::clone(&producer.inbox)),
             producer,
             session: session.clone(),
             id,
@@ -277,59 +279,75 @@ impl LiveQuestion {
         }
         let metadata = json!({"kind":TOOL,"callID":call.as_str()});
         let event = live.event()?;
-        let mut inbox = lock(&live.producer.inbox);
-        let pending =
-            grapt_form::catalog::pending_forms(inbox.store()).map_err(|e| e.to_string())?;
-        if pending.len() >= grapt_form::catalog::MAX_FORM_CATALOG_ROWS {
-            return Err("pending form bound exhausted".into());
-        }
-        FormService::create_presented_on(
-            inbox.store_mut(),
-            &event,
-            &live.id,
-            session,
-            FormPresentation {
-                title: "The assistant is asking",
-                fields: &fields,
-                metadata: Some(&metadata),
-            },
-            live.producer.clock.now().as_millis(),
-        )
-        .map_err(|e| e.to_string())?;
-        super::super::input_events::publish_id(&inbox, &live.producer.hub, session, &event);
-        drop(inbox);
+        let form = live.id.clone();
+        let session = session.clone();
+        let hub = Arc::clone(&live.producer.hub);
+        let created = live.producer.clock.now().as_millis();
+        live.gateway
+            .exclusive_blocking(move |inbox| {
+                let pending =
+                    grapt_form::catalog::pending_forms(inbox.store()).map_err(|e| e.to_string())?;
+                if pending.len() >= grapt_form::catalog::MAX_FORM_CATALOG_ROWS {
+                    return Err("pending form bound exhausted".into());
+                }
+                FormService::create_presented_on(
+                    inbox.store_mut(),
+                    &event,
+                    &form,
+                    &session,
+                    FormPresentation {
+                        title: "The assistant is asking",
+                        fields: &fields,
+                        metadata: Some(&metadata),
+                    },
+                    created,
+                )
+                .map_err(|e| e.to_string())?;
+                crate::dogfood::input_events::publish_id(inbox, &hub, &session, &event);
+                Ok::<_, String>(())
+            })
+            .map_err(|error| error.to_string())??;
         live.pending = true;
         Ok(live)
     }
+    async fn state(&self) -> Result<FormState, String> {
+        let session = self.session.clone();
+        let form = self.id.clone();
+        crate::dogfood::read_projection::on_inbox_writer(&self.gateway, move |inbox| {
+            form_by_id(inbox.store(), &session, &form)
+                .map_err(|error| error.to_string())?
+                .map(|form| form.state)
+                .ok_or_else(|| "live question disappeared".to_owned())
+        })
+        .await
+    }
+
     fn retire(&mut self) -> Result<Option<FormState>, String> {
-        if self.pending {
-            let event = self.event()?;
-            let mut inbox = lock(&self.producer.inbox);
-            let outcome = FormService::cancel_on(
-                inbox.store_mut(),
-                &event,
-                &self.id,
-                self.producer.clock.now().as_millis(),
-            )
-            .map_err(|e| e.to_string())?;
-            if outcome == grapt_types::CasOutcome::Applied {
-                super::super::input_events::publish_id(
-                    &inbox,
-                    &self.producer.hub,
-                    &self.session,
-                    &event,
-                );
-                self.pending = false;
-                return Ok(None);
-            }
-            let state = form_by_id(inbox.store(), &self.session, &self.id)
-                .map_err(|e| e.to_string())?
-                .ok_or("question disappeared during settlement")?
-                .state;
-            self.pending = false;
-            return Ok(Some(state));
+        if !self.pending {
+            return Ok(None);
         }
-        Ok(None)
+        let event = self.event()?;
+        let form = self.id.clone();
+        let session = self.session.clone();
+        let hub = Arc::clone(&self.producer.hub);
+        let created = self.producer.clock.now().as_millis();
+        let result = self
+            .gateway
+            .exclusive_blocking(move |inbox| {
+                let outcome = FormService::cancel_on(inbox.store_mut(), &event, &form, created)
+                    .map_err(|error| error.to_string())?;
+                if outcome == grapt_types::CasOutcome::Applied {
+                    crate::dogfood::input_events::publish_id(inbox, &hub, &session, &event);
+                    return Ok(None);
+                }
+                form_by_id(inbox.store(), &session, &form)
+                    .map_err(|error| error.to_string())?
+                    .map(|form| Some(form.state))
+                    .ok_or_else(|| "question disappeared during settlement".to_owned())
+            })
+            .map_err(|error| error.to_string())??;
+        self.pending = false;
+        Ok(result)
     }
 }
 impl Drop for LiveQuestion {
@@ -392,4 +410,62 @@ fn retire_lost(
     let result = FormService::cancel_on(store, &event, &row.id, clock.now().as_millis());
     store.release_held_writer(&aggregate);
     result.map(|_| ()).map_err(|error| Unsettled::form(&error))
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+    use crate::dogfood::test_readers::HeldReaders;
+
+    #[tokio::test]
+    async fn question_observes_committed_answer_with_every_reader_held(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let store = grapt_store::EventStore::open(
+            &root.path().join("question.sqlite3"),
+            "question-fixture",
+        )?;
+        let pool = store.read_pool()?.ok_or("reader pool")?;
+        let (app, _driver) = crate::dogfood::test_provider::open(
+            root.path(),
+            store,
+            &crate::dogfood::production::tests::projection_target()?,
+            crate::dogfood::event_hub()?,
+            crate::dogfood::plugins::PluginRuntime::empty(),
+        )?;
+        let session = app.create_session_record(&grapt_session::SessionSeed::new(
+            ProjectId::new("prj_question").ok_or("project")?,
+            root.path().to_str().ok_or("fixture path")?.to_owned(),
+            "question fixture",
+        )?)?;
+        let producer = crate::dogfood::elicitation::FormProducer {
+            inbox: Arc::clone(&app.inbox),
+            hub: Arc::clone(&app.hub),
+            ids: Arc::clone(&app.ids),
+            clock: Arc::clone(&app.clock),
+            hooks: None,
+        };
+        let args = serde_json::from_value(json!({"questions": [{
+            "id":"choice","header":"Choice","question":"Choose one.",
+            "options":[{"label":"first","description":"First choice"},{"label":"second","description":"Second choice"}]
+        }]}))?;
+        let call = ToolCallId::new("call_question").ok_or("tool call")?;
+        let mut live = LiveQuestion::create(producer, &session, &args, &call)?;
+        let _held = HeldReaders::new(pool)?;
+        let answer = json!({"choice":"first"});
+        assert_eq!(
+            FormService::answer_on(
+                app.lock_inbox().store_mut(),
+                &"evt_question_answer".parse()?,
+                &live.id,
+                &answer,
+                2,
+            )?,
+            grapt_types::CasOutcome::Applied
+        );
+        let state = tokio::time::timeout(Duration::from_secs(2), live.state()).await??;
+        assert!(matches!(state, FormState::Answered(value) if value == answer));
+        live.pending = false;
+        Ok(())
+    }
 }

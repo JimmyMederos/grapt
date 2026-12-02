@@ -7,52 +7,47 @@ use super::{
 use grapt_api::u3a::{
     ApplicationFuture, FormListResponseDto, InvalidRequestErrorDto, ProjectCurrentLocationQueryDto,
 };
-use grapt_runtime::SessionPorts;
-use grapt_types::DeterministicAuthorities;
 use serde_json::json;
-use std::sync::Arc;
 
 pub(crate) fn list(
     application: ServerApplication,
     query: ProjectCurrentLocationQueryDto,
 ) -> ApplicationFuture<FormListResponseDto, InvalidRequestErrorDto> {
-    let inbox = Arc::clone(&application.inbox);
-    let ids = Arc::clone(&application.ids);
-    let clock = Arc::clone(&application.clock);
     Box::pin(async move {
         let location = saved_location::resolve_for(&application, &query)
             .await
             .map_err(invalid)?;
-        let forms = {
-            let held = inbox
-                .lock()
-                .map_err(|_| invalid("form store lock is poisoned"))?;
-            grapt_form::catalog::pending_forms(held.store())
-                .map_err(|error| invalid(error.to_string()))?
-        };
-        let authorities = DeterministicAuthorities::new(&*clock, &*ids);
-        let mut data = Vec::new();
         let selected = grapt_types::LocationRef::new(&location.directory, None).map_err(invalid)?;
-        for form in forms {
-            let owner = SessionPorts::new(&mut crate::dogfood::hold_inbox(&inbox), &authorities)
-                .get(&form.session)
-                .map_err(|error| invalid(error.to_string()))?;
-            if owner.placement.canonical_id() == selected.canonical_id() {
-                data.push(form.info);
-            }
-        }
-        let globals = {
-            let held = inbox
-                .lock()
-                .map_err(|_| invalid("form store lock is poisoned"))?;
-            grapt_form::global_catalog::pending_global_forms(held.store())
-                .map_err(|error| invalid(error.to_string()))?
-        };
-        for form in globals {
-            if form.binding.location.canonical_id() == selected.canonical_id() {
-                data.push(super::global_form::projected_info(form));
-            }
-        }
+        let data =
+            super::read_projection::on_inbox_writer(&application.control_gateway(), move |inbox| {
+                forms_at(inbox.store(), &selected)
+            })
+            .await
+            .map_err(invalid)?;
         decode(json!({"location": location.wire(), "data": data})).map_err(invalid)
     })
+}
+
+fn forms_at(
+    store: &grapt_store::EventStore,
+    selected: &grapt_types::LocationRef,
+) -> Result<Vec<serde_json::Value>, String> {
+    let mut data = Vec::new();
+    let sessions = grapt_session::SessionStore::over(store);
+    for form in grapt_form::catalog::pending_forms(store).map_err(|error| error.to_string())? {
+        let owner = sessions
+            .record(&form.session)
+            .map_err(|error| error.to_string())?;
+        if owner.placement.canonical_id() == selected.canonical_id() {
+            data.push(form.info);
+        }
+    }
+    for form in grapt_form::global_catalog::pending_global_forms(store)
+        .map_err(|error| error.to_string())?
+    {
+        if form.binding.location.canonical_id() == selected.canonical_id() {
+            data.push(super::global_form::projected_info(form));
+        }
+    }
+    Ok(data)
 }

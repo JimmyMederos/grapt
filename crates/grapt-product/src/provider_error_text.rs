@@ -21,99 +21,122 @@ pub(crate) fn open(root: &Path) -> Result<grapt_provider::ProviderErrorText, Str
 /// The reader carries its own volatile detail to this product observer. One
 /// blocking task completes file I/O off-lock, then uses the existing notice
 /// append under the normal writer. No raw body or masked text enters that row.
-pub(crate) struct Observer {
+#[derive(Clone)]
+pub(crate) struct Observer<I> {
     pub root: PathBuf,
     pub session: grapt_types::SessionId,
     pub execution: grapt_types::ExecutionId,
-    pub inbox: std::sync::Arc<std::sync::Mutex<grapt_inbox::Inbox>>,
+    pub inbox: I,
     pub ids: std::sync::Arc<grapt_store::OsRandomIds>,
     pub clock: std::sync::Arc<grapt_store::SystemClock>,
 }
-impl grapt_runtime::ProviderErrorObserver for Observer {
+// Execution still constructs the observer with the shared inbox until the
+// final composition cutover. Only the gateway observer accesses storage.
+impl grapt_runtime::ProviderErrorObserver
+    for Observer<std::sync::Arc<std::sync::Mutex<grapt_inbox::Inbox>>>
+{
     fn observe(
         &self,
         attempt: grapt_types::PhysicalAttemptId,
         detail: grapt_provider::ProviderErrorDetail,
     ) -> grapt_runtime::BoxFuture<'static, ()> {
-        let root = self.root.clone();
-        let session = self.session.clone();
-        let execution = self.execution.clone();
-        let inbox = self.inbox.clone();
-        let ids = self.ids.clone();
-        let clock = self.clock.clone();
+        let observer = Observer {
+            root: self.root.clone(),
+            session: self.session.clone(),
+            execution: self.execution.clone(),
+            inbox: grapt_inbox::InboxGateway::shared(std::sync::Arc::clone(&self.inbox)),
+            ids: self.ids.clone(),
+            clock: self.clock.clone(),
+        };
+        observer.observe(attempt, detail)
+    }
+}
+
+impl grapt_runtime::ProviderErrorObserver for Observer<grapt_inbox::InboxGateway> {
+    fn observe(
+        &self,
+        attempt: grapt_types::PhysicalAttemptId,
+        detail: grapt_provider::ProviderErrorDetail,
+    ) -> grapt_runtime::BoxFuture<'static, ()> {
+        // Earlier EnableHint rows remain readable. Disabled capture emits no notice.
+        if !detail.enabled() {
+            return Box::pin(async {});
+        }
+        let observer = self.clone();
         Box::pin(async move {
-            let result = tokio::task::spawn_blocking(move || {
-                use grapt_session::notice::ProviderErrorOutcome;
-                // With the opt-in off there is nothing to record: the failure
-                // row already tells the reader the status, the code and the
-                // vendor's reason, so a per-attempt hint about a setting is a
-                // second, weaker line at the moment they need the cause. The
-                // `EnableHint` notice kind stays readable for rows an earlier
-                // build wrote; this build simply stops producing it.
-                if !detail.enabled() {
-                    return Ok::<(), String>(());
-                }
-                let sink = FileSink {
-                    path: root.join(LOG),
-                };
-                let saved = if let Some(frame) = detail.terminal_frame() {
+            let capture = observer.capture_notice(attempt, move |sink| {
+                if let Some(frame) = detail.terminal_frame() {
                     sink.write_bounded(frame.as_str(), grapt_provider::TERMINAL_DETAIL_BYTES)
                 } else {
                     detail
                         .text()
                         .ok_or_else(|| io::Error::other("provider error-text body was unavailable"))
                         .and_then(|text| sink.write(text.as_str()))
-                };
-                let outcome = match saved {
-                    Ok(()) => {
-                        crate::diagnostics::report(format!(
-                            "provider error details saved to {} (last error only)",
-                            sink.path.display()
-                        ));
-                        ProviderErrorOutcome::Saved
-                    }
-                    Err(error) => {
-                        crate::diagnostics::report(format!(
-                            "provider error-text save failed at {}: {error}",
-                            sink.path.display()
-                        ));
-                        ProviderErrorOutcome::Unavailable
-                    }
-                };
-                // File I/O is finished, and the masked value is dropped before
-                // acquiring the Inbox/store writer for product-authored text.
-                drop(detail);
-                let _recorded = {
-                    let mut held = inbox
-                        .lock()
-                        .map_err(|_| "error-detail Inbox lock poisoned".to_owned())?;
+                }
+            });
+            if let Err(error) = capture.await {
+                crate::diagnostics::report(format!(
+                    "provider error-detail observer failed: {error}"
+                ));
+            }
+        })
+    }
+}
+
+impl Observer<grapt_inbox::InboxGateway> {
+    fn capture_notice(
+        self,
+        attempt: grapt_types::PhysicalAttemptId,
+        capture: impl FnOnce(&FileSink) -> io::Result<()> + Send + 'static,
+    ) -> tokio::task::JoinHandle<()> {
+        // Once started, the same blocking task owns the file and its durable
+        // notice, even if cancellation ends the provider reader's wait.
+        tokio::task::spawn_blocking(move || {
+            use grapt_session::notice::ProviderErrorOutcome;
+            let sink = FileSink {
+                path: self.root.join(LOG),
+            };
+            let outcome = match capture(&sink) {
+                Ok(()) => {
+                    crate::diagnostics::report(format!(
+                        "provider error details saved to {} (last error only)",
+                        sink.path.display()
+                    ));
+                    ProviderErrorOutcome::Saved
+                }
+                Err(error) => {
+                    crate::diagnostics::report(format!(
+                        "provider error-text save failed at {}: {error}",
+                        sink.path.display()
+                    ));
+                    ProviderErrorOutcome::Unavailable
+                }
+            };
+            let Self {
+                inbox: gateway,
+                session,
+                execution,
+                clock,
+                ids,
+                ..
+            } = self;
+            let result = gateway
+                .exclusive_blocking(move |inbox| {
                     let authorities = grapt_types::DeterministicAuthorities::new(&*clock, &*ids);
                     grapt_session::notice::record_provider_error_detail(
-                        held.store_mut(),
+                        inbox.store_mut(),
                         &authorities,
                         &session,
                         &execution,
                         &attempt,
                         outcome,
                     )
-                }?;
-                // The execution terminal publishes and reconciles its normal
-                // stream. Ending it here would hide the forthcoming failure.
-                Ok::<(), String>(())
-            })
-            .await;
-            match result {
-                Ok(Ok(())) => (),
-                Ok(Err(error)) => {
-                    crate::diagnostics::report(format!(
-                        "provider error-detail notice failed: {error}"
-                    ));
-                }
-                Err(error) => {
-                    crate::diagnostics::report(format!(
-                        "provider error-detail observer failed: {error}"
-                    ));
-                }
+                })
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
+            if let Err(error) = result {
+                // The reader may have dropped its join handle.
+                crate::diagnostics::report(format!("provider error-detail notice failed: {error}"));
             }
         })
     }
@@ -246,6 +269,77 @@ pub(crate) fn notice_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn cancelled_observer_keeps_the_committed_file_notice(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use grapt_session::notice::{provider_error_detail_notices, ProviderErrorOutcome};
+        use grapt_types::{DeterministicAuthorities, ExecutionId, PhysicalAttemptId, ProjectId};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let root = tempfile::tempdir()?;
+        let ids = Arc::new(grapt_store::OsRandomIds::seed()?);
+        let clock = Arc::new(grapt_store::SystemClock);
+        let mut inbox = grapt_inbox::Inbox::new(grapt_store::EventStore::open_in_memory()?)?;
+        let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+        let session = grapt_runtime::SessionPorts::new(&mut inbox, &authorities)
+            .create(&grapt_session::SessionSeed::new(
+                ProjectId::new("prj_diagnostic").ok_or("project")?,
+                root.path().to_str().ok_or("fixture path")?.to_owned(),
+                "diagnostic fixture",
+            )?)?
+            .session;
+        let gateway = grapt_inbox::InboxGateway::shared(Arc::new(std::sync::Mutex::new(inbox)));
+        let execution = ExecutionId::new("exe_diagnostic").ok_or("execution")?;
+        let attempt = PhysicalAttemptId::new("pat_diagnostic").ok_or("attempt")?;
+        let observer = Observer {
+            root: root.path().to_owned(),
+            session: session.clone(),
+            execution: execution.clone(),
+            inbox: gateway.clone(),
+            ids,
+            clock,
+        };
+        let (started, entered) = tokio::sync::oneshot::channel();
+        let (release, resume) = std::sync::mpsc::sync_channel(1);
+        let worker = observer.capture_notice(attempt.clone(), move |sink| {
+            let _ = started.send(());
+            resume
+                .recv_timeout(Duration::from_secs(3))
+                .map_err(io::Error::other)?;
+            sink.write("masked diagnostic")
+        });
+        let waiter = tokio::spawn(worker);
+        tokio::time::timeout(Duration::from_secs(3), entered).await??;
+        waiter.abort();
+        let cancelled = waiter.await;
+        assert!(cancelled.is_err_and(|error| error.is_cancelled()));
+        assert!(!root.path().join(LOG).exists());
+        release.send(())?;
+
+        let notice = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let target = session.clone();
+                let notices = gateway.exclusive_blocking(move |inbox| {
+                    provider_error_detail_notices(inbox.store().connection(), &target)
+                })??;
+                if let Some(notice) = notices.into_iter().next() {
+                    return Ok::<_, Box<dyn std::error::Error>>(notice);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??;
+        assert_eq!(notice.attempt, attempt);
+        assert_eq!(notice.execution, execution);
+        assert_eq!(notice.outcome, ProviderErrorOutcome::Saved);
+        assert_eq!(
+            fs::read_to_string(root.path().join(LOG))?,
+            "masked diagnostic"
+        );
+        Ok(())
+    }
+
     #[test]
     fn last_error_overwrites_with_exact_bound_and_private_permissions(
     ) -> Result<(), Box<dyn std::error::Error>> {

@@ -98,8 +98,56 @@ pub(super) struct McpCallContext<'a> {
     pub service: Option<&'a Path>,
     pub session: &'a SessionId,
     pub tool: &'a str,
-    pub custody: &'a Mutex<crate::dogfood::session_capabilities::SessionCapabilities>,
+    pub custody: &'a Arc<Mutex<crate::dogfood::session_capabilities::SessionCapabilities>>,
     pub machine: Option<&'a BoundedArtifactWriter<FilesystemArtifactStore>>,
+}
+
+struct CallBinding {
+    metadata: Option<serde_json::Value>,
+    placement: grapt_types::LocationRef,
+    progress: Option<(ToolCallId, MessageId)>,
+}
+
+/// Align durable placement with the process capability under the same writer.
+/// A pooled reader can pin the previous binding before a capability rebind.
+async fn call_binding(
+    gateway: &InboxGateway,
+    custody: &Arc<Mutex<crate::dogfood::session_capabilities::SessionCapabilities>>,
+    session: &SessionId,
+    location: &str,
+    server: &str,
+    call: &ToolCallId,
+) -> Result<CallBinding, String> {
+    let custody = Arc::clone(custody);
+    let session = session.clone();
+    let location = location.to_owned();
+    let server = server.to_owned();
+    let call = call.clone();
+    gateway
+        .exclusive(move |inbox| {
+            crate::dogfood::session_config::validate_registry_key_on(inbox, &session, &location)?;
+            let placement = grapt_session::SessionStore::over(inbox.store())
+                .record(&session)
+                .map_err(|_| "MCP Session placement is unavailable")?
+                .placement;
+            let custody = custody
+                .lock()
+                .map_err(|_| "StateEngine capability lock poisoned")?;
+            let metadata = crate::dogfood::session_capabilities::call_metadata(
+                inbox, &custody, &session, &server,
+            )?;
+            let progress =
+                crate::dogfood::continuation::progress::owner(inbox.store(), &session, &call)
+                    .ok()
+                    .flatten();
+            Ok(CallBinding {
+                metadata,
+                placement,
+                progress,
+            })
+        })
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 /// Dispatch one approved MCP call, and turn its outcome into a tool terminal.
@@ -137,35 +185,12 @@ pub(super) async fn run_mcp(
             | crate::dogfood::mcp::Declaration::Remote { timeouts, .. } => timeouts.execution,
             crate::dogfood::mcp::Declaration::Disabled => MCP_CALL_BUDGET,
         });
-    let (metadata, placement, progress_call) = {
-        let inbox = forms
-            .inbox
-            .lock()
-            .map_err(|_| "StateEngine binding lock poisoned")?;
-        crate::dogfood::session_config::validate_registry_key(&inbox, session, location)?;
-        // The registry key isolates the connection generation; forms bind the
-        // Session's real placement, never that opaque lookup identity.
-        let placement = grapt_session::SessionStore::new(inbox.store().connection())
-            .record(session)
-            .map_err(|_| "MCP Session placement is unavailable")?
-            .placement;
-        let custody = custody
-            .lock()
-            .map_err(|_| "StateEngine capability lock poisoned")?;
-        (
-            crate::dogfood::session_capabilities::call_metadata(
-                &inbox,
-                &custody,
-                session,
-                &route.server,
-            )?,
-            placement,
-            crate::dogfood::continuation::progress::owner(inbox.store(), session, call)
-                .ok()
-                .flatten(),
-        )
-    };
-    let producer = forms;
+    let gateway = InboxGateway::shared(Arc::clone(&forms.inbox));
+    let CallBinding {
+        metadata,
+        placement,
+        progress: progress_call,
+    } = call_binding(&gateway, custody, session, location, &route.server, call).await?;
     let mut forms = forms
         .connect(placement.directory(), &route.server)
         .map_err(|detail| EffectFailure {
@@ -207,7 +232,7 @@ pub(super) async fn run_mcp(
             mcp,
             location,
             route,
-            producer,
+            &gateway,
             session,
             service,
             budget.saturating_sub(admitted.elapsed()),

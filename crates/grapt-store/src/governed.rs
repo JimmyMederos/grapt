@@ -502,14 +502,25 @@ impl<'conn> GovernedTransaction<'conn> {
     /// unpublished; dropping without committing rolls back and does the same,
     /// exactly as [`rusqlite::Transaction`] does.
     pub fn commit(self) -> rusqlite::Result<CommittedNotices> {
+        self.commit_unless_cancelled(|| false)?
+            .ok_or(rusqlite::Error::InvalidQuery)
+    }
+
+    /// Check cancellation after preparing projections, immediately before
+    /// SQLite commits. A successful cancellation rolls back and returns
+    /// `None`. A rollback failure remains a storage error.
+    pub fn commit_unless_cancelled(
+        self,
+        cancelled: impl Fn() -> bool,
+    ) -> rusqlite::Result<Option<CommittedNotices>> {
         let Some(executor) = self.commit_executor.clone() else {
-            return self.commit_inline();
+            return self.commit_inline(&cancelled);
         };
         let mut transaction = Some(self);
         let mut result = None;
         executor.execute(&mut || {
             if let Some(transaction) = transaction.take() {
-                result = Some(transaction.commit_inline());
+                result = Some(transaction.commit_inline(&cancelled));
             }
         });
         // A bad executor cannot fabricate an ACK or commit twice. If it omits
@@ -520,7 +531,10 @@ impl<'conn> GovernedTransaction<'conn> {
         }
     }
 
-    fn commit_inline(self) -> rusqlite::Result<CommittedNotices> {
+    fn commit_inline(
+        self,
+        cancelled: &dyn Fn() -> bool,
+    ) -> rusqlite::Result<Option<CommittedNotices>> {
         if let (Some(observer), Some((start, end))) = (&self.timing, self.timing_begin) {
             observer.record(grapt_types::timing::TimingSample {
                 scope: self.timing_scope.borrow().clone(),
@@ -564,6 +578,10 @@ impl<'conn> GovernedTransaction<'conn> {
             commit_executor: _,
         } = self;
         let pending = notices.into_inner();
+        if cancelled() {
+            tx.rollback()?;
+            return Ok(None);
+        }
         tx.commit()?;
         drop(commit_span);
         if let Some(prepared) = prepared {
@@ -571,7 +589,7 @@ impl<'conn> GovernedTransaction<'conn> {
                 .map(|context| context.span(grapt_types::timing::TimingStage::ProjectionPublish));
             prepared.publish();
         }
-        Ok(pending.into_committed())
+        Ok(Some(pending.into_committed()))
     }
 
     /// Assert the policy chosen before BEGIN; a stream transaction cannot be

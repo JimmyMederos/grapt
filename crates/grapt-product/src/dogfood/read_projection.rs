@@ -83,6 +83,19 @@ pub(crate) fn blocking<T>(work: impl FnOnce() -> T) -> T {
     }
 }
 
+/// Run bounded writer work off the runtime, including with the transitional
+/// shared inbox. Settlement must not queue behind WAL readers.
+pub(in crate::dogfood) async fn on_inbox_writer<T: Send + 'static>(
+    gateway: &grapt_inbox::InboxGateway,
+    work: impl FnOnce(&mut grapt_inbox::LentInbox<'_>) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let gateway = gateway.clone();
+    tokio::task::spawn_blocking(move || gateway.exclusive_blocking(work))
+        .await
+        .map_err(|error| format!("inbox writer task failed: {error}"))?
+        .map_err(|error| error.to_string())?
+}
+
 impl From<grapt_store::read_pool::ReadPoolError> for ReadRefusal {
     fn from(error: grapt_store::read_pool::ReadPoolError) -> Self {
         match error {

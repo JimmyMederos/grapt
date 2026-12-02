@@ -60,7 +60,9 @@ impl ProductPluginHost {
         application: &super::ServerApplication,
         authorized: &Authorized<'_>,
     ) -> Result<Value, String> {
-        let record = application.get_record(&authorized.call()?.scope.session)?;
+        let record = application
+            .control_record(&authorized.call()?.scope.session)
+            .map_err(|error| format!("{error:?}"))?;
         Self::encode(
             application
                 .session_response(&record)
@@ -80,7 +82,9 @@ impl ProductPluginHost {
         if payload.get("id").is_some_and(|value| !value.is_null()) {
             return Err("client-selected Session ids are not yet admitted".to_owned());
         }
-        let caller = application.get_record(&scope.session)?;
+        let caller = application
+            .control_record(&scope.session)
+            .map_err(|error| format!("{error:?}"))?;
         if let Some(location) = payload.get("location").filter(|value| !value.is_null()) {
             let directory = location.get("directory").and_then(Value::as_str);
             let workspace = location.get("workspaceID").and_then(Value::as_str);
@@ -129,17 +133,19 @@ impl ProductPluginHost {
             let model = super::selection::resolve_model(application, model)?;
             seed = seed.with_model(model).map_err(|error| error.to_string())?;
         }
-        let created = {
-            let authorities =
-                super::DeterministicAuthorities::new(&*application.clock, &*application.ids);
-            super::SessionPorts::new(
-                &mut crate::dogfood::hold_inbox(&application.inbox),
-                &authorities,
-            )
-            .create(&seed)
+        let clock = Arc::clone(&application.clock);
+        let ids = Arc::clone(&application.ids);
+        let created = application
+            .control_gateway()
+            .exclusive_blocking(move |inbox| {
+                let authorities = super::DeterministicAuthorities::new(&*clock, &*ids);
+                super::SessionPorts::new(inbox, &authorities).create(&seed)
+            })
             .map_err(|error| error.to_string())?
-        };
-        let record = application.get_record(&created.session)?;
+            .map_err(|error| error.to_string())?;
+        let record = application
+            .control_record(&created.session)
+            .map_err(|error| format!("{error:?}"))?;
         self.handle
             .block_on(super::super::sandbox_worktree_config::observe(
                 application,

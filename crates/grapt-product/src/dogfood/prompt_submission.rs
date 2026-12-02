@@ -41,7 +41,9 @@ impl ServerApplication {
         delivery: DeliveryMode,
         resume: bool,
     ) -> Result<Value, String> {
-        let record = self.get_record(&session)?;
+        let record = self
+            .control_record(&session)
+            .map_err(|error| format!("{error:?}"))?;
         let agent = grapt_types::AgentId::new(record.agent.unwrap_or_else(|| "default".to_owned()))
             .ok_or_else(|| "session agent identity is invalid".to_owned())?;
         self.ensure_session_writer(&session)?;
@@ -61,31 +63,41 @@ impl ServerApplication {
         };
         let event = self.mint_event()?;
         let created_ms = self.clock.now().as_millis();
-        let admission = self
-            .lock_inbox()
-            .admit_synthetic(grapt_inbox::SyntheticAdmitRequest {
-                event_id: &event,
-                session: &session,
-                input: &input,
-                text: &text,
-                description: description.as_deref(),
-                metadata: metadata.as_ref(),
-                delivery,
-                resume,
-                created_ms,
+        let admitted_session = session.clone();
+        let admitted_input = input.clone();
+        let admitted_text = text.clone();
+        let admitted_description = description.clone();
+        let admitted_metadata = metadata.clone();
+        let hub = Arc::clone(&self.hub);
+        let (admission, seq) = self
+            .control_gateway()
+            .exclusive(move |inbox| {
+                let admission = inbox.admit_synthetic(grapt_inbox::SyntheticAdmitRequest {
+                    event_id: &event,
+                    session: &admitted_session,
+                    input: &admitted_input,
+                    text: &admitted_text,
+                    description: admitted_description.as_deref(),
+                    metadata: admitted_metadata.as_ref(),
+                    delivery,
+                    resume,
+                    created_ms,
+                })?;
+                let seq = match &admission {
+                    AdmitOutcome::Admitted { seq, .. } => {
+                        input_events::publish(inbox, &hub, &admitted_session, *seq);
+                        *seq
+                    }
+                    AdmitOutcome::Reconciled { .. } => {
+                        inbox.admission_coordinates(&admitted_input)?.seq
+                    }
+                };
+                Ok::<_, grapt_inbox::InboxError>((admission, seq))
             })
+            .await
+            .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
-        let seq = match &admission {
-            AdmitOutcome::Admitted { seq, .. } => *seq,
-            AdmitOutcome::Reconciled { .. } => {
-                self.lock_inbox()
-                    .admission_coordinates(&input)
-                    .map_err(|error| error.to_string())?
-                    .seq
-            }
-        };
         if matches!(admission, AdmitOutcome::Admitted { .. }) {
-            input_events::publish(&self.lock_inbox(), &self.hub, &session, seq);
             self.agent_activity.send_replace(());
         }
         let mut data = json!({"text":text});
@@ -147,9 +159,7 @@ impl ServerApplication {
         let application = self.clone();
         Box::pin(async move {
             let session = session_id.as_inner();
-            let record = application
-                .get_record(session)
-                .map_err(|_| SessionPromptApplicationError::SessionNotFound(not_found(session)))?;
+            let record = application.prompt_record(session)?;
             sandbox_worktree_config::observe(
                 &application,
                 session,
@@ -222,23 +232,35 @@ impl ServerApplication {
         let idle = self.wake_slots.reserve_idle(session);
         let delivery = match requested_delivery {
             Some(delivery) => delivery,
-            None => match self.lock_inbox().admitted_delivery(input) {
-                Ok(Some(delivery)) => delivery,
-                Ok(None) if seat_startup => DeliveryMode::Queue,
-                Ok(None) if idle.is_ok() => DeliveryMode::Queue,
-                Ok(None) => DeliveryMode::Steer,
-                Err(error) => {
-                    return Err(SessionPromptApplicationError::Conflict(conflict(error)));
+            None => {
+                let input = input.clone();
+                // Retry lookup owns a governed transaction in the inbox.
+                let admitted = self
+                    .control_gateway()
+                    .exclusive_blocking(move |inbox| inbox.admitted_delivery(&input))
+                    .map_err(|error| SessionPromptApplicationError::Conflict(conflict(error)))?;
+                match admitted {
+                    Ok(Some(delivery)) => delivery,
+                    Ok(None) if seat_startup || idle.is_ok() => DeliveryMode::Queue,
+                    Ok(None) => DeliveryMode::Steer,
+                    Err(error) => {
+                        return Err(SessionPromptApplicationError::Conflict(conflict(error)));
+                    }
                 }
-            },
+            }
         };
         // A run lost with its process blocks every request. Refuse here, where
         // the user sees the way out, instead of queueing a prompt that fails.
         // A live composition's nested calls also lack terminals until they
         // settle, so only an idle Session's unresolved starts are lost runs.
         if let Ok(idle) = idle {
-            let resolved =
-                continuation::require_resolved_effects(self.lock_inbox().store(), session);
+            let target = session.clone();
+            let resolved = self
+                .control_gateway()
+                .exclusive_blocking(move |inbox| {
+                    continuation::require_resolved_effects(inbox.store(), &target)
+                })
+                .map_err(|error| SessionPromptApplicationError::Conflict(conflict(error)))?;
             drop(idle);
             resolved.map_err(|error| SessionPromptApplicationError::Conflict(conflict(error)))?;
         }
@@ -292,41 +314,51 @@ impl ServerApplication {
     ) -> Result<(u64, Value, bool), SessionPromptApplicationError> {
         let max_steps = grapt_inbox::admission::options::max_steps(request.get("metadata"))
             .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
-        let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
         let origin = if seat_startup {
             grapt_inbox::UserInputOrigin::SeatStartup
         } else {
             grapt_inbox::UserInputOrigin::Human
         };
-        let admission =
-            SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
-                .prompt_with_options(
-                    session,
-                    input.clone(),
-                    text,
-                    delivery,
-                    resume,
-                    grapt_inbox::UserInputOptions {
-                        images,
-                        origin,
-                        max_steps,
-                    },
-                )
-                .map_err(|error| {
-                    SessionPromptApplicationError::Conflict(conflict(error.to_string()))
-                })?;
-        let (seq, created_ms) = match &admission.outcome {
-            AdmitOutcome::Admitted { seq, .. } => (*seq, admission.created_ms),
-            AdmitOutcome::Reconciled { .. } => {
-                let coordinates = self
-                    .lock_inbox()
-                    .admission_coordinates(input)
-                    .map_err(|error| SessionPromptApplicationError::Conflict(conflict(error)))?;
-                (coordinates.seq, coordinates.created_ms)
-            }
-        };
+        let app = self.clone();
+        let admitted_session = session.clone();
+        let admitted_input = input.clone();
+        let admitted_text = text.to_owned();
+        let admitted_images = images.to_vec();
+        let (admission, seq, created_ms) = self
+            .control_gateway()
+            .exclusive_blocking(move |inbox| {
+                let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
+                let admission = SessionPorts::new(inbox, &authorities)
+                    .prompt_with_options(
+                        &admitted_session,
+                        admitted_input.clone(),
+                        &admitted_text,
+                        delivery,
+                        resume,
+                        grapt_inbox::UserInputOptions {
+                            images: &admitted_images,
+                            origin,
+                            max_steps,
+                        },
+                    )
+                    .map_err(|error| error.to_string())?;
+                let (seq, created_ms) = match &admission.outcome {
+                    AdmitOutcome::Admitted { seq, .. } => {
+                        input_events::publish(inbox, &app.hub, &admitted_session, *seq);
+                        (*seq, admission.created_ms)
+                    }
+                    AdmitOutcome::Reconciled { .. } => {
+                        let coordinates = inbox
+                            .admission_coordinates(&admitted_input)
+                            .map_err(|error| error.to_string())?;
+                        (coordinates.seq, coordinates.created_ms)
+                    }
+                };
+                Ok::<_, String>((admission, seq, created_ms))
+            })
+            .map_err(|error| SessionPromptApplicationError::Conflict(conflict(error)))?
+            .map_err(|error| SessionPromptApplicationError::Conflict(conflict(error)))?;
         if matches!(admission.outcome, AdmitOutcome::Admitted { .. }) {
-            input_events::publish(&self.lock_inbox(), &self.hub, session, seq);
             self.agent_activity.send_replace(());
         }
         session_title::automatic(self, session);
@@ -334,6 +366,18 @@ impl ServerApplication {
             session, input, text, seq, created_ms, delivery, origin,
         );
         Ok((seq, body, should_execute(&admission.outcome)))
+    }
+
+    fn prompt_record(
+        &self,
+        session: &SessionId,
+    ) -> Result<grapt_session::SessionRecord, SessionPromptApplicationError> {
+        self.control_record(session).map_err(|error| match error {
+            grapt_api::u3a::SessionLookupApplicationError::SessionNotFound(_) => {
+                SessionPromptApplicationError::SessionNotFound(not_found(session))
+            }
+            other => SessionPromptApplicationError::Conflict(conflict(format!("{other:?}"))),
+        })
     }
 
     fn prepare_prompt_session(
@@ -346,9 +390,7 @@ impl ServerApplication {
         })?;
         let _ = grapt_inbox::admission::options::max_steps(request.get("metadata"))
             .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
-        let record = self
-            .get_record(session)
-            .map_err(|_| SessionPromptApplicationError::SessionNotFound(not_found(session)))?;
+        let record = self.prompt_record(session)?;
         if record.launch.is_none() {
             self.launches
                 .decide_without_fact(session, self.hub.windows().has_window(session));

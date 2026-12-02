@@ -19,29 +19,7 @@ pub(crate) fn respond(
         let selection = session_catalog::select(&application, &query)
             .await
             .map_err(invalid)?;
-        let snapshot =
-            connections::McpSnapshot::read(&selection.sources, &selection.location.directory)
-                .map_err(invalid)?;
-        snapshot
-            .prepare_roots(
-                &application.mcp,
-                &selection.registry_key,
-                selection.roots_revision,
-            )
-            .await
-            .map_err(invalid)?;
-        let (_, target) = application
-            .mcp
-            .content_servers(
-                &selection.registry_key,
-                &selection.location.directory,
-                &snapshot.declared,
-            )
-            .await
-            .into_iter()
-            .find(|(name, _)| name == &server)
-            .ok_or_else(|| invalid("MCP server is absent or disabled"))?;
-        let target = target.map_err(invalid)?;
+        let target = content_server(&application, &selection, &server).await?;
         let value = match request {
             McpContentRequestDto::Resources {} => {
                 let (resources, templates) = resource_catalog(&target).await.map_err(invalid)?;
@@ -71,7 +49,10 @@ pub(crate) fn respond(
                         .subscribe(session, uri.as_str())
                         .await
                         .map_err(invalid)?;
-                    selection.validate_current(&application).map_err(invalid)?;
+                    selection
+                        .validate_current(&application)
+                        .await
+                        .map_err(invalid)?;
                     interest.keep().map_err(invalid)?;
                 } else {
                     target.unpin(session, uri.as_str());
@@ -97,7 +78,10 @@ pub(crate) fn respond(
                 let response = target.resource(uri.as_str()).await.map_err(invalid)?;
                 let content =
                     user_content::resource(&server, uri.as_str(), &response).map_err(invalid)?;
-                selection.validate_current(&application).map_err(invalid)?;
+                selection
+                    .validate_current(&application)
+                    .await
+                    .map_err(invalid)?;
                 if let Some(interest) = interest {
                     interest.read(revision);
                     interest.keep().map_err(invalid)?;
@@ -106,9 +90,38 @@ pub(crate) fn respond(
                 json!({"kind":"user_content","location":selection.location.wire(),"content":content})
             }
         };
-        selection.validate_current(&application).map_err(invalid)?;
+        selection
+            .validate_current(&application)
+            .await
+            .map_err(invalid)?;
         decode(value).map_err(invalid)
     })
+}
+
+async fn content_server(
+    application: &ServerApplication,
+    selection: &session_catalog::Selection,
+    server: &str,
+) -> Result<super::mcp::content::ContentServer, InvalidRequestErrorDto> {
+    let directory = &selection.location.directory;
+    let snapshot =
+        connections::McpSnapshot::read(&selection.sources, directory).map_err(invalid)?;
+    snapshot
+        .prepare_roots(
+            &application.mcp,
+            &selection.registry_key,
+            selection.roots_revision,
+        )
+        .await
+        .map_err(invalid)?;
+    let (_, target) = application
+        .mcp
+        .content_servers(&selection.registry_key, directory, &snapshot.declared)
+        .await
+        .into_iter()
+        .find(|(name, _)| name == server)
+        .ok_or_else(|| invalid("MCP server is absent or disabled"))?;
+    target.map_err(invalid)
 }
 
 pub(crate) async fn resource_catalog(
@@ -169,7 +182,10 @@ pub(crate) fn all_resources(
         }
         resources.sort_by_key(|row| row.to_string());
         templates.sort_by_key(|row| row.to_string());
-        selection.validate_current(&application).map_err(invalid)?;
+        selection
+            .validate_current(&application)
+            .await
+            .map_err(invalid)?;
         decode(json!({"location":selection.location.wire(),"data":{"resources":resources,"templates":templates}})).map_err(invalid)
     })
 }
