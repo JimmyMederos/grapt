@@ -296,6 +296,10 @@ impl ServerApplication {
         hold_inbox(&self.inbox)
     }
 
+    pub(crate) fn inbox_gateway(&self) -> grapt_inbox::InboxGateway {
+        grapt_inbox::InboxGateway::shared(Arc::clone(&self.inbox))
+    }
+
     pub(crate) fn catalog_snapshot(&self) -> Arc<CatalogProjection> {
         Arc::clone(&self.providers.snapshot().catalog)
     }
