@@ -196,3 +196,92 @@ fn permission_poll_finishes_before_a_staged_commit_releases_inbox() -> TestResul
     assert_eq!(app.get_record(&session)?.title, "after");
     Ok(())
 }
+
+#[tokio::test]
+async fn permission_settlement_works_while_reads_are_unavailable() -> TestResult {
+    let root = Root::new()?;
+    let store =
+        grapt_store::EventStore::open(&root.0.join("permissions.sqlite3"), "permission-fixture")?;
+    let pool = store.read_pool()?.ok_or("permission reader pool missing")?;
+    let (app, _driver) = crate::dogfood::test_provider::open(
+        &root.0,
+        store,
+        &target()?,
+        super::super::event_hub()?,
+        super::super::plugins::PluginRuntime::empty(),
+    )?;
+    let session = app.create_session_record(&grapt_session::SessionSeed::new(
+        app.catalog_snapshot().project.clone(),
+        root.0.to_str().ok_or("workspace path")?,
+        "permission settlement fixture",
+    )?)?;
+    let service = crate::compose_host::product_service(
+        &crate::compose_host::host_limits()?,
+        &crate::input::Credential {
+            username: "fixture".into(),
+            secret: "secret".into(),
+        },
+        grapt_types::service::ProcessId::new(std::process::id()).ok_or("process")?,
+        &crate::input::read_config(&root.0.join("service.conf"), "fixture")?,
+        None,
+    )?;
+    let principal = service
+        .authenticate_credential(&grapt_api::PresentedCredential::new(
+            "Basic Zml4dHVyZTpzZWNyZXQ=",
+        ))
+        .map_err(|error| format!("fixture authentication: {error:?}"))?;
+    let id: PermissionId = "per_reader_pressure".parse()?;
+    let seeded = {
+        let mut inbox = app.lock_inbox();
+        app.lock_permissions().create(
+            inbox.store_mut(),
+            &permission_owner(&principal),
+            &"evt_reader_pressure".parse()?,
+            &id,
+            &session,
+            &AgentId::new("fixture").ok_or("agent")?,
+            &[],
+            &app.catalog_snapshot().project,
+            "read",
+            &["file.txt".to_owned()],
+            None,
+            None,
+            None,
+            1,
+        )?
+    };
+    assert_eq!(seeded, PermissionCreateEffect::Ask);
+    let session = WireId::parse(session.as_str().to_owned()).ok_or("session wire identity")?;
+    let permission = WireId::parse(id.as_str().to_owned()).ok_or("permission wire identity")?;
+    let held = crate::dogfood::test_readers::HeldReaders::new(pool)?;
+    let (inspected, saved) = tokio::join!(
+        get(&app, principal.clone(), session.clone(), permission.clone()),
+        saved(&app, None),
+    );
+    assert!(matches!(
+        inspected,
+        Err(PermissionApplicationError::Unavailable(_))
+    ));
+    assert!(matches!(
+        saved,
+        Err(PermissionApplicationError::Unavailable(_))
+    ));
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        reply(
+            &app,
+            principal.clone(),
+            session.clone(),
+            permission,
+            decode(json!({"reply":"once"}))?,
+        ),
+    )
+    .await?
+    .map_err(|error| format!("permission settlement: {error:?}"))?;
+    drop(held);
+    let list = session_list(&app, principal, session)
+        .await
+        .map_err(|error| format!("permission list: {error:?}"))?;
+    assert!(list.data().get().as_slice().is_empty());
+    Ok(())
+}

@@ -133,7 +133,7 @@ impl ApplicationPort for ServerApplication {
         &self,
         _principal: SealedPrincipal,
         project: Option<WireId<ProjectId>>,
-    ) -> ApplicationFuture<PermissionSavedListResponseDto, InvalidRequestErrorDto> {
+    ) -> ApplicationFuture<PermissionSavedListResponseDto, PermissionApplicationError> {
         permissions::permission_saved_list(self, project)
     }
 

@@ -139,11 +139,27 @@ impl SubagentService {
         store: &mut EventStore,
         request: &AgentMessageRequest<'_>,
     ) -> Result<AgentMessageReceipt, SubagentError> {
+        Self::send_message_unless_cancelled_on(store, request, || false)
+    }
+
+    /// Refuse cancelled mail, including cancellation while SQLite admits the
+    /// write or prepares its projections.
+    pub fn send_message_unless_cancelled_on(
+        store: &mut EventStore,
+        request: &AgentMessageRequest<'_>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<AgentMessageReceipt, SubagentError> {
+        let cancellation = || refused("cancelled before admission");
+        if cancelled() {
+            return Err(cancellation());
+        }
         validate_request(request)?;
         let held = store.held_writers();
         let tx = store.governed_transaction()?;
         let receipt = Self::admit_message_within(&tx, &held, request, "send_message")?;
-        tx.commit()?.discard();
+        tx.commit_unless_cancelled(cancelled)?
+            .ok_or_else(cancellation)?
+            .discard();
         Ok(receipt)
     }
 

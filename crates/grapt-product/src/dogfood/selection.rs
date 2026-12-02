@@ -60,8 +60,12 @@ fn failure(error: SelectionError, session: &SessionId) -> SessionLookupApplicati
     }
 }
 
-fn unavailable(error: impl ToString) -> SessionLookupApplicationError {
-    SessionLookupApplicationError::InvalidRequest(invalid(error))
+fn gateway_refusal(error: grapt_store::gateway::GatewayError) -> SessionLookupApplicationError {
+    if error.nothing_committed() {
+        SessionLookupApplicationError::Unavailable
+    } else {
+        SessionLookupApplicationError::InvalidRequest(invalid(error))
+    }
 }
 
 fn commit_selection(
@@ -87,7 +91,7 @@ fn commit_selection(
             }
             Ok(NoContent)
         })
-        .map_err(unavailable)?
+        .map_err(gateway_refusal)?
 }
 
 pub(crate) fn subagent_get(
@@ -104,7 +108,8 @@ pub(crate) fn subagent_get(
                 &session,
             )
             .map_err(|error| failure(SelectionError::Read(error), &session))?;
-            decode(json!({"data":model})).map_err(unavailable)
+            decode(json!({"data":model}))
+                .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))
         },
         |_| SessionLookupApplicationError::Unavailable,
     )
@@ -142,8 +147,8 @@ pub(crate) fn agent(
         .exclusive_blocking(move |inbox| {
             grapt_subagent::SubagentService::child_context_on(inbox.store(), &target)
         })
-        .map_err(unavailable)?
-        .map_err(unavailable)?
+        .map_err(gateway_refusal)?
+        .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?
         .is_some();
     validate_agent(
         application.plugins.service_root(),
@@ -181,9 +186,9 @@ pub(crate) fn preset_get(
                         .record(id)
                         .map_err(|error| error.to_string())
                 })
-                .map_err(unavailable)?;
+                .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
             decode(json!({"data":{"selected":selected.preset,"effective":policy.preset.name()}}))
-                .map_err(unavailable)
+                .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))
         },
         |_| SessionLookupApplicationError::Unavailable,
     )

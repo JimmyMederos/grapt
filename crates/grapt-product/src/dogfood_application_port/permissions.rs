@@ -1,21 +1,20 @@
 use grapt_api::u3a::{
-    ApplicationFuture, InvalidRequestErrorDto, NoContent, PermissionApplicationError,
-    PermissionCreateRequestDto, PermissionCreateResponseDto, PermissionGlobalListResponseDto,
-    PermissionListResponseDto, PermissionLocationQueryDto, PermissionReplyRequestDto,
-    PermissionResponseDto, PermissionSavedListResponseDto, SandboxGrantDto,
-    SandboxGrantListResponseDto, SandboxGrantRevokeResponseDto, WireId,
+    ApplicationFuture, NoContent, PermissionApplicationError, PermissionCreateRequestDto,
+    PermissionCreateResponseDto, PermissionGlobalListResponseDto, PermissionListResponseDto,
+    PermissionLocationQueryDto, PermissionReplyRequestDto, PermissionResponseDto,
+    PermissionSavedListResponseDto, SandboxGrantDto, SandboxGrantListResponseDto,
+    SandboxGrantRevokeResponseDto, WireId,
 };
 use grapt_api::SealedPrincipal;
 use grapt_types::{PermissionId, ProjectId, SessionId};
 
-use crate::dogfood::support::ready;
 use crate::dogfood::{permission, ServerApplication};
 
 pub(super) fn sandbox_grant_list(
     application: &ServerApplication,
     session: WireId<SessionId>,
 ) -> ApplicationFuture<SandboxGrantListResponseDto, PermissionApplicationError> {
-    ready(permission::grants::list(application, session.into_inner()))
+    permission::grants::list(application, session.into_inner())
 }
 
 pub(super) fn sandbox_grant_revoke(
@@ -30,11 +29,8 @@ pub(super) fn sandbox_grant_revoke(
 pub(super) fn permission_saved_list(
     application: &ServerApplication,
     project: Option<WireId<ProjectId>>,
-) -> ApplicationFuture<PermissionSavedListResponseDto, InvalidRequestErrorDto> {
-    ready(permission::saved(
-        application,
-        project.map(WireId::into_inner),
-    ))
+) -> ApplicationFuture<PermissionSavedListResponseDto, PermissionApplicationError> {
+    permission::saved(application, project.map(WireId::into_inner))
 }
 
 pub(super) fn permission_list(

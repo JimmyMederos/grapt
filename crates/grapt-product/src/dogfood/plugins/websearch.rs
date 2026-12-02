@@ -30,21 +30,20 @@ impl ProductPluginHost {
             )),
             HostOperation::WebsearchSelectionGet => Ok(Self::located(
                 application,
-                selection(application, &registry)?,
+                selection(application, registry)?,
             )),
             HostOperation::WebsearchSelectionPut => {
-                let requested = payload.get("payload").unwrap_or(payload);
-                put_selection(
-                    application.lock_inbox().store_mut(),
-                    &registry,
-                    requested,
-                    application.clock.now().as_millis(),
-                )?;
+                let requested = payload.get("payload").unwrap_or(payload).clone();
+                let now_ms = application.clock.now().as_millis();
+                let value = application
+                    .inbox_gateway()
+                    .exclusive_blocking(move |inbox| {
+                        put_selection(inbox.store_mut(), &registry, &requested, now_ms)?;
+                        selected(inbox.store(), &registry)
+                    })
+                    .map_err(|error| error.to_string())?;
                 publish_updated(application)?;
-                Ok(Self::located(
-                    application,
-                    selection(application, &registry)?,
-                ))
+                Ok(Self::located(application, value?))
             }
             HostOperation::WebsearchQuery => {
                 let call = authorized.call()?;
@@ -57,7 +56,7 @@ impl ProductPluginHost {
                     })?;
                 let selected = match payload.get("providerID").and_then(Value::as_str) {
                     Some(provider) => provider.to_owned(),
-                    None => selection(application, &registry)?
+                    None => selection(application, registry.clone())?
                         .get("providerID")
                         .and_then(Value::as_str)
                         .map(str::to_owned)
@@ -102,9 +101,12 @@ impl ProductPluginHost {
 
 fn selection(
     application: &super::ServerApplication,
-    registry: &WebSearchRegistry,
+    registry: WebSearchRegistry,
 ) -> Result<Value, String> {
-    selected(application.lock_inbox().store(), registry)
+    application
+        .inbox_gateway()
+        .exclusive_blocking(move |inbox| selected(inbox.store(), &registry))
+        .map_err(|error| error.to_string())?
 }
 
 fn selected(

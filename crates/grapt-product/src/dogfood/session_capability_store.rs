@@ -116,8 +116,18 @@ pub(in crate::dogfood) fn seed_rebind<ResumeProof>(
     inbox: &Arc<Mutex<grapt_inbox::Inbox>>,
     custody: &Mutex<SessionCapabilityStore<ResumeProof>>,
 ) {
-    // Transitional composition adapter until the executor receives a gateway.
-    let gateway = grapt_inbox::InboxGateway::shared(Arc::clone(inbox));
+    seed_rebind_gateway(
+        attention,
+        &grapt_inbox::InboxGateway::shared(Arc::clone(inbox)),
+        custody,
+    );
+}
+
+pub(in crate::dogfood) fn seed_rebind_gateway<ResumeProof>(
+    attention: &super::continuity_attention::ContinuityAttention,
+    gateway: &grapt_inbox::InboxGateway,
+    custody: &Mutex<SessionCapabilityStore<ResumeProof>>,
+) {
     let unbound = gateway
         .snapshot_source()
         .and_then(|snapshot| {

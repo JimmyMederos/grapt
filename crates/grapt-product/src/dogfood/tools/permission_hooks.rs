@@ -91,29 +91,31 @@ impl PermissionToolRunner {
         })
     }
 
-    pub(super) fn needs_permission_hook(
+    pub(super) async fn needs_permission_hook(
         &self,
         plan: &PermissionPlan,
         prepared: &PreparedEffect,
     ) -> Result<bool, String> {
-        let permissions = lock(&self.permissions);
-        let preview = self
-            .gateway
-            .snapshot_source()
-            .and_then(|snapshot| {
-                snapshot.project(|inbox| {
-                    permissions.preview_tool(
-                        inbox.store(),
-                        &self.session,
-                        &plan.layers,
-                        &self.project,
-                        &prepared.action,
-                        &plan.resources,
-                        plan.consequences.as_deref(),
-                    )
-                })
+        let permissions = Arc::clone(&self.permissions);
+        let session = self.session.clone();
+        let project = self.project.clone();
+        let layers = plan.layers.clone();
+        let resources = plan.resources.clone();
+        let consequences = plan.consequences.clone();
+        let action = prepared.action.clone();
+        let preview =
+            crate::dogfood::read_projection::on_inbox_writer(&self.gateway, move |inbox| {
+                Ok(lock(&permissions).preview_tool(
+                    inbox.store(),
+                    &session,
+                    &layers,
+                    &project,
+                    &action,
+                    &resources,
+                    consequences.as_deref(),
+                ))
             })
-            .map_err(|error| error.to_string())?;
+            .await?;
         match preview {
             Ok(effect) => Ok(effect == PermissionCreateEffect::Ask),
             // Keep an existing denial on the ordinary authorization path. It

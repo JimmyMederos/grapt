@@ -7,14 +7,14 @@ use grapt_api::DogfoodEventHub;
 use grapt_form::{
     catalog::FormState, global::GlobalFormBinding, global_catalog::global_form, FormService,
 };
-use grapt_inbox::{Inbox, InboxGateway};
-use grapt_store::{gateway::GatewayError, AggregateId, OsRandomIds, SystemClock};
+use grapt_inbox::InboxGateway;
+use grapt_store::{AggregateId, OsRandomIds, SystemClock};
 use grapt_types::{
     ClockAuthority, EventId, FormId, FormSuspensionReason, IdAuthority, LocationRef,
     McpElicitationId,
 };
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 #[cfg(test)]
 #[path = "elicitation_tests.rs"]
@@ -71,7 +71,7 @@ fn suspend_lost(
 
 #[derive(Debug, Clone)]
 pub(super) struct FormProducer {
-    pub(super) inbox: Arc<Mutex<Inbox>>,
+    pub(super) gateway: InboxGateway,
     pub(super) ids: Arc<OsRandomIds>,
     pub(super) clock: Arc<SystemClock>,
     pub(super) hub: Arc<DogfoodEventHub>,
@@ -79,13 +79,6 @@ pub(super) struct FormProducer {
 }
 
 impl FormProducer {
-    fn lock(&self) -> MutexGuard<'_, Inbox> {
-        match self.inbox.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
-    }
-
     fn event(&self) -> Result<EventId, String> {
         format!("evt_{}", self.ids.mint().as_str())
             .parse()
@@ -227,29 +220,38 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
             let info = json!({"id":id.as_str(),"sessionID":"global","title":format!("{} is requesting input",self.server),
                 "metadata":metadata,"fields":fields});
             let event = self.producer.event()?;
-            {
-                let mut inbox = self.producer.lock();
-                FormService::check_global_capacity(inbox.store())
-                    .map_err(|error| error.to_string())?;
-                inbox
-                    .store_mut()
-                    .elect_writer(&AggregateId::Form(id.clone()))
-                    .map_err(|error| error.to_string())?;
-                if let Err(error) = FormService::create_global_on(
-                    inbox.store_mut(),
-                    &event,
-                    &id,
-                    &binding,
-                    &info,
-                    self.producer.clock.now().as_millis(),
-                ) {
+            let gateway = self.producer.gateway.clone();
+            let form = id.clone();
+            let owner = binding.clone();
+            let hub = Arc::clone(&self.producer.hub);
+            let created_ms = self.producer.clock.now().as_millis();
+            // Keep creation and installation of the drop guard in the same
+            // poll so cancelling the future cannot orphan a committed form.
+            super::read_projection::blocking(|| {
+                gateway.exclusive_blocking(move |inbox| {
+                    FormService::check_global_capacity(inbox.store())
+                        .map_err(|error| error.to_string())?;
+                    let aggregate = AggregateId::Form(form.clone());
                     inbox
                         .store_mut()
-                        .release_held_writer(&AggregateId::Form(id.clone()));
-                    return Err(error.to_string());
-                }
-                super::global_form_events::publish(&inbox, &self.producer.hub, &id, &event);
-            }
+                        .elect_writer(&aggregate)
+                        .map_err(|error| error.to_string())?;
+                    if let Err(error) = FormService::create_global_on(
+                        inbox.store_mut(),
+                        &event,
+                        &form,
+                        &owner,
+                        &info,
+                        created_ms,
+                    ) {
+                        inbox.store_mut().release_held_writer(&aggregate);
+                        return Err(error.to_string());
+                    }
+                    super::global_form_events::publish(inbox, &hub, &form, &event);
+                    Ok(())
+                })
+            })
+            .map_err(|error| error.to_string())??;
             self.pending = Some(id.clone());
             if let Some((session, hooks)) = &self.producer.hooks {
                 if let Err(reason) = hooks
@@ -288,27 +290,16 @@ impl LiveForms {
         id: &FormId,
         binding: &GlobalFormBinding,
     ) -> Result<Option<Value>, String> {
-        let gateway = InboxGateway::shared(Arc::clone(&self.producer.inbox));
         loop {
             self.check_recipient()?;
             let form = id.clone();
-            let record = match gateway
-                .read_store(move |store| global_form(store, &form))
-                .await
-            {
-                Err(GatewayError::Busy | GatewayError::StorageStalled) => {
-                    // A committed response can be visible to the writer while
-                    // every reader is still pinned. Check once before polling again.
-                    let form = id.clone();
-                    gateway
-                        .exclusive(move |inbox| global_form(inbox.store(), &form))
-                        .await
-                }
-                result => result,
-            }
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?
-            .ok_or("live elicitation disappeared")?;
+            let record =
+                super::read_projection::on_inbox_writer(&self.producer.gateway, move |inbox| {
+                    global_form(inbox.store(), &form)
+                        .map_err(|error| error.to_string())?
+                        .ok_or_else(|| "live elicitation disappeared".to_owned())
+                })
+                .await?;
             if &record.binding != binding {
                 return Err("live elicitation binding changed".into());
             }
@@ -336,24 +327,29 @@ impl LiveForms {
     }
 
     pub(super) fn suspend(&mut self) -> Result<(), String> {
-        let Some(id) = self.pending.as_ref() else {
+        let Some(id) = self.pending.clone() else {
             return Ok(());
         };
-        self.producer.event().and_then(|event| {
-            let mut inbox = self.producer.lock();
-            let applied = FormService::suspend_on(
-                inbox.store_mut(),
-                &event,
-                id,
-                FormSuspensionReason::Shutdown,
-                self.producer.clock.now().as_millis(),
-            )
-            .map_err(|error| error.to_string())?;
-            if applied == grapt_types::CasOutcome::Applied {
-                super::global_form_events::publish(&inbox, &self.producer.hub, id, &event);
-            }
-            Ok(())
-        })?;
+        let event = self.producer.event()?;
+        let hub = Arc::clone(&self.producer.hub);
+        let created_ms = self.producer.clock.now().as_millis();
+        super::read_projection::blocking(|| {
+            self.producer.gateway.exclusive_blocking(move |inbox| {
+                let applied = FormService::suspend_on(
+                    inbox.store_mut(),
+                    &event,
+                    &id,
+                    FormSuspensionReason::Shutdown,
+                    created_ms,
+                )
+                .map_err(|error| error.to_string())?;
+                if applied == grapt_types::CasOutcome::Applied {
+                    super::global_form_events::publish(inbox, &hub, &id, &event);
+                }
+                Ok::<_, String>(())
+            })
+        })
+        .map_err(|error| error.to_string())??;
         self.pending = None;
         Ok(())
     }

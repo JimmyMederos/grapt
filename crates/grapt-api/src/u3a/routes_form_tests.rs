@@ -243,6 +243,45 @@ fn form_invalid_answer() -> FormInvalidAnswerErrorDto {
     )
 }
 
+#[test]
+fn form_pressure_tells_the_client_when_to_retry() {
+    for response in [
+        form_create_error_response(FormCreateApplicationError::Unavailable),
+        form_lookup_error_response(FormLookupApplicationError::Unavailable),
+        form_reply_error_response(FormReplyApplicationError::Unavailable),
+        form_cancel_error_response(FormCancelApplicationError::Unavailable),
+    ] {
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()[axum::http::header::RETRY_AFTER], "1");
+    }
+}
+
+#[tokio::test]
+async fn unconfirmed_form_and_permission_writes_explain_how_to_retry(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let message = "The change may have been saved. Reload before retrying.";
+    let unknown = || {
+        UnknownErrorDto::new(
+            Required::new(UnknownErrorDtoTag::UnknownError),
+            Required::new(text(message)),
+            OptionalNullable::absent(),
+        )
+    };
+    for response in [
+        form_create_error_response(FormCreateApplicationError::Unknown(unknown())),
+        form_reply_error_response(FormReplyApplicationError::Unknown(unknown())),
+        form_cancel_error_response(FormCancelApplicationError::Unknown(unknown())),
+        permission_error_response(crate::u3a::PermissionApplicationError::Unknown(unknown())),
+    ] {
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let bytes = to_bytes(response.into_body(), 1024).await?;
+        let body: serde_json::Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(body["_tag"], "UnknownError");
+        assert_eq!(body["message"], message);
+    }
+    Ok(())
+}
+
 /// The three form refusals carry DIFFERENT statuses and each route admits only
 /// its own set. Settled is 409 and never 404 — the form exists and the caller is
 /// late, which is not the same as the form being gone. An invalid answer is 400

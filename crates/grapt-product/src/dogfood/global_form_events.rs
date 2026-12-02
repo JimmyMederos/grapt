@@ -3,11 +3,16 @@ use grapt_api::{
     u3a::{AggregateIdDto, DogfoodEvent, DurableEvent, DurableEventRef, FiniteF64},
     DogfoodEventHub,
 };
-use grapt_inbox::Inbox;
+use grapt_inbox::{ExposedStore, Inbox};
 use grapt_types::{EventId, FormId};
 use serde_json::{json, Value};
 
-pub(super) fn publish(inbox: &Inbox, hub: &DogfoodEventHub, form: &FormId, event: &EventId) {
+pub(super) fn publish<S: ExposedStore>(
+    inbox: &Inbox<S>,
+    hub: &DogfoodEventHub,
+    form: &FormId,
+    event: &EventId,
+) {
     if let Err(error) = project(inbox, form, event).and_then(|event| {
         let record = grapt_form::global_catalog::global_form(inbox.store(), form)
             .map_err(|error| error.to_string())?
@@ -22,7 +27,11 @@ pub(super) fn publish(inbox: &Inbox, hub: &DogfoodEventHub, form: &FormId, event
     }
 }
 
-fn project(inbox: &Inbox, form: &FormId, event: &EventId) -> Result<DogfoodEvent, String> {
+fn project<S: ExposedStore>(
+    inbox: &Inbox<S>,
+    form: &FormId,
+    event: &EventId,
+) -> Result<DogfoodEvent, String> {
     let grapt_store::event_publication::FormFact {
         seq,
         created,

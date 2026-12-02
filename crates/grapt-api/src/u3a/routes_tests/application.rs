@@ -372,7 +372,8 @@ impl ApplicationPort for NeverApplication {
         &self,
         _principal: SealedPrincipal,
         _project: Option<WireId<grapt_types::ProjectId>>,
-    ) -> ApplicationFuture<crate::u3a::PermissionSavedListResponseDto, InvalidRequestErrorDto> {
+    ) -> ApplicationFuture<crate::u3a::PermissionSavedListResponseDto, PermissionApplicationError>
+    {
         never!()
     }
 

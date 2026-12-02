@@ -190,7 +190,9 @@ pub(super) async fn run(
     if !approvals.available().map_err(|e| e.to_string())? {
         return encode(outcome("no_user_available", "No user available. Continue with a reasonable assumption or explain the blocker; do not ask again through this tool."));
     }
-    let mut live = LiveQuestion::create(producer, session, &args, call)?;
+    let mut live = crate::dogfood::read_projection::blocking(|| {
+        LiveQuestion::create(producer, session, &args, call)
+    })?;
     let _wait =
         decision_wait::DecisionWait::begin(&waiting, crate::dogfood::human_input::Kind::Question)?
             .with_feedback(feedback);
@@ -243,7 +245,6 @@ pub(super) async fn run(
 }
 
 struct LiveQuestion {
-    gateway: InboxGateway,
     producer: super::super::elicitation::FormProducer,
     session: SessionId,
     id: FormId,
@@ -265,7 +266,6 @@ impl LiveQuestion {
             .parse()
             .map_err(|_| "question form identity")?;
         let mut live = Self {
-            gateway: InboxGateway::shared(Arc::clone(&producer.inbox)),
             producer,
             session: session.clone(),
             id,
@@ -283,7 +283,8 @@ impl LiveQuestion {
         let session = session.clone();
         let hub = Arc::clone(&live.producer.hub);
         let created = live.producer.clock.now().as_millis();
-        live.gateway
+        live.producer
+            .gateway
             .exclusive_blocking(move |inbox| {
                 let pending =
                     grapt_form::catalog::pending_forms(inbox.store()).map_err(|e| e.to_string())?;
@@ -313,7 +314,7 @@ impl LiveQuestion {
     async fn state(&self) -> Result<FormState, String> {
         let session = self.session.clone();
         let form = self.id.clone();
-        crate::dogfood::read_projection::on_inbox_writer(&self.gateway, move |inbox| {
+        crate::dogfood::read_projection::on_inbox_writer(&self.producer.gateway, move |inbox| {
             form_by_id(inbox.store(), &session, &form)
                 .map_err(|error| error.to_string())?
                 .map(|form| form.state)
@@ -332,6 +333,7 @@ impl LiveQuestion {
         let hub = Arc::clone(&self.producer.hub);
         let created = self.producer.clock.now().as_millis();
         let result = self
+            .producer
             .gateway
             .exclusive_blocking(move |inbox| {
                 let outcome = FormService::cancel_on(inbox.store_mut(), &event, &form, created)
@@ -352,7 +354,7 @@ impl LiveQuestion {
 }
 impl Drop for LiveQuestion {
     fn drop(&mut self) {
-        if let Err(error) = self.retire() {
+        if let Err(error) = crate::dogfood::read_projection::blocking(|| self.retire()) {
             self.producer
                 .hub
                 .invalidate_session_because(&self.session, "question retirement failed");
@@ -439,7 +441,7 @@ mod reader_tests {
             "question fixture",
         )?)?;
         let producer = crate::dogfood::elicitation::FormProducer {
-            inbox: Arc::clone(&app.inbox),
+            gateway: app.inbox_gateway(),
             hub: Arc::clone(&app.hub),
             ids: Arc::clone(&app.ids),
             clock: Arc::clone(&app.clock),
@@ -450,22 +452,20 @@ mod reader_tests {
             "options":[{"label":"first","description":"First choice"},{"label":"second","description":"Second choice"}]
         }]}))?;
         let call = ToolCallId::new("call_question").ok_or("tool call")?;
+        let held = HeldReaders::new(pool)?;
         let mut live = LiveQuestion::create(producer, &session, &args, &call)?;
-        let _held = HeldReaders::new(pool)?;
+        assert!(matches!(
+            crate::dogfood::form::state(&app, session.clone(), live.id.clone()).await,
+            Err(grapt_api::u3a::FormLookupApplicationError::Unavailable)
+        ));
         let answer = json!({"choice":"first"});
-        assert_eq!(
-            FormService::answer_on(
-                app.lock_inbox().store_mut(),
-                &"evt_question_answer".parse()?,
-                &live.id,
-                &answer,
-                2,
-            )?,
-            grapt_types::CasOutcome::Applied
-        );
+        let request = crate::dogfood::decode(json!({"answer":answer}))?;
+        crate::dogfood::form::reply(&app, session, live.id.clone(), request)
+            .map_err(|error| format!("question reply refused: {error:?}"))?;
         let state = tokio::time::timeout(Duration::from_secs(2), live.state()).await??;
         assert!(matches!(state, FormState::Answered(value) if value == answer));
         live.pending = false;
+        drop(held);
         Ok(())
     }
 }
