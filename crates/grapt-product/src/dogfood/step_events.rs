@@ -7,8 +7,8 @@ use grapt_api::u3a::{
 use grapt_inbox::Inbox;
 use grapt_types::{AgentId, MessageId, SessionId, StepNumber};
 
-pub(super) fn opening(
-    inbox: &Inbox,
+pub(super) fn opening<S: grapt_inbox::ExposedStore>(
+    inbox: &Inbox<S>,
     session: &SessionId,
     step: StepNumber,
     agent: WireId<AgentId>,

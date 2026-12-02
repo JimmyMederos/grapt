@@ -116,7 +116,7 @@ impl LiveSink {
         &self,
         call: &ToolCallId,
     ) -> Result<crate::dogfood::continuation::ToolProjection, String> {
-        let gateway = InboxGateway::shared(Arc::clone(&self.inbox));
+        let gateway = self.access.gateway();
         let artifacts = self.artifacts.clone();
         let session = self.session.clone();
         let call = call.clone();
@@ -140,18 +140,22 @@ impl LiveSink {
         second_kind: Option<&str>,
         path: &str,
     ) -> Result<CommittedPosition, String> {
-        let inbox = self
-            .inbox
-            .lock()
-            .map_err(|_| "tool history lock poisoned")?;
-        let position = grapt_store::event_publication::tool_position(
-            inbox.store(),
-            &self.session,
-            call,
-            kind,
-            second_kind,
-            path,
-        )?;
+        let (session, call) = (self.session.clone(), call.clone());
+        let (kind, second_kind, path) = (
+            kind.to_owned(),
+            second_kind.map(str::to_owned),
+            path.to_owned(),
+        );
+        let position = self.access.read_blocking(move |inbox| {
+            grapt_store::event_publication::tool_position(
+                inbox.store(),
+                &session,
+                &call,
+                &kind,
+                second_kind.as_deref(),
+                &path,
+            )
+        })?;
         Ok(CommittedPosition {
             event: position.event,
             seq: position.seq,

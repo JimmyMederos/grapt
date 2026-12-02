@@ -6,11 +6,13 @@ impl LiveLocation {
     /// Seed the Session's calibration from its log before its first plan.
     pub(super) fn restore_calibration(&self, session: &SessionId, target: &ResolvedModelTarget) {
         self.calibrations.restore(session, target, || {
-            let inbox = self
-                .inbox
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            grapt_session::notice::latest_token_calibration(inbox.store().connection(), session)
+            let session = session.clone();
+            self.access.read_blocking(move |inbox| {
+                grapt_session::notice::latest_token_calibration(
+                    inbox.store().connection(),
+                    &session,
+                )
+            })
         });
     }
 
@@ -19,8 +21,13 @@ impl LiveLocation {
     /// next process's first estimate.
     pub(super) fn persist_calibration(&self, session: &SessionId) {
         self.calibrations.fold_last(session, |attempt| {
-            let inbox = self.inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            match crate::dogfood::continuation::admission::confirmed_usage_in(&inbox, session, attempt) {
+            let (owner, attempt) = (session.clone(), attempt.clone());
+            let usage = self.access.read_blocking(move |inbox| {
+                crate::dogfood::continuation::admission::confirmed_usage_in(
+                    inbox, &owner, &attempt,
+                )
+            });
+            match usage {
                 Ok(usage) => usage.input,
                 Err(reason) => {
                     crate::diagnostics::report(format!(
@@ -31,18 +38,17 @@ impl LiveLocation {
             }
         });
         let written = self.calibrations.persist(session, |calibration| {
-            let mut inbox = self
-                .inbox
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-            grapt_session::notice::record_token_calibration(
-                inbox.store_mut(),
-                &authorities,
-                session,
-                calibration,
-            )
-            .map(drop)
+            let (session, calibration) = (session.clone(), calibration.clone());
+            self.access.write_blocking(move |store, authorities| {
+                grapt_session::notice::record_token_calibration(
+                    store,
+                    authorities,
+                    &session,
+                    &calibration,
+                )
+                .map(drop)
+                .map_err(|error| error.to_string())
+            })
         });
         if let Err(reason) = written {
             crate::diagnostics::report(format!(

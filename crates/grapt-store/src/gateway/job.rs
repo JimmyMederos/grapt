@@ -204,8 +204,12 @@ fn settle_exclusive<R>(
 /// began another or not; the name is drawn per write so work cannot recreate
 /// it in a transaction of its own.
 fn witness() -> Result<String, GatewayError> {
-    let drawn = crate::ids::OsEntropy::draw_256()
-        .map_err(|error| GatewayError::Storage(format!("savepoint name: {error}")))?;
+    savepoint_name().map_err(|error| GatewayError::Storage(format!("savepoint name: {error}")))
+}
+
+/// A savepoint name no work can predict, for a transaction-ended witness.
+pub(crate) fn savepoint_name() -> Result<String, getrandom::Error> {
+    let drawn = crate::ids::OsEntropy::draw_256()?;
     let hex: String = drawn.expose()[..16]
         .iter()
         .map(|byte| format!("{byte:02x}"))

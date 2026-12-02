@@ -5,21 +5,24 @@ pub(super) fn record(sink: &LiveSink, failure: &grapt_runtime::owner::StepFailur
     let Some(diagnostic) = failure.diagnostic() else {
         return;
     };
-    let result = {
-        let mut inbox = match sink.inbox.lock() {
-            Ok(held) => held,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let authorities = DeterministicAuthorities::new(&*sink.clock, &*sink.ids);
+    let (session, execution, step, diagnostic) = (
+        sink.session.clone(),
+        sink.execution.clone(),
+        sink.step,
+        diagnostic,
+    );
+    let result = sink.access.write_blocking(move |store, authorities| {
         grapt_session::notice::record_step_failure(
-            inbox.store_mut(),
-            &authorities,
-            &sink.session,
-            &sink.execution,
-            sink.step,
+            store,
+            authorities,
+            &session,
+            &execution,
+            step,
             diagnostic,
         )
-    };
+        .map(drop)
+        .map_err(|error| error.to_string())
+    });
     if let Err(error) = result {
         crate::diagnostics::report(format!(
             "session {} step {}: failure explanation unavailable: {error}",

@@ -28,41 +28,40 @@ impl LiveSink {
         let Some(message) = self.message.clone() else {
             return Ok(());
         };
-        let data = {
-            let inbox = self
-                .inbox
-                .lock()
-                .map_err(|_| "progress inbox lock poisoned")?;
-            let parent = match fact {
-                DurableFact::NestedToolCalled { parent, .. } => Some(parent.clone()),
-                DurableFact::ToolTerminal { call, .. } => {
-                    super::super::continuation::progress::parent(
-                        inbox.store(),
-                        &self.session,
-                        call,
-                    )?
+        // A nested call names its parent; a terminal's parent is read back.
+        let named = match fact {
+            DurableFact::NestedToolCalled { parent, .. } => Ok(parent.clone()),
+            DurableFact::ToolTerminal { call, .. } => Err(call.clone()),
+            _ => return Ok(()),
+        };
+        let session = self.session.clone();
+        let progress = self.access.read_blocking(move |inbox| {
+            let parent = match named {
+                Ok(parent) => Some(parent),
+                Err(call) => {
+                    super::super::continuation::progress::parent(inbox.store(), &session, &call)?
                 }
-                _ => None,
             };
             let Some(parent) = parent else {
-                return Ok(());
+                return Ok(None);
             };
-            let Some(metadata) = super::super::continuation::progress::snapshot(
+            Ok(super::super::continuation::progress::snapshot(
                 inbox.store(),
-                &self.session,
+                &session,
                 &parent,
                 true,
             )?
-            else {
-                return Ok(());
-            };
-            ToolProgressData::new(
-                wire_session(&self.session).map_err(|error| error.to_string())?,
-                wire_message(&message).map_err(|error| error.to_string())?,
-                WireId::parse(parent.as_str().to_owned()).ok_or("progress parent id invalid")?,
-                metadata,
-            )
+            .map(|metadata| (parent, metadata)))
+        })?;
+        let Some((parent, metadata)) = progress else {
+            return Ok(());
         };
+        let data = ToolProgressData::new(
+            wire_session(&self.session).map_err(|error| error.to_string())?,
+            wire_message(&message).map_err(|error| error.to_string())?,
+            WireId::parse(parent.as_str().to_owned()).ok_or("progress parent id invalid")?,
+            metadata,
+        );
         let event = DogfoodEvent::ToolProgress(LiveEvent::new(
             wire_event(&self.event_id().map_err(|error| error.to_string())?)
                 .map_err(|error| error.to_string())?,
@@ -529,19 +528,15 @@ impl CommittedFactSink for LiveSink {
             self.attempt_ordinals = (self.text_ordinal, self.reasoning_ordinal);
         }
         if matches!(fact, DurableFact::AttemptStarted { .. }) && self.message.is_none() {
-            let result = {
-                let inbox = match self.inbox.lock() {
-                    Ok(inbox) => inbox,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                super::super::step_events::opening(
-                    &inbox,
-                    &self.session,
-                    self.step,
-                    self.agent.clone(),
-                    self.model.clone(),
-                )
-            };
+            let (session, step, agent, model) = (
+                self.session.clone(),
+                self.step,
+                self.agent.clone(),
+                self.model.clone(),
+            );
+            let result = self.access.read_blocking(move |inbox| {
+                super::super::step_events::opening(inbox, &session, step, agent, model)
+            });
             match result {
                 Ok((message, event)) => {
                     self.message = Some(message);

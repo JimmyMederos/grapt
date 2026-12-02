@@ -148,6 +148,82 @@ impl EventStore {
         Ok(outcome)
     }
 
+    /// Elect this instance as `aggregate`'s writer and run `work` with the
+    /// new token in the SAME transaction. The election and `work`'s writes
+    /// commit together or not at all: when `work` refuses, the writer row is
+    /// rolled back and this instance holds no new epoch, so a failed start
+    /// never fences the rightful writer. A failed commit, or work that ends
+    /// the transaction itself ([`WriteError::ElectionOutcomeUnknown`]), may
+    /// have committed: see [`Self::reclaim_held_writer_if`].
+    pub fn elect_writer_with<T, E>(
+        &mut self,
+        aggregate: &AggregateId,
+        work: impl FnOnce(&GovernedTransaction<'_>, FencedWriter) -> Result<T, E>,
+    ) -> Result<Result<(Election, T), E>, WriteError> {
+        let witness = crate::gateway::savepoint_name().map_err(WriteError::ElectionWitness)?;
+        let owner = self.owner.clone();
+        let tx = self.governed_transaction()?;
+        tx.execute_batch(&format!("SAVEPOINT {witness}"))?;
+        let outcome = crate::election::elect(&tx, tx.gate(), aggregate, &owner)?;
+        let epoch = outcome.epoch();
+        let worked = work(&tx, FencedWriter { epoch });
+        // The witness is gone when the work ended the transaction, whether or
+        // not it began another: then nothing here can say what committed.
+        let ended = |step: &str| tx.is_autocommit() || tx.execute_batch(step).is_err();
+        let done = match worked {
+            Ok(done) if !ended(&format!("RELEASE SAVEPOINT {witness}")) => done,
+            Err(refusal) if !ended(&format!("ROLLBACK TO SAVEPOINT {witness}")) => {
+                return Ok(Err(refusal));
+            }
+            _ => return Err(WriteError::ElectionOutcomeUnknown),
+        };
+        tx.commit()?.discard();
+        self.held.insert(aggregate.clone(), epoch);
+        Ok(Ok((outcome, done)))
+    }
+
+    /// After an election whose answer was lost, hold the epoch the store
+    /// durably records for THIS instance, if it records one and `check`
+    /// accepts the state it reads. Both run in one immediate transaction, so
+    /// no commit lands between the check and the adoption. Reads only: it
+    /// never elects, transfers or moves an epoch, so it cannot fence another
+    /// owner; `None` means `check` refused, or another owner, or no owner,
+    /// holds `aggregate`.
+    pub fn reclaim_held_writer_if<T>(
+        &mut self,
+        aggregate: &AggregateId,
+        check: impl FnOnce(&GovernedTransaction<'_>) -> Option<T>,
+    ) -> Result<Option<(FencedWriter, T)>, WriteError> {
+        let this = self.owner.clone();
+        let reclaimed = {
+            let tx = self.governed_transaction()?;
+            match crate::election::current(&tx, aggregate)? {
+                Some((owner, epoch)) if owner == this => {
+                    check(&tx).map(|accepted| (epoch, accepted))
+                }
+                _ => None,
+            }
+        };
+        Ok(reclaimed.map(|(epoch, accepted)| {
+            self.held.insert(aggregate.clone(), epoch);
+            (FencedWriter { epoch }, accepted)
+        }))
+    }
+
+    /// Whether the store durably records THIS instance as `aggregate`'s
+    /// writer at the epoch it holds. A cached token another owner has since
+    /// fenced is not ownership.
+    pub fn holds_current_writer(&mut self, aggregate: &AggregateId) -> Result<bool, WriteError> {
+        let Some(&held) = self.held.get(aggregate) else {
+            return Ok(false);
+        };
+        let elected = {
+            let tx = self.governed_transaction()?;
+            crate::election::current(&tx, aggregate)?
+        };
+        Ok(matches!(elected, Some((owner, epoch)) if owner == self.owner && epoch == held))
+    }
+
     /// The fencing token this instance holds for `aggregate`.
     ///
     /// Returns the epoch recorded by the last successful writer election or claim

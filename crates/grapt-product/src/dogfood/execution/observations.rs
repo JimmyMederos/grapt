@@ -1,8 +1,11 @@
 use super::{LiveExecutor, LiveLocation, PromptPrincipal};
 use crate::dogfood::{execution_types::ExecutionRefusal, session_status::LiveActiveExecutions};
 use grapt_api::DogfoodEventHub;
+use grapt_runtime::{SessionWriter, SessionWriterError};
 use grapt_session::execution::{Failure, Observation, Outcome};
+use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{DeterministicAuthorities, ExecutionId, SessionId};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ObservationPublication {
@@ -10,32 +13,98 @@ pub(super) enum ObservationPublication {
     Unavailable,
 }
 
-pub(super) fn start(
+/// Elect the Session's writer and, for an execution not yet started, commit
+/// its lifecycle start in the same transaction: a start the store refuses
+/// leaves the writer epoch where it was, never moved without the start.
+pub(super) async fn elect_and_start(
     location: &LiveLocation,
     session: &SessionId,
     principal: &PromptPrincipal,
-) -> Result<(), ExecutionRefusal> {
-    if principal
-        .observed
-        .load(std::sync::atomic::Ordering::Acquire)
-    {
-        return Ok(());
-    }
+) -> Result<(SessionWriter, Option<Observation>), SessionWriterError> {
     // Called only by the coordinator-owned chain, after its capacity and
     // cancellation channel exist. A wake with no eligible input starts nothing.
-    let observation = {
-        let mut inbox = match location.inbox.lock() {
-            Ok(held) => held,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let authorities = DeterministicAuthorities::new(&*location.clock, &*location.ids);
-        grapt_service_state::lifecycle::begin(
-            inbox.store_mut(),
-            &authorities,
-            session,
-            &principal.execution,
-        )
-        .map_err(ExecutionRefusal::Run)?
+    let begin = !principal
+        .observed
+        .load(std::sync::atomic::Ordering::Acquire);
+    elect_and_begin(
+        location.access.gateway(),
+        (Arc::clone(&location.clock), Arc::clone(&location.ids)),
+        session.clone(),
+        principal.execution.clone(),
+        begin,
+    )
+    .await
+}
+
+pub(super) async fn elect_and_begin(
+    gateway: grapt_inbox::InboxGateway,
+    (clock, ids): (Arc<SystemClock>, Arc<OsRandomIds>),
+    session: SessionId,
+    execution: ExecutionId,
+    begin: bool,
+) -> Result<(SessionWriter, Option<Observation>), SessionWriterError> {
+    let (owner, run) = (session.clone(), execution.clone());
+    let elected = SessionWriter::elect_with(gateway.clone(), session.clone(), move |tx, writer| {
+        if !begin {
+            return Ok(None);
+        }
+        let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+        grapt_service_state::lifecycle::begin_within(tx, writer, &authorities, &owner, &run)
+            .map(Some)
+    })
+    .await;
+    match elected {
+        Err(error) if !error.nothing_committed() => {
+            reconcile(gateway, session, execution, begin, error).await
+        }
+        elected => elected,
+    }
+}
+
+/// An election whose answer was lost may have committed with its start.
+/// One writer job reads the execution's lifecycle and, only if it is still
+/// open, holds the writer this instance durably is: a committed start goes on
+/// with it. An execution with a durable terminal is never reopened. Every
+/// other answer, including a read-back that itself fails, keeps the original
+/// uncertain refusal, so an uncertain start never reads as nothing committed.
+pub(super) async fn reconcile(
+    gateway: grapt_inbox::InboxGateway,
+    session: SessionId,
+    execution: ExecutionId,
+    begin: bool,
+    error: SessionWriterError,
+) -> Result<(SessionWriter, Option<Observation>), SessionWriterError> {
+    let owner = session.clone();
+    let reclaimed = SessionWriter::reclaim_if(gateway, session, move |tx| {
+        let observations = grapt_session::execution::read(tx, &owner, &execution).ok()?;
+        if observations
+            .iter()
+            .any(|observation| observation.outcome.is_some())
+        {
+            return None;
+        }
+        // Only a start this election joined is announced; an earlier one was.
+        match (begin, observations.into_iter().next()) {
+            (false, _) => Some(None),
+            (true, started) => started.map(Some),
+        }
+    })
+    .await;
+    match reclaimed {
+        Ok(Some((writer, started))) => Ok((writer, started)),
+        Ok(None) | Err(_) => Err(error),
+    }
+}
+
+/// Publish a start [`elect_and_start`] committed, once the chain is open.
+pub(super) fn announce_start(
+    location: &LiveLocation,
+    session: &SessionId,
+    principal: &PromptPrincipal,
+    observation: Option<Observation>,
+) {
+    let Some(observation) = observation else {
+        return;
     };
     principal
         .observed
@@ -67,7 +136,6 @@ pub(super) fn start(
             );
         }
     }
-    Ok(())
 }
 
 /// Record the MCP sources this turn could not use, when that changed since
@@ -79,18 +147,18 @@ pub(super) fn record_mcp_notice(
     execution: &ExecutionId,
     unavailable: Vec<grapt_session::notice::Unavailable>,
 ) {
-    let mut inbox = match location.inbox.lock() {
-        Ok(held) => held,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let authorities = DeterministicAuthorities::new(&*location.clock, &*location.ids);
-    let _ = grapt_session::notice::record_mcp_unavailable(
-        inbox.store_mut(),
-        &authorities,
-        session,
-        execution,
-        unavailable,
-    );
+    let (session, execution) = (session.clone(), execution.clone());
+    let _ = location.access.write_blocking(move |store, authorities| {
+        grapt_session::notice::record_mcp_unavailable(
+            store,
+            authorities,
+            &session,
+            &execution,
+            unavailable,
+        )
+        .map(drop)
+        .map_err(|error| error.to_string())
+    });
 }
 
 /// Name each config key this turn's settings were given that SE does not
@@ -102,21 +170,27 @@ pub(super) fn record_config_notices(
     execution: &ExecutionId,
     compaction: &crate::dogfood::compaction_config::CompactionSettings,
 ) {
-    let mut inbox = match location.inbox.lock() {
-        Ok(held) => held,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let authorities = DeterministicAuthorities::new(&*location.clock, &*location.ids);
-    for ignored in compaction.ignored() {
-        let _ = grapt_session::notice::record_config_ignored(
-            inbox.store_mut(),
-            &authorities,
-            session,
-            execution,
-            ignored.key,
-            ignored.reason,
-        );
+    let ignored: Vec<_> = compaction
+        .ignored()
+        .map(|ignored| (ignored.key, ignored.reason))
+        .collect();
+    if ignored.is_empty() {
+        return;
     }
+    let (session, execution) = (session.clone(), execution.clone());
+    let _ = location.access.write_blocking(move |store, authorities| {
+        for (key, reason) in ignored {
+            let _ = grapt_session::notice::record_config_ignored(
+                store,
+                authorities,
+                &session,
+                &execution,
+                key,
+                reason,
+            );
+        }
+        Ok(())
+    });
 }
 
 impl LiveExecutor {
@@ -134,19 +208,26 @@ impl LiveExecutor {
         let recorded = if notice_append_faulted() {
             Err("testkit: the notice append was refused".to_owned())
         } else {
-            let mut inbox = match self.inbox.lock() {
-                Ok(held) => held,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-            grapt_session::notice::record_not_run_yet(
-                inbox.store_mut(),
-                &authorities,
-                session,
-                execution,
-                input,
-                &reason,
-            )
+            let (session, execution, input, reason) = (
+                session.clone(),
+                execution.clone(),
+                input.clone(),
+                reason.clone(),
+            );
+            self.location
+                .access
+                .write_blocking(move |store, authorities| {
+                    grapt_session::notice::record_not_run_yet(
+                        store,
+                        authorities,
+                        &session,
+                        &execution,
+                        &input,
+                        &reason,
+                    )
+                    .map(drop)
+                    .map_err(|error| error.to_string())
+                })
         };
         // The input is admitted and queued either way, so it is never
         // refused: the acceptance itself carries the
@@ -197,30 +278,25 @@ impl LiveExecutor {
             }
             _ => return,
         };
-        let recorded = {
-            let mut inbox = match self.inbox.lock() {
-                Ok(held) => held,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-            if repeated {
-                grapt_session::notice::record_context_repeated(
-                    inbox.store_mut(),
-                    &authorities,
-                    session,
-                    execution,
-                )
-                .map(|_| ())
-            } else {
-                grapt_session::notice::record_compaction_failed(
-                    inbox.store_mut(),
-                    &authorities,
-                    session,
-                    execution,
-                )
-                .map(|_| ())
-            }
-        };
+        let (owner, run) = (session.clone(), execution.clone());
+        let recorded = self
+            .location
+            .access
+            .write_blocking(move |store, authorities| {
+                if repeated {
+                    grapt_session::notice::record_context_repeated(store, authorities, &owner, &run)
+                        .map(drop)
+                } else {
+                    grapt_session::notice::record_compaction_failed(
+                        store,
+                        authorities,
+                        &owner,
+                        &run,
+                    )
+                    .map(drop)
+                }
+                .map_err(|error| error.to_string())
+            });
         match recorded {
             Ok(()) => self.hub.reconcile_because(
                 grapt_api::ReconcileReason::UnpublishedAdvisoryNotice,
@@ -254,26 +330,28 @@ impl LiveExecutor {
         let Some(by) = stopped.resume_cause() else {
             return;
         };
-        {
-            let mut inbox = match self.inbox.lock() {
-                Ok(held) => held,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-            if let Err(error) = grapt_session::interrupted_turn::record_interrupted_turn(
-                inbox.store_mut(),
-                &authorities,
-                session,
-                execution,
-                input,
-                by,
-                grapt_session::interrupted_turn::Resume::Unsupported,
-            ) {
-                crate::server_log::warn(format_args!(
-                    "session {session}: stopped turn {execution} was not recorded as resumable: {error}"
-                ));
-                return;
-            }
+        let (owner, run, turn) = (session.clone(), execution.clone(), input.clone());
+        let recorded = self
+            .location
+            .access
+            .write_blocking(move |store, authorities| {
+                grapt_session::interrupted_turn::record_interrupted_turn(
+                    store,
+                    authorities,
+                    &owner,
+                    &run,
+                    &turn,
+                    by,
+                    grapt_session::interrupted_turn::Resume::Unsupported,
+                )
+                .map(drop)
+                .map_err(|error| error.to_string())
+            });
+        if let Err(error) = recorded {
+            crate::server_log::warn(format_args!(
+                "session {session}: stopped turn {execution} was not recorded as resumable: {error}"
+            ));
+            return;
         }
         self.hub.reconcile_because(
             grapt_api::ReconcileReason::UnpublishedAdvisoryNotice,
@@ -300,11 +378,6 @@ impl LiveExecutor {
             .filter(|principal| principal.execution == *execution)
             .map(|principal| principal.input);
         let committed = {
-            let mut inbox = match self.inbox.lock() {
-                Ok(held) => held,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
             let change = match outcome {
                 None => grapt_session::execution::Change::Start,
                 Some(Outcome::Succeeded) => grapt_session::execution::Change::Succeeded,
@@ -318,28 +391,31 @@ impl LiveExecutor {
                         ),
                 ),
             };
-            let now_ms = authorities.now().as_millis();
-            grapt_service_state::lifecycle::record_with(
-                inbox.store_mut(),
-                &authorities,
-                session,
-                execution,
-                change,
-                |tx, writer| {
-                    if let Some(terminal_outcome) = outcome {
-                        super::super::startup_recovery::auto_resume::settle_for_execution_within(
-                            tx,
-                            writer,
-                            session,
-                            input.as_ref(),
-                            terminal_outcome,
-                            now_ms,
-                        )
-                    } else {
-                        Ok(0)
-                    }
-                },
-            )
+            let (owner, run, turn) = (session.clone(), execution.clone(), input.clone());
+            self.location.access.write_blocking(move |store, authorities| {
+                let now_ms = authorities.now().as_millis();
+                grapt_service_state::lifecycle::record_with(
+                    store,
+                    authorities,
+                    &owner,
+                    &run,
+                    change,
+                    |tx, writer| {
+                        if let Some(terminal_outcome) = outcome {
+                            super::super::startup_recovery::auto_resume::settle_for_execution_within(
+                                tx,
+                                writer,
+                                &owner,
+                                turn.as_ref(),
+                                terminal_outcome,
+                                now_ms,
+                            )
+                        } else {
+                            Ok(0)
+                        }
+                    },
+                )
+            })
         };
         let (durable, retired_resume_inputs) = match committed {
             Ok((observation, retired)) => (Ok(observation), retired),

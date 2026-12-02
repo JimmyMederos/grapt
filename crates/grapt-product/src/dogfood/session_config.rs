@@ -63,8 +63,8 @@ fn current<S: grapt_inbox::ExposedStore>(
     Ok(binding)
 }
 
-pub(super) fn revision(
-    inbox: &grapt_inbox::Inbox,
+pub(super) fn revision<S: grapt_inbox::ExposedStore>(
+    inbox: &grapt_inbox::Inbox<S>,
     session: &SessionId,
 ) -> Result<Option<u64>, String> {
     current(inbox, session).map(|selection| selection.map(|selection| selection.sequence))

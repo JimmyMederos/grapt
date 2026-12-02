@@ -39,15 +39,13 @@ impl LiveLocation {
         &self,
         session: &SessionId,
     ) -> Result<Arc<super::super::locations::ResolvedLocation>, String> {
-        // Dropped before the await: neither crosses threads.
-        let directory = {
-            let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-            let record =
-                SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
-                    .get(session)
-                    .map_err(|error| error.to_string())?;
-            record.placement.directory().to_owned()
-        };
+        let directory = self
+            .access
+            .record(session)
+            .await?
+            .placement
+            .directory()
+            .to_owned();
         self.locations.resolve(session, &directory).await
     }
 
@@ -56,13 +54,10 @@ impl LiveLocation {
     /// as its refusal in their own words, and open_chain builds on what they
     /// return. Only MCP startup and planning come after the acknowledgement.
     pub(super) fn preflight(&self, session: &SessionId) -> Result<Preflight, String> {
-        let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-        let record = SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
-            .get(session)
-            .map_err(|error| error.to_string())?;
+        let record = self.access.record_blocking(session)?;
         self.require_ephemeral_config(session, &record)?;
         super::super::session_config::validate_selected(
-            &self.inbox,
+            &self.shared_inbox,
             session,
             &self.service_root,
             Path::new(record.placement.directory()),
@@ -75,12 +70,7 @@ impl LiveLocation {
             &self.service_root,
             Path::new(record.placement.directory()),
         )?;
-        let child = {
-            let inbox = self.inbox.lock().unwrap_or_else(|error| error.into_inner());
-            grapt_subagent::SubagentService::child_context_on(inbox.store(), session)
-                .map_err(|error| error.to_string())?
-                .is_some()
-        };
+        let child = self.access.is_child_blocking(session)?;
         let agent_model = agents
             .selected_for(record.agent.as_deref().unwrap_or("default"), child)?
             .map(|agent| agent.model())
@@ -98,9 +88,7 @@ impl LiveLocation {
         }
         let policy =
             super::super::permission_preset::effective(&self.service_root, &record, |id| {
-                SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
-                    .get(id)
-                    .map_err(|error| error.to_string())
+                self.access.record_blocking(id)
             })?;
         Ok(Preflight {
             providers,

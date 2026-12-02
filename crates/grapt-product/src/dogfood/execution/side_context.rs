@@ -11,29 +11,26 @@ impl LiveExecutor {
         if self.active_executions().iter().any(|(id, _)| id == session) {
             return Err("Wait for this response before asking a side question.".into());
         }
-        let (head, input, mut instructions) = {
-            let inbox = self
-                .inbox
-                .lock()
-                .map_err(|_| "side context lock poisoned")?;
+        let include_session =
+            targets.protocol_family() != grapt_provider::ProtocolFamily::AnthropicMessages;
+        let owner = session.clone();
+        let (head, input, mut instructions) = self.location.access.read_blocking(move |inbox| {
+            let session = &owner;
             let input = inbox
                 .promoted_messages(session, grapt_session::MAX_TOOL_CALL_PAGE_ROWS)
                 .map_err(|error| error.to_string())?
                 .into_iter()
                 .last()
                 .ok_or("Complete a response in this Session before using /side.")?;
-            let instructions = super::super::instructions::snapshot(
-                &inbox,
-                session,
-                targets.protocol_family() != grapt_provider::ProtocolFamily::AnthropicMessages,
-            )?;
+            let instructions =
+                super::super::instructions::snapshot(inbox, session, include_session)?;
             if instructions.is_empty() {
                 return Err("Complete a response in this Session before using /side.".into());
             }
-            (head(&inbox, session)?, input, instructions)
-        };
+            Ok((head(inbox, session)?, input, instructions))
+        })?;
         let continuation = DurableContinuation::new(
-            InboxGateway::shared(Arc::clone(&self.inbox)),
+            self.location.access.gateway(),
             Arc::clone(&self.location.tool_artifacts),
             session.clone(),
             input.input,
@@ -46,11 +43,13 @@ impl LiveExecutor {
         let (history, _, _) = continuation
             .request_with_instructions(&input.text, false, &[])
             .map_err(|error| error.to_string())?;
-        let inbox = self
-            .inbox
-            .lock()
-            .map_err(|_| "side context lock poisoned")?;
-        if head != self::head(&inbox, session)? {
+        let owner = session.clone();
+        if head
+            != self
+                .location
+                .access
+                .read_blocking(move |inbox| self::head(inbox, &owner))?
+        {
             return Err("The Session changed while preparing the side question; try again.".into());
         }
         instructions.push(grapt_provider::CodexInputItem::Message(grapt_provider::InputMessage {
@@ -62,7 +61,10 @@ impl LiveExecutor {
     }
 }
 
-fn head(inbox: &Inbox, session: &SessionId) -> Result<Option<u64>, String> {
+fn head<S: grapt_inbox::ExposedStore>(
+    inbox: &Inbox<S>,
+    session: &SessionId,
+) -> Result<Option<u64>, String> {
     grapt_store::session_event_queries::bounds::head(inbox.store(), session)
         .map(|head| head.map(grapt_types::EventSeq::value))
 }

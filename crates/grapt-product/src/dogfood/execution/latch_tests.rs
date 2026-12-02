@@ -13,16 +13,22 @@ fn sink(root: &Path, hub: Arc<DogfoodEventHub>) -> Result<LiveSink, String> {
     let inbox =
         Inbox::new(grapt_store::EventStore::open_in_memory().map_err(|error| error.to_string())?)
             .map_err(|error| error.to_string())?;
+    let ids = Arc::new(OsRandomIds::seed().map_err(|error| error.to_string())?);
+    let clock = Arc::new(SystemClock);
     let session: SessionId = "ses_latch_witness"
         .parse()
         .map_err(|_| "session id refused".to_owned())?;
     Ok(LiveSink {
         artifacts: Arc::new(open_artifacts(root).map_err(|error| error.to_string())?),
         tools: BTreeMap::new(),
-        inbox: Arc::new(Mutex::new(inbox)),
+        access: InboxAccess::new(
+            InboxGateway::shared(Arc::new(Mutex::new(inbox))),
+            Arc::clone(&clock),
+            Arc::clone(&ids),
+        ),
         hub,
-        ids: Arc::new(OsRandomIds::seed().map_err(|error| error.to_string())?),
-        clock: Arc::new(SystemClock),
+        ids,
+        clock,
         session,
         execution: ExecutionId::new("exe_latch_witness").ok_or("execution refused")?,
         publication: Arc::new(PublicationLedger::new()),
@@ -345,7 +351,7 @@ async fn a_hosted_tool_publishes_its_committed_v2_opening_and_terminal(
     let session = sink.session.clone();
     let subscriber = hub.subscribe_host()?;
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(sink.inbox.clone()),
+        sink.access.gateway(),
         open_artifacts(&profile.0)?,
         sink.clock.clone(),
         sink.ids.clone(),
