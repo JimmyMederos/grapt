@@ -59,29 +59,45 @@ pub(super) fn prepare_list(
     })
 }
 
-pub(super) fn run_list(
+pub(super) async fn run_list(
     seam: &crate::dogfood::subagent::ChildSeam,
     parent: &SessionId,
     after: Option<&SubagentOperationId>,
+    cancellation: &ToolCancellation,
 ) -> Result<Vec<u8>, String> {
     let application = seam
         .get()
         .ok_or("the child execution seam was never bound")?
         .upgrade()
         .ok_or("the application is gone; child states are unavailable")?;
-    let held = application.lock_inbox();
-    let page = grapt_subagent::SubagentService::list_children_on(held.store(), parent, after)
+    let parent = parent.clone();
+    let after = after.cloned();
+    let (queued, _live) = tokio::sync::oneshot::channel::<()>();
+    let cancellation = cancellation.clone();
+    crate::dogfood::read_projection::on_inbox_writer(&application.inbox_gateway(), move |inbox| {
+        if queued.is_closed() || cancellation.cancelled_by().is_some() {
+            return Err("agent list cancelled before reading".into());
+        }
+        list_on(inbox.store(), &parent, after.as_ref())
+    })
+    .await
+}
+
+fn list_on(
+    store: &grapt_store::EventStore,
+    parent: &SessionId,
+    after: Option<&SubagentOperationId>,
+) -> Result<Vec<u8>, String> {
+    let page = grapt_subagent::SubagentService::list_children_on(store, parent, after)
         .map_err(|error| error.to_string())?;
     let agents: Vec<_> = page
         .children
         .iter()
         .map(|child| {
-            let queued =
-                grapt_subagent::SubagentService::queued_followups_on(held.store(), &child.child)
-                    .map_err(|error| error.to_string())?;
-            let latest =
-                grapt_subagent::SubagentService::latest_followup_on(held.store(), &child.child)
-                    .map_err(|error| error.to_string())?;
+            let queued = grapt_subagent::SubagentService::queued_followups_on(store, &child.child)
+                .map_err(|error| error.to_string())?;
+            let latest = grapt_subagent::SubagentService::latest_followup_on(store, &child.child)
+                .map_err(|error| error.to_string())?;
             Ok(serde_json::json!({
                 "agent_id": child.child.as_str(),
                 "operation_id": child.operation.as_str(),
@@ -92,7 +108,7 @@ pub(super) fn run_list(
             }))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let caller = grapt_subagent::SubagentService::child_context_on(held.store(), parent)
+    let caller = grapt_subagent::SubagentService::child_context_on(store, parent)
         .map_err(|error| error.to_string())?;
     serde_json::to_vec(&serde_json::json!({
         "agent_id": parent.as_str(),

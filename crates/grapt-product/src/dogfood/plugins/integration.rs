@@ -208,27 +208,36 @@ fn bounded_inputs(payload: &Value) -> Result<Value, String> {
 }
 
 /// Store a command's credential as a key owned by the requesting plugin.
-fn store_command_credential(
+fn store_key_credential(
     application: &ServerApplication,
     owner: &str,
     integration: String,
     label: String,
     credential: &str,
 ) -> Result<(), String> {
-    IntegrationCredentialAuthority::new()
-        .connect_key(
-            application.lock_inbox().store_mut(),
-            IntegrationCredentialOwner {
-                plugin: owner,
-                now_ms: now(application),
-            },
-            mint(application, "crd"),
-            integration,
-            label,
-            Secret::new(credential.to_owned()),
-        )
-        .map(|_| ())
-        .map_err(bounded_error)
+    let owner = owner.to_owned();
+    let credential = Secret::new(credential.to_owned());
+    let now_ms = now(application);
+    let id = mint(application, "crd");
+    application
+        .inbox_gateway()
+        .exclusive_blocking(move |inbox| {
+            IntegrationCredentialAuthority::new()
+                .connect_key(
+                    inbox.store_mut(),
+                    IntegrationCredentialOwner {
+                        plugin: &owner,
+                        now_ms,
+                    },
+                    id,
+                    integration,
+                    label,
+                    credential,
+                )
+                .map(|_| ())
+                .map_err(bounded_error)
+        })
+        .map_err(bounded_error)?
 }
 
 fn owned_by<'a>(
@@ -267,7 +276,6 @@ impl ProductPluginHost {
         authorized: &Authorized<'_>,
         payload: &Value,
     ) -> Result<Value, String> {
-        let authority = IntegrationCredentialAuthority::new();
         match operation {
             HostOperation::IntegrationConnectKey => {
                 authorized.call()?;
@@ -285,19 +293,13 @@ impl ProductPluginHost {
                 }) {
                     return Err(format!("key method is unavailable: {integration_id}"));
                 }
-                authority
-                    .connect_key(
-                        application.lock_inbox().store_mut(),
-                        IntegrationCredentialOwner {
-                            plugin: authorized.owner,
-                            now_ms: now(application),
-                        },
-                        mint(application, "crd"),
-                        integration_id.to_owned(),
-                        label(payload, integration_id)?,
-                        Secret::new(key.to_owned()),
-                    )
-                    .map_err(|error| error.to_string())?;
+                store_key_credential(
+                    application,
+                    authorized.owner,
+                    integration_id.to_owned(),
+                    label(payload, integration_id)?,
+                    key,
+                )?;
                 Ok(Value::Null)
             }
             HostOperation::IntegrationConnectionActive => {
@@ -308,13 +310,20 @@ impl ProductPluginHost {
                     .ok_or_else(|| {
                         "integration.connection.active requires integration id".to_owned()
                     })?;
-                Ok(authority
-                    .active(application.lock_inbox().store(), authorized.owner, integration_id)
-                    .map_err(|error| error.to_string())?
-                    .map(|connection| {
-                        json!({"type":"credential","id":connection.id(),"label":connection.label()})
+                let integration_id = integration_id.to_owned();
+                let owner = authorized.owner.to_owned();
+                application
+                    .inbox_gateway()
+                    .exclusive_blocking(move |inbox| {
+                        Ok(IntegrationCredentialAuthority::new()
+                            .active(inbox.store(), &owner, &integration_id)
+                            .map_err(|error| error.to_string())?
+                            .map(|connection| {
+                                json!({"type":"credential","id":connection.id(),"label":connection.label()})
+                            })
+                            .unwrap_or(Value::Null))
                     })
-                    .unwrap_or(Value::Null))
+                    .map_err(bounded_error)?
             }
             HostOperation::IntegrationConnectionResolve => {
                 let connection = payload.get("connection").ok_or_else(|| {
@@ -327,11 +336,18 @@ impl ProductPluginHost {
                     .get("id")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "integration credential connection requires id".to_owned())?;
-                Ok(authority
-                    .resolve(application.lock_inbox().store(), authorized.owner, id)
-                    .map_err(|error| error.to_string())?
-                    .map(|credential| credential.into_secret().into_inner())
-                    .unwrap_or(Value::Null))
+                let id = id.to_owned();
+                let owner = authorized.owner.to_owned();
+                application
+                    .inbox_gateway()
+                    .exclusive_blocking(move |inbox| {
+                        Ok(IntegrationCredentialAuthority::new()
+                            .resolve(inbox.store(), &owner, &id)
+                            .map_err(|error| error.to_string())?
+                            .map(|credential| credential.into_secret().into_inner())
+                            .unwrap_or(Value::Null))
+                    })
+                    .map_err(bounded_error)?
             }
             _ => Err("integration credential dispatch changed".to_owned()),
         }
@@ -541,23 +557,31 @@ impl ProductPluginHost {
                 "OAuth credential exceeds the {MAX_CREDENTIAL_BYTES}-byte bound"
             ));
         }
-        IntegrationCredentialAuthority::new()
-            .connect_oauth(
-                application.lock_inbox().store_mut(),
-                IntegrationCredentialOwner {
-                    plugin: &attempt.requester,
-                    now_ms: now(application),
-                },
-                grapt_platform::IntegrationOAuthWrite {
-                    id: mint(application, "crd"),
-                    integration_id: attempt.integration_id.clone(),
-                    label: attempt.label.clone(),
-                    method_id: attempt.method_id.clone(),
-                    credential: Secret::new(credential),
-                },
-            )
-            .map(|_| ())
-            .map_err(bounded_error)
+        let requester = attempt.requester.clone();
+        let now_ms = now(application);
+        let write = grapt_platform::IntegrationOAuthWrite {
+            id: mint(application, "crd"),
+            integration_id: attempt.integration_id.clone(),
+            label: attempt.label.clone(),
+            method_id: attempt.method_id.clone(),
+            credential: Secret::new(credential),
+        };
+        application
+            .inbox_gateway()
+            .exclusive_blocking(move |inbox| {
+                IntegrationCredentialAuthority::new()
+                    .connect_oauth(
+                        inbox.store_mut(),
+                        IntegrationCredentialOwner {
+                            plugin: &requester,
+                            now_ms,
+                        },
+                        write,
+                    )
+                    .map(|_| ())
+                    .map_err(bounded_error)
+            })
+            .map_err(bounded_error)?
     }
 
     fn oauth_status(
@@ -725,7 +749,7 @@ impl ProductPluginHost {
                     if credential.is_empty() || credential.len() > MAX_CREDENTIAL_BYTES {
                         return Err("integration command returned no bounded credential".to_owned());
                     }
-                    store_command_credential(
+                    store_key_credential(
                         &application,
                         &owner,
                         integration,

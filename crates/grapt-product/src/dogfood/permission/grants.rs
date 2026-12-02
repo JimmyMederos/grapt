@@ -13,47 +13,41 @@ fn failure(error: impl std::fmt::Display) -> PermissionApplicationError {
     PermissionApplicationError::InvalidRequest(invalid(error))
 }
 
-fn session_record(
-    application: &ServerApplication,
-    session: &SessionId,
-) -> Result<grapt_session::SessionRecord, PermissionApplicationError> {
-    let inbox = application.lock_inbox();
-    grapt_session::SessionStore::over(inbox.store())
-        .record(session)
-        .map_err(|error| match error {
-            grapt_session::SessionStoreError::Unknown { .. } => session_not_found(session),
-            error => failure(error),
-        })
-}
-
 pub(crate) fn list(
     application: &ServerApplication,
     session: SessionId,
+) -> ApplicationFuture<SandboxGrantListResponseDto, PermissionApplicationError> {
+    application.read_projection(
+        move |read| list_on(read.app(), read.lock_inbox().store(), &session),
+        |_| unavailable(),
+    )
+}
+
+fn list_on(
+    application: &ServerApplication,
+    store: &grapt_store::EventStore,
+    session: &SessionId,
 ) -> Result<SandboxGrantListResponseDto, PermissionApplicationError> {
-    let record = session_record(application, &session)?;
+    let record = session_record(store, session)?;
     let mut data = Vec::new();
     {
         let permissions = application.lock_permissions();
-        let inbox = application.lock_inbox();
         for resource in permissions
-            .session_rule_resources(&session, SANDBOX_WRITE_ACTION)
+            .session_rule_resources(session, SANDBOX_WRITE_ACTION)
             .map_err(failure)?
         {
             data.push(json!({"scope":"session","resource":resource}));
         }
-        for resource in PermissionHttpState::saved_rule_resources(
-            inbox.store(),
-            &record.project,
-            SANDBOX_WRITE_ACTION,
-        )
-        .map_err(failure)?
+        for resource in
+            PermissionHttpState::saved_rule_resources(store, &record.project, SANDBOX_WRITE_ACTION)
+                .map_err(failure)?
         {
             data.push(json!({"scope":"project","resource":resource}));
         }
     }
     for grant in application
         .executor
-        .running_write_grants(&session)
+        .running_write_grants(session)
         .map_err(failure)?
     {
         data.push(
@@ -74,7 +68,6 @@ pub(crate) fn revoke(
 ) -> ApplicationFuture<SandboxGrantRevokeResponseDto, PermissionApplicationError> {
     let application = application.clone();
     Box::pin(async move {
-        let record = session_record(&application, &session)?;
         let scope = *request.scope().get();
         let resource = request.resource().get().as_str();
         let operation = request
@@ -90,21 +83,44 @@ pub(crate) fn revoke(
                 "Revoke needs an exact resource and an operation only for run scope",
             ));
         }
-        application
-            .ensure_session_writer(&session)
-            .map_err(failure)?;
-        let withdrawal = withdraw(
-            &application,
-            &principal,
-            &session,
-            &record.project,
-            scope,
-            resource,
-        );
+        let app = application.clone();
+        let target = session.clone();
+        tokio::task::spawn_blocking(move || {
+            let session = target.clone();
+            app.inbox_gateway()
+                .exclusive_blocking(move |inbox| session_record(inbox.store(), &session))
+                .map_err(|error| {
+                    crate::diagnostics::report(format!("permission grant lookup failed: {error}"));
+                    unavailable()
+                })??;
+            app.ensure_session_writer(&target).map_err(failure)
+        })
+        .await
+        .map_err(|error| {
+            crate::diagnostics::report(format!("permission grant preflight task failed: {error}"));
+            unavailable()
+        })??;
+        let grant_app = application.clone();
+        let grant_session = session.clone();
+        let grant_resource = resource.to_owned();
+        let (project, withdrawal) = write(&application.inbox_gateway(), move |inbox| {
+            let project = session_record(inbox.store(), &grant_session)?.project;
+            let withdrawal = withdraw(
+                &grant_app,
+                inbox,
+                &principal,
+                &grant_session,
+                &project,
+                scope,
+                &grant_resource,
+            );
+            Ok((project, withdrawal))
+        })
+        .await?;
         let cleanup = application
             .executor
             .revoke_write_grant(
-                &record.project,
+                &project,
                 (scope != SandboxGrantScopeDto::Project).then_some(&session),
                 resource,
                 operation.as_ref(),
@@ -123,6 +139,7 @@ pub(crate) fn revoke(
 /// answered. Returns whether more withdrawal work remains.
 fn withdraw(
     application: &ServerApplication,
+    inbox: &mut grapt_inbox::LentInbox<'_>,
     principal: &SealedPrincipal,
     session: &SessionId,
     project: &grapt_types::ProjectId,
@@ -131,7 +148,6 @@ fn withdraw(
 ) -> Result<bool, PermissionApplicationError> {
     let owner = permission_owner(principal);
     let mut permissions = application.lock_permissions();
-    let mut inbox = application.lock_inbox();
     let mut more = false;
     match scope {
         SandboxGrantScopeDto::Session => {
@@ -158,7 +174,7 @@ fn withdraw(
                 .map_err(failure)?;
             more = withdrawal == PermissionRuleWithdrawal::Pending;
             if withdrawal != PermissionRuleWithdrawal::Absent {
-                super::super::input_events::publish_id(&inbox, &application.hub, session, &event);
+                super::super::input_events::publish_id(inbox, &application.hub, session, &event);
             }
         }
         SandboxGrantScopeDto::Run => {}
@@ -187,7 +203,7 @@ fn withdraw(
             .map_err(failure)?
         {
             application.tool_permissions.cancel(cancelled);
-            super::super::input_events::publish_id(&inbox, &application.hub, &held_session, &event);
+            super::super::input_events::publish_id(inbox, &application.hub, &held_session, &event);
         }
     }
     Ok(more)

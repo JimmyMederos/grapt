@@ -53,8 +53,7 @@ use grapt_artifact::FilesystemArtifactStore;
 use grapt_artifact::{ArtifactStore, ReadBudget};
 use grapt_inbox::{Inbox, InboxGateway};
 use grapt_permission::{
-    PermissionHttpSource, PermissionHttpState, PermissionOwner, ToolAuthorizationError,
-    ToolPermissionAuthority,
+    PermissionHttpSource, PermissionHttpState, ToolAuthorizationError, ToolPermissionAuthority,
 };
 use grapt_provider::ToolDefinition;
 use grapt_runtime::{
@@ -424,7 +423,6 @@ pub(super) struct PermissionToolRunner {
     project: ProjectId,
     permissions: Arc<Mutex<PermissionHttpState>>,
     authority: Arc<ToolPermissionAuthority>,
-    inbox: Arc<Mutex<Inbox>>,
     gateway: InboxGateway,
     sandbox_worktree_notices: SandboxWorktreeNotices,
     ids: Arc<OsRandomIds>,
@@ -497,7 +495,7 @@ impl PermissionToolRunner {
         call: &ToolCallId,
         prepared: &PreparedEffect,
         permission: PermissionId,
-        plan: &permission_hooks::PermissionPlan,
+        plan: permission_hooks::PermissionPlan,
     ) -> Result<(grapt_permission::PendingToolEffect, PendingDecision), PermissionStartFailure>
     {
         let event = format!("evt_{}", self.ids.mint().as_str())
@@ -506,56 +504,67 @@ impl PermissionToolRunner {
         let cancellation_event: EventId = format!("evt_{}", self.ids.mint().as_str())
             .parse()
             .map_err(|_| "tool cancellation event identity was invalid".to_owned())?;
-        let owner = PermissionOwner {
-            subject: self.principal.principal().receipt().subject().as_str(),
-            client: self.principal.principal().client(),
-        };
         let source = PermissionHttpSource::Tool {
             message_id: self.message.as_str().to_owned(),
             call_id: call.as_str().to_owned(),
         };
-        let mut permissions = lock(&self.permissions);
-        let mut inbox = lock(&self.inbox);
-        let pending = self
-            .hub
-            .with_permission_approval(&self.principal, &self.session, &permission, |attached| {
-                permissions.begin_tool(
-                    inbox.store_mut(),
-                    &self.authority,
-                    prepared.capability.clone(),
-                    &owner,
-                    &event,
-                    &permission,
-                    &self.session,
-                    &self.agent,
-                    &plan.layers,
-                    &self.project,
-                    &prepared.action,
-                    &plan.resources,
-                    Some(&plan.save),
-                    plan.metadata.as_ref(),
-                    Some(&source),
-                    self.clock.now().as_millis(),
-                    plan.consequences.as_deref(),
-                    attached == Some(true),
-                )
+        let action = prepared.action.clone();
+        let capability = prepared.capability.clone();
+        let runner = self.clone();
+        let request = permission.clone();
+        let pending = super::read_projection::blocking(|| {
+            self.gateway.exclusive_blocking(move |inbox| {
+                let mut permissions = lock(&runner.permissions);
+                let owner = super::permission::permission_owner(&runner.principal);
+                let pending = runner
+                    .hub
+                    .with_permission_approval(
+                        &runner.principal,
+                        &runner.session,
+                        &request,
+                        |attached| {
+                            permissions.begin_tool(
+                                inbox.store_mut(),
+                                &runner.authority,
+                                capability,
+                                &owner,
+                                &event,
+                                &request,
+                                &runner.session,
+                                &runner.agent,
+                                &plan.layers,
+                                &runner.project,
+                                &action,
+                                &plan.resources,
+                                Some(&plan.save),
+                                plan.metadata.as_ref(),
+                                Some(&source),
+                                runner.clock.now().as_millis(),
+                                plan.consequences.as_deref(),
+                                attached == Some(true),
+                            )
+                        },
+                    )
+                    .map_err(|error| error.to_string())?
+                    .map_err(|error| {
+                        let reason = if matches!(
+                            error,
+                            grapt_permission::PermissionHttpError::ApprovalUnavailable
+                        ) {
+                            ToolFailureReason::ApprovalUnavailable
+                        } else {
+                            ToolFailureReason::AuthorityUnavailable
+                        };
+                        PermissionStartFailure {
+                            reason,
+                            detail: super::permission_preset::refusal(error, runner.policy.preset),
+                        }
+                    })?;
+                super::input_events::publish_id(inbox, &runner.hub, &runner.session, &event);
+                Ok::<_, PermissionStartFailure>(pending)
             })
-            .map_err(|error| error.to_string())?
-            .map_err(|error| {
-                let reason = if matches!(
-                    error,
-                    grapt_permission::PermissionHttpError::ApprovalUnavailable
-                ) {
-                    ToolFailureReason::ApprovalUnavailable
-                } else {
-                    ToolFailureReason::AuthorityUnavailable
-                };
-                PermissionStartFailure {
-                    reason,
-                    detail: super::permission_preset::refusal(error, self.policy.preset),
-                }
-            })?;
-        super::input_events::publish_id(&inbox, &self.hub, &self.session, &event);
+        })
+        .map_err(|error| error.to_string())??;
         let mut guard = PendingDecision {
             permission,
             session: self.session.clone(),
@@ -563,15 +572,12 @@ impl PermissionToolRunner {
             event: cancellation_event,
             permissions: Arc::clone(&self.permissions),
             authority: Arc::clone(&self.authority),
-            inbox: Arc::clone(&self.inbox),
+            gateway: self.gateway.clone(),
             clock: Arc::clone(&self.clock),
             hub: Arc::clone(&self.hub),
             wait: None,
             armed: pending.awaits_decision(),
         };
-        // Drop the borrowed store locks before any cancellation cleanup.
-        drop(inbox);
-        drop(permissions);
         if guard.armed {
             self.unexecuted_approvals.mark_pending(call);
             guard.wait = Some(
@@ -597,7 +603,7 @@ struct PendingDecision {
     event: EventId,
     permissions: Arc<Mutex<PermissionHttpState>>,
     authority: Arc<ToolPermissionAuthority>,
-    inbox: Arc<Mutex<Inbox>>,
+    gateway: InboxGateway,
     clock: Arc<SystemClock>,
     hub: Arc<DogfoodEventHub>,
     wait: Option<decision_wait::DecisionWait>,
@@ -616,32 +622,37 @@ impl PendingDecision {
 
 impl PendingDecision {
     fn cancel(&mut self, reason: grapt_permission::CancelReason) -> Result<bool, String> {
-        let owner = PermissionOwner {
-            subject: self.principal.principal().receipt().subject().as_str(),
-            client: self.principal.principal().client(),
-        };
-        let mut permissions = lock(&self.permissions);
-        let mut inbox = lock(&self.inbox);
-        let committed = permissions
-            .cancel_tool_because(
-                inbox.store_mut(),
-                &owner,
-                &self.session,
-                &self.permission,
-                &self.event,
-                self.clock.now().as_millis(),
-                reason,
-            )
-            .map_err(|error| error.to_string())?;
-        let cancelled = committed.is_some();
-        if let Some(committed) = committed {
-            self.authority.cancel(committed);
-            super::input_events::publish_id(&inbox, &self.hub, &self.session, &self.event);
-        }
-        // Publish the committed cancellation before releasing the store locks;
-        // observers receive its exact reason without losing their subscription.
-        drop(inbox);
-        drop(permissions);
+        let principal = self.principal.clone();
+        let session = self.session.clone();
+        let permission = self.permission.clone();
+        let event = self.event.clone();
+        let permissions = Arc::clone(&self.permissions);
+        let authority = Arc::clone(&self.authority);
+        let hub = Arc::clone(&self.hub);
+        let now = self.clock.now().as_millis();
+        let cancelled = super::read_projection::blocking(|| {
+            self.gateway.exclusive_blocking(move |inbox| {
+                let owner = super::permission::permission_owner(&principal);
+                let committed = lock(&permissions)
+                    .cancel_tool_because(
+                        inbox.store_mut(),
+                        &owner,
+                        &session,
+                        &permission,
+                        &event,
+                        now,
+                        reason,
+                    )
+                    .map_err(|error| error.to_string())?;
+                if let Some(committed) = committed {
+                    authority.cancel(committed);
+                    super::input_events::publish_id(inbox, &hub, &session, &event);
+                    return Ok(true);
+                }
+                Ok::<_, String>(false)
+            })
+        })
+        .map_err(|error| error.to_string())??;
         self.finish();
         Ok(cancelled)
     }

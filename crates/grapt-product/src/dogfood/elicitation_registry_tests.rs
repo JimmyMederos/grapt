@@ -69,7 +69,7 @@ async fn server(stream: tokio::io::DuplexStream) -> Result<Option<Value>, String
 }
 
 struct CallFixture {
-    producer: FormProducer,
+    inbox: Arc<Mutex<grapt_inbox::Inbox>>,
     registry: Arc<mcp::McpRegistry>,
     server: tokio::task::JoinHandle<Result<Option<Value>, String>>,
     call: tokio::task::JoinHandle<Result<grapt_mcp::ToolCallOutcome, mcp::McpCallRefusal>>,
@@ -82,9 +82,10 @@ async fn start_call(
     call_timeout: Duration,
 ) -> Result<CallFixture, Box<dyn std::error::Error>> {
     FormService::initialize(&mut store)?;
+    let inbox = Arc::new(Mutex::new(grapt_inbox::Inbox::new(store)?));
     let producer = FormProducer {
         hooks: None,
-        inbox: Arc::new(Mutex::new(grapt_inbox::Inbox::new(store)?)),
+        gateway: grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
         ids: Arc::new(grapt_store::OsRandomIds::seed()?),
         clock: Arc::new(grapt_store::SystemClock),
         hub: super::event_hub()?,
@@ -130,7 +131,7 @@ async fn start_call(
             .await
     });
     Ok(CallFixture {
-        producer,
+        inbox,
         registry,
         server,
         call,
@@ -138,12 +139,12 @@ async fn start_call(
 }
 
 async fn pending_form(
-    producer: &FormProducer,
+    inbox: &Mutex<grapt_inbox::Inbox>,
 ) -> Result<grapt_form::global_catalog::GlobalFormRecord, Box<dyn std::error::Error>> {
     Ok(tokio::time::timeout(Duration::from_secs(1), async {
         loop {
             let rows = {
-                let inbox = producer.inbox.lock().map_err(|_| "inbox poisoned")?;
+                let inbox = inbox.lock().map_err(|_| "inbox poisoned")?;
                 pending_global_forms(inbox.store()).map_err(|error| error.to_string())?
             };
             if let Some(row) = rows.into_iter().next() {
@@ -160,7 +161,7 @@ async fn registry_call_consumes_the_form_reply_once_and_retirement_cannot_resume
 {
     for retire in [false, true] {
         let CallFixture {
-            producer,
+            inbox,
             registry,
             server,
             call,
@@ -169,7 +170,7 @@ async fn registry_call_consumes_the_form_reply_once_and_retirement_cannot_resume
             Duration::from_secs(2),
         )
         .await?;
-        let row = pending_form(&producer).await?;
+        let row = pending_form(&inbox).await?;
         if retire {
             registry
                 .with_status(DIRECTORY, &BTreeMap::new(), |entries| {
@@ -181,7 +182,7 @@ async fn registry_call_consumes_the_form_reply_once_and_retirement_cannot_resume
                 Err(mcp::McpCallRefusal::ConnectionReplaced { .. })
             ));
             {
-                let mut inbox = producer.inbox.lock().map_err(|_| "inbox poisoned")?;
+                let mut inbox = inbox.lock().map_err(|_| "inbox poisoned")?;
                 assert_eq!(
                     pending_global_forms(inbox.store())?[0].state,
                     FormState::Suspended(grapt_types::FormSuspensionReason::Shutdown)
@@ -200,7 +201,7 @@ async fn registry_call_consumes_the_form_reply_once_and_retirement_cannot_resume
                 .is_none());
         } else {
             {
-                let mut inbox = producer.inbox.lock().map_err(|_| "inbox poisoned")?;
+                let mut inbox = inbox.lock().map_err(|_| "inbox poisoned")?;
                 FormService::answer_global_on(
                     inbox.store_mut(),
                     &"evt_live_answer".parse()?,
@@ -232,19 +233,15 @@ async fn committed_elicitation_answer_reaches_the_caller_while_all_readers_are_h
     let store = grapt_store::EventStore::open(&root.path().join("forms.sqlite3"), "form-pressure")?;
     let held = HeldReaders::new(store.read_pool()?.ok_or("reader pool")?)?;
     let CallFixture {
-        producer,
+        inbox,
         registry: _registry,
         server,
         call,
     } = start_call(store, Duration::from_secs(2)).await?;
-    let row = pending_form(&producer).await?;
+    let row = pending_form(&inbox).await?;
     assert_eq!(
         FormService::answer_global_on(
-            producer
-                .inbox
-                .lock()
-                .map_err(|_| "inbox poisoned")?
-                .store_mut(),
+            inbox.lock().map_err(|_| "inbox poisoned")?.store_mut(),
             &"evt_reader_pressure_answer".parse()?,
             &row.id,
             &row.binding,

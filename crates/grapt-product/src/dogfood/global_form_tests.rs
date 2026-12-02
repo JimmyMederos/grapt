@@ -75,16 +75,18 @@ async fn application_forms_validate_location_and_resume_the_originating_request(
     let root = Root::new()?;
     let other = Root::new()?;
     let hub = crate::dogfood::event_hub()?;
+    let store = grapt_store::EventStore::open(&root.0.join("forms.sqlite3"), "form-fixture")?;
+    let pool = store.read_pool()?.ok_or("form reader pool missing")?;
     let (app, _driver) = crate::dogfood::test_provider::open(
         &root.0,
-        grapt_store::EventStore::open_in_memory()?,
+        store,
         &target()?,
         Arc::clone(&hub),
         crate::dogfood::plugins::PluginRuntime::empty(),
     )?;
     let producer = FormProducer {
         hooks: None,
-        inbox: Arc::clone(&app.inbox),
+        gateway: app.inbox_gateway(),
         ids: Arc::clone(&app.ids),
         clock: Arc::clone(&app.clock),
         hub,
@@ -125,6 +127,8 @@ async fn application_forms_validate_location_and_resume_the_originating_request(
             .await,
             Err(FormReplyApplicationError::FormInvalidAnswer(_))
         ));
+        let held = crate::dogfood::test_readers::HeldReaders::new(pool.clone())?;
+        assert_reads_unavailable(&app, &id, &query).await;
         if cancelled {
             cancel(app.as_ref().clone(), id.clone(), query.clone())
                 .await
@@ -151,6 +155,7 @@ async fn application_forms_validate_location_and_resume_the_originating_request(
             cancel(app.as_ref().clone(), id.clone(), query.clone()).await,
             Err(FormCancelApplicationError::FormAlreadySettled(_))
         ));
+        drop(held);
         let state = state(app.as_ref().clone(), id, query.clone())
             .await
             .map_err(lookup_error)?;
@@ -160,6 +165,22 @@ async fn application_forms_validate_location_and_resume_the_originating_request(
         );
     }
     Ok(())
+}
+
+async fn assert_reads_unavailable(
+    app: &ServerApplication,
+    id: &FormId,
+    query: &ProjectCurrentLocationQueryDto,
+) {
+    let (info, form_state) = tokio::join!(
+        get(app.clone(), id.clone(), query.clone()),
+        state(app.clone(), id.clone(), query.clone()),
+    );
+    assert!(matches!(info, Err(FormLookupApplicationError::Unavailable)));
+    assert!(matches!(
+        form_state,
+        Err(FormLookupApplicationError::Unavailable)
+    ));
 }
 
 /// The dispatch reaches the DURABLE event, and it is absent when no call frames
@@ -183,7 +204,7 @@ async fn a_framing_call_reaches_the_durable_form_event_and_its_absence_is_absent
     )?;
     let producer = FormProducer {
         hooks: None,
-        inbox: Arc::clone(&app.inbox),
+        gateway: app.inbox_gateway(),
         ids: Arc::clone(&app.ids),
         clock: Arc::clone(&app.clock),
         hub,

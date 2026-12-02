@@ -136,18 +136,26 @@ pub(in crate::dogfood) fn admit_with_options(
             if let Some(seq) = model_seq {
                 crate::dogfood::input_events::publish(inbox, &app.hub, &session, seq);
             }
-            let operation = register_operation(
-                inbox.store(),
-                &app,
-                session.clone(),
+            let (operation, subagent, effective_graph) = mint_admission_ids(&app)?;
+            let admission = SubagentAdmission {
+                operation,
+                subagent: subagent.clone(),
+                child: session.clone(),
                 parent,
                 agent,
-                routing.target,
+                model: routing.target,
                 description,
                 mode,
                 tool_call,
-            )?;
-            Ok(AdmittedChild { session, operation })
+                effective_graph,
+            };
+            SubagentService::ensure_schema_on(inbox.store()).map_err(|error| error.to_string())?;
+            SubagentService::open_on(inbox.store(), &admission, app.clock.now().as_millis())
+                .map_err(|error| error.to_string())?;
+            Ok(AdmittedChild {
+                session,
+                operation: subagent,
+            })
         })
         .map_err(|error| error.to_string())?
 }
@@ -247,41 +255,14 @@ fn select_child_model(
     .map_err(|error| format!("the child model could not be selected: {error}"))
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "typed child operation coordinates"
-)]
-fn register_operation(
-    store: &grapt_store::EventStore,
+fn mint_admission_ids(
     application: &ServerApplication,
-    child: SessionId,
-    parent: SessionId,
-    agent: AgentId,
-    model: Option<grapt_types::ModelRef>,
-    description: String,
-    mode: SubagentMode,
-    tool_call: Option<ToolCallId>,
-) -> Result<SubagentOperationId, String> {
+) -> Result<(OperationId, SubagentOperationId, EffectiveGraphId), String> {
     let operation = OperationId::new(format!("opr_{}", application.ids.mint().as_str()))
         .ok_or("minted operation id is invalid")?;
     let subagent = SubagentOperationId::new(format!("sub_{}", application.ids.mint().as_str()))
         .ok_or("minted subagent id is invalid")?;
     let effective_graph = EffectiveGraphId::new(format!("efg_{}", application.ids.mint().as_str()))
         .ok_or("minted effective graph id is invalid")?;
-    let admission = SubagentAdmission {
-        operation,
-        subagent: subagent.clone(),
-        child,
-        parent,
-        agent,
-        model,
-        description,
-        mode,
-        tool_call,
-        effective_graph,
-    };
-    SubagentService::ensure_schema_on(store).map_err(|error| error.to_string())?;
-    SubagentService::open_on(store, &admission, application.clock.now().as_millis())
-        .map_err(|error| error.to_string())?;
-    Ok(subagent)
+    Ok((operation, subagent, effective_graph))
 }

@@ -630,7 +630,7 @@ pub trait ApplicationPort:
         &self,
         principal: SealedPrincipal,
         project: Option<WireId<grapt_types::ProjectId>>,
-    ) -> ApplicationFuture<super::PermissionSavedListResponseDto, InvalidRequestErrorDto>;
+    ) -> ApplicationFuture<super::PermissionSavedListResponseDto, PermissionApplicationError>;
 
     fn shell_list(
         &self,

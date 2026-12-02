@@ -1,5 +1,22 @@
 use super::*;
 
+/// Assembly supplies the shared inbox until the writer cutover.
+pub(in crate::dogfood) trait IntoToolGateway {
+    fn into_tool_gateway(self) -> InboxGateway;
+}
+
+impl IntoToolGateway for Arc<Mutex<Inbox>> {
+    fn into_tool_gateway(self) -> InboxGateway {
+        InboxGateway::shared(self)
+    }
+}
+
+impl IntoToolGateway for InboxGateway {
+    fn into_tool_gateway(self) -> InboxGateway {
+        self
+    }
+}
+
 impl PermissionToolRunner {
     pub(super) fn early_failure(
         &self,
@@ -24,7 +41,7 @@ impl PermissionToolRunner {
         project: ProjectId,
         permissions: Arc<Mutex<PermissionHttpState>>,
         authority: Arc<ToolPermissionAuthority>,
-        inbox: Arc<Mutex<Inbox>>,
+        gateway: impl IntoToolGateway,
         ids: Arc<OsRandomIds>,
         clock: Arc<SystemClock>,
         artifacts: Arc<FilesystemArtifactStore>,
@@ -41,7 +58,7 @@ impl PermissionToolRunner {
         policy: super::super::permission_preset::ResolvedPolicy,
         credential_environment: Vec<String>,
     ) -> Self {
-        let gateway = InboxGateway::shared(Arc::clone(&inbox));
+        let gateway = gateway.into_tool_gateway();
         Self {
             shadow: Arc::new(shadow::Ledger::disabled()),
             approval_location,
@@ -65,7 +82,6 @@ impl PermissionToolRunner {
                 Arc::clone(&ids),
                 Arc::clone(&hub),
             ),
-            inbox,
             gateway,
             ids,
             clock,
@@ -462,7 +478,7 @@ impl PermissionToolRunner {
         };
         if let Some(hooks) = &self.hooks {
             let decision = async {
-                if !self.needs_permission_hook(&plan, &prepared)? {
+                if !self.needs_permission_hook(&plan, &prepared).await? {
                     return Ok(super::super::hooks::HookResult::default());
                 }
                 let value = serde_json::from_slice(input.as_bytes())
@@ -543,7 +559,7 @@ impl PermissionToolRunner {
             tool,
             principal: self.principal.clone(),
             forms: super::super::elicitation::FormProducer {
-                inbox: Arc::clone(&self.inbox),
+                gateway: self.gateway.clone(),
                 ids: Arc::clone(&self.ids),
                 clock: Arc::clone(&self.clock),
                 hub: Arc::clone(&self.hub),
@@ -610,7 +626,7 @@ impl PermissionToolRunner {
                 )
             }
         };
-        let (pending, guard) = match self.begin(&call, &prepared, permission, &plan) {
+        let (pending, guard) = match self.begin(&call, &prepared, permission, plan) {
             Ok(pending) => pending,
             Err(error) => {
                 return self.early_failure(

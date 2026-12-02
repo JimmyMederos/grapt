@@ -11,15 +11,15 @@ async fn active_call_progress_preserves_metadata_and_is_correlated_throttled_and
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut store = grapt_store::EventStore::open_in_memory()?;
     grapt_form::FormService::initialize(&mut store)?;
+    let inbox = Arc::new(Mutex::new(grapt_inbox::Inbox::new(store)?));
     let producer = FormProducer {
-        inbox: Arc::new(Mutex::new(grapt_inbox::Inbox::new(store)?)),
+        gateway: grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
         ids: Arc::new(grapt_store::OsRandomIds::seed()?),
         clock: Arc::new(grapt_store::SystemClock),
         hub: crate::dogfood::event_hub()?,
         hooks: None,
     };
-    let events_before = producer
-        .inbox
+    let events_before = inbox
         .lock()
         .map_err(|_| "inbox")?
         .store()
@@ -90,8 +90,7 @@ async fn active_call_progress_preserves_metadata_and_is_correlated_throttled_and
             .any(|message| matches!(message.as_str(), "FOREIGN" | "DECREASING")));
     }
     assert_eq!(
-        producer
-            .inbox
+        inbox
             .lock()
             .map_err(|_| "inbox")?
             .store()

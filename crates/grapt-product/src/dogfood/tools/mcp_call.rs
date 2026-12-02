@@ -123,31 +123,29 @@ async fn call_binding(
     let location = location.to_owned();
     let server = server.to_owned();
     let call = call.clone();
-    gateway
-        .exclusive(move |inbox| {
-            crate::dogfood::session_config::validate_registry_key_on(inbox, &session, &location)?;
-            let placement = grapt_session::SessionStore::over(inbox.store())
-                .record(&session)
-                .map_err(|_| "MCP Session placement is unavailable")?
-                .placement;
-            let custody = custody
-                .lock()
-                .map_err(|_| "StateEngine capability lock poisoned")?;
-            let metadata = crate::dogfood::session_capabilities::call_metadata(
-                inbox, &custody, &session, &server,
-            )?;
-            let progress =
-                crate::dogfood::continuation::progress::owner(inbox.store(), &session, &call)
-                    .ok()
-                    .flatten();
-            Ok(CallBinding {
-                metadata,
-                placement,
-                progress,
-            })
+    crate::dogfood::read_projection::on_inbox_writer(gateway, move |inbox| {
+        crate::dogfood::session_config::validate_registry_key_on(inbox, &session, &location)?;
+        let placement = grapt_session::SessionStore::over(inbox.store())
+            .record(&session)
+            .map_err(|_| "MCP Session placement is unavailable")?
+            .placement;
+        let custody = custody
+            .lock()
+            .map_err(|_| "StateEngine capability lock poisoned")?;
+        let metadata = crate::dogfood::session_capabilities::call_metadata(
+            inbox, &custody, &session, &server,
+        )?;
+        let progress =
+            crate::dogfood::continuation::progress::owner(inbox.store(), &session, &call)
+                .ok()
+                .flatten();
+        Ok(CallBinding {
+            metadata,
+            placement,
+            progress,
         })
-        .await
-        .map_err(|error| error.to_string())?
+    })
+    .await
 }
 
 /// Dispatch one approved MCP call, and turn its outcome into a tool terminal.
@@ -185,7 +183,7 @@ pub(super) async fn run_mcp(
             | crate::dogfood::mcp::Declaration::Remote { timeouts, .. } => timeouts.execution,
             crate::dogfood::mcp::Declaration::Disabled => MCP_CALL_BUDGET,
         });
-    let gateway = InboxGateway::shared(Arc::clone(&forms.inbox));
+    let gateway = forms.gateway.clone();
     let CallBinding {
         metadata,
         placement,

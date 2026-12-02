@@ -117,17 +117,17 @@ pub enum SessionReconcileApplicationError {
     Unknown(UnknownErrorDto),
 }
 
-// Four form error families rather than one, because the frozen contract
-// gives each route a DIFFERENT refusal set and a shared enum would let a
-// route answer with a refusal its own contract does not admit — cancel
-// cannot reject an answer it was never given, and create cannot 404 a form
-// it is about to mint.
+// The frozen form routes admit different domain refusals. Cancel has no answer
+// to validate, and create cannot report the new form missing. Unavailable work
+// is retryable. An uncertain write carries a message explaining what to check.
 
 #[derive(Debug)]
 pub enum FormCreateApplicationError {
     InvalidRequest(InvalidRequestErrorDto),
     SessionNotFound(SessionNotFoundErrorDto),
     Conflict(ConflictErrorDto),
+    Unavailable,
+    Unknown(UnknownErrorDto),
 }
 
 #[derive(Debug)]
@@ -135,6 +135,7 @@ pub enum FormLookupApplicationError {
     InvalidRequest(InvalidRequestErrorDto),
     SessionNotFound(SessionNotFoundErrorDto),
     FormNotFound(FormNotFoundErrorDto),
+    Unavailable,
 }
 
 #[derive(Debug)]
@@ -144,6 +145,8 @@ pub enum FormReplyApplicationError {
     FormNotFound(FormNotFoundErrorDto),
     FormAlreadySettled(FormAlreadySettledErrorDto),
     FormInvalidAnswer(FormInvalidAnswerErrorDto),
+    Unavailable,
+    Unknown(UnknownErrorDto),
 }
 
 #[derive(Debug)]
@@ -152,6 +155,8 @@ pub enum FormCancelApplicationError {
     SessionNotFound(SessionNotFoundErrorDto),
     FormNotFound(FormNotFoundErrorDto),
     FormAlreadySettled(FormAlreadySettledErrorDto),
+    Unavailable,
+    Unknown(UnknownErrorDto),
 }
 
 #[derive(Debug)]
@@ -161,4 +166,5 @@ pub enum PermissionApplicationError {
     PermissionNotFound(PermissionNotFoundErrorDto),
     PermissionNotLive(PermissionNotLiveErrorDto),
     Unavailable(ApplicationUnavailable),
+    Unknown(UnknownErrorDto),
 }

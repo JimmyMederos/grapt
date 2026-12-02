@@ -1,5 +1,26 @@
 use super::super::mcp::channel::ServerRequestHandler;
 use super::*;
+use grapt_inbox::Inbox;
+use std::sync::{Mutex, MutexGuard};
+
+struct Fixture {
+    producer: FormProducer,
+    inbox: Arc<Mutex<Inbox>>,
+}
+
+impl std::ops::Deref for Fixture {
+    type Target = FormProducer;
+
+    fn deref(&self) -> &FormProducer {
+        &self.producer
+    }
+}
+
+impl Fixture {
+    fn lock(&self) -> MutexGuard<'_, Inbox> {
+        self.inbox.lock().unwrap_or_else(|error| error.into_inner())
+    }
+}
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -83,21 +104,21 @@ async fn a_database_failure_settling_a_lost_form_fails_startup() -> TestResult {
     Ok(())
 }
 
-fn producer() -> Result<FormProducer, Box<dyn std::error::Error>> {
+fn producer() -> Result<Fixture, Box<dyn std::error::Error>> {
     producer_on(grapt_store::EventStore::open_in_memory()?)
 }
 
-fn producer_on(
-    mut store: grapt_store::EventStore,
-) -> Result<FormProducer, Box<dyn std::error::Error>> {
+fn producer_on(mut store: grapt_store::EventStore) -> Result<Fixture, Box<dyn std::error::Error>> {
     FormService::initialize(&mut store)?;
-    Ok(FormProducer {
+    let inbox = Arc::new(Mutex::new(Inbox::new(store)?));
+    let producer = FormProducer {
         hooks: None,
-        inbox: Arc::new(Mutex::new(Inbox::new(store)?)),
+        gateway: InboxGateway::shared(Arc::clone(&inbox)),
         ids: Arc::new(OsRandomIds::seed()?),
         clock: Arc::new(SystemClock),
         hub: super::super::event_hub()?,
-    })
+    };
+    Ok(Fixture { producer, inbox })
 }
 
 fn request() -> Result<grapt_mcp::incoming::ServerRequest, Box<dyn std::error::Error>> {

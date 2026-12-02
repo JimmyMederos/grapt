@@ -142,7 +142,8 @@ impl GovernedToolExecutor<FilesystemArtifactStore> for ProjectToolExecutor {
                             .map_err(mcp_call::EffectFailure::from)
                     }
                     EffectTarget::AgentList { after } => {
-                        agents::run_list(&child, &parent, after.as_ref())
+                        agents::run_list(&child, &parent, after.as_ref(), &cancellation)
+                            .await
                             .map_err(mcp_call::EffectFailure::from)
                     }
                     EffectTarget::Ask(args) => {
@@ -406,8 +407,8 @@ impl GovernedToolExecutor<FilesystemArtifactStore> for ProjectToolExecutor {
                             .map_err(mcp_call::EffectFailure::from)
                     }
                     EffectTarget::AgentMessage { target, text } => {
-                        agent_message::run(&child, &parent, &target, &call, &text)
-                            .map_err(mcp_call::EffectFailure::from)
+                        agent_message::run(&child, &parent, &target, &call, &text, &cancellation)
+                            .await
                     }
                     EffectTarget::Skill(request) => skill::run(&plugins, &root, request)
                         .await

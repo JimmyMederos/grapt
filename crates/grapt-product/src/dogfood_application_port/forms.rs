@@ -6,24 +6,14 @@ use grapt_api::u3a::{
     WireId,
 };
 use grapt_types::{FormId, SessionId};
-use serde_json::json;
 
-use crate::dogfood::support::{decode, invalid, ready};
-use crate::dogfood::{context, form, global_form, ServerApplication};
+use crate::dogfood::{form, global_form, ServerApplication};
 
 pub(super) fn session_form_list(
     application: &ServerApplication,
     session_id: WireId<SessionId>,
 ) -> ApplicationFuture<SessionFormListResponseDto, SessionLookupApplicationError> {
-    ready((|| {
-        let session = session_id.into_inner();
-        context::require_session(application, &session)?;
-        let forms = application
-            .pending_forms_for_session(&session)
-            .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
-        decode(json!({"data": forms.into_iter().map(|form| form.info).collect::<Vec<_>>()}))
-            .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))
-    })())
+    form::list(application, session_id.into_inner())
 }
 
 pub(super) fn global_form_get(
@@ -89,11 +79,7 @@ pub(super) fn session_form_get(
     session_id: WireId<SessionId>,
     form_id: WireId<FormId>,
 ) -> ApplicationFuture<FormResponseDto, FormLookupApplicationError> {
-    ready(form::get(
-        application,
-        session_id.into_inner(),
-        form_id.into_inner(),
-    ))
+    form::get(application, session_id.into_inner(), form_id.into_inner())
 }
 
 pub(super) fn session_form_state(
@@ -101,11 +87,7 @@ pub(super) fn session_form_state(
     session_id: WireId<SessionId>,
     form_id: WireId<FormId>,
 ) -> ApplicationFuture<FormStateResponseDto, FormLookupApplicationError> {
-    ready(form::state(
-        application,
-        session_id.into_inner(),
-        form_id.into_inner(),
-    ))
+    form::state(application, session_id.into_inner(), form_id.into_inner())
 }
 
 pub(super) fn session_form_reply(
@@ -114,11 +96,17 @@ pub(super) fn session_form_reply(
     form_id: WireId<FormId>,
     request: FormReplyRequestDto,
 ) -> ApplicationFuture<NoContent, FormReplyApplicationError> {
-    ready(form::reply(
-        application,
-        session_id.into_inner(),
-        form_id.into_inner(),
-        request,
+    let application = application.clone();
+    Box::pin(form::settle_off_worker(
+        move || {
+            form::reply(
+                &application,
+                session_id.into_inner(),
+                form_id.into_inner(),
+                request,
+            )
+        },
+        || FormReplyApplicationError::Unknown(form::settlement_unconfirmed()),
     ))
 }
 
@@ -127,9 +115,9 @@ pub(super) fn session_form_cancel(
     session_id: WireId<SessionId>,
     form_id: WireId<FormId>,
 ) -> ApplicationFuture<NoContent, FormCancelApplicationError> {
-    ready(form::cancel(
-        application,
-        session_id.into_inner(),
-        form_id.into_inner(),
+    let application = application.clone();
+    Box::pin(form::settle_off_worker(
+        move || form::cancel(&application, session_id.into_inner(), form_id.into_inner()),
+        || FormCancelApplicationError::Unknown(form::settlement_unconfirmed()),
     ))
 }

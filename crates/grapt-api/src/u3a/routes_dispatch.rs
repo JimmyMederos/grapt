@@ -842,7 +842,7 @@ async fn execute_permissions(
         ApplicationRequest::PermissionSavedList(project) => json_or(
             application.permission_saved_list(principal, project).await,
             StatusCode::OK,
-            bad_request,
+            permission_error_response,
         ),
         ApplicationRequest::PermissionList(query) => json_or(
             application.permission_list(principal, query).await,
@@ -917,7 +917,11 @@ pub(super) fn catalog_error_response(error: CatalogApplicationError) -> Response
 }
 
 fn history_read_unavailable() -> Response {
-    let mut response = unavailable_response(ApplicationUnavailable::try_new("history-read"));
+    retryable_unavailable("history-read")
+}
+
+fn retryable_unavailable(service: &'static str) -> Response {
+    let mut response = unavailable_response(ApplicationUnavailable::try_new(service));
     response.headers_mut().insert(
         axum::http::header::RETRY_AFTER,
         axum::http::HeaderValue::from_static("1"),
@@ -1001,17 +1005,15 @@ pub(super) fn session_compact_error_response(error: SessionCompactApplicationErr
     }
 }
 
-// Each form mapper carries only the statuses its own frozen route admits.
-// FormAlreadySettled is 409 and never 404: the form EXISTS, the caller is late,
-// and a client that saw 404 would conclude the form was gone rather than
-// settled. FormInvalidAnswer is 400 and never 409: the answer can be corrected
-// and retried, which a settled form can never be.
-
 pub(super) fn form_create_error_response(error: FormCreateApplicationError) -> Response {
     match error {
         FormCreateApplicationError::InvalidRequest(value) => json(StatusCode::BAD_REQUEST, &value),
         FormCreateApplicationError::SessionNotFound(value) => json(StatusCode::NOT_FOUND, &value),
         FormCreateApplicationError::Conflict(value) => json(StatusCode::CONFLICT, &value),
+        FormCreateApplicationError::Unavailable => retryable_unavailable("form"),
+        FormCreateApplicationError::Unknown(value) => {
+            json(StatusCode::INTERNAL_SERVER_ERROR, &value)
+        }
     }
 }
 
@@ -1020,9 +1022,12 @@ pub(super) fn form_lookup_error_response(error: FormLookupApplicationError) -> R
         FormLookupApplicationError::InvalidRequest(value) => json(StatusCode::BAD_REQUEST, &value),
         FormLookupApplicationError::SessionNotFound(value) => json(StatusCode::NOT_FOUND, &value),
         FormLookupApplicationError::FormNotFound(value) => json(StatusCode::NOT_FOUND, &value),
+        FormLookupApplicationError::Unavailable => retryable_unavailable("form"),
     }
 }
 
+// The frozen form statuses distinguish a missing form (404), a form that has
+// already settled (409), and an answer the client can correct (400).
 pub(super) fn form_reply_error_response(error: FormReplyApplicationError) -> Response {
     match error {
         FormReplyApplicationError::InvalidRequest(value) => json(StatusCode::BAD_REQUEST, &value),
@@ -1031,6 +1036,10 @@ pub(super) fn form_reply_error_response(error: FormReplyApplicationError) -> Res
         FormReplyApplicationError::FormAlreadySettled(value) => json(StatusCode::CONFLICT, &value),
         FormReplyApplicationError::FormInvalidAnswer(value) => {
             json(StatusCode::BAD_REQUEST, &value)
+        }
+        FormReplyApplicationError::Unavailable => retryable_unavailable("form"),
+        FormReplyApplicationError::Unknown(value) => {
+            json(StatusCode::INTERNAL_SERVER_ERROR, &value)
         }
     }
 }
@@ -1041,10 +1050,14 @@ pub(super) fn form_cancel_error_response(error: FormCancelApplicationError) -> R
         FormCancelApplicationError::SessionNotFound(value) => json(StatusCode::NOT_FOUND, &value),
         FormCancelApplicationError::FormNotFound(value) => json(StatusCode::NOT_FOUND, &value),
         FormCancelApplicationError::FormAlreadySettled(value) => json(StatusCode::CONFLICT, &value),
+        FormCancelApplicationError::Unavailable => retryable_unavailable("form"),
+        FormCancelApplicationError::Unknown(value) => {
+            json(StatusCode::INTERNAL_SERVER_ERROR, &value)
+        }
     }
 }
 
-fn permission_error_response(error: PermissionApplicationError) -> Response {
+pub(super) fn permission_error_response(error: PermissionApplicationError) -> Response {
     match error {
         PermissionApplicationError::InvalidRequest(value) => json(StatusCode::BAD_REQUEST, &value),
         PermissionApplicationError::SessionNotFound(value) => json(StatusCode::NOT_FOUND, &value),
@@ -1053,6 +1066,9 @@ fn permission_error_response(error: PermissionApplicationError) -> Response {
         }
         PermissionApplicationError::PermissionNotLive(value) => json(StatusCode::CONFLICT, &value),
         PermissionApplicationError::Unavailable(value) => unavailable_response(Ok(value)),
+        PermissionApplicationError::Unknown(value) => {
+            json(StatusCode::INTERNAL_SERVER_ERROR, &value)
+        }
     }
 }
 

@@ -7,7 +7,7 @@
 
 use grapt_api::u3a::{
     FormCancelApplicationError, FormCreateApplicationError, FormLookupApplicationError,
-    FormReplyApplicationError, NoContent,
+    FormReplyApplicationError, NoContent, SessionLookupApplicationError, UnknownErrorDto,
 };
 use grapt_api::ApplicationFuture;
 use grapt_form::answer::{validate_answer, validate_fields};
@@ -17,7 +17,8 @@ use grapt_types::{CasOutcome, ClockAuthority, FormId, IdAuthority, SessionId};
 use serde_json::{json, Value};
 
 use super::context;
-use super::support::{decode, invalid, not_found, static_dto};
+use super::support::{decode, invalid, static_dto};
+use super::wire_dto::unknown;
 use super::ServerApplication;
 
 #[cfg(test)]
@@ -59,54 +60,130 @@ pub(crate) fn form_invalid_answer(
 /// the session so a form cannot be reached through a session that does not own
 /// it.
 fn record(
-    application: &ServerApplication,
+    store: &grapt_store::EventStore,
     session: &SessionId,
     id: &FormId,
 ) -> Result<FormRecord, FormLookupApplicationError> {
-    if context::require_session(application, session).is_err() {
-        return Err(FormLookupApplicationError::SessionNotFound(not_found(
-            session,
-        )));
-    }
-    let held = application.lock_inbox();
-    match form_by_id(held.store(), session, id) {
+    match form_by_id(store, session, id) {
         Ok(Some(record)) => Ok(record),
         Ok(None) => Err(FormLookupApplicationError::FormNotFound(form_missing(id))),
         Err(error) => Err(FormLookupApplicationError::InvalidRequest(invalid(error))),
     }
 }
 
-/// `GET .../form/{formID}` — the UNSETTLED read.
-///
-/// The frozen `get` restricts to pending and suspended, unlike `state`. A
-/// settled form is therefore reported as absent here rather than returned: a
-/// caller asking "what is still blocking" must not be handed a form that has
-/// already been answered, and `state` is the route that answers the other
-/// question.
+fn read<T: Send + 'static>(
+    application: &ServerApplication,
+    session: SessionId,
+    id: FormId,
+    project: impl FnOnce(FormRecord, &FormId) -> Result<T, FormLookupApplicationError> + Send + 'static,
+) -> ApplicationFuture<T, FormLookupApplicationError> {
+    application.read_projection(
+        move |read| {
+            context::require_readable_session(read, &session).map_err(session_lookup)?;
+            project(record(read.lock_inbox().store(), &session, &id)?, &id)
+        },
+        |_| FormLookupApplicationError::Unavailable,
+    )
+}
+
+pub(crate) fn list(
+    application: &ServerApplication,
+    session: SessionId,
+) -> ApplicationFuture<grapt_api::u3a::SessionFormListResponseDto, SessionLookupApplicationError> {
+    application.read_projection(
+        move |read| {
+            context::require_readable_session(read, &session)?;
+            let forms = if read.is_pinned() {
+                grapt_form::catalog::pending_forms_for(read.lock_inbox().store(), Some(&session))
+            } else {
+                read.app().pending_forms_for_session(&session)
+            }
+            .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
+            decode(json!({"data": forms.into_iter().map(|form| form.info).collect::<Vec<_>>()}))
+                .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))
+        },
+        |_| SessionLookupApplicationError::Unavailable,
+    )
+}
+
+fn session_lookup(error: SessionLookupApplicationError) -> FormLookupApplicationError {
+    match error {
+        SessionLookupApplicationError::SessionNotFound(value) => {
+            FormLookupApplicationError::SessionNotFound(value)
+        }
+        SessionLookupApplicationError::InvalidRequest(value) => {
+            FormLookupApplicationError::InvalidRequest(value)
+        }
+        _ => FormLookupApplicationError::Unavailable,
+    }
+}
+
+/// The frozen get route includes pending and suspended forms. A settled form
+/// returns 404 here so clients looking for actionable work can use this route.
 pub(crate) fn get(
     application: &ServerApplication,
     session: SessionId,
     id: FormId,
-) -> Result<grapt_api::u3a::FormResponseDto, FormLookupApplicationError> {
-    let record = record(application, &session, &id)?;
-    if matches!(record.state, FormState::Answered(_) | FormState::Cancelled) {
-        return Err(FormLookupApplicationError::FormNotFound(form_missing(&id)));
-    }
-    decode(json!({"data": record.info}))
-        .map_err(|error| FormLookupApplicationError::InvalidRequest(invalid(error)))
+) -> ApplicationFuture<grapt_api::u3a::FormResponseDto, FormLookupApplicationError> {
+    read(application, session, id, |record, id| {
+        if matches!(record.state, FormState::Answered(_) | FormState::Cancelled) {
+            return Err(FormLookupApplicationError::FormNotFound(form_missing(id)));
+        }
+        decode(json!({"data": record.info}))
+            .map_err(|error| FormLookupApplicationError::InvalidRequest(invalid(error)))
+    })
 }
 
-/// `GET .../form/{formID}/state` — the SETTLED-INCLUSIVE read.
-///
-/// This is the read a client polls after replying, so an answered form has to
-/// hand its answer back rather than report absence.
+/// Clients poll state after replying. It includes settled forms and their answers.
 pub(crate) fn state(
     application: &ServerApplication,
     session: SessionId,
     id: FormId,
-) -> Result<grapt_api::u3a::FormStateResponseDto, FormLookupApplicationError> {
-    let record = record(application, &session, &id)?;
-    state_response(&record.state)
+) -> ApplicationFuture<grapt_api::u3a::FormStateResponseDto, FormLookupApplicationError> {
+    read(application, session, id, |record, _| {
+        state_response(&record.state)
+    })
+}
+
+pub(crate) async fn settle_off_worker<T: Send + 'static, E: Send + 'static>(
+    work: impl FnOnce() -> Result<T, E> + Send + 'static,
+    unknown: impl FnOnce() -> E,
+) -> Result<T, E> {
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn_blocking(work);
+    match tasks.join_next().await {
+        Some(Ok(result)) => result,
+        Some(Err(error)) => {
+            crate::diagnostics::report(format!("form writer task failed: {error}"));
+            Err(unknown())
+        }
+        None => Err(unknown()),
+    }
+}
+
+pub(super) fn gateway_refusal<E>(
+    error: grapt_store::gateway::GatewayError,
+    unavailable: E,
+    unknown: impl FnOnce() -> E,
+) -> E {
+    if error.nothing_committed() {
+        unavailable
+    } else {
+        crate::diagnostics::report(format!(
+            "form writer outcome could not be confirmed: {error}"
+        ));
+        unknown()
+    }
+}
+
+fn creation_unconfirmed() -> FormCreateApplicationError {
+    FormCreateApplicationError::Unknown(unknown(
+        "The form may have been created. Reload the session's forms before retrying.",
+    ))
+}
+
+pub(crate) fn settlement_unconfirmed() -> UnknownErrorDto {
+    unknown("The form may have been updated. Reload its state before retrying.")
 }
 
 pub(crate) fn state_response(
@@ -155,7 +232,13 @@ pub(crate) fn create_and_notify(
     let application = application.clone();
     Box::pin(async move {
         let wake = wake?;
-        let response = create(&application, session.clone(), request)?;
+        let writer = application.clone();
+        let target = session.clone();
+        let response = settle_off_worker(
+            move || create(&writer, target, request),
+            creation_unconfirmed,
+        )
+        .await?;
         if let Err(reason) = wake
             .run_activity(application.executor.waiting_for_input(&session))
             .await
@@ -174,11 +257,17 @@ pub(crate) fn create(
     session: SessionId,
     request: grapt_api::u3a::FormCreateRequestDto,
 ) -> Result<grapt_api::u3a::FormResponseDto, FormCreateApplicationError> {
-    if context::require_session(application, &session).is_err() {
-        return Err(FormCreateApplicationError::SessionNotFound(not_found(
-            &session,
-        )));
-    }
+    context::require_session(application, &session).map_err(|error| {
+        match session_lookup(error) {
+            FormLookupApplicationError::SessionNotFound(value) => {
+                FormCreateApplicationError::SessionNotFound(value)
+            }
+            FormLookupApplicationError::InvalidRequest(value) => {
+                FormCreateApplicationError::InvalidRequest(value)
+            }
+            _ => FormCreateApplicationError::Unavailable,
+        }
+    })?;
     let value = serde_json::to_value(request)
         .map_err(|error| FormCreateApplicationError::InvalidRequest(invalid(error)))?;
     let id: FormId = match value.get("id").and_then(Value::as_str) {
@@ -210,42 +299,68 @@ pub(crate) fn create(
         .map_err(|error| FormCreateApplicationError::InvalidRequest(invalid(error)))?;
     let created_ms = application.clock.now().as_millis();
 
-    // A caller-supplied id that already names a form is a CONFLICT, not a
-    // second creation: creating over it would append a repeated creation event
-    // that the by-id read refuses as corruption ever after. The check is by ID
-    // ALONE, because a form id is unique across the whole projection — a
-    // session-scoped check would miss a collision and then fail inside the
-    // durable insert, reporting a malformed request instead of a taken id.
-    let mut held = application.lock_inbox();
-    match form_id_exists(held.store(), &id) {
-        Ok(true) => {
-            return Err(FormCreateApplicationError::Conflict(static_dto(json!({
-                "_tag": "ConflictError",
-                "message": format!("Form already exists: {}", id.as_str()),
-            }))))
-        }
-        Ok(false) => {}
-        Err(error) => return Err(FormCreateApplicationError::InvalidRequest(invalid(error))),
-    }
-    FormService::create_on(
-        held.store_mut(),
-        &event,
-        &id,
-        &session,
-        title,
-        fields,
-        created_ms,
-    )
-    .map_err(|error| FormCreateApplicationError::InvalidRequest(invalid(error)))?;
-    super::input_events::publish_id(&held, &application.hub, &session, &event);
-    let info = json!({
+    let title = title.to_owned();
+    let fields = fields.clone();
+    let response = decode(json!({"data": {
         "id": id.as_str(),
         "sessionID": session.as_str(),
         "title": title,
         "fields": fields,
-    });
-    decode(json!({"data": info}))
-        .map_err(|error| FormCreateApplicationError::InvalidRequest(invalid(error)))
+    }}))
+    .map_err(|error| FormCreateApplicationError::InvalidRequest(invalid(error)))?;
+    let hub = application.hub.clone();
+    application
+        .inbox_gateway()
+        .exclusive_blocking(move |held| {
+            // Check the ID across all Sessions on the same writer as the
+            // insert. A collision stays a 409 and cannot append a duplicate
+            // creation event that the by-ID reader would refuse.
+            if form_id_exists(held.store(), &id)
+                .map_err(|error| FormCreateApplicationError::InvalidRequest(invalid(error)))?
+            {
+                return Err(FormCreateApplicationError::Conflict(static_dto(json!({
+                    "_tag": "ConflictError",
+                    "message": format!("Form already exists: {}", id.as_str()),
+                }))));
+            }
+            FormService::create_on(
+                held.store_mut(),
+                &event,
+                &id,
+                &session,
+                &title,
+                &fields,
+                created_ms,
+            )
+            .map_err(|error| FormCreateApplicationError::InvalidRequest(invalid(error)))?;
+            super::input_events::publish_id(held, &hub, &session, &event);
+            Ok(response)
+        })
+        .map_err(|error| {
+            gateway_refusal(
+                error,
+                FormCreateApplicationError::Unavailable,
+                creation_unconfirmed,
+            )
+        })?
+}
+
+// Validate the durable record before electing a writer. The settlement CAS
+// still determines which competing answer or cancel wins.
+fn writer_record(
+    application: &ServerApplication,
+    session: &SessionId,
+    id: &FormId,
+) -> Result<FormRecord, FormLookupApplicationError> {
+    let session = session.clone();
+    let id = id.clone();
+    application
+        .inbox_gateway()
+        .exclusive_blocking(move |inbox| record(inbox.store(), &session, &id))
+        .map_err(|error| {
+            crate::diagnostics::report(format!("form settlement lookup failed: {error}"));
+            FormLookupApplicationError::Unavailable
+        })?
 }
 
 pub(crate) fn reply(
@@ -261,19 +376,18 @@ pub(crate) fn reply(
             "form answer is absent",
         )));
     };
-    // The answer is validated against THIS form's own fields before anything is
-    // appended, so a refused answer leaves the form pending and answerable.
-    let record = record(application, &session, &id).map_err(reply_lookup)?;
+    context::require_session(application, &session)
+        .map_err(session_lookup)
+        .map_err(reply_lookup)?;
+    let record = writer_record(application, &session, &id).map_err(reply_lookup)?;
     if matches!(record.state, FormState::Answered(_) | FormState::Cancelled) {
         return Err(FormReplyApplicationError::FormAlreadySettled(form_settled(
             &id,
         )));
     }
-    let Some(fields) = record.info.get("fields") else {
-        return Err(FormReplyApplicationError::InvalidRequest(invalid(
-            "form fields are absent",
-        )));
-    };
+    let fields = record.info.get("fields").ok_or_else(|| {
+        FormReplyApplicationError::InvalidRequest(invalid("form fields are absent"))
+    })?;
     if let Some(message) = validate_answer(fields, answer) {
         return Err(FormReplyApplicationError::FormInvalidAnswer(
             form_invalid_answer(&id, &message),
@@ -287,21 +401,32 @@ pub(crate) fn reply(
         .mint_event()
         .map_err(|error| FormReplyApplicationError::InvalidRequest(invalid(error)))?;
     let created_ms = application.clock.now().as_millis();
-    let mut held = application.lock_inbox();
-    let outcome = FormService::answer_on(held.store_mut(), &event, &id, answer, created_ms)
-        .map_err(|error| FormReplyApplicationError::InvalidRequest(invalid(error)))?;
-    match outcome {
-        CasOutcome::Applied => {
-            super::input_events::publish_id(&held, &application.hub, &session, &event);
-            Ok(NoContent)
-        }
-        // The row settled between the read above and the write. The answer is
-        // still terminal — this is a late caller, not a missing form.
-        CasOutcome::AlreadyTerminal => Err(FormReplyApplicationError::FormAlreadySettled(
-            form_settled(&id),
-        )),
-        CasOutcome::NotLive => Err(FormReplyApplicationError::FormNotFound(form_missing(&id))),
-    }
+    let hub = application.hub.clone();
+    let answer = answer.clone();
+    application
+        .inbox_gateway()
+        .exclusive_blocking(move |held| {
+            let outcome =
+                FormService::answer_on(held.store_mut(), &event, &id, &answer, created_ms)
+                    .map_err(|error| FormReplyApplicationError::InvalidRequest(invalid(error)))?;
+            match outcome {
+                CasOutcome::Applied => {
+                    super::input_events::publish_id(held, &hub, &session, &event);
+                    Ok(NoContent)
+                }
+                CasOutcome::AlreadyTerminal => Err(FormReplyApplicationError::FormAlreadySettled(
+                    form_settled(&id),
+                )),
+                CasOutcome::NotLive => {
+                    Err(FormReplyApplicationError::FormNotFound(form_missing(&id)))
+                }
+            }
+        })
+        .map_err(|error| {
+            gateway_refusal(error, FormReplyApplicationError::Unavailable, || {
+                FormReplyApplicationError::Unknown(settlement_unconfirmed())
+            })
+        })?
 }
 
 pub(crate) fn cancel(
@@ -309,7 +434,10 @@ pub(crate) fn cancel(
     session: SessionId,
     id: FormId,
 ) -> Result<NoContent, FormCancelApplicationError> {
-    let record = record(application, &session, &id).map_err(cancel_lookup)?;
+    context::require_session(application, &session)
+        .map_err(session_lookup)
+        .map_err(cancel_lookup)?;
+    let record = writer_record(application, &session, &id).map_err(cancel_lookup)?;
     if matches!(record.state, FormState::Answered(_) | FormState::Cancelled) {
         return Err(FormCancelApplicationError::FormAlreadySettled(
             form_settled(&id),
@@ -322,25 +450,37 @@ pub(crate) fn cancel(
         .mint_event()
         .map_err(|error| FormCancelApplicationError::InvalidRequest(invalid(error)))?;
     let created_ms = application.clock.now().as_millis();
-    let mut held = application.lock_inbox();
-    let outcome = FormService::cancel_on(held.store_mut(), &event, &id, created_ms)
-        .map_err(|error| FormCancelApplicationError::InvalidRequest(invalid(error)))?;
-    match outcome {
-        CasOutcome::Applied => {
-            super::input_events::publish_id(&held, &application.hub, &session, &event);
-            Ok(NoContent)
-        }
-        CasOutcome::AlreadyTerminal => Err(FormCancelApplicationError::FormAlreadySettled(
-            form_settled(&id),
-        )),
-        CasOutcome::NotLive => Err(FormCancelApplicationError::FormNotFound(form_missing(&id))),
-    }
+    let hub = application.hub.clone();
+    application
+        .inbox_gateway()
+        .exclusive_blocking(move |held| {
+            let outcome = FormService::cancel_on(held.store_mut(), &event, &id, created_ms)
+                .map_err(|error| FormCancelApplicationError::InvalidRequest(invalid(error)))?;
+            match outcome {
+                CasOutcome::Applied => {
+                    super::input_events::publish_id(held, &hub, &session, &event);
+                    Ok(NoContent)
+                }
+                CasOutcome::AlreadyTerminal => Err(FormCancelApplicationError::FormAlreadySettled(
+                    form_settled(&id),
+                )),
+                CasOutcome::NotLive => {
+                    Err(FormCancelApplicationError::FormNotFound(form_missing(&id)))
+                }
+            }
+        })
+        .map_err(|error| {
+            gateway_refusal(error, FormCancelApplicationError::Unavailable, || {
+                FormCancelApplicationError::Unknown(settlement_unconfirmed())
+            })
+        })?
 }
 
 // A lookup refusal carries into a settlement route unchanged: the same absence
 // must not become a different answer because the caller was writing.
 pub(crate) fn reply_lookup(error: FormLookupApplicationError) -> FormReplyApplicationError {
     match error {
+        FormLookupApplicationError::Unavailable => FormReplyApplicationError::Unavailable,
         FormLookupApplicationError::InvalidRequest(value) => {
             FormReplyApplicationError::InvalidRequest(value)
         }
@@ -355,6 +495,7 @@ pub(crate) fn reply_lookup(error: FormLookupApplicationError) -> FormReplyApplic
 
 pub(crate) fn cancel_lookup(error: FormLookupApplicationError) -> FormCancelApplicationError {
     match error {
+        FormLookupApplicationError::Unavailable => FormCancelApplicationError::Unavailable,
         FormLookupApplicationError::InvalidRequest(value) => {
             FormCancelApplicationError::InvalidRequest(value)
         }
