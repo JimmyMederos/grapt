@@ -220,7 +220,6 @@ impl Control {
     /// and private sessions remain reserved until a bounded blocking census
     /// confirms no live members.
     /// Signalling is disabled before releasing the leader PID by reaping it.
-    #[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
     pub fn poll(&mut self) -> Result<Option<(i32, Option<String>)>, String> {
         #[cfg(target_os = "linux")]
         if self.settling.is_some() {
@@ -233,77 +232,16 @@ impl Control {
         {
             let pid =
                 i32::try_from(self.pid).map_err(|_| "terminal PID exceeds platform bounds")?;
-            #[cfg(target_os = "linux")]
-            let code = {
-                use nix::sys::wait::{waitid, Id, WaitPidFlag, WaitStatus};
-                let status = match waitid(
-                    Id::Pid(nix::unistd::Pid::from_raw(pid)),
-                    WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT,
-                ) {
-                    Ok(status) => status,
-                    Err(nix::errno::Errno::ECHILD) => {
-                        self.signallable = false;
-                        return Err(
-                            "terminal child was reaped outside its owner; cleanup cannot be proved"
-                                .into(),
-                        );
-                    }
-                    Err(error) => return Err(format!("terminal exit observation failed: {error}")),
-                };
-                if matches!(status, WaitStatus::StillAlive) {
-                    return Ok(None);
-                }
-                match status {
-                    WaitStatus::Exited(_, code) => code,
-                    WaitStatus::Signaled(_, signal, _) => 128 + signal as i32,
-                    _ => return Err("terminal exit observation was not terminal".into()),
-                }
-            };
-            #[cfg(target_os = "macos")]
-            let code = {
-                use rustix::process::{waitid, WaitId, WaitIdOptions};
-                let pid = rustix::process::Pid::from_raw(pid)
-                    .ok_or("terminal PID is not a positive native identity")?;
-                let status = match waitid(
-                    WaitId::Pid(pid),
-                    WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
-                ) {
-                    Ok(Some(status)) => status,
-                    Ok(None) => return Ok(None),
-                    Err(rustix::io::Errno::CHILD) => {
-                        self.signallable = false;
-                        return Err("terminal child was reaped outside its owner; cleanup cannot be proved".into());
-                    }
-                    Err(error) => return Err(format!(
-                        "terminal descendant cleanup is unavailable: exit observation failed: {error}"
-                    )),
-                };
-                status
-                    .exit_status()
-                    .or_else(|| status.terminating_signal().map(|signal| 128 + signal))
-                    .ok_or("terminal exit observation was not terminal")?
+            let Some(code) = self.observe_exit(pid)? else {
+                return Ok(None);
             };
             let cleanup = self.cancel().err();
             #[cfg(target_os = "linux")]
             let cleanup = if self.sandbox.is_none() {
-                let group = self.group_cleanup.get_or_insert_with(|| GroupCleanup {
-                    deadline: tokio::time::Instant::now() + STOP_SETTLE_BOUND,
-                    signal_error: None,
-                    observation: None,
-                });
-                if group.signal_error.is_none() {
-                    group.signal_error = cleanup;
-                }
-                let running = group
-                    .poll(self.pid)
-                    .map_err(|reason| match &group.signal_error {
-                        Some(signal) => format!("{signal}; {reason}"),
-                        None => reason,
-                    })?;
-                if running != Some(false) {
+                let Some(cleanup) = self.confirm_group_exit(cleanup)? else {
                     return Ok(None);
-                }
-                group.signal_error.clone()
+                };
+                cleanup
             } else {
                 cleanup
             };
@@ -341,6 +279,94 @@ impl Control {
             Ok(Some((code, cleanup)))
         }
     }
+
+    /// The leader's exit code once it has exited, observed without reaping it
+    /// so its PID stays reserved for group cleanup.
+    #[cfg(target_os = "linux")]
+    fn observe_exit(&mut self, pid: i32) -> Result<Option<i32>, String> {
+        use nix::sys::wait::{waitid, Id, WaitPidFlag, WaitStatus};
+        let status = match waitid(
+            Id::Pid(nix::unistd::Pid::from_raw(pid)),
+            WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT,
+        ) {
+            Ok(status) => status,
+            Err(nix::errno::Errno::ECHILD) => {
+                self.signallable = false;
+                return Err(
+                    "terminal child was reaped outside its owner; cleanup cannot be proved".into(),
+                );
+            }
+            Err(error) => return Err(format!("terminal exit observation failed: {error}")),
+        };
+        if matches!(status, WaitStatus::StillAlive) {
+            return Ok(None);
+        }
+        match status {
+            WaitStatus::Exited(_, code) => Ok(Some(code)),
+            WaitStatus::Signaled(_, signal, _) => Ok(Some(128 + signal as i32)),
+            _ => Err("terminal exit observation was not terminal".into()),
+        }
+    }
+
+    /// The leader's exit code once it has exited, observed without reaping it
+    /// so its PID stays reserved for group cleanup.
+    #[cfg(target_os = "macos")]
+    fn observe_exit(&mut self, pid: i32) -> Result<Option<i32>, String> {
+        use rustix::process::{waitid, WaitId, WaitIdOptions};
+        let pid = rustix::process::Pid::from_raw(pid)
+            .ok_or("terminal PID is not a positive native identity")?;
+        let status = match waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        ) {
+            Ok(Some(status)) => status,
+            Ok(None) => return Ok(None),
+            Err(rustix::io::Errno::CHILD) => {
+                self.signallable = false;
+                return Err(
+                    "terminal child was reaped outside its owner; cleanup cannot be proved".into(),
+                );
+            }
+            Err(error) => {
+                return Err(format!(
+                    "terminal descendant cleanup is unavailable: exit observation failed: {error}"
+                ))
+            }
+        };
+        status
+            .exit_status()
+            .or_else(|| status.terminating_signal().map(|signal| 128 + signal))
+            .map(Some)
+            .ok_or_else(|| "terminal exit observation was not terminal".into())
+    }
+
+    /// Run the bounded census of a native process group after its leader
+    /// exited. `None` while members may still be live; otherwise the first
+    /// group signal error, if any.
+    #[cfg(target_os = "linux")]
+    fn confirm_group_exit(
+        &mut self,
+        signal_error: Option<String>,
+    ) -> Result<Option<Option<String>>, String> {
+        let group = self.group_cleanup.get_or_insert_with(|| GroupCleanup {
+            deadline: tokio::time::Instant::now() + STOP_SETTLE_BOUND,
+            signal_error: None,
+            observation: None,
+        });
+        if group.signal_error.is_none() {
+            group.signal_error = signal_error;
+        }
+        let running = group
+            .poll(self.pid)
+            .map_err(|reason| match &group.signal_error {
+                Some(signal) => format!("{signal}; {reason}"),
+                None => reason,
+            })?;
+        if running != Some(false) {
+            return Ok(None);
+        }
+        Ok(Some(group.signal_error.clone()))
+    }
 }
 
 #[cfg(not(windows))]
@@ -356,7 +382,6 @@ impl Drop for Control {
 }
 
 #[cfg(not(windows))]
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 pub(super) fn spawn(spec: &ExecSpec) -> Result<Spawned, SpawnFailure> {
     #[cfg(not(target_os = "linux"))]
     if spec.environment.sandbox().is_some() {
@@ -389,85 +414,20 @@ pub(super) fn spawn(spec: &ExecSpec) -> Result<Spawned, SpawnFailure> {
     } else {
         (program, arguments, None)
     };
-    let mut readers: Vec<Box<dyn Read + Send>> = Vec::new();
-    let (child, master, writer): (_, _, Box<dyn Write + Send>) = if spec.tty {
-        let pair = portable_pty::native_pty_system()
-            .openpty(portable_pty::PtySize {
-                rows: 36,
-                cols: 100,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|error| format!("terminal allocation failed: {error}"))?;
-        let mut command = portable_pty::CommandBuilder::new(&program);
-        command.cwd(&spec.cwd);
-        command.env_clear();
-        for (name, value) in spec
-            .environment
-            .iter()
-            .filter(|_| spec.environment.sandbox().is_none())
-        {
-            command.env(name, value);
-        }
-        command.args(&arguments);
-        // Acquire fallible I/O handles before starting a process.
-        readers.push(
-            pair.master
-                .try_clone_reader()
-                .map_err(|error| error.to_string())?,
-        );
-        let writer = pair
-            .master
-            .take_writer()
-            .map_err(|error| error.to_string())?;
-        let child = pair
-            .slave
-            .spawn_command(command)
-            .map_err(|error| format!("terminal spawn failed: {error}"))?;
-        drop(pair.slave);
-        (child, Some(pair.master), writer)
+    let launch = Launch {
+        spec,
+        program: &program,
+        arguments: &arguments,
+    };
+    let Started {
+        readers,
+        child,
+        master,
+        writer,
+    } = if spec.tty {
+        launch.start_pty()?
     } else {
-        let mut command = Command::new(&program);
-        command
-            .current_dir(&spec.cwd)
-            .env_clear()
-            .envs(
-                spec.environment
-                    .iter()
-                    .filter(|_| spec.environment.sandbox().is_none()),
-            )
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.args(&arguments).process_group(0);
-        }
-        let mut child = command
-            .spawn()
-            .map_err(|error| format!("terminal spawn failed: {error}"))?;
-        let stdin = child.stdin.take();
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        match (stdin, stdout, stderr) {
-            (Some(stdin), Some(stdout), Some(stderr)) => {
-                readers.push(Box::new(stdout));
-                readers.push(Box::new(stderr));
-                (
-                    Box::new(child) as Box<dyn portable_pty::Child + Send + Sync>,
-                    None,
-                    Box::new(stdin) as Box<dyn Write + Send>,
-                )
-            }
-            _ => {
-                let _kill = child.kill();
-                let _wait = child.wait();
-                return Err(SpawnFailure::uncertain(
-                    "terminal pipes were absent after spawn".into(),
-                ));
-            }
-        }
+        launch.start_piped()?
     };
     let control = Control {
         pid: child.process_id().ok_or("terminal child has no PID")?,
@@ -485,34 +445,7 @@ pub(super) fn spawn(spec: &ExecSpec) -> Result<Spawned, SpawnFailure> {
     let mut control = control;
     #[cfg(target_os = "linux")]
     let enforcement = if let Some(pending) = pending {
-        let runtime = tokio::runtime::Handle::current();
-        match runtime.block_on(pending.finish(control.pid)) {
-            Ok(enforcement) => enforcement,
-            Err(reason) => {
-                let stopped = control.cancel();
-                let reaped = runtime.block_on(tokio::time::timeout(STOP_SETTLE_BOUND, async {
-                    loop {
-                        if let Some((_, cleanup)) = control.poll()? {
-                            return cleanup.map_or(Ok(()), Err);
-                        }
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    }
-                }));
-                let cleanup = match (stopped, reaped) {
-                    (Err(error), _) | (_, Ok(Err(error))) => Some(error),
-                    (_, Err(_)) => Some("sandbox startup cleanup was not confirmed".into()),
-                    _ => None,
-                };
-                return Err(SpawnFailure {
-                    effects_uncertain: serde_json::from_str::<serde_json::Value>(&reason)
-                        .ok()
-                        .is_none_or(|value| value["ran"] != false),
-                    detail: cleanup.map_or(reason.clone(), |cleanup| {
-                        super::super::sandbox::posix::failed_cleanup(&reason, &cleanup)
-                    }),
-                });
-            }
-        }
+        finish_sandbox(&mut control, pending)?
     } else {
         RealizedEnforcement::HarnessOnly
     };
@@ -524,6 +457,155 @@ pub(super) fn spawn(spec: &ExecSpec) -> Result<Spawned, SpawnFailure> {
         enforcement,
         armed: true,
     })
+}
+
+/// The authorized program, arguments and environment of one terminal start.
+#[cfg(not(windows))]
+struct Launch<'a> {
+    spec: &'a ExecSpec,
+    program: &'a std::path::Path,
+    arguments: &'a [std::ffi::OsString],
+}
+
+/// A started child with its I/O handles.
+#[cfg(not(windows))]
+struct Started {
+    readers: Vec<Box<dyn Read + Send>>,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    master: Option<Box<dyn portable_pty::MasterPty + Send>>,
+    writer: Box<dyn Write + Send>,
+}
+
+#[cfg(not(windows))]
+impl Launch<'_> {
+    fn start_pty(&self) -> Result<Started, SpawnFailure> {
+        let mut readers: Vec<Box<dyn Read + Send>> = Vec::new();
+        let pair = portable_pty::native_pty_system()
+            .openpty(portable_pty::PtySize {
+                rows: 36,
+                cols: 100,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|error| format!("terminal allocation failed: {error}"))?;
+        let mut command = portable_pty::CommandBuilder::new(self.program);
+        command.cwd(&self.spec.cwd);
+        command.env_clear();
+        for (name, value) in self
+            .spec
+            .environment
+            .iter()
+            .filter(|_| self.spec.environment.sandbox().is_none())
+        {
+            command.env(name, value);
+        }
+        command.args(self.arguments);
+        // Acquire fallible I/O handles before starting a process.
+        readers.push(
+            pair.master
+                .try_clone_reader()
+                .map_err(|error| error.to_string())?,
+        );
+        let writer = pair
+            .master
+            .take_writer()
+            .map_err(|error| error.to_string())?;
+        let child = pair
+            .slave
+            .spawn_command(command)
+            .map_err(|error| format!("terminal spawn failed: {error}"))?;
+        drop(pair.slave);
+        Ok(Started {
+            readers,
+            child,
+            master: Some(pair.master),
+            writer,
+        })
+    }
+
+    fn start_piped(&self) -> Result<Started, SpawnFailure> {
+        let mut readers: Vec<Box<dyn Read + Send>> = Vec::new();
+        let mut command = Command::new(self.program);
+        command
+            .current_dir(&self.spec.cwd)
+            .env_clear()
+            .envs(
+                self.spec
+                    .environment
+                    .iter()
+                    .filter(|_| self.spec.environment.sandbox().is_none()),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.args(self.arguments).process_group(0);
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("terminal spawn failed: {error}"))?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        match (stdin, stdout, stderr) {
+            (Some(stdin), Some(stdout), Some(stderr)) => {
+                readers.push(Box::new(stdout));
+                readers.push(Box::new(stderr));
+                Ok(Started {
+                    readers,
+                    child: Box::new(child),
+                    master: None,
+                    writer: Box::new(stdin),
+                })
+            }
+            _ => {
+                let _kill = child.kill();
+                let _wait = child.wait();
+                Err(SpawnFailure::uncertain(
+                    "terminal pipes were absent after spawn".into(),
+                ))
+            }
+        }
+    }
+}
+
+/// Let the sandbox helper confirm its namespace for the started child. On
+/// failure, stop and reap the child within the settle bound before refusing.
+#[cfg(target_os = "linux")]
+fn finish_sandbox(
+    control: &mut Control,
+    pending: crate::dogfood::tools::sandbox::posix::Pending,
+) -> Result<RealizedEnforcement, SpawnFailure> {
+    let runtime = tokio::runtime::Handle::current();
+    match runtime.block_on(pending.finish(control.pid)) {
+        Ok(enforcement) => Ok(enforcement),
+        Err(reason) => {
+            let stopped = control.cancel();
+            let reaped = runtime.block_on(tokio::time::timeout(STOP_SETTLE_BOUND, async {
+                loop {
+                    if let Some((_, cleanup)) = control.poll()? {
+                        return cleanup.map_or(Ok(()), Err);
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }));
+            let cleanup = match (stopped, reaped) {
+                (Err(error), _) | (_, Ok(Err(error))) => Some(error),
+                (_, Err(_)) => Some("sandbox startup cleanup was not confirmed".into()),
+                _ => None,
+            };
+            Err(SpawnFailure {
+                effects_uncertain: serde_json::from_str::<serde_json::Value>(&reason)
+                    .ok()
+                    .is_none_or(|value| value["ran"] != false),
+                detail: cleanup.map_or(reason.clone(), |cleanup| {
+                    crate::dogfood::tools::sandbox::posix::failed_cleanup(&reason, &cleanup)
+                }),
+            })
+        }
+    }
 }
 
 #[cfg(not(windows))]

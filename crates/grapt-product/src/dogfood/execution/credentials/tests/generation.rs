@@ -189,27 +189,66 @@ async fn poll(
     .map_err(|_| format!("credential dispatch fixture did not finish: {name}"))?
 }
 
-#[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-async fn three_oauth_installs_retire_the_old_opener_and_refuse_an_interleaved_refresh_overwrite(
-) -> TestResult {
-    let profile = Profile(
-        std::env::temp_dir().join(format!("grapt-oauth-generations-{}", std::process::id())),
-    );
+/// A protected profile with the bundled model catalog and an isolated keystore.
+fn oauth_profile(directory: String, build: &str) -> TestResult<Profile> {
+    let profile = Profile(std::env::temp_dir().join(directory));
     std::fs::create_dir(&profile.0)?;
     grapt_login::profile_security::protect_directory(&profile.0)?;
     grapt_login::profile_security::isolate_test_keystore()?;
     std::fs::write(
         profile.0.join("grapt.jsonc"),
-        br#"{"store":{"authority":"open-ready"},"product":{"build":"oauth-generation-test"}}"#,
+        format!(r#"{{"store":{{"authority":"open-ready"}},"product":{{"build":"{build}"}}}}"#),
     )?;
     std::fs::write(
         profile.0.join("model-catalog.json"),
         grapt_connections::catalog::BUNDLED,
     )?;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let api = format!("http://{}", listener.local_addr()?);
-    let wire = tokio::spawn(async move {
+    Ok(profile)
+}
+
+fn no_connections() -> Connections {
+    Connections {
+        connections: Vec::new(),
+        default_model: None,
+    }
+}
+
+/// One OAuth connection slot: its profile, refresh issuer and destinations.
+struct Slot<'a> {
+    profile: &'a Path,
+    issuer: &'a Issuer,
+    binding: &'a DestinationBinding,
+}
+
+impl Slot<'_> {
+    fn install(&self, records: &Connections, access: &str, expiry: i64) -> io::Result<Held> {
+        install(
+            self.profile,
+            records,
+            self.issuer,
+            self.binding,
+            access,
+            expiry,
+        )
+    }
+}
+
+/// Neither retired slot's OAuth lock file exists.
+fn assert_no_retired_locks(profile: &Path, message: &str) {
+    for slot in ["a", "b"] {
+        assert!(
+            !profile
+                .join(format!("connect-oauth-generation-{slot}.oauth.json.lock"))
+                .exists(),
+            "{message}"
+        );
+    }
+}
+
+/// A provider fixture that accepts one bounded request, which must carry the
+/// third sign-in's token, and completes it.
+fn spawn_wire(listener: tokio::net::TcpListener) -> tokio::task::JoinHandle<io::Result<()>> {
+    tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await?;
         let mut bytes = Vec::new();
         loop {
@@ -238,7 +277,51 @@ async fn three_oauth_installs_retire_the_old_opener_and_refuse_an_interleaved_re
         assert!(request.contains("authorization: bearer third-token\r\n"));
         let body = "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n";
         socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await
-    });
+    })
+}
+
+/// A visible disconnect, then a completed removal, each refuse the owner's
+/// refresh; the completed removal leaves no slot or lock behind.
+async fn assert_removal_retires_refresh(
+    profile: &Path,
+    owner: &LiveCredentials,
+    records: &Connections,
+    issuer: &Issuer,
+) -> TestResult {
+    // Visible removal must retire refresh admission even while physical
+    // cleanup is pending and the encrypted current snapshot is still present.
+    Store::open(profile)?.save(&no_connections())?;
+    assert!(
+        owner.current().await.is_err(),
+        "pending deletion retained OAuth refresh authority"
+    );
+    Store::open(profile)?.save(records)?;
+    let removed = no_connections();
+    Store::open(profile)?.remove_with(
+        &ProviderId::new("openai").ok_or("provider")?,
+        &removed,
+        || Ok(()),
+    )?;
+    assert!(
+        owner.current().await.is_err(),
+        "removed OAuth owner restored its sign-in"
+    );
+    assert_eq!(issuer.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(Store::read_snapshot(profile)?, Some(removed));
+    assert_no_retired_locks(profile, "retired OAuth lock remains");
+    Ok(())
+}
+
+#[tokio::test]
+async fn three_oauth_installs_retire_the_old_opener_and_refuse_an_interleaved_refresh_overwrite(
+) -> TestResult {
+    let profile = oauth_profile(
+        format!("grapt-oauth-generations-{}", std::process::id()),
+        "oauth-generation-test",
+    )?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let api = format!("http://{}", listener.local_addr()?);
+    let wire = spawn_wire(listener);
     let consumed = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     let issuer = Issuer::with_hold(
@@ -250,49 +333,25 @@ async fn three_oauth_installs_retire_the_old_opener_and_refuse_an_interleaved_re
         ApiDestination::parse(&api)?,
         OAuthRefreshDestination::parse(&issuer.base)?,
     );
-    let first_records = proposed(
-        Connections {
-            connections: Vec::new(),
-            default_model: None,
-        },
-        &binding,
-        &api,
-        1,
-    )?;
-    let first = install(
-        &profile.0,
-        &first_records,
-        &issuer,
-        &binding,
-        "first-token",
-        NOW + 10_000,
-    )?;
+    let slot = Slot {
+        profile: &profile.0,
+        issuer: &issuer,
+        binding: &binding,
+    };
+    let first_records = proposed(no_connections(), &binding, &api, 1)?;
+    let first = slot.install(&first_records, "first-token", NOW + 10_000)?;
     let second_records = proposed(first_records, &binding, &api, 2)?;
     let third_records = proposed(second_records.clone(), &binding, &api, 3)?;
     {
         let refresh = first.owner.current();
         tokio::pin!(refresh);
         tokio::select! { () = consumed.notified() => (), result = &mut refresh => return Err(format!("refresh did not reach held issuer: {}", result.is_ok()).into()) }
-        let _second = install(
-            &profile.0,
-            &second_records,
-            &issuer,
-            &binding,
-            "second-token",
-            NOW + 72 * HOUR,
-        )?;
+        let _second = slot.install(&second_records, "second-token", NOW + 72 * HOUR)?;
         assert_eq!(
-            install(
-                &profile.0,
-                &third_records,
-                &issuer,
-                &binding,
-                "third-token",
-                NOW + 72 * HOUR
-            )
-            .err()
-            .ok_or("installation overwrote in-flight refresh")?
-            .kind(),
+            slot.install(&third_records, "third-token", NOW + 72 * HOUR)
+                .err()
+                .ok_or("installation overwrote in-flight refresh")?
+                .kind(),
             io::ErrorKind::WouldBlock
         );
         assert_eq!(
@@ -305,14 +364,7 @@ async fn three_oauth_installs_retire_the_old_opener_and_refuse_an_interleaved_re
             .map_err(|_| "released OAuth refresh did not finish protected credential IO")??;
     }
     assert_eq!(Store::read_snapshot(&profile.0)?, Some(second_records));
-    let third = install(
-        &profile.0,
-        &third_records,
-        &issuer,
-        &binding,
-        "third-token",
-        NOW + 72 * HOUR,
-    )?;
+    let third = slot.install(&third_records, "third-token", NOW + 72 * HOUR)?;
     assert_eq!(
         first.target.credential_version().as_str(),
         "oauth-generation-1"
@@ -342,40 +394,5 @@ async fn three_oauth_installs_retire_the_old_opener_and_refuse_an_interleaved_re
         Store::read_snapshot(&profile.0)?,
         Some(third_records.clone())
     );
-    // Visible removal must retire refresh admission even while physical
-    // cleanup is pending and the encrypted current snapshot is still present.
-    Store::open(&profile.0)?.save(&Connections {
-        connections: Vec::new(),
-        default_model: None,
-    })?;
-    assert!(
-        current_owner.current().await.is_err(),
-        "pending deletion retained OAuth refresh authority"
-    );
-    Store::open(&profile.0)?.save(&third_records)?;
-    let removed = Connections {
-        connections: Vec::new(),
-        default_model: None,
-    };
-    Store::open(&profile.0)?.remove_with(
-        &ProviderId::new("openai").ok_or("provider")?,
-        &removed,
-        || Ok(()),
-    )?;
-    assert!(
-        current_owner.current().await.is_err(),
-        "removed OAuth owner restored its sign-in"
-    );
-    assert_eq!(issuer.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(Store::read_snapshot(&profile.0)?, Some(removed));
-    for slot in ["a", "b"] {
-        assert!(
-            !profile
-                .0
-                .join(format!("connect-oauth-generation-{slot}.oauth.json.lock"))
-                .exists(),
-            "retired OAuth lock remains"
-        );
-    }
-    Ok(())
+    assert_removal_retires_refresh(&profile.0, &current_owner, &third_records, &issuer).await
 }

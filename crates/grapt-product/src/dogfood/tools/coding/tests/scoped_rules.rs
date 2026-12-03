@@ -140,11 +140,9 @@ fn file_reads_attach_only_matching_rules_in_stable_scope_order(
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn instruction_acquisition_substitutions_cannot_redirect_or_block_file_reads(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::dogfood::instructions::source::testing::{install, Phase};
-    use std::io::Write as _;
+    use crate::dogfood::instructions::source::testing::install;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     #[cfg(unix)]
@@ -156,97 +154,26 @@ fn instruction_acquisition_substitutions_cannot_redirect_or_block_file_reads(
             let scratch = Scratch::new(&format!("instruction-{kind}-{case}"))?;
             let outside = Scratch::new(&format!("instruction-outside-{kind}-{case}"))?;
             let root = &scratch.0;
-            let parent = root.join(if kind == "import" {
-                "src/policy"
-            } else {
-                "src/.grapt/rules"
-            });
-            std::fs::create_dir_all(&parent)?;
-            std::fs::write(root.join("src/file.rs"), "// source\n")?;
-            if kind == "import" {
-                std::fs::write(root.join("src/AGENTS.md"), "@policy/policy.md\n")?;
-            }
-            let target = parent.join("policy.md");
-            std::fs::write(&target, "---\nglobs: '*.rs'\n---\ninside policy\n")?;
-            std::fs::write(
-                outside.0.join("policy.md"),
-                "---\nglobs: '*.rs'\n---\nOUTSIDE-SECRET\n",
-            )?;
+            let (parent, target) = substitution_fixture(root, &outside.0, kind)?;
             // A broken blocking open must fail this test, not hang the suite.
             #[cfg(unix)]
-            let watchdog = if case == "fifo" {
-                use std::os::unix::fs::OpenOptionsExt as _;
-                use std::sync::mpsc::{sync_channel, RecvTimeoutError};
-                let (stop, waiting) = sync_channel::<()>(1);
-                let target = target.clone();
-                Some((
-                    stop,
-                    std::thread::spawn(move || {
-                        matches!(
-                            waiting.recv_timeout(std::time::Duration::from_secs(2)),
-                            Err(RecvTimeoutError::Timeout)
-                        ) && std::fs::OpenOptions::new()
-                            .write(true)
-                            .custom_flags(crate::dogfood::source_file::NONBLOCK)
-                            .open(target)
-                            .is_ok()
-                    }),
-                ))
-            } else {
-                None
-            };
+            let watchdog = (case == "fifo").then(|| fifo_watchdog(target.clone()));
             let reached = Arc::new(AtomicBool::new(false));
             let observed = Arc::clone(&reached);
-            let selected = target.clone();
-            let moved = root.join("moved");
-            #[cfg(unix)]
-            let outside = outside.0.clone();
+            let substitution = Substitution {
+                case,
+                parent,
+                moved: root.join("moved"),
+                selected: target.clone(),
+                #[cfg(unix)]
+                outside: outside.0.clone(),
+            };
             let _observer = install(Box::new(move |phase, path| {
-                if path != selected.as_path() {
+                if path != substitution.selected.as_path() {
                     return;
                 }
                 observed.store(true, Ordering::Relaxed);
-                #[cfg(unix)]
-                match (case, phase) {
-                    ("ancestor", Phase::Opening) => {
-                        std::fs::rename(&parent, &moved).unwrap_or_else(|e| panic!("{e}"));
-                        std::os::unix::fs::symlink(&outside, &parent)
-                            .unwrap_or_else(|e| panic!("{e}"));
-                    }
-                    ("ancestor", Phase::Opened) => {
-                        std::fs::remove_file(&parent).unwrap_or_else(|e| panic!("{e}"));
-                        std::fs::rename(&moved, &parent).unwrap_or_else(|e| panic!("{e}"));
-                    }
-                    ("fifo", Phase::Opening) => {
-                        std::fs::remove_file(&selected).unwrap_or_else(|e| panic!("{e}"));
-                        assert!(std::process::Command::new("mkfifo")
-                            .arg(&selected)
-                            .status()
-                            .unwrap_or_else(|e| panic!("{e}"))
-                            .success());
-                    }
-                    ("replace", Phase::Reading) => {
-                        std::fs::remove_file(&selected).unwrap_or_else(|e| panic!("{e}"));
-                        std::os::unix::fs::symlink(outside.join("policy.md"), &selected)
-                            .unwrap_or_else(|e| panic!("{e}"));
-                    }
-                    _ => {}
-                }
-                #[cfg(windows)]
-                if case == "pinned" {
-                    match phase {
-                        Phase::Opened => assert!(std::fs::rename(&parent, &moved).is_err()),
-                        Phase::Reading => assert!(std::fs::remove_file(&selected).is_err()),
-                        Phase::Opening => {}
-                    }
-                }
-                if case == "grow" && phase == Phase::Reading {
-                    std::fs::OpenOptions::new()
-                        .append(true)
-                        .open(&selected)
-                        .and_then(|mut file| file.write_all(&vec![b'x'; 65_537]))
-                        .unwrap_or_else(|e| panic!("{e}"));
-                }
+                substitution.apply(phase);
             }));
             let result = call(
                 root,
@@ -279,4 +206,124 @@ fn instruction_acquisition_substitutions_cannot_redirect_or_block_file_reads(
         }
     }
     Ok(())
+}
+
+/// Write a source file whose scoped policy arrives as an import or a rule,
+/// plus an outside policy a substitution may try to redirect to. Returns the
+/// policy's parent directory and the policy file.
+fn substitution_fixture(
+    root: &Path,
+    outside: &Path,
+    kind: &str,
+) -> Result<(PathBuf, PathBuf), Box<dyn std::error::Error>> {
+    let parent = root.join(if kind == "import" {
+        "src/policy"
+    } else {
+        "src/.grapt/rules"
+    });
+    std::fs::create_dir_all(&parent)?;
+    std::fs::write(root.join("src/file.rs"), "// source\n")?;
+    if kind == "import" {
+        std::fs::write(root.join("src/AGENTS.md"), "@policy/policy.md\n")?;
+    }
+    let target = parent.join("policy.md");
+    std::fs::write(&target, "---\nglobs: '*.rs'\n---\ninside policy\n")?;
+    std::fs::write(
+        outside.join("policy.md"),
+        "---\nglobs: '*.rs'\n---\nOUTSIDE-SECRET\n",
+    )?;
+    Ok((parent, target))
+}
+
+/// After two seconds without a stop signal, open the FIFO for writing so a
+/// blocked reader is released; the join reports whether it had to.
+#[cfg(unix)]
+fn fifo_watchdog(
+    target: PathBuf,
+) -> (
+    std::sync::mpsc::SyncSender<()>,
+    std::thread::JoinHandle<bool>,
+) {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+    let (stop, waiting) = sync_channel::<()>(1);
+    (
+        stop,
+        std::thread::spawn(move || {
+            matches!(
+                waiting.recv_timeout(std::time::Duration::from_secs(2)),
+                Err(RecvTimeoutError::Timeout)
+            ) && std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(crate::dogfood::source_file::NONBLOCK)
+                .open(target)
+                .is_ok()
+        }),
+    )
+}
+
+/// The filesystem change one case makes while the selected policy is acquired.
+struct Substitution {
+    case: &'static str,
+    parent: PathBuf,
+    moved: PathBuf,
+    selected: PathBuf,
+    #[cfg(unix)]
+    outside: PathBuf,
+}
+
+impl Substitution {
+    fn apply(&self, phase: crate::dogfood::instructions::source::testing::Phase) {
+        use crate::dogfood::instructions::source::testing::Phase;
+        use std::io::Write as _;
+        let Self {
+            case,
+            parent,
+            moved,
+            selected,
+            ..
+        } = self;
+        #[cfg(unix)]
+        let outside = &self.outside;
+        #[cfg(unix)]
+        match (*case, phase) {
+            ("ancestor", Phase::Opening) => {
+                std::fs::rename(parent, moved).unwrap_or_else(|e| panic!("{e}"));
+                std::os::unix::fs::symlink(outside, parent).unwrap_or_else(|e| panic!("{e}"));
+            }
+            ("ancestor", Phase::Opened) => {
+                std::fs::remove_file(parent).unwrap_or_else(|e| panic!("{e}"));
+                std::fs::rename(moved, parent).unwrap_or_else(|e| panic!("{e}"));
+            }
+            ("fifo", Phase::Opening) => {
+                std::fs::remove_file(selected).unwrap_or_else(|e| panic!("{e}"));
+                assert!(std::process::Command::new("mkfifo")
+                    .arg(selected)
+                    .status()
+                    .unwrap_or_else(|e| panic!("{e}"))
+                    .success());
+            }
+            ("replace", Phase::Reading) => {
+                std::fs::remove_file(selected).unwrap_or_else(|e| panic!("{e}"));
+                std::os::unix::fs::symlink(outside.join("policy.md"), selected)
+                    .unwrap_or_else(|e| panic!("{e}"));
+            }
+            _ => {}
+        }
+        #[cfg(windows)]
+        if *case == "pinned" {
+            match phase {
+                Phase::Opened => assert!(std::fs::rename(parent, moved).is_err()),
+                Phase::Reading => assert!(std::fs::remove_file(selected).is_err()),
+                Phase::Opening => {}
+            }
+        }
+        if *case == "grow" && phase == Phase::Reading {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(selected)
+                .and_then(|mut file| file.write_all(&vec![b'x'; 65_537]))
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
 }

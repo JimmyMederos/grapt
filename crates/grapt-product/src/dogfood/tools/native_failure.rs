@@ -345,8 +345,90 @@ mod tests {
         assert!(text.contains("last complete line"));
     }
 
+    fn protected(tool: &str, raw: &str) -> String {
+        format_protected(
+            tool,
+            false,
+            raw,
+            Ok(crate::dogfood::mcp::stderr_tail::Tail::default()),
+        )
+    }
+
+    /// A classified native failure keeps its cause and is public only to its
+    /// own native tool and alias.
+    fn assert_census_case(tool: &str, raw: &str, class: &str, cause: &str) {
+        let detail = protected(tool, raw);
+        assert!(detail.contains(&format!("({class})")) && detail.contains(cause));
+        assert_eq!(
+            public_detail(
+                tool,
+                Some(if tool == READ_TOOL { "read" } else { "shell" }),
+                true,
+                &detail
+            ),
+            Some(detail.as_str())
+        );
+        assert_eq!(
+            public_detail("mcp_shell", Some("shell"), true, &detail),
+            None
+        );
+        assert_eq!(
+            public_detail(tool, None, true, &detail),
+            Some(detail.as_str())
+        );
+        assert_eq!(
+            public_detail(tool, Some("mcp_foreign"), true, &detail),
+            None
+        );
+        assert_eq!(public_detail(tool, Some("shell"), false, &detail), None);
+    }
+
+    /// The sealed receipt for `raw` stays bounded, keeps cause, stderr end and
+    /// guidance, and carries no credential.
+    fn assert_sealed_receipt_keeps_diagnostic(
+        raw: &str,
+        enforcement: &RealizedEnforcement,
+        cause: &str,
+    ) {
+        let raw = raw.replacen(
+            "; captured output:",
+            &format!(" {cause}; captured output:"),
+            1,
+        );
+        let sealed = sandbox::failure(enforcement, &raw, None);
+        let detail = protected(SHELL_TOOL, &sealed);
+        assert!(
+            detail.len() <= MAX_BYTES,
+            "encoded failure receipt exceeded bound"
+        );
+        let receipt = sandbox::receipt(&detail)
+            .unwrap_or_else(|| panic!("sealed failure receipt was malformed"));
+        let error = receipt["error"]
+            .as_str()
+            .unwrap_or_else(|| panic!("sealed failure diagnostic missing"));
+        assert!(error.starts_with("shell failed (timeout)\nCause: "));
+        assert!(error.contains("1 ms"), "sealed receipt lost cause");
+        assert!(
+            error.contains("last failure"),
+            "sealed receipt lost stderr end"
+        );
+        assert!(
+            error.ends_with("use exec_command for long-running work."),
+            "sealed receipt lost Next guidance"
+        );
+        assert!(
+            !detail.contains("PRIVATE_AUTH")
+                && !detail.contains("PRIVATE_KEY")
+                && !detail.contains("PRIVATE_BACKEND")
+        );
+        assert_eq!(
+            receipt["enforcement"]["kind"],
+            sandbox::value(enforcement)["kind"]
+        );
+        assert!(receipt["ran"].is_null());
+    }
+
     #[test]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn census_native_failures_keep_cause_exit_and_stderr_without_credentials() {
         for (tool, raw, class, cause) in [
             (
@@ -374,43 +456,10 @@ mod tests {
                 "line 60",
             ),
         ] {
-            let detail = format_protected(
-                tool,
-                false,
-                raw,
-                Ok(crate::dogfood::mcp::stderr_tail::Tail::default()),
-            );
-            assert!(detail.contains(&format!("({class})")) && detail.contains(cause));
-            assert_eq!(
-                public_detail(
-                    tool,
-                    Some(if tool == READ_TOOL { "read" } else { "shell" }),
-                    true,
-                    &detail
-                ),
-                Some(detail.as_str())
-            );
-            assert_eq!(
-                public_detail("mcp_shell", Some("shell"), true, &detail),
-                None
-            );
-            assert_eq!(
-                public_detail(tool, None, true, &detail),
-                Some(detail.as_str())
-            );
-            assert_eq!(
-                public_detail(tool, Some("mcp_foreign"), true, &detail),
-                None
-            );
-            assert_eq!(public_detail(tool, Some("shell"), false, &detail), None);
+            assert_census_case(tool, raw, class, cause);
         }
         let raw = format!("shell timed out after 1 ms; captured output: ignored\n[stderr]\n{}\nAuthorization: Bearer PRIVATE_AUTH\napi_key=PRIVATE_KEY\n{}\nlast failure", "x".repeat(9000), "語".repeat(900));
-        let detail = format_protected(
-            SHELL_TOOL,
-            false,
-            &raw,
-            Ok(crate::dogfood::mcp::stderr_tail::Tail::default()),
-        );
+        let detail = protected(SHELL_TOOL, &raw);
         assert!(detail.len() <= MAX_BYTES);
         assert!(detail.contains("1 ms") && detail.contains("last failure"));
         assert!(!detail.contains("PRIVATE_AUTH") && !detail.contains("PRIVATE_KEY"));
@@ -431,47 +480,7 @@ mod tests {
             },
         ] {
             for cause in [String::new(), "\"\\界".repeat(900)] {
-                let raw = raw.replacen(
-                    "; captured output:",
-                    &format!(" {cause}; captured output:"),
-                    1,
-                );
-                let sealed = sandbox::failure(&enforcement, &raw, None);
-                let detail = format_protected(
-                    SHELL_TOOL,
-                    false,
-                    &sealed,
-                    Ok(crate::dogfood::mcp::stderr_tail::Tail::default()),
-                );
-                assert!(
-                    detail.len() <= MAX_BYTES,
-                    "encoded failure receipt exceeded bound"
-                );
-                let receipt = sandbox::receipt(&detail)
-                    .unwrap_or_else(|| panic!("sealed failure receipt was malformed"));
-                let error = receipt["error"]
-                    .as_str()
-                    .unwrap_or_else(|| panic!("sealed failure diagnostic missing"));
-                assert!(error.starts_with("shell failed (timeout)\nCause: "));
-                assert!(error.contains("1 ms"), "sealed receipt lost cause");
-                assert!(
-                    error.contains("last failure"),
-                    "sealed receipt lost stderr end"
-                );
-                assert!(
-                    error.ends_with("use exec_command for long-running work."),
-                    "sealed receipt lost Next guidance"
-                );
-                assert!(
-                    !detail.contains("PRIVATE_AUTH")
-                        && !detail.contains("PRIVATE_KEY")
-                        && !detail.contains("PRIVATE_BACKEND")
-                );
-                assert_eq!(
-                    receipt["enforcement"]["kind"],
-                    sandbox::value(&enforcement)["kind"]
-                );
-                assert!(receipt["ran"].is_null());
+                assert_sealed_receipt_keeps_diagnostic(&raw, &enforcement, &cause);
             }
         }
     }

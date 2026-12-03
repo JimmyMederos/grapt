@@ -95,7 +95,7 @@ impl Entry {
         };
         let (state, cleanup) = {
             let data = lock(&self.observation);
-            if data.end_recorded || !data.supervised {
+            if data.end_record.is_settled() || !data.supervision.is_settled() {
                 return;
             }
             let Some(exit) = &data.exit else {
@@ -105,9 +105,11 @@ impl Entry {
                 ShellTerminal::Exited(code) => TerminalState::Exited { code: *code },
                 ShellTerminal::TimedOut => TerminalState::TimedOut,
                 ShellTerminal::Cancelled => TerminalState::Cancelled,
-                ShellTerminal::Failed(reason) if data.did_not_start => TerminalState::NotStarted {
-                    reason: reason.clone(),
-                },
+                ShellTerminal::Failed(reason) if data.supervision == Supervision::NotStarted => {
+                    TerminalState::NotStarted {
+                        reason: reason.clone(),
+                    }
+                }
                 ShellTerminal::Failed(reason) => TerminalState::Lost {
                     reason: reason.clone(),
                 },
@@ -120,7 +122,7 @@ impl Entry {
         let mut data = lock(&self.observation);
         match result {
             Ok(()) => {
-                data.end_recorded = true;
+                data.end_record = EndRecord::Recorded;
                 data.persistence_error = None;
             }
             Err(error) => {

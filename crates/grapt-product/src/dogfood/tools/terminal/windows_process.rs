@@ -233,7 +233,6 @@ impl Drop for Control {
     }
 }
 
-#[cfg_attr(windows, expect(clippy::too_many_lines, reason = "legacy"))]
 pub(in super::super) fn spawn(
     spec: &ExecSpec,
     observed_ms: Option<u64>,
@@ -256,148 +255,25 @@ pub(in super::super) fn spawn(
             arguments: spec.arguments.iter().map(Into::into).collect(),
         }
     };
-    let pending = if let Some(plan) = spec.environment.sandbox() {
-        use super::super::super::sandbox::windows::{quote, Pending};
-        let line = match &launch {
-            ShellLaunch::Cmd { program, command } => format!(
-                "{} /D /S /C \"{}\"",
-                quote(program)?,
-                command.to_str().ok_or("sandbox source is not Unicode")?
-            ),
-            ShellLaunch::Exec { program, arguments } => {
-                let mut line = quote(program)?;
-                for argument in arguments {
-                    line.push(' ');
-                    line.push_str(&quote(argument)?);
-                }
-                line
-            }
-        };
-        let pending =
-            Pending::prepare(plan, line, cwd.clone(), &spec.environment, spec.timeout_ms)?;
-        launch = ShellLaunch::Exec {
-            program: std::env::current_exe()
-                .map_err(|e| format!("sandbox helper unavailable: {e}"))?
-                .into_os_string(),
-            arguments: pending.arguments().into(),
-        };
-        Some(pending)
-    } else {
-        None
+    let pending = match spec.environment.sandbox() {
+        Some(plan) => Some(sandbox_launch(spec, plan, &cwd, &mut launch)?),
+        None => None,
     };
-    let (child, readers, writer): (_, Vec<Box<dyn Read + Send>>, Box<dyn Write + Send>) = if spec
-        .tty
-    {
-        // This executable is the pseudoconsole root in shim mode. It is
-        // resolved from the running image, never through PATH.
-        let shim = std::env::current_exe()
-            .map_err(|error| format!("terminal shim executable is unavailable: {error}"))?;
-        let context = super::super::windows_diagnostics::Context::new(
-            &shim,
-            Some(&program),
-            &cwd,
-            observed_ms,
-            "conpty-host",
-        );
-        let (pipe, link) = windows_shim::Link::listen(observed_ms, context.concurrent(), &context)?;
-        let mut command = blocking::Command::new(&shim);
-        command
-            .current_dir(&cwd)
-            .env_clear()
-            .args(windows_shim::arguments(&pipe, &launch));
-        for (name, value) in spec.environment.iter() {
-            command.env(name, value);
-        }
-        // Select the OS implementation explicitly; never load an adjacent DLL.
-        let backend = ConPtyBackend::system()
-            .map_err(|error| format!("system ConPTY is unavailable: {error}"))?;
-        let options = SessionOptions::new()
-            .backend(backend)
-            .size(Size::try_new(100, 36).map_err(|error| error.to_string())?);
-        let capture = windows_spawn::diagnostics::Capture::new();
-        let parts = command
-                .spawn_with(options)
-                .map_err(|error| {
-                    let detail = match error.io_error() {
-                        Some(source) => format!("terminal spawn failed: {error}: {source}"),
-                        None => format!("terminal spawn failed: {error}"),
-                    };
-                    // Spawn includes post-creation watcher registration. The
-                    // public error cannot prove that no command effects ran.
-                    let mut failure = if error.kind() == conpty_oxide::ErrorKind::Spawn {
-                        SpawnFailure::uncertain(detail)
-                    } else {
-                        SpawnFailure::from(detail)
-                    };
-                    failure.diagnostic = Some(context.failure(
-                        capture.failure(),
-                        error.io_error().and_then(std::io::Error::raw_os_error),
-                        serde_json::json!({"owner":"conpty-oxide","policy":"kill_on_close","membership":"private", "console_state":if error.kind() == conpty_oxide::ErrorKind::CreateConsole { "setup_failed" } else { "created" }, "adapter_stage":format!("{:?}",error.kind())}),
-                    ));
-                    failure
-                })?
-                .into_parts();
-        (
-            Child::Terminal {
-                child: parts.child,
-                controller: Some(parts.controller),
-                link,
-            },
-            vec![Box::new(parts.output)],
-            Box::new(parts.input),
-        )
+    let start = Start {
+        spec,
+        program: &program,
+        cwd: &cwd,
+        launch: &launch,
+        observed_ms,
+    };
+    let Started {
+        child,
+        readers,
+        writer,
+    } = if spec.tty {
+        start.terminal()?
     } else {
-        let launched_program = match &launch {
-            ShellLaunch::Cmd { program, .. } | ShellLaunch::Exec { program, .. } => program,
-        };
-        let context = super::super::windows_diagnostics::Context::new(
-            Path::new(launched_program),
-            Some(&program),
-            &cwd,
-            observed_ms,
-            "pipes",
-        );
-        let mut job = ConfirmedJob::create_observed(&context)?;
-        if spec.environment.sandbox().is_some() {
-            job.observe_msys();
-        }
-        let mut command = Command::new(launched_program);
-        command
-            .current_dir(&cwd)
-            .env_clear()
-            .envs(spec.environment.iter())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        match &launch {
-            ShellLaunch::Cmd {
-                command: source, ..
-            } => {
-                command
-                    .args(["/D", "/S", "/C"])
-                    .raw_arg(format!("\"{}\"", source.to_string_lossy()));
-            }
-            ShellLaunch::Exec { arguments, .. } => {
-                command.args(arguments);
-            }
-        }
-        // Created suspended in the observed kill-on-close job before it
-        // resumes: ordinary descendants cannot start outside cleanup.
-        let mut child = job.spawn_tracked(&mut command, CreationFlags::NO_WINDOW, &context)?;
-        drop(context);
-        match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
-            (Some(stdin), Some(stdout), Some(stderr)) => (
-                Child::Pipes { child, job },
-                vec![Box::new(stdout), Box::new(stderr)],
-                Box::new(stdin),
-            ),
-            _ => {
-                let _kill = job.terminate(1);
-                return Err(SpawnFailure::uncertain(
-                    "terminal pipes were absent after spawn".into(),
-                ));
-            }
-        }
+        start.pipes()?
     };
     let mut spawned = Spawned {
         enforcement: if spec.environment.msys_executables().is_empty() {
@@ -434,6 +310,183 @@ pub(in super::super) fn spawn(
             })?;
     }
     Ok(spawned)
+}
+
+/// Prepare the sandbox helper for `launch` and replace `launch` with the
+/// helper's own invocation.
+fn sandbox_launch(
+    spec: &ExecSpec,
+    plan: &crate::dogfood::tools::sandbox::Plan,
+    cwd: &Path,
+    launch: &mut ShellLaunch,
+) -> Result<crate::dogfood::tools::sandbox::windows::Pending, SpawnFailure> {
+    use crate::dogfood::tools::sandbox::windows::{quote, Pending};
+    let line = match &*launch {
+        ShellLaunch::Cmd { program, command } => format!(
+            "{} /D /S /C \"{}\"",
+            quote(program)?,
+            command.to_str().ok_or("sandbox source is not Unicode")?
+        ),
+        ShellLaunch::Exec { program, arguments } => {
+            let mut line = quote(program)?;
+            for argument in arguments {
+                line.push(' ');
+                line.push_str(&quote(argument)?);
+            }
+            line
+        }
+    };
+    let pending = Pending::prepare(
+        plan,
+        line,
+        cwd.to_path_buf(),
+        &spec.environment,
+        spec.timeout_ms,
+    )?;
+    *launch = ShellLaunch::Exec {
+        program: std::env::current_exe()
+            .map_err(|e| format!("sandbox helper unavailable: {e}"))?
+            .into_os_string(),
+        arguments: pending.arguments().into(),
+    };
+    Ok(pending)
+}
+
+/// The authorized launch of one terminal, before its child exists.
+struct Start<'a> {
+    spec: &'a ExecSpec,
+    /// The requested shell's ordinary Win32 spelling.
+    program: &'a Path,
+    cwd: &'a Path,
+    launch: &'a ShellLaunch,
+    observed_ms: Option<u64>,
+}
+
+/// A started root with its I/O handles.
+struct Started {
+    child: Child,
+    readers: Vec<Box<dyn Read + Send>>,
+    writer: Box<dyn Write + Send>,
+}
+
+impl Start<'_> {
+    /// Start the terminal shim as the pseudoconsole root.
+    fn terminal(&self) -> Result<Started, SpawnFailure> {
+        // This executable is the pseudoconsole root in shim mode. It is
+        // resolved from the running image, never through PATH.
+        let shim = std::env::current_exe()
+            .map_err(|error| format!("terminal shim executable is unavailable: {error}"))?;
+        let context = super::super::windows_diagnostics::Context::new(
+            &shim,
+            Some(self.program),
+            self.cwd,
+            self.observed_ms,
+            "conpty-host",
+        );
+        let (pipe, link) =
+            windows_shim::Link::listen(self.observed_ms, context.concurrent(), &context)?;
+        let mut command = blocking::Command::new(&shim);
+        command
+            .current_dir(self.cwd)
+            .env_clear()
+            .args(windows_shim::arguments(&pipe, self.launch));
+        for (name, value) in self.spec.environment.iter() {
+            command.env(name, value);
+        }
+        // Select the OS implementation explicitly; never load an adjacent DLL.
+        let backend = ConPtyBackend::system()
+            .map_err(|error| format!("system ConPTY is unavailable: {error}"))?;
+        let options = SessionOptions::new()
+            .backend(backend)
+            .size(Size::try_new(100, 36).map_err(|error| error.to_string())?);
+        let capture = windows_spawn::diagnostics::Capture::new();
+        let parts = command
+                .spawn_with(options)
+                .map_err(|error| {
+                    let detail = match error.io_error() {
+                        Some(source) => format!("terminal spawn failed: {error}: {source}"),
+                        None => format!("terminal spawn failed: {error}"),
+                    };
+                    // Spawn includes post-creation watcher registration. The
+                    // public error cannot prove that no command effects ran.
+                    let mut failure = if error.kind() == conpty_oxide::ErrorKind::Spawn {
+                        SpawnFailure::uncertain(detail)
+                    } else {
+                        SpawnFailure::from(detail)
+                    };
+                    failure.diagnostic = Some(context.failure(
+                        capture.failure(),
+                        error.io_error().and_then(std::io::Error::raw_os_error),
+                        serde_json::json!({"owner":"conpty-oxide","policy":"kill_on_close","membership":"private", "console_state":if error.kind() == conpty_oxide::ErrorKind::CreateConsole { "setup_failed" } else { "created" }, "adapter_stage":format!("{:?}",error.kind())}),
+                    ));
+                    failure
+                })?
+                .into_parts();
+        Ok(Started {
+            child: Child::Terminal {
+                child: parts.child,
+                controller: Some(parts.controller),
+                link,
+            },
+            readers: vec![Box::new(parts.output)],
+            writer: Box::new(parts.input),
+        })
+    }
+
+    /// Start the command with pipes inside an observed cleanup job.
+    fn pipes(&self) -> Result<Started, SpawnFailure> {
+        let launched_program = match self.launch {
+            ShellLaunch::Cmd { program, .. } | ShellLaunch::Exec { program, .. } => program,
+        };
+        let context = super::super::windows_diagnostics::Context::new(
+            Path::new(launched_program),
+            Some(self.program),
+            self.cwd,
+            self.observed_ms,
+            "pipes",
+        );
+        let mut job = ConfirmedJob::create_observed(&context)?;
+        if self.spec.environment.sandbox().is_some() {
+            job.observe_msys();
+        }
+        let mut command = Command::new(launched_program);
+        command
+            .current_dir(self.cwd)
+            .env_clear()
+            .envs(self.spec.environment.iter())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        match self.launch {
+            ShellLaunch::Cmd {
+                command: source, ..
+            } => {
+                command
+                    .args(["/D", "/S", "/C"])
+                    .raw_arg(format!("\"{}\"", source.to_string_lossy()));
+            }
+            ShellLaunch::Exec { arguments, .. } => {
+                command.args(arguments);
+            }
+        }
+        // Created suspended in the observed kill-on-close job before it
+        // resumes: ordinary descendants cannot start outside cleanup.
+        let mut child = job.spawn_tracked(&mut command, CreationFlags::NO_WINDOW, &context)?;
+        drop(context);
+        match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
+            (Some(stdin), Some(stdout), Some(stderr)) => Ok(Started {
+                child: Child::Pipes { child, job },
+                readers: vec![Box::new(stdout), Box::new(stderr)],
+                writer: Box::new(stdin),
+            }),
+            _ => {
+                let _kill = job.terminate(1);
+                Err(SpawnFailure::uncertain(
+                    "terminal pipes were absent after spawn".into(),
+                ))
+            }
+        }
+    }
 }
 
 // Both cmd cwd and .NET Framework PowerShell executable paths need ordinary

@@ -29,8 +29,43 @@ impl SignInLockAuthority for Paused {
     }
 }
 
+/// Spawn the paused worker for `operation`: startup preparation, a rejected
+/// token recovery, or a current-credential read.
+fn spawn_paused_worker(
+    operation: &'static str,
+    profile: &Path,
+    records: &Connections,
+    issuer: &Issuer,
+    wrap: impl FnOnce(Arc<dyn SignInLockAuthority>) -> Arc<dyn SignInLockAuthority>,
+) -> TestResult<tokio::task::JoinHandle<Result<(), CredentialRenewalRefusal>>> {
+    if operation == "startup" {
+        let config = grapt_platform::PublishedConfig::load(profile)?;
+        let (grant, files) = config.chatgpt_sign_ins().next().ok_or("startup grant")?;
+        let mut session = crate::compose::renewal::open_session_with(profile, grant, files, wrap)?;
+        let client = client(Some(Duration::from_secs(30)))?;
+        let endpoint = issuer.base.clone();
+        return Ok(tokio::spawn(async move {
+            session
+                .prepare_startup(&client, &endpoint, &Fixed)
+                .await
+                .map(|_| ())
+                .map_err(|_| CredentialRenewalRefusal::Unavailable)
+        }));
+    }
+    let held = prepare_with(profile, records, issuer, wrap)?;
+    Ok(tokio::spawn(async move {
+        if operation == "recover" {
+            held.owner
+                .recover(CredentialRevision::new(0))
+                .await
+                .map(|_| ())
+        } else {
+            held.owner.current().await.map(|_| ())
+        }
+    }))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn paused_current_and_recovery_refuse_disconnect_without_recreating_locks() -> TestResult {
     for (completed_cleanup, operation) in [
         (false, "current"),
@@ -40,20 +75,12 @@ async fn paused_current_and_recovery_refuse_disconnect_without_recreating_locks(
         (false, "startup"),
         (true, "startup"),
     ] {
-        let profile = Profile(std::env::temp_dir().join(format!(
-            "grapt-disconnect-race-{}-{completed_cleanup}-{operation}",
-            std::process::id()
-        )));
-        std::fs::create_dir(&profile.0)?;
-        grapt_login::profile_security::protect_directory(&profile.0)?;
-        grapt_login::profile_security::isolate_test_keystore()?;
-        std::fs::write(
-            profile.0.join("grapt.jsonc"),
-            br#"{"store":{"authority":"open-ready"},"product":{"build":"disconnect-race"}}"#,
-        )?;
-        std::fs::write(
-            profile.0.join("model-catalog.json"),
-            grapt_connections::catalog::BUNDLED,
+        let profile = oauth_profile(
+            format!(
+                "grapt-disconnect-race-{}-{completed_cleanup}-{operation}",
+                std::process::id()
+            ),
+            "disconnect-race",
         )?;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let api = format!("http://{}", listener.local_addr()?);
@@ -62,15 +89,7 @@ async fn paused_current_and_recovery_refuse_disconnect_without_recreating_locks(
             ApiDestination::parse(&api)?,
             OAuthRefreshDestination::parse(&issuer.base)?,
         );
-        let records = proposed(
-            Connections {
-                connections: Vec::new(),
-                default_model: None,
-            },
-            &binding,
-            &api,
-            1,
-        )?;
+        let records = proposed(no_connections(), &binding, &api, 1)?;
         let _installed = install(
             &profile.0,
             &records,
@@ -90,38 +109,9 @@ async fn paused_current_and_recovery_refuse_disconnect_without_recreating_locks(
                 once: AtomicBool::new(false),
             })
         };
-        let worker = if operation == "startup" {
-            let config = grapt_platform::PublishedConfig::load(&profile.0)?;
-            let (grant, files) = config.chatgpt_sign_ins().next().ok_or("startup grant")?;
-            let mut session =
-                crate::compose::renewal::open_session_with(&profile.0, grant, files, wrap)?;
-            let client = client(Some(Duration::from_secs(30)))?;
-            let endpoint = issuer.base.clone();
-            tokio::spawn(async move {
-                session
-                    .prepare_startup(&client, &endpoint, &Fixed)
-                    .await
-                    .map(|_| ())
-                    .map_err(|_| CredentialRenewalRefusal::Unavailable)
-            })
-        } else {
-            let held = prepare_with(&profile.0, &records, &issuer, wrap)?;
-            tokio::spawn(async move {
-                if operation == "recover" {
-                    held.owner
-                        .recover(CredentialRevision::new(0))
-                        .await
-                        .map(|_| ())
-                } else {
-                    held.owner.current().await.map(|_| ())
-                }
-            })
-        };
+        let worker = spawn_paused_worker(operation, &profile.0, &records, &issuer, wrap)?;
         tokio::time::timeout(Duration::from_secs(15), entered.notified()).await?;
-        let removed = Connections {
-            connections: Vec::new(),
-            default_model: None,
-        };
+        let removed = no_connections();
         if completed_cleanup {
             Store::open(&profile.0)?.remove_with(
                 &records.connections[0].id,
@@ -159,15 +149,7 @@ async fn paused_current_and_recovery_refuse_disconnect_without_recreating_locks(
                 || Ok(()),
             )?;
         }
-        for slot in ["a", "b"] {
-            assert!(
-                !profile
-                    .0
-                    .join(format!("connect-oauth-generation-{slot}.oauth.json.lock"))
-                    .exists(),
-                "paused worker recreated a retired lock"
-            );
-        }
+        assert_no_retired_locks(&profile.0, "paused worker recreated a retired lock");
         assert_eq!(Store::read_snapshot(&profile.0)?, Some(removed));
     }
     Ok(())

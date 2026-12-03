@@ -106,7 +106,6 @@ pub(crate) fn open_mode(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn opener(
     targets: &ProviderTargetAuthority,
     target: &ResolvedModelTarget,
@@ -131,106 +130,19 @@ fn opener(
         family,
         credential.placement(),
     );
-    // A fixed capability has no sign-in lock, refresh task or profile writer.
-    // Expiry/rejection is a provider refusal, never an implicit persistent renewal.
-    let (credential, owner) = if ephemeral || credential.is_vaulted_api_key() {
-        (
-            credential
-                .resolve(request)
-                .map_err(|error| failure(error.to_string()))?,
-            None,
-        )
-    } else {
-        let (credential, reloadable) = credential
-            .into_refreshable(request)
-            .map_err(|error| failure(error.to_string()))?;
-        let owner = super::credentials::LiveCredentials::open(reloadable, family, clock)
-            .map_err(failure)?;
-        (credential, Some(owner))
-    };
+    let (credential, owner) = custody(credential, request, family, clock, ephemeral)?;
     let deadlines = CodexDeadlines::new(limits.connect, limits.response_head)
         .map_err(|error| failure(error.to_string()))?;
-    let budget = CodexLimits::new(limits.active_attempts);
-    let result = match endpoint {
-        LiveEndpoint::Production(endpoint) => {
-            let configured = match targets.endpoint_for(target.provider()) {
-                Some(base) => endpoint.clone().with_configured_profile(base),
-                None => endpoint.clone(),
-            };
-            let configured = match targets.cloudflare_for(target.provider()) {
-                Some(scope) => configured.with_cloudflare(scope.clone()),
-                None => configured,
-            };
-            AttemptOpener::route(
-                family,
-                deadlines,
-                budget,
-                configured.with_messages_auth(targets.messages_auth_for(target.provider())),
-                target.route().clone(),
-                concat!("grapt-product/", env!("CARGO_PKG_VERSION")),
-                credential,
-            )
-        }
-        #[cfg(feature = "loopback-provider-testkit")]
-        LiveEndpoint::Loopback(base) if targets.cloudflare_for(target.provider()).is_some() => {
-            let scope = targets
-                .cloudflare_for(target.provider())
-                .ok_or_else(|| failure("Cloudflare scope is absent".into()))?;
-            let fixture = grapt_login::key::cloudflare::fixture_base(scope, base.as_str())
-                .map_err(|_| failure("invalid Cloudflare fixture origin".into()))?;
-            AttemptOpener::route(
-                family,
-                deadlines,
-                budget,
-                grapt_provider::EndpointConfig::new()
-                    .with_attempt_override(fixture)
-                    .with_cloudflare(scope.clone()),
-                target.route().clone(),
-                "grapt-loopback",
-                credential,
-            )
-        }
-        #[cfg(feature = "loopback-provider-testkit")]
-        LiveEndpoint::Loopback(base)
-            if targets.messages_auth_for(target.provider())
-                == grapt_provider::MessagesAuthMode::Bearer =>
-        {
-            AttemptOpener::route(
-                family,
-                deadlines,
-                budget,
-                grapt_provider::EndpointConfig::new()
-                    .with_attempt_override(base.as_str())
-                    .with_messages_auth(grapt_provider::MessagesAuthMode::Bearer),
-                target.route().clone(),
-                "grapt-loopback",
-                credential,
-            )
-        }
-        #[cfg(feature = "loopback-provider-testkit")]
-        LiveEndpoint::Loopback(base) => AttemptOpener::loopback_testkit(
-            family,
-            deadlines,
-            budget,
-            base.clone(),
-            target.route().clone(),
-            credential,
-        ),
+    let route = OpenerRoute {
+        targets,
+        target,
+        family,
+        deadlines,
+        budget: CodexLimits::new(limits.active_attempts),
     };
-    result
-        .and_then(|opener| {
-            if family == grapt_provider::ProtocolFamily::WatsonxChat {
-                let project = targets
-                    .watsonx_project_for(target.provider())
-                    .cloned()
-                    .ok_or(grapt_provider::AttemptOpenRefusal::Route(
-                        grapt_provider::RouteConfigError::WatsonxProjectRequired,
-                    ))?;
-                opener.with_watsonx_project(project)
-            } else {
-                Ok(opener)
-            }
-        })
+    route
+        .open(endpoint, credential)?
+        .and_then(|opener| with_watsonx_project(opener, targets, target, family))
         .map(|opener| {
             let opener = opener
                 .with_compatible_protocol(compatible_protocol)
@@ -243,6 +155,151 @@ fn opener(
             }
         })
         .map_err(|error| failure(error.to_string()))
+}
+
+/// Resolve the opener credential and, for a renewable account, its live owner.
+fn custody(
+    credential: CredentialAuthority,
+    request: CredentialResolutionRequest<'_>,
+    family: grapt_provider::ProtocolFamily,
+    clock: Arc<dyn ClockAuthority + Send + Sync>,
+    ephemeral: bool,
+) -> Result<
+    (
+        grapt_provider::OpenerCredential,
+        Option<Arc<dyn grapt_provider::CredentialOwner>>,
+    ),
+    ExecutionRefusal,
+> {
+    let failure = |error: String| ExecutionRefusal::Compose(error);
+    // A fixed capability has no sign-in lock, refresh task or profile writer.
+    // Expiry/rejection is a provider refusal, never an implicit persistent renewal.
+    if ephemeral || credential.is_vaulted_api_key() {
+        let credential = credential
+            .resolve(request)
+            .map_err(|error| failure(error.to_string()))?;
+        return Ok((credential, None));
+    }
+    let (credential, reloadable) = credential
+        .into_refreshable(request)
+        .map_err(|error| failure(error.to_string()))?;
+    let owner =
+        super::credentials::LiveCredentials::open(reloadable, family, clock).map_err(failure)?;
+    Ok((credential, Some(owner)))
+}
+
+/// The resolved target an opener is routed for, independent of its credential.
+struct OpenerRoute<'a> {
+    targets: &'a ProviderTargetAuthority,
+    target: &'a ResolvedModelTarget,
+    family: grapt_provider::ProtocolFamily,
+    deadlines: CodexDeadlines,
+    budget: CodexLimits,
+}
+
+impl OpenerRoute<'_> {
+    /// Route the opener to the production endpoint or, in testkit builds, a
+    /// loopback fixture. The outer error is a composition refusal; the inner
+    /// one is the provider's own route refusal.
+    fn open(
+        self,
+        endpoint: &LiveEndpoint,
+        credential: grapt_provider::OpenerCredential,
+    ) -> Result<Result<AttemptOpener, grapt_provider::AttemptOpenRefusal>, ExecutionRefusal> {
+        let Self {
+            targets,
+            target,
+            family,
+            deadlines,
+            budget,
+        } = self;
+        Ok(match endpoint {
+            LiveEndpoint::Production(endpoint) => {
+                let configured = match targets.endpoint_for(target.provider()) {
+                    Some(base) => endpoint.clone().with_configured_profile(base),
+                    None => endpoint.clone(),
+                };
+                let configured = match targets.cloudflare_for(target.provider()) {
+                    Some(scope) => configured.with_cloudflare(scope.clone()),
+                    None => configured,
+                };
+                AttemptOpener::route(
+                    family,
+                    deadlines,
+                    budget,
+                    configured.with_messages_auth(targets.messages_auth_for(target.provider())),
+                    target.route().clone(),
+                    concat!("grapt-product/", env!("CARGO_PKG_VERSION")),
+                    credential,
+                )
+            }
+            #[cfg(feature = "loopback-provider-testkit")]
+            LiveEndpoint::Loopback(base) if targets.cloudflare_for(target.provider()).is_some() => {
+                let failure = |error: String| ExecutionRefusal::Compose(error);
+                let scope = targets
+                    .cloudflare_for(target.provider())
+                    .ok_or_else(|| failure("Cloudflare scope is absent".into()))?;
+                let fixture = grapt_login::key::cloudflare::fixture_base(scope, base.as_str())
+                    .map_err(|_| failure("invalid Cloudflare fixture origin".into()))?;
+                AttemptOpener::route(
+                    family,
+                    deadlines,
+                    budget,
+                    grapt_provider::EndpointConfig::new()
+                        .with_attempt_override(fixture)
+                        .with_cloudflare(scope.clone()),
+                    target.route().clone(),
+                    "grapt-loopback",
+                    credential,
+                )
+            }
+            #[cfg(feature = "loopback-provider-testkit")]
+            LiveEndpoint::Loopback(base)
+                if targets.messages_auth_for(target.provider())
+                    == grapt_provider::MessagesAuthMode::Bearer =>
+            {
+                AttemptOpener::route(
+                    family,
+                    deadlines,
+                    budget,
+                    grapt_provider::EndpointConfig::new()
+                        .with_attempt_override(base.as_str())
+                        .with_messages_auth(grapt_provider::MessagesAuthMode::Bearer),
+                    target.route().clone(),
+                    "grapt-loopback",
+                    credential,
+                )
+            }
+            #[cfg(feature = "loopback-provider-testkit")]
+            LiveEndpoint::Loopback(base) => AttemptOpener::loopback_testkit(
+                family,
+                deadlines,
+                budget,
+                base.clone(),
+                target.route().clone(),
+                credential,
+            ),
+        })
+    }
+}
+
+/// A watsonx opener needs its configured project; every other family passes through.
+fn with_watsonx_project(
+    opener: AttemptOpener,
+    targets: &ProviderTargetAuthority,
+    target: &ResolvedModelTarget,
+    family: grapt_provider::ProtocolFamily,
+) -> Result<AttemptOpener, grapt_provider::AttemptOpenRefusal> {
+    if family != grapt_provider::ProtocolFamily::WatsonxChat {
+        return Ok(opener);
+    }
+    let project = targets
+        .watsonx_project_for(target.provider())
+        .cloned()
+        .ok_or(grapt_provider::AttemptOpenRefusal::Route(
+            grapt_provider::RouteConfigError::WatsonxProjectRequired,
+        ))?;
+    opener.with_watsonx_project(project)
 }
 
 impl LiveLocation {
