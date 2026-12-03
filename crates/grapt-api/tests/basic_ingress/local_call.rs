@@ -1,0 +1,226 @@
+//! In-process requests through `call_local`: no socket, and the same
+//! credential ingress, body bound and routes as the host, `/api/event`
+//! positions and resume included.
+use super::*;
+use core::pin::Pin;
+use std::future::poll_fn;
+
+use axum::body::Bytes;
+use axum::http::{Request, Response};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use grapt_api::u3a::{
+    register_claude_plugin_route, ApplicationFuture, BoundedString, ClaudePluginApplicationPort,
+    ClaudePluginRequestDto, ClaudePluginResponseDto, InvalidRequestErrorDto,
+    ProjectCurrentLocationQueryDto, ServerConnectedEvent,
+};
+use grapt_api::{
+    register_dogfood_event_route, DogfoodEvent, DogfoodEventHub, LocalBody, SealedPrincipal,
+    SseLimits, WireId,
+};
+use hyper::body::Body as _;
+
+const VALID: &str = "Basic YWxwaGE6emVwaHly";
+
+fn body_bound() -> grapt_api::MaxRequestBodyBytes {
+    admitted(grapt_api::MaxRequestBodyBytes::try_new(64), "body bound")
+}
+
+fn request(method: &str, uri: &str, authorization: Option<&str>, body: &[u8]) -> Request<Bytes> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(value) = authorization {
+        builder = builder.header("authorization", value);
+    }
+    admitted(builder.body(Bytes::copy_from_slice(body)), "request")
+}
+
+async fn frame(body: &mut LocalBody) -> Option<String> {
+    let next = poll_fn(|context| Pin::new(&mut *body).poll_frame(context));
+    match tokio::time::timeout(Duration::from_secs(5), next).await {
+        Ok(Some(Ok(frame))) => frame
+            .into_data()
+            .ok()
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
+        Ok(Some(Err(error))) => panic!("the local body failed: {error}"),
+        Ok(None) => None,
+        Err(_) => panic!("no frame arrived within the bound"),
+    }
+}
+
+async fn text(response: Response<LocalBody>) -> String {
+    let mut body = response.into_body();
+    let mut text = String::new();
+    while let Some(frame) = frame(&mut body).await {
+        text.push_str(&frame);
+    }
+    text
+}
+
+fn echo_service() -> AuthenticatedApiService {
+    let mut builder = ApiRouterBuilder::new(admitted(MaxRouterModules::try_new(4), "modules"));
+    admitted(
+        builder.register(
+            RouteMethod::Post,
+            admitted(RoutePath::try_new("/echo"), "route path"),
+            |body: Bytes| async move { body },
+        ),
+        "route registration",
+    );
+    AuthenticatedApiService::new(builder.seal(), Arc::new(boundary()), body_bound())
+}
+
+#[tokio::test]
+async fn a_local_request_reaches_its_route_only_with_a_valid_credential() {
+    let limits = limits_with(64, 8192, Duration::from_secs(5));
+    let accepted = accepting_service(&limits)
+        .call_local(request("GET", "/witness", Some(VALID), b""))
+        .await;
+    assert_eq!(accepted.status(), 200);
+    assert_eq!(text(accepted).await, "authenticated");
+    // The refusing route panics if invoked, so a 401 here also proves the
+    // route never ran.
+    let refusing = refusing_service(&limits);
+    for authorization in [None, Some("Basic YWxwaGE6d3Jvbmc="), Some("Bearer token")] {
+        let response = refusing
+            .call_local(request("GET", "/witness", authorization, b""))
+            .await;
+        assert_eq!(response.status(), 401, "{authorization:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_local_body_round_trips_and_keeps_the_body_bound() {
+    let service = echo_service();
+    let json = br#"{"text":"hello","n":1}"#;
+    let echoed = service
+        .call_local(request("POST", "/echo", Some(VALID), json))
+        .await;
+    assert_eq!(echoed.status(), 200);
+    assert_eq!(text(echoed).await.as_bytes(), json);
+    let oversized = service
+        .call_local(request("POST", "/echo", Some(VALID), &[b'x'; 65]))
+        .await;
+    assert_eq!(oversized.status(), 413);
+}
+
+/// Counts installs: the plugin route serves only callers on this machine.
+#[derive(Debug, Default)]
+struct Installer(AtomicUsize);
+
+impl ClaudePluginApplicationPort for Installer {
+    fn install(
+        &self,
+        _: SealedPrincipal,
+        _: ProjectCurrentLocationQueryDto,
+        _: ClaudePluginRequestDto,
+    ) -> ApplicationFuture<ClaudePluginResponseDto, InvalidRequestErrorDto> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Ok(ClaudePluginResponseDto {
+                message: admitted(BoundedString::try_new("installed"), "message"),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_local_caller_reaches_routes_reserved_for_this_machine() {
+    let installer = Arc::new(Installer::default());
+    let mut builder = ApiRouterBuilder::new(admitted(MaxRouterModules::try_new(4), "modules"));
+    admitted(
+        register_claude_plugin_route(&mut builder, installer.clone()),
+        "plugin route",
+    );
+    let service = AuthenticatedApiService::new(builder.seal(), Arc::new(boundary()), body_bound());
+    let install = br#"{"action":"install","plugin":"review@team"}"#;
+    let refused = service
+        .call_local(request("POST", "/api/plugin/claude", None, install))
+        .await;
+    assert_eq!(refused.status(), 401);
+    let installed = service
+        .call_local(request("POST", "/api/plugin/claude", Some(VALID), install))
+        .await;
+    assert_eq!(installed.status(), 200);
+    assert_eq!(installer.0.load(Ordering::SeqCst), 1);
+}
+
+fn event(id: &str) -> DogfoodEvent {
+    let id = WireId::parse(id.to_owned()).unwrap_or_else(|| panic!("event id {id}"));
+    DogfoodEvent::ServerConnected(ServerConnectedEvent::new(id))
+}
+
+fn event_service() -> (AuthenticatedApiService, Arc<DogfoodEventHub>) {
+    let limits = admitted(SseLimits::production(), "SSE limits");
+    let hello = WireId::parse("evt_local_hello".to_owned()).unwrap_or_else(|| panic!("hello id"));
+    let hub = Arc::new(admitted(
+        DogfoodEventHub::try_new(limits, ServerConnectedEvent::new(hello)),
+        "event hub",
+    ));
+    let mut builder = ApiRouterBuilder::new(admitted(MaxRouterModules::try_new(4), "modules"));
+    admitted(
+        register_dogfood_event_route(&mut builder, Arc::clone(&hub)),
+        "event route",
+    );
+    let service = AuthenticatedApiService::new(builder.seal(), Arc::new(boundary()), body_bound());
+    (service, hub)
+}
+
+/// Frames until one carries `marker`, returned with the frames before it.
+async fn until(body: &mut LocalBody, marker: &str) -> Vec<String> {
+    let mut seen = Vec::new();
+    while let Some(frame) = frame(body).await {
+        let found = frame.contains(marker);
+        seen.push(frame);
+        if found {
+            return seen;
+        }
+    }
+    panic!("the stream ended before {marker}: {seen:?}")
+}
+
+#[tokio::test]
+async fn the_local_event_stream_positions_and_resumes_like_the_wire() {
+    let (service, hub) = event_service();
+    let refused = service
+        .call_local(request("GET", "/api/event?positions=1", None, b""))
+        .await;
+    assert_eq!(refused.status(), 401);
+
+    let live = service
+        .call_local(request("GET", "/api/event?positions=1", Some(VALID), b""))
+        .await;
+    assert_eq!(live.status(), 200);
+    assert_eq!(
+        live.headers()
+            .get("content-type")
+            .map(|value| value.as_bytes()),
+        Some(b"text/event-stream".as_slice())
+    );
+    let mut live = live.into_body();
+    until(&mut live, "evt_local_hello").await;
+    admitted(hub.publish(&event("evt_local_first")), "first publish");
+    admitted(hub.publish(&event("evt_local_second")), "second publish");
+    let first = until(&mut live, "evt_local_first").await;
+    let first = first.last().map(String::as_str).unwrap_or_default();
+    let position = first
+        .strip_prefix("id: ")
+        .and_then(|rest| rest.split('\n').next())
+        .unwrap_or_else(|| panic!("a positions frame carries its id: {first:?}"));
+    until(&mut live, "evt_local_second").await;
+
+    // Resuming after the first event replays exactly what followed it.
+    let mut resumed = request("GET", "/api/event?positions=1", Some(VALID), b"");
+    resumed.headers_mut().insert(
+        "last-event-id",
+        admitted(position.parse(), "resume position"),
+    );
+    let resumed = service.call_local(resumed).await;
+    assert_eq!(resumed.status(), 200);
+    let replayed = until(&mut resumed.into_body(), "evt_local_second").await;
+    assert!(
+        replayed
+            .iter()
+            .all(|frame| !frame.contains("evt_local_first")),
+        "the resume replayed the event it resumed after: {replayed:?}"
+    );
+}

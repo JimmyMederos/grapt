@@ -123,7 +123,9 @@ pub use host::{
     AcceptFailure, ApiHostExit, ApiHostReady, ConnectionFailureClass, HostFailureCause,
     HostFailureStage, PreparedApiHost, RootLoss, RunningApiHost,
 };
-pub use http1::{AuthenticatedApiService, SealedPrincipal, SEAT_CREDENTIAL_HEADER};
+pub use http1::{
+    AuthenticatedApiService, LocalBody, LocalBodyError, SealedPrincipal, SEAT_CREDENTIAL_HEADER,
+};
 pub use limits::{
     ApiHostConfigError, ApiHostLimits, HeaderReadAllowance, MaxConnections, MaxHeaders,
     MaxInflightRequests, MaxInflightStreams, MaxRequestBodyBytes, MaxRequestHeadBytes,

@@ -53,7 +53,7 @@ async fn handle(
     if !request
         .extensions()
         .get::<crate::admission::TransportPeer>()
-        .is_some_and(|peer| peer.is_loopback())
+        .is_some_and(|peer| peer.is_local())
     {
         return StatusCode::FORBIDDEN.into_response();
     }
