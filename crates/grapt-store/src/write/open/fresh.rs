@@ -30,10 +30,12 @@ pub(crate) enum FreshOpenError {
 
 impl EventStore {
     /// Crate-private: only the owned initializer passes a retained create_new
-    /// handle. Existing files never enter this no-backup transaction.
+    /// handle. Existing files never enter this no-backup transaction. The
+    /// store keeps that handle, so no other descriptor for the file is
+    /// closed while SQLite holds it.
     pub(crate) fn open_created_with_authorities(
         path: &Path,
-        handle: &DatabaseFileHandle,
+        handle: DatabaseFileHandle,
         engine_version: &str,
         clock: &dyn ClockAuthority,
         ids: &dyn IdAuthority,
@@ -119,9 +121,7 @@ impl EventStore {
         // the admitted, committed store switches to the live WAL policy.
         journal::configure(&conn)?;
         let mut store = Self::guarded(conn, ids)?;
-        store.file = crate::write::FileBinding::Bound(
-            handle.try_clone().map_err(ExistingOpenError::Identity)?,
-        );
+        store.file = crate::write::FileBinding::Bound(handle);
         Ok(store)
     }
 }

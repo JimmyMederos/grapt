@@ -85,9 +85,12 @@ impl EventStore {
         Ok(store)
     }
 
+    /// Open the existing file `expected` holds. The store keeps that very
+    /// handle: closing any other descriptor for the file once SQLite has it
+    /// open would drop the POSIX locks SQLite holds on it in this process.
     pub(crate) fn open_existing_with_ids(
         path: &Path,
-        expected: &crate::migration_engine::authority::DatabaseFileHandle,
+        expected: crate::migration_engine::authority::DatabaseFileHandle,
         engine_version: &str,
         ids: &dyn IdAuthority,
     ) -> Result<Self, ExistingOpenError> {
@@ -100,8 +103,7 @@ impl EventStore {
         let mut store = Self::open_prepared(conn, engine_version, ids)?;
         expected.revalidate().map_err(ExistingOpenError::Identity)?;
         Self::require_file_identity(path, expected.identity())?;
-        store.file =
-            super::FileBinding::Bound(expected.try_clone().map_err(ExistingOpenError::Identity)?);
+        store.file = super::FileBinding::Bound(expected);
         Ok(store)
     }
 
@@ -240,17 +242,27 @@ fn retained_file(
     use crate::migration_engine::authority::database_file_handle;
     match database_file_handle(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true).write(true).create_new(true);
+            #[cfg(windows)]
             {
-                Ok(created) => drop(created),
-                // Another opener created it first; hold theirs.
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(cannot_open(path, &error)),
+                use std::os::windows::fs::OpenOptionsExt as _;
+                // The share mode every retained database handle keeps.
+                options.share_mode(0x0000_0001 | 0x0000_0002);
             }
-            database_file_handle(path).map_err(|error| cannot_open(path, &error))
+            // The created descriptor is the one held: closing it to reopen
+            // could drop a lock another connection took in between.
+            match options.open(path) {
+                Ok(created) => {
+                    crate::migration_engine::authority::DatabaseFileHandle::from_file(created)
+                        .map_err(|error| cannot_open(path, &error))
+                }
+                // Another opener created it first; hold theirs.
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    database_file_handle(path).map_err(|error| cannot_open(path, &error))
+                }
+                Err(error) => Err(cannot_open(path, &error)),
+            }
         }
         held => held.map_err(|error| cannot_open(path, &error)),
     }

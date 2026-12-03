@@ -14,14 +14,15 @@
 //! because SQLite must create sidecars during open. Existing owned-open checks
 //! still apply at later write boundaries.
 //!
-//! At most 128 handles are retained, every kqueue call is nonblocking, and RAII
+//! At most 127 ancestor handles are opened (the database is watched through the
+//! caller's retained descriptor), every kqueue call is nonblocking, and RAII
 //! releases the queue and handles on success and on every error path.
 use super::*;
 use nix::fcntl::{fcntl, FcntlArg, OFlag};
 use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt};
 
 const MAX_ANCESTORS: usize = 128;
 const CHANGED: &str = "database binding changed during SQLite open";
@@ -30,7 +31,10 @@ const CHANGED: &str = "database binding changed during SQLite open";
 pub(super) struct SqliteBinding {
     target: PathBuf,
     queue: Kqueue,
-    watched: Vec<(PathBuf, same_file::Handle)>,
+    /// Every real ancestor directory of `target`, root first. The database
+    /// itself is watched through the caller's retained descriptor: a second
+    /// descriptor for it would drop this process's POSIX locks when closed.
+    ancestors: Vec<(PathBuf, same_file::Handle)>,
 }
 
 impl SqliteBinding {
@@ -40,10 +44,11 @@ impl SqliteBinding {
         let target = target.canonicalize()?;
         let mut paths: Vec<_> = target
             .ancestors()
-            .take(MAX_ANCESTORS + 1)
+            .skip(1)
+            .take(MAX_ANCESTORS)
             .map(Path::to_path_buf)
             .collect();
-        if paths.len() > MAX_ANCESTORS {
+        if paths.len() >= MAX_ANCESTORS {
             return Err(io::Error::other("database path exceeds its ancestor bound"));
         }
         paths.reverse();
@@ -51,7 +56,7 @@ impl SqliteBinding {
         let mut binding = Self {
             target,
             queue,
-            watched: Vec::with_capacity(paths.len()),
+            ancestors: Vec::with_capacity(paths.len()),
         };
         // Root to leaf: retain every ancestor before opening its descendant.
         // A replacement during registration is caught either by its pending
@@ -62,46 +67,48 @@ impl SqliteBinding {
                 .custom_flags(nix::libc::O_EVTONLY | (OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC).bits())
                 .open(&path)?;
             let held = same_file::Handle::from_file(file)?;
-            let change = KEvent::new(
-                held.as_file().as_raw_fd() as usize,
-                EventFilter::EVFILT_VNODE,
-                // Without EV_CLEAR, a change remains pending for this lease.
-                EvFlags::EV_ADD | EvFlags::EV_ENABLE,
-                FilterFlag::NOTE_RENAME
-                    | FilterFlag::NOTE_DELETE
-                    | FilterFlag::NOTE_REVOKE
-                    | if path == binding.target {
-                        FilterFlag::NOTE_LINK
-                    } else {
-                        FilterFlag::empty()
-                    },
-                0,
-                0,
-            );
-            binding.queue.kevent(&[change], &mut [], Some(zero()))?;
-            binding.watched.push((path, held));
+            binding.watch(held.as_file().as_raw_fd(), FilterFlag::empty())?;
+            binding.ancestors.push((path, held));
         }
+        binding.watch(expected.0.as_file().as_raw_fd(), FilterFlag::NOTE_LINK)?;
         binding.validate(expected)?;
         Ok(binding)
+    }
+
+    /// Watch `descriptor` for replacement. The queue never owns it: closing
+    /// the queue removes the watch and leaves the descriptor open.
+    fn watch(&self, descriptor: std::os::fd::RawFd, extra: FilterFlag) -> io::Result<()> {
+        let change = KEvent::new(
+            descriptor as usize,
+            EventFilter::EVFILT_VNODE,
+            // Without EV_CLEAR, a change remains pending for this lease.
+            EvFlags::EV_ADD | EvFlags::EV_ENABLE,
+            FilterFlag::NOTE_RENAME | FilterFlag::NOTE_DELETE | FilterFlag::NOTE_REVOKE | extra,
+            0,
+            0,
+        );
+        self.queue.kevent(&[change], &mut [], Some(zero()))?;
+        Ok(())
     }
 
     pub(super) fn target(&self) -> &Path {
         &self.target
     }
 
+    /// Every watched path still names what is held, compared by `stat` so no
+    /// descriptor is opened for the database SQLite has just opened.
     pub(super) fn validate(&self, expected: &DatabaseFileIdentity) -> io::Result<()> {
         self.unchanged()?;
-        for (path, held) in &self.watched {
-            if same_file::Handle::from_path(path)? != *held {
+        let held = self
+            .ancestors
+            .iter()
+            .map(|(path, held)| (path.as_path(), held))
+            .chain([(self.target.as_path(), &expected.0)]);
+        for (path, held) in held {
+            let named = std::fs::metadata(path)?;
+            if (named.dev(), named.ino()) != (held.dev(), held.ino()) {
                 return Err(io::Error::other(CHANGED));
             }
-        }
-        if self
-            .watched
-            .last()
-            .is_none_or(|(_, held)| *held != expected.0)
-        {
-            return Err(io::Error::other(CHANGED));
         }
         self.unchanged()
     }

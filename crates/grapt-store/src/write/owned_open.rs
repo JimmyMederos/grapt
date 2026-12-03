@@ -1,7 +1,7 @@
 use super::{EventStore, ExistingOpenError, WriteError};
 use crate::migration_engine::authority::{
     apply_authorized_with_clock, preflight_bounded_observed, preflight_metadata_observed,
-    preflight_observed, DatabaseFileHandle,
+    preflight_metadata_unheld, preflight_observed, DatabaseFileHandle,
 };
 use crate::migration_engine::preflight::{preflight_read_only, MigrationPlan, StoreReadiness};
 use crate::owned_open::{OwnedOpenAuthority, OwnedOpenError, OwnedOpenReceipt};
@@ -165,7 +165,7 @@ impl EventStore {
         let store_path = StorePath::resolve(path)?;
         let handle = crate::migration_engine::authority::database_file_handle(&store_path.real)
             .map_err(OwnedOpenError::FileIdentity)?;
-        recover_hot_journal_and_open(&store_path, &handle, engine_version, ids, Some(operations))
+        recover_hot_journal_and_open(&store_path, handle, engine_version, ids, Some(operations))
     }
 }
 
@@ -199,7 +199,7 @@ fn open_owned_with_driver(
         StoreReadiness::Slow => match authority {
             OwnedOpenAuthority::OpenReady => {
                 let handle = require_handle(observation.handle)?;
-                let store = open_existing(&store_path, &handle, engine_version, ids)?;
+                let store = open_existing(&store_path, handle, engine_version, ids)?;
                 Ok(OwnedEventStore {
                     store,
                     receipt: OwnedOpenReceipt::OpenedReady,
@@ -210,7 +210,7 @@ fn open_owned_with_driver(
         StoreReadiness::Ready => match authority {
             OwnedOpenAuthority::OpenReady => {
                 let handle = require_handle(observation.handle)?;
-                let store = open_existing(&store_path, &handle, engine_version, ids)?;
+                let store = open_existing(&store_path, handle, engine_version, ids)?;
                 Ok(OwnedEventStore {
                     store,
                     receipt: OwnedOpenReceipt::OpenedReady,
@@ -221,7 +221,7 @@ fn open_owned_with_driver(
         StoreReadiness::HotJournal => match authority {
             OwnedOpenAuthority::OpenReady => {
                 let handle = require_handle(observation.handle)?;
-                recover_hot_journal_and_open(&store_path, &handle, engine_version, ids, None)
+                recover_hot_journal_and_open(&store_path, handle, engine_version, ids, None)
             }
             other => Err(authority_mismatch(StoreReadiness::HotJournal, other)),
         },
@@ -247,7 +247,7 @@ fn open_owned_with_driver(
                 migrate_and_open(
                     &store_path,
                     authorized,
-                    &handle,
+                    handle,
                     engine_version,
                     clock,
                     ids,
@@ -267,7 +267,7 @@ fn open_owned_with_driver(
 fn migrate_and_open(
     store_path: &StorePath<'_>,
     authorized: MigrationPlan,
-    handle: &DatabaseFileHandle,
+    handle: DatabaseFileHandle,
     engine_version: &str,
     clock: &dyn ClockAuthority,
     ids: &dyn IdAuthority,
@@ -275,8 +275,8 @@ fn migrate_and_open(
 ) -> Result<OwnedEventStore, OwnedOpenError> {
     let path = store_path.real.as_path();
     driver.hook(OpenHook::BeforeMigration, store_path.supplied)?;
-    store_path.still_names(handle)?;
-    let migration = match driver.migrate(path, &authorized, handle, engine_version, clock) {
+    store_path.still_names(&handle)?;
+    let migration = match driver.migrate(path, &authorized, &handle, engine_version, clock) {
         Ok(migration) => migration,
         Err(MigrationError::AuthorizedPlanStale) => {
             return Err(OwnedOpenError::StaleMigrationPlan {
@@ -296,8 +296,11 @@ fn migrate_and_open(
     if ready_handle.identity() != handle.identity() {
         return Err(OwnedOpenError::PathIdentityChanged);
     }
+    // One descriptor for the file outlives this open: the store's. Any other
+    // is closed before SQLite opens the store, never after.
+    drop(ready_handle);
     driver.hook(OpenHook::BeforeFinalOpen, store_path.supplied)?;
-    let store = open_existing(store_path, &ready_handle, engine_version, ids)?;
+    let store = open_existing(store_path, handle, engine_version, ids)?;
     Ok(OwnedEventStore {
         store,
         receipt: OwnedOpenReceipt::Migrated {
@@ -318,13 +321,13 @@ fn migrate_and_open(
 /// gate between the rollback and the returned store.
 fn recover_hot_journal_and_open(
     store_path: &StorePath<'_>,
-    handle: &DatabaseFileHandle,
+    handle: DatabaseFileHandle,
     engine_version: &str,
     ids: &dyn IdAuthority,
     walk_operations: Option<i64>,
 ) -> Result<OwnedEventStore, OwnedOpenError> {
     let path = store_path.real.as_path();
-    store_path.still_names(handle)?;
+    store_path.still_names(&handle)?;
     let sqlite =
         |error: rusqlite::Error| OwnedOpenError::HotJournalRecovery(WriteError::Sqlite(error));
     let connection = handle
@@ -359,7 +362,9 @@ fn recover_hot_journal_and_open(
             if ready_handle.identity() != handle.identity() {
                 return Err(OwnedOpenError::PathIdentityChanged);
             }
-            let store = open_existing(store_path, &ready_handle, engine_version, ids)?;
+            // As for migration: only the store's descriptor outlives its open.
+            drop(ready_handle);
+            let store = open_existing(store_path, handle, engine_version, ids)?;
             Ok(OwnedEventStore {
                 store,
                 receipt: OwnedOpenReceipt::RecoveredHotJournal { slow },
@@ -398,13 +403,16 @@ fn authority_mismatch(observed: StoreReadiness, authority: OwnedOpenAuthority) -
 /// store for a file the caller no longer names.
 fn open_existing(
     store_path: &StorePath<'_>,
-    handle: &DatabaseFileHandle,
+    handle: DatabaseFileHandle,
     engine_version: &str,
     ids: &dyn IdAuthority,
 ) -> Result<EventStore, OwnedOpenError> {
-    store_path.still_names(handle)?;
+    store_path.still_names(&handle)?;
     match EventStore::open_existing_with_ids(&store_path.real, handle, engine_version, ids) {
         Ok(store) => {
+            let handle = store
+                .bound_file()
+                .ok_or(OwnedOpenError::PathIdentityChanged)?;
             store_path.still_names(handle)?;
             Ok(store)
         }

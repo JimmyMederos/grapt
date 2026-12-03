@@ -49,6 +49,11 @@ tokio = { workspace = true, default-features = true, features = ["macros", "rt-m
 [lints]
 workspace = true
 
+# The nonblocking open flag for the retained database descriptor, so a path
+# swapped to a FIFO after its `stat` is refused instead of blocking the open.
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 # Existing locked safe syscall owner; Darwin vnode notifications retain every ancestor
 # across SQLite open so swap-and-restore cannot evade identity checks. Allowed-dependency
 # attestation: SC-MAC-04. Existing locked MIT package; only retained-vnode path and event

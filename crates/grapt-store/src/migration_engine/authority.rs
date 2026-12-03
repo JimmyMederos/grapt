@@ -12,11 +12,14 @@ use std::os::windows::fs::OpenOptionsExt as _;
 
 #[cfg(target_os = "macos")]
 mod macos_binding;
+mod retained;
 
 /// Physical identity carried across owned-open's writable boundaries.
 ///
 /// `same_file::Handle` retains the opened OS handle. Its equality key is the
 /// device/inode pair on Unix and the volume serial/file index pair on Windows.
+/// On Unix it is built only by [`retained`], so it is the one descriptor this
+/// process keeps for the file.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct DatabaseFileIdentity(same_file::Handle);
 
@@ -44,30 +47,24 @@ impl DatabaseFileIdentity {
     }
 }
 
-#[derive(Debug)]
+/// A handle on one database file. Every clone, and every handle this process
+/// opens on the same file, shares one descriptor (see [`retained`]), so
+/// dropping a handle never closes a descriptor another connection relies on.
+#[derive(Debug, Clone)]
 pub(crate) struct DatabaseFileHandle {
-    identity: DatabaseFileIdentity,
+    file: std::sync::Arc<retained::Generation>,
 }
 
 impl DatabaseFileHandle {
     pub(crate) fn identity(&self) -> &DatabaseFileIdentity {
-        &self.identity
+        &self.file.identity
     }
 
+    /// Hold `file`, or the descriptor already held for the same file.
     pub(crate) fn from_file(file: File) -> Result<Self, std::io::Error> {
-        let identity = DatabaseFileIdentity(same_file::Handle::from_file(file)?);
-        if !identity.0.as_file().metadata()?.is_file() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "database path is not a file",
-            ));
-        }
-        Ok(Self { identity })
-    }
-
-    /// A second handle on the same open file, sharing its identity.
-    pub(crate) fn try_clone(&self) -> Result<Self, std::io::Error> {
-        Self::from_file(self.identity.0.as_file().try_clone()?)
+        Ok(Self {
+            file: retained::adopt(file)?,
+        })
     }
 
     /// Whether the retained handle still has the identity it was opened
@@ -76,12 +73,12 @@ impl DatabaseFileHandle {
     pub(crate) fn revalidate(&self) -> Result<(), std::io::Error> {
         #[cfg(unix)]
         let same = self
-            .identity
-            .matches(&self.identity.0.as_file().metadata()?);
+            .identity()
+            .matches(&self.identity().0.as_file().metadata()?);
         #[cfg(not(unix))]
         let same = DatabaseFileIdentity(same_file::Handle::from_file(
-            self.identity.0.as_file().try_clone()?,
-        )?) == self.identity;
+            self.identity().0.as_file().try_clone()?,
+        )?) == *self.identity();
         if same {
             Ok(())
         } else {
@@ -102,7 +99,7 @@ impl DatabaseFileHandle {
         // upgrade a read-only handle and is not a directory for sidecars.
         #[cfg(all(unix, not(target_os = "macos")))]
         let target = {
-            let descriptor = self.identity.0.as_file().as_raw_fd();
+            let descriptor = self.identity().0.as_file().as_raw_fd();
             #[cfg(any(target_os = "linux", target_os = "android"))]
             let root = "/proc/self/fd";
             #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -148,20 +145,41 @@ pub(crate) fn real_database_path(path: &Path) -> Result<PathBuf, std::io::Error>
     }
 }
 
-pub(crate) fn database_file_handle(path: &Path) -> Result<DatabaseFileHandle, std::io::Error> {
+fn read_options() -> std::fs::OpenOptions {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
+    // Nonblocking, so a path swapped to a FIFO after its `stat` opens at once
+    // and is refused as not a file, rather than waiting for a writer. The
+    // descriptor is never read or written, so this changes nothing else.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
     #[cfg(windows)]
     {
         const FILE_SHARE_READ: u32 = 0x0000_0001;
         const FILE_SHARE_WRITE: u32 = 0x0000_0002;
         options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
     }
-    DatabaseFileHandle::from_file(options.open(path)?)
+    options
 }
 
+/// The handle this process holds on the file `path` names, opening the path
+/// only when none is held.
+pub(crate) fn database_file_handle(path: &Path) -> Result<DatabaseFileHandle, std::io::Error> {
+    Ok(DatabaseFileHandle {
+        file: retained::open(path, &read_options())?,
+    })
+}
+
+/// The identity of the file `path` names, read through a handle of its own.
+/// Windows only: there a handle's locks are its own, so closing it is safe.
+#[cfg(not(unix))]
 pub(crate) fn database_file_identity(path: &Path) -> Result<DatabaseFileIdentity, std::io::Error> {
-    database_file_handle(path).map(|handle| handle.identity)
+    Ok(DatabaseFileIdentity(same_file::Handle::from_file(
+        read_options().open(path)?,
+    )?))
 }
 
 /// One writable SQLite authority bound to a retained physical file.
@@ -363,6 +381,17 @@ pub(crate) fn preflight_observed(path: &Path) -> ReadinessObservation {
     preflight_with_validation(path, super::preflight::Validation::WholeDatabase)
 }
 
+/// A whole-database classification that retains no handle; see
+/// [`classify_unheld`].
+pub(crate) fn preflight_unheld(path: &Path) -> StoreReadiness {
+    classify_unheld(path, super::preflight::Validation::WholeDatabase)
+}
+
+/// A metadata classification that retains no handle; see [`classify_unheld`].
+pub(crate) fn preflight_metadata_unheld(path: &Path) -> StoreReadiness {
+    classify_unheld(path, super::preflight::Validation::Metadata)
+}
+
 /// A launch-time classification whose page walk is capped by the launch budget.
 pub(crate) fn preflight_bounded_observed(path: &Path) -> ReadinessObservation {
     preflight_with_validation(path, super::preflight::Validation::LAUNCH_WALK)
@@ -384,16 +413,22 @@ pub(crate) fn preflight_metadata_observed(path: &Path) -> ReadinessObservation {
     preflight_with_validation(path, super::preflight::Validation::Metadata)
 }
 
+/// A classification for a caller that will open the store: the handle opened
+/// before it is the one the store must keep. The path is checked against it
+/// by [`DatabaseFileIdentity::named_by`], so no second descriptor is opened
+/// and closed while SQLite may hold this process's locks on the file. Only
+/// when nothing could be held before is the path probed by opening it.
 fn preflight_with_validation(
     path: &Path,
     validation: super::preflight::Validation,
 ) -> ReadinessObservation {
     let before = database_file_handle(path).ok();
     let readiness = super::preflight::preflight_unfenced(path, validation);
-    let after = database_file_identity(path).ok();
-    if before.as_ref().map(DatabaseFileHandle::identity) != after.as_ref()
-        && !matches!(readiness, StoreReadiness::Absent)
-    {
+    let unchanged = match &before {
+        Some(handle) => handle.identity().named_by(path).unwrap_or(false),
+        None => database_file_handle(path).is_err(),
+    };
+    if !unchanged && !matches!(readiness, StoreReadiness::Absent) {
         return ReadinessObservation {
             readiness: StoreReadiness::Unreadable(Unreadable::Replaced),
             handle: None,
@@ -403,6 +438,36 @@ fn preflight_with_validation(
         readiness,
         handle: before,
     }
+}
+
+/// A classification for a caller that keeps no handle: a readiness check, or
+/// a check made while this process already has the store open. It opens no
+/// descriptor of its own on Unix, where closing one would drop every POSIX
+/// lock this process holds on the file; the file is identified by `stat`
+/// before and after instead. Windows locks belong to handles, so a handle is
+/// safe to open and close there.
+fn classify_unheld(path: &Path, validation: super::preflight::Validation) -> StoreReadiness {
+    let before = unheld_identity(path);
+    let readiness = super::preflight::preflight_unfenced(path, validation);
+    if before != unheld_identity(path) && !matches!(readiness, StoreReadiness::Absent) {
+        return StoreReadiness::Unreadable(Unreadable::Replaced);
+    }
+    readiness
+}
+
+/// The file `path` names now, or `None` when it names no regular file.
+#[cfg(unix)]
+fn unheld_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::metadata(path)
+        .ok()
+        .filter(std::fs::Metadata::is_file)
+        .map(|metadata| (metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn unheld_identity(path: &Path) -> Option<DatabaseFileIdentity> {
+    database_file_identity(path).ok()
 }
 
 #[cfg(test)]
@@ -428,6 +493,27 @@ mod tests {
                 write_file,
             },
         }
+    }
+
+    /// The retained open never waits on a FIFO, even one the path names only
+    /// after its `stat`: it opens at once and is refused as not a file.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_refused_without_blocking_the_open() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let fifo = root.path().join("database.sqlite3");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()?
+            .success());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let adopted = read_options().open(&fifo).map(retained::adopt);
+            let _ = sender.send(matches!(adopted, Ok(Err(ref error)) if error.kind() == std::io::ErrorKind::InvalidInput));
+        });
+        let refused = receiver.recv_timeout(std::time::Duration::from_secs(10))?;
+        assert!(refused, "a FIFO was not refused as a database file");
+        Ok(())
     }
 
     /// A path through a regular file cannot be read; it must not be taken
