@@ -2,8 +2,23 @@
 //! The owning identifier types of the public API, as the plain strings the
 //! wire carries. Use with `#[serde(with = "crate::ids")]`, or
 //! `crate::ids::option` for an optional identifier.
-use grapt_stateengine_api::{AgentId, EventId, IdempotencyKey, ProjectId, SessionId};
 use serde::{Deserialize, Deserializer, Serializer};
+
+/// A StateEngine project.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectId(pub String);
+/// An agent registered in a project.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentId(pub String);
+/// A session bound to an agent.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionId(pub String);
+/// A recorded host event.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EventId(pub String);
+/// The caller's key that makes a retried request apply once.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IdempotencyKey(pub String);
 
 pub(crate) trait WireId: Sized {
     fn text(&self) -> &str;

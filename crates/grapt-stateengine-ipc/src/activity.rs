@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Turn state for an external seat: `busy` while its runner works a turn,
 //! `idle` after. While a seat is busy the host holds its new mail.
-use grapt_stateengine_api::{AgentId, ProjectId, SessionId};
+use crate::ids::{AgentId, ProjectId, SessionId};
 use serde::{Deserialize, Serialize};
 
 /// The host capability that offers [`Activity`] reports.

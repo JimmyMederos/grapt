@@ -197,7 +197,6 @@
     "grapt-service-state",
     "grapt-session",
     "grapt-shell",
-    "grapt-stateengine-api",
     "grapt-stateengine-ipc",
     "grapt-store",
     "grapt-subagent",
@@ -281,14 +280,8 @@
    ],
    "dev": []
   },
-  "grapt-stateengine-api": {
-   "deps": [],
-   "dev": []
-  },
   "grapt-stateengine-ipc": {
-   "deps": [
-    "grapt-stateengine-api"
-   ],
+   "deps": [],
    "dev": []
   },
   "grapt-store": {

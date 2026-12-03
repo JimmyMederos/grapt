@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! `events.subscribe` vocabulary: what a subscription asks for, and the frames
 //! its stream delivers.
-use grapt_stateengine_api::{AgentId, EventId, ProjectId};
+use crate::ids::{AgentId, EventId, ProjectId};
 use serde::{de, Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 

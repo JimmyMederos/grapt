@@ -36,7 +36,6 @@ members = [
     "crates/grapt-release",
     "crates/grapt-platform",
     "crates/grapt-product",
-    "crates/grapt-stateengine-api",
     "crates/grapt-stateengine-ipc",
     "crates/grapt-cli",
     "crates/grapt-client",

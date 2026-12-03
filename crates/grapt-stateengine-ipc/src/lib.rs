@@ -47,8 +47,8 @@ pub use events::{
     MIN_BATCH_BYTES,
 };
 pub use frame::{read_frame, write_frame};
-pub use grapt_stateengine_api::{AgentId, EventId, IdempotencyKey, ProjectId, SessionId};
 pub use handshake::{Capabilities, HandshakeOptions, Session};
+pub use ids::{AgentId, EventId, IdempotencyKey, ProjectId, SessionId};
 #[cfg(target_os = "linux")]
 pub use linux_proc::observe_self;
 pub use peer::{PeerBinding, Principal};

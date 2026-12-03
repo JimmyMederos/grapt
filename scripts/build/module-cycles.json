@@ -13,14 +13,6 @@
     "grapt_client_transport::transport",
     "grapt_client_transport::wire"
    ]
-  ],
-  "grapt-stateengine-api": [
-   [
-    "grapt_stateengine_api::handover",
-    "grapt_stateengine_api::host",
-    "grapt_stateengine_api::native",
-    "grapt_stateengine_api::session"
-   ]
   ]
  },
  "edges": {
@@ -68,36 +60,6 @@
    [
     "grapt_client_transport::wire",
     "grapt_client_transport::transport"
-   ]
-  ],
-  "grapt-stateengine-api": [
-   [
-    "grapt_stateengine_api::handover",
-    "grapt_stateengine_api::native"
-   ],
-   [
-    "grapt_stateengine_api::host",
-    "grapt_stateengine_api::handover"
-   ],
-   [
-    "grapt_stateengine_api::host",
-    "grapt_stateengine_api::native"
-   ],
-   [
-    "grapt_stateengine_api::host",
-    "grapt_stateengine_api::session"
-   ],
-   [
-    "grapt_stateengine_api::native",
-    "grapt_stateengine_api::host"
-   ],
-   [
-    "grapt_stateengine_api::native",
-    "grapt_stateengine_api::session"
-   ],
-   [
-    "grapt_stateengine_api::session",
-    "grapt_stateengine_api::native"
    ]
   ]
  },
@@ -169,7 +131,6 @@
   "grapt-service[all-features]",
   "grapt-session",
   "grapt-shell",
-  "grapt-stateengine-api",
   "grapt-stateengine-ipc",
   "grapt-store",
   "grapt-subagent",

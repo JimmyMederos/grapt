@@ -2328,7 +2328,6 @@ dependencies = [
  "grapt-service-state",
  "grapt-session",
  "grapt-shell",
- "grapt-stateengine-api",
  "grapt-stateengine-ipc",
  "grapt-store",
  "grapt-subagent",
@@ -2502,17 +2501,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "grapt-stateengine-api"
-version = "2.0.0"
-dependencies = [
- "serde_json",
-]
-
-[[package]]
 name = "grapt-stateengine-ipc"
 version = "0.1.0"
 dependencies = [
- "grapt-stateengine-api",
  "ring",
  "rustix",
  "serde",
