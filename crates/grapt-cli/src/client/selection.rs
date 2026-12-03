@@ -1,13 +1,14 @@
 //! Atomic startup selection uses the existing Session creation route.
 
+use super::route;
 use super::{bounded_body, json_response, ApiClient, ApiClientError, MAX_RESPONSE_BODY_BYTES};
 use crate::StartupSelection;
 use grapt_api::u3a::{DtoString, LocationRefDto, ModelRefDto};
 use grapt_api::SessionCreateRequestDto;
 use grapt_api::{SessionResponseDto, WireId};
+use grapt_client_transport::contract::Operation;
 use grapt_schema::tri_state_ledger::U3aSessionCreateLocation;
 use grapt_schema::{Optional, OptionalNullable, Required};
-use reqwest::Method;
 use serde::Serialize;
 
 impl ApiClient {
@@ -91,10 +92,8 @@ impl ApiClient {
             });
         }
         let request = self
-            .request(Method::POST, "api/session")?
-            .header("x-grapt-launch", launch.as_str())
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(bytes);
+            .wire_builder(&route::to(Operation::SessionCreate, None)?.with_body(bytes))?
+            .header("x-grapt-launch", launch.as_str());
         let response = request.send().await.map_err(ApiClientError::Transport)?;
         let response = json_response(response).await?;
         let body = bounded_body(response, MAX_RESPONSE_BODY_BYTES).await?;

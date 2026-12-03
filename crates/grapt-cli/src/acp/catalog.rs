@@ -3,7 +3,9 @@
 use serde_json::{json, Value};
 
 use super::RpcFault;
+use crate::client::route;
 use crate::ApiClient;
+use grapt_client_transport::contract::Operation;
 
 const MAX_CATALOG_ATTEMPTS: usize = 4;
 /// The effort that leaves the level to the model's account default.
@@ -66,11 +68,22 @@ impl Catalog {
         let mut attempts = 0usize;
         let (default, models, agents, commands, skills) = loop {
             attempts = attempts.saturating_add(1);
+            let at = |operation| {
+                route::to(operation, None)
+                    .map(|request| request.with_query(location[0].0, location[0].1))
+            };
+            let requests = (
+                at(Operation::ModelDefault).map_err(remote)?,
+                at(Operation::ModelList).map_err(remote)?,
+                at(Operation::AgentList).map_err(remote)?,
+                at(Operation::CommandList).map_err(remote)?,
+            );
             let fetched = tokio::try_join!(
-                client.get_value_query("api/model/default", &location),
-                client.get_value_query("api/model", &location),
-                client.get_value_query("api/agent", &location),
-                client.get_value_query("api/command", &location),
+                client.send_wire::<Value>(&requests.0),
+                client.send_wire::<Value>(&requests.1),
+                client.send_wire::<Value>(&requests.2),
+                client.send_wire::<Value>(&requests.3),
+                // The skill list has no contract operation yet.
                 client.get_value_query("api/skill", &location),
             );
             match fetched {

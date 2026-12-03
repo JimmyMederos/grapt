@@ -1,7 +1,8 @@
 //! Effort is selected through the existing atomic session model route.
+use super::route;
 use super::{ApiClient, ApiClientError};
+use grapt_client_transport::contract::Operation;
 use grapt_types::SessionId;
-use reqwest::Method;
 use serde_json::Value;
 
 impl ApiClient {
@@ -13,7 +14,9 @@ impl ApiClient {
         let effort = (effort != "default")
             .then(|| grapt_types::ModelVariantId::new(effort).ok_or(ApiClientError::Decode))
             .transpose()?;
-        let held = self.get_value(&format!("api/session/{session}")).await?;
+        let held: Value = self
+            .send_wire(&route::to(Operation::SessionGet, Some(session))?)
+            .await?;
         let selected = if let Some(model) = held
             .pointer("/data/model")
             .filter(|model| model.is_object())
@@ -24,8 +27,11 @@ impl ApiClient {
                 .pointer("/data/location/directory")
                 .and_then(Value::as_str)
                 .ok_or(ApiClientError::Decode)?;
-            let default = self
-                .get_value_query("api/model/default", &[("location[directory]", directory)])
+            let default: Value = self
+                .send_wire(
+                    &route::to(Operation::ModelDefault, None)?
+                        .with_query("location[directory]", directory),
+                )
                 .await?;
             default
                 .get("data")
@@ -45,7 +51,10 @@ impl ApiClient {
         if let Some(effort) = effort {
             body["model"]["variant"] = Value::from(effort.as_str());
         }
-        self.send_no_content(Method::POST, &format!("api/session/{session}/model"), &body)
-            .await
+        self.send_wire_empty(&route::json(
+            route::to(Operation::SessionModelSelect, Some(session))?,
+            &body,
+        )?)
+        .await
     }
 }

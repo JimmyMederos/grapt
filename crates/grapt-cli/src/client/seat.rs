@@ -1,6 +1,7 @@
-use super::{ApiClient, ApiClientError};
+use super::{route, ApiClient, ApiClientError};
 use grapt_api::u3a::{InstructionEntryPutDto, SessionCapabilityPutDto};
 use grapt_api::{SessionCreateRequestDto, SessionResponseDto};
+use grapt_client_transport::contract::Operation;
 use grapt_types::SessionId;
 use reqwest::Method;
 
@@ -9,8 +10,11 @@ impl ApiClient {
         &self,
         body: &SessionCreateRequestDto,
     ) -> Result<SessionResponseDto, ApiClientError> {
-        self.send_json(Method::POST, "api/session", Some(body))
-            .await
+        self.send_wire(&route::json(
+            route::to(Operation::SessionCreate, None)?,
+            body,
+        )?)
+        .await
     }
 
     pub(crate) async fn put_seat_entry(

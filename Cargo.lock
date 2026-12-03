@@ -1973,6 +1973,7 @@ dependencies = [
  "crossterm",
  "globset",
  "grapt-api",
+ "grapt-client-transport",
  "grapt-connections",
  "grapt-image",
  "grapt-login",

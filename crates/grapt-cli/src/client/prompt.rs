@@ -1,10 +1,11 @@
 //! One non-idempotent prompt admission, including explicit prepared images.
+use super::route;
 use super::{bounded_body, json_response, ApiClient, ApiClientError, MAX_RESPONSE_BODY_BYTES};
 use grapt_api::u3a::PromptInputFileAttachmentDto;
 use grapt_api::{PromptRequestDto, PromptResponseDto, PromptText};
+use grapt_client_transport::contract::Operation;
 use grapt_schema::{Optional, OptionalNullable, Required};
 use grapt_types::SessionId;
-use reqwest::Method;
 impl ApiClient {
     pub async fn prompt(
         &self,
@@ -21,11 +22,10 @@ impl ApiClient {
             OptionalNullable::absent(),
             OptionalNullable::absent(),
         );
-        self.send_json(
-            Method::POST,
-            &format!("api/session/{session}/prompt"),
-            Some(&body),
-        )
+        self.send_wire(&route::json(
+            route::to(Operation::SessionPrompt, Some(session))?,
+            &body,
+        )?)
         .await
     }
 
@@ -84,9 +84,7 @@ impl ApiClient {
         let bytes = serde_json::to_vec(&body).map_err(|_| ApiClientError::Encode)?;
         grapt_api::u3a::decode_image_prompt(&bytes).map_err(|_| ApiClientError::PromptBound)?;
         let response = self
-            .request(Method::POST, &format!("api/session/{session}/prompt"))?
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(bytes)
+            .wire_builder(&route::to(Operation::SessionPrompt, Some(session))?.with_body(bytes))?
             .send()
             .await
             .map_err(ApiClientError::Transport)?;
