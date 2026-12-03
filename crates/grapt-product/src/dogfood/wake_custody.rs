@@ -22,8 +22,15 @@ fn drain_timeout() -> String {
     )
 }
 
+#[path = "wake_custody/followup_wakes.rs"]
+mod followup_wakes;
+pub(in crate::dogfood) use followup_wakes::FollowupWakeClaim;
+
 #[derive(Debug, Default)]
-pub(in crate::dogfood) struct WakeSlots(Mutex<HashMap<SlotKey, Weak<Slot>>>);
+pub(in crate::dogfood) struct WakeSlots(
+    Mutex<HashMap<SlotKey, Weak<Slot>>>,
+    followup_wakes::FollowupWakes,
+);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum SlotKey {
@@ -323,6 +330,14 @@ pub(in crate::dogfood) struct WakeGuard {
 }
 
 impl WakeSlots {
+    /// The one wake a durable queued followup may have in this process.
+    pub(in crate::dogfood) fn claim_followup(
+        &self,
+        message: &grapt_types::MessageId,
+    ) -> Option<FollowupWakeClaim> {
+        self.1.claim(message)
+    }
+
     fn slot(&self, key: SlotKey) -> Result<Arc<Slot>, String> {
         let mut slots = self
             .0

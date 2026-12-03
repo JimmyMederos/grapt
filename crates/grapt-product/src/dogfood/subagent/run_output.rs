@@ -7,11 +7,16 @@ pub(in crate::dogfood) fn child_output_for_execution(
     child: &SessionId,
     execution: &ExecutionId,
 ) -> Result<String, ChildOutcome> {
-    let observations = {
-        let held = application.lock_inbox();
-        grapt_session::execution::read(held.store().connection(), child, execution)
-            .map_err(ChildOutcome::Failed)?
-    };
+    // The parent's tool result waits on this read: it takes the writer,
+    // never a pooled reader.
+    let (owner, closed) = (child.clone(), execution.clone());
+    let observations = application
+        .inbox_gateway()
+        .exclusive_blocking(move |inbox| {
+            grapt_session::execution::read(inbox.store().connection(), &owner, &closed)
+        })
+        .map_err(|error| ChildOutcome::Failed(error.to_string()))?
+        .map_err(ChildOutcome::Failed)?;
     let [started, terminal] = observations.as_slice() else {
         return Err(ChildOutcome::Failed(
             "the child has no closed execution observation".into(),
@@ -22,9 +27,7 @@ pub(in crate::dogfood) fn child_output_for_execution(
             "the child execution was interrupted".into(),
         ));
     }
-    let candidate = application
-        .message_history(child)
-        .map_err(ChildOutcome::Failed)?
+    let candidate = message_history(application, child)?
         .into_iter()
         .rfind(|message| {
             message.opened_at_seq > started.position.seq
@@ -94,8 +97,13 @@ pub(super) fn capacity_failure_after_admission(
     child: &SessionId,
     admitted_seq: u64,
 ) -> Result<Option<String>, ChildOutcome> {
-    let held = application.lock_inbox();
-    let failures = grapt_session::execution::failures(held.store().connection(), child)
+    let owner = child.clone();
+    let failures = application
+        .inbox_gateway()
+        .exclusive_blocking(move |inbox| {
+            grapt_session::execution::failures(inbox.store().connection(), &owner)
+        })
+        .map_err(|error| ChildOutcome::Failed(error.to_string()))?
         .map_err(ChildOutcome::Failed)?;
     Ok(failures
         .into_iter()
@@ -104,4 +112,27 @@ pub(super) fn capacity_failure_after_admission(
         .filter_map(|row| row.failure)
         .find(|failure| failure.name == "ProviderCapacity")
         .map(|failure| failure.message))
+}
+
+/// `child`'s assistant messages, read on the writer for the same reason as
+/// its observations.
+fn message_history(
+    application: &ServerApplication,
+    child: &SessionId,
+) -> Result<Vec<grapt_session::AssistantMessage>, ChildOutcome> {
+    let (clock, ids, owner) = (
+        Arc::clone(&application.clock),
+        Arc::clone(&application.ids),
+        child.clone(),
+    );
+    application
+        .inbox_gateway()
+        .exclusive_blocking(move |inbox| {
+            let authorities = grapt_types::DeterministicAuthorities::new(&*clock, &*ids);
+            grapt_runtime::SessionPorts::new(inbox, &authorities)
+                .history(&owner)
+                .map_err(|error| error.to_string())
+        })
+        .map_err(|error| ChildOutcome::Failed(error.to_string()))?
+        .map_err(ChildOutcome::Failed)
 }

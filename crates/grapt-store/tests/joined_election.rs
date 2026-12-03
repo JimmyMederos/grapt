@@ -64,10 +64,8 @@ fn work_that_ends_the_transaction_is_an_unknown_outcome_not_a_refusal() -> TestR
 
 #[test]
 fn no_commit_lands_between_a_reclaim_check_and_its_adoption() -> TestResult {
-    let dir = std::env::temp_dir().join(format!("grapt-store-reclaim-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
-    let db = dir.join("reclaim.db");
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("reclaim.db");
     let mut store = EventStore::open(&db, "rightful")?;
     let aggregate = session()?;
     store.elect_writer(&aggregate)?;
@@ -85,6 +83,5 @@ fn no_commit_lands_between_a_reclaim_check_and_its_adoption() -> TestResult {
     );
     drop(other);
     drop(store);
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }

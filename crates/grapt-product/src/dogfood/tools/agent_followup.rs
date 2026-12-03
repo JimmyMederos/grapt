@@ -54,13 +54,28 @@ pub(super) fn run(
     principal: &SealedPrincipal,
     call: &ToolCallId,
     text: &str,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, SubmitFailure> {
     let application = seam
         .get()
         .ok_or("the agent execution seam was never bound")?
         .upgrade()
         .ok_or("the application is gone; agent followup is unavailable")?;
     crate::dogfood::followup::submit(&application, sender, target, principal, call, text)
+}
+
+use crate::dogfood::followup::SubmitFailure;
+
+impl From<SubmitFailure> for mcp_call::EffectFailure {
+    fn from(failure: SubmitFailure) -> Self {
+        match failure {
+            SubmitFailure::Refused(detail) => detail.into(),
+            // A followup that may be queued is never reported as failed.
+            SubmitFailure::Unconfirmed(detail) => Self {
+                reason: ToolFailureReason::EffectUnknown,
+                detail,
+            },
+        }
+    }
 }
 
 #[cfg(test)]

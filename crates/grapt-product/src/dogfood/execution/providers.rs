@@ -273,7 +273,7 @@ impl LiveLocation {
                     root: self.service_root.clone(),
                     session: session.clone(),
                     execution: execution.clone(),
-                    inbox: Arc::clone(&self.shared_inbox),
+                    gateway: self.access.gateway(),
                     ids: self.ids.clone(),
                     clock: self.clock.clone(),
                 }));

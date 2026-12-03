@@ -48,7 +48,7 @@ impl LiveExecutor {
             .await?;
             let workspace = wake.bind_workspace(&self.wake_slots, &checked.tool_root)?;
             let registry_key = super::super::session_config::registry_key(
-                &self.location.shared_inbox,
+                &self.location.access.gateway(),
                 &session,
                 checked.record.placement.directory(),
             )?;

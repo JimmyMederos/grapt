@@ -115,10 +115,15 @@ impl LiveExecutor {
             sources.extend(plugins);
             sources
         });
-        let accepted =
-            session_config::publish_current(&self.location.shared_inbox, session, revision, || {
-                self.published.set(session, Arc::new(published))
-            });
+        let (owner, snapshots, published) =
+            (session.clone(), self.published.clone(), Arc::new(published));
+        let accepted = session_config::publish_current(
+            &self.location.access.gateway(),
+            session,
+            revision,
+            move || snapshots.set(&owner, published),
+        )
+        .await;
         if let Err(reason) = accepted {
             return Some(vec![Unavailable::new("MCP configuration", &reason)]);
         }
@@ -185,12 +190,17 @@ impl LiveExecutor {
             let directory = registry_location(&record.placement);
             // A source that cannot be read refuses, as every other reader
             // does: publishing nothing silently looked like no MCP at all.
-            let sources = session_config::sources_via_gateway(
-                &self.location.access.gateway(),
-                session,
-                &self.location.service_root,
-                Path::new(&directory),
-            );
+            // The binding is read on the writer: a held reader pool must not
+            // fail the turn's MCP refresh.
+            let gateway = self.location.access.gateway();
+            let sources = crate::dogfood::read_projection::blocking(|| {
+                session_config::sources_with(
+                    || session_config::current_via_writer(&gateway, session),
+                    session,
+                    &self.location.service_root,
+                    Path::new(&directory),
+                )
+            });
             let sources = match sources {
                 Ok(sources) => sources,
                 Err(refusal) => {

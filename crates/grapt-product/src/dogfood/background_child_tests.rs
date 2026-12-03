@@ -611,3 +611,5 @@ async fn queued_messages_do_not_hold_back_a_new_child_result() -> TestResult {
 
 #[path = "followup_output_tests.rs"]
 mod followup_output;
+#[path = "followup_queue_tests.rs"]
+mod followup_queue_tests;

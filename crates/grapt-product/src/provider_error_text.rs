@@ -22,37 +22,16 @@ pub(crate) fn open(root: &Path) -> Result<grapt_provider::ProviderErrorText, Str
 /// blocking task completes file I/O off-lock, then uses the existing notice
 /// append under the normal writer. No raw body or masked text enters that row.
 #[derive(Clone)]
-pub(crate) struct Observer<I> {
+pub(crate) struct Observer {
     pub root: PathBuf,
     pub session: grapt_types::SessionId,
     pub execution: grapt_types::ExecutionId,
-    pub inbox: I,
+    pub gateway: grapt_inbox::InboxGateway,
     pub ids: std::sync::Arc<grapt_store::OsRandomIds>,
     pub clock: std::sync::Arc<grapt_store::SystemClock>,
 }
-// Execution still constructs the observer with the shared inbox until the
-// final composition cutover. Only the gateway observer accesses storage.
-impl grapt_runtime::ProviderErrorObserver
-    for Observer<std::sync::Arc<std::sync::Mutex<grapt_inbox::Inbox>>>
-{
-    fn observe(
-        &self,
-        attempt: grapt_types::PhysicalAttemptId,
-        detail: grapt_provider::ProviderErrorDetail,
-    ) -> grapt_runtime::BoxFuture<'static, ()> {
-        let observer = Observer {
-            root: self.root.clone(),
-            session: self.session.clone(),
-            execution: self.execution.clone(),
-            inbox: grapt_inbox::InboxGateway::shared(std::sync::Arc::clone(&self.inbox)),
-            ids: self.ids.clone(),
-            clock: self.clock.clone(),
-        };
-        observer.observe(attempt, detail)
-    }
-}
 
-impl grapt_runtime::ProviderErrorObserver for Observer<grapt_inbox::InboxGateway> {
+impl grapt_runtime::ProviderErrorObserver for Observer {
     fn observe(
         &self,
         attempt: grapt_types::PhysicalAttemptId,
@@ -83,7 +62,7 @@ impl grapt_runtime::ProviderErrorObserver for Observer<grapt_inbox::InboxGateway
     }
 }
 
-impl Observer<grapt_inbox::InboxGateway> {
+impl Observer {
     fn capture_notice(
         self,
         attempt: grapt_types::PhysicalAttemptId,
@@ -113,7 +92,7 @@ impl Observer<grapt_inbox::InboxGateway> {
                 }
             };
             let Self {
-                inbox: gateway,
+                gateway,
                 session,
                 execution,
                 clock,
@@ -296,7 +275,7 @@ mod tests {
             root: root.path().to_owned(),
             session: session.clone(),
             execution: execution.clone(),
-            inbox: gateway.clone(),
+            gateway: gateway.clone(),
             ids,
             clock,
         };
