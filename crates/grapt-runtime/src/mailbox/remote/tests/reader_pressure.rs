@@ -7,17 +7,16 @@ use grapt_store::read_pool::READ_CAPACITY;
 async fn a_saturated_reader_pool_refuses_a_scan_without_dropping_the_binding() -> ResultTest {
     let dir = tempfile::tempdir()?;
     let store = EventStore::open(&dir.path().join("mail.db"), "reader-pressure")?;
-    let inbox = Arc::new(Mutex::new(Inbox::new(store)?));
+    let inbox_owner = InboxGatewayOwner::start(store, GatewayConfig::default())?;
+    let inbox = inbox_owner.handle();
     let rows = vec![input(
         &scope()?,
         &message("pressure", "original", MailAttention::Wake)?,
     )];
-    let mut owner = notification_owner_on(Arc::clone(&inbox), rows).await?;
+    let mut owner = notification_owner_on(inbox.clone(), rows).await?;
     let pool = inbox
-        .lock()
-        .map_err(|_| "inbox")?
-        .store()
-        .read_pool()?
+        .exclusive(|inbox| inbox.store().read_pool())
+        .await??
         .ok_or("a file store has a read pool")?;
     let held = (0..READ_CAPACITY)
         .map(|_| pool.checkout())
@@ -49,5 +48,6 @@ async fn a_saturated_reader_pool_refuses_a_scan_without_dropping_the_binding() -
         1,
         "the binding must not be reopened"
     );
+    drop(inbox_owner.close().await?);
     Ok(())
 }

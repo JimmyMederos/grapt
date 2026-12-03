@@ -2,10 +2,12 @@
 //! call ENDED and committed nothing, within its own call bound. The calls are
 //! not charged against the Step's coding attempt budget.
 use super::*;
+use crate::owner::{AttemptOwner, DurableFact, Observation, OwnerError};
 use crate::step::{CompactionError, CompactionFailure, HistorySource, MAX_TOTAL_ATTEMPTS};
 use crate::CompactionContext;
 use grapt_provider::FailureClassification;
 use grapt_types::InterruptionSource;
+use tokio::sync::oneshot;
 
 fn context(
     harness: &Harness,
@@ -27,7 +29,7 @@ type PendingCall<'a> = std::pin::Pin<
     Box<
         dyn std::future::Future<
                 Output = Result<
-                    (RecordingOwner, crate::supervisor::AttemptReport),
+                    (GatedSummaryOwner, crate::supervisor::AttemptReport),
                     super::SummaryRefusal,
                 >,
             > + Send
@@ -35,12 +37,45 @@ type PendingCall<'a> = std::pin::Pin<
     >,
 >;
 
-/// A first summary call admitted and polled once: still running.
+/// A first summary call held after it has started.
 struct Pending<'a> {
     planner: RegistryPlan,
     context: CompactionContext,
     first: Option<AttemptPreparation<ProviderStreamReader>>,
     running: PendingCall<'a>,
+    release: oneshot::Sender<()>,
+}
+
+struct GatedSummaryOwner {
+    inner: RecordingOwner,
+    gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+}
+
+impl AttemptOwner for GatedSummaryOwner {
+    async fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
+        self.inner.commit(fact).await?;
+        if let Some((entered, release)) = self.gate.take() {
+            entered.send(()).map_err(|()| OwnerError {
+                reason: "summary observer dropped".to_owned(),
+            })?;
+            release.await.map_err(|error| OwnerError {
+                reason: error.to_string(),
+            })?;
+        }
+        Ok(())
+    }
+
+    fn committed_output(&self) -> bool {
+        self.inner.committed_output()
+    }
+
+    fn notify(&mut self, fact: &DurableFact) {
+        self.inner.notify(fact);
+    }
+
+    fn observe(&mut self, observation: Observation) {
+        self.inner.observe(observation);
+    }
 }
 
 async fn pending<'a>(
@@ -58,10 +93,21 @@ async fn pending<'a>(
     let (_handle, cancellation) = step_interrupt();
     let context = context(harness, cancellation, MAX_TOTAL_ATTEMPTS);
     let planned = planner.plan(harness.step, 2, context.generation)?;
-    let mut running = Box::pin(port.run(context.clone(), planned, RecordingOwner::new()));
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let (entered, started) = oneshot::channel();
+    let (release, held) = oneshot::channel();
+    let owner = GatedSummaryOwner {
+        inner: RecordingOwner::new(),
+        gate: Some((entered, held)),
+    };
+    let mut running = Box::pin(port.run(context.clone(), planned, owner));
+    let blocked = tokio::select! {
+        _ = &mut running => false,
+        observed = tokio::time::timeout(Duration::from_secs(10), started) => {
+            matches!(observed, Ok(Ok(())))
+        }
+    };
     assert!(
-        std::future::Future::poll(running.as_mut(), &mut cx).is_pending(),
+        blocked,
         "the first summary call must still be running for this witness"
     );
     Ok(Pending {
@@ -69,6 +115,7 @@ async fn pending<'a>(
         context,
         first: Some(first),
         running,
+        release,
     })
 }
 
@@ -114,6 +161,10 @@ async fn scc_no_fallback_until_the_first_summary_call_has_ended(
         .err()
         .ok_or("a second summary call was admitted while the first was running")?;
     assert_eq!(refused, "summary call is repeated or names stale history");
+    first
+        .release
+        .send(())
+        .map_err(|()| "first summary did not wait for release")?;
     first.running.as_mut().await?;
     assert!(!super::compaction::lock(&binding).running);
     let fallback = first
@@ -161,6 +212,7 @@ async fn scc_a_dropped_first_summary_call_admits_no_fallback(
         context,
         first: prepared,
         running,
+        release: _release,
     } = pending(&mut harness, &mut port, "ses_scc_dropped").await?;
     drop(running);
     assert!(

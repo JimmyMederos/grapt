@@ -1,13 +1,21 @@
 //! Step completion assertions shared by production-source witnesses.
 use super::*;
 
-pub(super) fn terminal_rows(inbox: &Mutex<Inbox>, session: &SessionId, kind: &str) -> i64 {
-    let guard = match inbox.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+pub(super) async fn terminal_rows(
+    inbox: &InboxGateway,
+    session: &SessionId,
+    kind: &'static str,
+) -> i64 {
+    let session = session.clone();
+    inbox
+        .read_store(move |store| read_terminal_rows(store, &session, kind))
+        .await
+        .unwrap_or_else(|error| panic!("the event reader must open: {error}"))
+}
+
+fn read_terminal_rows(store: &EventStore, session: &SessionId, kind: &'static str) -> i64 {
     let instants: Vec<(i64, i64)> = {
-        let mut query = guard.store().connection().prepare(
+        let mut query = store.connection().prepare(
             "SELECT created, json_extract(data, '$.completedAt') FROM event WHERE aggregate_id = ?1 AND type = ?2"
         ).unwrap_or_else(|error| panic!("completion witness query failed: {error}"));
         query
@@ -27,8 +35,7 @@ pub(super) fn terminal_rows(inbox: &Mutex<Inbox>, session: &SessionId, kind: &st
         "Step completion reused its pre-I/O reservation instead of the one settlement observation"
     );
     let sql = format!("SELECT COUNT(*) FROM event WHERE aggregate_id = ?1 AND type = '{kind}'");
-    match guard
-        .store()
+    match store
         .connection()
         .query_row(&sql, [session.as_str()], |row| row.get(0))
     {

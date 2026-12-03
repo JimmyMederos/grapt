@@ -41,11 +41,14 @@ async fn native_continuity_refusal_preserves_cause_before_identity_and_reservati
             }
         );
         assert_eq!(ids.0.load(Ordering::SeqCst), 0);
-        assert_eq!(receipt_row(&harness.inbox, &attempt("pat_u2_1")), None);
+        assert_eq!(
+            receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
+            None
+        );
         assert_eq!(harness.source.ledger().held(), 0);
         assert!(report.receipts.is_empty());
         assert_eq!(
-            terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3"),
+            terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3").await,
             1
         );
     }
@@ -195,7 +198,10 @@ async fn context_deadline_closes_before_any_provider_identity_or_receipt() {
         "an unopened provider must not be blamed for context exhaustion"
     );
     assert_eq!(closed.load(Ordering::SeqCst), 1);
-    assert_eq!(receipt_row(&harness.inbox, &attempt("pat_u2_1")), None);
+    assert_eq!(
+        receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
+        None
+    );
     assert!(report.receipts.is_empty());
 }
 #[tokio::test]

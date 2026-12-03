@@ -8,7 +8,7 @@ async fn hosted_identity_and_captured_terminal_survive_a_fresh_history_read(
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -45,7 +45,7 @@ async fn hosted_identity_and_captured_terminal_survive_a_fresh_history_read(
         })
         .await?;
     drop(owner);
-    let rows = rows(&store);
+    let rows = rows(&store.handle()).await;
     let (_, _, identity) = rows
         .iter()
         .find(|(_, kind, _)| kind == "session.tool.input.started.2")
@@ -88,7 +88,7 @@ async fn hosted_output_capture_keeps_its_actual_truncation_disposition(
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(store),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,

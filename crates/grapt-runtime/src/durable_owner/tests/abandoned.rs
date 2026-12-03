@@ -102,7 +102,7 @@ async fn a_write_with_an_unknown_outcome_leaves_the_owner_spent(
     let store = store();
     let (clock, ids) = (FrozenClock, CountingIds::default());
     let mut owner = DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -114,17 +114,17 @@ async fn a_write_with_an_unknown_outcome_leaves_the_owner_spent(
     .await?;
     let fault = Arc::new(PanicAfterCommit(std::sync::atomic::AtomicBool::new(true)));
     store
-        .lock()
-        .map_err(|_| "store lock poisoned")?
-        .store_mut()
-        .install_commit_executor(fault);
+        .handle()
+        .exclusive(move |inbox| inbox.store_mut().install_commit_executor(fault))
+        .await?;
     assert!(owner.commit(started("pat_unknown")).await.is_err());
     let retried = owner.commit(started("pat_unknown")).await;
     assert!(
         retried.is_err(),
         "an owner with an unknown write must refuse"
     );
-    let openings = rows(&store)
+    let openings = rows(&store.handle())
+        .await
         .iter()
         .filter(|(_, kind, _)| kind.starts_with("session.assistant-message.opened."))
         .count();

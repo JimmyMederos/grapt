@@ -46,10 +46,7 @@ async fn scc_summary_shares_receipt_custody_without_reusing_attempt_ordinals(
     let generation = context.generation;
     let first = harness.source.admit(harness.step, 1, generation).await;
     assert_eq!(harness.source.ledger().held(), 1);
-    let planned = summary_planner.plan(harness.step, 2, context.generation)?;
-    let (_, summary) = port
-        .run(context.clone(), planned, RecordingOwner::new())
-        .await?;
+    let summary = run_summary(&mut port, &mut summary_planner, &context, 2).await?;
     assert!(matches!(
         summary.outcome,
         StepOutcome::Ended {
@@ -57,27 +54,18 @@ async fn scc_summary_shares_receipt_custody_without_reusing_attempt_ordinals(
         }
     ));
     assert_eq!(harness.source.ledger().held(), 2);
-    assert_summary_receipt(&harness, &summary.attempt, 2)?;
+    assert_summary_receipt(&harness, &summary.attempt, 2).await?;
     // The first call committed nothing, so ONE fallback call is admitted, at
     // the next receipt ordinal.
-    let fallback = summary_planner.plan(harness.step, 3, context.generation)?;
-    let (_, fallback) = port
-        .run(context.clone(), fallback, RecordingOwner::new())
-        .await?;
+    let fallback = run_summary(&mut port, &mut summary_planner, &context, 3).await?;
     assert_eq!(harness.source.ledger().held(), 3);
-    assert_summary_receipt(&harness, &fallback.attempt, 3)?;
+    assert_summary_receipt(&harness, &fallback.attempt, 3).await?;
     assert_ne!(fallback.attempt, summary.attempt);
     // The SE fallback may need one repair, with its own receipt.
-    let repair = summary_planner.plan(harness.step, 4, context.generation)?;
-    let (_, repair) = port
-        .run(context.clone(), repair, RecordingOwner::new())
-        .await?;
+    let repair = run_summary(&mut port, &mut summary_planner, &context, 4).await?;
     assert_eq!(harness.source.ledger().held(), 4);
     // A fourth summary call, the last the compaction may make.
-    let fourth = summary_planner.plan(harness.step, 5, context.generation)?;
-    let (_, fourth) = port
-        .run(context.clone(), fourth, RecordingOwner::new())
-        .await?;
+    let fourth = run_summary(&mut port, &mut summary_planner, &context, 5).await?;
     assert_eq!(harness.source.ledger().held(), 5);
     let fifth = summary_planner.plan(harness.step, 6, context.generation)?;
     let refused = port
@@ -89,16 +77,16 @@ async fn scc_summary_shares_receipt_custody_without_reusing_attempt_ordinals(
     let next = HistoryGeneration::new(1);
     let rebuilt = harness.source.admit(harness.step, 2, next).await;
     assert_eq!(harness.source.ledger().held(), 6);
-    {
-        let entries = harness.source.ledger().lock();
-        let rebuilt_id = &entries.last().ok_or("missing rebuilt custody")?.attempt;
-        // The rebuilt coding attempt follows the last summary receipt.
-        assert_summary_receipt(&harness, rebuilt_id, 6)?;
-        assert_ne!(rebuilt_id, &summary.attempt);
-        assert_ne!(rebuilt_id, &fallback.attempt);
-        assert_ne!(rebuilt_id, &repair.attempt);
-        assert_ne!(rebuilt_id, &fourth.attempt);
-    }
+    assert_rebuilt_receipt(
+        &harness,
+        [
+            &summary.attempt,
+            &fallback.attempt,
+            &repair.attempt,
+            &fourth.attempt,
+        ],
+    )
+    .await?;
     drop(first);
     drop(rebuilt);
     let mut owner = harness.take_owner();
@@ -108,19 +96,56 @@ async fn scc_summary_shares_receipt_custody_without_reusing_attempt_ordinals(
         })
         .await?;
     assert_eq!(harness.source.ledger().held(), 0);
-    assert!(receipt_row(&harness.inbox, &summary.attempt).is_none());
+    assert!(receipt_row(&harness.inbox, &summary.attempt)
+        .await
+        .is_none());
     Ok(())
 }
 
-fn assert_summary_receipt(
+async fn run_summary(
+    port: &mut ProviderCompactionCall,
+    planner: &mut RegistryPlan,
+    context: &CompactionContext,
+    ordinal: u32,
+) -> Result<crate::supervisor::AttemptReport, Box<dyn std::error::Error>> {
+    let plan = planner.plan(context.step, ordinal, context.generation)?;
+    let (_, report) = port
+        .run(context.clone(), plan, RecordingOwner::new())
+        .await?;
+    Ok(report)
+}
+
+async fn assert_rebuilt_receipt(
+    harness: &Harness,
+    [summary, fallback, repair, fourth]: [&PhysicalAttemptId; 4],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rebuilt = {
+        let entries = harness.source.ledger().lock();
+        entries
+            .last()
+            .ok_or("missing rebuilt custody")?
+            .attempt
+            .clone()
+    };
+    // The rebuilt coding attempt follows the last summary receipt.
+    assert_summary_receipt(harness, &rebuilt, 6).await?;
+    assert_ne!(&rebuilt, summary);
+    assert_ne!(&rebuilt, fallback);
+    assert_ne!(&rebuilt, repair);
+    assert_ne!(&rebuilt, fourth);
+    Ok(())
+}
+
+async fn assert_summary_receipt(
     harness: &Harness,
     attempt: &PhysicalAttemptId,
     ordinal: u32,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let inbox = super::super::compaction::lock(&harness.inbox);
-    let receipt = inbox
-        .store()
-        .attempt_receipt(attempt, ceiling())?
+    let attempt = attempt.clone();
+    let receipt = harness
+        .inbox
+        .read_store(move |store| store.attempt_receipt(&attempt, ceiling()))
+        .await??
         .ok_or("missing summary receipt")?;
     assert_eq!(receipt.receipt().ordinal().value(), ordinal);
     Ok(())
@@ -197,19 +222,23 @@ async fn scc_no_fallback_summary_call_after_a_committed_compaction(
             next_request: NextRequestRef::new(harness.step, artifact),
         })
         .map_err(|error| format!("{error:?}"))?;
-        let mut inbox = harness.inbox.lock().map_err(|_| "lock")?;
-        let aggregate = AggregateId::Session(harness.session.clone());
-        let writer = inbox.store().fencing_token(&aggregate)?;
-        let tx = inbox.store_mut().governed_transaction()?;
-        grapt_store::compaction::record(
-            &tx,
-            &"evt_scc_committed".parse()?,
-            writer,
-            1_724_000_000,
-            grapt_store::compaction::CompactionAttempt::Settled(&descriptor),
-            &mut [],
-        )?;
-        tx.commit()?.discard();
+        let event = "evt_scc_committed".parse()?;
+        let writer = harness.writer;
+        harness
+            .inbox
+            .write_full(move |tx| {
+                grapt_store::compaction::record(
+                    tx,
+                    &event,
+                    writer,
+                    1_724_000_000,
+                    grapt_store::compaction::CompactionAttempt::Settled(&descriptor),
+                    &mut [],
+                )
+            })
+            .await?
+            .notices
+            .discard();
     }
     let fallback = planner.plan(harness.step, 3, context.generation)?;
     let refused = port

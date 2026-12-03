@@ -26,10 +26,11 @@ async fn a_retry_opens_a_new_attempt_and_never_a_second_stream_on_the_old_one() 
     // output, so the driver retries — and the retry must mint a NEW attempt.
     // `DeterministicAdapter` refuses a reused identity, so a second stream on
     // one attempt would be recorded rather than silently served.
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("retry");
-    seed(&inbox, &ses, "/work/retry");
-    admit(&inbox, &ses, "a", DeliveryMode::Queue);
+    seed(&inbox, &ses, "/work/retry").await;
+    admit(&inbox, &ses, "a", DeliveryMode::Queue).await;
 
     let failing = ScriptBuilder::new().fail(
         ProviderFailureClass::Transport,
@@ -37,7 +38,7 @@ async fn a_retry_opens_a_new_attempt_and_never_a_second_stream_on_the_old_one() 
         "connection reset before first byte",
     );
     let (harness, runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/retry",
             LocationSpec {
@@ -76,10 +77,11 @@ async fn a_retry_opens_a_new_attempt_and_never_a_second_stream_on_the_old_one() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_step_uses_one_pre_attempt_context_across_physical_retries() {
-    let (dir, db, inbox) = open_file_inbox("stable-context");
+    let (dir, db, inbox_owner) = open_file_inbox("stable-context");
+    let inbox = inbox_owner.handle();
     let ses = session("durablefailure");
-    seed(&inbox, &ses, "/work/durablefailure");
-    admit(&inbox, &ses, "a", DeliveryMode::Queue);
+    seed(&inbox, &ses, "/work/durablefailure").await;
+    admit(&inbox, &ses, "a", DeliveryMode::Queue).await;
     let gate = Gate::new();
 
     let retryable = ScriptBuilder::new().fail(
@@ -93,7 +95,7 @@ async fn a_failed_step_uses_one_pre_attempt_context_across_physical_retries() {
         "credential refused",
     );
     let (harness, runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/durablefailure",
             LocationSpec {
@@ -149,32 +151,34 @@ async fn a_failed_step_uses_one_pre_attempt_context_across_physical_retries() {
         "the provider failure stays an application failure: {outcome:?}"
     );
 
-    let log = locked(&runtimes[0].log);
-    assert_eq!(log.opened.len(), 2, "two physical attempts ran");
-    assert_eq!(
-        log.opened
-            .iter()
-            .map(|(step, _, _)| *step)
-            .collect::<Vec<_>>(),
-        vec![1, 1],
-        "both attempts belong to one chain-local Step"
-    );
-    drop(log);
+    {
+        let log = locked(&runtimes[0].log);
+        assert_eq!(log.opened.len(), 2, "two physical attempts ran");
+        assert_eq!(
+            log.opened
+                .iter()
+                .map(|(step, _, _)| *step)
+                .collect::<Vec<_>>(),
+            vec![1, 1],
+            "both attempts belong to one chain-local Step"
+        );
+    }
 
     assert_pre_attempt_failure(&db, &ses);
-    let notifications = locked(&runtimes[0].notifications);
-    assert_eq!(
-        notifications
-            .iter()
-            .filter(|fact| matches!(fact, DurableFact::StepFailed { .. }))
-            .count(),
-        1,
-        "Committed produces one existing post-commit advisory"
-    );
-    drop(notifications);
+    {
+        let notifications = locked(&runtimes[0].notifications);
+        assert_eq!(
+            notifications
+                .iter()
+                .filter(|fact| matches!(fact, DurableFact::StepFailed { .. }))
+                .count(),
+            1,
+            "Committed produces one existing post-commit advisory"
+        );
+    }
     drop(runtimes);
-    drop(harness);
     drop(inbox);
+    harness.close().await;
     if let Err(error) = std::fs::remove_dir_all(&dir) {
         panic!("file-backed stable-context witness must clean up: {error}");
     }
@@ -232,10 +236,11 @@ fn assert_pre_attempt_failure(db: &std::path::Path, ses: &grapt_types::SessionId
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_transferred_epoch_refuses_step_settlement_without_self_election() {
-    let (dir, db, inbox) = open_file_inbox("stale-writer");
+    let (dir, db, inbox_owner) = open_file_inbox("stale-writer");
+    let inbox = inbox_owner.handle();
     let ses = session("stalewriter");
-    seed(&inbox, &ses, "/work/stalewriter");
-    admit(&inbox, &ses, "a", DeliveryMode::Queue);
+    seed(&inbox, &ses, "/work/stalewriter").await;
+    admit(&inbox, &ses, "a", DeliveryMode::Queue).await;
     let gate = Gate::new();
 
     let terminal = ScriptBuilder::new().fail(
@@ -244,7 +249,7 @@ async fn a_transferred_epoch_refuses_step_settlement_without_self_election() {
         "credential refused",
     );
     let (harness, runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/stalewriter",
             LocationSpec {
@@ -295,7 +300,7 @@ async fn a_transferred_epoch_refuses_step_settlement_without_self_election() {
         other => panic!("stale settlement must become OwnerRejected, got {other:?}"),
     }
     assert_eq!(
-        event_count(&inbox, &ses, "session.step.failed.3"),
+        event_count(&inbox, &ses, "session.step.failed.3").await,
         0,
         "the stale owner writes no Step-failure row"
     );
@@ -304,18 +309,19 @@ async fn a_transferred_epoch_refuses_step_settlement_without_self_election() {
         1,
         "OwnerRejected opens no later provider Step"
     );
-    let notifications = locked(&runtimes[0].notifications);
-    assert!(
-        notifications
-            .iter()
-            .all(|fact| !matches!(fact, DurableFact::StepFailed { .. })),
-        "a refused commit emits no Step-failure advisory"
-    );
-    drop(notifications);
+    {
+        let notifications = locked(&runtimes[0].notifications);
+        assert!(
+            notifications
+                .iter()
+                .all(|fact| !matches!(fact, DurableFact::StepFailed { .. })),
+            "a refused commit emits no Step-failure advisory"
+        );
+    }
     drop(successor);
     drop(runtimes);
-    drop(harness);
     drop(inbox);
+    harness.close().await;
     if let Err(error) = std::fs::remove_dir_all(&dir) {
         panic!("file-backed stale-writer witness must clean up: {error}");
     }
@@ -327,13 +333,14 @@ async fn a_transferred_epoch_refuses_step_settlement_without_self_election() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_tool_calling_step_continues_only_after_history_is_reloaded() {
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("chain");
-    seed(&inbox, &ses, "/work/chain");
-    admit(&inbox, &ses, "a", DeliveryMode::Queue);
+    seed(&inbox, &ses, "/work/chain").await;
+    admit(&inbox, &ses, "a", DeliveryMode::Queue).await;
 
     let (harness, runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/chain",
             LocationSpec {
@@ -380,13 +387,14 @@ async fn a_tool_calling_step_continues_only_after_history_is_reloaded() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_chain_that_keeps_calling_tools_stops_at_its_allowance_rather_than_looping() {
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("bound");
-    seed(&inbox, &ses, "/work/bound");
-    admit(&inbox, &ses, "a", DeliveryMode::Queue);
+    seed(&inbox, &ses, "/work/bound").await;
+    admit(&inbox, &ses, "a", DeliveryMode::Queue).await;
 
     let (harness, _) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/bound",
             LocationSpec {
@@ -417,12 +425,13 @@ async fn a_chain_that_keeps_calling_tools_stops_at_its_allowance_rather_than_loo
 
 #[tokio::test]
 async fn continued_steps_keep_context_until_the_chain_terminal_closes_once() {
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("contextclose");
-    seed(&inbox, &ses, "/work/contextclose");
-    admit(&inbox, &ses, "a", DeliveryMode::Queue);
+    seed(&inbox, &ses, "/work/contextclose").await;
+    admit(&inbox, &ses, "a", DeliveryMode::Queue).await;
     let (harness, runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/contextclose",
             LocationSpec {
@@ -447,31 +456,37 @@ async fn continued_steps_keep_context_until_the_chain_terminal_closes_once() {
 async fn invocation_cap_counts_logical_steps_and_survives_a_steer(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     for (input_cap, agent_cap) in [(Some(2), None), (None, Some(2)), (Some(5), Some(2))] {
-        let inbox = open_inbox();
+        let inbox_owner = open_inbox();
+        let inbox = inbox_owner.handle();
         let ses = session("invocationcap");
-        seed(&inbox, &ses, "/work/invocationcap");
+        seed(&inbox, &ses, "/work/invocationcap").await;
         let event = "evt_cap_input".parse()?;
         let input = "msg_cap_input".parse()?;
-        locked(&inbox).admit_with_options(
-            grapt_inbox::AdmitRequest {
-                event_id: &event,
-                session: &ses,
-                input: &input,
-                text: "cap",
-                delivery: DeliveryMode::Queue,
-                resume: true,
-                created_ms: CREATED_MS,
-            },
-            grapt_inbox::UserInputOptions {
-                max_steps: input_cap.and_then(std::num::NonZeroU32::new),
-                ..Default::default()
-            },
-        )?;
+        let capped = ses.clone();
+        inbox
+            .exclusive(move |inbox| {
+                inbox.admit_with_options(
+                    grapt_inbox::AdmitRequest {
+                        event_id: &event,
+                        session: &capped,
+                        input: &input,
+                        text: "cap",
+                        delivery: DeliveryMode::Queue,
+                        resume: true,
+                        created_ms: CREATED_MS,
+                    },
+                    grapt_inbox::UserInputOptions {
+                        max_steps: input_cap.and_then(std::num::NonZeroU32::new),
+                        ..Default::default()
+                    },
+                )
+            })
+            .await??;
         let gate = Gate::new();
         let failing =
             ScriptBuilder::new().fail(ProviderFailureClass::Transport, None, "retry before output");
         let (harness, runtimes) = build(
-            Arc::clone(&inbox),
+            inbox_owner,
             vec![(
                 "/work/invocationcap",
                 LocationSpec {
@@ -493,7 +508,7 @@ async fn invocation_cap_counts_logical_steps_and_survives_a_steer(
         let target = ses.clone();
         let drain = tokio::spawn(async move { coordinator.wake(target).await });
         gate.wait().await; // first physical attempt
-        admit(&inbox, &ses, "capsteer", DeliveryMode::Steer);
+        admit(&inbox, &ses, "capsteer", DeliveryMode::Steer).await;
         for _ in 0..8 {
             gate.open();
         }

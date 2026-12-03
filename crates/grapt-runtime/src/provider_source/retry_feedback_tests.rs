@@ -29,7 +29,9 @@ impl AttemptPlan for ObservedPlan {
         self.inner.plan(step, ordinal, generation)
     }
 }
-fn notice_plan(label: &str) -> (Box<dyn AttemptPlan>, Notices, Arc<tokio::sync::Notify>) {
+pub(super) fn notice_plan(
+    label: &str,
+) -> (Box<dyn AttemptPlan>, Notices, Arc<tokio::sync::Notify>) {
     let notices = Arc::new(Mutex::new(Vec::new()));
     let ready = Arc::new(tokio::sync::Notify::new());
     (
@@ -47,6 +49,7 @@ fn notice_plan(label: &str) -> (Box<dyn AttemptPlan>, Notices, Arc<tokio::sync::
 
 #[tokio::test(start_paused = true)]
 async fn actual_backoff_notifies_then_clears_before_the_next_attempt() {
+    let _clock = hold_paused_clock();
     let (plan, notices, ready) = notice_plan("retry-feedback-success");
     let opener = Arc::new(AttemptOpener::deterministic(
         [
@@ -105,6 +108,7 @@ async fn actual_backoff_notifies_then_clears_before_the_next_attempt() {
 
 #[tokio::test(start_paused = true)]
 async fn backoff_interrupt_clears_notice_without_opening_a_second_attempt() {
+    let _clock = hold_paused_clock();
     let (plan, notices, ready) = notice_plan("retry-feedback-cancel");
     let opener = Arc::new(AttemptOpener::deterministic(
         [

@@ -53,7 +53,10 @@ async fn a_wait_dropped_before_its_first_poll_cannot_stage_an_unreserved_attempt
         0,
         "a timed-out wait minted an attempt"
     );
-    assert_eq!(receipt_row(&harness.inbox, &attempt("pat_u2_1")), None);
+    assert_eq!(
+        receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
+        None
+    );
     assert_eq!(harness.source.ledger().held(), 0);
 }
 

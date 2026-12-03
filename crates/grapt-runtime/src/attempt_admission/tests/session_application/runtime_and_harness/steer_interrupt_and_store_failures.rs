@@ -17,18 +17,19 @@ use crate::{CoordinatorError, InterruptOutcome, WakeOutcome};
 async fn steers_promote_before_queued_work_and_one_queued_input_per_idle_boundary() {
     // Seed-fixture laws 2 and 3: steers promote before queued work, and an
     // idle boundary promotes ONE queued input only after steers are drained.
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("order");
-    seed(&inbox, &ses, "/work/order");
+    seed(&inbox, &ses, "/work/order").await;
     // Admitted queue-first on purpose: order must come from delivery mode, not
     // from admission order.
-    admit(&inbox, &ses, "q1", DeliveryMode::Queue);
-    admit(&inbox, &ses, "q2", DeliveryMode::Queue);
-    admit(&inbox, &ses, "s1", DeliveryMode::Steer);
-    admit(&inbox, &ses, "s2", DeliveryMode::Steer);
+    admit(&inbox, &ses, "q1", DeliveryMode::Queue).await;
+    admit(&inbox, &ses, "q2", DeliveryMode::Queue).await;
+    admit(&inbox, &ses, "s1", DeliveryMode::Steer).await;
+    admit(&inbox, &ses, "s2", DeliveryMode::Steer).await;
 
     let (harness, runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/order",
             LocationSpec {
@@ -88,7 +89,7 @@ async fn steers_promote_before_queued_work_and_one_queued_input_per_idle_boundar
         Some(["msg_s1".to_owned(), "msg_s2".to_owned()].as_slice()),
         "the first request carried the whole steer batch: {contexts:?}"
     );
-    assert_eq!(pending_count(&harness.inbox, &ses), 0);
+    assert_eq!(pending_count(&harness.inbox, &ses).await, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -97,16 +98,17 @@ async fn steers_promote_before_queued_work_and_one_queued_input_per_idle_boundar
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_interrupt_ends_the_drain_with_no_further_promotion_and_no_loss() {
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("stop");
-    seed(&inbox, &ses, "/work/stop");
-    admit(&inbox, &ses, "s1", DeliveryMode::Steer);
-    admit(&inbox, &ses, "s2", DeliveryMode::Steer);
-    admit(&inbox, &ses, "q1", DeliveryMode::Queue);
+    seed(&inbox, &ses, "/work/stop").await;
+    admit(&inbox, &ses, "s1", DeliveryMode::Steer).await;
+    admit(&inbox, &ses, "s2", DeliveryMode::Steer).await;
+    admit(&inbox, &ses, "q1", DeliveryMode::Queue).await;
 
     let gate = Gate::new();
     let (harness, runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/stop",
             LocationSpec {
@@ -162,7 +164,7 @@ async fn an_interrupt_ends_the_drain_with_no_further_promotion_and_no_loss() {
         "the batch the interrupted Step was answering is transcript history"
     );
     assert_eq!(
-        pending_count(&harness.inbox, &ses),
+        pending_count(&harness.inbox, &ses).await,
         1,
         "the QUEUED input never reached an idle boundary, so it stays pending"
     );
@@ -186,15 +188,16 @@ async fn aborting_the_owning_wake_leaves_no_live_reader_and_no_overlapping_repla
     //   2. The replacement drain the coordinator now admits does not overlap
     //      it. Releasing the Session while a reader still streams is exactly
     //      how one Session ends up with two.
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("abort");
-    seed(&inbox, &ses, "/work/abort");
-    admit(&inbox, &ses, "a1", DeliveryMode::Steer);
+    seed(&inbox, &ses, "/work/abort").await;
+    admit(&inbox, &ses, "a1", DeliveryMode::Steer).await;
 
     let gate = Gate::new();
     let (close_gate, cleanup) = close_gate();
     let (harness, runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/abort",
             LocationSpec {
@@ -222,7 +225,7 @@ async fn aborting_the_owning_wake_leaves_no_live_reader_and_no_overlapping_repla
 
     // The replacement's work is admitted BEFORE the abort, so at the instant
     // the coordinator would permit a claim there is something to claim it for.
-    admit(&inbox, &ses, "a2", DeliveryMode::Steer);
+    admit(&inbox, &ses, "a2", DeliveryMode::Steer).await;
 
     // Abort, and wait only for the wake's own future to be dropped — that drop
     // is what runs the ownership guard.
@@ -298,14 +301,15 @@ async fn an_abandoned_drain_answers_its_joiners_before_its_cleanup_finishes() {
     // Deferring the CLAIM must not defer the ANSWER. A joiner is waiting on a
     // result, not on a resource; making it wait for the abandoned drain's
     // reader to unwind would be a regression dressed up as safety.
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("joinabort");
-    seed(&inbox, &ses, "/work/joinabort");
-    admit(&inbox, &ses, "j1", DeliveryMode::Steer);
+    seed(&inbox, &ses, "/work/joinabort").await;
+    admit(&inbox, &ses, "j1", DeliveryMode::Steer).await;
 
     let gate = Gate::new();
     let (harness, runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/joinabort",
             LocationSpec {
@@ -354,18 +358,18 @@ async fn an_abandoned_drain_answers_its_joiners_before_its_cleanup_finishes() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_store_read_failure_is_never_reported_as_an_unknown_session() {
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("readfail");
-    seed(&inbox, &ses, "/work/readfail");
-    let (harness, _) = build(Arc::clone(&inbox), Vec::new(), fast_policy(1), allowance(2));
+    seed(&inbox, &ses, "/work/readfail").await;
+    let (harness, _) = build(inbox_owner, Vec::new(), fast_policy(1), allowance(2));
 
     // Interrupt the existence check through the supported read hook.
-    {
-        let mut guard = locked(&inbox);
-        if let Err(error) = guard.store_mut().progress_handler(1, Some(|| true)) {
-            panic!("installing the read fault failed: {error}");
-        }
-    }
+    inbox
+        .exclusive(|inbox| inbox.store_mut().progress_handler(1, Some(|| true)))
+        .await
+        .unwrap_or_else(|error| panic!("the writer must accept the read fault: {error}"))
+        .unwrap_or_else(|error| panic!("installing the read fault failed: {error}"));
 
     let woke = within("wake", harness.coordinator.wake(ses.clone())).await;
     assert!(
@@ -380,13 +384,14 @@ async fn a_store_read_failure_is_never_reported_as_an_unknown_session() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_only_store_fails_the_promotion_rather_than_reporting_no_work() {
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("readonly");
-    seed(&inbox, &ses, "/work/readonly");
-    admit(&inbox, &ses, "a", DeliveryMode::Queue);
+    seed(&inbox, &ses, "/work/readonly").await;
+    admit(&inbox, &ses, "a", DeliveryMode::Queue).await;
 
     let (harness, _) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/readonly",
             LocationSpec {
@@ -399,16 +404,16 @@ async fn a_read_only_store_fails_the_promotion_rather_than_reporting_no_work() {
     );
 
     // A genuinely refusing store: every write now fails at SQLite.
-    {
-        let guard = locked(&inbox);
-        if let Err(error) = guard
-            .store()
-            .connection()
-            .execute_batch("PRAGMA query_only = ON")
-        {
-            panic!("query_only must apply: {error}");
-        }
-    }
+    inbox
+        .exclusive(|inbox| {
+            inbox
+                .store()
+                .connection()
+                .execute_batch("PRAGMA query_only = ON")
+        })
+        .await
+        .unwrap_or_else(|error| panic!("the writer must accept query_only: {error}"))
+        .unwrap_or_else(|error| panic!("query_only must apply: {error}"));
 
     let woke = within("wake", harness.coordinator.wake(ses.clone())).await;
     assert!(
@@ -420,7 +425,7 @@ async fn a_read_only_store_fails_the_promotion_rather_than_reporting_no_work() {
         "nothing entered the transcript"
     );
     assert_eq!(
-        pending_count(&harness.inbox, &ses),
+        pending_count(&harness.inbox, &ses).await,
         1,
         "the input is still durably pending"
     );
@@ -428,13 +433,14 @@ async fn a_read_only_store_fails_the_promotion_rather_than_reporting_no_work() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_durable_fact_fails_the_run_rather_than_settling_it() {
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("refuse");
-    seed(&inbox, &ses, "/work/refuse");
-    admit(&inbox, &ses, "a", DeliveryMode::Queue);
+    seed(&inbox, &ses, "/work/refuse").await;
+    admit(&inbox, &ses, "a", DeliveryMode::Queue).await;
 
     let (harness, _) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/refuse",
             LocationSpec {
@@ -463,13 +469,14 @@ async fn a_refused_durable_fact_fails_the_run_rather_than_settling_it() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_location_that_cannot_open_a_chain_fails_the_run() {
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("nochain");
-    seed(&inbox, &ses, "/work/nochain");
-    admit(&inbox, &ses, "a", DeliveryMode::Queue);
+    seed(&inbox, &ses, "/work/nochain").await;
+    admit(&inbox, &ses, "a", DeliveryMode::Queue).await;
 
     let (harness, _) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/nochain",
             LocationSpec {

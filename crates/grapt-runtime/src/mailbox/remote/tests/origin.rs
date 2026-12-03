@@ -5,7 +5,7 @@ fn origin_message(
     source: &str,
     id: &str,
     bind: &str,
-) -> Result<BoundRemoteSeatMailMessageV1, Box<dyn std::error::Error>> {
+) -> Result<BoundRemoteSeatMailMessageV1, TestError> {
     Ok(BoundRemoteSeatMailMessageV1::try_new(
         origin_parts(source, id, bind)?,
         &limits(8, 512).settle(),
@@ -15,7 +15,7 @@ fn origin_parts(
     source: &str,
     id: &str,
     bind: &str,
-) -> Result<BoundRemoteSeatMailMessageParts, Box<dyn std::error::Error>> {
+) -> Result<BoundRemoteSeatMailMessageParts, TestError> {
     Ok(BoundRemoteSeatMailMessageParts {
         protocol: protocol()?,
         source_binding: SourceBindingId::try_new(bind)?,
@@ -35,28 +35,28 @@ fn origin_parts(
         attention: MailAttention::Wake,
     })
 }
-fn origin_ack(
-    mail: &BoundRemoteSeatMailMessageV1,
-) -> Result<DeliveryAdmissionAck, Box<dyn std::error::Error>> {
+fn origin_ack(mail: &BoundRemoteSeatMailMessageV1) -> Result<DeliveryAdmissionAck, TestError> {
     let row = input(&scope()?, mail);
     Ok(EventStore::open_in_memory()?
         .admit_remote_mailbox(&row.scope, &row)?
         .ack)
 }
-fn all_origins(
-    inbox: &Arc<Mutex<Inbox>>,
-) -> Result<Vec<grapt_store::RemoteMailboxRecord>, Box<dyn std::error::Error>> {
+pub(super) async fn all_origins(
+    inbox: &InboxGateway,
+) -> Result<Vec<grapt_store::RemoteMailboxRecord>, TestError> {
+    let scope = scope()?;
     Ok(inbox
-        .lock()
-        .map_err(|_| "inbox")?
-        .store()
-        .read_remote_mailbox_for_binding(&scope()?, MailboxCursor::START, 64, 4194304)?
+        .read_store(move |store| {
+            store.read_remote_mailbox_for_binding(&scope, MailboxCursor::START, 64, 4194304)
+        })
+        .await??
         .records)
 }
 
 #[tokio::test]
 async fn mixed_origin_equal_ids_admit_ack_and_present_once() -> ResultTest {
-    let inbox = new_inbox()?;
+    let inbox_owner = new_inbox()?;
+    let inbox = inbox_owner.handle();
     let one = origin_message("origin-one", "same-id", "original")?;
     let two = origin_message("origin-two", "same-id", "original")?;
     let a = origin_ack(&one)?;
@@ -79,7 +79,7 @@ async fn mixed_origin_equal_ids_admit_ack_and_present_once() -> ResultTest {
     )?;
     let (_sender, signal) = cancel();
     assert!(owner.advance_slice(&signal).await?.live);
-    let rows = all_origins(&inbox)?;
+    let rows = all_origins(&inbox).await?;
     assert_eq!(rows.len(), 2);
     assert_ne!(rows[0].ack().local_message(), rows[1].ack().local_message());
     assert_eq!(rows[0].ack(), &a);
@@ -124,7 +124,8 @@ async fn mixed_origin_equal_ids_admit_ack_and_present_once() -> ResultTest {
 
 #[tokio::test]
 async fn cross_origin_reconnect_repairs_original_debt_before_new_snapshot() -> ResultTest {
-    let inbox = new_inbox()?;
+    let inbox_owner = new_inbox()?;
+    let inbox = inbox_owner.handle();
     let mail = origin_message("outside-origin", "one", "original")?;
     let a = origin_ack(&mail)?;
     let mut first = runtime(
@@ -140,8 +141,8 @@ async fn cross_origin_reconnect_repairs_original_debt_before_new_snapshot() -> R
     )?;
     let (_sender, signal) = cancel();
     assert!(first.advance_slice(&signal).await.is_err());
-    assert_eq!(all_origins(&inbox)?[0].ack(), &a);
-    assert!(all_origins(&inbox)?[0].delivery_pending());
+    assert_eq!(all_origins(&inbox).await?[0].ack(), &a);
+    assert!(all_origins(&inbox).await?[0].delivery_pending());
     drop(first);
     let replay = origin_message("outside-origin", "one", "replacement")?;
     let mut second = runtime(
@@ -156,7 +157,7 @@ async fn cross_origin_reconnect_repairs_original_debt_before_new_snapshot() -> R
         limits(8, 512),
     )?;
     assert!(second.advance_slice(&signal).await?.live);
-    let rows = all_origins(&inbox)?;
+    let rows = all_origins(&inbox).await?;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].ack(), &a);
     assert!(!rows[0].delivery_pending());
@@ -195,7 +196,8 @@ async fn foreign_page_coordinates_refuse_the_whole_page_before_admission() -> Re
         "other-binding",
     )?);
     for parts in foreign {
-        let inbox = new_inbox()?;
+        let inbox_owner = new_inbox()?;
+        let inbox = inbox_owner.handle();
         let bad = BoundRemoteSeatMailMessageV1::try_new(parts, &limits(8, 512).settle())?;
         let valid = origin_message("legal-origin", "valid-first", "original")?;
         let ack = origin_ack(&valid)?;
@@ -215,7 +217,7 @@ async fn foreign_page_coordinates_refuse_the_whole_page_before_admission() -> Re
             owner.advance_slice(&signal).await,
             Err(RemoteMailboxError::ForeignReceipt)
         ));
-        assert_eq!(row_count(&inbox)?, 0);
+        assert_eq!(row_count(&inbox).await?, 0);
         assert_eq!(
             owner
                 .port

@@ -2,7 +2,8 @@
 use super::*;
 
 async fn review_public_reobserve(snapshot_request: bool) -> ResultTest {
-    let inbox = new_inbox()?;
+    let inbox_owner = new_inbox()?;
+    let inbox = inbox_owner.handle();
     let first = gap(1)?;
     let first_cursor = first.cursor().clone();
     let later = message("later", "bind-1", MailAttention::Wake)?;

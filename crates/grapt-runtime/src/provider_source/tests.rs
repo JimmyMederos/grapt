@@ -11,13 +11,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use grapt_inbox::Inbox;
+use grapt_inbox::{InboxGateway, InboxGatewayOwner};
 use grapt_provider::deterministic::ScriptBuilder;
 use grapt_provider::request::ProviderRequest;
 use grapt_provider::{
     AttemptOpener, CodexDeadlines, FinishReason, OpenerCredential,
     PhysicalAttemptAuthoritySnapshot, ProviderFailureClass, Script, TokenUsage,
 };
+use grapt_store::gateway::GatewayConfig;
 use grapt_store::{AggregateId, AttemptRecordCeiling, EventStore};
 use grapt_types::usage::UsageField;
 use grapt_types::{
@@ -231,13 +232,17 @@ async fn swr_c1_structural_plan_refusal_enters_compaction_before_identity_or_ope
         preparation.compaction_required(),
         Some(grapt_types::CompactionTrigger::StructuralBound)
     );
-    assert_eq!(receipt_row(&harness.inbox, &attempt("pat_u2_1")), None);
+    assert_eq!(
+        receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
+        None
+    );
     assert_eq!(harness.source.ledger().held(), 0);
 }
 
 struct Harness {
     session: SessionId,
-    inbox: Arc<Mutex<Inbox>>,
+    inbox: InboxGateway,
+    _inbox_owner: InboxGatewayOwner,
     source: ProviderAttemptSource<Box<dyn AttemptPlan>>,
     owner: Option<StepSettlementOwner<RecordingOwner>>,
     step: StepNumber,
@@ -293,10 +298,9 @@ fn harness_owned(
         Ok(writer) => writer,
         Err(error) => panic!("the elected writer token must exist: {error}"),
     };
-    let inbox = match Inbox::new(store) {
-        Ok(inbox) => Arc::new(Mutex::new(inbox)),
-        Err(error) => panic!("inbox must initialise: {error}"),
-    };
+    let inbox_owner = InboxGatewayOwner::start(store, GatewayConfig::default())
+        .unwrap_or_else(|error| panic!("inbox must initialise: {error}"));
+    let inbox = inbox_owner.handle();
     let step = match StepNumber::new(1) {
         Some(step) => step,
         None => panic!("Step 1 must be positive"),
@@ -317,7 +321,7 @@ fn harness_owned(
     );
     let mut source = ProviderAttemptSource::new(
         opener,
-        grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+        inbox.clone(),
         Arc::new(SeqAttemptIds(AtomicUsize::new(0))),
         clock,
         session.clone(),
@@ -330,20 +334,28 @@ fn harness_owned(
         created_ms,
         writer,
     ));
-    let owner = StepSettlementOwner::new(
-        recorder,
-        grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
-        context,
-    )
-    .with_receipts(source.receipt_settlement());
+    let owner = StepSettlementOwner::new(recorder, inbox.clone(), context)
+        .with_receipts(source.receipt_settlement());
     Harness {
         session,
         inbox,
+        _inbox_owner: inbox_owner,
         source,
         owner: Some(owner),
         step,
         writer,
     }
+}
+
+/// The live inbox writer runs outside Tokio. Hold paused time still while it
+/// works so that only the test advances a retry timer.
+fn hold_paused_clock() -> std::sync::mpsc::SyncSender<std::convert::Infallible> {
+    let (release, held) = std::sync::mpsc::sync_channel(0);
+    tokio::task::spawn_blocking(move || {
+        // A broken test still gets its Tokio deadline after this wall bound.
+        let _ = held.recv_timeout(Duration::from_secs(10));
+    });
+    release
 }
 
 fn policy(base_backoff: Duration) -> StepPolicy {
@@ -356,15 +368,17 @@ fn policy(base_backoff: Duration) -> StepPolicy {
     }
 }
 
-fn receipt_row(inbox: &Mutex<Inbox>, attempt_id: &PhysicalAttemptId) -> Option<ReceiptDisposition> {
-    let guard = match inbox.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    match guard.store().attempt_receipt(attempt_id, ceiling()) {
-        Ok(record) => record.map(|record| record.receipt().disposition()),
-        Err(error) => panic!("receipt read must succeed: {error}"),
-    }
+async fn receipt_row(
+    inbox: &InboxGateway,
+    attempt_id: &PhysicalAttemptId,
+) -> Option<ReceiptDisposition> {
+    let attempt_id = attempt_id.clone();
+    inbox
+        .read_store(move |store| store.attempt_receipt(&attempt_id, ceiling()))
+        .await
+        .unwrap_or_else(|error| panic!("receipt reader must open: {error}"))
+        .unwrap_or_else(|error| panic!("receipt read must succeed: {error}"))
+        .map(|record| record.receipt().disposition())
 }
 
 fn transcript_script() -> Script {
@@ -441,10 +455,13 @@ async fn prepare_without_a_terminal_handoff_fails_closed() {
     let (harness, report) = run(harness, policy(Duration::from_millis(5))).await;
 
     assert!(matches!(report.result, StepResult::AdmissionRefused { .. }));
-    assert_eq!(receipt_row(&harness.inbox, &attempt("pat_u2_1")), None);
+    assert_eq!(
+        receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
+        None
+    );
     assert_eq!(harness.source.ledger().held(), 0);
     assert_eq!(
-        terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3"),
+        terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3").await,
         1
     );
 }
@@ -468,13 +485,13 @@ async fn prepare_reserves_and_the_step_ended_commit_settles_and_releases() {
         .admit(harness.step, 1, crate::HistoryGeneration::new(0))
         .await;
     assert!(format!("{preparation:?}").contains("pat_u2_1"));
-    match receipt_row(&harness.inbox, &attempt("pat_u2_1")) {
+    match receipt_row(&harness.inbox, &attempt("pat_u2_1")).await {
         Some(ReceiptDisposition::Lost(LostEffect::Ambiguous { .. })) => {}
         other => panic!("a reserved+permitted receipt must read as ambiguous-if-lost: {other:?}"),
     }
     assert_eq!(harness.source.ledger().held(), 1);
     assert_eq!(
-        request_rows(&harness.inbox, &harness.session),
+        request_rows(&harness.inbox, &harness.session).await,
         1,
         "request fingerprint must be durable before the unopened reader can send"
     );
@@ -486,7 +503,10 @@ async fn prepare_reserves_and_the_step_ended_commit_settles_and_releases() {
     if let Err(error) = crate::AttemptOwner::commit(&mut owner, fact).await {
         panic!("the terminal must commit: {error}");
     }
-    assert_eq!(receipt_row(&harness.inbox, &attempt("pat_u2_1")), None);
+    assert_eq!(
+        receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
+        None
+    );
     assert_eq!(harness.source.ledger().held(), 0);
 }
 
@@ -512,10 +532,13 @@ async fn a_clean_transcript_settles_receipt_and_custody_at_the_step_ended_commit
     );
     assert_eq!(report.receipts.len(), 1, "one physical attempt");
     assert_eq!(
-        terminal_rows(&harness.inbox, &harness.session, "session.step.ended.3"),
+        terminal_rows(&harness.inbox, &harness.session, "session.step.ended.3").await,
         1
     );
-    assert_eq!(receipt_row(&harness.inbox, &attempt("pat_u2_1")), None);
+    assert_eq!(
+        receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
+        None
+    );
     assert_eq!(harness.source.ledger().held(), 0);
 
     let inner = harness.into_recorder();
@@ -582,10 +605,13 @@ async fn visible_output_then_rate_limit_fails_without_a_second_provider_call() {
     }
     assert_eq!(report.receipts.len(), 1, "exactly one physical attempt");
     assert_eq!(
-        terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3"),
+        terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3").await,
         1
     );
-    assert_eq!(receipt_row(&harness.inbox, &attempt("pat_u2_1")), None);
+    assert_eq!(
+        receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
+        None
+    );
     assert_eq!(harness.source.ledger().held(), 0);
 
     let inner = harness.into_recorder();
@@ -638,19 +664,26 @@ async fn a_pre_output_retry_settles_both_receipts_at_the_one_step_terminal() {
     ));
     assert_eq!(report.receipts.len(), 2, "one retry, two physical attempts");
     assert_eq!(
-        terminal_rows(&harness.inbox, &harness.session, "session.step.ended.3"),
+        terminal_rows(&harness.inbox, &harness.session, "session.step.ended.3").await,
         1,
         "however many attempts, ONE Step terminal"
     );
-    assert_eq!(receipt_row(&harness.inbox, &attempt("pat_u2_1")), None);
-    assert_eq!(receipt_row(&harness.inbox, &attempt("pat_u2_2")), None);
+    assert_eq!(
+        receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
+        None
+    );
+    assert_eq!(
+        receipt_row(&harness.inbox, &attempt("pat_u2_2")).await,
+        None
+    );
     assert_eq!(harness.source.ledger().held(), 0);
 }
 
-// Paused time fires the interrupt only once the driver idles in its backoff.
+// Interrupt after the driver has entered the actual backoff.
 #[tokio::test(start_paused = true)]
 async fn an_interrupt_during_backoff_settles_the_reserved_receipt_truthfully() {
-    let registry = ModelRegistry::install(catalog("u2-rt-interrupt"));
+    let _clock = hold_paused_clock();
+    let (plan, _, ready) = retry_feedback_tests::notice_plan("u2-rt-interrupt");
     let failing = ScriptBuilder::new().fail(
         ProviderFailureClass::ProviderInternal { retry_after: None },
         None,
@@ -661,17 +694,17 @@ async fn an_interrupt_during_backoff_settles_the_reserved_receipt_truthfully() {
         route(),
         credential(),
     ));
-    let harness = harness(
-        "ses_u2_interrupt",
-        opener,
-        Box::new(RegistryPlan { registry }),
-    );
+    let harness = harness("ses_u2_interrupt", opener, plan);
     let (handle, cancellation) = step_interrupt();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    let stopping = async {
+        ready.notified().await;
+        tokio::time::advance(Duration::from_millis(50)).await;
         handle.interrupt();
-    });
-    let (harness, report) = run_with(harness, policy(Duration::from_secs(30)), cancellation).await;
+    };
+    let ((harness, report), ()) = tokio::join!(
+        run_with(harness, policy(Duration::from_secs(30)), cancellation),
+        stopping
+    );
 
     match &report.result {
         StepResult::Failed { failure } => assert!(
@@ -692,10 +725,13 @@ async fn an_interrupt_during_backoff_settles_the_reserved_receipt_truthfully() {
         "the interrupt buys no second call"
     );
     assert_eq!(
-        terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3"),
+        terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3").await,
         1
     );
-    assert_eq!(receipt_row(&harness.inbox, &attempt("pat_u2_1")), None);
+    assert_eq!(
+        receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
+        None
+    );
     assert_eq!(harness.source.ledger().held(), 0);
 }
 
@@ -739,13 +775,13 @@ async fn a_stale_issuance_refuses_with_zero_durable_attempt_rows() {
         other => panic!("a stale issuance must refuse admission: {other:?}"),
     }
     assert_eq!(
-        receipt_row(&harness.inbox, &attempt("pat_u2_1")),
+        receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
         None,
         "a refused open must leave no durable receipt"
     );
     assert_eq!(harness.source.ledger().held(), 0);
     assert_eq!(
-        terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3"),
+        terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3").await,
         1
     );
 }
@@ -777,7 +813,7 @@ async fn a_permit_refusal_after_reserve_leaves_no_receipt_and_no_provider_call()
         other => panic!("a refused permit must refuse admission: {other:?}"),
     }
     assert_eq!(
-        receipt_row(&harness.inbox, &attempt("pat_u2_1")),
+        receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
         None,
         "a refused permit must leave no durable receipt behind"
     );
@@ -788,12 +824,12 @@ async fn a_permit_refusal_after_reserve_leaves_no_receipt_and_no_provider_call()
     );
     assert_eq!(harness.source.ledger().held(), 0);
     assert_eq!(
-        request_rows(&harness.inbox, &harness.session),
+        request_rows(&harness.inbox, &harness.session).await,
         0,
         "permit refusal must roll request diagnostics back with the receipt"
     );
     assert_eq!(
-        terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3"),
+        terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3").await,
         1
     );
 }
@@ -833,10 +869,10 @@ async fn a_stream_that_does_not_open_first_is_refused_and_a_reopening_is_not_swa
     }
     assert_eq!(report.receipts.len(), 1, "exactly one physical attempt");
     assert_eq!(
-        terminal_rows(&first.inbox, &first.session, "session.step.failed.3"),
+        terminal_rows(&first.inbox, &first.session, "session.step.failed.3").await,
         1
     );
-    assert_eq!(receipt_row(&first.inbox, &attempt("pat_u2_1")), None);
+    assert_eq!(receipt_row(&first.inbox, &attempt("pat_u2_1")).await, None);
     assert_eq!(first.source.ledger().held(), 0, "custody released");
     let inner = first.into_recorder();
     assert!(
@@ -887,10 +923,10 @@ async fn a_stream_that_does_not_open_first_is_refused_and_a_reopening_is_not_swa
     }
     assert_eq!(report.receipts.len(), 1, "exactly one physical attempt");
     assert_eq!(
-        terminal_rows(&second.inbox, &second.session, "session.step.failed.3"),
+        terminal_rows(&second.inbox, &second.session, "session.step.failed.3").await,
         1
     );
-    assert_eq!(receipt_row(&second.inbox, &attempt("pat_u2_1")), None);
+    assert_eq!(receipt_row(&second.inbox, &attempt("pat_u2_1")).await, None);
     assert_eq!(second.source.ledger().held(), 0, "custody released");
 }
 
@@ -976,12 +1012,12 @@ async fn a_pre_stream_transport_failure_keeps_its_class_and_still_retries() {
         other => panic!("the exhausted Step must fail: {other:?}"),
     }
     assert_eq!(
-        terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3"),
+        terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3").await,
         1
     );
     for receipt in &report.receipts {
         assert_eq!(
-            receipt_row(&harness.inbox, &receipt.attempt),
+            receipt_row(&harness.inbox, &receipt.attempt).await,
             None,
             "every reserved receipt settles at the one terminal"
         );

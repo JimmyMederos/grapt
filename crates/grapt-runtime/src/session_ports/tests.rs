@@ -10,11 +10,13 @@ use super::*;
 use crate::durable_owner::{DurableAttemptOwner, NoLiveSubscribers};
 use crate::owner::{AttemptOwner, DurableFact};
 use grapt_artifact::FilesystemArtifactStore;
+use grapt_inbox::{InboxGateway, InboxGatewayOwner};
 use grapt_provider::{AdapterState, AttemptFragment, BlockOrdinal, FinishReason};
 use grapt_session::{
     ParentFilter, SessionListCriteria, SessionListDirection, SessionListLimits, SessionListOrder,
     SessionListScope, StepTerminal,
 };
+use grapt_store::gateway::GatewayConfig;
 use grapt_store::EventStore;
 use grapt_types::{
     ClockAuthority, ContentKind, ContentOrdinal, IdAuthority, PhysicalAttemptId, ProjectId,
@@ -22,7 +24,7 @@ use grapt_types::{
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 #[derive(Debug)]
 struct FrozenClock;
@@ -83,7 +85,7 @@ impl Scratch {
 
     /// Opens the store on disk and migrates it, so the session-list projection
     /// table exists. Called again after a "restart" to reopen the same file.
-    fn inbox(&self) -> Arc<Mutex<Inbox>> {
+    fn inbox(&self) -> InboxGatewayOwner {
         let backups = self.0.join("backups");
         if let Err(error) = std::fs::create_dir_all(&backups) {
             panic!("the backup directory must exist: {error}");
@@ -105,10 +107,8 @@ impl Scratch {
             Ok(store) => store,
             Err(error) => panic!("the store must open: {error}"),
         };
-        match Inbox::new(store) {
-            Ok(inbox) => Arc::new(Mutex::new(inbox)),
-            Err(error) => panic!("the inbox must open: {error}"),
-        }
+        InboxGatewayOwner::start(store, GatewayConfig::default())
+            .unwrap_or_else(|error| panic!("the inbox must open: {error}"))
     }
 
     /// The list criteria these witnesses use: everything, newest first, one
@@ -167,36 +167,15 @@ fn fragment(fragment: AttemptFragment) -> DurableFact {
     }
 }
 
-/// Runs one Step's worth of durable content against the shared store.
+/// Runs one Step's worth of durable content through the same writer.
 async fn run_step(
-    inbox: &Arc<Mutex<Inbox>>,
+    inbox: &InboxGateway,
     scratch: &Scratch,
     clock: &FrozenClock,
     ids: &CountingIds,
     session: &SessionId,
     text: &str,
 ) {
-    let store = {
-        // The owner needs the STORE, and the inbox owns it. Rather than open a
-        // second connection — which would be a second view of somebody else's
-        // transaction boundary — the witness reaches the same store through a
-        // dedicated handle for the duration of the Step.
-        let guard = match inbox.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let path = guard.store().connection().path().map(PathBuf::from);
-        drop(guard);
-        match path {
-            Some(path) => path,
-            None => panic!("the witness store is on disk"),
-        }
-    };
-    let opened = match EventStore::open(&store, "df0-test").map(Inbox::new) {
-        Ok(Ok(inbox)) => Arc::new(Mutex::new(inbox)),
-        Ok(Err(error)) => panic!("the owner's inbox must open: {error}"),
-        Err(error) => panic!("the owner's store handle must open: {error}"),
-    };
     let attempt = match PhysicalAttemptId::new("pat_1") {
         Some(attempt) => attempt,
         None => panic!("pat_1 is a non-empty attempt identity"),
@@ -206,7 +185,7 @@ async fn run_step(
         None => panic!("1 is a positive step number"),
     };
     let mut owner = match DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(opened),
+        inbox.clone(),
         scratch.artifacts(),
         clock,
         ids,
@@ -252,25 +231,27 @@ async fn run_step(
 async fn the_vertical_creates_admits_settles_and_reads_back() {
     let scratch = Scratch::new("vertical");
     let clock = FrozenClock;
-    let ids = CountingIds::default();
-    let authorities = DeterministicAuthorities::new(&clock, &ids);
-    let inbox = scratch.inbox();
+    let ids = Arc::new(CountingIds::default());
+    let inbox_owner = scratch.inbox();
+    let inbox = inbox_owner.handle();
 
-    let created = match SessionPorts::new(&mut held(&inbox), &authorities).create(&seed()) {
+    let created = match with_ports(&inbox, &ids, |mut ports| ports.create(&seed())).await {
         Ok(created) => created,
         Err(error) => panic!("create must succeed: {error}"),
     };
     // The seed is the aggregate's FIRST fact.
     assert_eq!(created.seq, 0);
 
-    assert_session_visible_in_catalog(&inbox, &authorities, &scratch, &created);
+    assert_session_visible_in_catalog(&inbox, &ids, &scratch, &created).await;
     // PROMPT admits durably and advises a wake; it starts no drain.
-    let admitted = match SessionPorts::new(&mut held(&inbox), &authorities).prompt(
-        &created.session,
-        "do the thing",
-        DeliveryMode::Steer,
-        true,
-    ) {
+    let observed = {
+        let session = created.session.clone();
+        with_ports(&inbox, &ids, move |mut ports| {
+            ports.prompt(&session, "do the thing", DeliveryMode::Steer, true)
+        })
+        .await
+    };
+    let admitted = match observed {
         Ok(outcome) => outcome,
         Err(error) => panic!("prompt must succeed: {error}"),
     };
@@ -278,18 +259,25 @@ async fn the_vertical_creates_admits_settles_and_reads_back() {
 
     // HISTORY is empty until a Step produces content — an admitted prompt is
     // not an assistant message.
-    match SessionPorts::new(&mut held(&inbox), &authorities).history(&created.session) {
+    let observed = {
+        let session = created.session.clone();
+        with_ports(&inbox, &ids, move |ports| ports.history(&session)).await
+    };
+    match observed {
         Ok(messages) => assert!(messages.is_empty()),
         Err(error) => panic!("history must succeed: {error}"),
     }
 
     run_step(&inbox, &scratch, &clock, &ids, &created.session, "answered").await;
 
-    let messages =
-        match SessionPorts::new(&mut held(&inbox), &authorities).history(&created.session) {
-            Ok(messages) => messages,
-            Err(error) => panic!("history must succeed: {error}"),
-        };
+    let observed = {
+        let session = created.session.clone();
+        with_ports(&inbox, &ids, move |ports| ports.history(&session)).await
+    };
+    let messages = match observed {
+        Ok(messages) => messages,
+        Err(error) => panic!("history must succeed: {error}"),
+    };
     assert_eq!(messages.len(), 1);
     let content = match &messages[0].content {
         Some(content) => content,
@@ -303,23 +291,39 @@ async fn the_vertical_creates_admits_settles_and_reads_back() {
         messages[0].terminal,
         Some(StepTerminal::Ended { .. })
     ));
+    inbox_owner
+        .close()
+        .await
+        .unwrap_or_else(|error| panic!("the inbox must close: {error}"));
 }
 
-fn held(inbox: &Mutex<Inbox>) -> MutexGuard<'_, Inbox> {
-    match inbox.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
+async fn with_ports<R: Send + 'static>(
+    inbox: &InboxGateway,
+    ids: &Arc<CountingIds>,
+    work: impl FnOnce(SessionPorts<'_, &mut EventStore>) -> R + Send + 'static,
+) -> R {
+    let ids = ids.clone();
+    inbox
+        .exclusive(move |inbox| {
+            let authorities = DeterministicAuthorities::new(&FrozenClock, ids.as_ref());
+            work(SessionPorts::new(inbox, &authorities))
+        })
+        .await
+        .unwrap_or_else(|error| panic!("the Session port must run: {error}"))
 }
 
-fn assert_session_visible_in_catalog(
-    inbox: &Mutex<Inbox>,
-    authorities: &DeterministicAuthorities<'_>,
+async fn assert_session_visible_in_catalog(
+    inbox: &InboxGateway,
+    ids: &Arc<CountingIds>,
     scratch: &Scratch,
     created: &SessionCreated,
 ) {
     // GET reads the durable record, not a cache.
-    let record = match SessionPorts::new(&mut held(inbox), authorities).get(&created.session) {
+    let observed = {
+        let session = created.session.clone();
+        with_ports(inbox, ids, move |ports| ports.get(&session)).await
+    };
+    let record = match observed {
         Ok(record) => record,
         Err(error) => panic!("get must succeed: {error}"),
     };
@@ -333,7 +337,11 @@ fn assert_session_visible_in_catalog(
     );
 
     // LIST sees it too, because create projected in the same transaction.
-    let page = match SessionPorts::new(&mut held(inbox), authorities).list(&scratch.criteria()) {
+    let observed = {
+        let criteria = scratch.criteria();
+        with_ports(inbox, ids, move |mut ports| ports.list(&criteria)).await
+    };
+    let page = match observed {
         Ok(page) => page,
         Err(error) => panic!("list must succeed: {error}"),
     };
@@ -348,57 +356,78 @@ fn assert_session_visible_in_catalog(
 async fn every_read_survives_closing_and_reopening_the_store_file() {
     let scratch = Scratch::new("restart");
     let clock = FrozenClock;
-    let ids = CountingIds::default();
-    let authorities = DeterministicAuthorities::new(&clock, &ids);
+    let ids = Arc::new(CountingIds::default());
 
     let (session, before_record, before_page, before_history) = {
-        let inbox = scratch.inbox();
-        let created = match SessionPorts::new(&mut held(&inbox), &authorities).create(&seed()) {
+        let inbox_owner = scratch.inbox();
+        let inbox = inbox_owner.handle();
+        let created = match with_ports(&inbox, &ids, |mut ports| ports.create(&seed())).await {
             Ok(created) => created,
             Err(error) => panic!("create must succeed: {error}"),
         };
-        if let Err(error) = SessionPorts::new(&mut held(&inbox), &authorities).prompt(
-            &created.session,
-            "before",
-            DeliveryMode::Queue,
-            false,
-        ) {
+        let prompt = {
+            let session = created.session.clone();
+            with_ports(&inbox, &ids, move |mut ports| {
+                ports.prompt(&session, "before", DeliveryMode::Queue, false)
+            })
+            .await
+        };
+        if let Err(error) = prompt {
             panic!("prompt must succeed: {error}");
         }
         run_step(&inbox, &scratch, &clock, &ids, &created.session, "durable").await;
-        let record = match SessionPorts::new(&mut held(&inbox), &authorities).get(&created.session)
-        {
+        let observed = {
+            let session = created.session.clone();
+            with_ports(&inbox, &ids, move |ports| ports.get(&session)).await
+        };
+        let record = match observed {
             Ok(record) => record,
             Err(error) => panic!("get must succeed: {error}"),
         };
-        let page =
-            match SessionPorts::new(&mut held(&inbox), &authorities).list(&scratch.criteria()) {
-                Ok(page) => page,
-                Err(error) => panic!("list must succeed: {error}"),
-            };
-        let history =
-            match SessionPorts::new(&mut held(&inbox), &authorities).history(&created.session) {
-                Ok(history) => history,
-                Err(error) => panic!("history must succeed: {error}"),
-            };
+        let observed = {
+            let criteria = scratch.criteria();
+            with_ports(&inbox, &ids, move |mut ports| ports.list(&criteria)).await
+        };
+        let page = match observed {
+            Ok(page) => page,
+            Err(error) => panic!("list must succeed: {error}"),
+        };
+        let observed = {
+            let session = created.session.clone();
+            with_ports(&inbox, &ids, move |ports| ports.history(&session)).await
+        };
+        let history = match observed {
+            Ok(history) => history,
+            Err(error) => panic!("history must succeed: {error}"),
+        };
+        inbox_owner
+            .close()
+            .await
+            .unwrap_or_else(|error| panic!("the inbox must close: {error}"));
         (created.session, record, page, history)
     };
-    // The inbox — and with it the store — is dropped here. The next line opens
-    // the same file from scratch.
 
-    let reopened = scratch.inbox();
+    let inbox_owner = scratch.inbox();
+    let reopened = inbox_owner.handle();
 
-    let after_record = match SessionPorts::new(&mut held(&reopened), &authorities).get(&session) {
+    let observed = {
+        let session = session.clone();
+        with_ports(&reopened, &ids, move |ports| ports.get(&session)).await
+    };
+    let after_record = match observed {
         Ok(record) => record,
         Err(error) => panic!("get must succeed after restart: {error}"),
     };
     assert_eq!(after_record, before_record);
 
-    let after_page =
-        match SessionPorts::new(&mut held(&reopened), &authorities).list(&scratch.criteria()) {
-            Ok(page) => page,
-            Err(error) => panic!("list must succeed after restart: {error}"),
-        };
+    let observed = {
+        let criteria = scratch.criteria();
+        with_ports(&reopened, &ids, move |mut ports| ports.list(&criteria)).await
+    };
+    let after_page = match observed {
+        Ok(page) => page,
+        Err(error) => panic!("list must succeed after restart: {error}"),
+    };
     assert_eq!(after_page.items().len(), before_page.items().len());
     assert_eq!(
         after_page.items()[0].key.session_id(),
@@ -406,11 +435,14 @@ async fn every_read_survives_closing_and_reopening_the_store_file() {
     );
     assert_eq!(after_page.items()[0].title, before_page.items()[0].title);
 
-    let after_history =
-        match SessionPorts::new(&mut held(&reopened), &authorities).history(&session) {
-            Ok(history) => history,
-            Err(error) => panic!("history must succeed after restart: {error}"),
-        };
+    let observed = {
+        let session = session.clone();
+        with_ports(&reopened, &ids, move |ports| ports.history(&session)).await
+    };
+    let after_history = match observed {
+        Ok(history) => history,
+        Err(error) => panic!("history must succeed after restart: {error}"),
+    };
     assert_eq!(after_history, before_history);
 
     // ZERO TERMINAL RESURRECTION: reading the history again after a restart
@@ -421,29 +453,36 @@ async fn every_read_survives_closing_and_reopening_the_store_file() {
         after_history[0].terminal,
         Some(StepTerminal::Ended { .. })
     ));
+    inbox_owner
+        .close()
+        .await
+        .unwrap_or_else(|error| panic!("the inbox must close: {error}"));
 }
 
 /// The refusal cut for `get`: an unknown Session is UNKNOWN, never an empty
 /// record. A caller must be able to tell "no such Session" from "a Session
 /// with nothing in it".
-#[test]
-fn getting_an_unknown_session_refuses_rather_than_returning_an_empty_record() {
+#[tokio::test]
+async fn getting_an_unknown_session_refuses_rather_than_returning_an_empty_record() {
     let scratch = Scratch::new("unknown");
-    let clock = FrozenClock;
-    let ids = CountingIds::default();
-    let authorities = DeterministicAuthorities::new(&clock, &ids);
-    let inbox = scratch.inbox();
+    let ids = Arc::new(CountingIds::default());
+    let inbox_owner = scratch.inbox();
+    let inbox = inbox_owner.handle();
     let absent: SessionId = match "ses_absent".parse() {
         Ok(session) => session,
         Err(error) => panic!("ses_absent parses: {error}"),
     };
-    let read = SessionPorts::new(&mut held(&inbox), &authorities).get(&absent);
+    let read = with_ports(&inbox, &ids, move |ports| ports.get(&absent)).await;
     match read {
         Err(SessionPortError::Read {
             source: grapt_session::SessionStoreError::Unknown { .. },
         }) => {}
         other => panic!("expected an unknown-session refusal, got {other:?}"),
     }
+    inbox_owner
+        .close()
+        .await
+        .unwrap_or_else(|error| panic!("the inbox must close: {error}"));
 }
 
 /// The permit/refusal cut for `create`: a seed the list projector would reject
@@ -467,33 +506,38 @@ fn a_seed_the_projection_would_reject_is_refused_by_field_before_any_write() {
 /// only when the caller replays the same identity. These ports mint a fresh
 /// identity per call, so two calls with the same text are two admissions, and
 /// this test pins that so a future change to identity handling is visible.
-#[test]
-fn two_prompts_with_the_same_text_are_two_admissions() {
+#[tokio::test]
+async fn two_prompts_with_the_same_text_are_two_admissions() {
     let scratch = Scratch::new("prompt-twice");
-    let clock = FrozenClock;
-    let ids = CountingIds::default();
-    let authorities = DeterministicAuthorities::new(&clock, &ids);
-    let inbox = scratch.inbox();
-    let created = match SessionPorts::new(&mut held(&inbox), &authorities).create(&seed()) {
+    let ids = Arc::new(CountingIds::default());
+    let inbox_owner = scratch.inbox();
+    let inbox = inbox_owner.handle();
+    let created = match with_ports(&inbox, &ids, |mut ports| ports.create(&seed())).await {
         Ok(created) => created,
         Err(error) => panic!("create must succeed: {error}"),
     };
-    let first = SessionPorts::new(&mut held(&inbox), &authorities).prompt(
-        &created.session,
-        "same",
-        DeliveryMode::Steer,
-        false,
-    );
-    let second = SessionPorts::new(&mut held(&inbox), &authorities).prompt(
-        &created.session,
-        "same",
-        DeliveryMode::Steer,
-        false,
-    );
+    let first = {
+        let session = created.session.clone();
+        with_ports(&inbox, &ids, move |mut ports| {
+            ports.prompt(&session, "same", DeliveryMode::Steer, false)
+        })
+        .await
+    };
+    let second = {
+        let session = created.session.clone();
+        with_ports(&inbox, &ids, move |mut ports| {
+            ports.prompt(&session, "same", DeliveryMode::Steer, false)
+        })
+        .await
+    };
     match (first, second) {
         (Ok(AdmitOutcome::Admitted { seq: a, .. }), Ok(AdmitOutcome::Admitted { seq: b, .. })) => {
             assert_ne!(a, b, "two admissions occupy two sequences")
         }
         other => panic!("both prompts must admit, got {other:?}"),
     }
+    inbox_owner
+        .close()
+        .await
+        .unwrap_or_else(|error| panic!("the inbox must close: {error}"));
 }

@@ -28,13 +28,13 @@ pub(super) fn step(value: u32) -> StepNumber {
     }
 }
 
-pub(super) fn store() -> Arc<Mutex<Inbox>> {
+pub(super) fn store() -> InboxGatewayOwner {
     let store = match EventStore::open_in_memory() {
         Ok(store) => store,
         Err(error) => panic!("an in-memory store must open: {error}"),
     };
-    match Inbox::new(store) {
-        Ok(inbox) => Arc::new(Mutex::new(inbox)),
+    match InboxGatewayOwner::start(store, GatewayConfig::default()) {
+        Ok(owner) => owner,
         Err(error) => panic!("the inbox tables must open: {error}"),
     }
 }
@@ -132,11 +132,15 @@ pub(super) fn complete_usage() -> TokenUsage {
 }
 
 /// Reads back every durable row on the Session aggregate, oldest first.
-pub(super) fn rows(store: &Arc<Mutex<Inbox>>) -> Vec<(u64, String, serde_json::Value)> {
-    let guard = store
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let conn = guard.store().connection();
+pub(super) async fn rows(store: &InboxGateway) -> Vec<(u64, String, serde_json::Value)> {
+    store
+        .read_store(event_rows)
+        .await
+        .unwrap_or_else(|error| panic!("the event reader must open: {error}"))
+}
+
+fn event_rows(store: &EventStore) -> Vec<(u64, String, serde_json::Value)> {
+    let conn = store.connection();
     let mut statement = match conn.prepare(
         "SELECT seq, type, data FROM event
          WHERE aggregate_family = 'session' AND aggregate_id = ?1 ORDER BY seq",
@@ -171,8 +175,8 @@ pub(super) fn rows(store: &Arc<Mutex<Inbox>>) -> Vec<(u64, String, serde_json::V
 }
 
 /// Folds the durable log exactly as a reader would.
-pub(super) fn history(store: &Arc<Mutex<Inbox>>) -> MessageHistory {
-    let rows = rows(store);
+pub(super) async fn history(store: &InboxGateway) -> MessageHistory {
+    let rows = rows(store).await;
     let mut history = MessageHistory::default();
     for (seq, kind, data) in &rows {
         let (name, version) = match kind.rsplit_once('.') {

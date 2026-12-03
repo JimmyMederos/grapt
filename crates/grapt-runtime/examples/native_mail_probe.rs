@@ -1,10 +1,11 @@
 //! Disposable real-port witness. One bounded private stdin packet carries the
 //! capability; output contains only source/local mail facts, never credentials.
-use grapt_inbox::Inbox;
+use grapt_inbox::InboxGatewayOwner;
 use grapt_mail_transport::http::HttpMailTransport;
 use grapt_mail_transport::limits::ProviderLimitsParts;
 use grapt_mail_transport::{OpenRequest, ProviderLimits};
 use grapt_runtime::mailbox::remote::RemoteMailboxRuntime;
+use grapt_store::gateway::GatewayConfig;
 use grapt_store::{EventStore, RemoteMailboxScope};
 use grapt_types::remote_mail::*;
 use grapt_types::{MailboxCursor, ProtocolVersion, SeatRecipientId, Secret};
@@ -12,8 +13,8 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
-type Error = Box<dyn std::error::Error>;
+use std::sync::Arc;
+type Error = Box<dyn std::error::Error + Send + Sync>;
 fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str, Error> {
     v[key]
         .as_str()
@@ -159,10 +160,11 @@ async fn main() -> Result<(), Error> {
         recipient: SeatRecipientId::try_new(text(&v, "recipient")?)?,
     };
     let limits = profile(&v["limits"])?;
-    let inbox = Arc::new(Mutex::new(Inbox::new(EventStore::open(
-        Path::new(text(&v, "database")?),
-        "0.1.0",
-    )?)?));
+    let inbox_owner = InboxGatewayOwner::start(
+        EventStore::open(Path::new(text(&v, "database")?), "0.1.0")?,
+        GatewayConfig::default(),
+    )?;
+    let inbox = inbox_owner.handle();
     let transport_version = match v.get("transport_protocol") {
         None => grapt_mail_transport::MailTransportVersion::V1,
         Some(value) => grapt_mail_transport::MailTransportVersion::parse(
@@ -178,7 +180,7 @@ async fn main() -> Result<(), Error> {
     );
     let mut owner = RemoteMailboxRuntime::new(
         HttpMailTransport::with_protocol(port, capability, transport_version)?,
-        grapt_inbox::InboxGateway::shared(inbox.clone()),
+        inbox.clone(),
         expected.clone(),
         request,
         limits,
@@ -199,8 +201,9 @@ async fn main() -> Result<(), Error> {
         if !live {
             return Err("bounded convergence remains pending".into());
         }
-        let held = inbox.lock().map_err(|_| "store poisoned")?;
-        let mut receipt = read_receipt(held.store(), &expected, wanted.as_deref())?;
+        let mut receipt = inbox
+            .read_store(move |store| read_receipt(store, &expected, wanted.as_deref()))
+            .await??;
         if transport_version == grapt_mail_transport::MailTransportVersion::V2 {
             receipt["integrity_gaps"] = json!(owner.recorded_integrity_gaps());
             receipt["transport_protocol"] = json!(transport_version.as_str());
@@ -209,7 +212,10 @@ async fn main() -> Result<(), Error> {
     }
     .await;
     // Always attempt bounded close before returning a measured scan refusal.
-    let shutdown = owner.close().await?;
+    let shutdown = owner.close().await;
+    let inbox_close = inbox_owner.close().await;
+    let shutdown = shutdown?;
+    drop(inbox_close?);
     let mut result = result?;
     result["shutdown"] = json!(shutdown.is_some());
     writeln!(std::io::stdout(), "{result}")?;

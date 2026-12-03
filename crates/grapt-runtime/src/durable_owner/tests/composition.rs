@@ -16,9 +16,10 @@ async fn composed_tool_terminal_notifies_once_only_after_commit(
         } else {
             "tool-committed"
         });
-        let inbox = Arc::new(Mutex::new(Inbox::new(EventStore::open_in_memory()?)?));
+        let inbox =
+            InboxGatewayOwner::start(EventStore::open_in_memory()?, GatewayConfig::default())?;
         let inner = DurableAttemptOwner::elect_owned(
-            grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+            inbox.handle(),
             scratch.artifacts(),
             Arc::new(FrozenClock),
             Arc::new(CountingIds::default()),
@@ -29,10 +30,9 @@ async fn composed_tool_terminal_notifies_once_only_after_commit(
         )
         .await?;
         let writer = inbox
-            .lock()
-            .map_err(|_| "poisoned")?
-            .store()
-            .fencing_token(&AggregateId::Session(session()))?;
+            .handle()
+            .read_store(|store| store.fencing_token(&AggregateId::Session(session())))
+            .await??;
         let context = StepSettlementContext::new(
             session(),
             step(1),
@@ -42,23 +42,26 @@ async fn composed_tool_terminal_notifies_once_only_after_commit(
             Arc::new(TerminalIds),
             Arc::new(TerminalClock),
         );
-        let mut owner = StepSettlementOwner::new(
-            inner,
-            grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
-            context,
-        );
+        let mut owner = StepSettlementOwner::new(inner, inbox.handle(), context);
         owner
             .commit(DurableFact::AttemptStarted {
                 attempt: attempt("pat_composed_tool"),
             })
             .await?;
         let _fault = if refuse {
-            Some(commit_fault::CommitFault::install(
-                inbox.lock().map_err(|_| "poisoned")?.store_mut(),
-                rusqlite::hooks::Action::SQLITE_INSERT,
-                "event",
-                0,
-            )?)
+            Some(
+                inbox
+                    .handle()
+                    .exclusive(|inbox| {
+                        commit_fault::CommitFault::install(
+                            inbox.store_mut(),
+                            rusqlite::hooks::Action::SQLITE_INSERT,
+                            "event",
+                            0,
+                        )
+                    })
+                    .await??,
+            )
         } else {
             None
         };
@@ -86,15 +89,15 @@ async fn composed_tool_terminal_notifies_once_only_after_commit(
             "committed terminal advisory missing or duplicated"
         );
         let count: i64 = inbox
-            .lock()
-            .map_err(|_| "poisoned")?
-            .store()
-            .connection()
-            .query_row(
-                "SELECT COUNT(*) FROM event WHERE type = 'session.tool.terminal.1'",
-                [],
-                |row| row.get(0),
-            )?;
+            .handle()
+            .read_store(|store| {
+                store.connection().query_row(
+                    "SELECT COUNT(*) FROM event WHERE type = 'session.tool.terminal.1'",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .await??;
         assert_eq!(count, i64::from(!refuse));
     }
     Ok(())
@@ -153,15 +156,13 @@ impl ArtifactStore for CaptureFault {
 }
 
 /// The settlement coordinates of composed Step `number`.
-fn composed_settlement(
-    inbox: &Mutex<Inbox>,
+async fn composed_settlement(
+    inbox: &InboxGateway,
     number: u32,
 ) -> Result<StepSettlementContext, Box<dyn std::error::Error>> {
     let writer = inbox
-        .lock()
-        .map_err(|_| "inbox poisoned")?
-        .store()
-        .fencing_token(&AggregateId::Session(session()))?;
+        .read_store(|store| store.fencing_token(&AggregateId::Session(session())))
+        .await??;
     Ok(StepSettlementContext::new(
         session(),
         step(number),
@@ -184,10 +185,10 @@ async fn composed(
     } else {
         "composition"
     });
-    let inbox = Arc::new(Mutex::new(Inbox::new(EventStore::open_in_memory()?)?));
+    let inbox = InboxGatewayOwner::start(EventStore::open_in_memory()?, GatewayConfig::default())?;
     let captures = Arc::new(AtomicU64::new(0));
     let mut inner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+        inbox.handle(),
         CaptureFault {
             inner: scratch.artifacts(),
             fail: fail_capture,
@@ -204,12 +205,8 @@ async fn composed(
     let steps = if fail_capture { 1 } else { 2 };
     for number in 1..=steps {
         inner.begin_step(step(number)).await?;
-        let context = composed_settlement(&inbox, number)?;
-        let mut owner = StepSettlementOwner::new(
-            inner,
-            grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
-            context,
-        );
+        let context = composed_settlement(&inbox.handle(), number).await?;
+        let mut owner = StepSettlementOwner::new(inner, inbox.handle(), context);
         owner
             .commit(started(&format!("pat_composed_{number}")))
             .await?;
@@ -254,8 +251,11 @@ async fn composed(
         u64::from(steps),
         "capture guard never fired"
     );
-    let inbox = inbox.lock().map_err(|_| "inbox poisoned")?;
-    assert_composed_history(&inbox, steps, fail_capture)?;
+    let history = inbox
+        .handle()
+        .read_store(|store| grapt_session::SessionHistoryStore::over(store).fold(&session()))
+        .await??;
+    assert_composed_history(&history, steps, fail_capture)?;
     if !fail_capture {
         let terminal_notices = inner
             .sink
@@ -270,16 +270,23 @@ async fn composed(
             .count();
         assert_eq!(terminal_notices, if replay_terminal { 1 } else { 2 });
     }
-    assert_terminal_count(&inbox, steps)?;
+    assert_terminal_count(&inbox.handle(), steps).await?;
     Ok(())
 }
 
-fn assert_terminal_count(inbox: &Inbox, steps: u32) -> Result<(), Box<dyn std::error::Error>> {
-    let count: i64 = inbox.store().connection().query_row(
+async fn assert_terminal_count(
+    inbox: &InboxGateway,
+    steps: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let count: i64 = inbox
+        .read_store(|store| {
+            store.connection().query_row(
         "SELECT COUNT(*) FROM event WHERE type IN ('session.step.failed.3','session.step.ended.3')",
         [],
         |row| row.get(0),
-    )?;
+    )
+        })
+        .await??;
     assert_eq!(
         count,
         i64::from(steps),
@@ -289,11 +296,10 @@ fn assert_terminal_count(inbox: &Inbox, steps: u32) -> Result<(), Box<dyn std::e
 }
 
 fn assert_composed_history(
-    inbox: &Inbox,
+    history: &MessageHistory,
     steps: u32,
     fail_capture: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let history = grapt_session::SessionHistoryStore::over(inbox.store()).fold(&session())?;
     let messages = history.messages()?;
     assert_eq!(messages.len(), steps as usize);
     for (index, message) in messages.iter().enumerate() {

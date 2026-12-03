@@ -3,7 +3,8 @@ use super::*;
 
 #[tokio::test]
 async fn original_ack_refusal_stays_actionable_without_losing_debt_or_resuming() -> ResultTest {
-    let inbox = new_inbox()?;
+    let inbox_owner = new_inbox()?;
+    let inbox = inbox_owner.handle();
     let message = message("healthy", "bind-1", MailAttention::Quiet)?;
     let ack = predicted_ack(&message)?;
     let mut first = owner(
@@ -42,12 +43,9 @@ async fn original_ack_refusal_stays_actionable_without_losing_debt_or_resuming()
         "specific recovery refusal was erased: {error}"
     );
     assert!(!resumed.is_live());
-    assert_eq!(counts(&inbox)?, (1, 1));
+    assert_eq!(counts(&inbox).await?, (1, 1));
     {
-        let held = inbox.lock().map_err(|_| "inbox")?;
-        let record = held
-            .store()
-            .remote_mailbox_message(&scope()?, ack.local_message())?;
+        let record = mailbox_message(&inbox, &ack).await?;
         assert_eq!(record.ack(), &ack);
         assert!(record.delivery_pending() || record.repair_pending());
         assert!(!record.consumed());
