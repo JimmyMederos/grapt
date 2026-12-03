@@ -42,13 +42,12 @@ pub(super) fn failure_line(reason: grapt_types::ToolFailureReason) -> String {
 
 #[cfg(test)]
 pub(in crate::dogfood) fn tool_projection(
-    inbox: &Arc<Mutex<Inbox>>,
+    store: &EventStore,
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     target: &ToolCallId,
 ) -> Result<ToolProjection, String> {
-    let inbox = lock(inbox);
-    project_tool(inbox.store(), artifacts, session, target)
+    project_tool(store, artifacts, session, target)
 }
 
 #[derive(Debug)]

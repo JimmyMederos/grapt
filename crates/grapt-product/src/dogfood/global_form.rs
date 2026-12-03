@@ -61,7 +61,7 @@ pub(crate) async fn get(
     let selected = selected_location(&app, &query).await?;
     app.read_projection(
         move |read| {
-            let record = record(read.lock_inbox().store(), &id, &selected)?;
+            let record = record(read.inbox().store(), &id, &selected)?;
             if matches!(record.state, FormState::Answered(_) | FormState::Cancelled) {
                 return Err(FormLookupApplicationError::FormNotFound(
                     form::form_missing(&id),
@@ -83,7 +83,7 @@ pub(crate) async fn state(
     let selected = selected_location(&app, &query).await?;
     app.read_projection(
         move |read| {
-            let record = record(read.lock_inbox().store(), &id, &selected)?;
+            let record = record(read.inbox().store(), &id, &selected)?;
             form::state_response(&record.state)
         },
         |_| FormLookupApplicationError::Unavailable,

@@ -67,6 +67,7 @@ async fn production_case() -> TestResult {
         .iter()
         .map(|v| v.as_str().map(str::to_owned).ok_or("history id"))
         .collect::<Result<BTreeSet<_>, _>>()?;
+    let history = Arc::new(history);
     if history.len() != 640 {
         return Err("multi-slice original history required".into());
     }
@@ -85,25 +86,30 @@ async fn production_case() -> TestResult {
             let mut first_request=None;
             for _ in 0..15000 {
                 let latest=packet(path)?;
-                let mut retained=0;
-                let mut debt=0;
-                let mut current_settled=false;
-                let mut first_settled=false;
-                {
-                    let held=application.lock_inbox();
-                    let mut after=grapt_types::MailboxCursor::START;
-                    for page_number in 0..16 {
-                        let page=held.store().read_remote_mailbox_for_binding(&scope,after,64,4_194_304)?;
-                        for record in page.records {
-                            let id=record.ack().source_message().as_str();
-                            if history.contains(id) {retained+=1;debt+=usize::from(record.delivery_pending()||record.repair_pending());}
-                            if Some(id)==latest["current_first"].as_str() {first_settled=!record.delivery_pending()&&!record.repair_pending();}
-                            if Some(id)==latest["current_second"].as_str() {current_settled=!record.delivery_pending()&&!record.repair_pending();}
+                let (retained, debt, current_settled, first_settled) = {
+                    let (scope, history) = (scope.clone(), history.clone());
+                    let current_first = latest["current_first"].as_str().map(str::to_owned);
+                    let current_second = latest["current_second"].as_str().map(str::to_owned);
+                    on_app_writer(&application, move |held| {
+                        let mut retained=0;
+                        let mut debt=0;
+                        let mut current_settled=false;
+                        let mut first_settled=false;
+                        let mut after=grapt_types::MailboxCursor::START;
+                        for page_number in 0..16 {
+                            let page=held.store().read_remote_mailbox_for_binding(&scope,after,64,4_194_304)?;
+                            for record in page.records {
+                                let id=record.ack().source_message().as_str();
+                                if history.contains(id) {retained+=1;debt+=usize::from(record.delivery_pending()||record.repair_pending());}
+                                if Some(id)==current_first.as_deref() {first_settled=!record.delivery_pending()&&!record.repair_pending();}
+                                if Some(id)==current_second.as_deref() {current_settled=!record.delivery_pending()&&!record.repair_pending();}
+                            }
+                            match page.next_after {Some(next)=>after=next,None=>break}
+                            if page_number==15 {return Err("retained history proof exceeds bound".into());}
                         }
-                        match page.next_after {Some(next)=>after=next,None=>break}
-                        if page_number==15 {return Err("retained history proof exceeds bound".into());}
-                    }
-                }
+                        Ok((retained, debt, current_settled, first_settled))
+                    })?
+                };
                 if retained==history.len() {
                     prefix |= owner.context.lock().await.runtime.as_ref().is_some_and(|runtime|runtime.is_live());
                 }
@@ -127,36 +133,43 @@ async fn production_case() -> TestResult {
                     eprintln!("second retained-owner provider input entered with {debt} original historical ACKs pending");
                 }
                 let (wakes_available, pending_inputs) = {
-                    let inbox = application.lock_inbox();
-                    (inbox.native_mail_wakes_available(&session)?, inbox.pending_inputs(&session)?.len())
+                    let session = session.clone();
+                    on_app_writer(&application, move |inbox| {
+                        Ok((inbox.native_mail_wakes_available(&session)?, inbox.pending_inputs(&session)?.len()))
+                    })?
                 };
                 let blocked_connection = owner.wake_blocked.lock().map_err(|_|"wake custody")?.as_ref().map(|blocked|blocked.retry_after_connection);
                 let failures = {
-                    let inbox = application.lock_inbox();
-                    let mut statement = inbox.store().connection().prepare("SELECT type,data FROM event WHERE aggregate_id=?1 AND (type LIKE '%failed%' OR type LIKE '%interrupted%') ORDER BY seq DESC LIMIT 4")?;
-                    let rows = statement.query_map([session.as_str()],|row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?;
-                    let mut failures=Vec::new();
-                    for row in rows { let (kind,data)=row?; if data.len()>4096 {return Err("failure diagnostic exceeds its bound".into());} failures.push(json!({"kind":kind,"fact":serde_json::from_str::<Value>(&data)?})); }
-                    failures
+                    let session = session.clone();
+                    on_app_writer(&application, move |inbox| {
+                        let mut statement = inbox.store().connection().prepare("SELECT type,data FROM event WHERE aggregate_id=?1 AND (type LIKE '%failed%' OR type LIKE '%interrupted%') ORDER BY seq DESC LIMIT 4")?;
+                        let rows = statement.query_map([session.as_str()],|row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?;
+                        let mut failures=Vec::new();
+                        for row in rows { let (kind,data)=row?; if data.len()>4096 {return Err("failure diagnostic exceeds its bound".into());} failures.push(json!({"kind":kind,"fact":serde_json::from_str::<Value>(&data)?})); }
+                        Ok(failures)
+                    })?
                 };
                 let pending=control.with_extension("pending");
                 std::fs::write(&pending,serde_json::to_vec(&json!({"prefix_complete":prefix,"first_input":first,"second_input":second,"original_debt":debt,"wakes_available":wakes_available,"executed_inputs":executed.len(),"pending_inputs":pending_inputs,"scheduled":owner.wake_scheduled.load(Ordering::SeqCst),"blocked":blocked_connection.is_some(),"blocked_retry_connection":blocked_connection,"failures":failures}))?)?;
                 std::fs::rename(pending,control)?;
                 if second&&debt==0 {
-                    let inbox=application.lock_inbox();
                     for key in ["current_first","current_second"] {
-                        let current=latest[key].as_str().ok_or("current task id")?;
-                        let mut statement=inbox.store().connection().prepare("SELECT data FROM event WHERE aggregate_id=?1 AND type='session.input.admitted.1' ORDER BY seq LIMIT 16")?;
-                        let facts=statement.query_map([session.as_str()],|row|row.get::<_,String>(0))?;
-                        let mut promoted=0;
-                        for raw in facts {
-                            let raw=raw?;if raw.len()>65536{return Err("input admission exceeds bound".into());}
-                            let fact:Value=serde_json::from_str(&raw)?;
-                            if fact.pointer("/input/nativeMailWake")==Some(&Value::Bool(true))&&fact.pointer("/input/data/text").and_then(Value::as_str).is_some_and(|text|text.contains(current)) {
-                                let input:grapt_types::MessageId=fact["inputID"].as_str().ok_or("current input")?.parse()?;
-                                if inbox.promoted_cursor(&session,&input)?.is_some(){promoted+=1;}
+                        let current=latest[key].as_str().ok_or("current task id")?.to_owned();
+                        let session = session.clone();
+                        let promoted = on_app_writer(&application, move |inbox| {
+                            let mut statement=inbox.store().connection().prepare("SELECT data FROM event WHERE aggregate_id=?1 AND type='session.input.admitted.1' ORDER BY seq LIMIT 16")?;
+                            let facts=statement.query_map([session.as_str()],|row|row.get::<_,String>(0))?;
+                            let mut promoted=0;
+                            for raw in facts {
+                                let raw=raw?;if raw.len()>65536{return Err("input admission exceeds bound".into());}
+                                let fact:Value=serde_json::from_str(&raw)?;
+                                if fact.pointer("/input/nativeMailWake")==Some(&Value::Bool(true))&&fact.pointer("/input/data/text").and_then(Value::as_str).is_some_and(|text|text.contains(current.as_str())) {
+                                    let input:grapt_types::MessageId=fact["inputID"].as_str().ok_or("current input")?.parse()?;
+                                    if inbox.promoted_cursor(&session,&input)?.is_some(){promoted+=1;}
+                                }
                             }
-                        }
+                            Ok(promoted)
+                        })?;
                         if promoted!=1{return Err(format!("current task has {promoted} promoted canonical inputs after retry").into());}
                     }
                     return Ok(());
@@ -238,10 +251,7 @@ async fn retained_v1_remains_outside_automatic_wake_admission() -> TestResult {
     transport?;
     run?;
     assert!(
-        application
-            .lock_inbox()
-            .pending_inputs(&session)?
-            .is_empty(),
+        pending_inputs(&application, &session)?.is_empty(),
         "V1 transport acquired V2 automatic wake authority"
     );
     Ok(())

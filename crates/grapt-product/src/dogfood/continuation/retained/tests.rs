@@ -1,4 +1,5 @@
 use super::*;
+use crate::dogfood::continuation::test_support::on_test_writer;
 use grapt_artifact::{ArtifactKind, CaptureBound, Sensitivity};
 use grapt_types::{
     CompactionDescriptor, CompactionDescriptorParts, CompactionId, CompactionTrigger, ContextEpoch,
@@ -153,27 +154,30 @@ fn scc_request_uses_only_committed_summary_and_preserves_input_authority() -> Re
         .map_err(|error| format!("descriptor: {error:?}"))?;
         for publish in [false, true] {
             {
-                let mut inbox = lock(continuation.test_inbox()?);
                 let aggregate = grapt_store::AggregateId::Session(continuation.session.clone());
-                let held = inbox.store().held_writers();
-                let tx = inbox
-                    .store_mut()
-                    .governed_transaction()
+                let descriptor = descriptor.clone();
+                on_test_writer(continuation.test_gateway(), move |inbox| {
+                    let held = inbox.store().held_writers();
+                    let tx = inbox
+                        .store_mut()
+                        .governed_transaction()
+                        .map_err(|error| error.to_string())?;
+                    grapt_store::compaction::record(
+                        &tx,
+                        &"evt_scc_request"
+                            .parse::<EventId>()
+                            .map_err(|error| error.to_string())?,
+                        held.token(&aggregate).map_err(|error| error.to_string())?,
+                        1235,
+                        grapt_store::compaction::CompactionAttempt::Settled(&descriptor),
+                        &mut [],
+                    )
                     .map_err(|error| error.to_string())?;
-                grapt_store::compaction::record(
-                    &tx,
-                    &"evt_scc_request"
-                        .parse::<EventId>()
-                        .map_err(|error| error.to_string())?,
-                    held.token(&aggregate).map_err(|error| error.to_string())?,
-                    1235,
-                    grapt_store::compaction::CompactionAttempt::Settled(&descriptor),
-                    &mut [],
-                )
-                .map_err(|error| error.to_string())?;
-                if publish {
-                    tx.commit().map_err(|error| error.to_string())?.discard();
-                }
+                    if publish {
+                        tx.commit().map_err(|error| error.to_string())?.discard();
+                    }
+                    Ok::<_, String>(())
+                })??;
             }
             if !publish {
                 assert_eq!(continuation.request_input("hello", false)?.len(), 1);

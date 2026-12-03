@@ -8,6 +8,7 @@
 //! agrees with the live notice. The durable identity the descriptor joins
 //! (compaction, context window, epoch and trigger) is carried in `metadata`.
 
+use super::application_read::ReadInbox;
 use grapt_api::u3a::SessionMessageCompactionCompletedDto;
 use grapt_types::{CaptureDisposition, CompactionSummary, CompactionTrigger, SessionId};
 use serde_json::json;
@@ -36,13 +37,13 @@ pub(super) struct CommittedCompaction {
 
 /// One selected descriptor, independent of the number of prior compactions.
 pub(super) fn compaction_at(
-    application: &super::application_read::ApplicationRead<'_>,
+    application: &super::application_read::ApplicationRead<'_, '_>,
     session: &SessionId,
     sequence: u64,
 ) -> Result<Option<CommittedCompaction>, String> {
     let sequence = i64::try_from(sequence).map_err(|error| error.to_string())?;
     let rows = {
-        let inbox = application.lock_inbox();
+        let inbox = application.inbox();
         let visible = grapt_store::history_visibility::HistoryVisibility::read(
             inbox.store().connection(),
             session,
@@ -105,7 +106,7 @@ pub(super) fn compaction_at(
 
 /// One committed compaction as its public `compaction` row.
 pub(super) fn compaction_json(
-    application: &super::application_read::ApplicationRead<'_>,
+    application: &super::application_read::ApplicationRead<'_, '_>,
     session: &SessionId,
     committed: &CommittedCompaction,
     recent: &std::collections::HashMap<String, ReportedCompaction>,
@@ -216,22 +217,21 @@ impl PageRecent {
 
     pub(super) fn through(
         &mut self,
-        application: &super::application_read::ApplicationRead<'_>,
+        application: &super::application_read::ApplicationRead<'_, '_>,
         session: &SessionId,
         through: u64,
     ) -> Result<&std::collections::HashMap<String, ReportedCompaction>, String> {
-        let steps = {
-            let inbox = application.lock_inbox();
-            self.cursor
-                .selected_through(
-                    &inbox,
-                    application.app().executor.artifacts(),
-                    session,
-                    &self.selected,
-                    through,
-                )
-                .map_err(|error| format!("compaction recent lineage is unreadable: {error}"))?
-        };
+        let artifacts = application.app().executor.artifacts();
+        let (cursor, selected) = (&mut self.cursor, &self.selected);
+        let steps = match application.inbox() {
+            ReadInbox::Pinned(inbox) => {
+                cursor.selected_through(&*inbox, artifacts, session, selected, through)
+            }
+            ReadInbox::Lent(inbox) => {
+                cursor.selected_through(&**inbox, artifacts, session, selected, through)
+            }
+        }
+        .map_err(|error| format!("compaction recent lineage is unreadable: {error}"))?;
         for step in steps {
             let value = match step.recent.as_str() {
                 Some(text) => serde_json::Value::String(text.into_owned()),

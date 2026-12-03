@@ -80,9 +80,9 @@ impl DurableContinuation {
 }
 
 impl DurableContinuation {
-    pub(super) fn refuse_declared_overflow(
+    pub(super) fn refuse_declared_overflow<S: grapt_inbox::ExposedStore>(
         &self,
-        inbox: &Inbox,
+        inbox: &Inbox<S>,
         from: Option<grapt_types::EventSeq>,
         until: Option<grapt_types::EventSeq>,
     ) -> Result<(), ContextError> {
@@ -97,7 +97,7 @@ impl DurableContinuation {
     }
 }
 
-impl ContinuationRead<'_> {
+impl ContinuationRead<'_, '_> {
     fn structural_boundary(&self) -> Result<Option<grapt_types::EventSeq>, String> {
         Ok(self.structural_admission()?.map(|admission| admission.seq))
     }
@@ -157,9 +157,9 @@ impl ContinuationRead<'_> {
         self.structural_admission_from(inbox, from)
     }
 
-    fn structural_admission_from(
+    fn structural_admission_from<S: grapt_inbox::ExposedStore>(
         &self,
-        inbox: &Inbox,
+        inbox: &Inbox<S>,
         from: Option<grapt_types::EventSeq>,
     ) -> Result<Option<StructuralAdmission>, String> {
         // Each probe counts at least every row its reader reads, so a window
@@ -291,8 +291,8 @@ impl ContinuationRead<'_> {
 /// synthetic input at its text. It reads no artifact: a window past it is
 /// refused before its payloads are held, where the request's own byte bound
 /// applied only after.
-fn declared_bytes_over(
-    inbox: &Inbox,
+fn declared_bytes_over<S: grapt_inbox::ExposedStore>(
+    inbox: &Inbox<S>,
     session: &SessionId,
     from: Option<grapt_types::EventSeq>,
     until: Option<grapt_types::EventSeq>,

@@ -255,14 +255,15 @@ impl ServerApplication {
 pub(super) fn prepare_binding(
     application: &ServerApplication,
     session: &SessionId,
-) -> Result<(), String> {
+) -> Result<(), super::writer_refusal::WriterRefusal> {
+    use super::writer_refusal::{job_refusal, WriterRefusal};
     if application.external_host {
         let target = session.clone();
         let superseded = application
             .control_gateway()
             .exclusive_blocking(move |inbox| inbox.native_notice_superseded(&target))
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
+            .map_err(WriterRefusal::Gateway)?
+            .map_err(|error| job_refusal(&error, error.to_string()))?;
         for peer in superseded {
             application.ensure_session_writer(&peer)?;
         }

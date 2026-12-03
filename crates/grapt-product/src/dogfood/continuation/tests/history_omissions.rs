@@ -107,7 +107,12 @@ async fn a_descending_page_does_not_mark_omissions_from_older_pages() -> Result<
     let latest: MessageId = "msg_after_omission"
         .parse()
         .map_err(|error: grapt_types::IdError| error.to_string())?;
-    promote_test_input(&app.inbox, &fixture.session, &latest, "latest input")?;
+    promote_test_input(
+        &app.inbox_gateway(),
+        &fixture.session,
+        &latest,
+        "latest input",
+    )?;
     let (response, _) = page(&app, &fixture.session, json!({"limit":"1"}))?;
     assert_eq!(response["data"][0]["id"], latest.as_str());
     assert_eq!(response["data"][0]["text"], "latest input");

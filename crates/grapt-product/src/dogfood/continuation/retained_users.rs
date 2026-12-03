@@ -14,8 +14,8 @@ const USER_TOKENS: usize = 4096;
 
 pub(super) const LEDGER_LABEL: &str = "[Harness-retained settled tool calls from durable history. Exact records, not model-written; omitted tool output is recoverable with the history tool.]\n";
 
-pub(super) fn prefix(
-    inbox: &Inbox,
+pub(super) fn prefix<S: grapt_inbox::ExposedStore>(
+    inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     current: &MessageId,

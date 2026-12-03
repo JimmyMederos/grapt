@@ -11,13 +11,14 @@ impl DurableContinuation {
         until: Option<grapt_types::EventSeq>,
         provider_summaries: bool,
     ) -> Result<RequestContext, ContextError> {
-        self.read_projection(|reader| {
-            reader.request_context(prompt, continuation_required, until, provider_summaries)
+        let prompt = prompt.to_owned();
+        self.read_projection(move |reader| {
+            reader.request_context(&prompt, continuation_required, until, provider_summaries)
         })
     }
 }
 
-impl ContinuationRead<'_> {
+impl ContinuationRead<'_, '_> {
     pub(super) fn request_context(
         &self,
         prompt: &str,
@@ -41,9 +42,9 @@ impl DurableContinuation {
     /// that cannot redeem it rebuild from that durable history instead.
     #[expect(clippy::cognitive_complexity, reason = "legacy")]
     #[expect(clippy::too_many_lines, reason = "legacy")]
-    fn request_context_at(
+    fn request_context_at<S: grapt_inbox::ExposedStore>(
         &self,
-        inbox: &Inbox,
+        inbox: &Inbox<S>,
         prompt: &str,
         continuation_required: bool,
         until: Option<grapt_types::EventSeq>,
@@ -700,9 +701,9 @@ impl DurableContinuation {
     }
     /// Keep the compaction's original input and the current input exact in
     /// their durable positions, even when the retained cut precedes them.
-    fn include_current_inputs(
+    fn include_current_inputs<S: grapt_inbox::ExposedStore>(
         &self,
-        inbox: &Inbox,
+        inbox: &Inbox<S>,
         users: &mut Vec<grapt_inbox::PromotedMessage>,
         retained_input: Option<&MessageId>,
     ) -> Result<(), ContextError> {

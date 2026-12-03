@@ -12,12 +12,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn pool(app: &ServerApplication) -> Result<ReadPool, String> {
-    app.inbox
-        .lock()
-        .map_err(|_| "inbox mutex poisoned")?
-        .store()
-        .read_pool()
-        .map_err(|error| error.to_string())?
+    app.on_writer(|inbox| inbox.store().read_pool().map_err(|error| error.to_string()))??
         .ok_or_else(|| "file reader pool absent".to_owned())
 }
 
@@ -221,7 +216,7 @@ async fn a_history_walk_holds_no_reader_while_its_consumer_runs() -> Result<(), 
     let pool = pool(&app)?;
     let mut rows = 0usize;
     let mut leased_rows = 0usize;
-    crate::dogfood::history::History::new(&app).visit_history_rows(&fixture.session, |_| {
+    app.visit_history_rows(&fixture.session, |_| {
         rows += 1;
         match every_reader(&pool) {
             Some(leases) => leases

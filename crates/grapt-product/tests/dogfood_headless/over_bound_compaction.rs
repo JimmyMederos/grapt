@@ -23,9 +23,11 @@ async fn prehistory(root: &Path, session: &str, shape: (u32, u32), output: &str)
             Box::new(SystemClock),
         )
     };
-    let gateway = grapt_inbox::InboxGateway::shared(Arc::new(Mutex::new(grapt_inbox::Inbox::new(
+    let store_owner = grapt_inbox::InboxGatewayOwner::start(
         EventStore::open(&root.join("database.sqlite3"), "live-headless1")?,
-    )?)));
+        grapt_store::gateway::GatewayConfig::default(),
+    )?;
+    let gateway = store_owner.handle();
     let captured = artifacts()?.capture(
         std::io::Cursor::new(output.as_bytes()),
         CaptureBound::new(128 * 1024, 4096).ok_or("capture bound")?,
@@ -88,6 +90,9 @@ async fn prehistory(root: &Path, session: &str, shape: (u32, u32), output: &str)
             .await
             .map_err(|error| error.reason)?;
     }
+    // Close the store before the service opens it.
+    drop(gateway);
+    drop(store_owner.close().await?);
     Ok(())
 }
 

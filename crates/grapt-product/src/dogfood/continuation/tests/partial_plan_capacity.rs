@@ -56,10 +56,8 @@ fn partial_plan_reader_contention_recovers_without_reissuing_its_initial_target(
         &fixture.input,
         "inspect",
     )?;
-    let pool = lock(fixture.inbox()?)
-        .store()
-        .read_pool()
-        .map_err(|error| error.to_string())?
+    let pool = fixture
+        .on_writer(|inbox| inbox.store().read_pool().map_err(|error| error.to_string()))??
         .ok_or("file reader pool absent")?;
     let family = grapt_provider::ProtocolFamily::ChatGptCodex;
     let targets = Arc::new(SaturateAfterSelection {

@@ -8,21 +8,14 @@ mod tests;
 
 #[cfg(test)]
 pub(in crate::dogfood) fn history(
-    inbox: &Arc<Mutex<Inbox>>,
+    store: &EventStore,
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     call: Option<&ToolCallId>,
     cursor: Option<u64>,
     offset: Option<u64>,
 ) -> Result<Vec<u8>, String> {
-    history_on(
-        lock(inbox).store(),
-        artifacts,
-        session,
-        call,
-        cursor,
-        offset,
-    )
+    history_on(store, artifacts, session, call, cursor, offset)
 }
 
 pub(in crate::dogfood) async fn history_snapshot(

@@ -9,57 +9,59 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn seed_settled_quiet(application: &ServerApplication, scope: &RemoteMailboxScope) -> TestResult {
     let protocol = progress::MailTransportVersion::V2;
-    let mut inbox = application.lock_inbox();
-    inbox
-        .store_mut()
-        .prepare_remote_mail_progress(scope, protocol)?;
-    let mut previous = None;
-    for page in 0..64 {
-        let messages = (0..64)
-            .map(|offset| {
-                let name = format!("quiet-{}", page * 64 + offset);
-                Ok(RemoteMailboxInput {
-                    scope: scope.clone(),
-                    protocol: ProtocolVersion::new("remote-seat-mail-transport/v1")
-                        .ok_or("protocol")?,
-                    source_message: RemoteMailboxMessageId::try_new(&name)?,
-                    source_binding: SourceBindingId::try_new("original-quiet-binding")?,
-                    source_cursor: ExclusiveSourceCursor::try_new(format!("cursor-{name}"))?,
-                    sender: SourcePrincipalId::try_new("sender")?,
-                    kind: SeatMessageKind::Handoff,
-                    body: MailboxBody::new("already delivered quiet history")?,
-                    source_created: SourceTimestamp::try_new("2026-10-13T00:00:00.000Z")?,
-                    refs: Vec::new(),
-                    supersedes: None,
-                    superseded_by: None,
-                    archive: SourceArchiveDisposition::Active,
-                    attention: MailAttention::Quiet,
+    let scope = scope.clone();
+    on_app_writer(application, move |inbox| {
+        inbox
+            .store_mut()
+            .prepare_remote_mail_progress(&scope, protocol)?;
+        let mut previous = None;
+        for page in 0..64 {
+            let messages = (0..64)
+                .map(|offset| {
+                    let name = format!("quiet-{}", page * 64 + offset);
+                    Ok(RemoteMailboxInput {
+                        scope: scope.clone(),
+                        protocol: ProtocolVersion::new("remote-seat-mail-transport/v1")
+                            .ok_or("protocol")?,
+                        source_message: RemoteMailboxMessageId::try_new(&name)?,
+                        source_binding: SourceBindingId::try_new("original-quiet-binding")?,
+                        source_cursor: ExclusiveSourceCursor::try_new(format!("cursor-{name}"))?,
+                        sender: SourcePrincipalId::try_new("sender")?,
+                        kind: SeatMessageKind::Handoff,
+                        body: MailboxBody::new("already delivered quiet history")?,
+                        source_created: SourceTimestamp::try_new("2026-10-13T00:00:00.000Z")?,
+                        refs: Vec::new(),
+                        supersedes: None,
+                        superseded_by: None,
+                        archive: SourceArchiveDisposition::Active,
+                        attention: MailAttention::Quiet,
+                    })
                 })
-            })
-            .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
-        let checkpoint = messages
-            .last()
-            .ok_or("page checkpoint")?
-            .source_cursor
-            .clone();
-        let acks = inbox.store_mut().record_remote_mail_page(RecordMailPage {
-            scope,
-            protocol,
-            previous: previous.as_ref(),
-            checkpoint: &checkpoint,
-            messages: &messages,
-            gaps: &[],
-            decode_failures: &[],
-            created_ms: 1,
-        })?;
-        for ack in acks {
-            inbox
-                .store_mut()
-                .settle_remote_mailbox_delivery(scope, &ack, None)?;
+                .collect::<Result<Vec<_>, WriterError>>()?;
+            let checkpoint = messages
+                .last()
+                .ok_or("page checkpoint")?
+                .source_cursor
+                .clone();
+            let acks = inbox.store_mut().record_remote_mail_page(RecordMailPage {
+                scope: &scope,
+                protocol,
+                previous: previous.as_ref(),
+                checkpoint: &checkpoint,
+                messages: &messages,
+                gaps: &[],
+                decode_failures: &[],
+                created_ms: 1,
+            })?;
+            for ack in acks {
+                inbox
+                    .store_mut()
+                    .settle_remote_mailbox_delivery(&scope, &ack, None)?;
+            }
+            previous = Some(checkpoint);
         }
-        previous = Some(checkpoint);
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 async fn quiet_peer(listener: tokio::net::TcpListener) -> TestResult {
@@ -107,19 +109,13 @@ async fn quiet_peer(listener: tokio::net::TcpListener) -> TestResult {
 #[expect(clippy::too_many_lines, reason = "legacy")]
 async fn later_owner_executes_while_earlier_settled_quiet_sweep_remains() -> TestResult {
     let (root, application, mut driver, initial) = fixture(None).await?;
-    let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
     let seed = grapt_session::SessionSeed::new(
         grapt_types::ProjectId::new("prj_peer_progress").ok_or("project")?,
         root.0.to_str().ok_or("directory")?,
         "later retained owner",
     )?
     .with_agent("default")?;
-    let created = grapt_runtime::SessionPorts::new(
-        &mut crate::dogfood::hold_inbox(&application.inbox),
-        &authorities,
-    )
-    .create(&seed)?
-    .session;
+    let created = create_session(&application, seed)?;
     let (quiet, current) = if initial < created {
         (initial, created)
     } else {
@@ -132,13 +128,7 @@ async fn later_owner_executes_while_earlier_settled_quiet_sweep_remains() -> Tes
     let identity = |recipient| {
         json!({"scope":"project","project_id":"secode","agent_id":recipient,"mail_transport_protocol":"remote-seat-mail-transport/v2"}).to_string()
     };
-    InstructionService::put_entry(
-        application.lock_inbox().store_mut(),
-        &quiet,
-        &InstructionKey::new("stateengine-identity").ok_or("key")?,
-        &identity("quiet-owner"),
-        1,
-    )?;
+    put_identity(&application, &quiet, &identity("quiet-owner"))?;
     bind_capability(&application, &quiet).await?;
     let owner_a = native
         .snapshot()?
@@ -181,13 +171,7 @@ async fn later_owner_executes_while_earlier_settled_quiet_sweep_remains() -> Tes
                 .is_some_and(HttpMailbox::delivery_work_pending),
             "quiet sweep was not armed at the live boundary"
         );
-        InstructionService::put_entry(
-            application.lock_inbox().store_mut(),
-            &current,
-            &InstructionKey::new("stateengine-identity").ok_or("key")?,
-            &identity("coder"),
-            1,
-        )?;
+        put_identity(&application, &current, &identity("coder"))?;
         bind_capability(&application, &current).await?;
         let owner_b = native
             .snapshot()?
@@ -204,11 +188,13 @@ async fn later_owner_executes_while_earlier_settled_quiet_sweep_remains() -> Tes
                         return Err("provider did not receive addressed current mail".into());
                     }
                     let fact: Value = {
-                        let inbox = application.lock_inbox();
-                        let text: String = inbox.store().connection().query_row(
-                            "SELECT data FROM event WHERE aggregate_id=?1 AND type='session.input.admitted.1' ORDER BY seq DESC LIMIT 1",
-                            [current.as_str()], |row| row.get(0))?;
-                        serde_json::from_str(&text)?
+                        let current = current.clone();
+                        on_app_writer(&application, move |inbox| {
+                            let text: String = inbox.store().connection().query_row(
+                                "SELECT data FROM event WHERE aggregate_id=?1 AND type='session.input.admitted.1' ORDER BY seq DESC LIMIT 1",
+                                [current.as_str()], |row| row.get(0))?;
+                            Ok(serde_json::from_str(&text)?)
+                        })?
                     };
                     assert_eq!(
                         fact.pointer("/input/nativeMailWake"),
@@ -229,13 +215,16 @@ async fn later_owner_executes_while_earlier_settled_quiet_sweep_remains() -> Tes
                     return Ok::<(), Box<dyn std::error::Error>>(());
                 }
                 {
-                    let held = application.lock_inbox();
-                    let notices = grapt_session::notice::not_run_yet_notices(
-                        held.store().connection(),
-                        &current,
-                    )?;
-                    if let Some(notice) = notices.last() {
-                        return Err(format!("provider not reached: {}", notice.reason).into());
+                    let current = current.clone();
+                    let reason = on_app_writer(&application, move |held| {
+                        let notices = grapt_session::notice::not_run_yet_notices(
+                            held.store().connection(),
+                            &current,
+                        )?;
+                        Ok(notices.last().map(|notice| notice.reason.to_string()))
+                    })?;
+                    if let Some(reason) = reason {
+                        return Err(format!("provider not reached: {reason}").into());
                     }
                 }
                 tokio::task::yield_now().await;

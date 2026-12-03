@@ -12,17 +12,12 @@ impl ToolProjection {
     /// not messages, so every selected tool uses the same bounded shared path.
     #[cfg(test)]
     pub(in crate::dogfood) fn read_batches(
-        inbox: &Arc<Mutex<Inbox>>,
+        store: &EventStore,
         artifacts: &FilesystemArtifactStore,
         session: &SessionId,
         targets: &[ToolCallId],
     ) -> ToolProjections {
-        targets
-            .chunks(batch::TARGETS)
-            .flat_map(|group| {
-                Self::read_group(lock(inbox).store(), artifacts, session, group.to_vec())
-            })
-            .collect()
+        Self::read_batches_from(store, artifacts, session, targets)
     }
 
     pub(in crate::dogfood) fn read_batches_from(
@@ -48,7 +43,7 @@ impl ToolProjection {
     /// those individual reads were 4 s of one 50-message page).
     #[cfg(test)]
     pub(in crate::dogfood) fn read_batch<'a>(
-        inbox: &Arc<Mutex<Inbox>>,
+        store: &EventStore,
         artifacts: &FilesystemArtifactStore,
         session: &SessionId,
         targets: impl Iterator<Item = &'a ToolCallId>,
@@ -57,7 +52,7 @@ impl ToolProjection {
             .take(batch::TARGETS * MAX_BATCH_GROUPS)
             .cloned()
             .collect();
-        Self::read_batches_from(lock(inbox).store(), artifacts, session, &targets)
+        Self::read_batches_from(store, artifacts, session, &targets)
     }
 
     #[expect(clippy::too_many_lines, reason = "legacy")]

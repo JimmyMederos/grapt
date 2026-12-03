@@ -3,7 +3,7 @@ use super::super::*;
 use crate::dogfood::elicitation::FormProducer;
 use grapt_api::u3a::ToolProgressData;
 use grapt_types::{MessageId, SessionId, ToolCallId};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 #[tokio::test]
@@ -11,20 +11,20 @@ async fn active_call_progress_preserves_metadata_and_is_correlated_throttled_and
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut store = grapt_store::EventStore::open_in_memory()?;
     grapt_form::FormService::initialize(&mut store)?;
-    let inbox = Arc::new(Mutex::new(grapt_inbox::Inbox::new(store)?));
+    let inbox = crate::dogfood::test_gateway::TestGateway::start(store)?;
     let producer = FormProducer {
-        gateway: grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+        gateway: inbox.gateway(),
         ids: Arc::new(grapt_store::OsRandomIds::seed()?),
         clock: Arc::new(grapt_store::SystemClock),
         hub: crate::dogfood::event_hub()?,
         hooks: None,
     };
-    let events_before = inbox
-        .lock()
-        .map_err(|_| "inbox")?
-        .store()
-        .connection()
-        .query_row("SELECT COUNT(*) FROM event", [], |row| row.get::<_, i64>(0))?;
+    let events_before = inbox.on_writer(|inbox| {
+        inbox
+            .store()
+            .connection()
+            .query_row("SELECT COUNT(*) FROM event", [], |row| row.get::<_, i64>(0))
+    })??;
     let feed = producer.hub.subscribe_host()?;
     let session: SessionId = "ses_progress".parse()?;
     let message: MessageId = "msg_progress".parse()?;
@@ -90,12 +90,12 @@ async fn active_call_progress_preserves_metadata_and_is_correlated_throttled_and
             .any(|message| matches!(message.as_str(), "FOREIGN" | "DECREASING")));
     }
     assert_eq!(
-        inbox
-            .lock()
-            .map_err(|_| "inbox")?
-            .store()
-            .connection()
-            .query_row("SELECT COUNT(*) FROM event", [], |row| row.get::<_, i64>(0))?,
+        inbox.on_writer(|inbox| {
+            inbox
+                .store()
+                .connection()
+                .query_row("SELECT COUNT(*) FROM event", [], |row| row.get::<_, i64>(0))
+        })??,
         events_before,
         "advisory progress wrote history"
     );

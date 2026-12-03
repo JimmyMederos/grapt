@@ -53,9 +53,12 @@ impl Fixture {
     }
 
     fn status(&self) -> Result<OperationStatus, String> {
-        let held = self.app.lock_inbox();
-        SubagentService::child_operation_on(held.store(), &self.child)
-            .map_err(|error| error.to_string())?
+        let child = self.child.clone();
+        self.app
+            .on_writer(move |inbox| {
+                SubagentService::child_operation_on(inbox.store(), &child)
+                    .map_err(|error| error.to_string())
+            })??
             .map(|(_, status)| status)
             .ok_or("missing child".into())
     }
@@ -171,11 +174,10 @@ fn a_wait_stopped_behind_the_writer_cannot_publish_mail_after_returning() -> Tes
             let (release, released) = tokio::sync::oneshot::channel();
             let app = Arc::clone(&fixture.app);
             let holder = tokio::task::spawn_blocking(move || {
-                let held = app.lock_inbox();
-                let _ = ready.send(());
-                let result = released.blocking_recv();
-                drop(held);
-                result
+                app.on_writer(move |_held| {
+                    let _ = ready.send(());
+                    released.blocking_recv()
+                })
             });
             acquired.await?;
             let seam = wait_seam(&fixture)?;
@@ -202,15 +204,14 @@ fn a_wait_stopped_behind_the_writer_cannot_publish_mail_after_returning() -> Tes
                 assert_eq!(result["timed_out"], true);
             }
             release.send(()).map_err(|()| "release writer")?;
-            holder.await??;
+            holder.await???;
             Ok::<_, Box<dyn std::error::Error>>(())
         })?;
         drop(runtime); // Join every blocking job before looking for a late write.
-        let held = fixture.app.lock_inbox();
-        assert!(!OperationMailBatch::has_unpresented_results(
-            held.store(),
-            &fixture.parent
-        )?);
+        let parent = fixture.parent.clone();
+        assert!(!fixture.app.on_writer(move |held| {
+            OperationMailBatch::has_unpresented_results(held.store(), &parent)
+        })??);
     }
     Ok(())
 }
@@ -233,25 +234,25 @@ fn dropping_a_wait_during_sqlite_write_admission_leaves_no_durable_mail() -> Tes
     }
 
     let (fixture, path) = settled_mail_on_disk()?;
-    let owner = fixture.app.lock_inbox().store().owner().clone();
+    let owner = fixture
+        .app
+        .on_writer(|inbox| inbox.store().owner().clone())?;
     let mut competitor = grapt_store::EventStore::open_as(&path, "mail-fixture", &owner)?;
     let began = Arc::new(BeginWitness::default());
+    let observer = began.clone();
     fixture
         .app
-        .lock_inbox()
-        .store_mut()
-        .install_timing_observer(began.clone());
+        .on_writer(move |inbox| inbox.store_mut().install_timing_observer(observer))?;
 
     let lock = competitor.governed_transaction()?;
     drop_wait_at(&fixture, &began.0, || {
         drop(lock);
         Ok(())
     })?;
-    let held = fixture.app.lock_inbox();
-    assert!(!OperationMailBatch::has_unpresented_results(
-        held.store(),
-        &fixture.parent
-    )?);
+    let parent = fixture.parent.clone();
+    assert!(!fixture.app.on_writer(move |held| {
+        OperationMailBatch::has_unpresented_results(held.store(), &parent)
+    })??);
     Ok(())
 }
 
@@ -295,13 +296,14 @@ fn dropping_a_wait_during_commit_preparation_rolls_back_mail() -> TestResult {
 
     let (fixture, _) = settled_mail_on_disk()?;
     let projection = Arc::new(DeliveryProjection::default());
-    let pool = {
-        let mut inbox = fixture.app.lock_inbox();
-        inbox
-            .store_mut()
-            .install_read_projection(projection.clone());
-        inbox.store().read_pool()?.ok_or("independent read pool")?
-    };
+    let installed = projection.clone();
+    let pool = fixture
+        .app
+        .on_writer(move |inbox| {
+            inbox.store_mut().install_read_projection(installed);
+            inbox.store().read_pool()
+        })??
+        .ok_or("independent read pool")?;
     let (release, resume) = tokio::sync::oneshot::channel();
     *projection
         .resume
@@ -491,17 +493,17 @@ fn successful_background_work_can_complete_without_a_text_answer() -> TestResult
     let fixture = Fixture::new(SubagentMode::Background)?;
     claim_single_prompt(&fixture.app, &fixture.child)?;
     let step = StepNumber::new(1).ok_or("step")?;
-    {
-        let mut held = fixture.app.lock_inbox();
-        let aggregate = grapt_store::AggregateId::Session(fixture.child.clone());
+    let (child, clock) = (fixture.child.clone(), Arc::clone(&fixture.app.clock));
+    on_writer(&fixture.app, move |held| {
+        let aggregate = grapt_store::AggregateId::Session(child.clone());
         let writer = held.store().fencing_token(&aggregate)?;
         let tx = held.store_mut().governed_transaction()?;
         grapt_store::session_message::record_opened(
             &tx,
-            &fixture.child,
+            &child,
             &"evt_empty_child_opened".parse::<EventId>()?,
             writer,
-            fixture.app.clock.now().as_millis(),
+            clock.now().as_millis(),
             &AssistantMessageOpenedFact::new(
                 PhysicalAttemptId::new("pat_empty_child").ok_or("attempt")?,
                 step,
@@ -511,15 +513,16 @@ fn successful_background_work_can_complete_without_a_text_answer() -> TestResult
         )?;
         grapt_store::step_ended::record(
             &tx,
-            &fixture.child,
+            &child,
             &"evt_empty_child_ended".parse::<EventId>()?,
             writer,
-            fixture.app.clock.now().as_millis(),
+            clock.now().as_millis(),
             &StepEndedFact::new(step, ProviderCompletionDisposition::AssertedComplete),
             &mut [],
         )?;
         tx.commit()?.discard();
-    }
+        Ok(())
+    })?;
     assert!(matches!(
         child_output(&fixture.app, &fixture.child, 0, SubagentMode::Foreground),
         Err(ChildOutcome::Failed(_))
@@ -550,12 +553,16 @@ async fn queued_messages_do_not_hold_back_a_new_child_result() -> TestResult {
     let guard =
         BackgroundChild::for_prompt(&fixture.app, &fixture.child, 1, receiver)?.ok_or("custody")?;
     let call = ToolCallId::new("call_queued_update").ok_or("call")?;
-    {
-        let mut held = fixture.app.lock_inbox();
-        let aggregate = AggregateId::Session(fixture.child.clone());
+    let (child, parent, ids) = (
+        fixture.child.clone(),
+        fixture.parent.clone(),
+        Arc::clone(&fixture.app.ids),
+    );
+    on_writer(&fixture.app, move |held| {
+        let aggregate = AggregateId::Session(child.clone());
         let writer = held.store().fencing_token(&aggregate)?;
-        let event: EventId = format!("evt_{}", fixture.app.ids.mint().as_str()).parse()?;
-        let data = serde_json::json!({"sessionID":fixture.child.as_str(), "assistantMessageID":"msg_child_update",
+        let event: EventId = format!("evt_{}", ids.mint().as_str()).parse()?;
+        let data = serde_json::json!({"sessionID":child.as_str(), "assistantMessageID":"msg_child_update",
             "callID":call.as_str(), "name":"send_message"});
         held.store_mut()
             .append(
@@ -575,14 +582,15 @@ async fn queued_messages_do_not_hold_back_a_new_child_result() -> TestResult {
         SubagentService::send_message_on(
             held.store_mut(),
             &grapt_subagent::AgentMessageRequest {
-                sender: &fixture.child,
-                target: &fixture.parent,
+                sender: &child,
+                target: &parent,
                 call: &call,
                 text: "queued progress message",
                 created_ms: 2,
             },
         )?;
-    }
+        Ok(())
+    })?;
     drop(guard);
     let seam = wait_seam(&fixture)?;
     let (_cancel, cancellation) = grapt_runtime::ToolCancellation::channel();
@@ -590,12 +598,10 @@ async fn queued_messages_do_not_hold_back_a_new_child_result() -> TestResult {
         crate::dogfood::tools::agent_wait::run(&seam, &fixture.parent, 1000, &cancellation).await?;
     let result: serde_json::Value = serde_json::from_slice(&result)?;
     assert_eq!(result["message"], "Wait completed.");
-    let held = fixture.app.lock_inbox();
-    let batch = OperationMailBatch::prepare(
-        held.store(),
-        &fixture.parent,
-        StepNumber::new(1).ok_or("step")?,
-    )?
+    let (parent, step) = (fixture.parent.clone(), StepNumber::new(1).ok_or("step")?);
+    let batch = on_writer(&fixture.app, move |held| {
+        Ok(OperationMailBatch::prepare(held.store(), &parent, step)?)
+    })?
     .ok_or("batch")?;
     assert_eq!(
         batch.contents().len(),

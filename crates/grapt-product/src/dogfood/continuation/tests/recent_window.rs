@@ -4,7 +4,7 @@
 //! the row bound is refused on the count, before any byte is counted.
 
 use super::super::recent::MAX_RECENT_WINDOW_ROWS;
-use super::recent::capture;
+use super::recent::{capture, on_fixture};
 use super::*;
 use grapt_types::EventSeq;
 
@@ -50,60 +50,63 @@ fn compaction_window_reads_past_the_page_under_the_data_wall() -> Result<(), Str
         "the wall arithmetic exceeds the budget"
     );
     {
-        let inbox = lock(fixture.inbox()?);
-        let seed = inbox
-            .store()
-            .fixture_rows()
-            .map_err(|error| error.to_string())?;
-        let last_seq = i64::try_from(2 * n - 1)
-            .unwrap_or_else(|_| panic!("the planted window seq exceeds i64"));
-        let aggregate = grapt_store::AggregateId::Session(fixture.session.clone());
-        seed.sequence_cursor(&aggregate, last_seq)
-            .map_err(|error| error.to_string())?;
-        for i in 0..n as i64 {
-            let call = format!("call_{i:05}");
-            seed.event_row(&grapt_store::EventRow {
-                aggregate: &aggregate,
-                id: &format!("evt_srp_wd_i_{i:05}"),
-                seq: i * 2,
-                created_ms: 1_788_220_800_001,
-                versioned_type: "session.tool.input.started.1",
-                data: &format!(
-                    "{{\"sessionID\":\"{}\",\"assistantMessageID\":\"msg_1\",\"callID\":\"{call}\",\"name\":\"read\"}}",
-                    fixture.session.as_str()
-                ),
-                writer_epoch: 1,
-            })
-            .map_err(|error| error.to_string())?;
-            seed.event_row(&grapt_store::EventRow {
-                aggregate: &aggregate,
-                id: &format!("evt_srp_wd_c_{i:05}"),
-                seq: i * 2 + 1,
-                created_ms: 1_788_220_800_001,
-                versioned_type: "session.content.appended.1",
-                data: &tool_content_row(&call, &payload),
-                writer_epoch: 1,
-            })
-            .map_err(|error| error.to_string())?;
-        }
-        seed.commit().map_err(|error| error.to_string())?;
+        on_fixture(&fixture, move |inbox, _, session| -> Result<(), String> {
+            let seed = inbox
+                .store()
+                .fixture_rows()
+                .map_err(|error| error.to_string())?;
+            let last_seq = i64::try_from(2 * n - 1)
+                .unwrap_or_else(|_| panic!("the planted window seq exceeds i64"));
+            let aggregate = grapt_store::AggregateId::Session(session.clone());
+            seed.sequence_cursor(&aggregate, last_seq)
+                .map_err(|error| error.to_string())?;
+            for i in 0..n as i64 {
+                let call = format!("call_{i:05}");
+                seed.event_row(&grapt_store::EventRow {
+                    aggregate: &aggregate,
+                    id: &format!("evt_srp_wd_i_{i:05}"),
+                    seq: i * 2,
+                    created_ms: 1_788_220_800_001,
+                    versioned_type: "session.tool.input.started.1",
+                    data: &format!(
+                        "{{\"sessionID\":\"{}\",\"assistantMessageID\":\"msg_1\",\"callID\":\"{call}\",\"name\":\"read\"}}",
+                        session.as_str()
+                    ),
+                    writer_epoch: 1,
+                })
+                .map_err(|error| error.to_string())?;
+                seed.event_row(&grapt_store::EventRow {
+                    aggregate: &aggregate,
+                    id: &format!("evt_srp_wd_c_{i:05}"),
+                    seq: i * 2 + 1,
+                    created_ms: 1_788_220_800_001,
+                    versioned_type: "session.content.appended.1",
+                    data: &tool_content_row(&call, &payload),
+                    writer_epoch: 1,
+                })
+                .map_err(|error| error.to_string())?;
+            }
+            seed.commit().map_err(|error| error.to_string())?;
+            Ok(())
+        })??;
     }
-    let inbox = lock(fixture.inbox()?);
     // The byte wall is F01's law, charged in the length phase: no budget is
     // threaded here, the store's own window bound is the only wall in play.
-    let calls = stored_calls_for(
-        inbox.store(),
-        &fixture.session,
-        artifacts,
-        BoundedWindow {
-            from: Some(EventSeq::new(0)),
-            until: Some(EventSeq::new(2 * n as u64)),
-            max_rows: MAX_RECENT_WINDOW_ROWS,
-        },
-        None,
-        None,
-    )
-    .map_err(|error| format!("the windowed read refused a wall-fitting window: {error}"))?;
+    let calls = on_fixture(&fixture, move |inbox, artifacts, session| {
+        stored_calls_for(
+            inbox.store(),
+            session,
+            artifacts,
+            BoundedWindow {
+                from: Some(EventSeq::new(0)),
+                until: Some(EventSeq::new(2 * n as u64)),
+                max_rows: MAX_RECENT_WINDOW_ROWS,
+            },
+            None,
+            None,
+        )
+        .map_err(|error| format!("the windowed read refused a wall-fitting window: {error}"))
+    })??;
     assert_eq!(calls.len(), n, "the windowed read lost rows");
     for held in &calls {
         assert!(
@@ -116,44 +119,47 @@ fn compaction_window_reads_past_the_page_under_the_data_wall() -> Result<(), Str
     let over = Fixture::new("srp-f02-overbound")?;
     let over_payload = capture(over.artifacts()?, "ab")?;
     {
-        let inbox = lock(over.inbox()?);
-        let seed = inbox
-            .store()
-            .fixture_rows()
-            .map_err(|error| error.to_string())?;
-        let last_seq = i64::try_from(MAX_RECENT_WINDOW_ROWS)
-            .unwrap_or_else(|_| panic!("the row bound exceeds i64"));
-        let aggregate = grapt_store::AggregateId::Session(over.session.clone());
-        seed.sequence_cursor(&aggregate, last_seq)
-            .map_err(|error| error.to_string())?;
-        for i in 0..(MAX_RECENT_WINDOW_ROWS as i64 + 1) {
-            seed.event_row(&grapt_store::EventRow {
-                aggregate: &aggregate,
-                id: &format!("evt_srp_wd_r_{i:05}"),
-                seq: i,
-                created_ms: 1_788_220_800_001,
-                versioned_type: "session.content.appended.1",
-                data: &tool_content_row(&format!("call_{i:05}"), &over_payload),
-                writer_epoch: 1,
-            })
-            .map_err(|error| error.to_string())?;
-        }
-        seed.commit().map_err(|error| error.to_string())?;
+        on_fixture(&over, move |inbox, _, session| -> Result<(), String> {
+            let seed = inbox
+                .store()
+                .fixture_rows()
+                .map_err(|error| error.to_string())?;
+            let last_seq = i64::try_from(MAX_RECENT_WINDOW_ROWS)
+                .unwrap_or_else(|_| panic!("the row bound exceeds i64"));
+            let aggregate = grapt_store::AggregateId::Session(session.clone());
+            seed.sequence_cursor(&aggregate, last_seq)
+                .map_err(|error| error.to_string())?;
+            for i in 0..(MAX_RECENT_WINDOW_ROWS as i64 + 1) {
+                seed.event_row(&grapt_store::EventRow {
+                    aggregate: &aggregate,
+                    id: &format!("evt_srp_wd_r_{i:05}"),
+                    seq: i,
+                    created_ms: 1_788_220_800_001,
+                    versioned_type: "session.content.appended.1",
+                    data: &tool_content_row(&format!("call_{i:05}"), &over_payload),
+                    writer_epoch: 1,
+                })
+                .map_err(|error| error.to_string())?;
+            }
+            seed.commit().map_err(|error| error.to_string())?;
+            Ok(())
+        })??;
     }
-    let inbox = lock(over.inbox()?);
-    let error = stored_calls_for(
-        inbox.store(),
-        &over.session,
-        over.artifacts()?,
-        BoundedWindow {
-            from: Some(EventSeq::new(0)),
-            until: Some(EventSeq::new(MAX_RECENT_WINDOW_ROWS as u64 + 1)),
-            max_rows: MAX_RECENT_WINDOW_ROWS,
-        },
-        None,
-        None,
-    )
-    .map_err(String::from)
+    let error = on_fixture(&over, move |inbox, artifacts, session| {
+        stored_calls_for(
+            inbox.store(),
+            session,
+            artifacts,
+            BoundedWindow {
+                from: Some(EventSeq::new(0)),
+                until: Some(EventSeq::new(MAX_RECENT_WINDOW_ROWS as u64 + 1)),
+                max_rows: MAX_RECENT_WINDOW_ROWS,
+            },
+            None,
+            None,
+        )
+        .map_err(String::from)
+    })?
     .err()
     .ok_or_else(|| "an over-bound window read instead of refusing".to_owned())?;
     assert!(

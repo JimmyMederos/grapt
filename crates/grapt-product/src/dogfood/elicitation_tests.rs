@@ -1,11 +1,12 @@
 use super::super::mcp::channel::ServerRequestHandler;
 use super::*;
-use grapt_inbox::Inbox;
-use std::sync::{Mutex, MutexGuard};
+use crate::dogfood::test_gateway::TestGateway;
+use grapt_form::global_catalog::GlobalFormRecord;
+use grapt_types::{CasOutcome, EventId, FormId};
 
 struct Fixture {
     producer: FormProducer,
-    inbox: Arc<Mutex<Inbox>>,
+    inbox: TestGateway,
 }
 
 impl std::ops::Deref for Fixture {
@@ -16,9 +17,53 @@ impl std::ops::Deref for Fixture {
     }
 }
 
+/// Each reads or writes the form tables in one writer job.
 impl Fixture {
-    fn lock(&self) -> MutexGuard<'_, Inbox> {
-        self.inbox.lock().unwrap_or_else(|error| error.into_inner())
+    fn pending(&self) -> Result<Vec<GlobalFormRecord>, String> {
+        self.inbox.on_writer(|inbox| {
+            grapt_form::global_catalog::pending_global_forms(inbox.store())
+                .map_err(|error| error.to_string())
+        })?
+    }
+
+    fn form(&self, id: &FormId) -> Result<Option<GlobalFormRecord>, String> {
+        let id = id.clone();
+        self.inbox.on_writer(move |inbox| {
+            global_form(inbox.store(), &id).map_err(|error| error.to_string())
+        })?
+    }
+
+    fn answer(
+        &self,
+        event: EventId,
+        row: &GlobalFormRecord,
+        value: Value,
+        at: i64,
+    ) -> Result<CasOutcome, String> {
+        let (id, binding) = (row.id.clone(), row.binding.clone());
+        self.inbox.on_writer(move |inbox| {
+            FormService::answer_global_on(inbox.store_mut(), &event, &id, &binding, &value, at)
+                .map_err(|error| error.to_string())
+        })?
+    }
+
+    fn cancel(
+        &self,
+        event: EventId,
+        row: &GlobalFormRecord,
+        at: i64,
+    ) -> Result<CasOutcome, String> {
+        let (id, binding) = (row.id.clone(), row.binding.clone());
+        self.inbox.on_writer(move |inbox| {
+            FormService::cancel_global_on(inbox.store_mut(), &event, &id, &binding, at)
+                .map_err(|error| error.to_string())
+        })?
+    }
+
+    fn recover(&self) -> Result<Vec<String>, String> {
+        let (ids, clock) = (Arc::clone(&self.ids), Arc::clone(&self.clock));
+        self.inbox
+            .on_writer(move |inbox| recover(inbox.store_mut(), ids.as_ref(), clock.as_ref()))?
     }
 }
 
@@ -40,21 +85,10 @@ async fn startup_suspends_an_orphaned_durable_form_without_recreating_its_wait()
     // input the startup reconciler must consume.
     let id = live.pending.take().ok_or("no pending form to orphan")?;
     drop(live);
+    assert_eq!(producer.form(&id)?.ok_or("form")?.state, FormState::Pending);
+    producer.recover()?;
     assert_eq!(
-        global_form(producer.lock().store(), &id)?
-            .ok_or("form")?
-            .state,
-        FormState::Pending
-    );
-    recover(
-        producer.lock().store_mut(),
-        producer.ids.as_ref(),
-        producer.clock.as_ref(),
-    )?;
-    assert_eq!(
-        global_form(producer.lock().store(), &id)?
-            .ok_or("form")?
-            .state,
+        producer.form(&id)?.ok_or("form")?.state,
         FormState::Suspended(FormSuspensionReason::ProcessLoss)
     );
     let next = producer.connect("/elicitation-witness", "greeter")?;
@@ -84,21 +118,12 @@ async fn a_database_failure_settling_a_lost_form_fails_startup() -> TestResult {
         "CREATE TRIGGER fail_form_settlement BEFORE UPDATE ON form_request
          BEGIN SELECT * FROM absent_table; END;",
     )?;
-    let result = recover(
-        producer.lock().store_mut(),
-        producer.ids.as_ref(),
-        producer.clock.as_ref(),
-    );
+    let result = producer.recover();
     assert!(
         result.is_err(),
         "startup passed over a database failure: {result:?}"
     );
-    assert_eq!(
-        global_form(producer.lock().store(), &id)?
-            .ok_or("form")?
-            .state,
-        FormState::Pending
-    );
+    assert_eq!(producer.form(&id)?.ok_or("form")?.state, FormState::Pending);
     drop(producer);
     std::fs::remove_file(&path)?;
     Ok(())
@@ -110,10 +135,10 @@ fn producer() -> Result<Fixture, Box<dyn std::error::Error>> {
 
 fn producer_on(mut store: grapt_store::EventStore) -> Result<Fixture, Box<dyn std::error::Error>> {
     FormService::initialize(&mut store)?;
-    let inbox = Arc::new(Mutex::new(Inbox::new(store)?));
+    let inbox = TestGateway::start(store)?;
     let producer = FormProducer {
         hooks: None,
-        gateway: InboxGateway::shared(Arc::clone(&inbox)),
+        gateway: inbox.gateway(),
         ids: Arc::new(OsRandomIds::seed()?),
         clock: Arc::new(SystemClock),
         hub: super::super::event_hub()?,
@@ -139,37 +164,22 @@ async fn durable_reply_and_cancel_resume_only_the_live_wait() -> TestResult {
                 .await
                 .is_err()
         );
-        let rows = grapt_form::global_catalog::pending_global_forms(producer.lock().store())?;
+        let rows = producer.pending()?;
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
         assert_eq!(row.info["sessionID"], "global");
         let event = producer.event()?;
         let outcome = if cancel {
-            FormService::cancel_global_on(
-                producer.lock().store_mut(),
-                &event,
-                &row.id,
-                &row.binding,
-                1,
-            )?
+            producer.cancel(event, row, 1)?
         } else {
-            FormService::answer_global_on(
-                producer.lock().store_mut(),
-                &event,
-                &row.id,
-                &row.binding,
-                &json!({"name":"Ada"}),
-                1,
-            )?
+            producer.answer(event, row, json!({"name":"Ada"}), 1)?
         };
         assert_eq!(outcome, grapt_types::CasOutcome::Applied);
         let answer = tokio::time::timeout(std::time::Duration::from_secs(1), wait).await??;
         assert_eq!(answer["action"], if cancel { "cancel" } else { "accept" });
         drop(live);
         assert!(!matches!(
-            global_form(producer.lock().store(), &row.id)?
-                .ok_or("form")?
-                .state,
+            producer.form(&row.id)?.ok_or("form")?.state,
             FormState::Suspended(_)
         ));
     }
@@ -189,7 +199,7 @@ async fn dropping_the_live_call_suspends_without_inventing_a_user_cancel() -> Te
     );
     drop(wait);
     drop(live);
-    let rows = grapt_form::global_catalog::pending_global_forms(producer.lock().store())?;
+    let rows = producer.pending()?;
     assert_eq!(rows.len(), 1);
     assert_eq!(
         rows[0].state,
@@ -197,14 +207,7 @@ async fn dropping_the_live_call_suspends_without_inventing_a_user_cancel() -> Te
     );
     let event = producer.event()?;
     assert_eq!(
-        FormService::answer_global_on(
-            producer.lock().store_mut(),
-            &event,
-            &rows[0].id,
-            &rows[0].binding,
-            &json!({"name":"late"}),
-            2
-        )?,
+        producer.answer(event, &rows[0], json!({"name":"late"}), 2)?,
         grapt_types::CasOutcome::Applied
     );
     let replacement = producer.connect("/elicitation-witness", "greeter")?;
@@ -228,7 +231,8 @@ async fn url_consent_uses_global_ownership_and_distinct_content_free_actions() -
                 .await
                 .is_err()
         );
-        let row = grapt_form::global_catalog::pending_global_forms(producer.lock().store())?
+        let row = producer
+            .pending()?
             .into_iter()
             .next()
             .ok_or("pending URL form")?;
@@ -237,22 +241,9 @@ async fn url_consent_uses_global_ownership_and_distinct_content_free_actions() -
         assert_eq!(row.info["metadata"]["elicitationId"], "external-9");
         let event = producer.event()?;
         if decision == "cancel" {
-            FormService::cancel_global_on(
-                producer.lock().store_mut(),
-                &event,
-                &row.id,
-                &row.binding,
-                1,
-            )?;
+            producer.cancel(event, &row, 1)?;
         } else {
-            FormService::answer_global_on(
-                producer.lock().store_mut(),
-                &event,
-                &row.id,
-                &row.binding,
-                &json!({"decision":decision}),
-                1,
-            )?;
+            producer.answer(event, &row, json!({"decision":decision}), 1)?;
         }
         let answer = tokio::time::timeout(std::time::Duration::from_secs(1), wait).await??;
         assert_eq!(answer, json!({"action":decision}));
@@ -260,9 +251,7 @@ async fn url_consent_uses_global_ownership_and_distinct_content_free_actions() -
         assert_eq!(wire["id"], "rpc-7");
         drop(live);
         assert!(!matches!(
-            global_form(producer.lock().store(), &row.id)?
-                .ok_or("form")?
-                .state,
+            producer.form(&row.id)?.ok_or("form")?.state,
             FormState::Suspended(_)
         ));
     }
@@ -270,9 +259,9 @@ async fn url_consent_uses_global_ownership_and_distinct_content_free_actions() -
     let mut live = producer.connect("/elicitation-witness", "greeter")?;
     live.protocol("2025-06-18");
     assert!(live.answer(&request, None).await.is_err());
-    assert!(grapt_form::global_catalog::pending_global_forms(producer.lock().store())?.is_empty());
+    assert!(producer.pending()?.is_empty());
     let mut startup = producer.connect_startup("/elicitation-witness", "greeter")?;
     assert!(startup.answer(&request, None).await.is_err());
-    assert!(grapt_form::global_catalog::pending_global_forms(producer.lock().store())?.is_empty());
+    assert!(producer.pending()?.is_empty());
     Ok(())
 }

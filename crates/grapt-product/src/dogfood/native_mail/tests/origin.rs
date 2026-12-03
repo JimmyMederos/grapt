@@ -25,17 +25,18 @@ fn admitted(
         archive: SourceArchiveDisposition::Active,
         attention,
     };
-    let mut inbox = context.test_inbox()?.lock().map_err(|_| "inbox")?;
-    let ack = inbox
-        .store_mut()
-        .admit_remote_mailbox(&input.scope, &input)?
-        .ack;
-    inbox.store_mut().settle_remote_mailbox_delivery(
-        &input.scope,
-        &ack,
-        Some(SecondaryProjectionState::Posted),
-    )?;
-    Ok(ack)
+    on_writer(context.test_gateway(), move |inbox| {
+        let ack = inbox
+            .store_mut()
+            .admit_remote_mailbox(&input.scope, &input)?
+            .ack;
+        inbox.store_mut().settle_remote_mailbox_delivery(
+            &input.scope,
+            &ack,
+            Some(SecondaryProjectionState::Posted),
+        )?;
+        Ok(ack)
+    })
 }
 
 #[test]
@@ -74,12 +75,13 @@ fn native_attention_counts_mixed_origins_without_crossing_recipient_authority() 
             decode_failures: Default::default(),
         }
     );
-    context
-        .test_inbox()?
-        .lock()
-        .map_err(|_| "inbox")?
-        .store_mut()
-        .consume_remote_mailbox(&one, first.local_message())?;
+    {
+        let (one, message) = (one.clone(), first.local_message().clone());
+        on_writer(context.test_gateway(), move |inbox| {
+            inbox.store_mut().consume_remote_mailbox(&one, &message)?;
+            Ok(())
+        })?;
+    }
     assert_eq!(
         context
             .attention_snapshot(true)

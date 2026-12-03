@@ -104,7 +104,7 @@ pub(crate) fn subagent_get(
     application.read_projection(
         move |read| {
             let model = grapt_session::selection::subagent_model(
-                read.lock_inbox().store().connection(),
+                read.inbox().store().connection(),
                 &session,
             )
             .map_err(|error| failure(SelectionError::Read(error), &session))?;
@@ -182,7 +182,7 @@ pub(crate) fn preset_get(
             let selected = super::context::projected_record(read, &session)?;
             let policy =
                 permission_preset::effective(read.app().plugins.service_root(), &selected, |id| {
-                    SessionStore::over(read.lock_inbox().store())
+                    SessionStore::over(read.inbox().store())
                         .record(id)
                         .map_err(|error| error.to_string())
                 })

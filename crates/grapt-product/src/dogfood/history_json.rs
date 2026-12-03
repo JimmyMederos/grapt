@@ -31,11 +31,17 @@ impl ServerApplication {
         session: &SessionId,
         message: &AssistantMessage,
     ) -> Result<String, String> {
-        ApplicationRead::live(self).assistant_json_with_tools(session, message, None, false)
+        let (session, message) = (session.clone(), message.clone());
+        // A pooled snapshot on file stores: carry checks and artifact reads
+        // never occupy the writer.
+        self.read_blocking(
+            move |read| read.assistant_json_with_tools(&session, &message, None, false),
+            |detail| detail,
+        )
     }
 }
 
-impl ApplicationRead<'_> {
+impl ApplicationRead<'_, '_> {
     pub(super) fn assistant_json_with_tools(
         &self,
         session: &SessionId,
@@ -146,7 +152,7 @@ impl ApplicationRead<'_> {
                     Some(projection) => projection.as_ref().map_err(Clone::clone)?,
                     None => {
                         individual = continuation::project_tool(
-                            self.lock_inbox().store(),
+                            self.inbox().store(),
                             self.app().executor.artifacts(),
                             session,
                             call,

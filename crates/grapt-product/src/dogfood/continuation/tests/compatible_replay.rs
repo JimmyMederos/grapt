@@ -23,7 +23,7 @@ async fn record(
         None,
     );
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(u64::from(step) * 100_000))),
@@ -152,21 +152,24 @@ async fn review_reasoning_required_missing_or_corrupt_artifact_refuses_without_f
         begin(&fixture)?;
         record(&fixture, 1, false, &["private reasoning"]).await?;
         let reference = {
-            let inbox = lock(fixture.inbox()?);
-            let history = SessionHistoryStore::over(inbox.store())
-                .fold(&fixture.session)
-                .map_err(|error| error.to_string())?;
-            history
-                .messages()
-                .map_err(|error| error.to_string())?
-                .iter()
-                .filter_map(|message| message.content.as_ref())
-                .flat_map(|content| content.items())
-                .find(|held| matches!(held.item.kind(), grapt_types::ContentKind::Reasoning))
-                .ok_or("reasoning artifact")?
-                .item
-                .payload()
-                .clone()
+            let session = fixture.session.clone();
+            fixture.on_writer(move |inbox| -> Result<_, String> {
+                let history = SessionHistoryStore::over(inbox.store())
+                    .fold(&session)
+                    .map_err(|error| error.to_string())?;
+                let reference = history
+                    .messages()
+                    .map_err(|error| error.to_string())?
+                    .iter()
+                    .filter_map(|message| message.content.as_ref())
+                    .flat_map(|content| content.items())
+                    .find(|held| matches!(held.item.kind(), grapt_types::ContentKind::Reasoning))
+                    .ok_or("reasoning artifact")?
+                    .item
+                    .payload()
+                    .clone();
+                Ok(reference)
+            })??
         };
         let identity = reference.id().as_str();
         let object = fixture

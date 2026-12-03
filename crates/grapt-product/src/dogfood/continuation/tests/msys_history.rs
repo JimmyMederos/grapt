@@ -22,7 +22,7 @@ async fn msys_permission_history_keeps_shell_identity_without_accepting_foreign_
                 )
                 .await?;
             let call = ToolCallId::new("call_d2a_read").ok_or("call")?;
-            let projected = tool_projection(
+            let projected = writer_tool_projection(
                 fixture.inbox()?,
                 fixture.artifacts()?,
                 &fixture.session,
@@ -39,7 +39,7 @@ async fn msys_permission_history_keeps_shell_identity_without_accepting_foreign_
             if !terminal {
                 continue;
             }
-            let listed: serde_json::Value = serde_json::from_slice(&history(
+            let listed: serde_json::Value = serde_json::from_slice(&writer_history(
                 fixture.inbox()?,
                 fixture.artifacts()?,
                 &fixture.session,

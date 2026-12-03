@@ -44,12 +44,10 @@ async fn recovered(operation: &'static str, cause: &'static str, resumed: bool) 
         .use_test_port(NonZeroU16::new(listener.local_addr()?.port()).ok_or("port")?);
     let attempts = Arc::new(AtomicUsize::new(0));
     let refusal_count = if cause == "Deadline" { 1 } else { 2 };
-    let stop = std::future::poll_fn(|_| {
-        match application.lock_inbox().pending_native_mail_wake(&session) {
-            Ok(Some(_)) => Poll::Ready(()),
-            Ok(None) => Poll::Pending,
-            Err(error) => panic!("native injection evidence unavailable: {error}"),
-        }
+    let stop = std::future::poll_fn(|_| match pending_wake(&application, &session) {
+        Ok(Some(_)) => Poll::Ready(()),
+        Ok(None) => Poll::Pending,
+        Err(error) => panic!("native injection evidence unavailable: {error}"),
     });
     let (transport, run) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
         tokio::join!(
@@ -97,10 +95,12 @@ async fn recovered(operation: &'static str, cause: &'static str, resumed: bool) 
         "refusal replaced the binding"
     );
     assert_eq!(calls.last().map(String::as_str), Some("close"));
-    let inbox = application.lock_inbox();
-    let pending = inbox.pending_inputs(&session)?;
+    let read = session.clone();
+    let (pending, rows) = on_app_writer(&application, move |inbox| {
+        Ok((inbox.pending_inputs(&read)?, settled_rows(inbox)?))
+    })?;
     assert_eq!(pending.len(), 1, "retries duplicated canonical wake input");
-    assert_settled_wake_coverage(&inbox, &pending[0])?;
+    assert_settled_wake_coverage(&rows, &pending[0])?;
     assert!(!pending[0].text.contains("fixture-secret"));
     assert!(
         attempts.load(Ordering::SeqCst) > refusal_count,
@@ -156,10 +156,7 @@ async fn persistent_subscription_refusal_keeps_attention_offline_without_waking_
     assert_eq!(attempts.load(Ordering::SeqCst), 3);
     let frame = serde_json::to_value(native.hydrate().first().ok_or("offline attention")?)?;
     assert_eq!(frame["data"]["status"]["type"], "unavailable");
-    assert!(application
-        .lock_inbox()
-        .pending_native_mail_wake(&session)?
-        .is_none());
+    assert!(pending_wake(&application, &session)?.is_none());
     Ok(())
 }
 
@@ -179,11 +176,7 @@ async fn a_queued_wake_waits_for_exact_recovery_of_an_already_open_subscription(
     let recovered = Arc::new(AtomicBool::new(false));
     let witness = async {
         crate::dogfood::native_mail::custody::tests::drive_to_ready(native, &session).await?;
-        while application
-            .lock_inbox()
-            .pending_native_mail_wake(&session)?
-            .is_none()
-        {
+        while pending_wake(&application, &session)?.is_none() {
             native.drive_one(session.clone(), owner.clone()).await;
             native.enqueue_ready();
         }
@@ -193,10 +186,7 @@ async fn a_queued_wake_waits_for_exact_recovery_of_an_already_open_subscription(
             .map_err(|error| error.to_string())?;
         plan.finish(false).await?;
         native.enqueue_ready();
-        let input = application
-            .lock_inbox()
-            .pending_native_mail_wake(&session)?
-            .ok_or("original wake input")?;
+        let input = pending_wake(&application, &session)?.ok_or("original wake input")?;
         assert!(owner.wake_scheduled.load(Ordering::SeqCst));
         // The service owns the rescan; preparation reads its settled failure.
         owner.cancel_wait()?;
@@ -265,7 +255,7 @@ async fn a_queued_wake_waits_for_exact_recovery_of_an_already_open_subscription(
         });
         driver.run_until(stop).await?;
         assert!(recovered.load(Ordering::SeqCst));
-        let pending = application.lock_inbox().pending_inputs(&session)?;
+        let pending = pending_inputs(&application, &session)?;
         assert_eq!(pending.len(), 1);
         assert_eq!(
             pending[0].input, input.input,

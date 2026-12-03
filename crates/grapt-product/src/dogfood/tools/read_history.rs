@@ -96,16 +96,29 @@ pub(in crate::dogfood) fn read(
     session: &SessionId,
     request: Request,
 ) -> Result<Vec<u8>, String> {
+    let session = session.clone();
+    // A pooled snapshot on file stores: carry checks and artifact reads
+    // never occupy the writer.
+    app.read_blocking(
+        move |read| respond(read, &session, request),
+        |detail| detail,
+    )
+}
+
+fn respond(
+    read: &crate::dogfood::application_read::ApplicationRead<'_, '_>,
+    session: &SessionId,
+    request: Request,
+) -> Result<Vec<u8>, String> {
     // The model cannot supply a Session or principal. The authenticated,
     // permission-governed runner supplies its own Session; use the same
     // bounded, redacted handlers as the public message routes.
     let limits = grapt_api::u3a::U3aLimits::production().map_err(|error| error.to_string())?;
-    let read = crate::dogfood::application_read::ApplicationRead::live(app);
     let result = match request {
         Request::List { cursor } => {
             let query = crate::dogfood::decode(serde_json::json!({"limit":"16", "cursor":cursor}))?;
             let page = crate::dogfood::history::messages_get(
-                &read,
+                read,
                 session,
                 query,
                 grapt_api::u3a::MessageListView::Durable,
@@ -123,7 +136,7 @@ pub(in crate::dogfood) fn read(
             serde_json::json!({"messages":messages, "next_cursor":page["cursor"]["next"]})
         }
         Request::Message { id, offset } => {
-            let message = crate::dogfood::history::message_get(&read, session, &id)
+            let message = crate::dogfood::history::message_get(read, session, &id)
                 .map_err(|error| format!("history message refused: {error:?}"))?;
             let bytes =
                 grapt_api::u3a::encode_page(&message, limits).map_err(|error| error.to_string())?;

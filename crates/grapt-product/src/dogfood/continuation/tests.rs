@@ -109,7 +109,7 @@ struct Fixture {
     _scratch: Scratch,
     database: PathBuf,
     artifact_root: PathBuf,
-    inbox: Option<Arc<Mutex<Inbox>>>,
+    inbox: Option<FixtureGateway>,
     artifacts: Option<Arc<FilesystemArtifactStore>>,
     session: SessionId,
     input: MessageId,
@@ -132,9 +132,7 @@ impl Fixture {
         store
             .elect_writer(&AggregateId::Session(session.clone()))
             .map_err(|error| error.to_string())?;
-        let inbox = Arc::new(Mutex::new(
-            Inbox::new(store).map_err(|error| error.to_string())?,
-        ));
+        let inbox = FixtureGateway::start(store)?;
         let artifacts = Arc::new(open_artifacts(&artifact_root)?);
         Ok(Self {
             _scratch: scratch,
@@ -147,10 +145,19 @@ impl Fixture {
         })
     }
 
-    fn inbox(&self) -> Result<&Arc<Mutex<Inbox>>, String> {
+    fn inbox(&self) -> Result<&InboxGateway, String> {
         self.inbox
             .as_ref()
+            .map(|inbox| &inbox.gateway)
             .ok_or_else(|| "fixture inbox is closed".to_owned())
+    }
+
+    /// Run `work` on the fixture's writer thread and wait for it.
+    fn on_writer<R: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut grapt_inbox::LentInbox<'_>) -> R + Send + 'static,
+    ) -> Result<R, String> {
+        super::test_support::on_test_writer(self.inbox()?, work)
     }
 
     fn artifacts(&self) -> Result<&Arc<FilesystemArtifactStore>, String> {
@@ -160,8 +167,8 @@ impl Fixture {
     }
 
     fn continuation(&self, input: MessageId) -> Result<DurableContinuation, String> {
-        Ok(DurableContinuation::from_test_inbox(
-            Arc::clone(self.inbox()?),
+        Ok(DurableContinuation::new(
+            self.inbox()?.clone(),
             Arc::clone(self.artifacts()?),
             self.session.clone(),
             input,
@@ -194,10 +201,6 @@ impl Fixture {
             .map_err(|error| error.to_string())?;
         let client = AuthenticatedClientId::new("client_d2a_continuation")
             .ok_or_else(|| "client identity was refused".to_owned())?;
-        let owner = PermissionOwner {
-            subject: "human-d2a-continuation",
-            client: &client,
-        };
         let agent = AgentId::new("agt_d2a_continuation")
             .ok_or_else(|| "agent identity was refused".to_owned())?;
         let project = ProjectId::new("prj_d2a_continuation")
@@ -206,26 +209,31 @@ impl Fixture {
             message_id: self.input.as_str().to_owned(),
             call_id: call.as_str().to_owned(),
         };
-        let mut state = PermissionHttpState::default();
-        let mut inbox = lock(self.inbox()?);
-        let effect = state
-            .create(
-                inbox.store_mut(),
-                &owner,
-                &event,
-                &permission,
-                &self.session,
-                &agent,
-                &[],
-                &project,
-                action,
-                &["fixture.txt".to_owned()],
-                None,
-                None,
-                Some(&source),
-                1_788_220_800_002,
-            )
-            .map_err(|error| error.to_string())?;
+        let (session, action) = (self.session.clone(), action.to_owned());
+        let effect = self.on_writer(move |inbox| {
+            let owner = PermissionOwner {
+                subject: "human-d2a-continuation",
+                client: &client,
+            };
+            PermissionHttpState::default()
+                .create(
+                    inbox.store_mut(),
+                    &owner,
+                    &event,
+                    &permission,
+                    &session,
+                    &agent,
+                    &[],
+                    &project,
+                    &action,
+                    &["fixture.txt".to_owned()],
+                    None,
+                    None,
+                    Some(&source),
+                    1_788_220_800_002,
+                )
+                .map_err(|error| error.to_string())
+        })??;
         if effect != PermissionCreateEffect::Ask {
             return Err("permission fixture unexpectedly bypassed its ask".to_owned());
         }
@@ -339,17 +347,77 @@ impl Fixture {
     fn reopen(&self, input: MessageId) -> Result<DurableContinuation, String> {
         let store = EventStore::open(&self.database, "d2a-continuation")
             .map_err(|error| error.to_string())?;
-        let inbox = Arc::new(Mutex::new(
-            Inbox::new(store).map_err(|error| error.to_string())?,
-        ));
+        // The continuation's handle keeps the reopened writer serving.
+        let inbox = FixtureGateway::start(store)?.gateway;
         let artifacts = Arc::new(open_artifacts(&self.artifact_root)?);
-        Ok(DurableContinuation::from_test_inbox(
+        Ok(DurableContinuation::new(
             inbox,
             artifacts,
             self.session.clone(),
             input,
         ))
     }
+}
+
+/// A live writer over the fixture database and the handle tests share.
+/// A fixture over another owner's writer, such as an application's, holds
+/// only its handle.
+struct FixtureGateway {
+    _owner: Option<crate::dogfood::test_gateway::TestGateway>,
+    gateway: InboxGateway,
+}
+
+impl FixtureGateway {
+    fn start(store: EventStore) -> Result<Self, String> {
+        let owner = crate::dogfood::test_gateway::TestGateway::start(store)?;
+        let gateway = owner.gateway();
+        Ok(Self {
+            _owner: Some(owner),
+            gateway,
+        })
+    }
+
+    fn over(gateway: InboxGateway) -> Self {
+        Self {
+            _owner: None,
+            gateway,
+        }
+    }
+}
+
+/// `call`'s projection, read on `gateway`'s writer.
+fn writer_tool_projection(
+    gateway: &InboxGateway,
+    artifacts: &Arc<FilesystemArtifactStore>,
+    session: &SessionId,
+    call: &ToolCallId,
+) -> Result<ToolProjection, String> {
+    let (artifacts, session, call) = (Arc::clone(artifacts), session.clone(), call.clone());
+    super::test_support::on_test_writer(gateway, move |inbox| {
+        tool_projection(inbox.store(), &artifacts, &session, &call)
+    })?
+}
+
+/// The history tool's answer, read on `gateway`'s writer.
+fn writer_history(
+    gateway: &InboxGateway,
+    artifacts: &Arc<FilesystemArtifactStore>,
+    session: &SessionId,
+    call: Option<&ToolCallId>,
+    cursor: Option<u64>,
+    offset: Option<u64>,
+) -> Result<Vec<u8>, String> {
+    let (artifacts, session, call) = (Arc::clone(artifacts), session.clone(), call.cloned());
+    super::test_support::on_test_writer(gateway, move |inbox| {
+        history(
+            inbox.store(),
+            &artifacts,
+            &session,
+            call.as_ref(),
+            cursor,
+            offset,
+        )
+    })?
 }
 
 fn open_artifacts(root: &Path) -> Result<FilesystemArtifactStore, String> {
@@ -400,7 +468,7 @@ async fn next_prompt_and_reopen_preserve_prior_user_and_assistant_context() -> R
         "Remember cobalt orchard.",
     )?;
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds::default()),
@@ -529,7 +597,7 @@ async fn failure_before_permission_keeps_identity_output_and_reopen_truth() -> R
     let mut fixture = Fixture::new("failure-before-permission")?;
     fixture.record_exchange_state(true, true).await?;
     let call = ToolCallId::new("call_d2a_read").ok_or("invalid fixture call")?;
-    let projection = tool_projection(
+    let projection = writer_tool_projection(
         fixture.inbox()?,
         fixture.artifacts()?,
         &fixture.session,
@@ -590,7 +658,7 @@ async fn a_stored_call_with_unparseable_arguments_keeps_its_durable_outcome() ->
             )
             .await?;
         let call = ToolCallId::new("call_d2a_read").ok_or("invalid fixture call")?;
-        let projection = tool_projection(
+        let projection = writer_tool_projection(
             fixture.inbox()?,
             fixture.artifacts()?,
             &fixture.session,
@@ -764,8 +832,8 @@ async fn unreadable_terminal_row_degrades_with_notice() -> Result<(), String> {
         assert!(text("recorded outcome is unreadable"), "{input:?}");
         // A row that still names its call keeps that call listed, as failed.
         let reopened = fixture.reopen(next)?;
-        let listed = history(
-            reopened.test_inbox()?,
+        let listed = writer_history(
+            reopened.test_gateway(),
             &reopened.artifacts,
             &fixture.session,
             None,

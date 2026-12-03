@@ -21,8 +21,8 @@ const MAX_ARGUMENT_PREVIEW: usize = 256;
 pub(super) const FACTS_LABEL: &str = "[Harness-retained facts from durable history before the continuation summary. These are exact records, not model-written. Earlier user inputs are quoted verbatim, oldest first; the current user input remains authoritative.]\n";
 
 /// The facts for history before `until`, or `None` when there are none.
-pub(super) fn retained_facts(
-    inbox: &Inbox,
+pub(super) fn retained_facts<S: grapt_inbox::ExposedStore>(
+    inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     current: &MessageId,
@@ -34,8 +34,8 @@ pub(super) fn retained_facts(
     Ok((!facts.is_empty()).then(|| format!("{FACTS_LABEL}{facts}")))
 }
 
-fn user_inputs(
-    inbox: &Inbox,
+fn user_inputs<S: grapt_inbox::ExposedStore>(
+    inbox: &Inbox<S>,
     session: &SessionId,
     current: &MessageId,
     until: grapt_types::EventSeq,

@@ -74,6 +74,18 @@ fn begin_read(state: &Mutex<Cancellation>, deadline: Instant) -> Result<(), Stri
     Ok(())
 }
 
+/// Start a read the writer popped from its queue. The writer thread has no
+/// runtime of its own, so it reads the caller's runtime clock: a read past its
+/// deadline never starts, even before the caller's timeout has been polled.
+fn begin_queued_read(
+    state: &Mutex<Cancellation>,
+    deadline: Instant,
+    runtime: &tokio::runtime::Handle,
+) -> Result<(), String> {
+    let _clock = runtime.enter();
+    begin_read(state, deadline)
+}
+
 pub(crate) fn blocking<T>(work: impl FnOnce() -> T) -> T {
     match tokio::runtime::Handle::try_current() {
         Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
@@ -81,6 +93,21 @@ pub(crate) fn blocking<T>(work: impl FnOnce() -> T) -> T {
         }
         _ => work(),
     }
+}
+
+/// Run a synchronous route on the blocking pool, so its writer waits never
+/// park an async worker before the route's future is even returned.
+pub(crate) fn off_worker<T: Send + 'static, E: Send + 'static>(
+    application: &ServerApplication,
+    route: impl FnOnce(&ServerApplication) -> Result<T, E> + Send + 'static,
+    failed: fn(String) -> E,
+) -> ApplicationFuture<T, E> {
+    let application = application.clone();
+    Box::pin(async move {
+        tokio::task::spawn_blocking(move || route(&application))
+            .await
+            .map_err(|error| failed(format!("route task failed: {error}")))?
+    })
 }
 
 /// Run bounded writer work off the runtime, including with the transitional
@@ -94,6 +121,15 @@ pub(in crate::dogfood) async fn on_inbox_writer<T: Send + 'static>(
         .await
         .map_err(|error| format!("inbox writer task failed: {error}"))?
         .map_err(|error| error.to_string())?
+}
+
+/// A full writer queue is the same retryable wait as a busy reader.
+fn writer_detail(error: grapt_store::gateway::GatewayError) -> String {
+    use grapt_store::gateway::GatewayError;
+    match error {
+        GatewayError::Busy | GatewayError::StorageStalled => ReadRefusal::Busy.detail().to_owned(),
+        other => other.to_string(),
+    }
 }
 
 impl From<grapt_store::read_pool::ReadPoolError> for ReadRefusal {
@@ -116,19 +152,19 @@ fn finish_snapshot(inbox: Inbox, completed: bool) -> Result<(), String> {
 }
 
 impl ServerApplication {
-    /// Run a synchronous read on one private pooled snapshot, off the shared
-    /// inbox. Without a pool it reads the live inbox.
+    /// Run a synchronous read on one private pooled snapshot. Without a pool
+    /// (a memory store) it runs on the writer, which lends its store.
     ///
     /// It waits for a reader in place, so it is for synchronous callers off the
     /// async runtime; an async route uses [`Self::read_projection`] instead.
     /// Keep each call to one bounded page: the lease holds a read transaction.
-    pub(crate) fn read_blocking<T, E>(
+    pub(crate) fn read_blocking<T: Send + 'static, E: Send + 'static>(
         &self,
-        project: impl FnOnce(&ApplicationRead<'_>) -> Result<T, E>,
+        project: impl FnOnce(&ApplicationRead<'_, '_>) -> Result<T, E> + Send + 'static,
         failed: fn(String) -> E,
     ) -> Result<T, E> {
         let Some(pool) = &self.readers else {
-            return project(&ApplicationRead::live(self));
+            return blocking(|| self.read_on_writer(project, failed));
         };
         blocking(|| {
             let read = pool.checkout().map_err(|error| failed(error.to_string()))?;
@@ -139,9 +175,35 @@ impl ServerApplication {
         })
     }
 
+    /// Run a projection on the writer's own store, for a read that answers a
+    /// committed write and must not wait on reader capacity.
+    pub(crate) fn read_on_writer_blocking<T: Send + 'static, E: Send + 'static>(
+        &self,
+        project: impl FnOnce(&ApplicationRead<'_, '_>) -> Result<T, E> + Send + 'static,
+        failed: fn(String) -> E,
+    ) -> Result<T, E> {
+        blocking(|| self.read_on_writer(project, failed))
+    }
+
+    /// A memory store has no independent reader: the projection runs as one
+    /// exclusive job on the writer's own store.
+    fn read_on_writer<T: Send + 'static, E: Send + 'static>(
+        &self,
+        project: impl FnOnce(&ApplicationRead<'_, '_>) -> Result<T, E> + Send + 'static,
+        failed: fn(String) -> E,
+    ) -> Result<T, E> {
+        let application = self.clone();
+        self.gateway
+            .exclusive_blocking(move |inbox| {
+                let inbox = RefCell::new(inbox);
+                project(&ApplicationRead::lent(&application, &inbox))
+            })
+            .map_err(|error| failed(writer_detail(error)))?
+    }
+
     pub(crate) fn read_projection<T: Send + 'static, E: Send + 'static>(
         &self,
-        project: impl FnOnce(&ApplicationRead<'_>) -> Result<T, E> + Send + 'static,
+        project: impl FnOnce(&ApplicationRead<'_, '_>) -> Result<T, E> + Send + 'static,
         failed: fn(String) -> E,
     ) -> ApplicationFuture<T, E> {
         let application = self.clone();
@@ -152,8 +214,17 @@ impl ServerApplication {
             let mut task = tokio::task::spawn_blocking(move || {
                 check_active(&worker, deadline).map_err(failed)?;
                 let Some(pool) = &application.readers else {
-                    begin_read(&worker, deadline).map_err(failed)?;
-                    return project(&ApplicationRead::live(&application));
+                    // The read starts when the writer runs it, not when it is
+                    // queued: a caller that gave up first never runs its callback.
+                    let (started, runtime) =
+                        (Arc::clone(&worker), tokio::runtime::Handle::current());
+                    return application.read_on_writer(
+                        move |read| {
+                            begin_queued_read(&started, deadline, &runtime).map_err(failed)?;
+                            project(read)
+                        },
+                        failed,
+                    );
                 };
                 let read = pool
                     .checkout_within(|| deadline.saturating_duration_since(Instant::now()))

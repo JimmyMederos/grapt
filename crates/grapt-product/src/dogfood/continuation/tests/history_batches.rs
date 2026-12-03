@@ -1,19 +1,46 @@
 //! BR-H product projections: the shared reader preserves the individual view.
 use super::*;
 
+/// `targets`' shared projections, read on `gateway`'s writer.
+fn read_batches(
+    gateway: &InboxGateway,
+    artifacts: &Arc<FilesystemArtifactStore>,
+    session: &SessionId,
+    targets: &[ToolCallId],
+) -> Result<ToolProjections, String> {
+    let (artifacts, session, targets) = (Arc::clone(artifacts), session.clone(), targets.to_vec());
+    super::super::test_support::on_test_writer(gateway, move |inbox| {
+        ToolProjection::read_batches(inbox.store(), &artifacts, &session, &targets)
+    })
+}
+
+/// One render batch over `targets`, read on `gateway`'s writer.
+fn read_batch<'a>(
+    gateway: &InboxGateway,
+    artifacts: &Arc<FilesystemArtifactStore>,
+    session: &SessionId,
+    targets: impl Iterator<Item = &'a ToolCallId>,
+) -> Result<ToolProjections, String> {
+    let (artifacts, session) = (Arc::clone(artifacts), session.clone());
+    let targets: Vec<ToolCallId> = targets.cloned().collect();
+    super::super::test_support::on_test_writer(gateway, move |inbox| {
+        ToolProjection::read_batch(inbox.store(), &artifacts, &session, targets.iter())
+    })
+}
+
 fn compare(continuation: &DurableContinuation, targets: &[ToolCallId]) -> Result<(), String> {
-    let mut shared = ToolProjection::read_batches(
-        continuation.test_inbox()?,
+    let mut shared = read_batches(
+        continuation.test_gateway(),
         &continuation.artifacts,
         &continuation.session,
         targets,
-    );
+    )?;
     for target in targets {
         let actual = shared
             .remove(target)
             .ok_or("selected projection disappeared")?;
-        let expected = tool_projection(
-            continuation.test_inbox()?,
+        let expected = writer_tool_projection(
+            continuation.test_gateway(),
             &continuation.artifacts,
             &continuation.session,
             target,
@@ -88,12 +115,12 @@ async fn br_h_batch_keeps_outcome_arguments_withholding_capture_and_restart_trut
                 fixture.continuation(input.clone())?
             };
             compare(&continuation, std::slice::from_ref(&target))?;
-            let mut page = ToolProjection::read_batch(
-                continuation.test_inbox()?,
+            let mut page = read_batch(
+                continuation.test_gateway(),
                 &continuation.artifacts,
                 &continuation.session,
                 std::iter::once(&target),
-            );
+            )?;
             let projection = page.remove(&target).ok_or("projection omitted")?;
             if bytes > MAX_BLOCK_CAPTURE_BYTES as usize {
                 assert!(
@@ -134,12 +161,12 @@ async fn br_h_batch_retains_nested_progress_files_order_and_restart() -> Result<
             fixture.continuation(input.clone())?
         };
         compare(&continuation, &targets)?;
-        let shared = ToolProjection::read_batch(
-            continuation.test_inbox()?,
+        let shared = read_batch(
+            continuation.test_gateway(),
             &continuation.artifacts,
             &continuation.session,
             targets.iter(),
-        );
+        )?;
         for (index, target) in targets.iter().enumerate() {
             let projection = shared
                 .get(target)
@@ -172,12 +199,12 @@ async fn br_h_batch_does_not_retry_a_failed_store_into_absence() -> Result<(), S
         ToolCallId::new("call_d2a_read").ok_or("call")?,
         ToolCallId::new("call_absent").ok_or("call")?,
     ];
-    let projections = ToolProjection::read_batch(
+    let projections = read_batch(
         fixture.inbox()?,
         fixture.artifacts()?,
         &fixture.session,
         targets.iter(),
-    );
+    )?;
     assert_eq!(projections.len(), targets.len());
     for target in &targets {
         let error = projections
@@ -211,8 +238,8 @@ async fn br_h_public_batch_preserves_eight_views_with_comparable_work_measuremen
             let started = tokio::time::Instant::now();
             if variant == 0 {
                 for target in &targets {
-                    let projection = tool_projection(
-                        continuation.test_inbox()?,
+                    let projection = writer_tool_projection(
+                        continuation.test_gateway(),
                         &continuation.artifacts,
                         &continuation.session,
                         target,
@@ -220,12 +247,12 @@ async fn br_h_public_batch_preserves_eight_views_with_comparable_work_measuremen
                     assert!(projection.settled);
                 }
             } else {
-                let page = ToolProjection::read_batch(
-                    continuation.test_inbox()?,
+                let page = read_batch(
+                    continuation.test_gateway(),
                     &continuation.artifacts,
                     &continuation.session,
                     targets.iter(),
-                );
+                )?;
                 assert_eq!(page.len(), targets.len());
                 for projection in page.values() {
                     assert!(projection.as_ref().map_err(Clone::clone)?.settled);
@@ -259,12 +286,12 @@ async fn a_render_batch_past_one_group_projects_every_call_through_shared_reads(
     // Three groups: two full, one partial. Each view equals its own projection.
     compare(&continuation, &targets(17)?)?;
     let capped = targets(65)?;
-    let shared = ToolProjection::read_batch(
-        continuation.test_inbox()?,
+    let shared = read_batch(
+        continuation.test_gateway(),
         &continuation.artifacts,
         &continuation.session,
         capped.iter(),
-    );
+    )?;
     assert_eq!(
         shared.len(),
         64,
@@ -283,12 +310,12 @@ async fn br_h_grouped_calls_cross_the_eight_call_bound_without_individual_fallba
         let targets = (0..count)
             .map(|index| ToolCallId::new(format!("prior-{index}")).ok_or("target"))
             .collect::<Result<Vec<_>, _>>()?;
-        let projections = ToolProjection::read_batches(
-            continuation.test_inbox()?,
+        let projections = read_batches(
+            continuation.test_gateway(),
             &continuation.artifacts,
             &continuation.session,
             &targets,
-        );
+        )?;
         assert_eq!(
             projections.len(),
             count,

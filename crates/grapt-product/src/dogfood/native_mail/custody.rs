@@ -38,8 +38,6 @@ struct AttentionSnapshot {
 pub(in crate::dogfood) struct NativeMailOwners {
     external_host: bool,
     gateway: InboxGateway,
-    #[cfg(test)]
-    test_inbox: Arc<Mutex<Inbox>>,
     custody: Arc<Mutex<SessionCapabilities>>,
     ids: Arc<dyn IdAuthority + Send + Sync>,
     clock: Arc<dyn ClockAuthority + Send + Sync>,
@@ -173,20 +171,18 @@ mod target;
 
 impl NativeMailOwners {
     pub(in crate::dogfood) fn new(
-        inbox: Arc<Mutex<Inbox>>,
+        gateway: InboxGateway,
         custody: Arc<Mutex<SessionCapabilities>>,
         ids: Arc<dyn IdAuthority + Send + Sync>,
         clock: Arc<dyn ClockAuthority + Send + Sync>,
         hub: Arc<DogfoodEventHub>,
         service_root: &std::path::Path,
     ) -> Arc<Self> {
-        Self::with_external_host(inbox, custody, ids, clock, hub, service_root, false)
+        Self::with_external_host(gateway, custody, ids, clock, hub, service_root, false)
     }
 
-    /// The service still shares its inbox; this owner reaches it only
-    /// through the gateway.
     pub(in crate::dogfood) fn with_external_host(
-        inbox: Arc<Mutex<Inbox>>,
+        gateway: InboxGateway,
         custody: Arc<Mutex<SessionCapabilities>>,
         ids: Arc<dyn IdAuthority + Send + Sync>,
         clock: Arc<dyn ClockAuthority + Send + Sync>,
@@ -196,9 +192,7 @@ impl NativeMailOwners {
     ) -> Arc<Self> {
         Arc::new(Self {
             external_host,
-            #[cfg(test)]
-            test_inbox: inbox.clone(),
-            gateway: InboxGateway::shared(inbox),
+            gateway,
             custody,
             ids,
             clock,
@@ -213,16 +207,13 @@ impl NativeMailOwners {
         })
     }
     fn context(&self, session: &SessionId) -> Result<NativeMailContext, E> {
-        let context = NativeMailContext::new(
+        NativeMailContext::new(
             session.clone(),
             self.gateway.clone(),
             self.custody.clone(),
             self.ids.clone(),
             self.clock.clone(),
-        )?;
-        #[cfg(test)]
-        let context = context.with_test_inbox(self.test_inbox.clone());
-        Ok(context)
+        )
     }
     pub(in crate::dogfood) fn plan(&self, session: &SessionId) -> Result<NativeMailPlan, String> {
         // Anonymous sessions have no remote connection to retain and do not

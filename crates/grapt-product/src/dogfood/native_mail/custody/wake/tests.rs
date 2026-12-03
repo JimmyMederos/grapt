@@ -1,5 +1,5 @@
 use super::*;
-use crate::dogfood::native_mail::tests::context;
+use crate::dogfood::native_mail::tests::{context, on_writer};
 use std::future::Future;
 use std::task::Poll;
 mod service;
@@ -147,32 +147,39 @@ async fn seat03_a_known_remote_refusal_blocks_a_previously_admitted_wake() -> Te
                     InstructionKey::new("stateengine-identity").ok_or("key")?,
                     binding.raw.clone(),
                 )?;
-                let mut inbox = context.test_inbox()?.lock().map_err(|_| "inbox")?;
-                let claim = inbox
-                    .store()
-                    .prepare_remote_mail_wake(
-                        &context.session,
-                        &binding.scope,
-                        expectation,
-                        grapt_types::MailboxCursor::START,
-                    )?
-                    .claim
-                    .ok_or("verified native wake claim")?;
-                let metadata = claim.metadata();
-                inbox.admit_native_mail_wake(
-                    &claim,
-                    SyntheticAdmitRequest {
-                        event_id: &"evt_native_fence_pending".parse()?,
-                        session: &context.session,
-                        input: &fence.input,
-                        text: "Read mail-a and mail-b through the authenticated inbox",
-                        description: Some("Native inbox wake"),
-                        metadata: Some(&metadata),
-                        delivery: DeliveryMode::Queue,
-                        resume: true,
-                        created_ms: 1,
-                    },
-                )?;
+                let (session, scope, input) = (
+                    context.session.clone(),
+                    binding.scope.clone(),
+                    fence.input.clone(),
+                );
+                on_writer(context.test_gateway(), move |inbox| {
+                    let claim = inbox
+                        .store()
+                        .prepare_remote_mail_wake(
+                            &session,
+                            &scope,
+                            expectation,
+                            grapt_types::MailboxCursor::START,
+                        )?
+                        .claim
+                        .ok_or("verified native wake claim")?;
+                    let metadata = claim.metadata();
+                    inbox.admit_native_mail_wake(
+                        &claim,
+                        SyntheticAdmitRequest {
+                            event_id: &"evt_native_fence_pending".parse()?,
+                            session: &session,
+                            input: &input,
+                            text: "Read mail-a and mail-b through the authenticated inbox",
+                            description: Some("Native inbox wake"),
+                            metadata: Some(&metadata),
+                            delivery: DeliveryMode::Queue,
+                            resume: true,
+                            created_ms: 1,
+                        },
+                    )?;
+                    Ok(())
+                })?;
             }
             // Prove the pre-refusal fence really passes with a live runtime;
             // missing runtime must not supply a false-positive refusal.

@@ -17,7 +17,7 @@ mod repair;
 use ingress::bind_capability;
 #[path = "settled.rs"]
 mod settled;
-use settled::assert_settled_wake_coverage;
+use settled::{assert_settled_wake_coverage, settled_rows};
 #[path = "cancellation.rs"]
 mod cancellation;
 #[path = "capacity.rs"]
@@ -46,6 +46,87 @@ mod stall;
 mod stopped;
 #[path = "target.rs"]
 mod target;
+
+use crate::dogfood::native_mail::tests::WriterError;
+
+/// Run `work` on the application's writer and wait for it.
+fn on_app_writer<R: Send + 'static>(
+    application: &ServerApplication,
+    work: impl FnOnce(&mut grapt_inbox::LentInbox<'_>) -> Result<R, WriterError> + Send + 'static,
+) -> Result<R, Box<dyn std::error::Error>> {
+    let answer = application.on_writer(work)?;
+    answer.map_err(|error| {
+        let error: Box<dyn std::error::Error> = error;
+        error
+    })
+}
+
+/// The Session's pending inputs, read on the application's writer.
+fn pending_inputs(
+    application: &ServerApplication,
+    session: &SessionId,
+) -> Result<Vec<PendingInput>, Box<dyn std::error::Error>> {
+    let session = session.clone();
+    on_app_writer(
+        application,
+        move |inbox| Ok(inbox.pending_inputs(&session)?),
+    )
+}
+
+/// The Session's pending native wake, read on the application's writer.
+fn pending_wake(
+    application: &ServerApplication,
+    session: &SessionId,
+) -> Result<Option<PendingInput>, Box<dyn std::error::Error>> {
+    let session = session.clone();
+    on_app_writer(application, move |inbox| {
+        Ok(inbox.pending_native_mail_wake(&session)?)
+    })
+}
+
+/// Whether the Session may take native wakes, read on the application's writer.
+fn wakes_available(
+    application: &ServerApplication,
+    session: &SessionId,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let session = session.clone();
+    on_app_writer(application, move |inbox| {
+        Ok(inbox.native_mail_wakes_available(&session)?)
+    })
+}
+
+/// Create a Session through the runtime's Session ports on the writer.
+fn create_session(
+    application: &ServerApplication,
+    seed: grapt_session::SessionSeed,
+) -> Result<SessionId, Box<dyn std::error::Error>> {
+    let (clock, ids) = (application.clock.clone(), application.ids.clone());
+    on_app_writer(application, move |inbox| {
+        let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+        Ok(grapt_runtime::SessionPorts::new(inbox, &authorities)
+            .create(&seed)?
+            .session)
+    })
+}
+
+/// Store the Session's `stateengine-identity` instruction at revision 1.
+fn put_identity(
+    application: &ServerApplication,
+    session: &SessionId,
+    identity: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (session, identity) = (session.clone(), identity.to_owned());
+    on_app_writer(application, move |inbox| {
+        InstructionService::put_entry(
+            inbox.store_mut(),
+            &session,
+            &InstructionKey::new("stateengine-identity").ok_or("key")?,
+            &identity,
+            1,
+        )?;
+        Ok(())
+    })
+}
 
 struct Root(std::path::PathBuf);
 impl Root {
@@ -99,27 +180,15 @@ async fn unbound_fixture(identity: Option<&str>) -> Result<Fixture, Box<dyn std:
         hub.clone(),
         crate::dogfood::plugins::PluginRuntime::empty(),
     )?;
-    let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
     let seed = grapt_session::SessionSeed::new(
         grapt_types::ProjectId::new("prj_native_wake").ok_or("project")?,
         root.0.to_str().ok_or("fixture directory")?,
         "idle governed seat",
     )?
     .with_agent("default")?;
-    let session = grapt_runtime::SessionPorts::new(
-        &mut crate::dogfood::hold_inbox(&application.inbox),
-        &authorities,
-    )
-    .create(&seed)?
-    .session;
+    let session = create_session(&application, seed)?;
     if let Some(identity) = identity {
-        InstructionService::put_entry(
-            application.lock_inbox().store_mut(),
-            &session,
-            &InstructionKey::new("stateengine-identity").ok_or("key")?,
-            identity,
-            1,
-        )?;
+        put_identity(&application, &session, identity)?;
     }
     Ok((root, application, driver, session))
 }
@@ -176,7 +245,12 @@ async fn idle_burst(unchanged_count: bool) -> TestResult {
     // Stop at the durable injection boundary, before polling the queued job.
     // Awaiting Started inside the mail branch would deadlock this witness.
     let stop = std::future::poll_fn(|_| {
-        let pending = application.lock_inbox().pending_native_mail_wake(&session);
+        let session = session.clone();
+        let pending = application
+            .on_writer(move |inbox| inbox.pending_native_mail_wake(&session))
+            .map_err(String::from)
+            .map(|pending| pending.map_err(|error| error.to_string()))
+            .and_then(|pending| pending);
         match pending {
             Ok(Some(_)) => Poll::Ready(()),
             Ok(None) => Poll::Pending,
@@ -194,16 +268,19 @@ async fn idle_burst(unchanged_count: bool) -> TestResult {
         1
     );
     assert_eq!(calls.last().map(String::as_str), Some("close"));
-    let inbox = application.lock_inbox();
-    let pending = inbox.pending_inputs(&session)?;
+    let read = session.clone();
+    let (pending, rows, wake) = on_app_writer(&application, move |inbox| {
+        Ok((
+            inbox.pending_inputs(&read)?,
+            settled_rows(inbox)?,
+            inbox.pending_native_mail_wake(&read)?,
+        ))
+    })?;
     assert_eq!(pending.len(), 1, "burst injected duplicate inputs");
-    assert_settled_wake_coverage(&inbox, &pending[0])?;
+    assert_settled_wake_coverage(&rows, &pending[0])?;
     assert!(!pending[0].text.contains("quiet"));
     assert!(!pending[0].text.contains("fixture-secret"));
-    assert!(
-        inbox.pending_native_mail_wake(&session)?.is_some(),
-        "shutdown lost the admitted input"
-    );
+    assert!(wake.is_some(), "shutdown lost the admitted input");
     Ok(())
 }
 
@@ -218,10 +295,7 @@ async fn seat03_ordinary_attended_and_incognito_sessions_do_not_acquire_wake_own
             "attended session acquired a native consumer"
         );
         driver.run_until(std::future::ready(())).await?;
-        assert!(application
-            .lock_inbox()
-            .pending_inputs(&session)?
-            .is_empty());
+        assert!(pending_inputs(&application, &session)?.is_empty());
     }
     Ok(())
 }
@@ -243,12 +317,10 @@ async fn seat03_capacity_release_retries_an_idle_wake_without_another_mail_signa
         held.push(application.prompt_mailbox.reserve()?);
     }
     let (entered, poll) = tokio::sync::oneshot::channel();
-    let stop = std::future::poll_fn(|_| {
-        match application.lock_inbox().pending_native_mail_wake(&session) {
-            Ok(Some(_)) => Poll::Ready(()),
-            Ok(None) => Poll::Pending,
-            Err(error) => panic!("capacity witness unreadable: {error}"),
-        }
+    let stop = std::future::poll_fn(|_| match pending_wake(&application, &session) {
+        Ok(Some(_)) => Poll::Ready(()),
+        Ok(None) => Poll::Pending,
+        Err(error) => panic!("capacity witness unreadable: {error}"),
     });
     let witness = async {
         poll.await?;
@@ -263,10 +335,7 @@ async fn seat03_capacity_release_retries_an_idle_wake_without_another_mail_signa
             "full capacity did not retain an admission wait"
         );
         assert!(
-            application
-                .lock_inbox()
-                .pending_inputs(&session)?
-                .is_empty(),
+            pending_inputs(&application, &session)?.is_empty(),
             "mail committed before execution capacity was reserved"
         );
         let scope = owners[0]
@@ -279,15 +348,14 @@ async fn seat03_capacity_release_retries_an_idle_wake_without_another_mail_signa
             .ok_or("binding")?
             .scope
             .clone();
-        let page = application
-            .lock_inbox()
-            .store()
-            .read_remote_mailbox_for_binding(
+        let page = on_app_writer(&application, move |inbox| {
+            Ok(inbox.store().read_remote_mailbox_for_binding(
                 &scope,
                 grapt_types::MailboxCursor::START,
                 64,
                 4194304,
-            )?;
+            )?)
+        })?;
         assert_eq!(
             page.records.iter().filter(|row| row.actionable()).count(),
             2,
@@ -309,7 +377,7 @@ async fn seat03_capacity_release_retries_an_idle_wake_without_another_mail_signa
     transport?;
     run?;
     witnessed?;
-    assert_eq!(application.lock_inbox().pending_inputs(&session)?.len(), 1);
+    assert_eq!(pending_inputs(&application, &session)?.len(), 1);
     Ok(())
 }
 
@@ -350,10 +418,7 @@ async fn seat03_legacy_v1_attention_does_not_enable_automatic_wake() -> TestResu
     transport?;
     run?;
     assert!(
-        application
-            .lock_inbox()
-            .pending_inputs(&session)?
-            .is_empty(),
+        pending_inputs(&application, &session)?.is_empty(),
         "legacy attention was upgraded into autonomous execution"
     );
     Ok(())
@@ -393,10 +458,7 @@ async fn seat03_the_driver_rechecks_revocation_after_a_busy_wait_before_provider
         poll.await?;
         for _ in 0..1024 {
             if owner.wake_scheduled.load(Ordering::SeqCst)
-                && application
-                    .lock_inbox()
-                    .pending_native_mail_wake(&session)?
-                    .is_some()
+                && pending_wake(&application, &session)?.is_some()
             {
                 break;
             }
@@ -407,10 +469,7 @@ async fn seat03_the_driver_rechecks_revocation_after_a_busy_wait_before_provider
             "native input never acquired execution custody"
         );
         assert!(
-            application
-                .lock_inbox()
-                .pending_native_mail_wake(&session)?
-                .is_some(),
+            pending_wake(&application, &session)?.is_some(),
             "native admission missing before revocation"
         );
         assert!(
@@ -444,10 +503,7 @@ async fn seat03_the_driver_rechecks_revocation_after_a_busy_wait_before_provider
         "revoked queued wake reached provider effects"
     );
     assert!(
-        !application
-            .lock_inbox()
-            .pending_inputs(&session)?
-            .is_empty(),
+        !pending_inputs(&application, &session)?.is_empty(),
         "revocation lost the admitted input"
     );
     Ok(())

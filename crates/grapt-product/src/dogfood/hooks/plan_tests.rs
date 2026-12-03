@@ -255,9 +255,10 @@ async fn a_failed_hook_warns_and_continues_unless_the_user_required_it() -> Resu
             continue;
         }
         plan.check()?;
-        let held = inbox.lock().map_err(|_| "inbox poisoned")?;
-        let notices =
-            grapt_session::notice::lifecycle_hook_notices(held.store().connection(), &session)?;
+        let owner = session.clone();
+        let notices = inbox.on_writer(move |held| {
+            grapt_session::notice::lifecycle_hook_notices(held.store().connection(), &owner)
+        })??;
         assert!(
             notices.iter().any(|notice| notice
                 .text
@@ -295,7 +296,7 @@ fn shell(unix: String, windows: String) -> Result<Vec<String>, String> {
 
 type Warned = (
     HookRuntime,
-    Arc<std::sync::Mutex<grapt_inbox::Inbox>>,
+    crate::dogfood::test_gateway::TestGateway,
     grapt_types::SessionId,
 );
 
@@ -317,29 +318,29 @@ fn warning_runtime(fixture: &Fixture, value: &serde_json::Value) -> Result<Warne
         value,
     }])?;
     let store = grapt_store::EventStore::open_in_memory().map_err(|e| e.to_string())?;
-    let inbox = Arc::new(std::sync::Mutex::new(
-        grapt_inbox::Inbox::new(store).map_err(|e| e.to_string())?,
-    ));
+    let inbox = crate::dogfood::test_gateway::TestGateway::start(store)?;
     let ids = Arc::new(grapt_store::OsRandomIds::seed().map_err(|_| "seed")?);
     let clock = Arc::new(grapt_store::SystemClock);
-    let authorities = grapt_types::DeterministicAuthorities::new(&*clock, &*ids);
     let seed = grapt_session::SessionSeed::new(
         grapt_types::ProjectId::new("prj_hook_warning").ok_or("project")?,
         fixture.root.to_string_lossy().into_owned(),
         "hook warning",
     )
     .map_err(|e| e.to_string())?;
-    let session =
-        grapt_runtime::SessionPorts::new(&mut crate::dogfood::hold_inbox(&inbox), &authorities)
+    let (writer_ids, writer_clock) = (Arc::clone(&ids), Arc::clone(&clock));
+    let session = inbox.on_writer(move |held| {
+        let authorities = grapt_types::DeterministicAuthorities::new(&*writer_clock, &*writer_ids);
+        grapt_runtime::SessionPorts::new(held, &authorities)
             .create(&seed)
-            .map_err(|e| e.to_string())?
-            .session;
+            .map(|created| created.session)
+            .map_err(|e| e.to_string())
+    })??;
     let runtime = HookRuntime {
         settings,
         environment: Some(Environment::parent()?),
         workspace: fixture.root.clone(),
         notices: Some(crate::dogfood::hooks::NoticeContext {
-            gateway: grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+            gateway: inbox.gateway(),
             ids,
             clock,
             scope: grapt_session::notice::LifecycleHookScope::Session,
@@ -368,9 +369,10 @@ async fn an_optional_hook_timeout_does_not_fail_a_finished_required_hook() -> Re
     let (runtime, inbox, session) = warning_runtime(&fixture, &value)?;
     let notes = runtime.fire(Event::Stop, &session, None).await?;
     assert_eq!(notes, ["kept"], "the finished hook's result was discarded");
-    let held = inbox.lock().map_err(|_| "inbox poisoned")?;
-    let notices =
-        grapt_session::notice::lifecycle_hook_notices(held.store().connection(), &session)?;
+    let owner = session.clone();
+    let notices = inbox.on_writer(move |held| {
+        grapt_session::notice::lifecycle_hook_notices(held.store().connection(), &owner)
+    })??;
     assert!(
         notices
             .iter()

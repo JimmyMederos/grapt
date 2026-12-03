@@ -118,13 +118,11 @@ impl SessionStatusEmitter {
         ids: &Arc<OsRandomIds>,
         clock: &Arc<SystemClock>,
         hub: &Arc<DogfoodEventHub>,
-        inbox: &Arc<Mutex<grapt_inbox::Inbox>>,
+        gateway: &grapt_inbox::InboxGateway,
     ) -> Arc<Self> {
-        // Composition still hands over the shared inbox; its owner's gateway
-        // replaces this when composition does.
         Arc::new(
             Self::new(Arc::clone(ids), Arc::clone(clock), Arc::clone(hub))
-                .with_journal(grapt_inbox::InboxGateway::shared(Arc::clone(inbox))),
+                .with_journal(gateway.clone()),
         )
     }
 

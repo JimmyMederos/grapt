@@ -85,9 +85,6 @@
     "crates/grapt-product/src/dogfood/continuation/tests/history_page_long.rs": {
       "fn more_than_128_inputs_failures_and_notices_page_end_to_end_with_compactions :: clippy::too_many_lines": 1
     },
-    "crates/grapt-product/src/dogfood/continuation/tests/mail.rs": {
-      "fn capture :: clippy::too_many_lines": 1
-    },
     "crates/grapt-product/src/dogfood/continuation/tests/msys_rejection.rs": {
       "fn rejected_msys_receipt_survives_public_and_recent_history_without_foreign_details :: clippy::too_many_lines": 1
     },

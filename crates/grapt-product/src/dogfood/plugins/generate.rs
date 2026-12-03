@@ -117,7 +117,7 @@ fn generation_context(
 ) -> Result<Vec<CodexInputItem>, String> {
     let mut context = Vec::new();
     let mut bytes = 0usize;
-    crate::dogfood::history::History::new(application).visit_history_rows(session, |raw| {
+    application.visit_history_rows(session, |raw| {
         let row: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
         let item = match row.get("type").and_then(Value::as_str) {
             Some("user" | "synthetic") => {

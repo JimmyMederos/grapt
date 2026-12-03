@@ -51,34 +51,33 @@ async fn foreign_unreadable_terminals_leave_positions_and_declared_bytes_alone(
                 [],
             )
             .map_err(|error| error.to_string())?;
-        let inbox = lock(fixture.inbox()?);
-        let shown = std::collections::BTreeSet::new();
-        let notices = super::unknown_effects::notices(
-            inbox.store(),
-            &fixture.session,
-            u64::MAX >> 1,
-            &shown,
-        )?;
-        assert_eq!(notices.len(), 1, "{data}");
-        let call = ToolCallId::new("call_d2a_read").ok_or("call")?;
-        grapt_store::event_publication::tool_position(
-            inbox.store(),
-            &fixture.session,
-            &call,
-            "session.tool.terminal.1",
-            None,
-            "$.call",
-        )?;
-        let over = grapt_store::session_event_queries::boundary::declared_bytes_over(
-            inbox.store(),
-            &fixture.session,
-            None,
-            None,
-            1_000_000,
-            1_000_000,
-            None,
-        )?;
-        assert_eq!(over, None, "{data}");
+        let session = fixture.session.clone();
+        fixture.on_writer(move |inbox| -> Result<(), String> {
+            let shown = std::collections::BTreeSet::new();
+            let notices =
+                super::unknown_effects::notices(inbox.store(), &session, u64::MAX >> 1, &shown)?;
+            assert_eq!(notices.len(), 1, "{data}");
+            let call = ToolCallId::new("call_d2a_read").ok_or("call")?;
+            grapt_store::event_publication::tool_position(
+                inbox.store(),
+                &session,
+                &call,
+                "session.tool.terminal.1",
+                None,
+                "$.call",
+            )?;
+            let over = grapt_store::session_event_queries::boundary::declared_bytes_over(
+                inbox.store(),
+                &session,
+                None,
+                None,
+                1_000_000,
+                1_000_000,
+                None,
+            )?;
+            assert_eq!(over, None, "{data}");
+            Ok(())
+        })??;
     }
     Ok(())
 }
@@ -97,7 +96,7 @@ async fn corrupt_outputs_and_receipts_degrade_in_history_and_the_next_request() 
             .await?;
         corrupt_terminal_artifacts(&fixture)?;
         let call = ToolCallId::new("call_d2a_read").ok_or("call")?;
-        let projection = tool_projection(
+        let projection = writer_tool_projection(
             fixture.inbox()?,
             fixture.artifacts()?,
             &fixture.session,
@@ -110,22 +109,25 @@ async fn corrupt_outputs_and_receipts_degrade_in_history_and_the_next_request() 
         crate::dogfood::history_json::tool_state_json(&projection, fixture.artifacts()?, true)?;
         {
             // The recent window reads under a byte budget through its own path.
-            let inbox = lock(fixture.inbox()?);
-            let (store, artifacts) = (inbox.store(), fixture.artifacts()?);
-            let window = BoundedWindow {
-                from: None,
-                until: None,
-                max_rows: MAX_CONTINUATION_ROWS,
-            };
-            let calls = stored_calls_for(store, &fixture.session, artifacts, window, None, None)?;
-            let mut room = 1 << 20;
-            let budget = Some((&mut room, calls.as_slice()));
-            let outputs =
-                stored_outputs_for(store, &fixture.session, artifacts, window, None, budget)?;
-            assert!(
-                outputs.iter().all(|output| output.error.is_some()),
-                "{tool}"
-            );
+            let session = fixture.session.clone();
+            let artifacts = Arc::clone(fixture.artifacts()?);
+            fixture.on_writer(move |inbox| -> Result<(), String> {
+                let (store, artifacts) = (inbox.store(), &artifacts);
+                let window = BoundedWindow {
+                    from: None,
+                    until: None,
+                    max_rows: MAX_CONTINUATION_ROWS,
+                };
+                let calls = stored_calls_for(store, &session, artifacts, window, None, None)?;
+                let mut room = 1 << 20;
+                let budget = Some((&mut room, calls.as_slice()));
+                let outputs = stored_outputs_for(store, &session, artifacts, window, None, budget)?;
+                assert!(
+                    outputs.iter().all(|output| output.error.is_some()),
+                    "{tool}"
+                );
+                Ok(())
+            })??;
         }
         let input = fixture
             .continuation(fixture.input.clone())?
@@ -148,9 +150,13 @@ async fn a_corrupt_nested_machine_output_omits_only_its_files() -> Result<(), St
     let fixture = Fixture::new("corrupt-nested")?;
     let parent = nested_child(&fixture, br#"{"value":{},"artifacts":[]}"#).await?;
     corrupt_terminal_artifacts(&fixture)?;
-    let inbox = lock(fixture.inbox()?);
-    let artifacts = fixture.artifacts()?;
-    assert!(files::collect(inbox.store(), artifacts, &fixture.session, &parent)?.is_empty());
+    let session = fixture.session.clone();
+    let artifacts = Arc::clone(fixture.artifacts()?);
+    fixture.on_writer(move |inbox| -> Result<(), String> {
+        let artifacts = &artifacts;
+        assert!(files::collect(inbox.store(), artifacts, &session, &parent)?.is_empty());
+        Ok(())
+    })??;
     Ok(())
 }
 
@@ -212,18 +218,22 @@ async fn a_corrupt_image_tail_after_a_verified_first_chunk_degrades() -> Result<
     let last = bytes.last_mut().ok_or("empty image artifact")?;
     *last ^= 1;
     std::fs::write(&object, bytes).map_err(|error| error.to_string())?;
-    let inbox = lock(fixture.inbox()?);
-    let (store, artifacts) = (inbox.store(), fixture.artifacts()?);
-    let window = BoundedWindow {
-        from: None,
-        until: None,
-        max_rows: MAX_CONTINUATION_ROWS,
-    };
-    let calls = stored_calls_for(store, &fixture.session, artifacts, window, None, None)?;
-    let mut room = 1 << 20;
-    let budget = Some((&mut room, calls.as_slice()));
-    let outputs = stored_outputs_for(store, &fixture.session, artifacts, window, None, budget)?;
-    assert!(outputs.iter().all(|output| output.error.is_some()));
+    let session = fixture.session.clone();
+    let artifacts = Arc::clone(fixture.artifacts()?);
+    fixture.on_writer(move |inbox| -> Result<(), String> {
+        let (store, artifacts) = (inbox.store(), &artifacts);
+        let window = BoundedWindow {
+            from: None,
+            until: None,
+            max_rows: MAX_CONTINUATION_ROWS,
+        };
+        let calls = stored_calls_for(store, &session, artifacts, window, None, None)?;
+        let mut room = 1 << 20;
+        let budget = Some((&mut room, calls.as_slice()));
+        let outputs = stored_outputs_for(store, &session, artifacts, window, None, budget)?;
+        assert!(outputs.iter().all(|output| output.error.is_some()));
+        Ok(())
+    })??;
     Ok(())
 }
 
@@ -244,14 +254,14 @@ async fn a_call_with_only_an_unreadable_terminal_fetches_its_notice() -> Result<
             )
             .map_err(|error| error.to_string())?;
         let call = ToolCallId::new("call_d2a_read").ok_or("call")?;
-        let artifacts = fixture.artifacts()?.as_ref();
+        let artifacts = fixture.artifacts()?;
         let (inbox, session) = (fixture.inbox()?, &fixture.session);
-        let listed = history(inbox, artifacts, session, None, None, None)?;
+        let listed = writer_history(inbox, artifacts, session, None, None, None)?;
         assert!(
             String::from_utf8_lossy(&listed).contains("call_d2a_read"),
             "{data}"
         );
-        let fetched = history(inbox, artifacts, session, Some(&call), None, None)?;
+        let fetched = writer_history(inbox, artifacts, session, Some(&call), None, None)?;
         assert!(
             String::from_utf8_lossy(&fetched).contains("unreadable"),
             "{data}"
@@ -260,13 +270,17 @@ async fn a_call_with_only_an_unreadable_terminal_fetches_its_notice() -> Result<
         let state = |projection: &ToolProjection| {
             crate::dogfood::history_json::tool_state_json(projection, fixture.artifacts()?, true)
         };
-        let own = tool_projection(inbox, fixture.artifacts()?, session, &call)?;
-        let mut batched = ToolProjection::read_batches(
-            inbox,
-            fixture.artifacts()?,
-            session,
-            std::slice::from_ref(&call),
-        );
+        let own = writer_tool_projection(inbox, fixture.artifacts()?, session, &call)?;
+        let (batch_artifacts, batch_session, batch_call) =
+            (Arc::clone(artifacts), session.clone(), call.clone());
+        let mut batched = fixture.on_writer(move |inbox| {
+            ToolProjection::read_batches(
+                inbox.store(),
+                &batch_artifacts,
+                &batch_session,
+                std::slice::from_ref(&batch_call),
+            )
+        })?;
         let batched = batched.remove(&call).ok_or("batched projection absent")??;
         assert_eq!(state(&batched)?, state(&own)?, "{data}");
     }
@@ -278,9 +292,13 @@ async fn a_call_with_only_an_unreadable_terminal_fetches_its_notice() -> Result<
 async fn a_malformed_nested_machine_output_omits_only_its_files() -> Result<(), String> {
     let fixture = Fixture::new("malformed-nested")?;
     let parent = nested_child(&fixture, b"{not json").await?;
-    let inbox = lock(fixture.inbox()?);
-    let artifacts = fixture.artifacts()?;
-    assert!(files::collect(inbox.store(), artifacts, &fixture.session, &parent)?.is_empty());
+    let session = fixture.session.clone();
+    let artifacts = Arc::clone(fixture.artifacts()?);
+    fixture.on_writer(move |inbox| -> Result<(), String> {
+        let artifacts = &artifacts;
+        assert!(files::collect(inbox.store(), artifacts, &session, &parent)?.is_empty());
+        Ok(())
+    })??;
     Ok(())
 }
 
@@ -302,14 +320,13 @@ async fn a_malformed_nested_file_entry_keeps_its_siblings() -> Result<(), String
         "length": file.length(), "mimeType": "text/plain", "sensitivity": "secret-bearing"});
     let output = serde_json::json!({"value": {}, "artifacts": [{}, healthy]}).to_string();
     let parent = nested_child(&fixture, output.as_bytes()).await?;
-    let inbox = lock(fixture.inbox()?);
-    let files = files::collect(
-        inbox.store(),
-        fixture.artifacts()?,
-        &fixture.session,
-        &parent,
-    )?;
-    assert_eq!(files.len(), 1);
+    let session = fixture.session.clone();
+    let artifacts = Arc::clone(fixture.artifacts()?);
+    fixture.on_writer(move |inbox| -> Result<(), String> {
+        let files = files::collect(inbox.store(), &artifacts, &session, &parent)?;
+        assert_eq!(files.len(), 1);
+        Ok(())
+    })??;
     Ok(())
 }
 
@@ -331,23 +348,27 @@ async fn a_malformed_image_receipt_degrades_to_a_failed_output() -> Result<(), S
                 .map_err(|error| error.to_string())?;
         }
         {
-            let inbox = lock(fixture.inbox()?);
-            let (store, artifacts) = (inbox.store(), fixture.artifacts()?);
-            let window = BoundedWindow {
-                from: None,
-                until: None,
-                max_rows: MAX_CONTINUATION_ROWS,
-            };
-            let calls = stored_calls_for(store, &fixture.session, artifacts, window, None, None)?;
-            let mut room = 1 << 20;
-            let budget = Some((&mut room, calls.as_slice()));
-            let outputs =
-                stored_outputs_for(store, &fixture.session, artifacts, window, None, budget)?;
-            assert!(outputs.iter().all(|output| output.error.is_some()));
+            let session = fixture.session.clone();
+            let artifacts = Arc::clone(fixture.artifacts()?);
+            fixture.on_writer(move |inbox| -> Result<(), String> {
+                let (store, artifacts) = (inbox.store(), &artifacts);
+                let window = BoundedWindow {
+                    from: None,
+                    until: None,
+                    max_rows: MAX_CONTINUATION_ROWS,
+                };
+                let calls = stored_calls_for(store, &session, artifacts, window, None, None)?;
+                let mut room = 1 << 20;
+                let budget = Some((&mut room, calls.as_slice()));
+                let outputs = stored_outputs_for(store, &session, artifacts, window, None, budget)?;
+                assert!(outputs.iter().all(|output| output.error.is_some()));
+                Ok(())
+            })??;
         }
         let call = ToolCallId::new("call_d2a_read").ok_or("call")?;
         let artifacts = fixture.artifacts()?;
-        let projection = tool_projection(fixture.inbox()?, artifacts, &fixture.session, &call)?;
+        let projection =
+            writer_tool_projection(fixture.inbox()?, artifacts, &fixture.session, &call)?;
         let state = crate::dogfood::history_json::tool_state_json(&projection, artifacts, true)?;
         assert!(state.contains("unavailable or corrupt"), "{state}");
         let input = fixture
@@ -372,13 +393,16 @@ async fn an_unknown_effect_notice_bounds_the_identity_it_names() -> Result<(), S
             [&call],
         )
         .map_err(|error| error.to_string())?;
-    let inbox = lock(fixture.inbox()?);
-    let shown = std::collections::BTreeSet::new();
-    let notices =
-        super::unknown_effects::notices(inbox.store(), &fixture.session, u64::MAX >> 1, &shown)?;
-    let [(_, CodexInputItem::Message(notice))] = notices.as_slice() else {
-        return Err(format!("expected one notice, got {notices:?}"));
-    };
-    assert!(notice.content.len() < 1024 && notice.content.contains('\u{2026}'));
+    let session = fixture.session.clone();
+    fixture.on_writer(move |inbox| -> Result<(), String> {
+        let shown = std::collections::BTreeSet::new();
+        let notices =
+            super::unknown_effects::notices(inbox.store(), &session, u64::MAX >> 1, &shown)?;
+        let [(_, CodexInputItem::Message(notice))] = notices.as_slice() else {
+            return Err(format!("expected one notice, got {notices:?}"));
+        };
+        assert!(notice.content.len() < 1024 && notice.content.contains('\u{2026}'));
+        Ok(())
+    })??;
     Ok(())
 }

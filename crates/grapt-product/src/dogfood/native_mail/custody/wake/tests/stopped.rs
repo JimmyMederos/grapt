@@ -3,22 +3,30 @@ use super::*;
 use std::sync::atomic::AtomicUsize;
 
 fn recovered_wake(application: &ServerApplication, session: &SessionId) -> bool {
-    let inbox = application.lock_inbox();
-    let Some(input) = inbox
-        .pending_native_mail_wake(session)
-        .unwrap_or_else(|error| panic!("native injection unavailable: {error}"))
-    else {
+    let read = session.clone();
+    let (wake, pending, rows) = on_app_writer(application, move |inbox| {
+        let Some(input) = inbox
+            .pending_native_mail_wake(&read)
+            .map_err(|error| format!("native injection unavailable: {error}"))?
+        else {
+            return Ok((None, Vec::new(), None));
+        };
+        let pending = inbox
+            .pending_inputs(&read)
+            .map_err(|error| format!("pending input unavailable: {error}"))?;
+        let rows = settled_rows(inbox)?;
+        Ok((Some(input), pending, Some(rows)))
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+    let (Some(input), Some(rows)) = (wake, rows) else {
         return false;
     };
     assert_eq!(
-        inbox
-            .pending_inputs(session)
-            .unwrap_or_else(|error| panic!("pending input unavailable: {error}"))
-            .len(),
+        pending.len(),
         1,
         "slow retry duplicated canonical wake input"
     );
-    assert_settled_wake_coverage(&inbox, &input)
+    assert_settled_wake_coverage(&rows, &input)
         .unwrap_or_else(|error| panic!("settled wake coverage: {error}"));
     true
 }

@@ -239,13 +239,13 @@ impl IndexedRow {
 }
 
 /// Renders the rows one read selected.
-struct RowRenderer<'a> {
-    application: ApplicationRead<'a>,
-    session: &'a SessionId,
+struct RowRenderer<'a, 's, 'r> {
+    application: ApplicationRead<'a, 's>,
+    session: &'r SessionId,
     cache_diagnostics: bool,
 }
 
-impl RowRenderer<'_> {
+impl RowRenderer<'_, '_, '_> {
     fn page_recent(rows: &[IndexedRow]) -> super::history_compaction::PageRecent {
         super::history_compaction::PageRecent::new(rows.iter().filter_map(
             |row| match &row.source {
@@ -337,7 +337,7 @@ impl RowRenderer<'_> {
             let projections = if targets.is_empty() {
                 super::continuation::ToolProjections::new()
             } else {
-                let inbox = self.application.lock_inbox();
+                let inbox = self.application.inbox();
                 super::continuation::ToolProjection::read_batches_from(
                     inbox.store(),
                     self.application.app().executor.artifacts(),
@@ -480,7 +480,7 @@ fn unreadable_message_row(id: &str, seq: u64) -> Result<String, String> {
 }
 
 pub(crate) fn messages_get(
-    application: &ApplicationRead<'_>,
+    application: &ApplicationRead<'_, '_>,
     session: &SessionId,
     query: MessageListQueryDto,
     view: grapt_api::u3a::MessageListView,
@@ -502,7 +502,7 @@ pub(crate) fn messages_get(
 }
 
 pub(crate) fn message_get(
-    application: &ApplicationRead<'_>,
+    application: &ApplicationRead<'_, '_>,
     session: &SessionId,
     message: &MessageId,
 ) -> Result<grapt_api::u3a::SessionMessageResponseDto, grapt_api::u3a::SessionMessageApplicationError>
@@ -546,16 +546,12 @@ pub(crate) fn message_get(
 }
 
 /// A read projection over one application or its pooled read lease.
-pub(crate) struct History<'a> {
-    application: ApplicationRead<'a>,
+pub(crate) struct History<'a, 's> {
+    application: ApplicationRead<'a, 's>,
 }
 
-impl<'a> History<'a> {
-    pub(crate) fn new(application: &'a ServerApplication) -> Self {
-        Self::from_read(ApplicationRead::live(application))
-    }
-
-    pub(crate) fn from_read(application: ApplicationRead<'a>) -> Self {
+impl<'a, 's> History<'a, 's> {
+    pub(crate) fn from_read(application: ApplicationRead<'a, 's>) -> Self {
         Self { application }
     }
 
@@ -608,7 +604,7 @@ impl<'a> History<'a> {
         self.application.verify_session_carry_for_read(session)?;
         let (rows, omissions) = self.public_page(session, page)?;
         let skipped = grapt_session::notice::skipped_kinds(
-            self.application.lock_inbox().store().connection(),
+            self.application.inbox().store().connection(),
             session,
         )?;
         super::history_notices::append(
@@ -663,43 +659,6 @@ impl<'a> History<'a> {
         Ok(Some(format!("{{\"data\":{raw}}}")))
     }
 
-    /// Visit public history in bounded pages. Consumers retain their own total
-    /// item/byte limits instead of materializing a lifetime transcript first.
-    /// Each page is read and rendered on its own pooled lease, which ends
-    /// before `visit` runs, so no read transaction spans the walk.
-    pub(crate) fn visit_history_rows(
-        &self,
-        session: &SessionId,
-        mut visit: impl FnMut(String) -> Result<(), String>,
-    ) -> Result<(), String> {
-        let mut page = MessagePage {
-            limit: 128,
-            order: Order::Asc,
-            cursor: None,
-        };
-        loop {
-            let (rendered, last) = if self.application.is_pinned() {
-                self.rendered_page(session, &page)?
-            } else {
-                self.application.app().read_blocking(
-                    |reader| History::from_read(*reader).rendered_page(session, &page),
-                    |detail| detail,
-                )?
-            };
-            let Some(last) = last else {
-                return Ok(());
-            };
-            for raw in rendered {
-                visit(raw)?;
-            }
-            page.cursor = Some(Cursor {
-                id: WireId::parse(last).ok_or("history identity")?,
-                order: Order::Asc,
-                direction: Direction::Next,
-            });
-        }
-    }
-
     /// One rendered page and the identity of its final row, if it has rows.
     fn rendered_page(
         &self,
@@ -715,10 +674,7 @@ impl<'a> History<'a> {
         Ok((self.row_renderer(session).render_page(&rows)?, Some(last)))
     }
 
-    fn row_renderer<'s>(&self, session: &'s SessionId) -> RowRenderer<'s>
-    where
-        'a: 's,
-    {
+    fn row_renderer<'r>(&self, session: &'r SessionId) -> RowRenderer<'a, 's, 'r> {
         RowRenderer {
             application: self.application,
             session,
@@ -732,7 +688,7 @@ impl<'a> History<'a> {
         sequence: u64,
         coordinates: grapt_inbox::AdmissionCoordinates,
     ) -> Result<IndexedRow, String> {
-        let inbox = self.application.lock_inbox();
+        let inbox = self.application.inbox();
         let sequence = grapt_types::EventSeq::new(sequence);
         let promoted = inbox
             .promoted_message_at(session, sequence)
@@ -786,6 +742,49 @@ impl<'a> History<'a> {
             input.as_str().to_owned(),
             encoded,
         ))
+    }
+}
+
+impl ServerApplication {
+    /// Visit public history in bounded pages. Consumers retain their own total
+    /// item/byte limits instead of materializing a lifetime transcript first.
+    /// Each page is read and rendered on its own read, which ends before
+    /// `visit` runs, so no read transaction spans the walk.
+    pub(crate) fn visit_history_rows(
+        &self,
+        session: &SessionId,
+        mut visit: impl FnMut(String) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut after: Option<String> = None;
+        loop {
+            let (owner, from) = (session.clone(), after.take());
+            let (rendered, last) = self.read_blocking(
+                move |reader| {
+                    let cursor = match from {
+                        Some(last) => Some(Cursor {
+                            id: WireId::parse(last).ok_or("history identity")?,
+                            order: Order::Asc,
+                            direction: Direction::Next,
+                        }),
+                        None => None,
+                    };
+                    let page = MessagePage {
+                        limit: 128,
+                        order: Order::Asc,
+                        cursor,
+                    };
+                    History::from_read(*reader).rendered_page(&owner, &page)
+                },
+                |detail| detail,
+            )?;
+            let Some(last) = last else {
+                return Ok(());
+            };
+            for raw in rendered {
+                visit(raw)?;
+            }
+            after = Some(last);
+        }
     }
 }
 

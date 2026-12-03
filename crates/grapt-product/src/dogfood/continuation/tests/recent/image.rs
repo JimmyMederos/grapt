@@ -52,8 +52,9 @@ async fn captured_image_pixels_replay_fully_but_recent_prose_contains_only_the_d
         &anchor_descriptor(&fixture, "image-recent", 0, 2)?,
     )?;
     let head = max_session_seq(&raw_conn(&fixture)?, &fixture.session)?;
-    let inbox = lock(fixture.inbox()?);
-    let recent = prepare_recent(&inbox, fixture.artifacts()?, &fixture.session, head)?;
+    let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, head)
+    })??;
     let text = recent.as_str().ok_or("recent image context is not text")?;
     assert!(text.contains("Viewed 8x6 image/png image."), "{text}");
     assert!(!text.contains("secode-image-v1"));
@@ -104,8 +105,9 @@ async fn malformed_native_image_receipts_degrade_in_recent_context_but_legacy_mc
             &anchor_descriptor(&fixture, "image-bad", 0, 2)?,
         )?;
         let head = max_session_seq(&raw_conn(&fixture)?, &fixture.session)?;
-        let inbox = lock(fixture.inbox()?);
-        let recent = prepare_recent(&inbox, fixture.artifacts()?, &fixture.session, head)?;
+        let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
+            prepare_recent(inbox, artifacts, session, head)
+        })??;
         let text = recent.as_str().ok_or("recent text absent")?;
         if degrades {
             assert!(text.contains("unavailable or corrupt"), "{text}");
@@ -145,7 +147,7 @@ async fn hosted_image_name_collision_remains_provider_data_in_all_history_views(
         .iter()
         .any(|item| matches!(item, CodexInputItem::ImageToolOutput { .. })));
     let call = ToolCallId::new("call_d2a_read").ok_or("call identity")?;
-    let projection = tool_projection(
+    let projection = writer_tool_projection(
         fixture.inbox()?,
         fixture.artifacts()?,
         &fixture.session,
@@ -160,8 +162,9 @@ async fn hosted_image_name_collision_remains_provider_data_in_all_history_views(
         &anchor_descriptor(&fixture, "hosted-image", 0, 2)?,
     )?;
     let head = max_session_seq(&raw_conn(&fixture)?, &fixture.session)?;
-    let inbox = lock(fixture.inbox()?);
-    let recent = prepare_recent(&inbox, fixture.artifacts()?, &fixture.session, head)?;
+    let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, head)
+    })??;
     let text = recent.as_str().ok_or("hosted recent context absent")?;
     assert!(text.contains("HOSTED_RESULT"));
     Ok(())
@@ -190,7 +193,7 @@ async fn an_unpermitted_explicit_image_receipt_renders_its_description() -> Resu
         .map_err(|e| e.to_string())?;
     let call = ToolCallId::new("call_d2a_read").ok_or("call")?;
     let artifacts = fixture.artifacts()?;
-    let projection = tool_projection(fixture.inbox()?, artifacts, &fixture.session, &call)?;
+    let projection = writer_tool_projection(fixture.inbox()?, artifacts, &fixture.session, &call)?;
     let state = crate::dogfood::history_json::tool_state_json(&projection, artifacts, true)?;
     assert!(!state.contains(&encoded), "{state}");
     assert!(!state.contains("unavailable or corrupt"), "{state}");

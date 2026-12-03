@@ -27,7 +27,7 @@ async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() 
     let (continuation, _scratch) = DurableContinuation::empty_for_test("summary-rejection")?;
     let fixed = Arc::new(Fixed::default());
     let mut owner = SummaryOwner {
-        gateway: grapt_inbox::InboxGateway::shared(continuation.test_inbox()?.clone()),
+        gateway: continuation.test_gateway().clone(),
         artifacts: continuation.artifacts.clone(),
         session: continuation.session.clone(),
         ids: fixed.clone(),
@@ -106,31 +106,34 @@ async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() 
         })
         .await
         .map_err(|e| e.reason)?;
-    let inbox = lock(continuation.test_inbox()?);
-    let raw: String = inbox
-        .store()
-        .connection()
-        .query_row(
-            "SELECT data FROM event WHERE type='session.compaction.call.usage.1'",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?;
+    let (raw, ended): (String, String) =
+        super::test_support::on_test_writer(continuation.test_gateway(), |inbox| {
+            let raw = inbox
+                .store()
+                .connection()
+                .query_row(
+                    "SELECT data FROM event WHERE type='session.compaction.call.usage.1'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            let ended = inbox
+                .store()
+                .connection()
+                .query_row(
+                    "SELECT data FROM event WHERE type='session.compaction.call.ended.1'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            Ok::<_, String>((raw, ended))
+        })??;
     let fact = grapt_event::session_message::decode_observed(
         &serde_json::from_str(&raw).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
     assert_eq!(fact.usage().phase(), UsageObservationPhase::Terminal);
     assert_eq!(fact.usage().cache_read_input_tokens().value(), Some(9_500));
-    let ended: String = inbox
-        .store()
-        .connection()
-        .query_row(
-            "SELECT data FROM event WHERE type='session.compaction.call.ended.1'",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?;
     let (_, outcome) =
         compaction_call::decode_ended(&serde_json::from_str(&ended).map_err(|e| e.to_string())?)?;
     assert_eq!(outcome, CallEnd::Failed);
@@ -155,9 +158,9 @@ impl grapt_store::commit_executor::CommitExecutor for PanicAfterCommit {
 async fn an_append_with_an_unknown_outcome_leaves_the_summary_owner_spent() -> Result<(), String> {
     let (continuation, _scratch) = DurableContinuation::empty_for_test("summary-unknown")?;
     let fixed = Arc::new(Fixed::default());
-    let inbox = continuation.test_inbox()?.clone();
+    let inbox = continuation.test_gateway().clone();
     let mut owner = SummaryOwner {
-        gateway: grapt_inbox::InboxGateway::shared(inbox.clone()),
+        gateway: inbox.clone(),
         artifacts: continuation.artifacts.clone(),
         session: continuation.session,
         ids: fixed.clone(),
@@ -174,11 +177,9 @@ async fn an_append_with_an_unknown_outcome_leaves_the_summary_owner_spent() -> R
         write_unknown: false,
     };
     let fault = Arc::new(PanicAfterCommit(std::sync::atomic::AtomicBool::new(true)));
-    inbox
-        .lock()
-        .map_err(|_| "inbox lock poisoned")?
-        .store_mut()
-        .install_commit_executor(fault);
+    super::test_support::on_test_writer(&inbox, move |inbox| {
+        inbox.store_mut().install_commit_executor(fault);
+    })?;
     let started = || DurableFact::AttemptStarted {
         attempt: grapt_types::PhysicalAttemptId::new("summary-unknown-attempt")
             .unwrap_or_else(|| panic!("attempt identity")),
@@ -188,17 +189,17 @@ async fn an_append_with_an_unknown_outcome_leaves_the_summary_owner_spent() -> R
         owner.commit(started()).await.is_err(),
         "an owner with an unknown append must refuse"
     );
-    let count: i64 = inbox
-        .lock()
-        .map_err(|_| "inbox lock poisoned")?
-        .store()
-        .connection()
-        .query_row(
-            "SELECT COUNT(*) FROM event WHERE type LIKE 'session.compaction.call.started.%'",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
+    let count: i64 = super::test_support::on_test_writer(&inbox, |inbox| {
+        inbox
+            .store()
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM event WHERE type LIKE 'session.compaction.call.started.%'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())
+    })??;
     assert_eq!(count, 1);
     Ok(())
 }

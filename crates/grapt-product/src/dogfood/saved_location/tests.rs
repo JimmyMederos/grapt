@@ -64,10 +64,8 @@ async fn check(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let project = ProjectId::new("saved-project").ok_or("project")?;
     let directory = nested.to_str().ok_or("directory")?;
-    let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
-    let session = SessionPorts::new(&mut crate::dogfood::hold_inbox(&app.inbox), &authorities)
-        .create(&SessionSeed::new(project.clone(), directory, "saved")?)?
-        .session;
+    let session =
+        app.create_session_record(&SessionSeed::new(project.clone(), directory, "saved")?)?;
     for requested in [&nested, &repo] {
         let query = decode(json!({"session":session.as_str(),"location":{"directory":requested}}))?;
         let resolved = resolve_for(&app, &query).await?;

@@ -8,26 +8,14 @@ async fn another(
     root: &Root,
     identity: &str,
 ) -> Result<SessionId, Box<dyn std::error::Error>> {
-    let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
     let seed = grapt_session::SessionSeed::new(
         grapt_types::ProjectId::new("prj_native_wake").ok_or("project")?,
         root.0.to_str().ok_or("directory")?,
         "replacement seat",
     )?
     .with_agent("default")?;
-    let session = grapt_runtime::SessionPorts::new(
-        &mut crate::dogfood::hold_inbox(&application.inbox),
-        &authorities,
-    )
-    .create(&seed)?
-    .session;
-    InstructionService::put_entry(
-        application.lock_inbox().store_mut(),
-        &session,
-        &InstructionKey::new("stateengine-identity").ok_or("key")?,
-        identity,
-        1,
-    )?;
+    let session = create_session(application, seed)?;
+    put_identity(application, &session, identity)?;
     bind_capability(application, &session).await?;
     Ok(session)
 }
@@ -52,10 +40,8 @@ async fn same_seat_takeover_retires_old_owner_and_retry_does_not_reclaim() -> Te
         .clone();
     assert!(old_owner.superseded.load(Ordering::SeqCst));
     assert!(!new_owner.superseded.load(Ordering::SeqCst));
-    assert!(!application.lock_inbox().native_mail_wakes_available(&old)?);
-    assert!(application
-        .lock_inbox()
-        .native_mail_wakes_available(&replacement)?);
+    assert!(!wakes_available(&application, &old)?);
+    assert!(wakes_available(&application, &replacement)?);
     // The prompt/reconnect path cannot reclaim the retired delivery authority.
     let mut old_plan = native.plan(&old)?;
     old_plan
@@ -69,9 +55,15 @@ async fn same_seat_takeover_retires_old_owner_and_retry_does_not_reclaim() -> Te
     // A new authenticated subscription is an explicit transfer in either direction.
     bind_capability(&application, &old).await?;
     {
-        let inbox = application.lock_inbox();
-        assert!(inbox.native_notice_target(&old)?.is_some());
-        assert!(inbox.native_notice_target(&replacement)?.is_none());
+        let (old, replacement) = (old.clone(), replacement.clone());
+        let (old_target, replacement_target) = on_app_writer(&application, move |inbox| {
+            Ok((
+                inbox.native_notice_target(&old)?,
+                inbox.native_notice_target(&replacement)?,
+            ))
+        })?;
+        assert!(old_target.is_some());
+        assert!(replacement_target.is_none());
     }
     assert!(new_owner.superseded.load(Ordering::SeqCst));
     Ok(())
@@ -89,12 +81,8 @@ async fn distinct_project_scope_keeps_its_own_target() -> TestResult {
     for (_, owner) in native.snapshot()? {
         assert!(!owner.superseded.load(Ordering::SeqCst));
     }
-    assert!(application
-        .lock_inbox()
-        .native_mail_wakes_available(&first)?);
-    assert!(application
-        .lock_inbox()
-        .native_mail_wakes_available(&second)?);
+    assert!(wakes_available(&application, &first)?);
+    assert!(wakes_available(&application, &second)?);
     Ok(())
 }
 
@@ -137,17 +125,12 @@ async fn interrupt_before_mail_arrives_keeps_the_actual_idle_driver_out_of_provi
     .await?;
     transport?;
     run?;
-    assert!(application
-        .lock_inbox()
-        .pending_inputs(&session)?
-        .is_empty());
+    assert!(pending_inputs(&application, &session)?.is_empty());
     assert!(!owner.wake_scheduled.load(Ordering::SeqCst));
     assert!(crate::dogfood::test_provider::server(&application)?
         .request()?
         .is_none());
-    assert!(!application
-        .lock_inbox()
-        .native_mail_wakes_available(&session)?);
+    assert!(!wakes_available(&application, &session)?);
     Ok(())
 }
 
@@ -190,12 +173,8 @@ async fn old_cleanup_failure_cannot_lose_the_new_target_bookkeeping() -> TestRes
         "cleanup error left an untracked live target"
     );
     assert!(!newest_owner.superseded.load(Ordering::SeqCst));
-    assert!(!application
-        .lock_inbox()
-        .native_mail_wakes_available(&middle)?);
-    assert!(application
-        .lock_inbox()
-        .native_mail_wakes_available(&newest)?);
+    assert!(!wakes_available(&application, &middle)?);
+    assert!(wakes_available(&application, &newest)?);
     assert!(
         native.close().await.is_err(),
         "retirement lost the earlier failed wait cleanup"

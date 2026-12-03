@@ -28,12 +28,12 @@ fn session(app: &ServerApplication, root: &Root) -> Result<SessionId, Box<dyn st
         root.0.to_str().ok_or("root encoding")?.to_owned(),
         "view",
     )?;
-    let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
-    Ok(
-        grapt_runtime::SessionPorts::new(&mut crate::dogfood::hold_inbox(&app.inbox), &authorities)
-            .create(&seed)?
-            .session,
-    )
+    Ok(app.create_session_record(&seed)?)
+}
+
+/// The owner's parts, owned, so writer work can rebuild the borrowed owner.
+fn owned(owner: &PermissionOwner<'_>) -> (String, AuthenticatedClientId) {
+    (owner.subject.to_owned(), owner.client.clone())
 }
 
 fn ask(
@@ -47,27 +47,31 @@ fn ask(
     let event: EventId = format!("evt_view{index}").parse()?;
     let agent = AgentId::new("agt_view").ok_or("agent")?;
     let project = ProjectId::new("prj_view").ok_or("project")?;
-    let mut permissions = app.lock_permissions();
-    let mut inbox = app.lock_inbox();
-    assert_eq!(
-        permissions.create(
+    let (subject, client) = owned(owner);
+    let (created, session, metadata) = (id.clone(), session.clone(), metadata.cloned());
+    let effect = on_app_writer(app, move |app, inbox| {
+        let owner = PermissionOwner {
+            subject: &subject,
+            client: &client,
+        };
+        Ok(app.lock_permissions().create(
             inbox.store_mut(),
-            owner,
+            &owner,
             &event,
-            &id,
-            session,
+            &created,
+            &session,
             &agent,
             &[],
             &project,
             "read",
             &["file.txt".to_owned()],
             None,
-            metadata,
+            metadata.as_ref(),
             None,
-            100
-        )?,
-        PermissionCreateEffect::Ask
-    );
+            100,
+        )?)
+    })?;
+    assert_eq!(effect, PermissionCreateEffect::Ask);
     Ok(id)
 }
 
@@ -81,9 +85,17 @@ fn parity(
         .ok_or("view unavailable")?
         .map_err(|error| format!("view: {error:?}"))?;
     let durable = {
-        let permissions = app.lock_permissions();
-        let inbox = app.lock_inbox();
-        permissions.list(inbox.store(), owner, session)?
+        let (subject, client) = owned(owner);
+        let session = session.cloned();
+        on_app_writer(app, move |app, inbox| {
+            let owner = PermissionOwner {
+                subject: &subject,
+                client: &client,
+            };
+            Ok(app
+                .lock_permissions()
+                .list(inbox.store(), &owner, session.as_ref())?)
+        })?
     };
     assert_eq!(accelerated, durable);
     Ok(())
@@ -175,18 +187,20 @@ fn capacity_fallback_preserves_commit_startup_reads_and_recovers_on_cancel() -> 
     // obtains it before entering this same borrowed-store cancellation seam.
     app.ensure_session_writer(&session)?;
     {
-        let mut permissions = app.lock_permissions();
-        let mut inbox = app.lock_inbox();
-        assert!(permissions
-            .cancel_tool(
-                inbox.store_mut(),
-                &owner,
-                &session,
-                &id,
-                &"evt_cancel_view".parse()?,
-                101
-            )?
-            .is_some());
+        let (subject, client) = owned(&owner);
+        let (session, id) = (session.clone(), id.clone());
+        let event: EventId = "evt_cancel_view".parse()?;
+        let cancelled = on_app_writer(&app, move |app, inbox| {
+            let owner = PermissionOwner {
+                subject: &subject,
+                client: &client,
+            };
+            Ok(app
+                .lock_permissions()
+                .cancel_tool(inbox.store_mut(), &owner, &session, &id, &event, 101)?
+                .is_some())
+        })?;
+        assert!(cancelled);
     }
     assert!(
         app.permission_view.allocation_bytes().is_some(),
@@ -211,34 +225,40 @@ fn deletion_and_corrupt_lifecycle_keep_existing_session_refusals() -> TestResult
     };
     ask(&app, &owner, &session, 700, None)?;
     {
-        let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
-        let mut inbox = app.lock_inbox();
-        grapt_session::delete_session(inbox.store_mut(), &authorities, &session)?;
+        let session = session.clone();
+        on_app_writer(&app, move |app, inbox| {
+            let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
+            grapt_session::delete_session(inbox.store_mut(), &authorities, &session)?;
+            Ok(())
+        })?;
     }
     assert!(app.get_record(&session).is_err());
     assert!(polling_page(&app, &owner, Some(&session)).is_err());
     parity(&app, &owner, None)?;
     let corrupt_session = self::session(&app, &root)?;
     {
-        let mut inbox = app.lock_inbox();
-        let aggregate = grapt_store::AggregateId::Session(corrupt_session.clone());
-        let writer = inbox.store().fencing_token(&aggregate)?;
-        let tx = inbox.store_mut().governed_transaction()?;
-        // A deliberately corrupt lifecycle fact, with no semantic projector.
-        grapt_store::EventStore::append_within(
-            &tx,
-            grapt_store::AppendInput {
-                id: &"evt_corrupt_view".parse()?,
-                aggregate,
-                writer,
-                kind_name: "session.renamed",
-                version: EventVersion::new(1).ok_or("version")?,
-                created_ms: 102,
-                data: &json!({"sessionID":corrupt_session.as_str()}),
-            },
-            &mut [],
-        )?;
-        tx.commit()?.discard();
+        let corrupt_session = corrupt_session.clone();
+        on_app_writer(&app, move |_, inbox| {
+            let aggregate = grapt_store::AggregateId::Session(corrupt_session.clone());
+            let writer = inbox.store().fencing_token(&aggregate)?;
+            let tx = inbox.store_mut().governed_transaction()?;
+            // A deliberately corrupt lifecycle fact, with no semantic projector.
+            grapt_store::EventStore::append_within(
+                &tx,
+                grapt_store::AppendInput {
+                    id: &"evt_corrupt_view".parse()?,
+                    aggregate,
+                    writer,
+                    kind_name: "session.renamed",
+                    version: EventVersion::new(1).ok_or("version")?,
+                    created_ms: 102,
+                    data: &json!({"sessionID":corrupt_session.as_str()}),
+                },
+                &mut [],
+            )?;
+            tx.commit()?.discard();
+            Ok(())
+        })?;
     }
     assert!(
         app.permission_view.allocation_bytes().is_none(),
@@ -269,24 +289,27 @@ fn legacy_deletion_uses_durable_validation_in_permission_view() -> TestResult {
             json!({"sessionID":session.as_str()})
         };
         {
-            let mut inbox = app.lock_inbox();
-            let aggregate = grapt_store::AggregateId::Session(session.clone());
-            let writer = inbox.store().fencing_token(&aggregate)?;
-            let tx = inbox.store_mut().governed_transaction()?;
-            grapt_store::EventStore::append_within(
-                &tx,
-                grapt_store::AppendInput {
-                    id: &"evt_legacy_view".parse()?,
-                    aggregate,
-                    writer,
-                    kind_name: "session.deleted",
-                    version: EventVersion::new(1).ok_or("version")?,
-                    created_ms: 101,
-                    data: &data,
-                },
-                &mut [],
-            )?;
-            tx.commit()?.discard();
+            let session = session.clone();
+            on_app_writer(&app, move |_, inbox| {
+                let aggregate = grapt_store::AggregateId::Session(session.clone());
+                let writer = inbox.store().fencing_token(&aggregate)?;
+                let tx = inbox.store_mut().governed_transaction()?;
+                grapt_store::EventStore::append_within(
+                    &tx,
+                    grapt_store::AppendInput {
+                        id: &"evt_legacy_view".parse()?,
+                        aggregate,
+                        writer,
+                        kind_name: "session.deleted",
+                        version: EventVersion::new(1).ok_or("version")?,
+                        created_ms: 101,
+                        data: &data,
+                    },
+                    &mut [],
+                )?;
+                tx.commit()?.discard();
+                Ok(())
+            })?;
         }
         assert!(app.get_record(&session).is_err());
         assert!(polling_page(&app, &owner, Some(&session)).is_err());
@@ -340,25 +363,17 @@ fn row_and_byte_bounds_never_return_a_partial_permission_snapshot() -> TestResul
     for index in 0..3 {
         ask(&app, &owner, &session, index, None)?;
     }
-    let inbox = app.lock_inbox();
-    assert!(grapt_permission::PermissionHttpSnapshot::read_bounded(
-        inbox.store().connection(),
-        2,
-        1_048_576
-    )?
-    .is_none());
-    assert!(grapt_permission::PermissionHttpSnapshot::read_bounded(
-        inbox.store().connection(),
-        3,
-        1
-    )?
-    .is_none());
-    let snapshot = grapt_permission::PermissionHttpSnapshot::read_bounded(
-        inbox.store().connection(),
-        3,
-        1_048_576,
-    )?
-    .ok_or("exact row boundary refused")?;
+    let (rows_short, bytes_short, snapshot) = on_app_writer(&app, |_, inbox| {
+        let connection = inbox.store().connection();
+        Ok((
+            grapt_permission::PermissionHttpSnapshot::read_bounded(connection, 2, 1_048_576)?,
+            grapt_permission::PermissionHttpSnapshot::read_bounded(connection, 3, 1)?,
+            grapt_permission::PermissionHttpSnapshot::read_bounded(connection, 3, 1_048_576)?,
+        ))
+    })?;
+    assert!(rows_short.is_none());
+    assert!(bytes_short.is_none());
+    let snapshot = snapshot.ok_or("exact row boundary refused")?;
     assert_eq!(snapshot.list(&owner, None)?.requests.len(), 3);
     Ok(())
 }
@@ -377,29 +392,33 @@ fn a_blocked_checkpoint_cannot_leave_permission_polling_on_a_pending_generation(
     let reader = rusqlite::Connection::open(root.0.join("database.sqlite3"))?;
     reader.execute_batch("BEGIN; SELECT * FROM permission_request")?;
     {
-        let mut permissions = app.lock_permissions();
-        let mut inbox = app.lock_inbox();
-        inbox.store().connection().busy_timeout(Duration::ZERO)?;
-        permissions.reply(
-            inbox.store_mut(),
-            grapt_permission::PermissionReplyCommand {
-                owner: PermissionOwner {
-                    subject: "subject_barrier",
-                    client: &client,
+        let (client, session, id) = (client.clone(), session.clone(), id.clone());
+        let decision = app.mint_decision_ids()?;
+        on_app_writer(&app, move |app, inbox| {
+            let mut permissions = app.lock_permissions();
+            inbox.store().connection().busy_timeout(Duration::ZERO)?;
+            permissions.reply(
+                inbox.store_mut(),
+                grapt_permission::PermissionReplyCommand {
+                    owner: PermissionOwner {
+                        subject: "subject_barrier",
+                        client: &client,
+                    },
+                    session: &session,
+                    id: &id,
+                    reply: grapt_permission::PermissionHttpReply::Once,
+                    project: None,
+                    created_ms: 101,
+                    decision,
                 },
-                session: &session,
-                id: &id,
-                reply: grapt_permission::PermissionHttpReply::Once,
-                project: None,
-                created_ms: 101,
-                decision: app.mint_decision_ids()?,
-            },
-            || {
-                Err(grapt_permission::PermissionHttpError::Replay(
-                    "unexpected sibling reply".into(),
-                ))
-            },
-        )?;
+                || {
+                    Err(grapt_permission::PermissionHttpError::Replay(
+                        "unexpected sibling reply".into(),
+                    ))
+                },
+            )?;
+            Ok(())
+        })?;
     }
     let stale: String = reader.query_row(
         "SELECT status FROM permission_request WHERE id=?1",

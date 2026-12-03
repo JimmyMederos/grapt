@@ -106,11 +106,13 @@ async fn a_prepared_checkout_cannot_be_admitted_for_another_parent() -> TestResu
     let options = ChildOptions::new(SubagentMode::Background)
         .with_worktree(&app, &parent)
         .await?;
-    let count = || -> Result<i64, rusqlite::Error> {
-        app.lock_inbox()
-            .store()
-            .connection()
-            .query_row("SELECT COUNT(*) FROM event", [], |row| row.get(0))
+    let count = || -> Result<i64, Box<dyn std::error::Error>> {
+        on_writer(&app, |held| {
+            Ok(held
+                .store()
+                .connection()
+                .query_row("SELECT COUNT(*) FROM event", [], |row| row.get(0))?)
+        })
     };
     let before = count()?;
     assert!(admit_with_options(&app, &other, &agent, "wrong parent", None, &options).is_err());
@@ -134,11 +136,13 @@ async fn unborn_repository_and_blocked_destination_refuse_without_admission() ->
         crate::dogfood::plugins::PluginRuntime::empty(),
     )?;
     let parent = a_parent(&app, root.0.to_str().ok_or("fixture path encoding")?)?;
-    let count = || -> Result<i64, rusqlite::Error> {
-        app.lock_inbox()
-            .store()
-            .connection()
-            .query_row("SELECT COUNT(*) FROM event", [], |row| row.get(0))
+    let count = || -> Result<i64, Box<dyn std::error::Error>> {
+        on_writer(&app, |held| {
+            Ok(held
+                .store()
+                .connection()
+                .query_row("SELECT COUNT(*) FROM event", [], |row| row.get(0))?)
+        })
     };
     let before = count()?;
     assert!(ChildOptions::new(SubagentMode::Background)

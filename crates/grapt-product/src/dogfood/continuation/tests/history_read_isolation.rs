@@ -88,29 +88,33 @@ async fn independent_read(route: &str) -> Result<(), String> {
     .map_err(|error| error.to_string())?
     .start();
     let address = host.ready().observed_address();
-    let inbox = app.inbox.clone();
+    let gateway = app.inbox_gateway();
     let ticked = Arc::new(AtomicBool::new(false));
     let observed = ticked.clone();
     let (held, ready) = mpsc::sync_channel(1);
     let (release, released) = mpsc::sync_channel(1);
     let writer = std::thread::spawn(move || -> Result<(bool, bool), String> {
-        let guard = inbox.lock().map_err(|_| "writer mutex poisoned")?;
-        guard
-            .store()
-            .connection()
-            .execute_batch("BEGIN IMMEDIATE")
-            .map_err(|error| error.to_string())?;
-        held.send(()).map_err(|error| error.to_string())?;
-        // An external deadline releases a defective async route without
-        // depending on the runtime whose responsiveness this test judges.
-        let finished_while_held = released.recv_timeout(Duration::from_secs(2)).is_ok();
-        let timer_fired_while_held = observed.load(Ordering::Acquire);
-        guard
-            .store()
-            .connection()
-            .execute_batch("ROLLBACK")
-            .map_err(|error| error.to_string())?;
-        Ok((finished_while_held, timer_fired_while_held))
+        // The writer thread itself is held, inside a write transaction.
+        gateway
+            .exclusive_blocking(move |guard| -> Result<(bool, bool), String> {
+                guard
+                    .store()
+                    .connection()
+                    .execute_batch("BEGIN IMMEDIATE")
+                    .map_err(|error| error.to_string())?;
+                held.send(()).map_err(|error| error.to_string())?;
+                // An external deadline releases a defective async route without
+                // depending on the runtime whose responsiveness this test judges.
+                let finished_while_held = released.recv_timeout(Duration::from_secs(2)).is_ok();
+                let timer_fired_while_held = observed.load(Ordering::Acquire);
+                guard
+                    .store()
+                    .connection()
+                    .execute_batch("ROLLBACK")
+                    .map_err(|error| error.to_string())?;
+                Ok((finished_while_held, timer_fired_while_held))
+            })
+            .map_err(|error| error.to_string())?
     });
     ready
         .recv_timeout(Duration::from_secs(3))
@@ -162,10 +166,8 @@ async fn single_message_http_does_not_wait_for_writer_ownership() -> Result<(), 
 async fn saturated_history_http_returns_unavailable_while_writer_and_timers_progress(
 ) -> Result<(), String> {
     let (fixture, app, _driver) = long_session("http-reader-capacity").await?;
-    let pool = lock(&app.inbox)
-        .store()
-        .read_pool()
-        .map_err(|error| error.to_string())?
+    let pool = app
+        .on_writer(|inbox| inbox.store().read_pool().map_err(|error| error.to_string()))??
         .ok_or("file reader pool absent")?;
     let mut held = Vec::new();
     for _ in 0..grapt_store::read_pool::READ_CAPACITY {
@@ -188,7 +190,12 @@ async fn saturated_history_http_returns_unavailable_while_writer_and_timers_prog
     let input: MessageId = "msg_during_saturated_read"
         .parse()
         .map_err(|error: grapt_types::IdError| error.to_string())?;
-    promote_test_input(&app.inbox, &fixture.session, &input, "writer progressed")?;
+    promote_test_input(
+        &app.inbox_gateway(),
+        &fixture.session,
+        &input,
+        "writer progressed",
+    )?;
     let response = tokio::time::timeout(Duration::from_secs(1), request).await;
     drop(held);
     host.stop().await;
@@ -216,23 +223,39 @@ async fn provider_confirmed_usage_does_not_wait_for_writer_ownership() -> Result
     fixture.record_exchange().await?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let attempt = PhysicalAttemptId::new("pat_d2a_read").ok_or("attempt")?;
-    let guard = lock(fixture.inbox()?);
-    guard
-        .store()
-        .connection()
-        .execute_batch("BEGIN IMMEDIATE")
+    let gateway = fixture.inbox()?.clone();
+    let (held, ready) = mpsc::sync_channel(1);
+    let (release, released) = mpsc::sync_channel::<()>(1);
+    // The writer thread itself is held, inside a write transaction.
+    let writer = std::thread::spawn(move || -> Result<(), String> {
+        gateway
+            .exclusive_blocking(move |guard| -> Result<(), String> {
+                guard
+                    .store()
+                    .connection()
+                    .execute_batch("BEGIN IMMEDIATE")
+                    .map_err(|error| error.to_string())?;
+                held.send(()).map_err(|error| error.to_string())?;
+                // External release also bounds cleanup if an assertion fails.
+                let _released = released.recv_timeout(Duration::from_secs(3));
+                guard
+                    .store()
+                    .connection()
+                    .execute_batch("ROLLBACK")
+                    .map_err(|error| error.to_string())
+            })
+            .map_err(|error| error.to_string())?
+    });
+    ready
+        .recv_timeout(Duration::from_secs(3))
         .map_err(|error| error.to_string())?;
     let (done, received) = mpsc::sync_channel(1);
     let reader = std::thread::spawn(move || {
         let _sent = done.send(continuation.confirmed_usage(&attempt));
     });
     let result = received.recv_timeout(Duration::from_secs(2));
-    guard
-        .store()
-        .connection()
-        .execute_batch("ROLLBACK")
-        .map_err(|error| error.to_string())?;
-    drop(guard);
+    let _sent = release.send(());
+    writer.join().map_err(|_| "writer holder panicked")??;
     reader.join().map_err(|_| "usage reader panicked")?;
     result
         .map_err(|_| "provider usage read waited for the writer mutex")?
@@ -249,10 +272,8 @@ fn history_unavailable_deadline_includes_the_blocking_dispatch_queue() -> Result
         .map_err(|error| error.to_string())?
         .block_on(async {
             let (fixture, app, _driver) = long_session("http-reader-dispatch-deadline").await?;
-            let pool = lock(&app.inbox)
-                .store()
-                .read_pool()
-                .map_err(|error| error.to_string())?
+            let pool = app
+                .on_writer(|inbox| inbox.store().read_pool().map_err(|error| error.to_string()))??
                 .ok_or("file reader pool absent")?;
             let mut held = Vec::new();
             for _ in 0..grapt_store::read_pool::READ_CAPACITY {
@@ -309,10 +330,8 @@ async fn abandoning_an_active_sql_read_releases_capacity_without_poisoning_reuse
 async fn a_failed_async_projection_does_not_recycle_its_reader_into_the_pool() -> Result<(), String>
 {
     let (_fixture, app, _driver) = long_session("async-failed-projection-recycle").await?;
-    let pool = lock(&app.inbox)
-        .store()
-        .read_pool()
-        .map_err(|error| error.to_string())?
+    let pool = app
+        .on_writer(|inbox| inbox.store().read_pool().map_err(|error| error.to_string()))??
         .ok_or("file reader pool absent")?;
     // Mark every connection the pool will hand out, holding them so the sweep
     // ends. Then release them and fail one projection through the async path
@@ -368,10 +387,8 @@ async fn a_failed_async_projection_does_not_recycle_its_reader_into_the_pool() -
 
 async fn cancel_active_read_after(delay: Duration) -> Result<(), String> {
     let (_fixture, app, _driver) = long_session("http-reader-cancellation").await?;
-    let pool = lock(&app.inbox)
-        .store()
-        .read_pool()
-        .map_err(|error| error.to_string())?
+    let pool = app
+        .on_writer(|inbox| inbox.store().read_pool().map_err(|error| error.to_string()))??
         .ok_or("file reader pool absent")?;
     let mut held = Vec::new();
     for _ in 0..grapt_store::read_pool::READ_CAPACITY - 1 {
@@ -380,7 +397,7 @@ async fn cancel_active_read_after(delay: Duration) -> Result<(), String> {
     let (started, ready) = tokio::sync::oneshot::channel();
     let projection = app.read_projection(
         move |reader| {
-            let inbox = reader.lock_inbox();
+            let inbox = reader.inbox();
             let _sent = started.send(());
             // Bounded SQL work long enough to need interruption, without a new
             // test hook or a callback that changes the production query owner.

@@ -85,8 +85,10 @@ pub(super) async fn run(
             })
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
-        application.get_record(&target)?;
-        application.ensure_session_writer(&target)?;
+        application.get_record(&target).map_err(String::from)?;
+        application
+            .ensure_session_writer(&target)
+            .map_err(String::from)?;
         let activity = application.agent_activity.clone();
         let created_ms = application.clock.now().as_millis();
         gateway

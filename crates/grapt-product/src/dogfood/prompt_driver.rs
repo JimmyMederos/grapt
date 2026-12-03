@@ -208,12 +208,7 @@ impl PromptDriver {
     pub(super) fn attach_mcp(&mut self, mcp: Arc<super::mcp::McpRegistry>) {
         self.mcp = Some(mcp);
     }
-    // Assembly passes the shared writer until the product owns a gateway.
-    pub(super) fn attach_scan_indexes(&mut self, inbox: Arc<Mutex<grapt_inbox::Inbox>>) {
-        self.attach_scan_gateway(grapt_inbox::InboxGateway::shared(inbox));
-    }
-
-    pub(super) fn attach_scan_gateway(&mut self, gateway: grapt_inbox::InboxGateway) {
+    pub(super) fn attach_scan_indexes(&mut self, gateway: grapt_inbox::InboxGateway) {
         self.scan_indexes = Some(Box::new(gateway));
     }
     pub(super) fn attach_auto_resume_app(&mut self, application: Arc<super::ServerApplication>) {

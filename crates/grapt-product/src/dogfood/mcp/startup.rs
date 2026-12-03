@@ -17,7 +17,6 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 pub(crate) fn registry_with_forms(
     auth_root: Option<&std::path::Path>,
-    _inbox: std::sync::Arc<std::sync::Mutex<grapt_inbox::Inbox>>,
     gateway: grapt_inbox::InboxGateway,
     ids: std::sync::Arc<grapt_store::OsRandomIds>,
     clock: std::sync::Arc<grapt_store::SystemClock>,

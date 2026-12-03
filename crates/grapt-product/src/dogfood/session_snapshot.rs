@@ -74,12 +74,12 @@ impl grapt_api::u3a::SessionSnapshotApplicationPort for ServerApplication {
 
 /// Every durable section, on the pinned lease, at the position read first.
 fn sections(
-    application: &ApplicationRead<'_>,
+    application: &ApplicationRead<'_, '_>,
     principal: &SealedPrincipal,
     session: &SessionId,
 ) -> Result<Sections, Error> {
     // The lease's own inbox, never a writer's: read P first.
-    let seq = revision(application.lock_inbox().store().connection(), session)?;
+    let seq = revision(application.inbox().store().connection(), session)?;
     if application.get_record(session).is_err() {
         return Err(Error::SessionNotFound(not_found(session)));
     }
@@ -89,7 +89,7 @@ fn sections(
     let (rows, cursor) = history::History::from_read(*application)
         .history_typed(session, &page, MessageListView::Durable)
         .map_err(history::PageRefusal::into_application)?;
-    let inbox = application.lock_inbox();
+    let inbox = application.inbox();
     let store = inbox.store();
     let failed = |error: String| Error::Unknown(unknown(error));
     let permissions = permission::pinned_rows(store, principal, session).map_err(failed)?;

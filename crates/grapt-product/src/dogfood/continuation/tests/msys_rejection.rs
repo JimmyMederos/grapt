@@ -10,7 +10,7 @@ async fn rejected(tool: &str, execution: ToolExecution, cause: &str) -> Result<F
         "run tool",
     )?;
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds::default()),
@@ -124,7 +124,7 @@ async fn rejected_msys_receipt_survives_public_and_recent_history_without_foreig
         ),
     ] {
         let fixture = rejected(tool, execution, detail).await?;
-        let projection = tool_projection(
+        let projection = writer_tool_projection(
             fixture.inbox()?,
             fixture.artifacts()?,
             &fixture.session,
@@ -156,37 +156,35 @@ async fn rejected_msys_receipt_survives_public_and_recent_history_without_foreig
             );
             assert!(public.get("content").is_none());
         }
-        let inbox = lock(fixture.inbox()?);
-        let window = BoundedWindow {
-            from: None,
-            until: None,
-            max_rows: MAX_CONTINUATION_ROWS,
-        };
-        let calls = stored_calls_for(
-            inbox.store(),
-            &fixture.session,
-            fixture.artifacts()?,
-            window,
-            None,
-            None,
-        )?;
-        let expected = if visible {
-            format!("Tool failed: AuthorityUnavailable\n{receipt}")
-        } else {
-            "Tool failed: AuthorityUnavailable".to_owned()
-        };
-        let mut budget = super::super::recent::TOOL_ERROR_LABEL.len() + expected.len() + 1;
-        let outputs = stored_outputs_for(
-            inbox.store(),
-            &fixture.session,
-            fixture.artifacts()?,
-            window,
-            None,
-            Some((&mut budget, &calls)),
-        )?;
-        assert_eq!(outputs.len(), 1);
-        assert_eq!(outputs[0].output.as_str(), expected);
-        assert_eq!(budget, 0, "recent context must charge the complete receipt");
+        let session = fixture.session.clone();
+        let artifacts = Arc::clone(fixture.artifacts()?);
+        let receipt = receipt.clone();
+        fixture.on_writer(move |inbox| -> Result<(), String> {
+            let window = BoundedWindow {
+                from: None,
+                until: None,
+                max_rows: MAX_CONTINUATION_ROWS,
+            };
+            let calls = stored_calls_for(inbox.store(), &session, &artifacts, window, None, None)?;
+            let expected = if visible {
+                format!("Tool failed: AuthorityUnavailable\n{receipt}")
+            } else {
+                "Tool failed: AuthorityUnavailable".to_owned()
+            };
+            let mut budget = super::super::recent::TOOL_ERROR_LABEL.len() + expected.len() + 1;
+            let outputs = stored_outputs_for(
+                inbox.store(),
+                &session,
+                &artifacts,
+                window,
+                None,
+                Some((&mut budget, &calls)),
+            )?;
+            assert_eq!(outputs.len(), 1);
+            assert_eq!(outputs[0].output.as_str(), expected);
+            assert_eq!(budget, 0, "recent context must charge the complete receipt");
+            Ok(())
+        })??;
     }
     Ok(())
 }

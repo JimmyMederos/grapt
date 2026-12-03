@@ -32,7 +32,7 @@ async fn large_shell_context_is_stable_after_append_and_reopen_while_history_sta
     assert!(preview.starts_with("HEAD"));
     assert!(preview.ends_with("Command exited with code 0."));
     let call = ToolCallId::new("call_d2a_read").ok_or("call")?;
-    let projection = tool_projection(
+    let projection = writer_tool_projection(
         fixture.inbox()?,
         fixture.artifacts()?,
         &fixture.session,
@@ -42,7 +42,7 @@ async fn large_shell_context_is_stable_after_append_and_reopen_while_history_sta
     let mut recovered = String::new();
     let mut offset = 0;
     for _ in 0..16 {
-        let page = history(
+        let page = writer_history(
             fixture.inbox()?,
             fixture.artifacts()?,
             &fixture.session,

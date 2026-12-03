@@ -5,7 +5,9 @@ mod summary;
 mod usage;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-pub(in crate::dogfood) use usage::{auto_compact_reached, ceiling_size, confirmed_usage_in};
+pub(in crate::dogfood) use usage::{
+    auto_compact_reached, ceiling_size, confirmed_usage_in, ConfirmedUsage,
+};
 
 use grapt_provider::{CodexInputItem, ProviderRequest};
 use grapt_types::{ContextFailure, SessionId};
@@ -706,7 +708,7 @@ pub(in crate::dogfood) fn input_mut(request: &mut ProviderRequest) -> &mut Vec<C
     }
 }
 
-impl super::ContinuationRead<'_> {
+impl super::ContinuationRead<'_, '_> {
     /// Whether a user-requested `/compact` is pending. It runs as the first
     /// compaction of the next input's first Step (CODING-QUALITY-01 /compact,
     /// option iii), whatever the context size.

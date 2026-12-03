@@ -50,9 +50,7 @@ fn mail(binding: &str) -> Result<crate::dogfood::native_mail::custody::NativeMai
     .map_err(|e| e.to_string())?;
     let context = NativeMailContext::new(
         session,
-        grapt_inbox::InboxGateway::shared(Arc::new(Mutex::new(
-            grapt_inbox::Inbox::new(store).map_err(|e| e.to_string())?,
-        ))),
+        crate::dogfood::test_gateway::TestGateway::start(store)?.gateway(),
         Arc::new(Mutex::new(SessionCapabilities::default())),
         authorities.clone(),
         authorities,

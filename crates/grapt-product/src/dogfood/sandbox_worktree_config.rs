@@ -100,7 +100,7 @@ pub(crate) async fn observe(application: &ServerApplication, session: &SessionId
                 .record(session, notice_text(inspection))
                 .await
         }
-        Err(error) => Err(error),
+        Err(error) => Err(error.to_string()),
     };
     if let Err(error) = recorded {
         report_failure(session, &error);

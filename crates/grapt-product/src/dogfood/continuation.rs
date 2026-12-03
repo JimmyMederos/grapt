@@ -135,8 +135,6 @@ pub(super) struct ToolProjection {
 pub(super) struct DurableContinuation {
     snapshots: Result<InboxSnapshotSource, grapt_store::gateway::GatewayError>,
     gateway: Arc<InboxGateway>,
-    #[cfg(test)]
-    test_inbox: Option<Arc<Mutex<Inbox>>>,
     artifacts: Arc<FilesystemArtifactStore>,
     session: SessionId,
     input: MessageId,
@@ -155,9 +153,9 @@ pub(super) struct DurableContinuation {
 
 /// The queries of one continuation running against a single scoped inbox.
 #[derive(Debug)]
-pub(in crate::dogfood) struct ContinuationRead<'a> {
+pub(in crate::dogfood) struct ContinuationRead<'a, 's> {
     continuation: &'a DurableContinuation,
-    inbox: &'a Inbox,
+    inbox: &'a grapt_inbox::SnapshotInbox<'s>,
 }
 
 struct RequestContext {
@@ -228,8 +226,6 @@ impl DurableContinuation {
         Self {
             snapshots: gateway.snapshot_source(),
             gateway: Arc::new(gateway),
-            #[cfg(test)]
-            test_inbox: None,
             artifacts,
             session,
             input,
@@ -242,28 +238,10 @@ impl DurableContinuation {
         }
     }
 
+    /// The gateway fixtures seed and read the inbox through.
     #[cfg(test)]
-    fn from_test_inbox(
-        inbox: Arc<Mutex<Inbox>>,
-        artifacts: Arc<FilesystemArtifactStore>,
-        session: SessionId,
-        input: MessageId,
-    ) -> Self {
-        let mut continuation = Self::new(
-            InboxGateway::shared(inbox.clone()),
-            artifacts,
-            session,
-            input,
-        );
-        continuation.test_inbox = Some(inbox);
-        continuation
-    }
-
-    #[cfg(test)]
-    fn test_inbox(&self) -> Result<&Arc<Mutex<Inbox>>, String> {
-        self.test_inbox
-            .as_ref()
-            .ok_or_else(|| "missing continuation test inbox".to_owned())
+    fn test_gateway(&self) -> &InboxGateway {
+        &self.gateway
     }
 
     pub(super) fn with_background_recovery(mut self, notice: Option<String>) -> Self {
@@ -311,8 +289,6 @@ impl DurableContinuation {
         Self {
             snapshots: self.snapshots.clone(),
             gateway: self.gateway.clone(),
-            #[cfg(test)]
-            test_inbox: self.test_inbox.clone(),
             artifacts: Arc::clone(&self.artifacts),
             session: self.session.clone(),
             input: self.input.clone(),
@@ -662,17 +638,24 @@ impl ReadFailure for summarization::PreparationError {
 }
 
 impl DurableContinuation {
-    pub(in crate::dogfood) fn read_projection<T, E: ReadFailure>(
+    /// The projection may run on the writer for a memory store, so it owns
+    /// a shared copy of this continuation.
+    pub(in crate::dogfood) fn read_projection<T, E>(
         &self,
-        project: impl FnOnce(&ContinuationRead<'_>) -> Result<T, E>,
-    ) -> Result<T, E> {
+        project: impl FnOnce(&ContinuationRead<'_, '_>) -> Result<T, E> + Send + 'static,
+    ) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: ReadFailure + Send + 'static,
+    {
+        let continuation = self.share();
         crate::dogfood::read_projection::blocking(|| {
             self.snapshots
                 .as_ref()
                 .map_err(Clone::clone)?
-                .project(|inbox| {
+                .project(move |inbox| {
                     project(&ContinuationRead {
-                        continuation: self,
+                        continuation: &continuation,
                         inbox,
                     })
                 })
@@ -681,20 +664,24 @@ impl DurableContinuation {
     }
 
     /// Retain typed capacity refusals for one finite planning projection.
-    pub(in crate::dogfood) fn read_for_plan<T>(
+    pub(in crate::dogfood) fn read_for_plan<T: Send + 'static>(
         &self,
-        project: impl FnOnce(&ContinuationRead<'_>) -> Result<T, grapt_runtime::PlanRefusal>,
+        project: impl FnOnce(&ContinuationRead<'_, '_>) -> Result<T, grapt_runtime::PlanRefusal>
+            + Send
+            + 'static,
     ) -> Result<T, grapt_runtime::PlanRefusal> {
         self.read_projection(project)
     }
 
     /// Context admission is read-only and shares one finite snapshot.
-    pub(in crate::dogfood) fn read_for_context_admission<T>(
+    pub(in crate::dogfood) fn read_for_context_admission<T: Send + 'static>(
         &self,
-        project: impl FnOnce(&ContinuationRead<'_>) -> Result<T, grapt_types::ContextFailure>,
+        project: impl FnOnce(&ContinuationRead<'_, '_>) -> Result<T, grapt_types::ContextFailure>
+            + Send
+            + 'static,
     ) -> Result<T, grapt_runtime::provider_source::ContextAdmissionRefusal> {
         use grapt_runtime::provider_source::ContextAdmissionRefusal;
-        self.read_projection(|reader| project(reader).map_err(ContextAdmissionRefusal::from))
+        self.read_projection(move |reader| project(reader).map_err(ContextAdmissionRefusal::from))
     }
 }
 
@@ -712,13 +699,14 @@ impl DurableContinuation {
         ),
         ContextError,
     > {
-        self.read_projection(|reader| {
-            reader.request_with_instructions(prompt, continuation_required, updates)
+        let (prompt, updates) = (prompt.to_owned(), updates.to_vec());
+        self.read_projection(move |reader| {
+            reader.request_with_instructions(&prompt, continuation_required, &updates)
         })
     }
 }
 
-impl ContinuationRead<'_> {
+impl ContinuationRead<'_, '_> {
     pub(in crate::dogfood) fn request_with_instructions(
         &self,
         prompt: &str,

@@ -283,8 +283,8 @@ pub(super) struct RetainedContext {
 }
 
 impl RetainedContext {
-    pub(super) fn load(
-        inbox: &Inbox,
+    pub(super) fn load<S: grapt_inbox::ExposedStore>(
+        inbox: &Inbox<S>,
         artifacts: &FilesystemArtifactStore,
         session: &SessionId,
         input: &MessageId,

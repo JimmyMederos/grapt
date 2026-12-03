@@ -35,14 +35,14 @@ pub(crate) fn project(
 }
 
 pub(crate) fn accounting(
-    application: &ApplicationRead<'_>,
+    application: &ApplicationRead<'_, '_>,
     session: &SessionId,
 ) -> Result<AccountingSnapshot, String> {
     if let Some(pool) = application
         .app()
         .readers
         .as_ref()
-        .filter(|_| !application.is_pinned())
+        .filter(|_| application.is_lent())
     {
         // Accounting needs a read-only snapshot, which the writer is not. A
         // committed write's acknowledgment takes a reader only if one is free
@@ -64,7 +64,7 @@ pub(crate) fn accounting(
         read.finish().map_err(|error| error.to_string())?;
         return result;
     }
-    let mut inbox = application.lock_inbox();
+    let mut inbox = application.inbox();
     let result = inbox
         .store_mut()
         .pooled_read_snapshot()

@@ -76,7 +76,6 @@ pub(super) async fn open(
         },
     )?;
     plugins.bind(&application)?;
-    let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
     let agent = crate::dogfood::selection::PRODUCTION_AGENT_IDS
         .first()
         .ok_or("composed agent")?;
@@ -86,20 +85,9 @@ pub(super) async fn open(
         "retained mail execution",
     )?
     .with_agent(*agent)?;
-    let session = grapt_runtime::SessionPorts::new(
-        &mut crate::dogfood::hold_inbox(&application.inbox),
-        &authorities,
-    )
-    .create(&seed)?
-    .session;
+    let session = create_session(&application, seed)?;
     let identity=json!({"scope":"project","project_id":initial["project"],"agent_id":initial["recipient"],"mail_transport_protocol":"remote-seat-mail-transport/v2"}).to_string();
-    InstructionService::put_entry(
-        application.lock_inbox().store_mut(),
-        &session,
-        &InstructionKey::new("stateengine-identity").ok_or("key")?,
-        &identity,
-        1,
-    )?;
+    put_identity(&application, &session, &identity)?;
     let response = ingress::call(
         &application,
         "PUT",

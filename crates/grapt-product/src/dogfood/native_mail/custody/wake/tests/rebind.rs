@@ -190,11 +190,10 @@ async fn unbound_preparation(
             // A revoked target has no retained attention projection. Its
             // consumer must receive no batch and cannot request a wake.
             assert!(matches!(plan.take_batch(), Ok(None)));
-            assert!(!native
-                .test_inbox
-                .lock()
-                .map_err(|_| "inbox")?
-                .native_mail_wakes_available(session)?);
+            let read = session.clone();
+            assert!(!on_writer(&native.gateway, move |inbox| {
+                Ok(inbox.native_mail_wakes_available(&read)?)
+            })?);
         }
         Err(E::Capability) => {
             assert_eq!(
@@ -337,12 +336,10 @@ async fn drive_rebound(
         .lock()
         .await
         .use_test_port(NonZeroU16::new(listener.local_addr()?.port()).ok_or("port")?);
-    let stop = std::future::poll_fn(|_| {
-        match application.lock_inbox().pending_native_mail_wake(session) {
-            Ok(Some(_)) => Poll::Ready(()),
-            Ok(None) => Poll::Pending,
-            Err(error) => panic!("rebind wake evidence unavailable: {error}"),
-        }
+    let stop = std::future::poll_fn(|_| match pending_wake(&application, session) {
+        Ok(Some(_)) => Poll::Ready(()),
+        Ok(None) => Poll::Pending,
+        Err(error) => panic!("rebind wake evidence unavailable: {error}"),
     });
     let (transport, run) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         tokio::join!(fake::serve(listener, None, 2), driver.run_until(stop))
@@ -358,6 +355,6 @@ async fn drive_rebound(
             .count(),
         1
     );
-    assert_eq!(application.lock_inbox().pending_inputs(session)?.len(), 1);
+    assert_eq!(pending_inputs(&application, session)?.len(), 1);
     Ok(())
 }

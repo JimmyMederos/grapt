@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use super::context;
 use super::support::{decode, invalid, static_dto};
 use super::wire_dto::unknown;
+use super::writer_refusal::WriterRefusal;
 use super::ServerApplication;
 
 #[cfg(test)]
@@ -80,7 +81,7 @@ fn read<T: Send + 'static>(
     application.read_projection(
         move |read| {
             context::require_readable_session(read, &session).map_err(session_lookup)?;
-            project(record(read.lock_inbox().store(), &session, &id)?, &id)
+            project(record(read.inbox().store(), &session, &id)?, &id)
         },
         |_| FormLookupApplicationError::Unavailable,
     )
@@ -93,12 +94,11 @@ pub(crate) fn list(
     application.read_projection(
         move |read| {
             context::require_readable_session(read, &session)?;
-            let forms = if read.is_pinned() {
-                grapt_form::catalog::pending_forms_for(read.lock_inbox().store(), Some(&session))
-            } else {
-                read.app().pending_forms_for_session(&session)
-            }
-            .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
+            let forms =
+                grapt_form::catalog::pending_forms_for(read.inbox().store(), Some(&session))
+                    .map_err(|error| {
+                        SessionLookupApplicationError::InvalidRequest(invalid(error))
+                    })?;
             decode(json!({"data": forms.into_iter().map(|form| form.info).collect::<Vec<_>>()}))
                 .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))
         },
@@ -396,7 +396,9 @@ pub(crate) fn reply(
     // Reuse the Session owner after restart; a cached stale epoch stays fenced.
     application
         .ensure_session_writer(&session)
-        .map_err(|error| FormReplyApplicationError::InvalidRequest(invalid(error)))?;
+        .map_err(WriterRefusal::lookup)
+        .map_err(session_lookup)
+        .map_err(reply_lookup)?;
     let event = application
         .mint_event()
         .map_err(|error| FormReplyApplicationError::InvalidRequest(invalid(error)))?;
@@ -445,7 +447,9 @@ pub(crate) fn cancel(
     }
     application
         .ensure_session_writer(&session)
-        .map_err(|error| FormCancelApplicationError::InvalidRequest(invalid(error)))?;
+        .map_err(WriterRefusal::lookup)
+        .map_err(session_lookup)
+        .map_err(cancel_lookup)?;
     let event = application
         .mint_event()
         .map_err(|error| FormCancelApplicationError::InvalidRequest(invalid(error)))?;

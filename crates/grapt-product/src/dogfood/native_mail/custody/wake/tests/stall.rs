@@ -101,12 +101,10 @@ async fn native_mail_stall_retries_visibly_and_delivers_once_after_the_door_retu
     let (entered, poll) = tokio::sync::oneshot::channel();
     let mut retrying = false;
     let stop = async {
-        std::future::poll_fn(|_| {
-            match application.lock_inbox().pending_native_mail_wake(&session) {
-                Ok(Some(_)) => Poll::Ready(()),
-                Ok(None) => Poll::Pending,
-                Err(error) => panic!("stall admission evidence unavailable: {error}"),
-            }
+        std::future::poll_fn(|_| match pending_wake(&application, &session) {
+            Ok(Some(_)) => Poll::Ready(()),
+            Ok(None) => Poll::Pending,
+            Err(error) => panic!("stall admission evidence unavailable: {error}"),
         })
         .await;
     };
@@ -153,12 +151,13 @@ async fn native_mail_stall_retries_visibly_and_delivers_once_after_the_door_retu
     completed.1?;
     assert!(retrying, "the hang was never shown as retrying");
     assert!(calls.iter().any(|call| call == "subscribe_and_snapshot"));
-    let pending = application.lock_inbox().pending_inputs(&session)?;
+    let pending = pending_inputs(&application, &session)?;
     assert_eq!(
         pending.len(),
         1,
         "the returned door's mail woke more than once"
     );
-    assert_settled_wake_coverage(&application.lock_inbox(), &pending[0])?;
+    let rows = on_app_writer(&application, |inbox| settled_rows(inbox))?;
+    assert_settled_wake_coverage(&rows, &pending[0])?;
     Ok(())
 }

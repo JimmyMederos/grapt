@@ -65,7 +65,12 @@ async fn long_session(
         crate::dogfood::plugins::PluginRuntime::empty(),
     )
     .map_err(|error| error.to_string())?;
-    promote_test_input(&app.inbox, &fixture.session, &fixture.input, "use the tool")?;
+    promote_test_input(
+        &app.inbox_gateway(),
+        &fixture.session,
+        &fixture.input,
+        "use the tool",
+    )?;
     for step in 1..=STEPS {
         text_step(&app, &fixture, step).await?;
     }
@@ -89,7 +94,7 @@ async fn text_step(
     )
     .map_err(|error| error.to_string())?;
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&app.inbox)),
+        app.inbox_gateway(),
         artifacts,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(1000 * u64::from(step)))),
@@ -146,11 +151,18 @@ fn page(
 ) -> Result<(serde_json::Value, usize), String> {
     let query = crate::dogfood::decode(query)?;
     let page = MessagePage::parse(query).map_err(|error| format!("{error:?}"))?;
-    RENDERED_ROWS.with(|rows| rows.set(0));
-    let raw = crate::dogfood::history::History::new(app)
-        .history_json(session, &page, grapt_api::u3a::MessageListView::Durable)
-        .map_err(|error| format!("{error:?}"))?;
-    let rendered = RENDERED_ROWS.with(std::cell::Cell::get);
+    let session = session.clone();
+    // Rows are counted on the thread that renders them.
+    let (raw, rendered) = app.read_blocking(
+        move |read| {
+            RENDERED_ROWS.with(|rows| rows.set(0));
+            let raw = crate::dogfood::history::History::from_read(*read)
+                .history_json(&session, &page, grapt_api::u3a::MessageListView::Durable)
+                .map_err(|error| format!("{error:?}"))?;
+            Ok((raw, RENDERED_ROWS.with(std::cell::Cell::get)))
+        },
+        std::convert::identity,
+    )?;
     let value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
     Ok((value, rendered))
 }
@@ -216,17 +228,17 @@ async fn a_one_row_page_of_a_long_history_renders_only_its_row() -> Result<(), S
 #[tokio::test]
 async fn a_corrupt_row_refuses_only_its_pages_by_name() -> Result<(), String> {
     let (fixture, app, _driver) = long_session("history-page-corrupt").await?;
-    let oldest = {
-        let inbox = lock(&app.inbox);
+    let session = fixture.session.clone();
+    let oldest = app.on_writer(move |inbox| {
         SessionHistoryStore::over(inbox.store())
-            .fold(&fixture.session)
+            .fold(&session)
             .map_err(|error| error.to_string())?
             .messages()
             .map_err(|error| error.to_string())?
             .into_iter()
             .next()
-            .ok_or("no assistant message")?
-    };
+            .ok_or_else(|| "no assistant message".to_owned())
+    })??;
     // The oldest answer loses its stored text.
     let content = oldest.content.as_ref().ok_or("content")?;
     let identity = content
@@ -268,7 +280,7 @@ async fn a_corrupt_row_refuses_only_its_pages_by_name() -> Result<(), String> {
 async fn a_later_unreadable_compaction_spares_earlier_pages() -> Result<(), String> {
     let (mut fixture, app, _driver) = long_session("history-page-lineage").await?;
     // The fixture's continuation compacts the application's own Session.
-    fixture.inbox = Some(Arc::clone(&app.inbox));
+    fixture.inbox = Some(FixtureGateway::over(app.inbox_gateway()));
     fixture.artifacts = Some(Arc::new(
         FilesystemArtifactStore::open(
             fixture._scratch.0.join("dogfood-artifacts"),
@@ -304,8 +316,7 @@ async fn a_later_unreadable_compaction_spares_earlier_pages() -> Result<(), Stri
         .to_owned();
 
     // The later compaction loses its retained selection.
-    let selection: String = {
-        let inbox = lock(&app.inbox);
+    let selection: String = app.on_writer(|inbox| {
         inbox
             .store()
             .connection()
@@ -315,8 +326,8 @@ async fn a_later_unreadable_compaction_spares_earlier_pages() -> Result<(), Stri
                 [],
                 |row| row.get(0),
             )
-            .map_err(|error| error.to_string())?
-    };
+            .map_err(|error| error.to_string())
+    })??;
     std::fs::remove_file(
         fixture
             ._scratch
@@ -368,7 +379,7 @@ async fn br_h_prefetched_tool_refusals_wait_for_their_selected_row() -> Result<(
     )
     .map_err(|error| error.to_string())?;
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&app.inbox)),
+        app.inbox_gateway(),
         artifacts,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(1000 * u64::from(STEPS + 1)))),
@@ -453,6 +464,26 @@ mod lifetime;
 #[path = "history_omissions.rs"]
 mod omissions;
 
+/// Another Session's private history, with its own elected writer.
+fn seed_foreign(
+    app: &crate::dogfood::ServerApplication,
+    foreign: &SessionId,
+    input: &MessageId,
+) -> Result<(), String> {
+    let elected = foreign.clone();
+    app.on_writer(move |inbox| {
+        inbox
+            .store_mut()
+            .elect_writer(&AggregateId::Session(elected))
+            .map_err(|e| e.to_string())
+    })??;
+    promote_test_input(
+        &app.inbox_gateway(),
+        foreign,
+        input,
+        "private foreign history",
+    )
+}
 #[tokio::test]
 async fn model_history_recovers_public_chunks_and_refuses_foreign_coordinates() -> Result<(), String>
 {
@@ -479,7 +510,7 @@ async fn model_history_recovers_public_chunks_and_refuses_foreign_coordinates() 
     assert_ne!(first["messages"][0]["id"], second["messages"][0]["id"]);
     let id: MessageId = "msg_history_unicode".parse().map_err(|_| "id")?;
     let original = "é\n\"".repeat(5000);
-    promote_test_input(&app.inbox, &fixture.session, &id, &original)?;
+    promote_test_input(&app.inbox_gateway(), &fixture.session, &id, &original)?;
     let mut offset = 0;
     let mut joined = String::new();
     loop {
@@ -522,11 +553,7 @@ async fn model_history_recovers_public_chunks_and_refuses_foreign_coordinates() 
     .is_err());
     let foreign: SessionId = "ses_history_foreign".parse().map_err(|_| "foreign")?;
     let foreign_id: MessageId = "msg_history_foreign".parse().map_err(|_| "foreign")?;
-    app.lock_inbox()
-        .store_mut()
-        .elect_writer(&AggregateId::Session(foreign.clone()))
-        .map_err(|e| e.to_string())?;
-    promote_test_input(&app.inbox, &foreign, &foreign_id, "private foreign history")?;
+    seed_foreign(&app, &foreign, &foreign_id)?;
     assert!(read(
         &app,
         &fixture.session,
@@ -555,7 +582,7 @@ async fn model_history_recovers_public_chunks_and_refuses_foreign_coordinates() 
 async fn compaction_history_exposes_only_supplied_admission_token_estimates() -> Result<(), String>
 {
     let (mut fixture, app, _driver) = long_session("history-compaction-estimates").await?;
-    fixture.inbox = Some(Arc::clone(&app.inbox));
+    fixture.inbox = Some(FixtureGateway::over(app.inbox_gateway()));
     fixture.artifacts = Some(Arc::new(
         FilesystemArtifactStore::open(
             fixture._scratch.0.join("dogfood-artifacts"),

@@ -13,7 +13,6 @@ use grapt_types::{
 };
 use std::num::NonZeroU32;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn capture(
     fixture: &Fixture,
     id: &str,
@@ -43,16 +42,25 @@ fn capture(
         archive: SourceArchiveDisposition::Active,
         attention: MailAttention::Wake,
     };
-    let mut inbox = lock(fixture.inbox()?);
-    let store = inbox.store_mut();
+    let session = fixture.session.clone();
+    let id = id.to_owned();
+    Ok(fixture.on_writer(move |inbox| {
+        capture_on(inbox.store_mut(), &session, expected, incoming, &id, step)
+            .map_err(|error| error.to_string())
+    })??)
+}
+
+/// The capture itself, on the writer's store.
+fn capture_on(
+    store: &mut EventStore,
+    session: &SessionId,
+    expected: RemoteMailboxScope,
+    incoming: RemoteMailboxInput,
+    id: &str,
+    step: u32,
+) -> Result<(u64, RemoteMailboxInput), Box<dyn std::error::Error>> {
     let key = InstructionKey::new("stateengine-identity").ok_or("key")?;
-    grapt_instruction::InstructionService::put_entry(
-        store,
-        &fixture.session,
-        &key,
-        "bound-coder",
-        1,
-    )?;
+    grapt_instruction::InstructionService::put_entry(store, session, &key, "bound-coder", 1)?;
     let binding = MailBindingExpectation::new(key, "bound-coder".into())?;
     let ack = store.admit_remote_mailbox(&expected, &incoming)?.ack;
     store.settle_remote_mailbox_delivery(
@@ -66,14 +74,14 @@ fn capture(
     let ceiling = AttemptRecordCeiling::new(maximum);
     let receipt = DurableAttemptReceipt::reserved(
         BoundedAttemptId::new(attempt.clone(), maximum).map_err(|e| format!("{e:?}"))?,
-        BoundedSessionId::new(fixture.session.clone(), maximum).map_err(|e| format!("{e:?}"))?,
+        BoundedSessionId::new(session.clone(), maximum).map_err(|e| format!("{e:?}"))?,
         step,
         AttemptOrdinal::new(1).ok_or("ordinal")?,
         ReservedMarker::new(Timestamp::from_millis(1)),
     );
     let event: EventId = format!("evt_mail_{}", step.value()).parse()?;
     let terminal = TerminalCoordinates::new(format!("evt_terminal_{}", step.value()).parse()?, 3);
-    let aggregate = AggregateId::Session(fixture.session.clone());
+    let aggregate = AggregateId::Session(session.clone());
     let writer = store.fencing_token(&aggregate)?;
     let data = MailPresented::new(
         attempt.clone(),
@@ -159,9 +167,14 @@ async fn captured_mail_replays_after_tool_results_with_stable_prior_input() -> T
     assert!(notification.content.contains("id: \"source-order\""));
     original.archive = SourceArchiveDisposition::Archived(SourceArchiveReason::RecipientDismissed);
     original.attention = MailAttention::Quiet;
-    lock(fixture.inbox()?)
-        .store_mut()
-        .admit_remote_mailbox(&original.scope, &original)?;
+    let admitted = original;
+    fixture.on_writer(move |inbox| {
+        inbox
+            .store_mut()
+            .admit_remote_mailbox(&admitted.scope, &admitted)
+            .map(drop)
+            .map_err(|error| error.to_string())
+    })??;
     fixture.close();
     assert_eq!(
         fixture

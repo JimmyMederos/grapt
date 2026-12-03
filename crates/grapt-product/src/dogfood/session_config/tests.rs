@@ -1,6 +1,6 @@
 use super::*;
 use crate::dogfood::{production::tests::projection_target, ServerApplication};
-use grapt_types::{ClockAuthority, DeterministicAuthorities, InstructionKey, ProjectId};
+use grapt_types::{ClockAuthority, InstructionKey, ProjectId};
 use serde_json::json;
 use std::{
     path::PathBuf,
@@ -74,24 +74,28 @@ impl Drop for Root {
 }
 
 fn session(root: &Root, app: &Arc<ServerApplication>, agent: &str) -> TestResult<SessionId> {
-    let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
     let seed = grapt_session::SessionSeed::new(
         ProjectId::new("prj_config").ok_or("project")?,
         root.0.join("project").to_str().ok_or("path")?,
         "config witness",
     )?;
-    let session =
-        grapt_runtime::SessionPorts::new(&mut crate::dogfood::hold_inbox(&app.inbox), &authorities)
-            .create(&seed)?
-            .session;
-    InstructionService::put_entry(
-        app.lock_inbox().store_mut(),
-        &session,
-        &InstructionKey::new("stateengine-identity").ok_or("key")?,
-        &json!({"scope":"project","project_id":"fixture","agent_id":agent}).to_string(),
-        app.clock.now().as_millis(),
-    )?;
+    let session = app.create_session_record(&seed)?;
+    let (owner, key) = (
+        session.clone(),
+        InstructionKey::new("stateengine-identity").ok_or("key")?,
+    );
+    let entry = json!({"scope":"project","project_id":"fixture","agent_id":agent}).to_string();
+    let created_ms = app.clock.now().as_millis();
+    app.on_writer(move |inbox| {
+        InstructionService::put_entry(inbox.store_mut(), &owner, &key, &entry, created_ms)
+    })??;
     Ok(session)
+}
+
+/// `session`'s durable config binding, read on the writer.
+fn binding(app: &ServerApplication, session: &SessionId) -> TestResult<Option<Selection>> {
+    let session = session.clone();
+    Ok(app.on_writer(move |inbox| config_binding::read(inbox.store().connection(), &session))??)
 }
 
 async fn bind(
@@ -131,10 +135,9 @@ async fn authenticated_config_binding_survives_restart_without_cross_seat_inheri
     let bob = session(&root, &app, "bob")?;
     let path = root.config("private/alice.json", &alice, "alice")?;
     bind(&app, &alice, &path, true).await?;
-    let prior =
-        config_binding::read(app.lock_inbox().store().connection(), &alice)?.ok_or("binding")?;
+    let prior = binding(&app, &alice)?.ok_or("binding")?;
     let published = sources(
-        &app.inbox,
+        &app.inbox_gateway(),
         &alice,
         &root.0.join("service"),
         &root.0.join("project"),
@@ -144,7 +147,7 @@ async fn authenticated_config_binding_survives_restart_without_cross_seat_inheri
         path.to_string_lossy()
     );
     let bob_sources = sources(
-        &app.inbox,
+        &app.inbox_gateway(),
         &bob,
         &root.0.join("service"),
         &root.0.join("project"),
@@ -185,10 +188,7 @@ async fn authenticated_config_binding_survives_restart_without_cross_seat_inheri
         ),
         "failed config bind revoked private custody"
     );
-    assert_eq!(
-        config_binding::read(app.lock_inbox().store().connection(), &alice)?,
-        Some(prior.clone())
-    );
+    assert_eq!(binding(&app, &alice)?, Some(prior.clone()));
     let prior_registry_key = registry_key(
         &app.inbox_gateway(),
         &alice,
@@ -196,8 +196,7 @@ async fn authenticated_config_binding_survives_restart_without_cross_seat_inheri
     )?;
     let replacement = root.config("private/replacement.json", &alice, "alice")?;
     bind(&app, &alice, &replacement, true).await?;
-    let replaced = config_binding::read(app.lock_inbox().store().connection(), &alice)?
-        .ok_or("replacement")?;
+    let replaced = binding(&app, &alice)?.ok_or("replacement")?;
     assert!(replaced.sequence > prior.sequence, "rebind was not audited");
     assert_ne!(
         prior_registry_key,
@@ -208,8 +207,10 @@ async fn authenticated_config_binding_survives_restart_without_cross_seat_inheri
         )?,
         "rebound transport shares an old declaration namespace"
     );
+    let (owner, key) = (alice.clone(), prior_registry_key.clone());
     assert!(
-        validate_registry_key(&app.lock_inbox(), &alice, &prior_registry_key).is_err(),
+        app.on_writer(move |inbox| validate_registry_key_on(inbox, &owner, &key))?
+            .is_err(),
         "old route received replacement capability custody"
     );
     let current_key = registry_key(
@@ -217,7 +218,8 @@ async fn authenticated_config_binding_survives_restart_without_cross_seat_inheri
         &alice,
         root.0.join("project").to_str().ok_or("path")?,
     )?;
-    validate_registry_key(&app.lock_inbox(), &alice, &current_key)?;
+    let owner = alice.clone();
+    app.on_writer(move |inbox| validate_registry_key_on(inbox, &owner, &current_key))??;
     let stale_published = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stale = Arc::clone(&stale_published);
     assert!(publish_current(
@@ -245,14 +247,11 @@ async fn authenticated_config_binding_survives_restart_without_cross_seat_inheri
     drop(driver);
     drop(app);
     let (app, _driver) = root.open()?;
-    assert_eq!(
-        config_binding::read(app.lock_inbox().store().connection(), &alice)?,
-        Some(replaced)
-    );
-    assert!(config_binding::read(app.lock_inbox().store().connection(), &bob)?.is_none());
+    assert_eq!(binding(&app, &alice)?, Some(replaced));
+    assert!(binding(&app, &bob)?.is_none());
     assert_eq!(
         sources(
-            &app.inbox,
+            &app.inbox_gateway(),
             &alice,
             &root.0.join("service"),
             &root.0.join("project")
@@ -267,7 +266,7 @@ async fn authenticated_config_binding_survives_restart_without_cross_seat_inheri
     root.config("private/replacement.json", &bob, "bob")?;
     assert!(
         sources(
-            &app.inbox,
+            &app.inbox_gateway(),
             &alice,
             &root.0.join("service"),
             &root.0.join("project")
@@ -311,7 +310,7 @@ async fn configured_bad_paths_and_file_protection_refuse_before_binding() -> Tes
     }
     bind(&app, &alice, Path::new("relative.json"), false).await?;
     bind(&app, &alice, &root.0.join("private/absent.json"), false).await?;
-    assert!(config_binding::read(app.lock_inbox().store().connection(), &alice)?.is_none());
+    assert!(binding(&app, &alice)?.is_none());
     Ok(())
 }
 

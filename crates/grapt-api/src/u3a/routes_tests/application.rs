@@ -508,7 +508,7 @@ impl ApplicationPort for NeverApplication {
         _principal: SealedPrincipal,
         _request: SessionCreateRequestDto,
         _launch: Option<grapt_types::SessionLaunch>,
-    ) -> ApplicationFuture<SessionResponseDto, InvalidRequestErrorDto> {
+    ) -> ApplicationFuture<SessionResponseDto, crate::u3a::SessionCreateApplicationError> {
         never!()
     }
 

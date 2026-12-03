@@ -14,6 +14,7 @@ use grapt_types::{
 use serde_json::{json, Value};
 
 use super::support::{decode, invalid, not_found};
+use super::writer_refusal::{lookup_refusal, WriterRefusal};
 use super::ServerApplication;
 
 impl ServerApplication {
@@ -52,7 +53,7 @@ pub(crate) fn delete_session(
             let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
             grapt_session::delete_session(inbox.store_mut(), &authorities, &target)
         })
-        .map_err(refused)?
+        .map_err(lookup_refusal)?
         .map_err(refused)?;
     application.executor.close_terminals(&session);
     remove_session(application, &session);
@@ -94,14 +95,16 @@ pub(crate) fn session_record(
     session: &SessionId,
 ) -> Result<grapt_session::SessionRecord, SessionLookupApplicationError> {
     let record = stored_record(application, session)?;
-    application.verify_session_carry(session).map_err(refused)?;
+    application
+        .verify_session_carry(session)
+        .map_err(WriterRefusal::lookup)?;
     Ok(record)
 }
 
 /// A read route's lookup: the record, with the structural carry check only.
 /// Every carried byte the route serves is digested by the fetch that reads it.
 pub(crate) fn require_readable_session(
-    application: &super::application_read::ApplicationRead<'_>,
+    application: &super::application_read::ApplicationRead<'_, '_>,
     session: &SessionId,
 ) -> Result<(), SessionLookupApplicationError> {
     projected_record(application, session)?;
@@ -111,10 +114,10 @@ pub(crate) fn require_readable_session(
 }
 
 pub(super) fn projected_record(
-    application: &super::application_read::ApplicationRead<'_>,
+    application: &super::application_read::ApplicationRead<'_, '_>,
     session: &SessionId,
 ) -> Result<grapt_session::SessionRecord, SessionLookupApplicationError> {
-    grapt_session::SessionStore::over(application.lock_inbox().store())
+    grapt_session::SessionStore::over(application.inbox().store())
         .record(session)
         .map_err(|source| record_refusal(SessionPortError::Read { source }, session))
 }
@@ -140,7 +143,7 @@ pub(super) fn stored_record(
         .exclusive_blocking(move |inbox| {
             grapt_session::SessionStore::over(inbox.store()).record(&target)
         })
-        .map_err(refused)?
+        .map_err(lookup_refusal)?
         .map_err(|source| record_refusal(SessionPortError::Read { source }, session))
 }
 
@@ -153,8 +156,8 @@ pub(crate) fn capability(
     require_session(application, &session)?;
     application
         .ensure_session_writer(&session)
-        .map_err(refused)?;
-    super::host_control::prepare_binding(application, &session).map_err(refused)?;
+        .map_err(WriterRefusal::lookup)?;
+    super::host_control::prepare_binding(application, &session).map_err(WriterRefusal::lookup)?;
     let binding = prepare_config_binding(application, &session, &request)?;
     let app = application.clone();
     let target = session.clone();
@@ -163,7 +166,7 @@ pub(crate) fn capability(
         .exclusive_blocking(move |inbox| {
             commit_capability(&app, inbox, &target, principal, &request, binding)
         })
-        .map_err(refused)??;
+        .map_err(lookup_refusal)??;
     if let Some(attention) = attention {
         attention.clear(&session);
     }
@@ -202,7 +205,7 @@ fn prepare_config_binding(
                 record.placement.directory().to_owned(),
             ))
         })
-        .map_err(refused)??;
+        .map_err(lookup_refusal)??;
     super::session_config::document(
         &binding,
         session,
@@ -267,8 +270,8 @@ pub(crate) fn inspect(
     application.read_projection(
         move |read| {
             require_instruction_read(read, &session)?;
-            let current = InstructionService::current(read.lock_inbox().store(), &session)
-                .map_err(refused)?;
+            let current =
+                InstructionService::current(read.inbox().store(), &session).map_err(refused)?;
             super::instructions::warn_skipped(&current.skipped);
             let captured = current.values.is_some();
             let mut ambient = String::new();
@@ -292,8 +295,8 @@ pub(crate) fn entries(
     application.read_projection(
         move |read| {
             require_instruction_read(read, &session)?;
-            let entries = InstructionService::entries(read.lock_inbox().store(), &session)
-                .map_err(refused)?;
+            let entries =
+                InstructionService::entries(read.inbox().store(), &session).map_err(refused)?;
             let mut data = Vec::with_capacity(entries.len());
             for entry in entries {
                 // A corrupt stored JSON value must fail the read.
@@ -308,7 +311,7 @@ pub(crate) fn entries(
 }
 
 fn require_instruction_read(
-    read: &super::application_read::ApplicationRead<'_>,
+    read: &super::application_read::ApplicationRead<'_, '_>,
     session: &SessionId,
 ) -> Result<(), SessionLookupApplicationError> {
     projected_record(read, session)?;
@@ -347,7 +350,7 @@ pub(crate) fn put(
             }
             Ok::<_, SessionLookupApplicationError>(())
         })
-        .map_err(refused)??;
+        .map_err(lookup_refusal)??;
     if rebind {
         native_binding_changed(application, &session);
     }
@@ -379,7 +382,7 @@ pub(crate) fn remove(
             }
             Ok::<_, SessionLookupApplicationError>(())
         })
-        .map_err(refused)??;
+        .map_err(lookup_refusal)??;
     if rebind {
         native_binding_changed(application, &session);
     }

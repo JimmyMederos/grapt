@@ -1,10 +1,8 @@
 //! Receipt envelope limits are checked before the patch's first file effect.
 use super::*;
-use grapt_inbox::Inbox;
 use grapt_runtime::BoundedToolInput;
 use grapt_store::{EventStore, OsRandomIds, SystemClock};
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 struct Scratch(PathBuf);
 impl Drop for Scratch {
@@ -30,9 +28,8 @@ async fn pu_oversized_receipt_coordinates_refuse_before_changing_files(
         vec![7; 32],
         Box::new(SystemClock),
     )?);
-    let gateway = InboxGateway::shared(Arc::new(Mutex::new(Inbox::new(
-        EventStore::open_in_memory()?,
-    )?)));
+    let fixture = crate::dogfood::test_gateway::TestGateway::start(EventStore::open_in_memory()?)?;
+    let gateway = fixture.gateway();
     let session: SessionId = "ses_boundary".parse()?;
     let input: MessageId = "msg_boundary".parse()?;
     let call = ToolCallId::new("call_boundary").ok_or("call identity")?;

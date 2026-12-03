@@ -1,8 +1,8 @@
 use super::*;
+use crate::dogfood::test_gateway::TestGateway;
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{IdToken, Timestamp};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
 
 mod override_tests;
 mod rules_tests;
@@ -27,7 +27,7 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 struct Fixture {
     root: PathBuf,
     effective: EffectiveInstructions,
-    inbox: Arc<Mutex<Inbox>>,
+    inbox: TestGateway,
 }
 impl Fixture {
     fn new() -> Result<Self, Box<dyn std::error::Error>> {
@@ -44,7 +44,7 @@ impl Fixture {
         let mut store = EventStore::open(&root.join("events.sqlite3"), "scc-instructions")?;
         store.elect_writer(&AggregateId::Session(session.clone()))?;
         InstructionService::ensure_tables(&mut store)?;
-        let inbox = Arc::new(Mutex::new(Inbox::new(store)?));
+        let inbox = TestGateway::start(store)?;
         let effective = EffectiveInstructions {
             roots: InstructionRoots {
                 agents: String::new(),
@@ -54,7 +54,7 @@ impl Fixture {
                 skills: Ok(Vec::new()),
                 skill_warnings: Vec::new(),
             },
-            gateway: InboxGateway::shared(inbox.clone()),
+            gateway: inbox.gateway(),
             session,
             ids: Arc::new(Ids::default()),
             clock: Arc::new(Clock),
@@ -65,15 +65,30 @@ impl Fixture {
             inbox,
         })
     }
-    fn replace_store(&mut self, store: EventStore) -> Result<(), grapt_inbox::InboxError> {
-        self.inbox = Arc::new(Mutex::new(Inbox::new(store)?));
-        self.effective.gateway = InboxGateway::shared(self.inbox.clone());
+    fn replace_store(&mut self, store: EventStore) -> Result<(), String> {
+        self.inbox = TestGateway::start(store)?;
+        self.effective.gateway = self.inbox.gateway();
         Ok(())
     }
+    /// Run fixture work on the inbox writer and wait for it.
+    fn on_writer<R: Send + 'static>(
+        &self,
+        work: impl FnOnce(
+                &mut grapt_inbox::LentInbox<'_>,
+            ) -> Result<R, Box<dyn std::error::Error + Send + Sync>>
+            + Send
+            + 'static,
+    ) -> Result<R, Box<dyn std::error::Error>> {
+        self.inbox
+            .on_writer(work)?
+            .map_err(|error| error as Box<dyn std::error::Error>)
+    }
     fn history(&self) -> Result<grapt_instruction::InstructionHistory, String> {
-        let inbox = self.inbox.lock().map_err(|_| "poisoned")?;
-        InstructionService::history(inbox.store(), &self.effective.session)
-            .map_err(|e| e.to_string())?
+        let session = self.effective.session.clone();
+        self.inbox
+            .on_writer(move |inbox| {
+                InstructionService::history(inbox.store(), &session).map_err(|e| e.to_string())
+            })??
             .ok_or_else(|| "missing baseline".to_owned())
     }
 }
@@ -180,23 +195,24 @@ fn scc_unavailable_is_not_empty_or_removed() -> Result<(), Box<dyn std::error::E
 fn scc_session_context_renders_strings_and_excludes_the_superseded_identity_packet(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = Fixture::new()?;
-    {
-        let mut inbox = fixture.inbox.lock().map_err(|_| "lock")?;
+    let session = fixture.effective.session.clone();
+    fixture.on_writer(move |inbox| {
         InstructionService::put_entry(
             inbox.store_mut(),
-            &fixture.effective.session,
+            &session,
             &InstructionKey::new("writing").ok_or("key")?,
             r#""Use concise reports.""#,
             1,
         )?;
         InstructionService::put_entry(
             inbox.store_mut(),
-            &fixture.effective.session,
+            &session,
             &InstructionKey::new("stateengine-identity").ok_or("key")?,
             r#"{"scope":"project","project_id":"fixture","agent_id":"agt_fixture","instruction":"Keep the coding task moving","assembled_model_input":"SCC_OLD_PACKET: call resume yourself"}"#,
             1,
         )?;
-    }
+        Ok(())
+    })?;
     let rendered = text(&fixture.effective.refresh()?);
     assert!(rendered.contains("Session context writing:\nUse concise reports."));
     assert!(rendered.contains("Keep the coding task moving"));
@@ -705,7 +721,6 @@ fn a_session_keeps_its_epochs_base_bytes_and_tools_across_a_rewind(
         value: InstructionValue::Text(builtin_epoch::legacy_base()),
     }];
     {
-        let mut inbox = legacy.inbox.lock().map_err(|_| "poisoned")?;
         let input = RefreshInput {
             event: "evt_legacy_baseline".parse()?,
             session: legacy.effective.session.clone(),
@@ -713,7 +728,10 @@ fn a_session_keeps_its_epochs_base_bytes_and_tools_across_a_rewind(
             required: Vec::new(),
             observations,
         };
-        InstructionService::refresh(inbox.store_mut(), input)?;
+        legacy.on_writer(move |inbox| {
+            InstructionService::refresh(inbox.store_mut(), input)?;
+            Ok(())
+        })?;
     }
     rewind(&current)?;
     rewind(&legacy)?;
@@ -735,7 +753,6 @@ fn an_epoch_a_newer_grapt_recorded_is_kept_across_a_rewind(
     let fixture = Fixture::new()?;
     let text = |value: &str| InstructionValue::Text(value.to_owned());
     {
-        let mut inbox = fixture.inbox.lock().map_err(|_| "poisoned")?;
         let input = RefreshInput {
             event: "evt_newer_baseline".parse()?,
             session: fixture.effective.session.clone(),
@@ -752,7 +769,10 @@ fn an_epoch_a_newer_grapt_recorded_is_kept_across_a_rewind(
                 },
             ],
         };
-        InstructionService::refresh(inbox.store_mut(), input)?;
+        fixture.on_writer(move |inbox| {
+            InstructionService::refresh(inbox.store_mut(), input)?;
+            Ok(())
+        })?;
     }
     // A rewind clears both; the refresh restores the ones the Session held.
     for rewound in [false, true] {
@@ -768,8 +788,9 @@ fn an_epoch_a_newer_grapt_recorded_is_kept_across_a_rewind(
         assert!(!names.contains(&"read_lines") && !names.contains(&"subagent"));
         assert!(format!("{:?}", request.input).contains("newer base"));
         let current = {
-            let inbox = fixture.inbox.lock().map_err(|_| "poisoned")?;
-            InstructionService::current(inbox.store(), &fixture.effective.session)?
+            let session = fixture.effective.session.clone();
+            fixture
+                .on_writer(move |inbox| Ok(InstructionService::current(inbox.store(), &session)?))?
                 .values
                 .ok_or("no current values")?
         };
@@ -785,27 +806,28 @@ fn an_epoch_a_newer_grapt_recorded_is_kept_across_a_rewind(
 
 /// Commit a rewind, which clears the Session's instruction history.
 fn rewind(fixture: &Fixture) -> Result<(), Box<dyn std::error::Error>> {
-    let mut inbox = fixture.inbox.lock().map_err(|_| "poisoned")?;
-    let session = &fixture.effective.session;
-    let data = serde_json::json!({"sessionID": session.as_str(), "to": "msg_boundary"});
-    let aggregate = AggregateId::Session(session.clone());
-    let writer = inbox.store_mut().fencing_token(&aggregate)?;
-    let input = grapt_store::AppendInput {
-        id: &"evt_rewind".parse()?,
-        aggregate,
-        writer,
-        kind_name: "session.revert.committed",
-        version: grapt_types::EventVersion::new(1).ok_or("version")?,
-        created_ms: 2,
-        data: &data,
-    };
-    let projector = &mut grapt_instruction::InstructionProjector;
-    inbox
-        .store_mut()
-        .append(input, &mut [projector])?
-        .1
-        .discard();
-    Ok(())
+    let session = fixture.effective.session.clone();
+    fixture.on_writer(move |inbox| {
+        let data = serde_json::json!({"sessionID": session.as_str(), "to": "msg_boundary"});
+        let aggregate = AggregateId::Session(session.clone());
+        let writer = inbox.store_mut().fencing_token(&aggregate)?;
+        let input = grapt_store::AppendInput {
+            id: &"evt_rewind".parse()?,
+            aggregate,
+            writer,
+            kind_name: "session.revert.committed",
+            version: grapt_types::EventVersion::new(1).ok_or("version")?,
+            created_ms: 2,
+            data: &data,
+        };
+        let projector = &mut grapt_instruction::InstructionProjector;
+        inbox
+            .store_mut()
+            .append(input, &mut [projector])?
+            .1
+            .discard();
+        Ok(())
+    })
 }
 
 #[test]
@@ -972,9 +994,8 @@ fn mcp_tool_epoch_keeps_the_header_and_orders_changes_across_failure_and_reopen(
         "a confirmed empty catalog is a real chronological change"
     );
     assert!(text(&removed).contains("MCP catalog update"));
-    {
-        let mut inbox = fixture.inbox.lock().map_err(|_| "poisoned")?;
-        let session = fixture.effective.session.clone();
+    let session = fixture.effective.session.clone();
+    fixture.on_writer(move |inbox| {
         let aggregate = AggregateId::Session(session.clone());
         let writer = inbox.store().fencing_token(&aggregate)?;
         let id: EventId = "evt_mcp_epoch_compacted".parse()?;
@@ -992,7 +1013,8 @@ fn mcp_tool_epoch_keeps_the_header_and_orders_changes_across_failure_and_reopen(
             &mut [&mut grapt_instruction::InstructionProjector],
         )?;
         notices.discard();
-    }
+        Ok(())
+    })?;
     let compacted = fixture.effective.refresh_with_tools(Some((&[], false)))?;
     assert_eq!(compacted.tools.frozen, first.tools.frozen);
     assert!(compacted.updates.is_empty());

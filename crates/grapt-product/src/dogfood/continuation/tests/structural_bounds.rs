@@ -401,7 +401,7 @@ fn read_all_public_history_pages(
     let mut pages = 0usize;
     let mut expected_total = None;
     while let Some(current) = offset {
-        let raw = history(
+        let raw = writer_history(
             inbox,
             artifacts,
             &fixture.session,
@@ -650,18 +650,10 @@ async fn one_hundred_twenty_900kib_mcp_outputs_stay_bounded_in_projected_request
         step += 1;
     }
 
-    let inbox = lock(fixture.inbox()?);
-    let artifacts = fixture.artifacts()?;
-    let calls = stored_calls(inbox.store(), &fixture.session, artifacts, None, None)?;
-    let projected = stored_outputs_projected(
-        inbox.store(),
-        &fixture.session,
-        artifacts,
-        None,
-        None,
-        &calls,
-    )?;
-    drop(inbox);
+    let projected = super::recent::on_fixture(&fixture, |inbox, artifacts, session| {
+        let calls = stored_calls(inbox.store(), session, artifacts, None, None)?;
+        stored_outputs_projected(inbox.store(), session, artifacts, None, None, &calls)
+    })??;
     let mcp_projected: Vec<&StoredOutput> = projected
         .iter()
         .filter(|entry| entry.call.as_str().starts_with("mcp-120-"))

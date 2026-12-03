@@ -19,7 +19,7 @@ async fn reasoning_exchange(fixture: &Fixture, items: &[String]) -> Result<(), S
         None,
     );
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds::default()),

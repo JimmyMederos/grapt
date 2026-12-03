@@ -22,7 +22,7 @@ impl ServerApplication {
             )));
         }
         let (clock, ids) = (Arc::clone(&self.clock), Arc::clone(&self.ids));
-        let source = parent.clone();
+        let (application, source) = (self.clone(), parent.clone());
         // The copy runs on the writer, never behind WAL readers or a worker.
         let forked = read_projection::blocking(|| {
             self.inbox_gateway().exclusive_blocking(move |inbox| {
@@ -50,8 +50,16 @@ impl ServerApplication {
                         &mut [&mut inbox_projector],
                     ),
                 }
-                .map(|forked| forked.session)
                 .map_err(refusal)
+                .and_then(|forked| {
+                    // Project the answer in the same job: a committed fork is
+                    // never answered with a later queue refusal.
+                    application
+                        .committed_session(inbox, &forked.session)
+                        .map_err(|error| {
+                            SessionLookupApplicationError::InvalidRequest(invalid(error))
+                        })
+                })
             })
         })
         .map_err(|error| {
@@ -63,10 +71,9 @@ impl ServerApplication {
                 )))
             }
         })??;
-        let record = self
-            .get_record(&forked)
-            .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
-        self.session_response(&record)
+        self.remember_launch(&forked.record);
+        forked
+            .response()
             .map_err(SessionLookupApplicationError::InvalidRequest)
     }
 }

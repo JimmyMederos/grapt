@@ -18,27 +18,39 @@ pub(super) async fn readmit(
         current: "current Session MCP configuration is unavailable or changed".into(),
     };
     let started = tokio::time::Instant::now();
-    let service = service.ok_or_else(changed)?;
+    let service = service.ok_or_else(changed)?.to_path_buf();
     let source = gateway.snapshot_source().map_err(|_| changed())?;
-    let placement = source
-        .project(|inbox| {
-            session_config::validate_registry_key(inbox, session, location)
-                .map_err(|_| changed())?;
-            grapt_session::SessionStore::over(inbox.store())
-                .record(session)
-                .map(|record| record.placement)
-                .map_err(|_| changed())
-        })
-        .map_err(|_| changed())??;
     let roots_revision = registry.roots_revision().map_err(|_| changed())?;
-    let sources = session_config::sources_via_gateway(
-        gateway,
-        session,
-        service,
-        Path::new(placement.directory()),
-    )
-    .map_err(|_| changed())?;
-    let snapshot = McpSnapshot::read(&sources, placement.directory()).map_err(|_| changed())?;
+    // Snapshot projections and catalog file reads block: keep them off the
+    // async worker that drives this call.
+    let (reader, writer) = (source.clone(), gateway.clone());
+    let (owner, key) = (session.clone(), location.to_owned());
+    let (placement, snapshot) = tokio::task::spawn_blocking(move || {
+        let placement = reader
+            .project({
+                let (owner, key) = (owner.clone(), key);
+                move |inbox| {
+                    session_config::validate_registry_key(inbox, &owner, &key).map_err(drop)?;
+                    grapt_session::SessionStore::over(inbox.store())
+                        .record(&owner)
+                        .map(|record| record.placement)
+                        .map_err(drop)
+                }
+            })
+            .map_err(drop)??;
+        let sources = session_config::sources_via_gateway(
+            &writer,
+            &owner,
+            &service,
+            Path::new(placement.directory()),
+        )
+        .map_err(drop)?;
+        let snapshot = McpSnapshot::read(&sources, placement.directory()).map_err(drop)?;
+        Ok::<_, ()>((placement, snapshot))
+    })
+    .await
+    .map_err(|_| changed())?
+    .map_err(|()| changed())?;
     snapshot
         .prepare_roots(registry, location, roots_revision)
         .await
@@ -55,9 +67,15 @@ pub(super) async fn readmit(
             budget.saturating_sub(started.elapsed()),
         )
         .await?;
-    source
-        .project(|inbox| session_config::validate_registry_key(inbox, session, location))
-        .map_err(|_| changed())?
-        .map_err(|_| changed())?;
+    let (owner, key) = (session.clone(), location.to_owned());
+    tokio::task::spawn_blocking(move || {
+        source
+            .project(move |inbox| session_config::validate_registry_key(inbox, &owner, &key))
+            .map_err(drop)?
+            .map_err(drop)
+    })
+    .await
+    .map_err(|_| changed())?
+    .map_err(|()| changed())?;
     Ok(human_paused)
 }

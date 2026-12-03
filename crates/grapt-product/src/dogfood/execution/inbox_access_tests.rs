@@ -1,13 +1,14 @@
 //! Execution's reads never wait on the reader pool, and the continuity pair
 //! is read while the writer is held.
 use super::*;
+use crate::dogfood::test_gateway::TestGateway;
 use crate::dogfood::test_readers::HeldReaders;
 use std::time::Duration;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn session_on(
-    inbox: &mut Inbox,
+    fixture: &TestGateway,
     directory: &Path,
     authorities: &(Arc<SystemClock>, Arc<OsRandomIds>),
 ) -> Result<SessionId, Box<dyn std::error::Error>> {
@@ -16,11 +17,27 @@ fn session_on(
         directory.to_str().ok_or("fixture directory is not UTF-8")?,
         "inbox access fixture",
     )?;
-    let (clock, ids) = authorities;
-    let authorities = DeterministicAuthorities::new(&**clock, &**ids);
-    Ok(SessionPorts::new(inbox, &authorities)
-        .create(&seed)?
-        .session)
+    let (clock, ids) = (Arc::clone(&authorities.0), Arc::clone(&authorities.1));
+    Ok(fixture.on_writer(move |inbox| {
+        let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+        SessionPorts::new(inbox, &authorities)
+            .create(&seed)
+            .map(|created| created.session)
+    })??)
+}
+
+/// Poll `future` once, so work it submits is admitted to the writer queue
+/// before anything submitted after this returns.
+async fn admit<F: std::future::Future + Unpin>(future: &mut F) -> TestResult {
+    let polled = std::future::poll_fn(|context| {
+        std::task::Poll::Ready(std::pin::Pin::new(&mut *future).poll(context).is_pending())
+    })
+    .await;
+    if polled {
+        Ok(())
+    } else {
+        Err("the future finished before the writer ran it".into())
+    }
 }
 
 fn authorities() -> Result<(Arc<SystemClock>, Arc<OsRandomIds>), String> {
@@ -34,18 +51,17 @@ fn authorities() -> Result<(Arc<SystemClock>, Arc<OsRandomIds>), String> {
 async fn reads_answer_and_timers_fire_while_every_reader_is_held() -> TestResult {
     let dir = tempfile::tempdir()?;
     let authorities = authorities()?;
-    let mut inbox = Inbox::new(grapt_store::EventStore::open(
+    let fixture = TestGateway::start(grapt_store::EventStore::open(
         &dir.path().join("store.sqlite"),
         "saturated",
     )?)?;
-    let session = session_on(&mut inbox, dir.path(), &authorities)?;
-    let held = HeldReaders::new(inbox.store().read_pool()?.ok_or("reader pool")?)?;
+    let session = session_on(&fixture, dir.path(), &authorities)?;
+    let pool = fixture
+        .on_writer(|inbox| inbox.store().read_pool())??
+        .ok_or("reader pool")?;
+    let held = HeldReaders::new(pool)?;
     let (clock, ids) = authorities;
-    let access = InboxAccess::new(
-        InboxGateway::shared(Arc::new(Mutex::new(inbox))),
-        clock,
-        ids,
-    );
+    let access = InboxAccess::new(fixture.gateway(), clock, ids);
     let timer = tokio::spawn(async {
         let started = tokio::time::Instant::now();
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -77,53 +93,61 @@ async fn reads_answer_and_timers_fire_while_every_reader_is_held() -> TestResult
 async fn the_continuity_pair_is_read_while_the_writer_is_held() -> TestResult {
     let dir = tempfile::tempdir()?;
     let authorities = authorities()?;
-    let mut inbox = Inbox::new(grapt_store::EventStore::open_in_memory()?)?;
-    grapt_instruction::InstructionService::ensure_tables(inbox.store_mut())?;
-    let session = session_on(&mut inbox, dir.path(), &authorities)?;
-    let shared = Arc::new(Mutex::new(inbox));
+    let fixture = TestGateway::start(grapt_store::EventStore::open_in_memory()?)?;
+    fixture.on_writer(|inbox| {
+        grapt_instruction::InstructionService::ensure_tables(inbox.store_mut())
+    })??;
+    let session = session_on(&fixture, dir.path(), &authorities)?;
+    let probe = fixture.gateway();
     let (clock, ids) = authorities;
-    let access = InboxAccess::new(InboxGateway::shared(Arc::clone(&shared)), clock, ids);
+    let access = InboxAccess::new(fixture.gateway(), clock, ids);
     let custody = Arc::new(Mutex::new(
         crate::dogfood::session_capabilities::SessionCapabilities::default(),
     ));
 
-    // Provisioning takes the writer, then custody. Hold custody here so the
-    // pair's read stops between its identity read and its token read.
-    let (locked, wait_locked) = std::sync::mpsc::sync_channel(0);
-    let (release, wait_release) = std::sync::mpsc::sync_channel::<()>(0);
-    let holder = {
-        let custody = Arc::clone(&custody);
-        std::thread::spawn(move || {
-            let _held = custody.lock();
-            let _ = locked.send(());
-            let _ = wait_release.recv();
-        })
-    };
-    wait_locked.recv()?;
-    let pairing = {
-        let session = session.clone();
+    // Hold the writer so the pair's read and a later binding queue in order.
+    let (started, wait_started) = std::sync::mpsc::sync_channel(0);
+    let (open, wait_open) = std::sync::mpsc::sync_channel::<()>(0);
+    let gate = {
+        let probe = probe.clone();
         tokio::spawn(async move {
-            publication::continuity_pairing(&access, custody, &session, None).await
+            probe
+                .exclusive(move |_| {
+                    let _ = started.send(());
+                    let _ = wait_open.recv();
+                })
+                .await
         })
     };
-    let mut writer_held = false;
-    for _ in 0..200 {
-        if shared.try_lock().is_err() {
-            writer_held = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    release.send(())?;
-    holder.join().map_err(|_| "custody holder panicked")?;
-    let pair = pairing.await?;
+    tokio::task::block_in_place(|| wait_started.recv())?;
+    let mut pairing = Box::pin(publication::continuity_pairing(
+        &access,
+        Arc::clone(&custody),
+        &session,
+        None,
+    ));
+    admit(&mut pairing).await?;
+    // The writer runs this after the pair's job. A pair that read custody
+    // outside that job would see the binding it installs.
+    let (bound, target) = (Arc::clone(&custody), session.clone());
+    let mut binding = Box::pin(probe.exclusive(move |_| {
+        bound
+            .lock()
+            .map(|mut custody| {
+                custody
+                    .producer_bindings
+                    .insert(target, Arc::new(std::sync::atomic::AtomicBool::new(true)));
+            })
+            .map_err(|_| "custody poisoned".to_owned())
+    }));
+    admit(&mut binding).await?;
+    open.send(())?;
+    gate.await??;
+    binding.await??;
+    let pair = pairing.await;
     assert!(
         matches!(pair, Some((false, None))),
-        "the continuity pair was not read: {pair:?}"
-    );
-    assert!(
-        writer_held,
-        "the continuity token was read after the writer was released"
+        "the continuity token was not read in the pair's writer job: {pair:?}"
     );
     Ok(())
 }
@@ -133,14 +157,10 @@ async fn a_cached_writer_token_is_not_ownership_after_a_takeover() -> TestResult
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("store.sqlite");
     let authorities = authorities()?;
-    let mut first = Inbox::new(grapt_store::EventStore::open(&path, "first")?)?;
-    let session = session_on(&mut first, dir.path(), &authorities)?;
+    let first = TestGateway::start(grapt_store::EventStore::open(&path, "first")?)?;
+    let session = session_on(&first, dir.path(), &authorities)?;
     let (clock, ids) = authorities;
-    let access = InboxAccess::new(
-        InboxGateway::shared(Arc::new(Mutex::new(first))),
-        clock,
-        ids,
-    );
+    let access = InboxAccess::new(first.gateway(), clock, ids);
     assert!(
         access.holds_writer(&session).await?,
         "the creator is not the writer"

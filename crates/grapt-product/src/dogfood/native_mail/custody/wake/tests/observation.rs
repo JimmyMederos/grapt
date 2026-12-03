@@ -39,21 +39,17 @@ async fn failed_advisory_reads_resubscribe_and_deliver_mail_sent_while_offline()
                 offline,
                 "lost advisory neither published offline nor scheduled recovery"
             );
-            assert!(application
-                .lock_inbox()
-                .pending_native_mail_wake(&session)
+            assert!(pending_wake(&application, &session)
                 .unwrap_or_else(|error| panic!("outage inbox: {error}"))
                 .is_none());
             // The peer keeps its snapshot empty until this send DURING outage.
             mail_sent
                 .send(())
                 .unwrap_or_else(|_| panic!("outage peer ended before mail send"));
-            std::future::poll_fn(|_| {
-                match application.lock_inbox().pending_native_mail_wake(&session) {
-                    Ok(Some(_)) => Poll::Ready(()),
-                    Ok(None) => Poll::Pending,
-                    Err(error) => panic!("recovery admission unavailable: {error}"),
-                }
+            std::future::poll_fn(|_| match pending_wake(&application, &session) {
+                Ok(Some(_)) => Poll::Ready(()),
+                Ok(None) => Poll::Pending,
+                Err(error) => panic!("recovery admission unavailable: {error}"),
             })
             .await;
             assert!(
@@ -95,10 +91,12 @@ async fn failed_advisory_reads_resubscribe_and_deliver_mail_sent_while_offline()
             &native.snapshot()?.first().ok_or("same owner")?.1,
             &owner
         ));
-        let inbox = application.lock_inbox();
-        let pending = inbox.pending_inputs(&session)?;
+        let read = session.clone();
+        let (pending, rows) = on_app_writer(&application, move |inbox| {
+            Ok((inbox.pending_inputs(&read)?, settled_rows(inbox)?))
+        })?;
         assert_eq!(pending.len(), 1, "outage mail admitted more than once");
-        assert_settled_wake_coverage(&inbox, &pending[0])?;
+        assert_settled_wake_coverage(&rows, &pending[0])?;
     }
     Ok(())
 }

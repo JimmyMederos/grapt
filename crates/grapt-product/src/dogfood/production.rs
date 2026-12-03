@@ -509,38 +509,40 @@ impl ProductPlan {
         &mut self,
         planned: &PlannedAttempt,
     ) -> Result<Option<grapt_types::CompactionTrigger>, ContextAdmissionRefusal> {
-        let continuation = match &self.context {
-            PlanContext::Durable(continuation) => Some(continuation.share()),
-            PlanContext::Transient(_) => None,
+        // Admission's durable reads share one snapshot; the rest judges this
+        // plan's own request.
+        let durable = match &self.context {
+            PlanContext::Durable(continuation) => {
+                let attempt = self.accounting.previous_attempt().cloned();
+                continuation.read_for_context_admission(move |reader| {
+                    Ok(DurableAdmission {
+                        confirmed: attempt
+                            .map(|attempt| reader.confirmed_usage(&attempt))
+                            .transpose(),
+                        compactable: compactable_at(reader),
+                    })
+                })?
+            }
+            PlanContext::Transient(_) => DurableAdmission {
+                confirmed: Ok(None),
+                compactable: Ok(true),
+            },
         };
-        match continuation {
-            Some(continuation) => continuation.read_for_context_admission(|reader| {
-                self.context_admission_at(planned, Some(reader))
-            }),
-            None => self
-                .context_admission_at(planned, None)
-                .map_err(ContextAdmissionRefusal::from),
-        }
+        self.context_admission_at(planned, durable)
+            .map_err(ContextAdmissionRefusal::from)
     }
 
     fn context_admission_at(
         &mut self,
         planned: &PlannedAttempt,
-        continuation: Option<&super::continuation::ContinuationRead<'_>>,
+        durable: DurableAdmission,
     ) -> Result<Option<grapt_types::CompactionTrigger>, grapt_types::ContextFailure> {
         use crate::dogfood::continuation::admission;
         let budget = self
             .targets
             .context_tokens()
             .ok_or(grapt_types::ContextFailure::CompactionFailed)?;
-        let confirmed = match continuation {
-            Some(continuation) => self
-                .accounting
-                .previous_attempt()
-                .map(|attempt| continuation.confirmed_usage(attempt))
-                .transpose()?,
-            None => None,
-        };
+        let confirmed = durable.confirmed?;
         // A compacted/rebuilt context no longer contains the old request;
         // its pre-compaction usage must not trigger another compaction.
         let context_usage = confirmed
@@ -610,19 +612,7 @@ impl ProductPlan {
         // when to compact, as the oracle's is: the request goes out while it
         // fits the model's window, and only a request that does not still
         // asks to compact, which then fails as no progress.
-        let compactable = match continuation {
-            Some(continuation) => {
-                continuation
-                    .compactable_since_compaction()
-                    .map_err(|_| grapt_types::ContextFailure::CompactionFailed)?
-                    && continuation
-                        .repeated_since_compaction()
-                        .map_err(|_| grapt_types::ContextFailure::CompactionFailed)?
-                        .is_none()
-            }
-            None => true,
-        };
-        if !compactable {
+        if !durable.compactable? {
             return Ok((!admission::fits(judged, reserve, budget)).then_some(trigger));
         }
         // `compaction.auto: false` turns off the proactive ceiling above; a
@@ -638,6 +628,27 @@ impl ProductPlan {
         // its single bounded rebuild.
         Ok((!admission::fits(judged, reserve, budget)).then_some(trigger))
     }
+}
+
+/// What context admission reads from the Session's durable history.
+struct DurableAdmission {
+    confirmed:
+        Result<Option<super::continuation::admission::ConfirmedUsage>, grapt_types::ContextFailure>,
+    /// Whether anything new since the last compaction could be compacted;
+    /// its read failure counts only where admission asks.
+    compactable: Result<bool, grapt_types::ContextFailure>,
+}
+
+fn compactable_at(
+    continuation: &super::continuation::ContinuationRead<'_, '_>,
+) -> Result<bool, grapt_types::ContextFailure> {
+    Ok(continuation
+        .compactable_since_compaction()
+        .map_err(|_| grapt_types::ContextFailure::CompactionFailed)?
+        && continuation
+            .repeated_since_compaction()
+            .map_err(|_| grapt_types::ContextFailure::CompactionFailed)?
+            .is_none())
 }
 
 impl grapt_runtime::AttemptPlan for ProductPlan {

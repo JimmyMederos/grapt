@@ -9,8 +9,8 @@ use super::super::application::{
     ApplicationPort, ApplicationRequest, CatalogApplicationError, FormCancelApplicationError,
     FormCreateApplicationError, FormLookupApplicationError, FormReplyApplicationError,
     PermissionApplicationError, SessionActiveApplicationError, SessionCompactApplicationError,
-    SessionListApplicationError, SessionLookupApplicationError, SessionMessageApplicationError,
-    SessionMessagesApplicationError, SessionPromptApplicationError,
+    SessionCreateApplicationError, SessionListApplicationError, SessionLookupApplicationError,
+    SessionMessageApplicationError, SessionMessagesApplicationError, SessionPromptApplicationError,
     SessionReconcileApplicationError, SessionRewindApplicationError, SessionUndoApplicationError,
 };
 
@@ -659,7 +659,7 @@ async fn execute_session_lifecycle(
         ApplicationRequest::SessionCreate { request, launch } => json_or(
             application.session_create(principal, request, launch).await,
             Endpoint::SessionCreate.success_status(),
-            bad_request,
+            session_create_error_response,
         ),
         ApplicationRequest::SessionGet(session_id) => json_or(
             application.session_get(principal, session_id).await,
@@ -951,6 +951,16 @@ pub(super) fn session_active_error_response(error: SessionActiveApplicationError
     match error {
         SessionActiveApplicationError::Busy => history_read_unavailable(),
         SessionActiveApplicationError::InvalidRequest(value) => {
+            json(StatusCode::BAD_REQUEST, &value)
+        }
+    }
+}
+
+/// A create the writer could not take is retried shortly, like a busy read.
+pub(super) fn session_create_error_response(error: SessionCreateApplicationError) -> Response {
+    match error {
+        SessionCreateApplicationError::Unavailable => retryable_unavailable("session-create"),
+        SessionCreateApplicationError::InvalidRequest(value) => {
             json(StatusCode::BAD_REQUEST, &value)
         }
     }

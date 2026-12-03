@@ -105,7 +105,10 @@ async fn application_forms_validate_location_and_resume_the_originating_request(
         assert!(tokio::time::timeout(Duration::from_millis(1), &mut wait)
             .await
             .is_err());
-        let pending = grapt_form::global_catalog::pending_global_forms(app.lock_inbox().store())?;
+        let pending = app
+            .inbox_gateway()
+            .exclusive(|inbox| grapt_form::global_catalog::pending_global_forms(inbox.store()))
+            .await??;
         assert_eq!(pending.len(), 1);
         let id = pending[0].id.clone();
         let info = get(app.as_ref().clone(), id.clone(), query.clone())
@@ -227,7 +230,10 @@ async fn a_framing_call_reaches_the_durable_form_event_and_its_absence_is_absent
         assert!(tokio::time::timeout(Duration::from_millis(1), &mut wait)
             .await
             .is_err());
-        let pending = grapt_form::global_catalog::pending_global_forms(app.lock_inbox().store())?;
+        let pending = app
+            .inbox_gateway()
+            .exclusive(|inbox| grapt_form::global_catalog::pending_global_forms(inbox.store()))
+            .await??;
         let record = pending.last().ok_or("no pending form")?;
         assert_eq!(
             record.binding.call, dispatch,
@@ -236,12 +242,18 @@ async fn a_framing_call_reaches_the_durable_form_event_and_its_absence_is_absent
         // OWNERSHIP IS UNCHANGED, and that is asserted here rather than assumed:
         // the form still declares the literal global session and is still owned
         // by its elicitation, dispatch or no dispatch.
-        let raw = app.lock_inbox().store().connection().query_row(
-            "SELECT data FROM event WHERE aggregate_family='form' AND aggregate_id=?1
-             AND type='form.created.2' ORDER BY seq LIMIT 1",
-            [record.id.as_str()],
-            |row| row.get::<_, String>(0),
-        )?;
+        let form = record.id.clone();
+        let raw = app
+            .inbox_gateway()
+            .exclusive(move |inbox| {
+                inbox.store().connection().query_row(
+                    "SELECT data FROM event WHERE aggregate_family='form' AND aggregate_id=?1
+                     AND type='form.created.2' ORDER BY seq LIMIT 1",
+                    [form.as_str()],
+                    |row| row.get::<_, String>(0),
+                )
+            })
+            .await??;
         let data: serde_json::Value = serde_json::from_str(&raw)?;
         assert_eq!(data["form"]["sessionID"], "global");
         assert_eq!(
@@ -300,28 +312,39 @@ async fn startup_form_list_and_lookup_preserve_the_same_reply_guard_input() -> T
         "metadata":{"kind":"mcp-url-elicitation","server":"consent","startup":true,
             "message":url.message(),"url":url.url(),"host":url.host(),
             "elicitationId":url.id().as_str()},"fields":url.fields()});
-    app.lock_inbox()
-        .store_mut()
-        .elect_writer(&grapt_store::AggregateId::Form(id.clone()))?;
+    let aggregate = grapt_store::AggregateId::Form(id.clone());
+    app.inbox_gateway()
+        .exclusive(move |inbox| inbox.store_mut().elect_writer(&aggregate))
+        .await??;
     let event = app.mint_event()?;
-    FormService::create_global_on(
-        app.lock_inbox().store_mut(),
-        &event,
-        &id,
-        &binding,
-        &info,
-        app.clock.now().as_millis(),
-    )?;
+    let (form, created_ms) = (id.clone(), app.clock.now().as_millis());
+    app.inbox_gateway()
+        .exclusive(move |inbox| {
+            FormService::create_global_on(
+                inbox.store_mut(),
+                &event,
+                &form,
+                &binding,
+                &info,
+                created_ms,
+            )
+        })
+        .await??;
     for suspended in [false, true] {
         if suspended {
             let event = app.mint_event()?;
-            FormService::suspend_on(
-                app.lock_inbox().store_mut(),
-                &event,
-                &id,
-                FormSuspensionReason::Shutdown,
-                app.clock.now().as_millis(),
-            )?;
+            let (form, suspended_ms) = (id.clone(), app.clock.now().as_millis());
+            app.inbox_gateway()
+                .exclusive(move |inbox| {
+                    FormService::suspend_on(
+                        inbox.store_mut(),
+                        &event,
+                        &form,
+                        FormSuspensionReason::Shutdown,
+                        suspended_ms,
+                    )
+                })
+                .await??;
         }
         let listed = crate::dogfood::form_catalog::list(app.as_ref().clone(), query.clone())
             .await

@@ -82,9 +82,7 @@ async fn bind_owner(
     );
     bind(application, session, ordinal).await?;
     assert!(
-        application
-            .lock_inbox()
-            .native_mail_wakes_available(session)?,
+        wakes_available(application, session)?,
         "current authenticated session lost native owner capacity at binding {ordinal}"
     );
     Ok(())
@@ -123,9 +121,7 @@ async fn superseded_sessions_release_native_owner_capacity_for_65_bindings() -> 
         let session = create(&application, &root).await?;
         bind_owner(&application, &session, ordinal).await?;
         assert!(
-            !application
-                .lock_inbox()
-                .native_mail_wakes_available(&previous)?,
+            !wakes_available(&application, &previous)?,
             "superseded session retained delivery authority"
         );
         previous = session;

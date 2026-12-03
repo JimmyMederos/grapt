@@ -10,12 +10,15 @@ async fn cr_mixed_v1_v2_descriptors_rebuild_after_restart() -> Result<(), String
     commit_selection_with_policy(&fixture, &selected, first, "scc-recent-step-v1")?;
     drop(continuation);
     fixture.close();
-    let continuation = fixture.reopen(fixture.input.clone())?;
-    fixture.inbox = Some(continuation.test_inbox()?.clone());
-    fixture.artifacts = Some(continuation.artifacts.clone());
+    // Reopen with the fixture sharing the reopened store and artifacts.
+    let store = EventStore::open(&fixture.database, "d2a-continuation")
+        .map_err(|error| error.to_string())?;
+    fixture.inbox = Some(FixtureGateway::start(store)?);
+    fixture.artifacts = Some(Arc::new(open_artifacts(&fixture.artifact_root)?));
+    let continuation = fixture.continuation(fixture.input.clone())?;
     assert!(continuation.request_input("use the tool", false).is_ok());
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(fixture.inbox()?.clone()),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(100))),
@@ -84,9 +87,9 @@ async fn cr_mixed_v1_v2_descriptors_rebuild_after_restart() -> Result<(), String
         before
     );
     let old_call = ToolCallId::new("call_d2a_read").ok_or("old call")?;
-    let recovered: serde_json::Value = serde_json::from_slice(&super::history(
-        reopened.test_inbox()?,
-        reopened.artifacts.as_ref(),
+    let recovered: serde_json::Value = serde_json::from_slice(&writer_history(
+        reopened.test_gateway(),
+        &reopened.artifacts,
         &reopened.session,
         Some(&old_call),
         None,
@@ -134,7 +137,7 @@ async fn hr_c01_large_output_selection_includes_later_instruction_and_recoverabl
     let prompt = "Supersede RED with BLUE. Invoice effect UNKNOWN; do not repeat it.";
     promote_test_input(fixture.inbox()?, &fixture.session, &next, prompt)?;
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(fixture.inbox()?.clone()),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(100))),
@@ -206,7 +209,7 @@ async fn scc_post_compaction_tool_history_survives_new_input_and_restart() -> Re
         let mut fixture = Fixture::new(outcome)?;
         fixture.record_exchange().await?;
         let mut owner = DurableAttemptOwner::elect_owned(
-            grapt_inbox::InboxGateway::shared(fixture.inbox()?.clone()),
+            fixture.inbox()?.clone(),
             open_artifacts(&fixture.artifact_root)?,
             Arc::new(FixedClock),
             Arc::new(CountingIds(AtomicU64::new(100))),
@@ -369,7 +372,7 @@ async fn scc_review_retained_older_tool_exchange_survives_budget_cut() -> Result
         .map_err(|e: grapt_types::IdError| e.to_string())?;
     promote_test_input(fixture.inbox()?, &fixture.session, &next, "continue work")?;
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(fixture.inbox()?.clone()),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(100))),
@@ -450,7 +453,7 @@ async fn scc_summary_selection_keeps_tool_pairs_and_requires_removable_history(
     assert!(settled.text.contains("fixture output"));
     assert!(settled.text.contains("fixture.txt"));
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(fixture.inbox()?.clone()),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(100))),
@@ -561,23 +564,26 @@ pub(super) fn commit_selection_with_policy(
     })
     .map_err(|e| format!("{e:?}"))?;
     {
-        let mut inbox = lock(fixture.inbox()?);
         let aggregate = AggregateId::Session(fixture.session.clone());
-        let held = inbox.store().held_writers();
-        let tx = inbox
-            .store_mut()
-            .governed_transaction()
+        let event = event.parse::<EventId>().map_err(|e| e.to_string())?;
+        fixture.on_writer(move |inbox| {
+            let held = inbox.store().held_writers();
+            let tx = inbox
+                .store_mut()
+                .governed_transaction()
+                .map_err(|e| e.to_string())?;
+            grapt_store::compaction::record(
+                &tx,
+                &event,
+                held.token(&aggregate).map_err(|e| e.to_string())?,
+                1_788_220_800_010,
+                grapt_store::compaction::CompactionAttempt::Settled(&descriptor),
+                &mut [],
+            )
             .map_err(|e| e.to_string())?;
-        grapt_store::compaction::record(
-            &tx,
-            &event.parse::<EventId>().map_err(|e| e.to_string())?,
-            held.token(&aggregate).map_err(|e| e.to_string())?,
-            1_788_220_800_010,
-            grapt_store::compaction::CompactionAttempt::Settled(&descriptor),
-            &mut [],
-        )
-        .map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?.discard();
+            tx.commit().map_err(|e| e.to_string())?.discard();
+            Ok::<_, String>(())
+        })??;
     }
     Ok(())
 }

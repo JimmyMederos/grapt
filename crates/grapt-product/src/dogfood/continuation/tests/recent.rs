@@ -137,6 +137,17 @@ pub(super) fn anchor_descriptor(
     .map_err(|error| format!("anchor descriptor: {error:?}"))
 }
 
+/// Run `work` on the fixture's writer with its artifacts and Session.
+pub(super) fn on_fixture<R: Send + 'static>(
+    fixture: &Fixture,
+    work: impl FnOnce(&grapt_inbox::LentInbox<'_>, &FilesystemArtifactStore, &SessionId) -> R
+        + Send
+        + 'static,
+) -> Result<R, String> {
+    let (artifacts, session) = (Arc::clone(fixture.artifacts()?), fixture.session.clone());
+    fixture.on_writer(move |inbox| work(inbox, &artifacts, &session))
+}
+
 /// Commits the descriptor through the store's own one-append door, exactly
 /// the way a settled compaction lands.
 pub(super) fn commit_descriptor(
@@ -147,24 +158,26 @@ pub(super) fn commit_descriptor(
     let id: EventId = event
         .parse()
         .map_err(|error: grapt_types::IdError| error.to_string())?;
-    let mut inbox = lock(fixture.inbox()?);
     let aggregate = grapt_store::AggregateId::Session(fixture.session.clone());
-    let held = inbox.store().held_writers();
-    let tx = inbox
-        .store_mut()
-        .governed_transaction()
+    let descriptor = descriptor.clone();
+    fixture.on_writer(move |inbox| {
+        let held = inbox.store().held_writers();
+        let tx = inbox
+            .store_mut()
+            .governed_transaction()
+            .map_err(|error| error.to_string())?;
+        grapt_store::compaction::record(
+            &tx,
+            &id,
+            held.token(&aggregate).map_err(|error| error.to_string())?,
+            1_788_220_800_001,
+            grapt_store::compaction::CompactionAttempt::Settled(&descriptor),
+            &mut [],
+        )
         .map_err(|error| error.to_string())?;
-    grapt_store::compaction::record(
-        &tx,
-        &id,
-        held.token(&aggregate).map_err(|error| error.to_string())?,
-        1_788_220_800_001,
-        grapt_store::compaction::CompactionAttempt::Settled(descriptor),
-        &mut [],
-    )
-    .map_err(|error| error.to_string())?;
-    tx.commit().map_err(|error| error.to_string())?.discard();
-    Ok(())
+        tx.commit().map_err(|error| error.to_string())?.discard();
+        Ok(())
+    })?
 }
 
 #[tokio::test]
@@ -184,8 +197,9 @@ async fn pending_call_serializes_to_its_call_line_only() -> Result<(), String> {
         let conn = raw_conn(&fixture)?;
         max_session_seq(&conn, &fixture.session)?
     };
-    let inbox = lock(fixture.inbox()?);
-    let recent = prepare_recent(&inbox, fixture.artifacts()?, &fixture.session, head)?;
+    let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, head)
+    })??;
     assert_eq!(
         recent.as_str().as_deref(),
         Some("[User]: use the tool\n\n[Assistant tool call]: read({\"path\":\"fixture.txt\"})"),
@@ -211,8 +225,9 @@ async fn completed_exchange_serializes_call_and_result_lines() -> Result<(), Str
         let conn = raw_conn(&fixture)?;
         max_session_seq(&conn, &fixture.session)?
     };
-    let inbox = lock(fixture.inbox()?);
-    let recent = prepare_recent(&inbox, fixture.artifacts()?, &fixture.session, head)?;
+    let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, head)
+    })??;
     assert_eq!(
         recent.as_str().as_deref(),
         Some(
@@ -233,10 +248,11 @@ async fn missing_artifact_refuses_the_projection() -> Result<(), String> {
         let conn = raw_conn(&fixture)?;
         max_session_seq(&conn, &fixture.session)?
     };
-    let inbox = lock(fixture.inbox()?);
-    let error = prepare_recent(&inbox, fixture.artifacts()?, &fixture.session, head)
-        .err()
-        .ok_or_else(|| "the projection published despite missing artifacts".to_owned())?;
+    let error = on_fixture(&fixture, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, head)
+    })?
+    .err()
+    .ok_or_else(|| "the projection published despite missing artifacts".to_owned())?;
     assert!(
         error.contains("artifact"),
         "the refusal lost its typed artifact evidence: {error}"
@@ -256,10 +272,11 @@ fn negative_sequence_promoted_row_refuses_the_window() -> Result<(), String> {
         )
         .map_err(|error| error.to_string())?;
     }
-    let inbox = lock(fixture.inbox()?);
-    let error = prepare_recent(&inbox, fixture.artifacts()?, &fixture.session, 0)
-        .err()
-        .ok_or_else(|| "a negative promoted sequence projected instead of refusing".to_owned())?;
+    let error = on_fixture(&fixture, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, 0)
+    })?
+    .err()
+    .ok_or_else(|| "a negative promoted sequence projected instead of refusing".to_owned())?;
     assert!(
         error.contains("negative"),
         "the refusal lost its negative-sequence evidence: {error}"
@@ -271,29 +288,27 @@ fn negative_sequence_promoted_row_refuses_the_window() -> Result<(), String> {
 fn over_bound_promoted_rows_refuse_the_window() -> Result<(), String> {
     let fixture = Fixture::new("srp-promoted-bound")?;
     {
-        let inbox = lock(fixture.inbox()?);
-        let seed = inbox
-            .store()
-            .fixture_rows()
-            .map_err(|error| error.to_string())?;
-        for seq in 1..=MAX_RECENT_WINDOW_ROWS as i64 + 1 {
-            seed.user_session_message(
-                &format!("msg_srp_bound_{seq}"),
-                fixture.session.as_str(),
-                "over bound",
-                seq,
-            )
-            .map_err(|error| error.to_string())?;
-        }
-        seed.commit().map_err(|error| error.to_string())?;
+        on_fixture(&fixture, move |inbox, _, session| -> Result<(), String> {
+            let seed = inbox
+                .store()
+                .fixture_rows()
+                .map_err(|error| error.to_string())?;
+            for seq in 1..=MAX_RECENT_WINDOW_ROWS as i64 + 1 {
+                seed.user_session_message(
+                    &format!("msg_srp_bound_{seq}"),
+                    session.as_str(),
+                    "over bound",
+                    seq,
+                )
+                .map_err(|error| error.to_string())?;
+            }
+            seed.commit().map_err(|error| error.to_string())?;
+            Ok(())
+        })??;
     }
-    let inbox = lock(fixture.inbox()?);
-    let error = prepare_recent(
-        &inbox,
-        fixture.artifacts()?,
-        &fixture.session,
-        MAX_RECENT_WINDOW_ROWS as u64 + 1,
-    )
+    let error = on_fixture(&fixture, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, MAX_RECENT_WINDOW_ROWS as u64 + 1)
+    })?
     .err()
     .ok_or_else(|| "an over-bound promoted window projected instead of refusing".to_owned())?;
     assert!(
@@ -322,10 +337,11 @@ async fn duplicate_terminal_refuses_the_window() -> Result<(), String> {
             i64::try_from(head + 1).map_err(|_| "fixture head exceeds SQLite range".to_owned())?,
         )?;
     }
-    let inbox = lock(fixture.inbox()?);
-    let error = prepare_recent(&inbox, fixture.artifacts()?, &fixture.session, head + 1)
-        .err()
-        .ok_or_else(|| "a duplicate terminal projected instead of refusing".to_owned())?;
+    let error = on_fixture(&fixture, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, head + 1)
+    })?
+    .err()
+    .ok_or_else(|| "a duplicate terminal projected instead of refusing".to_owned())?;
     assert!(
         error.contains("more than one durable terminal"),
         "the refusal lost its duplicate-terminal evidence: {error}"
@@ -352,10 +368,11 @@ async fn orphan_terminal_refuses_the_window() -> Result<(), String> {
             i64::try_from(head + 1).map_err(|_| "fixture head exceeds SQLite range".to_owned())?,
         )?;
     }
-    let inbox = lock(fixture.inbox()?);
-    let error = prepare_recent(&inbox, fixture.artifacts()?, &fixture.session, head + 1)
-        .err()
-        .ok_or_else(|| "an orphan terminal projected instead of refusing".to_owned())?;
+    let error = on_fixture(&fixture, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, head + 1)
+    })?
+    .err()
+    .ok_or_else(|| "an orphan terminal projected instead of refusing".to_owned())?;
     assert!(
         error.contains("has no recorded call in the recent window"),
         "the refusal lost its orphan-terminal evidence: {error}"
@@ -417,10 +434,11 @@ fn contradictory_session_identity_refuses_the_chain() -> Result<(), String> {
         )
         .map_err(|error| error.to_string())?;
     }
-    let inbox = lock(fixture.inbox()?);
-    let error = recent_chain(&inbox, fixture.artifacts()?, &fixture.session)
-        .err()
-        .ok_or_else(|| "a contradictory descriptor chained instead of refusing".to_owned())?;
+    let error = on_fixture(&fixture, move |inbox, artifacts, session| {
+        recent_chain(inbox, artifacts, session)
+    })?
+    .err()
+    .ok_or_else(|| "a contradictory descriptor chained instead of refusing".to_owned())?;
     assert!(
         error.contains("names another Session"),
         "the refusal lost its identity-contradiction evidence: {error}"
@@ -450,10 +468,11 @@ fn over_bound_selection_refuses_the_chain() -> Result<(), String> {
     })
     .map_err(|error| format!("oversize descriptor: {error:?}"))?;
     commit_descriptor(&fixture, "evt_srp_oversize", &descriptor)?;
-    let inbox = lock(fixture.inbox()?);
-    let error = recent_chain(&inbox, fixture.artifacts()?, &fixture.session)
-        .err()
-        .ok_or_else(|| "an over-bound selection chained instead of refusing".to_owned())?;
+    let error = on_fixture(&fixture, move |inbox, artifacts, session| {
+        recent_chain(inbox, artifacts, session)
+    })?
+    .err()
+    .ok_or_else(|| "an over-bound selection chained instead of refusing".to_owned())?;
     assert!(
         error.contains("retained selection exceeds its artifact bound"),
         "the refusal lost its selection-bound evidence: {error}"
@@ -778,12 +797,11 @@ fn context_budget_is_charged_from_lengths_before_any_fetch() -> Result<(), Strin
         )
         .map_err(|error| error.to_string())?;
     }
-    let inbox = lock(single.inbox()?);
-    let error = prepare_recent(&inbox, single.artifacts()?, &single.session, 0)
-        .err()
-        .ok_or_else(|| {
-            "an over-bound single promoted row projected instead of refusing".to_owned()
-        })?;
+    let error = on_fixture(&single, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, 0)
+    })?
+    .err()
+    .ok_or_else(|| "an over-bound single promoted row projected instead of refusing".to_owned())?;
     assert!(
         error.contains("request context bound"),
         "the single-row refusal lost its context-bound evidence: {error}"
@@ -791,27 +809,33 @@ fn context_budget_is_charged_from_lengths_before_any_fetch() -> Result<(), Strin
 
     let cumulative = Fixture::new("srp-f01-cumulative")?;
     {
-        let inbox = lock(cumulative.inbox()?);
-        let seed = inbox
-            .store()
-            .fixture_rows()
-            .map_err(|error| error.to_string())?;
-        for seq in 0..400i64 {
-            seed.user_session_message(
-                &format!("msg_srp_f01_row_{seq}"),
-                cumulative.session.as_str(),
-                &"a".repeat(25_000),
-                seq,
-            )
-            .map_err(|error| error.to_string())?;
-        }
-        seed.commit().map_err(|error| error.to_string())?;
+        on_fixture(
+            &cumulative,
+            move |inbox, _, session| -> Result<(), String> {
+                let seed = inbox
+                    .store()
+                    .fixture_rows()
+                    .map_err(|error| error.to_string())?;
+                for seq in 0..400i64 {
+                    seed.user_session_message(
+                        &format!("msg_srp_f01_row_{seq}"),
+                        session.as_str(),
+                        &"a".repeat(25_000),
+                        seq,
+                    )
+                    .map_err(|error| error.to_string())?;
+                }
+                seed.commit().map_err(|error| error.to_string())?;
+                Ok(())
+            },
+        )??;
     }
     // SC-REL-10: the whole window breaches the wall, so the read starts at
     // the earliest user input that fits and publishes the same final entry.
-    let inbox = lock(cumulative.inbox()?);
-    let recent = prepare_recent(&inbox, cumulative.artifacts()?, &cumulative.session, 399)
-        .map_err(|error| format!("an over-bound cumulative window refused: {error}"))?;
+    let recent = on_fixture(&cumulative, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, 399)
+    })?
+    .map_err(|error| format!("an over-bound cumulative window refused: {error}"))?;
     assert_eq!(
         recent.as_str().as_deref(),
         Some(format!("[User]: {}", "a".repeat(25_000)).as_str()),
@@ -820,25 +844,28 @@ fn context_budget_is_charged_from_lengths_before_any_fetch() -> Result<(), Strin
 
     let fitting = Fixture::new("srp-f01-fitting")?;
     {
-        let inbox = lock(fitting.inbox()?);
-        let seed = inbox
-            .store()
-            .fixture_rows()
-            .map_err(|error| error.to_string())?;
-        for seq in 0..10i64 {
-            seed.user_session_message(
-                &format!("msg_srp_f01_fit_{seq}"),
-                fitting.session.as_str(),
-                &"a".repeat(25_000),
-                seq,
-            )
-            .map_err(|error| error.to_string())?;
-        }
-        seed.commit().map_err(|error| error.to_string())?;
+        on_fixture(&fitting, move |inbox, _, session| -> Result<(), String> {
+            let seed = inbox
+                .store()
+                .fixture_rows()
+                .map_err(|error| error.to_string())?;
+            for seq in 0..10i64 {
+                seed.user_session_message(
+                    &format!("msg_srp_f01_fit_{seq}"),
+                    session.as_str(),
+                    &"a".repeat(25_000),
+                    seq,
+                )
+                .map_err(|error| error.to_string())?;
+            }
+            seed.commit().map_err(|error| error.to_string())?;
+            Ok(())
+        })??;
     }
-    let inbox = lock(fitting.inbox()?);
-    let recent = prepare_recent(&inbox, fitting.artifacts()?, &fitting.session, 9)
-        .map_err(|error| format!("a wall-fitting window refused: {error}"))?;
+    let recent = on_fixture(&fitting, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, 9)
+    })?
+    .map_err(|error| format!("a wall-fitting window refused: {error}"))?;
     assert_eq!(
         recent.as_str().as_deref(),
         Some(format!("[User]: {}", "a".repeat(25_000)).as_str()),
@@ -860,26 +887,29 @@ fn a_promoted_input_crossing_of_the_request_bound_projects() -> Result<(), Strin
     let inputs = INPUTS;
     let crossing = Fixture::new("srp-crossing")?;
     {
-        let inbox = lock(crossing.inbox()?);
-        let seed = inbox
-            .store()
-            .fixture_rows()
-            .map_err(|error| error.to_string())?;
-        for seq in 0..inputs {
-            seed.user_session_message(
-                &format!("msg_srp_crossing_{seq}"),
-                crossing.session.as_str(),
-                &format!("{seq:02} {}", "a".repeat(INPUT_BYTES - 3)),
-                i64::try_from(seq).map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())?;
-        }
-        seed.commit().map_err(|error| error.to_string())?;
+        on_fixture(&crossing, move |inbox, _, session| -> Result<(), String> {
+            let seed = inbox
+                .store()
+                .fixture_rows()
+                .map_err(|error| error.to_string())?;
+            for seq in 0..inputs {
+                seed.user_session_message(
+                    &format!("msg_srp_crossing_{seq}"),
+                    session.as_str(),
+                    &format!("{seq:02} {}", "a".repeat(INPUT_BYTES - 3)),
+                    i64::try_from(seq).map_err(|error| error.to_string())?,
+                )
+                .map_err(|error| error.to_string())?;
+            }
+            seed.commit().map_err(|error| error.to_string())?;
+            Ok(())
+        })??;
     }
     let head = u64::try_from(inputs - 1).map_err(|error| error.to_string())?;
-    let inbox = lock(crossing.inbox()?);
-    let recent = prepare_recent(&inbox, crossing.artifacts()?, &crossing.session, head)
-        .map_err(|error| format!("the promoted-input crossing refused: {error}"))?;
+    let recent = on_fixture(&crossing, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, head)
+    })?
+    .map_err(|error| format!("the promoted-input crossing refused: {error}"))?;
     assert_eq!(
         recent.as_str().as_deref(),
         Some(format!("[User]: {:02} {}", inputs - 1, "a".repeat(INPUT_BYTES - 3)).as_str()),
@@ -905,10 +935,11 @@ fn db_controlled_identity_text_refuses_its_read_bound() -> Result<(), String> {
         )
         .map_err(|error| error.to_string())?;
     }
-    let inbox = lock(over_id.inbox()?);
-    let error = prepare_recent(&inbox, over_id.artifacts()?, &over_id.session, 0)
-        .err()
-        .ok_or_else(|| "an oversized promoted identity projected instead of refusing".to_owned())?;
+    let error = on_fixture(&over_id, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, 0)
+    })?
+    .err()
+    .ok_or_else(|| "an oversized promoted identity projected instead of refusing".to_owned())?;
     assert!(
         error.contains("recent promoted message identity exceeds its 256-byte read bound"),
         "the oversized identity refusal lost its read-bound evidence: {error}"
@@ -930,10 +961,11 @@ fn db_controlled_identity_text_refuses_its_read_bound() -> Result<(), String> {
         )
         .map_err(|error| error.to_string())?;
     }
-    let inbox = lock(over_event.inbox()?);
-    let error = recent_chain(&inbox, over_event.artifacts()?, &over_event.session)
-        .err()
-        .ok_or_else(|| "an oversized compaction identity walked instead of refusing".to_owned())?;
+    let error = on_fixture(&over_event, move |inbox, artifacts, session| {
+        recent_chain(inbox, artifacts, session)
+    })?
+    .err()
+    .ok_or_else(|| "an oversized compaction identity walked instead of refusing".to_owned())?;
     assert!(
         error.contains("recent compaction event identity exceeds its 256-byte read bound"),
         "the oversized event identity refusal lost its read-bound evidence: {error}"

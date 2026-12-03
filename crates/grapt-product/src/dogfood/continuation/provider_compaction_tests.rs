@@ -67,27 +67,28 @@ fn commit_provider(
         next_request: NextRequestRef::new(StepNumber::new(2).ok_or("step")?, selection),
     })
     .map_err(|e| format!("{e:?}"))?;
-    let mut inbox = lock(fixture.inbox()?);
     let aggregate = AggregateId::Session(fixture.session.clone());
-    let held = inbox.store().held_writers();
     let event = format!("evt_{}", compaction_name.replace('-', "_"))
         .parse::<EventId>()
         .map_err(|e| e.to_string())?;
-    let tx = inbox
-        .store_mut()
-        .governed_transaction()
+    fixture.on_writer(move |inbox| {
+        let held = inbox.store().held_writers();
+        let tx = inbox
+            .store_mut()
+            .governed_transaction()
+            .map_err(|e| e.to_string())?;
+        grapt_store::compaction::record(
+            &tx,
+            &event,
+            held.token(&aggregate).map_err(|e| e.to_string())?,
+            1_788_220_800_010,
+            grapt_store::compaction::CompactionAttempt::Settled(&descriptor),
+            &mut [],
+        )
         .map_err(|e| e.to_string())?;
-    grapt_store::compaction::record(
-        &tx,
-        &event,
-        held.token(&aggregate).map_err(|e| e.to_string())?,
-        1_788_220_800_010,
-        grapt_store::compaction::CompactionAttempt::Settled(&descriptor),
-        &mut [],
-    )
-    .map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())?.discard();
-    Ok(())
+        tx.commit().map_err(|e| e.to_string())?.discard();
+        Ok(())
+    })?
 }
 
 /// Commit one more Step of `fixture`'s turn: an assistant text of `text`.
@@ -99,7 +100,7 @@ async fn record_text_step(
     text: &str,
 ) -> Result<(), String> {
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(fixture.inbox()?.clone()),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(ids))),
@@ -244,11 +245,12 @@ async fn sc_another_binding_or_a_corrupt_item_recovers_from_durable_history() ->
 async fn sc_provider_compaction_notice_states_the_fact_and_counts() -> Result<(), String> {
     let mut fixture = Fixture::new("sc-provider-notice")?;
     compacted(&mut fixture, &items(ProtocolFamily::ChatGptCodex)?).await?;
-    let inbox = lock(fixture.inbox()?);
-    let (_, _, descriptor) =
-        grapt_store::compaction::latest_descriptor(inbox.store().connection(), &fixture.session)
+    let session = fixture.session.clone();
+    let (_, _, descriptor) = fixture.on_writer(move |inbox| {
+        grapt_store::compaction::latest_descriptor(inbox.store().connection(), &session)
             .map_err(|e| e.to_string())?
-            .ok_or("descriptor")?;
+            .ok_or_else(|| "descriptor".to_owned())
+    })??;
     let notice = provider_compaction_notice(fixture.artifacts()?, &descriptor)?;
     assert!(
         notice.starts_with("[Compacted by the provider: 1 opaque item(s)"),
@@ -359,12 +361,7 @@ async fn sc_own_summary_never_reads_the_provider_summary_as_text() -> Result<(),
         compacted(&mut fixture, &text).await?;
         let continuation = fixture.continuation(fixture.input.clone())?;
         record_text_step(&fixture, 2, 100, &"Observed work. ".repeat(1000)).await?;
-        let head = {
-            let inbox = lock(fixture.inbox()?);
-            grapt_store::compaction::latest_descriptor(inbox.store().connection(), &fixture.session)
-                .map_err(|e| e.to_string())?
-                .map(|(_, seq, _)| seq.value())
-        };
+        let head = latest_seq(&fixture)?;
         let id = grapt_types::CompactionId::new("sc-own-summary").ok_or("compaction")?;
         let selected = continuation.prepare_summary("use the tool", &id, 128_000)?;
         assert!(
@@ -378,16 +375,20 @@ async fn sc_own_summary_never_reads_the_provider_summary_as_text() -> Result<(),
                 "{label}: the provider summary was read as client text"
             );
         }
-        let inbox = lock(fixture.inbox()?);
-        let after = grapt_store::compaction::latest_descriptor(
-            inbox.store().connection(),
-            &fixture.session,
-        )
-        .map_err(|e| e.to_string())?
-        .map(|(_, seq, _)| seq.value());
+        let after = latest_seq(&fixture)?;
         assert_eq!(after, head, "{label}: preparing a summary committed one");
     }
     Ok(())
+}
+
+/// The sequence of `fixture`'s latest committed descriptor, read on its writer.
+fn latest_seq(fixture: &Fixture) -> Result<Option<u64>, String> {
+    let session = fixture.session.clone();
+    fixture.on_writer(move |inbox| {
+        grapt_store::compaction::latest_descriptor(inbox.store().connection(), &session)
+            .map_err(|e| e.to_string())
+            .map(|latest| latest.map(|(_, seq, _)| seq.value()))
+    })?
 }
 
 /// Every committed provider item counts against the request's item bound,
@@ -434,9 +435,7 @@ fn restart(fixture: &mut Fixture) -> Result<(), String> {
     store
         .elect_writer(&AggregateId::Session(fixture.session.clone()))
         .map_err(|e| e.to_string())?;
-    fixture.inbox = Some(Arc::new(Mutex::new(
-        Inbox::new(store).map_err(|e| e.to_string())?,
-    )));
+    fixture.inbox = Some(FixtureGateway::start(store)?);
     fixture.artifacts = Some(Arc::new(open_artifacts(&fixture.artifact_root)?));
     Ok(())
 }

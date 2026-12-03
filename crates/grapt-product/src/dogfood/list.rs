@@ -249,12 +249,12 @@ fn degraded_reason(row: &grapt_session::SessionListDegradedRow) -> String {
 }
 
 pub(crate) fn response(
-    application: &ApplicationRead<'_>,
+    application: &ApplicationRead<'_, '_>,
     query: SessionListQueryDto,
 ) -> Result<SessionsResponseDto, SessionListApplicationError> {
     let request = PageRequest::parse(query)?;
     let list = |criteria: &SessionListCriteria| {
-        let mut inbox = application.lock_inbox();
+        let mut inbox = application.inbox();
         grapt_session::SessionListStore::over(inbox.store_mut())
             .list(criteria)
             .map_err(|error| match error {
@@ -277,7 +277,7 @@ pub(crate) fn response(
         for item in page.items() {
             // One session whose metadata cannot be read is left out and
             // named; it never takes the rest of the page with it.
-            let inbox = application.lock_inbox();
+            let inbox = application.inbox();
             let sessions = grapt_session::SessionStore::over(inbox.store());
             match super::list_metadata::row(&sessions, item) {
                 Ok(row) => data.push(row),

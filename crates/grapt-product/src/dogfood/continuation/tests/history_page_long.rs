@@ -6,7 +6,7 @@ fn bind_artifacts(
     fixture: &mut Fixture,
     app: &Arc<crate::dogfood::ServerApplication>,
 ) -> Result<(), String> {
-    fixture.inbox = Some(Arc::clone(&app.inbox));
+    fixture.inbox = Some(FixtureGateway::over(app.inbox_gateway()));
     fixture.artifacts = Some(Arc::new(
         FilesystemArtifactStore::open(
             fixture._scratch.0.join("dogfood-artifacts"),
@@ -21,14 +21,32 @@ fn bind_artifacts(
 fn compact(fixture: &Fixture, ordinal: u32) -> Result<(), String> {
     let id =
         grapt_types::CompactionId::new(format!("history-paging-{ordinal}")).ok_or("compaction")?;
-    let prompt = lock(fixture.inbox()?)
-        .promoted_input(&fixture.session, &fixture.input)
-        .map_err(|error| error.to_string())?
-        .text;
+    let (session, input) = (fixture.session.clone(), fixture.input.clone());
+    let prompt = fixture.on_writer(move |inbox| {
+        inbox
+            .promoted_input(&session, &input)
+            .map(|promoted| promoted.text)
+            .map_err(|error| error.to_string())
+    })??;
     let selected = fixture
         .continuation(fixture.input.clone())?
         .prepare_summary(&prompt, &id, 128_000)?;
     super::super::summary_tests::commit_selection(fixture, &selected, id)
+}
+
+/// One message's public row, read as a single-message lookup is.
+fn message_json(
+    app: &crate::dogfood::ServerApplication,
+    session: &SessionId,
+    message: &MessageId,
+) -> Result<Option<String>, String> {
+    let (session, message) = (session.clone(), message.clone());
+    app.read_blocking(
+        move |read| {
+            crate::dogfood::history::History::from_read(*read).message_json(&session, &message)
+        },
+        std::convert::identity,
+    )
 }
 
 fn traverse(
@@ -72,7 +90,7 @@ async fn more_than_128_inputs_failures_and_notices_page_end_to_end_with_compacti
             .parse()
             .map_err(|error: grapt_types::IdError| error.to_string())?;
         promote_test_input(
-            &app.inbox,
+            &app.inbox_gateway(),
             &fixture.session,
             &input,
             &format!("history input {ordinal}"),
@@ -81,29 +99,29 @@ async fn more_than_128_inputs_failures_and_notices_page_end_to_end_with_compacti
         text_step(&app, &fixture, STEPS + ordinal).await?;
         let execution = grapt_types::ExecutionId::new(format!("exe_history_long_{ordinal}"))
             .ok_or("execution")?;
-        let authorities = grapt_types::DeterministicAuthorities::new(&*app.clock, &*app.ids);
-        {
-            let mut held = lock(&app.inbox);
-            grapt_session::execution::begin(
-                held.store_mut(),
-                &authorities,
-                &fixture.session,
-                &execution,
-            )?;
+        let (clock, minting, session) = (
+            Arc::clone(&app.clock),
+            Arc::clone(&app.ids),
+            fixture.session.clone(),
+        );
+        app.on_writer(move |held| -> Result<(), String> {
+            let authorities = grapt_types::DeterministicAuthorities::new(&*clock, &*minting);
+            grapt_session::execution::begin(held.store_mut(), &authorities, &session, &execution)?;
             grapt_session::execution::settle_failed(
                 held.store_mut(),
                 &authorities,
-                &fixture.session,
+                &session,
                 &execution,
                 grapt_session::execution::Failure::Generic,
             )?;
             grapt_session::notice::record_context_repeated(
                 held.store_mut(),
                 &authorities,
-                &fixture.session,
+                &session,
                 &execution,
             )?;
-        }
+            Ok(())
+        })??;
         if ordinal % 30 == 0 {
             compact(&fixture, ordinal)?;
         }
@@ -140,17 +158,20 @@ async fn more_than_128_inputs_failures_and_notices_page_end_to_end_with_compacti
         descending, ascending,
         "direction or keyset boundaries lost/duplicated public rows"
     );
-    let one = crate::dogfood::history::History::new(&app)
-        .message_json(&fixture.session, &fixture.input)?
+    let one = message_json(&app, &fixture.session, &fixture.input)?
         .ok_or("single-message lookup failed after 128 inputs")?;
     assert!(one.contains("history input 150"));
     let before: MessageId = "msg_history_long_140"
         .parse()
         .map_err(|error: grapt_types::IdError| error.to_string())?;
-    let authorities = grapt_types::DeterministicAuthorities::new(&*app.clock, &*app.ids);
-    {
-        let mut held = lock(&app.inbox);
-        let selected = grapt_session::rewind::select(held.store(), &fixture.session, &before)
+    let (clock, minting, session) = (
+        Arc::clone(&app.clock),
+        Arc::clone(&app.ids),
+        fixture.session.clone(),
+    );
+    app.on_writer(move |held| -> Result<(), String> {
+        let authorities = grapt_types::DeterministicAuthorities::new(&*clock, &*minting);
+        let selected = grapt_session::rewind::select(held.store(), &session, &before)
             .map_err(|error| error.to_string())?;
         grapt_session::rewind::commit(
             held.store_mut(),
@@ -159,7 +180,8 @@ async fn more_than_128_inputs_failures_and_notices_page_end_to_end_with_compacti
             &mut [&mut grapt_inbox::InboxProjector],
         )
         .map_err(|error| error.to_string())?;
-    }
+        Ok(())
+    })??;
     let visible = traverse(&app, &fixture.session, "asc")?;
     assert_eq!(
         visible.iter().filter(|row| row["type"] == "user").count(),
@@ -180,9 +202,7 @@ async fn more_than_128_inputs_failures_and_notices_page_end_to_end_with_compacti
         4
     );
     assert!(
-        crate::dogfood::history::History::new(&app)
-            .message_json(&fixture.session, &fixture.input)?
-            .is_none(),
+        message_json(&app, &fixture.session, &fixture.input)?.is_none(),
         "rewind resurrected a hidden input in single-message lookup"
     );
     Ok(())
@@ -231,7 +251,7 @@ async fn duplicate_sequences_on_the_next_page_boundary_refuse_instead_of_disappe
         .parse()
         .map_err(|error: grapt_types::IdError| error.to_string())?;
     promote_test_input(
-        &app.inbox,
+        &app.inbox_gateway(),
         &fixture.session,
         &input,
         "duplicate coordinates",
@@ -306,24 +326,33 @@ async fn malformed_or_oversized_old_notices_spare_new_pages_and_keep_unknown_dia
     .to_string();
     for bad_data in ["{", oversized.as_str()] {
         let (fixture, app, _driver) = long_session("history-old-notice").await?;
-        let authorities = grapt_types::DeterministicAuthorities::new(&*app.clock, &*app.ids);
         let execution = grapt_types::ExecutionId::new("exe_notice_page").ok_or("execution")?;
-        let (bad, unknown) = {
-            let mut held = lock(&app.inbox);
+        let (clock, minting, session) = (
+            Arc::clone(&app.clock),
+            Arc::clone(&app.ids),
+            fixture.session.clone(),
+        );
+        let (bad, unknown) = app.on_writer(move |held| -> Result<_, String> {
+            let authorities = grapt_types::DeterministicAuthorities::new(&*clock, &*minting);
             let mut record = || {
                 grapt_session::notice::record_context_repeated(
                     held.store_mut(),
                     &authorities,
-                    &fixture.session,
+                    &session,
                     &execution,
                 )
             };
-            (record()?.position.event, record()?.position.event)
-        };
+            Ok((record()?.position.event, record()?.position.event))
+        })??;
         let newest: MessageId = "msg_after_bad_notice"
             .parse()
             .map_err(|error: grapt_types::IdError| error.to_string())?;
-        promote_test_input(&app.inbox, &fixture.session, &newest, "latest valid input")?;
+        promote_test_input(
+            &app.inbox_gateway(),
+            &fixture.session,
+            &newest,
+            "latest valid input",
+        )?;
         let raw =
             rusqlite::Connection::open(&fixture.database).map_err(|error| error.to_string())?;
         for (event, data) in [
@@ -340,10 +369,10 @@ async fn malformed_or_oversized_old_notices_spare_new_pages_and_keep_unknown_dia
         }
         let (latest, _) = page(&app, &fixture.session, json!({"limit":"1"}))?;
         assert_eq!(ids(&latest), vec![newest.as_str()]);
-        let skipped = {
-            let held = lock(&app.inbox);
-            grapt_session::notice::skipped_kinds(held.store().connection(), &fixture.session)?
-        };
+        let session = fixture.session.clone();
+        let skipped = app.on_writer(move |held| {
+            grapt_session::notice::skipped_kinds(held.store().connection(), &session)
+        })??;
         assert_eq!(
             skipped,
             vec![grapt_session::notice::SkippedKind {

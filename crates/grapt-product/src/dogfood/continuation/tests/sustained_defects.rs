@@ -69,7 +69,7 @@ pub(super) async fn step_owner(
     step: u32,
 ) -> Result<DurableAttemptOwner<'static, FilesystemArtifactStore, NoLiveSubscribers>, String> {
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(u64::from(step) * 100_000))),
@@ -128,31 +128,37 @@ pub(super) async fn settled_step(
 }
 
 pub(super) fn head(fixture: &Fixture) -> Result<u64, String> {
-    let head: i64 = lock(fixture.inbox()?)
-        .store()
-        .connection()
-        .query_row(
-            "SELECT MAX(seq) FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1",
-            [fixture.session.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?;
+    let session = fixture.session.clone();
+    let head: i64 = fixture.on_writer(move |inbox| {
+        inbox
+            .store()
+            .connection()
+            .query_row(
+                "SELECT MAX(seq) FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1",
+                [session.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())
+    })??;
     u64::try_from(head).map_err(|e| e.to_string())
 }
 
 fn last_assistant_opened(fixture: &Fixture) -> Result<u64, String> {
-    let cut: i64 = lock(fixture.inbox()?)
-        .store()
-        .connection()
-        .query_row(
-            "SELECT MAX(seq) FROM event
+    let session = fixture.session.clone();
+    let cut: i64 = fixture.on_writer(move |inbox| {
+        inbox
+            .store()
+            .connection()
+            .query_row(
+                "SELECT MAX(seq) FROM event
              WHERE aggregate_family = 'session' AND aggregate_id = ?1
                AND type IN ('session.assistant-message.opened.1',
                             'session.assistant-message.opened.2')",
-            [fixture.session.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?;
+                [session.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())
+    })??;
     u64::try_from(cut).map_err(|e| e.to_string())
 }
 
@@ -196,21 +202,20 @@ fn stage_cut_at_head(fixture: &Fixture, label: &str) -> Result<(), String> {
 /// to a Session the store knows.
 fn seeded(label: &str) -> Result<Fixture, String> {
     let mut fixture = Fixture::new(label)?;
-    let ids = CountingIds(AtomicU64::new(0x7000_0000));
-    let clock = FixedClock;
-    let authorities = DeterministicAuthorities::new(&clock, &ids);
     let seed = grapt_session::SessionSeed::new(
         grapt_types::ProjectId::new("prj_swr_seeded").ok_or("project")?,
         "/work/swr-seeded",
         "swr-seeded",
     )
     .map_err(|e| e.to_string())?;
-    let created = {
-        let mut inbox = lock(fixture.inbox()?);
+    let created = fixture.on_writer(move |inbox| {
+        let ids = CountingIds(AtomicU64::new(0x7000_0000));
+        let clock = FixedClock;
+        let authorities = DeterministicAuthorities::new(&clock, &ids);
         grapt_session::create_session(inbox.store_mut(), &authorities, &seed, &mut [])
-            .map_err(|e| e.to_string())?
-            .session
-    };
+            .map(|created| created.session)
+            .map_err(|e| e.to_string())
+    })??;
     fixture.session = created;
     Ok(fixture)
 }
@@ -218,10 +223,19 @@ fn seeded(label: &str) -> Result<Fixture, String> {
 /// Valid, ordinary session rows the transcript fold does not own: each pair is
 /// one started and one succeeded execution observation.
 fn execution_rows(fixture: &Fixture, pairs: usize, base: u64) -> Result<(), String> {
+    let session = fixture.session.clone();
+    fixture.on_writer(move |inbox| execution_rows_on(inbox, &session, pairs, base))?
+}
+
+fn execution_rows_on(
+    inbox: &mut grapt_inbox::LentInbox<'_>,
+    session: &SessionId,
+    pairs: usize,
+    base: u64,
+) -> Result<(), String> {
     let ids = CountingIds(AtomicU64::new(base));
     let clock = FixedClock;
     let authorities = DeterministicAuthorities::new(&clock, &ids);
-    let mut inbox = lock(fixture.inbox()?);
     if pairs == 0 {
         return Ok(());
     }
@@ -229,15 +243,15 @@ fn execution_rows(fixture: &Fixture, pairs: usize, base: u64) -> Result<(), Stri
     // shape in one governed fixture batch. Revalidating the whole execution
     // prefix for all 25,000 pairs made setup quadratic; compaction is under test.
     let first = ExecutionId::new(format!("exe_swr_{base:x}_0")).ok_or("execution")?;
-    grapt_session::execution::begin(inbox.store_mut(), &authorities, &fixture.session, &first)?;
+    grapt_session::execution::begin(inbox.store_mut(), &authorities, session, &first)?;
     grapt_session::execution::settle(
         inbox.store_mut(),
         &authorities,
-        &fixture.session,
+        session,
         &first,
         grapt_session::execution::Outcome::Succeeded,
     )?;
-    let aggregate = AggregateId::Session(fixture.session.clone());
+    let aggregate = AggregateId::Session(session.clone());
     let writer = inbox
         .store()
         .fencing_token(&aggregate)
@@ -248,7 +262,8 @@ fn execution_rows(fixture: &Fixture, pairs: usize, base: u64) -> Result<(), Stri
         .map_err(|e| e.to_string())?;
     for index in 1..pairs {
         let execution = ExecutionId::new(format!("exe_swr_{base:x}_{index}")).ok_or("execution")?;
-        let data = serde_json::json!({"sessionID": fixture.session.as_str(), "executionID": execution.as_str()});
+        let data =
+            serde_json::json!({"sessionID": session.as_str(), "executionID": execution.as_str()});
         for kind in ["session.execution.started", "session.execution.succeeded"] {
             let event = format!("evt_{}", authorities.mint().as_str())
                 .parse::<EventId>()
@@ -274,7 +289,7 @@ fn execution_rows(fixture: &Fixture, pairs: usize, base: u64) -> Result<(), Stri
     }
     tx.commit().map_err(|e| e.to_string())?.discard();
     let last = ExecutionId::new(format!("exe_swr_{base:x}_{}", pairs - 1)).ok_or("execution")?;
-    let read = grapt_session::execution::read(inbox.store().connection(), &fixture.session, &last)?;
+    let read = grapt_session::execution::read(inbox.store().connection(), session, &last)?;
     assert_eq!(read.len(), 2);
     assert_eq!(
         read[1].outcome,
@@ -294,34 +309,35 @@ pub(super) fn append_malformed_session_event(
         .map_err(|error| error.to_string())?;
     let version = grapt_types::EventVersion::new(version).ok_or("event version")?;
     let aggregate = AggregateId::Session(fixture.session.clone());
-    let mut inbox = lock(fixture.inbox()?);
-    let writer = inbox
-        .store()
-        .fencing_token(&aggregate)
+    fixture.on_writer(move |inbox| {
+        let writer = inbox
+            .store()
+            .fencing_token(&aggregate)
+            .map_err(|error| error.to_string())?;
+        let tx = inbox
+            .store_mut()
+            .governed_transaction()
+            .map_err(|error| error.to_string())?;
+        let appended = EventStore::append_within(
+            &tx,
+            grapt_store::AppendInput {
+                id: &event,
+                aggregate,
+                writer,
+                kind_name: kind,
+                version,
+                created_ms: FixedClock.now().as_millis(),
+                data: &serde_json::json!({}),
+            },
+            &mut [],
+        )
         .map_err(|error| error.to_string())?;
-    let tx = inbox
-        .store_mut()
-        .governed_transaction()
-        .map_err(|error| error.to_string())?;
-    let appended = EventStore::append_within(
-        &tx,
-        grapt_store::AppendInput {
-            id: &event,
-            aggregate,
-            writer,
-            kind_name: kind,
-            version,
-            created_ms: FixedClock.now().as_millis(),
-            data: &serde_json::json!({}),
-        },
-        &mut [],
-    )
-    .map_err(|error| error.to_string())?;
-    if !matches!(appended, grapt_store::Appended::Committed { .. }) {
-        return Err("malformed event fixture repeated its identity".to_owned());
-    }
-    tx.commit().map_err(|error| error.to_string())?.discard();
-    Ok(())
+        if !matches!(appended, grapt_store::Appended::Committed { .. }) {
+            return Err("malformed event fixture repeated its identity".to_owned());
+        }
+        tx.commit().map_err(|error| error.to_string())?.discard();
+        Ok(())
+    })?
 }
 
 async fn usage_step(fixture: &Fixture, step: u32, input: u64) -> Result<PhysicalAttemptId, String> {
@@ -647,9 +663,6 @@ async fn swr_d1_history_lists_with_a_cursor_and_refuses_foreign_calls() -> Resul
     let fixture = Fixture::new("swr-history-list")?;
     fixture.record_exchange().await?;
     settled_step(&fixture, 2, 32, "history-list").await?;
-    let ids = CountingIds(AtomicU64::new(0x7200_0000));
-    let clock = FixedClock;
-    let authorities = DeterministicAuthorities::new(&clock, &ids);
     let other_session = {
         let seed = grapt_session::SessionSeed::new(
             grapt_types::ProjectId::new("prj_swr_history_other").ok_or("project")?,
@@ -657,14 +670,18 @@ async fn swr_d1_history_lists_with_a_cursor_and_refuses_foreign_calls() -> Resul
             "swr-history-other",
         )
         .map_err(|error| error.to_string())?;
-        let mut inbox = lock(fixture.inbox()?);
-        grapt_session::create_session(inbox.store_mut(), &authorities, &seed, &mut [])
-            .map_err(|error| format!("other session creation: {error}"))?
-            .session
+        fixture.on_writer(move |inbox| {
+            let ids = CountingIds(AtomicU64::new(0x7200_0000));
+            let clock = FixedClock;
+            let authorities = DeterministicAuthorities::new(&clock, &ids);
+            grapt_session::create_session(inbox.store_mut(), &authorities, &seed, &mut [])
+                .map(|created| created.session)
+                .map_err(|error| format!("other session creation: {error}"))
+        })??
     };
     let foreign = ToolCallId::new("call_from_another_session").ok_or("call")?;
     let mut other = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(fixture.inbox()?.clone()),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(0x7300_0000))),
@@ -707,9 +724,9 @@ async fn swr_d1_history_lists_with_a_cursor_and_refuses_foreign_calls() -> Resul
         .await
         .map_err(|error| format!("other step terminal: {error}"))?;
     drop(other);
-    let first: serde_json::Value = serde_json::from_slice(&history(
+    let first: serde_json::Value = serde_json::from_slice(&writer_history(
         fixture.inbox()?,
-        fixture.artifacts()?.as_ref(),
+        fixture.artifacts()?,
         &fixture.session,
         None,
         None,
@@ -718,9 +735,9 @@ async fn swr_d1_history_lists_with_a_cursor_and_refuses_foreign_calls() -> Resul
     .map_err(|error| error.to_string())?;
     assert_eq!(first["calls"].as_array().map(Vec::len), Some(32));
     let cursor = first["nextCursor"].as_u64().ok_or("next cursor")?;
-    let second: serde_json::Value = serde_json::from_slice(&history(
+    let second: serde_json::Value = serde_json::from_slice(&writer_history(
         fixture.inbox()?,
-        fixture.artifacts()?.as_ref(),
+        fixture.artifacts()?,
         &fixture.session,
         None,
         Some(cursor),
@@ -729,9 +746,9 @@ async fn swr_d1_history_lists_with_a_cursor_and_refuses_foreign_calls() -> Resul
     .map_err(|error| error.to_string())?;
     assert_eq!(second["calls"].as_array().map(Vec::len), Some(1));
     assert!(second["nextCursor"].is_null());
-    let foreign_visible: serde_json::Value = serde_json::from_slice(&history(
+    let foreign_visible: serde_json::Value = serde_json::from_slice(&writer_history(
         fixture.inbox()?,
-        fixture.artifacts()?.as_ref(),
+        fixture.artifacts()?,
         &other_session,
         Some(&foreign),
         None,
@@ -740,9 +757,9 @@ async fn swr_d1_history_lists_with_a_cursor_and_refuses_foreign_calls() -> Resul
     .map_err(|error| error.to_string())?;
     assert_eq!(foreign_visible["call"], foreign.as_str());
     let continuation = fixture.continuation(fixture.input.clone())?;
-    let refusal = history(
-        continuation.test_inbox()?,
-        continuation.artifacts.as_ref(),
+    let refusal = writer_history(
+        continuation.test_gateway(),
+        &continuation.artifacts,
         &continuation.session,
         Some(&foreign),
         None,
@@ -773,9 +790,9 @@ async fn swr_d4_history_shows_a_corrupt_output_as_unreadable_after_restart() -> 
     std::fs::write(object, b"corrupt output").map_err(|error| error.to_string())?;
     let continuation = fixture.reopen(fixture.input.clone())?;
     let corrupt = ToolCallId::new("call_d2a_read").ok_or("call")?;
-    let listed: serde_json::Value = serde_json::from_slice(&history(
-        continuation.test_inbox()?,
-        continuation.artifacts.as_ref(),
+    let listed: serde_json::Value = serde_json::from_slice(&writer_history(
+        continuation.test_gateway(),
+        &continuation.artifacts,
         &continuation.session,
         None,
         None,
@@ -787,9 +804,9 @@ async fn swr_d4_history_shows_a_corrupt_output_as_unreadable_after_restart() -> 
         listed["calls"][0]["outputBytes"].as_u64(),
         Some(reference.length())
     );
-    let fetched = history(
-        continuation.test_inbox()?,
-        continuation.artifacts.as_ref(),
+    let fetched = writer_history(
+        continuation.test_gateway(),
+        &continuation.artifacts,
         &continuation.session,
         Some(&corrupt),
         None,
@@ -819,9 +836,9 @@ async fn swr_d1_history_list_skips_a_malformed_terminal() -> Result<(), String> 
     if changed != 1 {
         return Err("malformed terminal JSON fixture was not found".to_owned());
     }
-    let listed: serde_json::Value = serde_json::from_slice(&history(
+    let listed: serde_json::Value = serde_json::from_slice(&writer_history(
         fixture.inbox()?,
-        fixture.artifacts()?.as_ref(),
+        fixture.artifacts()?,
         &fixture.session,
         None,
         None,
@@ -841,9 +858,9 @@ async fn swr_d2_history_pages_exact_model_visible_output_on_utf8_boundaries() ->
         .record_exchange_output(true, false, false, READ_TOOL, "read", output.as_bytes())
         .await?;
     let call = ToolCallId::new("call_d2a_read").ok_or("call")?;
-    let first: serde_json::Value = serde_json::from_slice(&history(
+    let first: serde_json::Value = serde_json::from_slice(&writer_history(
         fixture.inbox()?,
-        fixture.artifacts()?.as_ref(),
+        fixture.artifacts()?,
         &fixture.session,
         Some(&call),
         None,
@@ -858,9 +875,9 @@ async fn swr_d2_history_pages_exact_model_visible_output_on_utf8_boundaries() ->
     );
     fixture.close();
     let continuation = fixture.reopen(fixture.input.clone())?;
-    let second: serde_json::Value = serde_json::from_slice(&history(
-        continuation.test_inbox()?,
-        continuation.artifacts.as_ref(),
+    let second: serde_json::Value = serde_json::from_slice(&writer_history(
+        continuation.test_gateway(),
+        &continuation.artifacts,
         &continuation.session,
         Some(&call),
         None,
@@ -869,9 +886,9 @@ async fn swr_d2_history_pages_exact_model_visible_output_on_utf8_boundaries() ->
     .map_err(|error| error.to_string())?;
     assert_eq!(second["content"].as_str(), Some("é-tail"));
     assert!(second["nextOffset"].is_null());
-    assert!(history(
-        continuation.test_inbox()?,
-        continuation.artifacts.as_ref(),
+    assert!(writer_history(
+        continuation.test_gateway(),
+        &continuation.artifacts,
         &continuation.session,
         Some(&call),
         None,

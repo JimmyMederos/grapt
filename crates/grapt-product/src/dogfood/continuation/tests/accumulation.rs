@@ -1,3 +1,4 @@
+use super::super::test_support::on_test_writer;
 use super::*;
 
 async fn owner(
@@ -5,7 +6,7 @@ async fn owner(
     step: u32,
 ) -> Result<DurableAttemptOwner<'static, FilesystemArtifactStore, NoLiveSubscribers>, String> {
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(u64::from(step) * 10_000))),
@@ -191,19 +192,21 @@ async fn completed_effects_do_not_limit_session_lifetime_or_target_history() -> 
                 .iter()
                 .any(|item| matches!(item, CodexInputItem::ToolCall {call,..}
                     if call.as_str() == "call_d2a_read")));
-            let count: i64 = lock(continuation.test_inbox()?)
-                .store()
-                .connection()
-                .query_row(
-                    "SELECT count(*) FROM event WHERE type = 'session.tool.terminal.1'",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(|e| e.to_string())?;
+            let count: i64 = on_test_writer(continuation.test_gateway(), |inbox| {
+                inbox
+                    .store()
+                    .connection()
+                    .query_row(
+                        "SELECT count(*) FROM event WHERE type = 'session.tool.terminal.1'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| e.to_string())
+            })??;
             assert!(count > 128, "must cross the reported lifetime boundary");
             for (target, expected) in [(&old, 64), (&current, 2)] {
-                let projection = tool_projection(
-                    continuation.test_inbox()?,
+                let projection = writer_tool_projection(
+                    continuation.test_gateway(),
                     &continuation.artifacts,
                     &fixture.session,
                     target,
@@ -221,12 +224,11 @@ async fn completed_effects_do_not_limit_session_lifetime_or_target_history() -> 
                     );
                     let child =
                         ToolCallId::new(format!("{}-child-0", target.as_str())).ok_or("child")?;
+                    let session = fixture.session.clone();
                     assert_eq!(
-                        progress::parent(
-                            lock(continuation.test_inbox()?).store(),
-                            &fixture.session,
-                            &child
-                        )?,
+                        on_test_writer(continuation.test_gateway(), move |inbox| {
+                            progress::parent(inbox.store(), &session, &child)
+                        })??,
                         Some(target.clone())
                     );
                 } else {
@@ -268,9 +270,12 @@ async fn pre_compaction_unresolved_effects_still_quarantine_after_restart() -> R
         drop(lost);
         let retained = owner(&fixture, 5).await?;
         drop(retained);
-        let head: i64 = lock(fixture.inbox()?).store().connection().query_row(
+        let session = fixture.session.clone();
+        let head: i64 = fixture.on_writer(move |inbox| {
+            inbox.store().connection().query_row(
             "SELECT MAX(seq) FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1",
-            [fixture.session.as_str()], |row|row.get(0)).map_err(|e|e.to_string())?;
+            [session.as_str()], |row|row.get(0)).map_err(|e|e.to_string())
+        })??;
         let head = u64::try_from(head).map_err(|e| e.to_string())?;
         let id = grapt_types::CompactionId::new("unknown-cut").ok_or("compaction")?;
         // Stage a persisted cut past an unresolved effect through the normal
@@ -300,13 +305,18 @@ async fn pre_compaction_unresolved_effects_still_quarantine_after_restart() -> R
         let input = fixture.input.clone();
         fixture.close();
         let continuation = fixture.reopen(input)?;
-        assert!(super::super::retained::RetainedContext::load(
-            &lock(continuation.test_inbox()?),
-            &continuation.artifacts,
-            &continuation.session,
-            &continuation.input
-        )?
-        .is_some());
+        let (artifacts, session, current) = (
+            Arc::clone(&continuation.artifacts),
+            continuation.session.clone(),
+            continuation.input.clone(),
+        );
+        assert!(on_test_writer(
+            continuation.test_gateway(),
+            move |inbox| {
+                super::super::retained::RetainedContext::load(inbox, &artifacts, &session, &current)
+                    .map(|retained| retained.is_some())
+            }
+        )??);
         let request = continuation.request_input("use the tool", false);
         if unknown {
             // A recorded unknown outcome admits a warned prompt; only a start
@@ -341,9 +351,8 @@ fn requested_calls(items: &[CodexInputItem]) -> Vec<ToolCallId> {
 async fn a_fork_of_a_nested_tool_session_continues_with_only_top_level_calls() -> Result<(), String>
 {
     let mut fixture = Fixture::new("nested-fork")?;
-    let ids = CountingIds(AtomicU64::new(0x7100_0000));
-    let clock = FixedClock;
-    let authorities = grapt_types::DeterministicAuthorities::new(&clock, &ids);
+    // One identity sequence across the creation and the fork.
+    let ids = Arc::new(CountingIds(AtomicU64::new(0x7100_0000)));
     let seed = grapt_session::SessionSeed::new(
         grapt_types::ProjectId::new("prj_nested_fork").ok_or("project")?,
         "/work/nested-fork",
@@ -351,11 +360,19 @@ async fn a_fork_of_a_nested_tool_session_continues_with_only_top_level_calls() -
     )
     .map_err(|e| e.to_string())?;
     fixture.session = {
-        let mut inbox = lock(fixture.inbox()?);
-        let mut listed = grapt_session::SessionListProjector;
-        grapt_session::create_session(inbox.store_mut(), &authorities, &seed, &mut [&mut listed])
-            .map_err(|e| e.to_string())?
-            .session
+        let ids = Arc::clone(&ids);
+        fixture.on_writer(move |inbox| {
+            let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*ids);
+            let mut listed = grapt_session::SessionListProjector;
+            grapt_session::create_session(
+                inbox.store_mut(),
+                &authorities,
+                &seed,
+                &mut [&mut listed],
+            )
+            .map(|created| created.session)
+            .map_err(|e| e.to_string())
+        })??
     };
     fixture.record_exchange().await?;
     let output = file_output(&fixture)?;
@@ -379,32 +396,38 @@ async fn a_fork_of_a_nested_tool_session_continues_with_only_top_level_calls() -
     assert!(parent_calls.contains(&top));
 
     let child = {
-        let mut inbox = lock(fixture.inbox()?);
-        let mut projector = grapt_inbox::InboxProjector;
-        grapt_session::fork_session(
-            inbox.store_mut(),
-            &authorities,
-            &fixture.session,
-            &mut [&mut projector],
-        )
-        .map_err(|e| e.to_string())?
-        .session
+        let (ids, session) = (Arc::clone(&ids), fixture.session.clone());
+        fixture.on_writer(move |inbox| {
+            let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*ids);
+            let mut projector = grapt_inbox::InboxProjector;
+            grapt_session::fork_session(
+                inbox.store_mut(),
+                &authorities,
+                &session,
+                &mut [&mut projector],
+            )
+            .map(|forked| forked.session)
+            .map_err(|e| e.to_string())
+        })??
     };
     let next = "msg_nested_fork_next"
         .parse::<MessageId>()
         .map_err(|e| e.to_string())?;
     promote_test_input(fixture.inbox()?, &child, &next, "continue in the fork")?;
-    let terminals = |inbox: &Arc<Mutex<Inbox>>| -> Result<i64, String> {
-        lock(inbox)
-            .store()
-            .connection()
-            .query_row(
-                "SELECT count(*) FROM event WHERE aggregate_id = ?1
+    let terminals = |gateway: &InboxGateway| -> Result<i64, String> {
+        let child = child.clone();
+        on_test_writer(gateway, move |inbox| {
+            inbox
+                .store()
+                .connection()
+                .query_row(
+                    "SELECT count(*) FROM event WHERE aggregate_id = ?1
                  AND type = 'session.tool.terminal.1'",
-                [child.as_str()],
-                |row| row.get(0),
-            )
-            .map_err(|e| e.to_string())
+                    [child.as_str()],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())
+        })?
     };
     let copied = terminals(fixture.inbox()?)?;
 
@@ -414,8 +437,8 @@ async fn a_fork_of_a_nested_tool_session_continues_with_only_top_level_calls() -
             fixture.session = child.clone();
             fixture.reopen(next.clone())?
         } else {
-            DurableContinuation::from_test_inbox(
-                Arc::clone(fixture.inbox()?),
+            DurableContinuation::new(
+                fixture.inbox()?.clone(),
                 Arc::clone(fixture.artifacts()?),
                 child.clone(),
                 next.clone(),
@@ -444,7 +467,7 @@ async fn a_fork_of_a_nested_tool_session_continues_with_only_top_level_calls() -
             );
         }
         assert_eq!(
-            terminals(continuation.test_inbox()?)?,
+            terminals(continuation.test_gateway())?,
             copied,
             "continuing the fork ran parent work again"
         );

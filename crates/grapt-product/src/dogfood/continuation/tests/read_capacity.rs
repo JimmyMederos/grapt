@@ -8,10 +8,8 @@ use grapt_store::read_pool::{ReadPool, READ_WAIT};
 use std::time::Duration;
 
 fn readers(fixture: &Fixture) -> Result<ReadPool, String> {
-    lock(fixture.inbox()?)
-        .store()
-        .read_pool()
-        .map_err(|error| error.to_string())?
+    fixture
+        .on_writer(|inbox| inbox.store().read_pool().map_err(|error| error.to_string()))??
         .ok_or_else(|| "file reader pool absent".into())
 }
 
@@ -49,7 +47,7 @@ fn read_capacity_terminal_projection_errors_never_become_waits() -> Result<(), S
         "read capacity is busy; retry the request",
     ] {
         let refused = continuation
-            .read_projection(|_| Err::<(), _>(PlanRefusal::from(detail.to_owned())))
+            .read_projection(move |_| Err::<(), _>(PlanRefusal::from(detail.to_owned())))
             .err()
             .ok_or("projection ignored its terminal failure")?;
         assert_eq!(refused.cause, PlanRefusalCause::Terminal);
@@ -146,7 +144,7 @@ fn read_capacity_invalid_instruction_epoch_stays_terminal() -> Result<(), String
         }],
     };
     let refused = continuation
-        .read_projection(|reader| {
+        .read_projection(move |reader| {
             reader
                 .request_with_instructions("inspect", false, &[update.clone(), update])
                 .map_err(|error| PlanRefusal::from(error.to_string()))
@@ -245,15 +243,16 @@ async fn read_capacity_driver_waits_without_an_attempt_then_recovers_same_plan(
     );
     let ids = Arc::new(CountingIds::default());
     let step = StepNumber::new(1).ok_or("step")?;
-    let writer = fixture
-        .inbox()?
-        .lock()
-        .map_err(|_| "inbox lock poisoned")?
-        .store()
-        .fencing_token(&grapt_store::AggregateId::Session(fixture.session.clone()))?;
+    let aggregate = grapt_store::AggregateId::Session(fixture.session.clone());
+    let writer = fixture.on_writer(move |inbox| {
+        inbox
+            .store()
+            .fencing_token(&aggregate)
+            .map_err(|error| error.to_string())
+    })??;
     let mut source = ProviderAttemptSource::new(
         Arc::new(opener),
-        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+        fixture.inbox()?.clone(),
         ids.clone(),
         Arc::new(RuntimeClock),
         fixture.session.clone(),
@@ -326,8 +325,9 @@ fn read_capacity_expired_application_projection_releases_the_blocking_worker() -
                 &fixture._scratch.0, store, &target, crate::dogfood::event_hub()?,
                 crate::dogfood::plugins::PluginRuntime::empty(),
             ).map_err(|error| error.to_string())?;
-            let pool = lock(&app.inbox).store().read_pool()
-                .map_err(|error| error.to_string())?.ok_or("file reader pool absent")?;
+            let pool = app
+                .on_writer(|inbox| inbox.store().read_pool().map_err(|error| error.to_string()))??
+                .ok_or("file reader pool absent")?;
             let held = HeldReaders::new(pool)?;
             // Start the sole blocking worker before asking it to check out a reader.
             tokio::task::spawn_blocking(|| ()).await.map_err(|error| error.to_string())?;

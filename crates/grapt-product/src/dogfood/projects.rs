@@ -43,8 +43,8 @@ impl ServerApplication {
 }
 
 /// Reads whatever inbox `read` holds, inside a read projection.
-fn list(read: &ApplicationRead<'_>) -> Result<ProjectListResponseDto, String> {
-    let rows = SessionListStore::over(read.lock_inbox().store_mut())
+fn list(read: &ApplicationRead<'_, '_>) -> Result<ProjectListResponseDto, String> {
+    let rows = SessionListStore::over(read.inbox().store_mut())
         .recent_projects(MAX_LOCATIONS)
         .map_err(|error| error.to_string())?;
     let provider_catalog = read.app().catalog_snapshot();

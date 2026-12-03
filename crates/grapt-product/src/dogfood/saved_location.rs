@@ -2,8 +2,6 @@
 use std::path::Path;
 
 use grapt_api::u3a::ProjectCurrentLocationQueryDto;
-#[cfg(test)]
-use grapt_runtime::SessionPorts;
 
 use super::{
     locations::{self, ResolvedLocation, MAX_PATH_BYTES},

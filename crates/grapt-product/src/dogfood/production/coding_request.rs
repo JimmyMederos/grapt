@@ -244,75 +244,73 @@ impl ProductPlan {
             ));
         }
         let (history, context, protected_from) = match &self.context {
-            PlanContext::Durable(continuation) => continuation.read_for_plan(|continuation| {
+            PlanContext::Durable(continuation) => {
+                let prompt = self.prompt.clone();
+                let required =
+                    step.value() > self.initial_step.value() && !self.output_continuation.started();
                 let updates = instructions
                     .as_ref()
                     .filter(|_| epochs)
-                    .map_or(&[][..], |instructions| instructions.updates.as_slice());
-                // Legacy signatures were produced with the current-prefix format.
-                // Inspect their adapter provenance before injecting epoch updates.
-                let requested = if native_epoch_candidate {
-                    continuation
-                        .request_with_instructions(
-                            &self.prompt,
-                            step.value() > self.initial_step.value()
-                                && !self.output_continuation.started(),
-                            &[],
-                        )
-                        .and_then(|history| {
-                            if history.0.iter().any(|item| {
-                                matches!(item,
-                                grapt_provider::CodexInputItem::ProviderReplay(replay)
-                                    if replay.requires_legacy_anthropic_prefix())
-                            }) {
-                                epochs = false;
-                                Ok(history)
-                            } else if updates.is_empty() {
-                                Ok(history)
-                            } else {
-                                continuation.request_with_instructions(
-                                    &self.prompt,
-                                    step.value() > self.initial_step.value()
-                                        && !self.output_continuation.started(),
-                                    updates,
-                                )
+                    .map_or_else(Vec::new, |instructions| instructions.updates.clone());
+                let diagnosis = self.admission_diagnosis.clone();
+                let (planned, legacy) = continuation.read_for_plan(move |continuation| {
+                    // Legacy signatures were produced with the current-prefix format.
+                    // Inspect their adapter provenance before injecting epoch updates.
+                    let mut legacy = false;
+                    let requested = if native_epoch_candidate {
+                        continuation
+                            .request_with_instructions(&prompt, required, &[])
+                            .and_then(|history| {
+                                if history.0.iter().any(|item| {
+                                    matches!(item,
+                                    grapt_provider::CodexInputItem::ProviderReplay(replay)
+                                        if replay.requires_legacy_anthropic_prefix())
+                                }) {
+                                    legacy = true;
+                                    Ok(history)
+                                } else if updates.is_empty() {
+                                    Ok(history)
+                                } else {
+                                    continuation.request_with_instructions(
+                                        &prompt, required, &updates,
+                                    )
+                                }
+                            })
+                    } else {
+                        continuation.request_with_instructions(&prompt, required, &updates)
+                    };
+                    match requested {
+                        Ok(history) => Ok((history, legacy)),
+                        Err(error) => {
+                            // SC-REL-07a: compaction answers a capacity refusal,
+                            // decided by its type; the diagnosis is what that
+                            // producer observed, in its own unit, as the
+                            // structural probes record theirs.
+                            let compaction = error.compaction_trigger();
+                            if let (Some(trigger), Some(capacity)) =
+                                (compaction, error.capacity_bound())
+                            {
+                                diagnosis.record(
+                                    super::super::continuation::admission::AdmissionDiagnosis {
+                                        trigger,
+                                        estimate_basis: super::super::continuation::admission::EstimateBasis::StructuralWindow,
+                                        estimate: capacity.observed,
+                                        budget: capacity.limit,
+                                    },
+                                );
                             }
-                        })
-                } else {
-                    continuation.request_with_instructions(
-                        &self.prompt,
-                        step.value() > self.initial_step.value()
-                            && !self.output_continuation.started(),
-                        updates,
-                    )
-                };
-                match requested {
-                    Ok(history) => Ok(history),
-                    Err(error) => {
-                        // SC-REL-07a: compaction answers a capacity refusal,
-                        // decided by its type; the diagnosis is what that
-                        // producer observed, in its own unit, as the
-                        // structural probes record theirs.
-                        let compaction = error.compaction_trigger();
-                        if let (Some(trigger), Some(capacity)) =
-                            (compaction, error.capacity_bound())
-                        {
-                            self.admission_diagnosis
-                                .record(super::super::continuation::admission::AdmissionDiagnosis {
-                                trigger,
-                                estimate_basis:
-                                    super::super::continuation::admission::EstimateBasis::StructuralWindow,
-                                estimate: capacity.observed,
-                                budget: capacity.limit,
-                            });
+                            if compaction == Some(grapt_types::CompactionTrigger::StructuralBound) {
+                                diagnosis.reuse_previous_request();
+                            }
+                            Err(PlanRefusal::new(error.to_string(), compaction))
                         }
-                        if compaction == Some(grapt_types::CompactionTrigger::StructuralBound) {
-                            self.admission_diagnosis.reuse_previous_request();
-                        }
-                        Err(PlanRefusal::new(error.to_string(), compaction))
                     }
+                })?;
+                if legacy {
+                    epochs = false;
                 }
-            })?,
+                planned
+            }
             PlanContext::Transient(history) => {
                 let mut history = history.clone();
                 let effort = self.targets.effort_policy();

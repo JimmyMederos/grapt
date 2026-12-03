@@ -7,12 +7,12 @@ use serde_json::{json, Value};
 
 /// Keep metadata storage failures typed while refusing structurally incomplete carry.
 pub(crate) fn lookup(
-    application: &ApplicationRead<'_>,
+    application: &ApplicationRead<'_, '_>,
     session: &SessionId,
 ) -> Result<grapt_api::u3a::SessionResponseDto, grapt_api::u3a::SessionLookupApplicationError> {
     use grapt_api::u3a::SessionLookupApplicationError as Error;
     let record = {
-        let inbox = application.lock_inbox();
+        let inbox = application.inbox();
         grapt_session::SessionStore::over(inbox.store()).record(session)
     }
     .map_err(|error| match error {
@@ -30,11 +30,11 @@ pub(crate) fn lookup(
     super::decode(json!({"data": info})).map_err(|_| Error::Unavailable)
 }
 
-impl ApplicationRead<'_> {
+impl ApplicationRead<'_, '_> {
     pub(crate) fn active_session_response(
         &self,
     ) -> Result<grapt_api::u3a::SessionActiveResponseDto, String> {
-        let inbox = self.lock_inbox();
+        let inbox = self.inbox();
         let data: std::collections::BTreeMap<String, Value> = self
             .app()
             .executor
@@ -55,23 +55,57 @@ impl ApplicationRead<'_> {
     }
 }
 
+/// A Session a writer job just committed, with the answer projected inside
+/// that same job: acknowledging it needs no second trip through the queue.
+#[derive(Debug)]
+pub(crate) struct CommittedSession {
+    pub(crate) record: grapt_session::SessionRecord,
+    info: Value,
+}
+
+impl CommittedSession {
+    pub(crate) fn response(
+        &self,
+    ) -> Result<grapt_api::u3a::SessionResponseDto, grapt_api::u3a::InvalidRequestErrorDto> {
+        super::decode(json!({"data": &self.info})).map_err(super::invalid)
+    }
+}
+
 impl ServerApplication {
+    /// Project `session` on the writer's own store, from inside the job that
+    /// committed it. A failure still names the committed Session.
+    pub(crate) fn committed_session(
+        &self,
+        inbox: &mut grapt_inbox::LentInbox<'_>,
+        session: &SessionId,
+    ) -> Result<CommittedSession, String> {
+        let committed = |error: String| {
+            format!("Session {session} was committed but its answer could not be read: {error}")
+        };
+        let inbox = std::cell::RefCell::new(inbox);
+        let read = ApplicationRead::lent(self, &inbox);
+        let record = read.get_record(session).map_err(committed)?;
+        let info = read.session_info(&record).map_err(committed)?;
+        Ok(CommittedSession { record, info })
+    }
+
     pub(crate) fn session_info(
         &self,
         record: &grapt_session::SessionRecord,
     ) -> Result<Value, String> {
-        ApplicationRead::live(self).session_info(record)
+        let record = record.clone();
+        self.read_on_writer_blocking(move |read| read.session_info(&record), |detail| detail)
     }
 }
 
-impl ApplicationRead<'_> {
+impl ApplicationRead<'_, '_> {
     fn session_metrics(&self, session: &SessionId) -> Result<SessionMetrics, String> {
         use grapt_session::history::HistoryReadError;
         let record = self.get_record(session)?;
         // A metrics shortfall never decides whether the row exists: past the
         // bound the totals are unknown, and only corruption refuses.
         let history = {
-            let inbox = self.lock_inbox();
+            let inbox = self.inbox();
             let store = grapt_session::SessionHistoryStore::over(inbox.store());
             match store.fold_bounded(
                 session,
@@ -135,7 +169,7 @@ impl ApplicationRead<'_> {
             .as_object_mut()
             .ok_or_else(|| "session projection is not an object".to_owned())?;
         object.extend({
-            let inbox = self.lock_inbox();
+            let inbox = self.inbox();
             self.app()
                 .executor
                 .session_state_fields(inbox.store().connection(), &record.session)

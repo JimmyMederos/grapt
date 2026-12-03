@@ -7,7 +7,7 @@ use super::super::recent::{
     prepare_recent, select_recent, user_inputs_after, ConversationEntry,
     MAX_RECENT_MATERIALIZATION_BYTES, SYNTHETIC_LABEL, USER_LABEL,
 };
-use super::recent::raw_conn;
+use super::recent::{on_fixture, raw_conn};
 use super::*;
 use grapt_api::u3a::Utf16Text;
 
@@ -17,29 +17,30 @@ const ROW: usize = 25_000;
 /// `count` user rows at seqs 0.., each naming its seq so the published
 /// turn shows which row was chosen.
 fn user_rows(fixture: &Fixture, count: i64) -> Result<Vec<ConversationEntry>, String> {
-    let inbox = lock(fixture.inbox()?);
-    let seed = inbox
-        .store()
-        .fixture_rows()
-        .map_err(|error| error.to_string())?;
-    let mut entries = Vec::new();
-    for seq in 0..count {
-        let text = format!("{seq:05}{}", "a".repeat(ROW - 5));
-        seed.user_session_message(
-            &format!("msg_rel10_row_{seq}"),
-            fixture.session.as_str(),
-            &text,
-            seq,
-        )
-        .map_err(|error| error.to_string())?;
-        entries.push(ConversationEntry {
-            seq: u64::try_from(seq).map_err(|error| error.to_string())?,
-            user: true,
-            text: format!("{USER_LABEL}{text}").encode_utf16().collect(),
-        });
-    }
-    seed.commit().map_err(|error| error.to_string())?;
-    Ok(entries)
+    on_fixture(fixture, move |inbox, _, session| {
+        let seed = inbox
+            .store()
+            .fixture_rows()
+            .map_err(|error| error.to_string())?;
+        let mut entries = Vec::new();
+        for seq in 0..count {
+            let text = format!("{seq:05}{}", "a".repeat(ROW - 5));
+            seed.user_session_message(
+                &format!("msg_rel10_row_{seq}"),
+                session.as_str(),
+                &text,
+                seq,
+            )
+            .map_err(|error| error.to_string())?;
+            entries.push(ConversationEntry {
+                seq: u64::try_from(seq).map_err(|error| error.to_string())?,
+                user: true,
+                text: format!("{USER_LABEL}{text}").encode_utf16().collect(),
+            });
+        }
+        seed.commit().map_err(|error| error.to_string())?;
+        Ok(entries)
+    })?
 }
 
 /// What the unbounded oracle publishes for the whole window.
@@ -51,8 +52,9 @@ fn oracle(entries: &[ConversationEntry]) -> Result<Utf16Text, String> {
 fn a_window_just_over_the_budget_publishes_what_the_whole_window_would() -> Result<(), String> {
     let fixture = Fixture::new("rel10-over")?;
     let entries = user_rows(&fixture, 340)?;
-    let inbox = lock(fixture.inbox()?);
-    let recent = prepare_recent(&inbox, fixture.artifacts()?, &fixture.session, 339)?;
+    let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, 339)
+    })??;
     assert_eq!(recent, oracle(&entries)?);
     assert!(
         recent
@@ -67,40 +69,46 @@ fn a_window_just_over_the_budget_publishes_what_the_whole_window_would() -> Resu
 fn a_window_under_the_budget_is_read_whole() -> Result<(), String> {
     let fixture = Fixture::new("rel10-under")?;
     let entries = user_rows(&fixture, 320)?;
-    let inbox = lock(fixture.inbox()?);
-    let recent = prepare_recent(&inbox, fixture.artifacts()?, &fixture.session, 319)?;
+    let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, 319)
+    })??;
     assert_eq!(recent, oracle(&entries)?);
     Ok(())
 }
 
 /// Raw promoted rows of (kind, text) at seqs 0.., and their entries.
 fn promoted(fixture: &Fixture, rows: &[(&str, String)]) -> Result<Vec<ConversationEntry>, String> {
-    let inbox = lock(fixture.inbox()?);
-    let seed = inbox
-        .store()
-        .fixture_rows()
-        .map_err(|error| error.to_string())?;
-    let mut entries = Vec::new();
-    for (seq, (kind, text)) in rows.iter().enumerate() {
-        seed.session_message_row(
-            &format!("msg_rel10_mixed_{seq}"),
-            fixture.session.as_str(),
-            kind,
-            text.as_str(),
-            "queue",
-            i64::try_from(seq).map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
-        let user = *kind == "user";
-        let label = if user { USER_LABEL } else { SYNTHETIC_LABEL };
-        entries.push(ConversationEntry {
-            seq: u64::try_from(seq).map_err(|error| error.to_string())?,
-            user,
-            text: format!("{label}{text}").encode_utf16().collect(),
-        });
-    }
-    seed.commit().map_err(|error| error.to_string())?;
-    Ok(entries)
+    let rows: Vec<(String, String)> = rows
+        .iter()
+        .map(|(kind, text)| ((*kind).to_owned(), text.clone()))
+        .collect();
+    on_fixture(fixture, move |inbox, _, session| {
+        let seed = inbox
+            .store()
+            .fixture_rows()
+            .map_err(|error| error.to_string())?;
+        let mut entries = Vec::new();
+        for (seq, (kind, text)) in rows.iter().enumerate() {
+            seed.session_message_row(
+                &format!("msg_rel10_mixed_{seq}"),
+                session.as_str(),
+                kind,
+                text.as_str(),
+                "queue",
+                i64::try_from(seq).map_err(|error| error.to_string())?,
+            )
+            .map_err(|error| error.to_string())?;
+            let user = kind == "user";
+            let label = if user { USER_LABEL } else { SYNTHETIC_LABEL };
+            entries.push(ConversationEntry {
+                seq: u64::try_from(seq).map_err(|error| error.to_string())?,
+                user,
+                text: format!("{label}{text}").encode_utf16().collect(),
+            });
+        }
+        seed.commit().map_err(|error| error.to_string())?;
+        Ok(entries)
+    })?
 }
 
 #[test]
@@ -118,8 +126,9 @@ fn a_recent_half_opening_on_the_read_start_is_published_whole() -> Result<(), St
     ];
     rows.extend((0..4).map(|_| ("synthetic", "s".repeat(ROW))));
     let entries = promoted(&fixture, &rows)?;
-    let inbox = lock(fixture.inbox()?);
-    let recent = prepare_recent(&inbox, fixture.artifacts()?, &fixture.session, 6)?;
+    let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, 6)
+    })??;
     assert_eq!(recent, oracle(&entries)?);
     assert!(
         recent
@@ -137,28 +146,31 @@ fn a_latest_exchange_past_the_budget_alone_is_refused() -> Result<(), String> {
     // The last user input opens an exchange of synthetic context that
     // overflows on its own: no start after the window's fits it.
     {
-        let inbox = lock(fixture.inbox()?);
-        let seed = inbox
-            .store()
-            .fixture_rows()
-            .map_err(|error| error.to_string())?;
-        for seq in 10..350i64 {
-            seed.session_message_row(
-                &format!("msg_rel10_synthetic_{seq}"),
-                fixture.session.as_str(),
-                "synthetic",
-                &"s".repeat(ROW),
-                "queue",
-                seq,
-            )
-            .map_err(|error| error.to_string())?;
-        }
-        seed.commit().map_err(|error| error.to_string())?;
+        on_fixture(&fixture, move |inbox, _, session| -> Result<(), String> {
+            let seed = inbox
+                .store()
+                .fixture_rows()
+                .map_err(|error| error.to_string())?;
+            for seq in 10..350i64 {
+                seed.session_message_row(
+                    &format!("msg_rel10_synthetic_{seq}"),
+                    session.as_str(),
+                    "synthetic",
+                    &"s".repeat(ROW),
+                    "queue",
+                    seq,
+                )
+                .map_err(|error| error.to_string())?;
+            }
+            seed.commit().map_err(|error| error.to_string())?;
+            Ok(())
+        })??;
     }
-    let inbox = lock(fixture.inbox()?);
-    let error = prepare_recent(&inbox, fixture.artifacts()?, &fixture.session, 349)
-        .err()
-        .ok_or("an exchange past the budget was published")?;
+    let error = on_fixture(&fixture, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, 349)
+    })?
+    .err()
+    .ok_or("an exchange past the budget was published")?;
     assert_eq!(
         error,
         "the latest recent exchange exceeds the request context bound"
@@ -171,7 +183,7 @@ async fn an_input_promoted_inside_an_exchange_is_no_window_start() -> Result<(),
     let fixture = Fixture::new("rel10-inside")?;
     fixture.record_exchange().await?;
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(200_000))),
@@ -224,21 +236,23 @@ async fn an_input_promoted_inside_an_exchange_is_no_window_start() -> Result<(),
         .map_err(|error: grapt_types::IdError| error.to_string())?;
     promote_test_input(fixture.inbox()?, &fixture.session, &next, "then this")?;
 
-    let inbox = lock(fixture.inbox()?);
-    let seq_of = |id: &MessageId| -> Result<u64, String> {
-        let seq: i64 = inbox
-            .store()
-            .connection()
-            .query_row(
-                "SELECT seq FROM session_message WHERE session_id = ?1 AND id = ?2",
-                (fixture.session.as_str(), id.as_str()),
-                |row| row.get(0),
-            )
-            .map_err(|error| error.to_string())?;
-        u64::try_from(seq).map_err(|error| error.to_string())
-    };
-    let (steer, next) = (seq_of(&steer)?, seq_of(&next)?);
-    let starts = user_inputs_after(inbox.store(), &fixture.session, 0, next)?;
+    let (steer, next, starts) = on_fixture(&fixture, move |inbox, _, session| {
+        let seq_of = |id: &MessageId| -> Result<u64, String> {
+            let seq: i64 = inbox
+                .store()
+                .connection()
+                .query_row(
+                    "SELECT seq FROM session_message WHERE session_id = ?1 AND id = ?2",
+                    (session.as_str(), id.as_str()),
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            u64::try_from(seq).map_err(|error| error.to_string())
+        };
+        let (steer, next) = (seq_of(&steer)?, seq_of(&next)?);
+        let starts = user_inputs_after(inbox.store(), session, 0, next)?;
+        Ok::<_, String>((steer, next, starts))
+    })??;
     assert!(starts.contains(&next), "{starts:?} lost {next}");
     assert!(!starts.contains(&steer), "{starts:?} kept {steer}");
     Ok(())
@@ -257,10 +271,11 @@ fn a_walk_that_reaches_the_read_start_is_refused() -> Result<(), String> {
             ("synthetic", "tail".to_owned()),
         ],
     )?;
-    let inbox = lock(fixture.inbox()?);
-    let error = prepare_recent(&inbox, fixture.artifacts()?, &fixture.session, 2)
-        .err()
-        .ok_or("a walk past the read start was published")?;
+    let error = on_fixture(&fixture, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, 2)
+    })?
+    .err()
+    .ok_or("a walk past the read start was published")?;
     assert_eq!(
         error,
         "the latest recent exchange exceeds the request context bound"
@@ -313,8 +328,9 @@ fn starts_over_row(
         )
         .map_err(|error| error.to_string())?;
     }
-    let inbox = lock(fixture.inbox()?);
-    Ok(user_inputs_after(inbox.store(), &fixture.session, 0, 1))
+    on_fixture(&fixture, |inbox, _, session| {
+        user_inputs_after(inbox.store(), session, 0, 1)
+    })
 }
 
 #[test]
