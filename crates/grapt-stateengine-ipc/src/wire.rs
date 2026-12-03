@@ -293,7 +293,7 @@ pub struct IpcEnvelope {
 #[serde(deny_unknown_fields)]
 pub struct CliSelections {
     #[serde(with = "crate::ids")]
-    pub project: grapt_stateengine_api::ProjectId,
+    pub project: crate::ids::ProjectId,
 }
 
 /// What a request asks for.

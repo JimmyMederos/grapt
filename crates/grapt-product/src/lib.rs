@@ -42,8 +42,6 @@ mod server;
 mod server_composition;
 mod server_log;
 mod startup;
-mod stateengine;
 mod tools_local;
 
 pub use server::run;
-pub use stateengine::{EmbeddedFactoryBuilder, StateEngine};

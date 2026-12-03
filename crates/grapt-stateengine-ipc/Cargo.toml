@@ -6,7 +6,6 @@ license = "MIT OR Apache-2.0"
 description = "Client for a StateEngine host's local IPC protocol, version 1."
 
 [dependencies]
-grapt-stateengine-api = { path = "../grapt-stateengine-api" }
 ring = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

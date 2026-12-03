@@ -4,20 +4,12 @@ use std::path::PathBuf;
 
 use crate::command::{parse, Command};
 use crate::receipt::{refuse, refuse_as, LaunchReceipt};
-use crate::stateengine::StateEngine;
 use crate::{cleanup_command, compose, dogfood, handover, installation, retire_service, startup};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Runs the server's command line and exits the process with the command's status.
-///
-/// The open build passes `None`; only a private composition root links an engine.
-pub fn run(stateengine: Option<StateEngine>) {
-    if stateengine.is_some() {
-        std::process::exit(refuse(
-            "this build cannot host a supplied StateEngine yet; launch it without one",
-        ));
-    }
+pub fn run() {
     // A terminal's pseudoconsole root runs before anything else: it owns no
     // product state and must exit with its shell's status unchanged.
     #[cfg(windows)]

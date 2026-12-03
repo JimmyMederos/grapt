@@ -1,3 +1,3 @@
 fn main() {
-    grapt_product::run(None);
+    grapt_product::run();
 }
