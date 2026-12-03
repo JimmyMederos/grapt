@@ -124,7 +124,9 @@ pub use host::{
     HostFailureStage, PreparedApiHost, RootLoss, RunningApiHost,
 };
 pub use http1::{
-    AuthenticatedApiService, LocalBody, LocalBodyError, SealedPrincipal, SEAT_CREDENTIAL_HEADER,
+    AuthenticatedApiService, LocalBody, LocalBodyError, LocalError, LocalHost, LocalOpen,
+    LocalOpening, LocalPending, LocalReply, LocalRequest, LocalStream, SealedPrincipal, StreamRead,
+    MAX_STREAM_CHUNKS, SEAT_CREDENTIAL_HEADER,
 };
 pub use limits::{
     ApiHostConfigError, ApiHostLimits, HeaderReadAllowance, MaxConnections, MaxHeaders,

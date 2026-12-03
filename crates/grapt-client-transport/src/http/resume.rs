@@ -3,37 +3,27 @@
 //! the client's resume token names.
 use super::*;
 use crate::connection::{ResumeToken, StreamBinding};
-use std::hash::{Hash, Hasher};
-
-/// The longest resume id this connection will send.
-const MAX_RESUME_ID_BYTES: usize = 128;
+use crate::subscription;
 
 impl HttpConnection {
     /// The binding a subscribe opened now would have.
     pub(super) fn binding_for(&self) -> StreamBinding {
-        let mut fingerprint = std::hash::DefaultHasher::new();
-        self.credential.header_value().hash(&mut fingerprint);
-        StreamBinding::new(
+        subscription::binding(
             self.address.to_string(),
-            fingerprint.finish(),
-            self.watched_session().cloned(),
+            self.credential.header_value(),
+            self.watched_session(),
         )
     }
 
     /// The id a subscribe resumes from: the offered token's, when the
     /// subscribe's binding is exactly the token's.
     pub(super) fn resume_header(&self) -> Option<&str> {
-        let token = self.resume.as_ref()?;
-        (token.binding == self.binding_for()).then_some(token.id.as_str())
+        subscription::resume_id(self.resume.as_ref(), &self.binding_for())
     }
 
     /// Keep a token only when its id is a safe header value.
     pub(super) fn offer_resume(&mut self, token: Option<ResumeToken>) {
-        self.resume = token.filter(|token| {
-            !token.id.is_empty()
-                && token.id.len() <= MAX_RESUME_ID_BYTES
-                && token.id.bytes().all(|byte| byte.is_ascii_graphic())
-        });
+        self.resume = subscription::accepted(token);
     }
 
     /// The open stream's binding, recorded when it was installed.

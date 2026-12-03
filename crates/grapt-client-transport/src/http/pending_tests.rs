@@ -118,7 +118,7 @@ fn pending_request_deadline_and_debug_are_bounded_and_redacted() -> Result<(), S
     )
     .map_err(|e| e.to_string())?;
     assert!(!format!("{request:?}").contains("FIXTURE_SECRET"));
-    request.deadline = tokio::time::Instant::now();
+    request.allowance = crate::allowance::Allowance::within(Duration::ZERO);
     assert!(request.poll().is_err_and(|error| error.is_transient()));
     Ok(())
 }

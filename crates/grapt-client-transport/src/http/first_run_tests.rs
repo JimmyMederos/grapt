@@ -1,6 +1,7 @@
 //! Real socket witnesses for local product identity and response settlement.
 
 use super::*;
+use crate::contract::Operation;
 use std::net::{TcpListener, TcpStream};
 
 #[derive(Debug)]

@@ -12,6 +12,8 @@
 //! streams, per-connection budgets and write allowances) bounds sockets, and
 //! a local request has none. A local caller bounds its own concurrency and
 //! reads each response body within its own limit.
+//!
+//! A synchronous caller drives this through [`LocalHost`].
 use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
@@ -22,6 +24,12 @@ use hyper::body::Frame;
 
 use super::AuthenticatedApiService;
 use crate::admission::TransportPeer;
+
+mod host;
+pub use host::{
+    LocalError, LocalHost, LocalOpen, LocalOpening, LocalPending, LocalReply, LocalRequest,
+    LocalStream, StreamRead, MAX_STREAM_CHUNKS,
+};
 
 impl AuthenticatedApiService {
     /// Serve one request in-process. The request carries its credential in

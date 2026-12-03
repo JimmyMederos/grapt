@@ -1,0 +1,420 @@
+//! In-process ingress for a synchronous caller.
+//!
+//! [`AuthenticatedApiService::call_local`] is async, and a client whose core
+//! never awaits cannot drive it. [`LocalHost`] runs each call on a Tokio
+//! runtime, either one the caller already has or one it starts, and answers
+//! with std types only: a status and bytes, or a stream of byte chunks. The
+//! request still passes the service's whole path; only the waiting moves here.
+//!
+//! Every wait is bounded. A call that outlives its allowance is aborted on the
+//! runtime and answered as timed out, a response larger than its bound is
+//! refused while it is read, and a stream reaches its reader through a bounded
+//! channel, so a reader that stops reading stops the route's stream too.
+//! Streams are released through their host; see [`stream`].
+//!
+//! Blocking for an answer inside an async task could stall the very runtime
+//! that must produce it, so a call made from inside any Tokio runtime is
+//! refused with [`LocalError::InsideRuntime`] rather than risked.
+use core::num::NonZeroUsize;
+use core::pin::Pin;
+use std::future::poll_fn;
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::thread::ThreadId;
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::http::{HeaderName, HeaderValue, Method, Request, Response};
+use hyper::body::Body as _;
+use tokio::runtime::Handle;
+use tokio::task::AbortHandle;
+
+use super::{AuthenticatedApiService, LocalBody};
+
+mod stream;
+use stream::Releases;
+pub use stream::{LocalOpen, LocalOpening, LocalStream, StreamRead, MAX_STREAM_CHUNKS};
+
+/// A synchronous handle on one service, served in this process.
+///
+/// Cloning shares the service and the runtime. When this host started its own
+/// runtime, the runtime stops once the last clone is dropped.
+#[derive(Clone)]
+pub struct LocalHost {
+    service: AuthenticatedApiService,
+    runtime: Arc<Runtime>,
+    releases: Arc<Releases>,
+}
+
+impl core::fmt::Debug for LocalHost {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.debug_struct("LocalHost").finish_non_exhaustive()
+    }
+}
+
+/// How long a host's own runtime may take to stop once it is dropped.
+const SHUTDOWN_ALLOWANCE: Duration = Duration::from_secs(1);
+
+/// How long dropping a host waits for its runtime's thread: one allowance to
+/// leave its current task, one to shut down. A route stuck past that is left
+/// running on its own thread rather than holding the dropper.
+const DRIVER_EXIT_ALLOWANCE: Duration = Duration::from_secs(2);
+
+/// One request, as a client addresses it on the wire.
+#[derive(Clone)]
+pub struct LocalRequest {
+    method: String,
+    target: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl core::fmt::Debug for LocalRequest {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // Any header value or query parameter may carry a credential or a
+        // code, so only the path, the header names and the body's length are
+        // shown.
+        let headers: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
+        let target = match self.target.split_once('?') {
+            Some((path, _)) => format!("{path}?<redacted>"),
+            None => self.target.clone(),
+        };
+        formatter
+            .debug_struct("LocalRequest")
+            .field("method", &self.method)
+            .field("target", &target)
+            .field("headers", &headers)
+            .field("body_bytes", &self.body.len())
+            .finish()
+    }
+}
+
+impl LocalRequest {
+    /// `target` is the path with its encoded query, as on a request line.
+    pub fn new(method: &str, target: impl Into<String>) -> Self {
+        Self {
+            method: method.to_owned(),
+            target: target.into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+
+    pub fn header(mut self, name: &str, value: impl Into<String>) -> Self {
+        self.headers.push((name.to_owned(), value.into()));
+        self
+    }
+
+    pub fn body(mut self, body: Vec<u8>) -> Self {
+        self.body = body;
+        self
+    }
+
+    fn build(self) -> Result<Request<Bytes>, LocalError> {
+        let invalid = |what: &str| LocalError::Invalid(what.to_owned());
+        let method =
+            Method::from_bytes(self.method.as_bytes()).map_err(|_| invalid("request method"))?;
+        let mut request = Request::builder()
+            .method(method)
+            .uri(self.target)
+            .body(Bytes::from(self.body))
+            .map_err(|_| invalid("request target"))?;
+        for (name, value) in self.headers {
+            let name =
+                HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid("header name"))?;
+            let value = HeaderValue::from_str(&value).map_err(|_| invalid("header value"))?;
+            request.headers_mut().append(name, value);
+        }
+        Ok(request)
+    }
+}
+
+/// A complete, bounded response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalReply {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+/// A request served in the background; [`Self::try_take`] never waits.
+/// Dropping it abandons the request.
+#[derive(Debug)]
+pub struct LocalPending {
+    answered: Receiver<Result<LocalReply, LocalError>>,
+    task: AbortHandle,
+}
+
+impl LocalPending {
+    /// The answer, once it has arrived.
+    pub fn try_take(&mut self) -> Option<Result<LocalReply, LocalError>> {
+        match self.answered.try_recv() {
+            Ok(answer) => Some(answer),
+            Err(TryRecvError::Empty) => None,
+            // The task was dropped unrun or mid-way.
+            Err(TryRecvError::Disconnected) => Some(Err(LocalError::Dropped)),
+        }
+    }
+
+    fn wait(self, allowance: Duration) -> Result<LocalReply, LocalError> {
+        match self.answered.recv_timeout(allowance) {
+            Ok(answer) => answer,
+            // Dropping the pending request aborts it.
+            Err(RecvTimeoutError::Timeout) => Err(LocalError::TimedOut),
+            Err(RecvTimeoutError::Disconnected) => Err(LocalError::Dropped),
+        }
+    }
+}
+
+impl Drop for LocalPending {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Why a local call has no answer.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LocalError {
+    #[error(
+        "a blocking local call was made inside a Tokio runtime; call it from a dedicated OS \
+         thread outside any Tokio runtime"
+    )]
+    InsideRuntime,
+    /// The call was dropped unanswered: its route panicked or the runtime
+    /// stopped. It was handed over, so the service may have acted on it.
+    #[error("the local call was dropped before it answered")]
+    Dropped,
+    /// The request was handed to the service, so it may have acted on it.
+    #[error("the local call had no answer within its allowance")]
+    TimedOut,
+    #[error("the local response exceeded its {bound}-byte bound")]
+    TooLarge { bound: usize },
+    #[error("the local request could not be built: {0}")]
+    Invalid(String),
+    #[error("the local response body failed: {0}")]
+    Failed(String),
+    #[error("the local runtime could not start: {0}")]
+    Start(String),
+    /// A stream this host ended is still held by its route, so a new one
+    /// would compete with it for what it holds.
+    #[error("a stream this host ended has not been released yet")]
+    Releasing,
+}
+
+impl LocalHost {
+    /// Serve `service` on a runtime the caller already runs.
+    pub fn on(service: AuthenticatedApiService, runtime: Handle) -> Self {
+        Self {
+            service,
+            runtime: Arc::new(Runtime::Shared(runtime)),
+            releases: Arc::default(),
+        }
+    }
+
+    /// Serve `service` on a current-thread runtime of its own, driven by one
+    /// thread that stops when the last clone of this host is dropped. A
+    /// service whose routes need a multi-thread runtime, such as one that
+    /// calls `block_in_place`, is served with [`Self::on`] instead.
+    pub fn start(service: AuthenticatedApiService) -> Result<Self, LocalError> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| LocalError::Start(error.to_string()))?;
+        let handle = runtime.handle().clone();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let (exiting, exited) = sync_channel::<()>(0);
+        let thread = std::thread::Builder::new()
+            .name("grapt-local-host".to_owned())
+            .spawn(move || {
+                // Dropped last, once the runtime is shut down.
+                let _exiting = exiting;
+                runtime.block_on(async {
+                    let _ = stopped.await;
+                });
+                // A blocking task that never returns must not hold the
+                // host's teardown forever.
+                runtime.shutdown_timeout(SHUTDOWN_ALLOWANCE);
+            })
+            .map_err(|error| LocalError::Start(error.to_string()))?;
+        Ok(Self {
+            service,
+            runtime: Arc::new(Runtime::Owned {
+                handle,
+                stop: Some(stop),
+                // Never joined: the handle detaches when dropped here.
+                driver: thread.thread().id(),
+                exited: Mutex::new(exited),
+            }),
+            releases: Arc::default(),
+        })
+    }
+
+    /// Serve one request and read its whole response, refusing a body larger
+    /// than `bound` while it is read.
+    pub fn exchange(
+        &self,
+        request: LocalRequest,
+        bound: usize,
+        allowance: Duration,
+    ) -> Result<LocalReply, LocalError> {
+        refuse_inside_runtime()?;
+        self.start_exchange(request, bound)?.wait(allowance)
+    }
+
+    /// As [`Self::exchange`], in the background: the caller polls for the
+    /// answer and owns its own allowance. It never blocks.
+    pub fn start_exchange(
+        &self,
+        request: LocalRequest,
+        bound: usize,
+    ) -> Result<LocalPending, LocalError> {
+        let request = request.build()?;
+        let service = self.service.clone();
+        let (answer, answered) = sync_channel(1);
+        let task = self.runtime.handle().spawn(async move {
+            let response = service.call_local(request).await;
+            let status = response.status().as_u16();
+            let reply = read_bounded(response, bound)
+                .await
+                .map(|body| LocalReply { status, body });
+            // The only send on a one-slot channel never waits.
+            let _ = answer.send(reply);
+        });
+        Ok(LocalPending {
+            answered,
+            task: task.abort_handle(),
+        })
+    }
+
+    /// Open a streaming request. Streams this host ended are released and
+    /// its status arrives, both within `allowance`; a success streams its
+    /// body through at most `capacity` unread chunks.
+    pub fn open_stream(
+        &self,
+        request: LocalRequest,
+        allowance: Duration,
+        capacity: NonZeroUsize,
+    ) -> Result<LocalOpen, LocalError> {
+        refuse_inside_runtime()?;
+        stream::bounded(capacity)?;
+        // An allowance too long to add is unbounded.
+        let deadline = tokio::time::Instant::now().checked_add(allowance);
+        loop {
+            if !self.releases.wait_until(deadline) {
+                return Err(LocalError::Releasing);
+            }
+            let left = deadline.map_or(Duration::MAX, |deadline| {
+                deadline.saturating_duration_since(tokio::time::Instant::now())
+            });
+            // An opener that found a stream ended meanwhile waits again.
+            let answer = self
+                .start_stream(request.clone(), capacity)
+                .and_then(|opening| opening.wait(left));
+            match answer {
+                Err(LocalError::Releasing) => {}
+                answer => return answer,
+            }
+        }
+    }
+
+    /// As [`Self::open_stream`], in the background: refused at once while a
+    /// stream this host ended is held, and otherwise polled for its status.
+    /// It never blocks.
+    pub fn start_stream(
+        &self,
+        request: LocalRequest,
+        capacity: NonZeroUsize,
+    ) -> Result<LocalOpening, LocalError> {
+        stream::open(
+            self.runtime.handle(),
+            self.service.clone(),
+            request,
+            capacity,
+            &self.releases,
+        )
+    }
+}
+
+fn refuse_inside_runtime() -> Result<(), LocalError> {
+    match Handle::try_current() {
+        Ok(_) => Err(LocalError::InsideRuntime),
+        Err(_) => Ok(()),
+    }
+}
+
+async fn next_chunk(body: &mut LocalBody) -> Option<Result<Bytes, LocalError>> {
+    loop {
+        let frame = poll_fn(|context| Pin::new(&mut *body).poll_frame(context)).await?;
+        match frame {
+            Ok(frame) => match frame.into_data() {
+                Ok(data) => return Some(Ok(data)),
+                // Trailers carry no body bytes.
+                Err(_) => continue,
+            },
+            Err(error) => return Some(Err(LocalError::Failed(error.to_string()))),
+        }
+    }
+}
+
+async fn read_bounded(response: Response<LocalBody>, bound: usize) -> Result<Vec<u8>, LocalError> {
+    let mut body = response.into_body();
+    // A declared size past the bound is refused before anything is read.
+    if body.size_hint().lower() > bound as u64 {
+        return Err(LocalError::TooLarge { bound });
+    }
+    let mut read = Vec::new();
+    while let Some(chunk) = next_chunk(&mut body).await {
+        let chunk = chunk?;
+        if chunk.len() > bound.saturating_sub(read.len()) {
+            return Err(LocalError::TooLarge { bound });
+        }
+        read.extend_from_slice(&chunk);
+    }
+    Ok(read)
+}
+
+enum Runtime {
+    Shared(Handle),
+    Owned {
+        handle: Handle,
+        stop: Option<tokio::sync::oneshot::Sender<()>>,
+        driver: ThreadId,
+        /// Disconnects once the runtime's thread has shut it down. Locked
+        /// only so the host can be shared; it is read once, when dropped.
+        exited: Mutex<Receiver<()>>,
+    },
+}
+
+impl Runtime {
+    fn handle(&self) -> &Handle {
+        match self {
+            Self::Shared(handle) | Self::Owned { handle, .. } => handle,
+        }
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        if let Self::Owned {
+            stop,
+            driver,
+            exited,
+            ..
+        } = self
+        {
+            if let Some(stop) = stop.take() {
+                let _ = stop.send(());
+            }
+            // Wait, bounded, for the thread to shut its runtime down, and never
+            // join it: a route blocking that thread, or a thread-local
+            // destructor run after the signal, must not hold the dropper. The
+            // runtime's own thread cannot wait for itself at all. A thread
+            // still running when the wait ends finishes alone.
+            if *driver != std::thread::current().id() {
+                let exited = exited
+                    .get_mut()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let _ = exited.recv_timeout(DRIVER_EXIT_ALLOWANCE);
+            }
+        }
+    }
+}
