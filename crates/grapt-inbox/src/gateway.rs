@@ -7,9 +7,9 @@ use grapt_store::gateway::{
     self, Committed, Durability, GatewayConfig, GatewayError, GatewayHandle, StoreGateway,
     WriteFailure,
 };
-use grapt_store::read_pool::{ReadLease, ReadPool};
+use grapt_store::read_pool::ReadLease;
 use grapt_store::{EventStore, GovernedTransaction};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
 /// The inbox as the writer thread lends it to one job.
 pub type LentInbox<'s> = Inbox<&'s mut EventStore>;
@@ -47,30 +47,14 @@ pub struct InboxGatewayOwner {
 /// [`InboxGatewayOwner`].
 #[derive(Debug, Clone)]
 pub struct InboxGateway {
-    backend: Backend,
+    handle: GatewayHandle,
+    /// Whether the store has independent WAL readers; see
+    /// [`InboxGatewayOwner`].
+    pooled: bool,
 }
 
-#[derive(Debug, Clone)]
-enum Backend {
-    Writer {
-        handle: GatewayHandle,
-        pooled: bool,
-    },
-    /// Strangler-transitional; see [`InboxGateway::shared`].
-    Shared(Shared),
-}
-
-#[derive(Debug, Clone)]
-struct Shared {
-    inbox: Arc<Mutex<Inbox>>,
-    /// One read bound for every clone; each read asks the current store for
-    /// its pool, so a replaced store is read, never a stale one.
-    reads: gateway::PooledReads,
-}
-
-/// A bound source for finite synchronous projections. File-backed shared
-/// stores capture the pool before planning, so projections never wait on
-/// the writer mutex just to reach an independent reader.
+/// A bound source for finite synchronous projections, decided once from
+/// whether the store has independent WAL readers.
 #[derive(Debug, Clone)]
 pub struct InboxSnapshotSource {
     backend: Arc<SnapshotBackend>,
@@ -81,8 +65,6 @@ enum SnapshotBackend {
     Writer(GatewayHandle),
     /// A memory store: projections run on the writer under `query_only`.
     WriterOnly(GatewayHandle),
-    Pool(ReadPool),
-    SharedMemory(Arc<Mutex<Inbox>>),
 }
 
 impl InboxSnapshotSource {
@@ -100,10 +82,6 @@ impl InboxSnapshotSource {
             }
             SnapshotBackend::WriterOnly(handle) => {
                 handle.exclusive_blocking(|store| project_read_only_on(store, project))?
-            }
-            SnapshotBackend::Pool(pool) => project_on(pool.checkout()?, project),
-            SnapshotBackend::SharedMemory(inbox) => {
-                project_read_only_on(lock(inbox).store_mut(), project)
             }
         }
     }
@@ -124,10 +102,8 @@ impl InboxGatewayOwner {
 
     pub fn handle(&self) -> InboxGateway {
         InboxGateway {
-            backend: Backend::Writer {
-                handle: self.gateway.handle(),
-                pooled: self.pooled,
-            },
+            handle: self.gateway.handle(),
+            pooled: self.pooled,
         }
     }
 
@@ -139,22 +115,6 @@ impl InboxGatewayOwner {
 }
 
 impl InboxGateway {
-    /// Strangler-transitional: run inbox work under an existing shared
-    /// `Mutex<Inbox>`, so callers can move to this interface before the
-    /// writer thread owns the store. Each call holds the lock only while its
-    /// work runs and never across an `.await`, but it does block the calling
-    /// thread for that long. Work runs under the writer thread's own
-    /// witness, panic handling and cleanup, so it answers as it would there.
-    /// Removed when the store moves to the writer thread.
-    pub fn shared(inbox: Arc<Mutex<Inbox>>) -> Self {
-        Self {
-            backend: Backend::Shared(Shared {
-                inbox,
-                reads: gateway::PooledReads::new(),
-            }),
-        }
-    }
-
     /// Run `work` alone on the writer thread with the inbox. Inbox methods
     /// open and commit their own transactions, under the durability each
     /// one requires. [`Inbox::store_mut`] reaches the other writers that
@@ -165,14 +125,9 @@ impl InboxGateway {
         F: for<'s> FnOnce(&mut LentInbox<'s>) -> R + Send + 'static,
         R: Send + 'static,
     {
-        match &self.backend {
-            Backend::Writer { handle, .. } => {
-                handle
-                    .exclusive(|store| work(&mut Inbox::lent(store)))
-                    .await
-            }
-            Backend::Shared(Shared { inbox, .. }) => exclusive_shared(inbox, work),
-        }
+        self.handle
+            .exclusive(|store| work(&mut Inbox::lent(store)))
+            .await
     }
 
     /// Run exclusive work for a synchronous port that must return its
@@ -182,38 +137,22 @@ impl InboxGateway {
         F: for<'s> FnOnce(&mut LentInbox<'s>) -> R + Send + 'static,
         R: Send + 'static,
     {
-        match &self.backend {
-            Backend::Writer { handle, .. } => {
-                handle.exclusive_blocking(|store| work(&mut Inbox::lent(store)))
-            }
-            Backend::Shared(Shared { inbox, .. }) => exclusive_shared(inbox, work),
-        }
+        self.handle
+            .exclusive_blocking(|store| work(&mut Inbox::lent(store)))
     }
 
-    /// Jobs waiting for the writer now. The transitional shared inbox has no
-    /// queue: its callers wait on the mutex instead.
+    /// Jobs waiting for the writer now.
     pub fn queued(&self) -> usize {
-        match &self.backend {
-            Backend::Writer { handle, .. } => handle.queued(),
-            Backend::Shared(_) => 0,
-        }
+        self.handle.queued()
     }
 
     /// Bind projections to this store before the first synchronous read.
     pub fn snapshot_source(&self) -> Result<InboxSnapshotSource, GatewayError> {
-        let backend = match &self.backend {
-            Backend::Writer {
-                handle,
-                pooled: true,
-            } => SnapshotBackend::Writer(handle.clone()),
-            Backend::Writer {
-                handle,
-                pooled: false,
-            } => SnapshotBackend::WriterOnly(handle.clone()),
-            Backend::Shared(Shared { inbox, .. }) => match lock(inbox).store().read_pool()? {
-                Some(pool) => SnapshotBackend::Pool(pool),
-                None => SnapshotBackend::SharedMemory(inbox.clone()),
-            },
+        let handle = self.handle.clone();
+        let backend = if self.pooled {
+            SnapshotBackend::Writer(handle)
+        } else {
+            SnapshotBackend::WriterOnly(handle)
         };
         Ok(InboxSnapshotSource {
             backend: Arc::new(backend),
@@ -229,18 +168,9 @@ impl InboxGateway {
         F: for<'s> FnOnce(&ReadInbox<'s>) -> R + Send + 'static,
         R: Send + 'static,
     {
-        match &self.backend {
-            Backend::Writer { handle, .. } => {
-                handle.read(|store| work(&Inbox::read_only(store))).await
-            }
-            // Reads share the writer's connection here, so they get the
-            // exclusive cleanup too.
-            Backend::Shared(Shared { inbox, .. }) => {
-                gateway::exclusive_on(lock(inbox).store_mut(), |store| {
-                    work(&Inbox::read_only(store))
-                })
-            }
-        }
+        self.handle
+            .read(|store| work(&Inbox::read_only(store)))
+            .await
     }
 
     /// Run `work` against the store itself, for readers outside the inbox
@@ -253,25 +183,7 @@ impl InboxGateway {
         F: FnOnce(&EventStore) -> R + Send + 'static,
         R: Send + 'static,
     {
-        match &self.backend {
-            Backend::Writer { handle, .. } => handle.read(|store| work(store)).await,
-            Backend::Shared(shared) => {
-                // One guard decides and, for a memory store, reads, so no
-                // store swap lands in between. A file read takes only the pool
-                // handle under it; waiting for a free reader never holds the
-                // inbox.
-                let pool = {
-                    let mut inbox = lock(&shared.inbox);
-                    match inbox.store().read_pool()? {
-                        Some(pool) => pool,
-                        None => {
-                            return gateway::exclusive_on(inbox.store_mut(), |store| work(store))
-                        }
-                    }
-                };
-                shared.reads.read(pool, |store| work(store)).await
-            }
-        }
+        self.handle.read(|store| work(store)).await
     }
 
     /// Commit `work` with [`Durability::Full`], for the inbox's `_within`
@@ -306,12 +218,7 @@ impl InboxGateway {
         R: Send + 'static,
         E: Send + 'static,
     {
-        match &self.backend {
-            Backend::Writer { handle, .. } => handle.write(durability, work).await,
-            Backend::Shared(Shared { inbox, .. }) => {
-                gateway::write_on(lock(inbox).store_mut(), durability, work)
-            }
-        }
+        self.handle.write(durability, work).await
     }
 }
 
@@ -336,21 +243,4 @@ fn project_read_only_on<R, E>(
 ) -> Result<Result<R, E>, GatewayError> {
     let inbox = Inbox::lent(store);
     gateway::project_read_only(inbox.store(), || project(&inbox))
-}
-
-fn exclusive_shared<R>(
-    inbox: &Mutex<Inbox>,
-    work: impl FnOnce(&mut LentInbox<'_>) -> R,
-) -> Result<R, GatewayError> {
-    gateway::exclusive_on(lock(inbox).store_mut(), |store| {
-        work(&mut Inbox::lent(store))
-    })
-}
-
-/// A poisoned lock means a panic in work that held it outside this gateway;
-/// the gateway's own work cannot poison it, since every call catches its
-/// panic. Each call returns the connection to autocommit before its work
-/// runs, so recovering the guard never hands a leaked transaction on.
-fn lock(inbox: &Mutex<Inbox>) -> MutexGuard<'_, Inbox> {
-    inbox.lock().unwrap_or_else(PoisonError::into_inner)
 }

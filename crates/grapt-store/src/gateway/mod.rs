@@ -43,10 +43,9 @@ mod writer;
 mod tests;
 
 pub use checkpoint::CheckpointStats;
+pub use job::project_read_only;
 pub(crate) use job::savepoint_name;
-pub use job::{exclusive_on, project_read_only, write_on};
 use job::{Exclusive, ExclusiveReply, Job, Write};
-pub use read::PooledReads;
 use read::Readers;
 
 /// How a write's transaction commits.
