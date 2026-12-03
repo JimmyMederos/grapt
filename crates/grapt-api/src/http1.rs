@@ -59,6 +59,9 @@ use crate::deadline::{header_read_timeout, HostTimer};
 use crate::limits::{ApiHostLimits, MaxRequestBodyBytes};
 use crate::router::ApiRouter;
 
+mod local;
+pub use local::{LocalBody, LocalBodyError};
+
 /// The legacy header retained only for this crate's trusted fixture ingress.
 ///
 /// Production refuses every request that contains this header, including a
@@ -257,7 +260,7 @@ impl AuthenticatedApiService {
     /// presence of the legacy fixture header. Note what this signature does not
     /// do: it never consults the request body, path or query, so there is nowhere
     /// for a caller-supplied recipient or client id to enter.
-    fn authenticate(&self, request: &Request<Incoming>) -> Option<SealedPrincipal> {
+    fn authenticate<B>(&self, request: &Request<B>) -> Option<SealedPrincipal> {
         match self.inner.ingress {
             Ingress::Production => {
                 if request.headers().contains_key(SEAT_CREDENTIAL_HEADER) {
@@ -309,7 +312,7 @@ enum DesktopOrigin {
 }
 
 impl DesktopOrigin {
-    fn classify(request: &Request<Incoming>) -> Option<Self> {
+    fn classify<B>(request: &Request<B>) -> Option<Self> {
         let mut origins = request.headers().get_all("origin").iter();
         let origin = match origins.next()?.as_bytes() {
             value if value == DESKTOP_RENDERER_ORIGIN.as_bytes() => Self::Tauri,
@@ -339,7 +342,7 @@ impl DesktopOrigin {
 /// This is not an alternate route to authority: OPTIONS invokes no route and
 /// receives no principal. It only admits the two packaged renderer origins and
 /// the finite method/header vocabulary the public API already exposes.
-fn desktop_preflight(request: &Request<Incoming>) -> Option<Response<Body>> {
+fn desktop_preflight<B>(request: &Request<B>) -> Option<Response<Body>> {
     if request.method() != Method::OPTIONS {
         return None;
     }
@@ -404,7 +407,25 @@ impl Service<Request<Incoming>> for AuthenticatedApiService {
     type Error = Infallible;
     type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
 
-    fn call(&self, mut request: Request<Incoming>) -> Self::Future {
+    fn call(&self, request: Request<Incoming>) -> Self::Future {
+        self.dispatch(request)
+    }
+}
+
+/// One request's answer, owned so it outlives the borrow of the service. It
+/// cannot fail: every refusal is itself a response.
+type Answer = Pin<Box<dyn Future<Output = Result<Response<Body>, Infallible>> + Send>>;
+
+impl AuthenticatedApiService {
+    /// Everything a request passes, whatever carried it: the desktop
+    /// preflight, credential ingress, the principal seal, the body bound and
+    /// the route. The host and [`Self::call_local`] both serve through this,
+    /// so neither can answer a request the other would refuse.
+    fn dispatch<B>(&self, mut request: Request<B>) -> Answer
+    where
+        B: hyper::body::Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<axum::BoxError>,
+    {
         if let Some(response) = desktop_preflight(&request) {
             return Box::pin(core::future::ready(Ok(response)));
         }
@@ -442,7 +463,10 @@ impl Service<Request<Incoming>> for AuthenticatedApiService {
         };
         let future = routed.call(request);
         Box::pin(async move {
-            let mut response = future.await?.map(Body::new);
+            let mut response = match future.await {
+                Ok(response) => response.map(Body::new),
+                Err(never) => match never {},
+            };
             if let Some(origin) = desktop_origin {
                 origin.add_to(&mut response);
             }

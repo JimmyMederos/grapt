@@ -324,18 +324,36 @@ pub struct AdmissionService<S> {
     streams: Option<(RequestPermits, Arc<StreamConnection>)>,
 }
 
-/// Transport-observed address, never derived from forwarded HTTP headers.
+/// Where a request came from, as the transport observed it: never derived
+/// from forwarded HTTP headers or from anything a caller supplies.
 #[derive(Debug, Clone, Copy)]
-pub struct TransportPeer(std::net::SocketAddr);
+pub struct TransportPeer(Peer);
+
+#[derive(Debug, Clone, Copy)]
+enum Peer {
+    /// The address an accepted socket reported.
+    Socket(std::net::SocketAddr),
+    /// A request served in this process, with no socket at all.
+    InProcess,
+}
 
 impl TransportPeer {
-    pub fn is_loopback(self) -> bool {
-        self.0.ip().is_loopback()
+    /// Whether the request came from this machine: a loopback socket, or a
+    /// caller inside this process, which cannot be anywhere else.
+    pub fn is_local(self) -> bool {
+        match self.0 {
+            Peer::Socket(address) => address.ip().is_loopback(),
+            Peer::InProcess => true,
+        }
+    }
+
+    pub(crate) fn in_process() -> Self {
+        Self(Peer::InProcess)
     }
 
     #[cfg(test)]
     pub(crate) fn fixture(address: std::net::SocketAddr) -> Self {
-        Self(address)
+        Self(Peer::Socket(address))
     }
 }
 
@@ -357,7 +375,7 @@ impl<S> AdmissionService<S> {
     }
 
     pub(crate) fn with_peer(mut self, peer: std::net::SocketAddr) -> Self {
-        self.peer = Some(TransportPeer(peer));
+        self.peer = Some(TransportPeer(Peer::Socket(peer)));
         self
     }
 

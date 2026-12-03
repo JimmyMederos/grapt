@@ -5,6 +5,9 @@ mod host_support;
 #[path = "basic_ingress/stream_backpressure.rs"]
 mod stream_backpressure;
 
+#[path = "basic_ingress/local_call.rs"]
+mod local_call;
+
 use std::sync::Arc;
 use std::time::Duration;
 
