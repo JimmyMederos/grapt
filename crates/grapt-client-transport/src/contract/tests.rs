@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use super::*;
-use crate::wire::{SessionWireId, Spelled};
+use crate::identity::{SessionWireId, Spelled};
 mod session_status;
 
 /// A valid session identity for witnesses.
@@ -22,7 +22,7 @@ mod session_status;
 /// is NOT a valid `grapt_types::SessionId`, and every one of them was passing
 /// against an identity the domain refuses. A prefix test could not tell.
 fn sid(raw: &str) -> SessionWireId {
-    crate::wire::session_id(raw)
+    crate::identity::session_id(raw)
         .unwrap_or_else(|error| panic!("witness session id `{raw}` must parse: {error}"))
 }
 
@@ -70,175 +70,10 @@ fn frozen_operations() -> std::collections::BTreeMap<String, (String, String)> {
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn every_named_operation_matches_frozen_or_approved_extensions() {
     let frozen = frozen_operations();
     for operation in Operation::ALL {
-        if matches!(
-            operation,
-            Operation::GlobalFormGet
-                | Operation::GlobalFormState
-                | Operation::GlobalFormReply
-                | Operation::GlobalFormCancel
-        ) {
-            let (suffix, method) = match operation {
-                Operation::GlobalFormState => ("/state", "GET"),
-                Operation::GlobalFormReply => ("/reply", "POST"),
-                Operation::GlobalFormCancel => ("/cancel", "POST"),
-                _ => ("", "GET"),
-            };
-            assert_eq!(
-                operation.template(),
-                format!("/api/session/global/form/{{formID}}{suffix}")
-            );
-            assert_eq!(operation.method().as_str(), method);
-            assert!(!operation.needs_session());
-            assert!(operation.needs_form());
-            continue;
-        }
-        if matches!(operation, Operation::ClaudePlugin) {
-            assert_eq!(operation.method().as_str(), "POST");
-            assert!(!operation.needs_session());
-            continue;
-        }
-        if *operation == Operation::WorkspaceWorktree {
-            assert_eq!(operation.template(), "/api/workspace/worktree");
-            assert_eq!(operation.method().as_str(), "POST");
-            assert_eq!(operation.operation_id(), "grapt.workspace.worktree");
-            continue;
-        }
-        if matches!(
-            operation,
-            Operation::SessionSandboxWorktreeConfigGet
-                | Operation::SessionSandboxWorktreeConfigCreate
-        ) {
-            assert_eq!(
-                operation.template(),
-                "/api/session/{sessionID}/sandbox/worktree-config"
-            );
-            assert_eq!(
-                operation.method().as_str(),
-                if *operation == Operation::SessionSandboxWorktreeConfigGet {
-                    "GET"
-                } else {
-                    "POST"
-                }
-            );
-            assert!(operation.needs_session());
-            continue;
-        }
-        if *operation == Operation::WorkspaceDiff {
-            assert_eq!(operation.template(), "/api/workspace/diff");
-            assert_eq!(operation.method().as_str(), "GET");
-            assert_eq!(operation.operation_id(), "grapt.workspace.diff");
-            continue;
-        }
-
-        if matches!(
-            operation,
-            Operation::SandboxGrantList | Operation::SandboxGrantRevoke
-        ) {
-            assert!(operation.needs_session());
-            assert!(operation.path(None, None).is_err());
-            continue;
-        }
-
-        if *operation == Operation::InstructionInspect {
-            assert_eq!(
-                operation.template(),
-                "/api/session/{sessionID}/instructions/inspect"
-            );
-            assert_eq!(operation.method().as_str(), "GET");
-            assert_eq!(operation.operation_id(), "grapt.instructions.inspect");
-            assert!(operation.needs_session());
-            continue;
-        }
-        if *operation == Operation::CommandInspect {
-            assert_eq!(operation.template(), "/api/command/inspect");
-            assert_eq!(operation.method().as_str(), "GET");
-            assert_eq!(operation.operation_id(), "grapt.command.inspect");
-            continue;
-        }
-
-        if matches!(
-            *operation,
-            Operation::McpContent
-                | Operation::McpAuth
-                | Operation::McpConfiguration
-                | Operation::McpReconnect
-        ) {
-            assert_eq!(operation.method().as_str(), "POST");
-            assert!(operation.path(None, None).is_err());
-            continue;
-        }
-
-        if *operation == Operation::McpApproval {
-            assert_eq!(operation.method().as_str(), "GET");
-            assert!(operation.path(None, None).is_err());
-            continue;
-        }
-
-        if *operation == Operation::McpInspect {
-            assert_eq!(operation.template(), "/api/mcp/inspect");
-            assert_eq!(operation.method().as_str(), "GET");
-            assert_eq!(operation.operation_id(), "grapt.mcp.inspect");
-            continue;
-        }
-
-        // The authenticated resolved read is admitted alongside the frozen POST.
-        if *operation == Operation::SessionPresetGet {
-            assert_eq!(operation.template(), "/api/session/{sessionID}/preset");
-            assert_eq!(operation.method().as_str(), "GET");
-            continue;
-        }
-        if matches!(
-            operation,
-            Operation::SessionRewindPreview | Operation::SessionRewind
-        ) {
-            let suffix = if *operation == Operation::SessionRewindPreview {
-                "/preview"
-            } else {
-                ""
-            };
-            assert_eq!(
-                operation.template(),
-                format!("/api/session/{{sessionID}}/rewind{suffix}")
-            );
-            assert_eq!(operation.method().as_str(), "POST");
-            assert!(operation.operation_id().starts_with("grapt.session.rewind"));
-            continue;
-        }
-        if matches!(
-            operation,
-            Operation::SessionUndoPreview | Operation::SessionUndo
-        ) {
-            let suffix = if *operation == Operation::SessionUndoPreview {
-                "/preview"
-            } else {
-                ""
-            };
-            assert_eq!(
-                operation.template(),
-                format!("/api/session/{{sessionID}}/undo{suffix}")
-            );
-            assert_eq!(operation.method().as_str(), "POST");
-            continue;
-        }
-        if *operation == Operation::SessionReconcile {
-            assert_eq!(operation.template(), "/api/session/{sessionID}/reconcile");
-            assert_eq!(operation.method().as_str(), "POST");
-            continue;
-        }
-        if *operation == Operation::SessionSnapshot {
-            assert_eq!(operation.template(), "/api/session/{sessionID}/snapshot");
-            assert_eq!(operation.method().as_str(), "GET");
-            continue;
-        }
-        if *operation == Operation::SideQuestion {
-            assert_eq!(operation.method().as_str(), "POST");
-            assert!(operation.needs_session());
-            assert!(operation.path(None, None).is_err());
+        if approved_extension(operation) {
             continue;
         }
         let id = operation.operation_id();
@@ -258,8 +93,341 @@ fn every_named_operation_matches_frozen_or_approved_extensions() {
     }
 }
 
+/// Whether `operation` is an approved extension, checked against its own
+/// expected route; anything else must match the frozen record.
+fn approved_extension(operation: &Operation) -> bool {
+    form_and_plugin_extension(operation)
+        || workspace_extension(operation)
+        || inspect_and_mcp_extension(operation)
+        || session_extension(operation)
+}
+
+/// Global forms and the plugin route: admitted beside the frozen record. Checks `operation` and answers whether it is one.
+fn form_and_plugin_extension(operation: &Operation) -> bool {
+    if matches!(
+        operation,
+        Operation::GlobalFormGet
+            | Operation::GlobalFormState
+            | Operation::GlobalFormReply
+            | Operation::GlobalFormCancel
+    ) {
+        let (suffix, method) = match operation {
+            Operation::GlobalFormState => ("/state", "GET"),
+            Operation::GlobalFormReply => ("/reply", "POST"),
+            Operation::GlobalFormCancel => ("/cancel", "POST"),
+            _ => ("", "GET"),
+        };
+        assert_eq!(
+            operation.template(),
+            format!("/api/session/global/form/{{formID}}{suffix}")
+        );
+        assert_eq!(operation.method().as_str(), method);
+        assert!(!operation.needs_session());
+        assert!(operation.needs_form());
+        return true;
+    }
+    if matches!(operation, Operation::ClaudePlugin) {
+        assert_eq!(operation.method().as_str(), "POST");
+        assert!(!operation.needs_session());
+        return true;
+    }
+    false
+}
+
+/// Workspace, worktree and sandbox routes admitted beside the frozen record. Checks `operation` and answers whether it is one.
+fn workspace_extension(operation: &Operation) -> bool {
+    if *operation == Operation::WorkspaceWorktree {
+        assert_eq!(operation.template(), "/api/workspace/worktree");
+        assert_eq!(operation.method().as_str(), "POST");
+        assert_eq!(operation.operation_id(), "grapt.workspace.worktree");
+        return true;
+    }
+    if matches!(
+        operation,
+        Operation::SessionSandboxWorktreeConfigGet | Operation::SessionSandboxWorktreeConfigCreate
+    ) {
+        assert_eq!(
+            operation.template(),
+            "/api/session/{sessionID}/sandbox/worktree-config"
+        );
+        assert_eq!(
+            operation.method().as_str(),
+            if *operation == Operation::SessionSandboxWorktreeConfigGet {
+                "GET"
+            } else {
+                "POST"
+            }
+        );
+        assert!(operation.needs_session());
+        return true;
+    }
+    if *operation == Operation::WorkspaceDiff {
+        assert_eq!(operation.template(), "/api/workspace/diff");
+        assert_eq!(operation.method().as_str(), "GET");
+        assert_eq!(operation.operation_id(), "grapt.workspace.diff");
+        return true;
+    }
+    if matches!(
+        operation,
+        Operation::SandboxGrantList | Operation::SandboxGrantRevoke
+    ) {
+        assert!(operation.needs_session());
+        assert!(operation.path(None, None).is_err());
+        return true;
+    }
+    false
+}
+
+/// Inspection and MCP routes admitted beside the frozen record. Checks `operation` and answers whether it is one.
+fn inspect_and_mcp_extension(operation: &Operation) -> bool {
+    if *operation == Operation::InstructionInspect {
+        assert_eq!(
+            operation.template(),
+            "/api/session/{sessionID}/instructions/inspect"
+        );
+        assert_eq!(operation.method().as_str(), "GET");
+        assert_eq!(operation.operation_id(), "grapt.instructions.inspect");
+        assert!(operation.needs_session());
+        return true;
+    }
+    if *operation == Operation::CommandInspect {
+        assert_eq!(operation.template(), "/api/command/inspect");
+        assert_eq!(operation.method().as_str(), "GET");
+        assert_eq!(operation.operation_id(), "grapt.command.inspect");
+        return true;
+    }
+    if matches!(
+        *operation,
+        Operation::McpContent
+            | Operation::McpAuth
+            | Operation::McpConfiguration
+            | Operation::McpReconnect
+    ) {
+        assert_eq!(operation.method().as_str(), "POST");
+        assert!(operation.path(None, None).is_err());
+        return true;
+    }
+    if *operation == Operation::McpApproval {
+        assert_eq!(operation.method().as_str(), "GET");
+        assert!(operation.path(None, None).is_err());
+        return true;
+    }
+    if *operation == Operation::McpInspect {
+        assert_eq!(operation.template(), "/api/mcp/inspect");
+        assert_eq!(operation.method().as_str(), "GET");
+        assert_eq!(operation.operation_id(), "grapt.mcp.inspect");
+        return true;
+    }
+    false
+}
+
+/// Session routes admitted beside the frozen record. Checks `operation` and answers whether it is one.
+fn session_extension(operation: &Operation) -> bool {
+    // The authenticated resolved read is admitted alongside the frozen POST.
+    if *operation == Operation::SessionPresetGet {
+        assert_eq!(operation.template(), "/api/session/{sessionID}/preset");
+        assert_eq!(operation.method().as_str(), "GET");
+        return true;
+    }
+    if matches!(
+        operation,
+        Operation::SessionRewindPreview | Operation::SessionRewind
+    ) {
+        let suffix = if *operation == Operation::SessionRewindPreview {
+            "/preview"
+        } else {
+            ""
+        };
+        assert_eq!(
+            operation.template(),
+            format!("/api/session/{{sessionID}}/rewind{suffix}")
+        );
+        assert_eq!(operation.method().as_str(), "POST");
+        assert!(operation.operation_id().starts_with("grapt.session.rewind"));
+        return true;
+    }
+    if matches!(
+        operation,
+        Operation::SessionUndoPreview | Operation::SessionUndo
+    ) {
+        let suffix = if *operation == Operation::SessionUndoPreview {
+            "/preview"
+        } else {
+            ""
+        };
+        assert_eq!(
+            operation.template(),
+            format!("/api/session/{{sessionID}}/undo{suffix}")
+        );
+        assert_eq!(operation.method().as_str(), "POST");
+        return true;
+    }
+    if *operation == Operation::SessionReconcile {
+        assert_eq!(operation.template(), "/api/session/{sessionID}/reconcile");
+        assert_eq!(operation.method().as_str(), "POST");
+        return true;
+    }
+    if *operation == Operation::SessionSnapshot {
+        assert_eq!(operation.template(), "/api/session/{sessionID}/snapshot");
+        assert_eq!(operation.method().as_str(), "GET");
+        return true;
+    }
+    if *operation == Operation::SideQuestion {
+        assert_eq!(operation.method().as_str(), "POST");
+        assert!(operation.needs_session());
+        assert!(operation.path(None, None).is_err());
+        return true;
+    }
+    false
+}
+
+/// Every operation the client can name, written out by hand.
+const EVERY_NAMEABLE: &[Operation] = &[
+    Operation::HealthGet,
+    Operation::IntegrationList,
+    Operation::IntegrationKeyConnect,
+    Operation::IntegrationOAuthConnect,
+    Operation::IntegrationOAuthStatus,
+    Operation::IntegrationOAuthCancel,
+    Operation::IntegrationOAuthComplete,
+    Operation::CredentialRename,
+    Operation::CredentialRemove,
+    Operation::ProviderList,
+    Operation::ProjectList,
+    Operation::ProjectCurrent,
+    Operation::AgentList,
+    Operation::CommandList,
+    Operation::CommandInspect,
+    Operation::InstructionInspect,
+    Operation::ModelList,
+    Operation::ModelDefault,
+    Operation::SessionAgentSelect,
+    Operation::SessionModelSelect,
+    Operation::FormRequestList,
+    Operation::GlobalFormGet,
+    Operation::GlobalFormState,
+    Operation::GlobalFormReply,
+    Operation::GlobalFormCancel,
+    Operation::SessionFormList,
+    Operation::SessionFormGet,
+    Operation::SessionFormState,
+    Operation::SessionFormReply,
+    Operation::SessionFormCancel,
+    Operation::SessionList,
+    Operation::SessionCreate,
+    Operation::SessionFork,
+    Operation::SideQuestion,
+    Operation::SessionGet,
+    Operation::SessionPrompt,
+    Operation::SessionPendingList,
+    Operation::SessionInterrupt,
+    Operation::SessionCompact,
+    Operation::SessionRewindPreview,
+    Operation::SessionRewind,
+    Operation::SessionUndoPreview,
+    Operation::SessionUndo,
+    Operation::SessionSandboxWorktreeConfigGet,
+    Operation::SessionSandboxWorktreeConfigCreate,
+    Operation::SessionReconcile,
+    Operation::SessionRename,
+    Operation::SessionDelete,
+    Operation::MessageList,
+    Operation::EventSubscribe,
+    Operation::PermissionRequestList,
+    Operation::SessionSubagentModelGet,
+    Operation::SessionPermissionList,
+    Operation::SessionPermissionCreate,
+    Operation::SandboxGrantList,
+    Operation::SandboxGrantRevoke,
+    Operation::SessionPermissionGet,
+    Operation::SessionPermissionReply,
+    Operation::McpList,
+    Operation::WorkspaceDiff,
+    Operation::WorkspaceWorktree,
+    Operation::ClaudePlugin,
+    Operation::McpInspect,
+    Operation::McpAuth,
+    Operation::McpConfiguration,
+    Operation::McpReconnect,
+    Operation::McpApproval,
+    Operation::SessionPresetGet,
+    Operation::SessionPresetSelect,
+];
+
+/// Exhaustive by construction: this match fails to compile when a variant is
+/// added, and the variant must then be added to `ALL` for the set comparison
+/// in the test below to pass.
+fn exhaustive(operation: Operation) {
+    let _exhaustive: &'static str = match operation {
+        Operation::IntegrationList
+        | Operation::IntegrationKeyConnect
+        | Operation::IntegrationOAuthConnect
+        | Operation::IntegrationOAuthStatus
+        | Operation::IntegrationOAuthCancel
+        | Operation::IntegrationOAuthComplete
+        | Operation::CredentialRename
+        | Operation::CredentialRemove => "",
+        Operation::HealthGet => "",
+        Operation::ProviderList => "",
+        Operation::ProjectList => "",
+        Operation::ProjectCurrent => "",
+        Operation::AgentList => "",
+        Operation::CommandList | Operation::CommandInspect | Operation::InstructionInspect => "",
+        Operation::ModelList => "",
+        Operation::ModelDefault => "",
+        Operation::SessionAgentSelect => "",
+        Operation::SessionModelSelect => "",
+        Operation::FormRequestList
+        | Operation::GlobalFormGet
+        | Operation::GlobalFormState
+        | Operation::GlobalFormReply
+        | Operation::GlobalFormCancel => "",
+        Operation::SessionSubagentModelGet => "",
+        Operation::SessionFormList => "",
+        Operation::SessionFormGet => "",
+        Operation::SessionFormState => "",
+        Operation::SessionFormReply => "",
+        Operation::SessionFormCancel => "",
+        Operation::SessionList => "",
+        Operation::SessionCreate | Operation::SessionFork | Operation::SideQuestion => "",
+        Operation::SessionGet => "",
+        Operation::SessionPrompt => "",
+        Operation::SessionPendingList => "",
+        Operation::SessionInterrupt => "",
+        Operation::SessionCompact => "",
+        Operation::SessionRewindPreview
+        | Operation::SessionRewind
+        | Operation::SessionUndoPreview
+        | Operation::SessionUndo
+        | Operation::SessionSandboxWorktreeConfigGet
+        | Operation::SessionSandboxWorktreeConfigCreate
+        | Operation::SessionReconcile => "",
+        Operation::SessionRename | Operation::SessionDelete => "",
+        Operation::MessageList => "",
+        Operation::SessionSnapshot => "",
+        Operation::EventSubscribe => "",
+        Operation::PermissionRequestList => "",
+        Operation::SandboxGrantList | Operation::SandboxGrantRevoke => "",
+        Operation::SessionPermissionList => "",
+        Operation::SessionPermissionCreate => "",
+        Operation::SessionPermissionGet => "",
+        Operation::SessionPermissionReply => "",
+        Operation::WorkspaceDiff
+        | Operation::McpContent
+        | Operation::WorkspaceWorktree
+        | Operation::ClaudePlugin
+        | Operation::McpAuth
+        | Operation::McpApproval
+        | Operation::McpConfiguration
+        | Operation::McpReconnect
+        | Operation::McpInspect
+        | Operation::McpList
+        | Operation::SessionPresetGet
+        | Operation::SessionPresetSelect => "",
+    };
+}
+
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn the_all_slice_contains_every_operation_the_client_can_name() {
     // The reverse direction. `ALL` drives the closure witness above, so an
     // operation reachable in code but missing from `ALL` would never be
@@ -271,150 +439,8 @@ fn the_all_slice_contains_every_operation_the_client_can_name() {
         "`Operation::ALL` contains a duplicate"
     );
 
-    // Exhaustive by construction: this match fails to compile when a variant
-    // is added, and the variant must then be added to `ALL` for the set
-    // comparison below to pass.
-    let every = [
-        Operation::HealthGet,
-        Operation::IntegrationList,
-        Operation::IntegrationKeyConnect,
-        Operation::IntegrationOAuthConnect,
-        Operation::IntegrationOAuthStatus,
-        Operation::IntegrationOAuthCancel,
-        Operation::IntegrationOAuthComplete,
-        Operation::CredentialRename,
-        Operation::CredentialRemove,
-        Operation::ProviderList,
-        Operation::ProjectList,
-        Operation::ProjectCurrent,
-        Operation::AgentList,
-        Operation::CommandList,
-        Operation::CommandInspect,
-        Operation::InstructionInspect,
-        Operation::ModelList,
-        Operation::ModelDefault,
-        Operation::SessionAgentSelect,
-        Operation::SessionModelSelect,
-        Operation::FormRequestList,
-        Operation::GlobalFormGet,
-        Operation::GlobalFormState,
-        Operation::GlobalFormReply,
-        Operation::GlobalFormCancel,
-        Operation::SessionFormList,
-        Operation::SessionFormGet,
-        Operation::SessionFormState,
-        Operation::SessionFormReply,
-        Operation::SessionFormCancel,
-        Operation::SessionList,
-        Operation::SessionCreate,
-        Operation::SessionFork,
-        Operation::SideQuestion,
-        Operation::SessionGet,
-        Operation::SessionPrompt,
-        Operation::SessionPendingList,
-        Operation::SessionInterrupt,
-        Operation::SessionCompact,
-        Operation::SessionRewindPreview,
-        Operation::SessionRewind,
-        Operation::SessionUndoPreview,
-        Operation::SessionUndo,
-        Operation::SessionSandboxWorktreeConfigGet,
-        Operation::SessionSandboxWorktreeConfigCreate,
-        Operation::SessionReconcile,
-        Operation::SessionRename,
-        Operation::SessionDelete,
-        Operation::MessageList,
-        Operation::EventSubscribe,
-        Operation::PermissionRequestList,
-        Operation::SessionSubagentModelGet,
-        Operation::SessionPermissionList,
-        Operation::SessionPermissionCreate,
-        Operation::SandboxGrantList,
-        Operation::SandboxGrantRevoke,
-        Operation::SessionPermissionGet,
-        Operation::SessionPermissionReply,
-        Operation::McpList,
-        Operation::WorkspaceDiff,
-        Operation::WorkspaceWorktree,
-        Operation::ClaudePlugin,
-        Operation::McpInspect,
-        Operation::McpAuth,
-        Operation::McpConfiguration,
-        Operation::McpReconnect,
-        Operation::McpApproval,
-        Operation::SessionPresetGet,
-        Operation::SessionPresetSelect,
-    ];
-    for operation in every {
-        let _exhaustive: &'static str = match operation {
-            Operation::IntegrationList
-            | Operation::IntegrationKeyConnect
-            | Operation::IntegrationOAuthConnect
-            | Operation::IntegrationOAuthStatus
-            | Operation::IntegrationOAuthCancel
-            | Operation::IntegrationOAuthComplete
-            | Operation::CredentialRename
-            | Operation::CredentialRemove => "",
-            Operation::HealthGet => "",
-            Operation::ProviderList => "",
-            Operation::ProjectList => "",
-            Operation::ProjectCurrent => "",
-            Operation::AgentList => "",
-            Operation::CommandList | Operation::CommandInspect | Operation::InstructionInspect => {
-                ""
-            }
-            Operation::ModelList => "",
-            Operation::ModelDefault => "",
-            Operation::SessionAgentSelect => "",
-            Operation::SessionModelSelect => "",
-            Operation::FormRequestList
-            | Operation::GlobalFormGet
-            | Operation::GlobalFormState
-            | Operation::GlobalFormReply
-            | Operation::GlobalFormCancel => "",
-            Operation::SessionSubagentModelGet => "",
-            Operation::SessionFormList => "",
-            Operation::SessionFormGet => "",
-            Operation::SessionFormState => "",
-            Operation::SessionFormReply => "",
-            Operation::SessionFormCancel => "",
-            Operation::SessionList => "",
-            Operation::SessionCreate | Operation::SessionFork | Operation::SideQuestion => "",
-            Operation::SessionGet => "",
-            Operation::SessionPrompt => "",
-            Operation::SessionPendingList => "",
-            Operation::SessionInterrupt => "",
-            Operation::SessionCompact => "",
-            Operation::SessionRewindPreview
-            | Operation::SessionRewind
-            | Operation::SessionUndoPreview
-            | Operation::SessionUndo
-            | Operation::SessionSandboxWorktreeConfigGet
-            | Operation::SessionSandboxWorktreeConfigCreate
-            | Operation::SessionReconcile => "",
-            Operation::SessionRename | Operation::SessionDelete => "",
-            Operation::MessageList => "",
-            Operation::SessionSnapshot => "",
-            Operation::EventSubscribe => "",
-            Operation::PermissionRequestList => "",
-            Operation::SandboxGrantList | Operation::SandboxGrantRevoke => "",
-            Operation::SessionPermissionList => "",
-            Operation::SessionPermissionCreate => "",
-            Operation::SessionPermissionGet => "",
-            Operation::SessionPermissionReply => "",
-            Operation::WorkspaceDiff
-            | Operation::McpContent
-            | Operation::WorkspaceWorktree
-            | Operation::ClaudePlugin
-            | Operation::McpAuth
-            | Operation::McpApproval
-            | Operation::McpConfiguration
-            | Operation::McpReconnect
-            | Operation::McpInspect
-            | Operation::McpList
-            | Operation::SessionPresetGet
-            | Operation::SessionPresetSelect => "",
-        };
+    for operation in EVERY_NAMEABLE.iter().copied() {
+        exhaustive(operation);
         assert!(
             declared.contains(&operation),
             "{} is reachable in code but absent from `Operation::ALL`",
@@ -460,7 +486,7 @@ fn an_empty_or_malformed_session_identity_is_refused_at_the_parse() {
     // `starts_with("ses")` accepted or that `path` had to special-case.
     for raw in ["", "ses", "ses_", "sesABC", "sxx1", "ses_ab-cd", "SES_1"] {
         assert!(
-            crate::wire::session_id(raw).is_err(),
+            crate::identity::session_id(raw).is_err(),
             "`{raw}` must be refused by the authoritative newtype"
         );
     }

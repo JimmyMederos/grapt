@@ -1,12 +1,6 @@
 //! Preset operations use the same validated DTO codec as other session operations.
 use super::*;
-use crate::preset::{name, Preset};
-
-#[derive(Debug)]
-pub struct PresetSnapshot {
-    pub selected: Option<Preset>,
-    pub effective: Preset,
-}
+use crate::preset::{name, Preset, PresetSnapshot};
 
 pub fn decode_preset(bytes: &[u8]) -> Result<PresetSnapshot, WireError> {
     let dto: grapt_api::u3a::SessionPresetResponseDto =

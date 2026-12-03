@@ -52,6 +52,7 @@
 
 use thiserror::Error;
 
+mod member_data;
 mod operations;
 pub use operations::{Method, Operation};
 
@@ -284,7 +285,7 @@ pub const DURABLE_VERSION: u64 = 1;
 ///    ratified identity — is `ses_` plus a non-empty valid suffix. The frozen
 ///    pattern is the WEAKER constraint, so honouring it admits identities the
 ///    domain cannot represent, which is not compatibility. See
-///    [`crate::wire::session_id`] for the full reasoning.
+///    [`crate::identity::session_id`] for the full reasoning.
 /// 2. A prefix test is not a parse. It says nothing about the rest of the
 ///    value, so `ses_` with an empty suffix and `ses_a-b` both passed.
 /// 3. A `String` identity can be passed where a different identity is
@@ -297,12 +298,12 @@ pub const DURABLE_VERSION: u64 = 1;
 /// question, because they never see a string to re-derive it from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventEnvelope {
-    pub id: crate::wire::EventWireId,
+    pub id: crate::identity::EventWireId,
     pub kind_raw: String,
     /// `None` when the frame carries a `type` outside this vocabulary.
     pub member: Option<EventMember>,
-    pub session_id: Option<crate::wire::SessionWireId>,
-    pub execution_id: Option<crate::wire::ExecutionWireId>,
+    pub session_id: Option<crate::identity::SessionWireId>,
+    pub execution_id: Option<crate::identity::ExecutionWireId>,
     /// `Some` exactly when the frame carried a valid `durable` block.
     pub durable: Option<DurableRef>,
     /// The server-stamped `created` field, when the member carries one.
@@ -325,7 +326,7 @@ pub struct EventEnvelope {
 /// on, and be certain by construction that the two agree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DurableRef {
-    pub aggregate_id: crate::wire::SessionWireId,
+    pub aggregate_id: crate::identity::SessionWireId,
     pub seq: u64,
 }
 
@@ -335,7 +336,6 @@ impl EventEnvelope {
     /// The law is enforced HERE, once, rather than at each render site,
     /// because an envelope defect a single site forgets to check is an
     /// envelope defect the client renders as truth.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub fn decode(payload: &str) -> Result<Self, ContractError> {
         let value: serde_json::Value =
             serde_json::from_str(payload).map_err(|error| ContractError::NotJson {
@@ -347,7 +347,7 @@ impl EventEnvelope {
             .get("id")
             .and_then(serde_json::Value::as_str)
             .ok_or(ContractError::FieldMissing { field: "id" })?;
-        let id = crate::wire::event_id(id)
+        let id = crate::identity::event_id(id)
             .map_err(|_| ContractError::EventIdInvalid { id: id.to_owned() })?;
         let kind_raw = object
             .get("type")
@@ -360,112 +360,11 @@ impl EventEnvelope {
         let member = EventMember::parse(kind_raw);
         let durable_block = object.get("durable");
         let has_created = object.contains_key("created");
-        // The frozen record stamps `created` as a finite number, and the
-        // engine serializes it as an f64 in milliseconds; a u64-only read
-        // would accept the frame and then silently drop its stamp.
-        let created = object.get("created").and_then(|value| {
-            value.as_u64().or_else(|| {
-                // 2^64, exactly representable as f64: above it no u64 exists.
-                const U64_MAX_PLUS_ONE: f64 = 18_446_744_073_709_551_616.0;
-                value
-                    .as_f64()
-                    .filter(|f| {
-                        f.is_finite() && f.fract() == 0.0 && (0.0..U64_MAX_PLUS_ONE).contains(f)
-                    })
-                    .map(|f| f as u64)
-            })
-        });
+        let created = object.get("created").and_then(created_stamp);
 
         if let Some(member) = member {
             Self::check_envelope(member, durable_block.is_some(), has_created)?;
-        }
-        if member == Some(EventMember::ToolProgress) {
-            serde_json::from_value::<grapt_api::u3a::ToolProgressData>(data.clone())
-                .map_err(|_| ContractError::ToolProgressMalformed)?;
-        }
-        if member == Some(EventMember::SessionStatus) {
-            // The frozen record requires BOTH fields: a status edge with no
-            // session cannot be attributed, and a fold that applied it to
-            // whichever view was open would report one session's quiescence
-            // for another.
-            let table = data
-                .as_object()
-                .ok_or(ContractError::SessionStatusMalformed)?;
-            // The identity is REQUIRED and TYPED, not merely present: the presence check
-            // admitted `null` and numbers, which decoded to `session_id: None` and let a
-            // projection fold mutate whichever view it was applied to. The same wire
-            // helper the generic path below uses refuses them here, where the member
-            // names them.
-            let raw_session = table
-                .get("sessionID")
-                .and_then(serde_json::Value::as_str)
-                .ok_or(ContractError::SessionStatusMalformed)?;
-            crate::wire::session_id(raw_session)
-                .map_err(|_| ContractError::SessionStatusMalformed)?;
-            let status = table
-                .get("status")
-                .cloned()
-                .ok_or(ContractError::SessionStatusMalformed)?;
-            serde_json::from_value::<grapt_api::u3a::SessionStatusInfo>(status)
-                .map_err(|_| ContractError::SessionStatusMalformed)?;
-        }
-
-        if member == Some(EventMember::MailAttention) {
-            let table = data
-                .as_object()
-                .filter(|v| v.len() == 2 || (v.len() == 3 && v.contains_key("staleSince")))
-                .ok_or(ContractError::MailAttentionMalformed)?;
-            if table
-                .get("staleSince")
-                .is_some_and(|value| value.as_f64().is_none_or(|since| !since.is_finite()))
-            {
-                return Err(ContractError::MailAttentionMalformed);
-            }
-            let session = table
-                .get("sessionID")
-                .and_then(serde_json::Value::as_str)
-                .ok_or(ContractError::MailAttentionMalformed)?;
-            crate::wire::session_id(session).map_err(|_| ContractError::MailAttentionMalformed)?;
-            let status = table
-                .get("status")
-                .cloned()
-                .ok_or(ContractError::MailAttentionMalformed)?;
-            serde_json::from_value::<grapt_api::u3a::MailAttentionInfo>(status)
-                .map_err(|_| ContractError::MailAttentionMalformed)?;
-        }
-
-        if member == Some(EventMember::ContinuityAttention) {
-            let table = data
-                .as_object()
-                .filter(|v| v.len() == 2)
-                .ok_or(ContractError::ContinuityAttentionMalformed)?;
-            let session = table
-                .get("sessionID")
-                .and_then(serde_json::Value::as_str)
-                .ok_or(ContractError::ContinuityAttentionMalformed)?;
-            crate::wire::session_id(session)
-                .map_err(|_| ContractError::ContinuityAttentionMalformed)?;
-            let status = table
-                .get("status")
-                .cloned()
-                .ok_or(ContractError::ContinuityAttentionMalformed)?;
-            serde_json::from_value::<grapt_api::u3a::ContinuityAttentionInfo>(status)
-                .map_err(|_| ContractError::ContinuityAttentionMalformed)?;
-        }
-
-        if member.is_some_and(EventMember::is_tool_hint) {
-            let call = data
-                .get("callID")
-                .and_then(serde_json::Value::as_str)
-                .ok_or(ContractError::ToolHintMalformed)?;
-            crate::wire::tool_call_id(call).map_err(|_| ContractError::ToolHintMalformed)?;
-            if data
-                .get("sessionID")
-                .and_then(serde_json::Value::as_str)
-                .is_none()
-            {
-                return Err(ContractError::ToolHintMalformed);
-            }
+            member_data::check(member, data)?;
         }
 
         let durable = match durable_block {
@@ -484,7 +383,7 @@ impl EventEnvelope {
         {
             None => None,
             Some(raw) => Some(
-                crate::wire::session_id(raw)
+                crate::identity::session_id(raw)
                     .map_err(|_| ContractError::SessionIdInvalid { id: raw.to_owned() })?,
             ),
         };
@@ -500,7 +399,7 @@ impl EventEnvelope {
         {
             None => None,
             Some(raw) => Some(
-                crate::wire::execution_id(raw)
+                crate::identity::execution_id(raw)
                     .map_err(|_| ContractError::ExecutionIdInvalid { id: raw.to_owned() })?,
             ),
         };
@@ -574,13 +473,14 @@ impl EventEnvelope {
         // deliberately. The two must be the same KIND of value or the cursor's
         // watermark and the projection's view could be keyed on identities that
         // merely look alike; an emptiness check could not tell them apart.
-        let aggregate_id =
-            crate::wire::session_id(aggregate_id).map_err(|_| ContractError::DurableMalformed {
+        let aggregate_id = crate::identity::session_id(aggregate_id).map_err(|_| {
+            ContractError::DurableMalformed {
                 member: kind_raw.to_owned(),
                 reason: format!(
                     "durable.aggregateID is not a valid session identity: {aggregate_id:?}"
                 ),
-            })?;
+            }
+        })?;
         let expected_version = if matches!(
             EventMember::parse(kind_raw),
             Some(EventMember::ToolSuccess | EventMember::ToolFailed)
@@ -607,6 +507,20 @@ impl EventEnvelope {
             })?;
         Ok(DurableRef { aggregate_id, seq })
     }
+}
+
+/// The server's `created` stamp in milliseconds. The frozen record stamps it
+/// as a finite number, and the engine serializes it as an f64; a u64-only
+/// read would accept the frame and then silently drop its stamp.
+fn created_stamp(value: &serde_json::Value) -> Option<u64> {
+    value.as_u64().or_else(|| {
+        // 2^64, exactly representable as f64: above it no u64 exists.
+        const U64_MAX_PLUS_ONE: f64 = 18_446_744_073_709_551_616.0;
+        value
+            .as_f64()
+            .filter(|f| f.is_finite() && f.fract() == 0.0 && (0.0..U64_MAX_PLUS_ONE).contains(f))
+            .map(|f| f as u64)
+    })
 }
 
 /// Every way the wire can fail this client's frozen expectations.

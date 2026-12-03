@@ -1,7 +1,14 @@
 //! Preset vocabulary and wire data. Effective authority always comes from the server.
 
-use crate::wire::PresetSnapshot;
 pub use grapt_api::u3a::PermissionPresetDto as Preset;
+
+/// The service's statement of a session's preset: what was selected, if
+/// anything, and what is in effect.
+#[derive(Debug)]
+pub struct PresetSnapshot {
+    pub selected: Option<Preset>,
+    pub effective: Preset,
+}
 
 pub const BYPASS_INDICATOR: &str = "Bypass permissions on";
 
@@ -42,7 +49,7 @@ pub enum Phase {
 
 #[derive(Debug)]
 pub struct Job {
-    pub session: crate::wire::SessionWireId,
+    pub session: crate::identity::SessionWireId,
     pub generation: u64,
     pub phase: Phase,
     pub pending: bool,

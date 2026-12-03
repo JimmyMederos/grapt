@@ -17,8 +17,8 @@ use crate::contract::Operation;
 /// valid `grapt_types::SessionId` values. Every witness here was passing
 /// against an identity the domain refuses, and a `starts_with("ses")` check
 /// could not tell. The constants below are real ids.
-fn sid(raw: &str) -> crate::wire::SessionWireId {
-    crate::wire::session_id(raw)
+fn sid(raw: &str) -> crate::identity::SessionWireId {
+    crate::identity::session_id(raw)
         .unwrap_or_else(|error| panic!("witness session id `{raw}` must parse: {error}"))
 }
 
