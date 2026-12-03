@@ -18,21 +18,20 @@ impl IdAuthority for Fixed {
     }
 }
 
-#[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() -> Result<(), String>
-{
-    use grapt_provider::{AdapterState, BlockOrdinal, FinishReason};
-    use grapt_types::{TokenCount, UsageField};
-    let (continuation, _scratch) = DurableContinuation::empty_for_test("summary-rejection")?;
-    let fixed = Arc::new(Fixed::default());
-    let mut owner = SummaryOwner {
+/// A fresh summary owner for compaction `name` at step one, minting
+/// identities and time from `fixed`.
+fn summary_owner(
+    continuation: &DurableContinuation,
+    name: &str,
+    fixed: Arc<Fixed>,
+) -> Result<SummaryOwner, String> {
+    Ok(SummaryOwner {
         gateway: continuation.test_gateway().clone(),
         artifacts: continuation.artifacts.clone(),
         session: continuation.session.clone(),
         ids: fixed.clone(),
         clock: fixed,
-        compaction: CompactionId::new("summary-rejection").ok_or("compaction")?,
+        compaction: CompactionId::new(name).ok_or("compaction")?,
         step: StepNumber::new(1).ok_or("step")?,
         text: String::new(),
         coordinates: None,
@@ -42,13 +41,31 @@ async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() 
         rejection: None,
         rejected_fragments: 0,
         write_unknown: false,
+    })
+}
+
+/// Terminal usage a provider reports, with 9,500 cache-read input tokens.
+fn reported_terminal_usage() -> Result<TokenUsage, String> {
+    use grapt_types::{TokenCount, UsageField};
+    let field = |count| {
+        TokenCount::new(count)
+            .map(UsageField::reported)
+            .map_err(|e| e.to_string())
     };
-    owner
-        .commit(DurableFact::AttemptStarted {
-            attempt: grapt_types::PhysicalAttemptId::new("summary-attempt").ok_or("attempt")?,
-        })
-        .await
-        .map_err(|e| e.reason)?;
+    Ok(TokenUsage::new(
+        field(10_000)?,
+        field(500)?,
+        field(100)?,
+        field(0)?,
+        field(9_500)?,
+        field(0)?,
+        field(10_100)?,
+    ))
+}
+
+/// Commits one more compaction state than the owner may retain.
+async fn commit_too_many_compaction_states(owner: &mut SummaryOwner) -> Result<(), String> {
+    use grapt_provider::{AdapterState, BlockOrdinal};
     for _ in 0..=super::compaction::MAX_COMPACTION_ITEMS {
         owner
             .commit(DurableFact::Fragment {
@@ -61,6 +78,45 @@ async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() 
             .await
             .map_err(|e| e.reason)?;
     }
+    Ok(())
+}
+
+/// The data of the single stored event of type `event_type`.
+fn stored_event_data(
+    continuation: &DurableContinuation,
+    event_type: &str,
+) -> Result<String, String> {
+    let event_type = event_type.to_owned();
+    super::test_support::on_test_writer(continuation.test_gateway(), move |inbox| {
+        inbox
+            .store()
+            .connection()
+            .query_row(
+                "SELECT data FROM event WHERE type=?1",
+                [event_type],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())
+    })?
+}
+
+#[tokio::test]
+async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() -> Result<(), String>
+{
+    use grapt_provider::{AdapterState, BlockOrdinal, FinishReason};
+    let (continuation, _scratch) = DurableContinuation::empty_for_test("summary-rejection")?;
+    let mut owner = summary_owner(
+        &continuation,
+        "summary-rejection",
+        Arc::new(Fixed::default()),
+    )?;
+    owner
+        .commit(DurableFact::AttemptStarted {
+            attempt: grapt_types::PhysicalAttemptId::new("summary-attempt").ok_or("attempt")?,
+        })
+        .await
+        .map_err(|e| e.reason)?;
+    commit_too_many_compaction_states(&mut owner).await?;
     assert_eq!(owner.rejection, Some(Rejection::TooManyItems));
     assert_eq!(
         owner.compaction_states.len(),
@@ -77,25 +133,12 @@ async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() 
         .await
         .map_err(|e| e.reason)?;
     assert!(owner.text.is_empty());
-    let field = |count| {
-        TokenCount::new(count)
-            .map(UsageField::reported)
-            .map_err(|e| e.to_string())
-    };
     owner
         .commit(DurableFact::Fragment {
             fragment: Box::new(AttemptFragment::ProviderTerminal {
                 finish: FinishReason::Stop,
                 state: AdapterState::none(),
-                usage: Some(TokenUsage::new(
-                    field(10_000)?,
-                    field(500)?,
-                    field(100)?,
-                    field(0)?,
-                    field(9_500)?,
-                    field(0)?,
-                    field(10_100)?,
-                )),
+                usage: Some(reported_terminal_usage()?),
             }),
         })
         .await
@@ -106,28 +149,8 @@ async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() 
         })
         .await
         .map_err(|e| e.reason)?;
-    let (raw, ended): (String, String) =
-        super::test_support::on_test_writer(continuation.test_gateway(), |inbox| {
-            let raw = inbox
-                .store()
-                .connection()
-                .query_row(
-                    "SELECT data FROM event WHERE type='session.compaction.call.usage.1'",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(|e| e.to_string())?;
-            let ended = inbox
-                .store()
-                .connection()
-                .query_row(
-                    "SELECT data FROM event WHERE type='session.compaction.call.ended.1'",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(|e| e.to_string())?;
-            Ok::<_, String>((raw, ended))
-        })??;
+    let raw = stored_event_data(&continuation, "session.compaction.call.usage.1")?;
+    let ended = stored_event_data(&continuation, "session.compaction.call.ended.1")?;
     let fact = grapt_event::session_message::decode_observed(
         &serde_json::from_str(&raw).map_err(|e| e.to_string())?,
     )
@@ -159,23 +182,7 @@ async fn an_append_with_an_unknown_outcome_leaves_the_summary_owner_spent() -> R
     let (continuation, _scratch) = DurableContinuation::empty_for_test("summary-unknown")?;
     let fixed = Arc::new(Fixed::default());
     let inbox = continuation.test_gateway().clone();
-    let mut owner = SummaryOwner {
-        gateway: inbox.clone(),
-        artifacts: continuation.artifacts.clone(),
-        session: continuation.session,
-        ids: fixed.clone(),
-        clock: fixed,
-        compaction: CompactionId::new("summary-unknown").ok_or("compaction")?,
-        step: StepNumber::new(1).ok_or("step")?,
-        text: String::new(),
-        coordinates: None,
-        compaction_states: Vec::new(),
-        tokens: None,
-        other_items: 0,
-        rejection: None,
-        rejected_fragments: 0,
-        write_unknown: false,
-    };
+    let mut owner = summary_owner(&continuation, "summary-unknown", fixed)?;
     let fault = Arc::new(PanicAfterCommit(std::sync::atomic::AtomicBool::new(true)));
     super::test_support::on_test_writer(&inbox, move |inbox| {
         inbox.store_mut().install_commit_executor(fault);

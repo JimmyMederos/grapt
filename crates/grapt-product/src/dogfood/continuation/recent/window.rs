@@ -56,7 +56,6 @@ pub(super) fn window_recent<S: grapt_inbox::ExposedStore>(
 
 /// The visible user promoted inputs in (from, head], in sequence order:
 /// the exchange openings a bounded window may start at.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(in crate::dogfood::continuation) fn user_inputs_after(
     store: &EventStore,
     session: &SessionId,
@@ -71,39 +70,82 @@ pub(in crate::dogfood::continuation) fn user_inputs_after(
         i64::try_from(from).map_err(|_| "recent window start exceeds SQLite range".to_owned())?;
     let head =
         i64::try_from(head).map_err(|_| "recent window head exceeds SQLite range".to_owned())?;
-    let mut statement = store
-        .connection()
-        .prepare(&format!(
-            "SELECT seq FROM session_message
+    let range = WindowRange {
+        store,
+        session,
+        visible: &visible,
+        from,
+        head,
+    };
+    let starts = range.promoted_user_inputs()?;
+    let rows = range.exchange_rows()?;
+    exchange_openings(starts, exchange_spans(rows))
+}
+
+/// The visible sequence range (from, head] of one Session's window.
+struct WindowRange<'a> {
+    store: &'a EventStore,
+    session: &'a SessionId,
+    visible: &'a str,
+    from: i64,
+    head: i64,
+}
+
+/// One response event's sequence, type and the identities it names.
+struct ExchangeRow {
+    seq: i64,
+    kind: String,
+    message: Option<String>,
+    call: Option<String>,
+}
+
+impl WindowRange<'_> {
+    /// Every visible user promoted input in the range, bounded.
+    fn promoted_user_inputs(&self) -> Result<Vec<u64>, String> {
+        let visible = self.visible;
+        let mut statement = self
+            .store
+            .connection()
+            .prepare(&format!(
+                "SELECT seq FROM session_message
              WHERE session_id = ?1 AND type = 'user' AND {visible} AND seq > ?2 AND seq <= ?3
              ORDER BY seq ASC LIMIT {}",
-            MAX_RECENT_WINDOW_ROWS + 1
-        ))
-        .map_err(|error| error.to_string())?;
-    let starts = statement
-        .query_map((session.as_str(), from, head), |row| row.get::<_, i64>(0))
-        .map_err(|error| error.to_string())?
-        .map(|seq| {
-            let seq = seq.map_err(|error| error.to_string())?;
-            u64::try_from(seq)
-                .map_err(|_| format!("recent promoted message sequence {seq} is negative"))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    if starts.len() > MAX_RECENT_WINDOW_ROWS {
-        return Err(format!(
-            "recent promoted inputs exceed their {MAX_RECENT_WINDOW_ROWS} bound"
-        ));
+                MAX_RECENT_WINDOW_ROWS + 1
+            ))
+            .map_err(|error| error.to_string())?;
+        let starts = statement
+            .query_map((self.session.as_str(), self.from, self.head), |row| {
+                row.get::<_, i64>(0)
+            })
+            .map_err(|error| error.to_string())?
+            .map(|seq| {
+                let seq = seq.map_err(|error| error.to_string())?;
+                u64::try_from(seq)
+                    .map_err(|_| format!("recent promoted message sequence {seq} is negative"))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        if starts.len() > MAX_RECENT_WINDOW_ROWS {
+            return Err(format!(
+                "recent promoted inputs exceed their {MAX_RECENT_WINDOW_ROWS} bound"
+            ));
+        }
+        Ok(starts)
     }
-    // An input promoted while a response was still open (its message had
-    // more content, or a call its terminal, after the input) is inside that
-    // exchange: a window starting there would hold half of it.
-    // The identities are DB-controlled text: each is measured before it is
-    // fetched, and what is fetched is charged against the context budget.
-    let terminal = grapt_store::stored_terminal::bounded_column("data");
-    let mut statement = store
-        .connection()
-        .prepare(&format!(
-            "SELECT seq, type, length(CAST(message AS BLOB)), CASE WHEN length(CAST(message AS BLOB)) <= {MAX_RECENT_ID_BYTES} THEN message END,
+
+    /// The response rows whose spans can hold an input inside an exchange.
+    fn exchange_rows(&self) -> Result<Vec<ExchangeRow>, String> {
+        // An input promoted while a response was still open (its message had
+        // more content, or a call its terminal, after the input) is inside that
+        // exchange: a window starting there would hold half of it.
+        // The identities are DB-controlled text: each is measured before it is
+        // fetched, and what is fetched is charged against the context budget.
+        let visible = self.visible;
+        let terminal = grapt_store::stored_terminal::bounded_column("data");
+        let mut statement = self
+            .store
+            .connection()
+            .prepare(&format!(
+                "SELECT seq, type, length(CAST(message AS BLOB)), CASE WHEN length(CAST(message AS BLOB)) <= {MAX_RECENT_ID_BYTES} THEN message END,
                     length(CAST(call AS BLOB)), CASE WHEN length(CAST(call AS BLOB)) <= {MAX_RECENT_ID_BYTES} THEN call END,
                     terminal
              FROM (SELECT seq, type,
@@ -123,62 +165,77 @@ pub(in crate::dogfood::continuation) fn user_inputs_after(
                                 'session.assistant-message.opened.2',
                                 'session.content.appended.1', 'session.tool.terminal.1')
                    ORDER BY seq ASC LIMIT {})",
-            MAX_RECENT_WINDOW_ROWS + 1
-        ))
-        .map_err(|error| error.to_string())?;
-    let mut rows = Vec::new();
-    let mut budget = MAX_CONTEXT_BYTES;
-    let mut cursor = statement
-        .query((session.as_str(), from, head))
-        .map_err(|error| error.to_string())?;
-    while let Some(row) = cursor.next().map_err(|error| error.to_string())? {
-        if rows.len() == MAX_RECENT_WINDOW_ROWS {
-            return Err(format!(
-                "recent exchange rows exceed their {MAX_RECENT_WINDOW_ROWS} bound"
-            ));
-        }
-        let mut identity = |length: usize, value: usize| -> Result<Option<String>, String> {
-            let length: Option<i64> = row.get(length).map_err(|error| error.to_string())?;
-            let Some(length) = length else {
-                return Ok(None);
-            };
-            if length > MAX_RECENT_ID_BYTES as i64 {
+                MAX_RECENT_WINDOW_ROWS + 1
+            ))
+            .map_err(|error| error.to_string())?;
+        let mut rows = Vec::new();
+        let mut budget = MAX_CONTEXT_BYTES;
+        let mut cursor = statement
+            .query((self.session.as_str(), self.from, self.head))
+            .map_err(|error| error.to_string())?;
+        while let Some(row) = cursor.next().map_err(|error| error.to_string())? {
+            if rows.len() == MAX_RECENT_WINDOW_ROWS {
                 return Err(format!(
-                    "recent exchange identity exceeds its {MAX_RECENT_ID_BYTES}-byte read bound"
+                    "recent exchange rows exceed their {MAX_RECENT_WINDOW_ROWS} bound"
                 ));
             }
-            charge_recent(
-                &mut budget,
-                usize::try_from(length)
-                    .map_err(|_| "recent exchange identity length is negative")?,
-                "recent exchange identities exceed the request context bound",
-            )?;
-            row.get(value).map_err(|error| error.to_string())
-        };
-        let (message, mut call) = (identity(2, 3)?, identity(4, 5)?);
-        // An unreadable or oversized terminal names no call.
-        let terminal = grapt_store::stored_terminal::classify_optional(row, 6)
-            .map_err(|error| error.to_string())?;
-        if let Some(StoredTerminal::Readable(fact)) = terminal {
-            let named = fact.call().as_str();
-            charge_recent(
-                &mut budget,
-                named.len(),
-                "recent exchange identities exceed the request context bound",
-            )?;
-            call = Some(named.to_owned());
+            rows.push(exchange_row(row, &mut budget)?);
         }
-        rows.push((
-            row.get::<_, i64>(0).map_err(|error| error.to_string())?,
-            row.get::<_, String>(1).map_err(|error| error.to_string())?,
-            message,
-            call,
-        ));
+        Ok(rows)
     }
-    // Each message spans its opening to its last content, and each call its
-    // content to its terminal.
+}
+
+/// Decode one exchange row, charging each fetched identity to `budget`.
+fn exchange_row(row: &rusqlite::Row<'_>, budget: &mut usize) -> Result<ExchangeRow, String> {
+    let mut identity = |length: usize, value: usize| -> Result<Option<String>, String> {
+        let length: Option<i64> = row.get(length).map_err(|error| error.to_string())?;
+        let Some(length) = length else {
+            return Ok(None);
+        };
+        if length > MAX_RECENT_ID_BYTES as i64 {
+            return Err(format!(
+                "recent exchange identity exceeds its {MAX_RECENT_ID_BYTES}-byte read bound"
+            ));
+        }
+        charge_recent(
+            budget,
+            usize::try_from(length).map_err(|_| "recent exchange identity length is negative")?,
+            "recent exchange identities exceed the request context bound",
+        )?;
+        row.get(value).map_err(|error| error.to_string())
+    };
+    let (message, mut call) = (identity(2, 3)?, identity(4, 5)?);
+    // An unreadable or oversized terminal names no call.
+    let terminal = grapt_store::stored_terminal::classify_optional(row, 6)
+        .map_err(|error| error.to_string())?;
+    if let Some(StoredTerminal::Readable(fact)) = terminal {
+        let named = fact.call().as_str();
+        charge_recent(
+            budget,
+            named.len(),
+            "recent exchange identities exceed the request context bound",
+        )?;
+        call = Some(named.to_owned());
+    }
+    Ok(ExchangeRow {
+        seq: row.get::<_, i64>(0).map_err(|error| error.to_string())?,
+        kind: row.get::<_, String>(1).map_err(|error| error.to_string())?,
+        message,
+        call,
+    })
+}
+
+/// Each message spans its opening to its last content, and each call its
+/// content to its terminal.
+fn exchange_spans(rows: Vec<ExchangeRow>) -> HashMap<(bool, String), (i64, i64)> {
     let mut spans: HashMap<(bool, String), (i64, i64)> = HashMap::new();
-    for (seq, kind, message, call) in rows {
+    for ExchangeRow {
+        seq,
+        kind,
+        message,
+        call,
+    } in rows
+    {
         let terminal = kind == "session.tool.terminal.1";
         if let Some(message) = message.filter(|_| !terminal) {
             spans.entry((false, message)).or_insert((seq, seq)).1 = seq;
@@ -187,6 +244,14 @@ pub(in crate::dogfood::continuation) fn user_inputs_after(
             spans.entry((true, call)).or_insert((seq, seq)).1 = seq;
         }
     }
+    spans
+}
+
+/// The starts that fall inside no open message or call span.
+fn exchange_openings(
+    starts: Vec<u64>,
+    spans: HashMap<(bool, String), (i64, i64)>,
+) -> Result<Vec<u64>, String> {
     let mut inside = vec![0i64; starts.len() + 1];
     for (opened, closed) in spans.into_values() {
         let (Ok(opened), Ok(closed)) = (u64::try_from(opened), u64::try_from(closed)) else {

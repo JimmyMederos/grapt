@@ -183,7 +183,6 @@ impl ProductCompactor {
         }))
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(super) fn plan(&self, text: &str) -> Result<PlannedAttempt, String> {
         let target = self.targets.issue()?;
         let mut builder = PhysicalAttemptAuthoritySnapshot::builder();
@@ -199,10 +198,27 @@ impl ProductCompactor {
                 content: self.with_manual_instructions(text),
             }),
         ];
-        let request = match self.targets.protocol_family() {
+        let request = self.cold_request(authority.model().model_ref().clone(), input)?;
+        Ok(PlannedAttempt {
+            operation_mail: None,
+            mail: None,
+            authority,
+            request,
+            context: None,
+        })
+    }
+
+    /// A cold summary request for the target's protocol family: the
+    /// instruction and quoted history alone, with no tools.
+    fn cold_request(
+        &self,
+        model: grapt_types::ModelRef,
+        input: Vec<CodexInputItem>,
+    ) -> Result<ProviderRequest, String> {
+        Ok(match self.targets.protocol_family() {
             ProtocolFamily::BedrockConverse => {
                 ProviderRequest::BedrockConverse(grapt_provider::BedrockConverseRequest {
-                    model: authority.model().model_ref().clone(),
+                    model,
                     messages: input,
                     max_tokens: grapt_provider::MaxOutputTokens::new(8192)
                         .ok_or("summary output token bound invalid")?,
@@ -212,7 +228,7 @@ impl ProductCompactor {
             }
             ProtocolFamily::OpenAiResponses => {
                 ProviderRequest::OpenAiResponses(grapt_provider::OpenAiResponsesRequest {
-                    model: authority.model().model_ref().clone(),
+                    model,
                     input,
                     prompt_cache_key: None,
                     max_output_tokens: Some(
@@ -225,31 +241,15 @@ impl ProductCompactor {
                 })
             }
             family @ (ProtocolFamily::AnthropicMessages | ProtocolFamily::VertexAnthropic) => {
-                let request = grapt_provider::AnthropicMessagesRequest {
-                    web_search: None,
-                    uncached_system_suffix: None,
-                    effort: grapt_provider::EffortPolicy::default(),
-                    instruction_mode: grapt_provider::AnthropicInstructionMode::CurrentPrefix,
-                    model: authority.model().model_ref().clone(),
-                    messages: input,
-                    max_tokens: grapt_provider::MaxOutputTokens::new(
-                        self.targets.anthropic_max_tokens()?.value().min(8192),
-                    )
-                    .ok_or("summary output token bound invalid")?,
-                    thinking: None,
-                    prompt_cache: grapt_provider::AnthropicPromptCache::Off,
-                    tools: Vec::new(),
-                    tool_choice: None,
-                };
-                if family == ProtocolFamily::VertexAnthropic {
-                    ProviderRequest::VertexAnthropic(request)
-                } else {
-                    ProviderRequest::AnthropicMessages(request)
-                }
+                let max_tokens = grapt_provider::MaxOutputTokens::new(
+                    self.targets.anthropic_max_tokens()?.value().min(8192),
+                )
+                .ok_or("summary output token bound invalid")?;
+                anthropic_summary_request(family, model, input, max_tokens)
             }
             ProtocolFamily::ChatGptCodex => {
                 ProviderRequest::ChatGptCodex(grapt_provider::ChatGptCodexRequest {
-                    model: authority.model().model_ref().clone(),
+                    model,
                     input,
                     prompt_cache_key: None,
                     tools: Vec::new(),
@@ -261,7 +261,7 @@ impl ProductCompactor {
             }
             ProtocolFamily::GoogleGemini => {
                 ProviderRequest::GoogleGemini(grapt_provider::GoogleGeminiRequest {
-                    model: authority.model().model_ref().clone(),
+                    model,
                     messages: input,
                     max_tokens: grapt_provider::MaxOutputTokens::new(8192),
                     tools: Vec::new(),
@@ -270,7 +270,7 @@ impl ProductCompactor {
             }
             ProtocolFamily::CohereChat => {
                 ProviderRequest::CohereChat(grapt_provider::CohereChatRequest {
-                    model: authority.model().model_ref().clone(),
+                    model,
                     messages: input,
                     max_tokens: Some(self.targets.output_bound(8192)?),
                     tools: Vec::new(),
@@ -279,7 +279,7 @@ impl ProductCompactor {
             }
             ProtocolFamily::VertexGemini => {
                 ProviderRequest::VertexGemini(grapt_provider::GoogleGeminiRequest {
-                    model: authority.model().model_ref().clone(),
+                    model,
                     messages: input,
                     max_tokens: grapt_provider::MaxOutputTokens::new(8192),
                     tools: Vec::new(),
@@ -287,36 +287,67 @@ impl ProductCompactor {
                 })
             }
             family @ (ProtocolFamily::OpenAiCompatible | ProtocolFamily::WatsonxChat) => {
-                let request = grapt_provider::OpenAiCompatibleRequest {
-                    reasoning_replay: Default::default(),
-                    prompt_cache: grapt_provider::CompatiblePromptCache::Off,
-                    model: authority.model().model_ref().clone(),
-                    messages: input,
-                    max_tokens: Some(
-                        grapt_provider::request::MaxOutputTokens::new(8192)
-                            .ok_or("summary output token bound invalid")?,
-                    ),
-                    tools: Vec::new(),
-                    tool_choice: None,
-                    routing_session: (family == ProtocolFamily::OpenAiCompatible)
-                        .then(|| self.routing_session.clone())
-                        .flatten(),
-                };
-                if family == ProtocolFamily::WatsonxChat {
-                    ProviderRequest::WatsonxChat(request)
-                } else {
-                    ProviderRequest::OpenAiCompatible(request)
-                }
+                let routing_session = (family == ProtocolFamily::OpenAiCompatible)
+                    .then(|| self.routing_session.clone())
+                    .flatten();
+                compatible_summary_request(family, model, input, routing_session)?
             }
-        };
-        Ok(PlannedAttempt {
-            operation_mail: None,
-            mail: None,
-            authority,
-            request,
-            context: None,
         })
     }
+}
+
+/// A cold Anthropic summary request: no thinking, cache or tools.
+fn anthropic_summary_request(
+    family: ProtocolFamily,
+    model: grapt_types::ModelRef,
+    input: Vec<CodexInputItem>,
+    max_tokens: grapt_provider::MaxOutputTokens,
+) -> ProviderRequest {
+    let request = grapt_provider::AnthropicMessagesRequest {
+        web_search: None,
+        uncached_system_suffix: None,
+        effort: grapt_provider::EffortPolicy::default(),
+        instruction_mode: grapt_provider::AnthropicInstructionMode::CurrentPrefix,
+        model,
+        messages: input,
+        max_tokens,
+        thinking: None,
+        prompt_cache: grapt_provider::AnthropicPromptCache::Off,
+        tools: Vec::new(),
+        tool_choice: None,
+    };
+    if family == ProtocolFamily::VertexAnthropic {
+        ProviderRequest::VertexAnthropic(request)
+    } else {
+        ProviderRequest::AnthropicMessages(request)
+    }
+}
+
+/// A cold OpenAI-compatible summary request: no cache, replay or tools.
+fn compatible_summary_request(
+    family: ProtocolFamily,
+    model: grapt_types::ModelRef,
+    input: Vec<CodexInputItem>,
+    routing_session: Option<grapt_provider::PromptCacheKey>,
+) -> Result<ProviderRequest, String> {
+    let request = grapt_provider::OpenAiCompatibleRequest {
+        reasoning_replay: Default::default(),
+        prompt_cache: grapt_provider::CompatiblePromptCache::Off,
+        model,
+        messages: input,
+        max_tokens: Some(
+            grapt_provider::request::MaxOutputTokens::new(8192)
+                .ok_or("summary output token bound invalid")?,
+        ),
+        tools: Vec::new(),
+        tool_choice: None,
+        routing_session,
+    };
+    Ok(if family == ProtocolFamily::WatsonxChat {
+        ProviderRequest::WatsonxChat(request)
+    } else {
+        ProviderRequest::OpenAiCompatible(request)
+    })
 }
 
 /// How many times a summary request that overflows the window is retried

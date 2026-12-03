@@ -390,7 +390,6 @@ fn promoted_rows(
 
 /// The window conversation: promoted inputs plus the folded assistant
 /// messages, each serialized per the oracle, in durable sequence order.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn conversation_entries<S: grapt_inbox::ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
@@ -456,56 +455,8 @@ fn conversation_entries<S: grapt_inbox::ExposedStore>(
         None,
         Some((&mut budget, &calls)),
     )?;
-    let mut terminals: HashMap<ToolCallId, &StoredOutput> = HashMap::with_capacity(outputs.len());
-    for output in &outputs {
-        if terminals.insert(output.call.clone(), output).is_some() {
-            return Err(format!(
-                "tool {} has more than one durable terminal in the recent window",
-                output.call
-            )
-            .into());
-        }
-    }
-    for call in &calls {
-        if let Some(output) = terminals.get(&call.call) {
-            if output.seq <= call.seq {
-                return Err(format!("tool {} terminal does not follow its call", call.call).into());
-            }
-        }
-    }
-    let call_ids: HashSet<&ToolCallId> = calls.iter().map(|call| &call.call).collect();
-    for output in &outputs {
-        if !call_ids.contains(&output.call) {
-            return Err(format!(
-                "tool {} terminal has no recorded call in the recent window",
-                output.call
-            )
-            .into());
-        }
-    }
-    let history = SessionHistoryStore::over(inbox.store());
-    let folded = history
-        .fold_window_from_bounded(
-            session,
-            from_seq,
-            until_seq,
-            MAX_RECENT_WINDOW_ROWS,
-            MAX_RECENT_MATERIALIZATION_BYTES,
-        )
-        .map_err(|error| {
-            let text = format!("recent assistant history is unreadable: {error}");
-            match error {
-                grapt_session::HistoryReadError::WindowDataTooLong { .. } => {
-                    WindowError::Capacity(text)
-                }
-                _ => WindowError::Failed(text),
-            }
-        })?;
-    let messages = folded
-        .messages()
-        .map_err(|error| format!("recent assistant history is malformed: {error}"))?;
-    let calls_by_call: HashMap<&ToolCallId, &StoredCall> =
-        calls.iter().map(|call| (&call.call, call)).collect();
+    let tools = WindowTools::check(&calls, &outputs)?;
+    let messages = assistant_messages(inbox.store(), session, from_seq, until_seq)?;
     for message in messages {
         // The entry separator: two units, charged even for a message that
         // serializes to nothing, so the bound stays conservative.
@@ -517,91 +468,7 @@ fn conversation_entries<S: grapt_inbox::ExposedStore>(
         let Some(content) = &message.content else {
             continue;
         };
-        let mut parts: Vec<Part> = Vec::with_capacity(content.items().len());
-        for held in content.items() {
-            held.committed
-                .as_ref()
-                .ok_or("recent assistant content has no durable position")?;
-            match held.item.kind() {
-                ContentKind::Text => {
-                    charge_recent(
-                        &mut budget,
-                        ASSISTANT_LABEL
-                            .len()
-                            .checked_add(held.item.payload().length() as usize)
-                            .and_then(|sum| sum.checked_add(1))
-                            .ok_or("recent conversation overflows the request context bound")?,
-                        "recent conversation exceeds the request context bound",
-                    )?;
-                    let text = read_text(
-                        artifacts,
-                        held.item.payload(),
-                        held.disposition,
-                        "recent projection",
-                    )?;
-                    parts.push(Part::Text(text.as_str().encode_utf16().collect()));
-                }
-                ContentKind::Reasoning => {
-                    charge_recent(
-                        &mut budget,
-                        REASONING_LABEL
-                            .len()
-                            .checked_add(held.item.payload().length() as usize)
-                            .and_then(|sum| sum.checked_add(1))
-                            .ok_or("recent conversation overflows the request context bound")?,
-                        "recent conversation exceeds the request context bound",
-                    )?;
-                    let text = read_text(
-                        artifacts,
-                        held.item.payload(),
-                        held.disposition,
-                        "recent projection",
-                    )?;
-                    parts.push(Part::Reasoning(text.as_str().encode_utf16().collect()));
-                }
-                // No oracle representation; the position stays in the fold.
-                ContentKind::Opaque => {}
-                ContentKind::Tool { call } => {
-                    let stored = calls_by_call
-                        .get(call)
-                        .filter(|stored| stored.message == message.message)
-                        .ok_or_else(|| {
-                            format!("tool {call} has no recorded call in the recent window")
-                        })?;
-                    let name = stored
-                        .tool
-                        .as_ref()
-                        .map(|name| name.as_str().to_owned())
-                        .ok_or_else(|| {
-                            format!("tool {call} has no recorded name for the recent projection")
-                        })?;
-                    let input = stored.arguments.as_str().to_owned();
-                    match terminals.get(call) {
-                        Some(output) if output.error.is_some() => parts.push(Part::Tool {
-                            name,
-                            input,
-                            result: None,
-                            error: output.error.clone(),
-                        }),
-                        Some(output) => {
-                            let units: Vec<u16> = output.output.as_str().encode_utf16().collect();
-                            parts.push(Part::Tool {
-                                name,
-                                input,
-                                result: Some(truncate_tool_output_units(&units)),
-                                error: None,
-                            });
-                        }
-                        None => parts.push(Part::Tool {
-                            name,
-                            input,
-                            result: None,
-                            error: None,
-                        }),
-                    }
-                }
-            }
-        }
+        let parts = tools.assistant_parts(&message, content, artifacts, &mut budget)?;
         if let Some(text) = serialize_assistant(&parts) {
             entries.push(ConversationEntry {
                 seq: message.opened_at_seq,
@@ -619,6 +486,188 @@ fn conversation_entries<S: grapt_inbox::ExposedStore>(
         }
     }
     Ok(entries)
+}
+
+/// The window's raw assistant history, folded under the window's own row
+/// and materialization bounds.
+fn assistant_messages(
+    store: &EventStore,
+    session: &SessionId,
+    from_seq: EventSeq,
+    until_seq: EventSeq,
+) -> Result<Vec<grapt_session::AssistantMessage>, WindowError> {
+    let history = SessionHistoryStore::over(store);
+    let folded = history
+        .fold_window_from_bounded(
+            session,
+            from_seq,
+            until_seq,
+            MAX_RECENT_WINDOW_ROWS,
+            MAX_RECENT_MATERIALIZATION_BYTES,
+        )
+        .map_err(|error| {
+            let text = format!("recent assistant history is unreadable: {error}");
+            match error {
+                grapt_session::HistoryReadError::WindowDataTooLong { .. } => {
+                    WindowError::Capacity(text)
+                }
+                _ => WindowError::Failed(text),
+            }
+        })?;
+    Ok(folded
+        .messages()
+        .map_err(|error| format!("recent assistant history is malformed: {error}"))?)
+}
+
+/// The window's recorded calls by identity and their one terminal each,
+/// checked against each other before any message is projected.
+struct WindowTools<'a> {
+    calls: HashMap<&'a ToolCallId, &'a StoredCall>,
+    terminals: HashMap<ToolCallId, &'a StoredOutput>,
+}
+
+impl<'a> WindowTools<'a> {
+    /// Refuses a duplicate terminal, a terminal that does not follow its
+    /// call, and an orphan terminal.
+    fn check(calls: &'a [StoredCall], outputs: &'a [StoredOutput]) -> Result<Self, WindowError> {
+        let mut terminals: HashMap<ToolCallId, &StoredOutput> =
+            HashMap::with_capacity(outputs.len());
+        for output in outputs {
+            if terminals.insert(output.call.clone(), output).is_some() {
+                return Err(format!(
+                    "tool {} has more than one durable terminal in the recent window",
+                    output.call
+                )
+                .into());
+            }
+        }
+        for call in calls {
+            if let Some(output) = terminals.get(&call.call) {
+                if output.seq <= call.seq {
+                    return Err(
+                        format!("tool {} terminal does not follow its call", call.call).into(),
+                    );
+                }
+            }
+        }
+        let call_ids: HashSet<&ToolCallId> = calls.iter().map(|call| &call.call).collect();
+        for output in outputs {
+            if !call_ids.contains(&output.call) {
+                return Err(format!(
+                    "tool {} terminal has no recorded call in the recent window",
+                    output.call
+                )
+                .into());
+            }
+        }
+        Ok(Self {
+            calls: calls.iter().map(|call| (&call.call, call)).collect(),
+            terminals,
+        })
+    }
+
+    /// One message's oracle parts, each text charged before it is read.
+    fn assistant_parts(
+        &self,
+        message: &grapt_session::AssistantMessage,
+        content: &grapt_session::MessageContent,
+        artifacts: &FilesystemArtifactStore,
+        budget: &mut usize,
+    ) -> Result<Vec<Part>, WindowError> {
+        let mut parts: Vec<Part> = Vec::with_capacity(content.items().len());
+        for held in content.items() {
+            held.committed
+                .as_ref()
+                .ok_or("recent assistant content has no durable position")?;
+            match held.item.kind() {
+                ContentKind::Text => parts.push(Part::Text(held_text(
+                    held,
+                    ASSISTANT_LABEL,
+                    artifacts,
+                    budget,
+                )?)),
+                ContentKind::Reasoning => parts.push(Part::Reasoning(held_text(
+                    held,
+                    REASONING_LABEL,
+                    artifacts,
+                    budget,
+                )?)),
+                // No oracle representation; the position stays in the fold.
+                ContentKind::Opaque => {}
+                ContentKind::Tool { call } => parts.push(self.tool_part(message, call)?),
+            }
+        }
+        Ok(parts)
+    }
+
+    /// A tool item's part: its recorded call, with the terminal's result or
+    /// error when one is recorded.
+    fn tool_part(
+        &self,
+        message: &grapt_session::AssistantMessage,
+        call: &ToolCallId,
+    ) -> Result<Part, String> {
+        let stored = self
+            .calls
+            .get(call)
+            .filter(|stored| stored.message == message.message)
+            .ok_or_else(|| format!("tool {call} has no recorded call in the recent window"))?;
+        let name = stored
+            .tool
+            .as_ref()
+            .map(|name| name.as_str().to_owned())
+            .ok_or_else(|| format!("tool {call} has no recorded name for the recent projection"))?;
+        let input = stored.arguments.as_str().to_owned();
+        Ok(match self.terminals.get(call) {
+            Some(output) if output.error.is_some() => Part::Tool {
+                name,
+                input,
+                result: None,
+                error: output.error.clone(),
+            },
+            Some(output) => {
+                let units: Vec<u16> = output.output.as_str().encode_utf16().collect();
+                Part::Tool {
+                    name,
+                    input,
+                    result: Some(truncate_tool_output_units(&units)),
+                    error: None,
+                }
+            }
+            None => Part::Tool {
+                name,
+                input,
+                result: None,
+                error: None,
+            },
+        })
+    }
+}
+
+/// A text or reasoning item's units, its labelled line charged before the
+/// artifact is read.
+fn held_text(
+    held: &grapt_session::CapturedContentItem,
+    label: &str,
+    artifacts: &FilesystemArtifactStore,
+    budget: &mut usize,
+) -> Result<Vec<u16>, WindowError> {
+    charge_recent(
+        budget,
+        label
+            .len()
+            .checked_add(held.item.payload().length() as usize)
+            .and_then(|sum| sum.checked_add(1))
+            .ok_or("recent conversation overflows the request context bound")?,
+        "recent conversation exceeds the request context bound",
+    )?;
+    let text = read_text(
+        artifacts,
+        held.item.payload(),
+        held.disposition,
+        "recent projection",
+    )?;
+    Ok(text.as_str().encode_utf16().collect())
 }
 
 mod chain;

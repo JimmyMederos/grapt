@@ -202,103 +202,175 @@ async fn hr_c01_large_output_selection_includes_later_instruction_and_recoverabl
     Ok(())
 }
 
+type FixtureOwner = DurableAttemptOwner<'static, FilesystemArtifactStore, NoLiveSubscribers>;
+
+/// The terminal a `complete` or `failed` post-compaction call records.
+fn post_cut_terminal(fixture: &Fixture, outcome: &str) -> Result<ToolTerminalOutcome, String> {
+    if outcome != "complete" {
+        return Ok(ToolTerminalOutcome::Failed {
+            reason: grapt_types::ToolFailureReason::EffectFailed,
+            detail: None,
+        });
+    }
+    let captured = fixture
+        .artifacts()?
+        .capture(
+            Cursor::new(b"after compaction output"),
+            CaptureBound::new(4096, 4096).ok_or("capture bound")?,
+            ArtifactKind::CapturedOutput,
+            Sensitivity::Ordinary,
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(ToolTerminalOutcome::Completed {
+        output: Some(
+            ToolTerminalArtifact::new(captured.reference().clone(), captured.disposition())
+                .ok_or("terminal artifact")?,
+        ),
+    })
+}
+
+/// Settles the post-compaction call as `outcome` names: a terminal and a
+/// step end, an interrupted step with no terminal, or nothing (still live).
+async fn settle_post_cut_call(
+    owner: &mut FixtureOwner,
+    fixture: &Fixture,
+    call: &ToolCallId,
+    outcome: &str,
+) -> Result<(), String> {
+    if outcome == "complete" || outcome == "failed" {
+        owner
+            .commit(DurableFact::ToolTerminal {
+                call: call.clone(),
+                outcome: post_cut_terminal(fixture, outcome)?,
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        owner
+            .commit(DurableFact::StepEnded {
+                finish: FinishReason::ToolCalls,
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+    } else if outcome == "missing-failed" {
+        owner
+            .commit(DurableFact::StepFailed {
+                failure: grapt_runtime::StepFailure::new(
+                    grapt_types::StepTerminalReason::Interrupted {
+                        by: grapt_types::InterruptionSource::User,
+                    },
+                    "fixture lost outcome",
+                ),
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// Opens step two, commits a summary compaction while it is open, then calls
+/// a tool after the cut and settles that call as `outcome` names.
+async fn call_tool_after_compaction(
+    fixture: &Fixture,
+    outcome: &str,
+) -> Result<ToolCallId, String> {
+    let mut owner = DurableAttemptOwner::elect_owned(
+        fixture.inbox()?.clone(),
+        open_artifacts(&fixture.artifact_root)?,
+        Arc::new(FixedClock),
+        Arc::new(CountingIds(AtomicU64::new(100))),
+        NoLiveSubscribers,
+        fixture.session.clone(),
+        StepNumber::new(2).ok_or("step")?,
+        None,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    owner
+        .commit(DurableFact::AttemptStarted {
+            attempt: PhysicalAttemptId::new("scc-after-cut").ok_or("attempt")?,
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    let continuation = fixture.continuation(fixture.input.clone())?;
+    let compaction = grapt_types::CompactionId::new("scc-post-cut").ok_or("compaction")?;
+    let selected = continuation.prepare_summary("use the tool", &compaction, 128_000)?;
+    assert!(selected.text.contains("fixture output"));
+    commit_selection(fixture, &selected, compaction)?;
+    drop(continuation);
+    let call = ToolCallId::new("call_after_compaction").ok_or("call")?;
+    owner
+        .commit(DurableFact::Fragment {
+            fragment: Box::new(AttemptFragment::ToolCalled {
+                call: call.clone(),
+                tool: READ_TOOL.to_owned(),
+                input: r#"{"path":"fixture.txt"}"#.to_owned(),
+                execution: ToolExecution::Local,
+                state: AdapterState::none(),
+            }),
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    fixture.ask_permission("evt_after_cut_permission", "per_after_cut", &call)?;
+    settle_post_cut_call(&mut owner, fixture, &call, outcome).await?;
+    Ok(call)
+}
+
+/// The input selected by the descriptor keeps its exact position on later
+/// inputs too; moving it into the facts would rewrite the prefix.
+fn assert_facts_lead_and_users_keep_their_place(input: &[CodexInputItem]) {
+    let (facts, users): (Vec<_>, Vec<_>) = input
+        .iter()
+        .filter_map(|item| match item {
+            CodexInputItem::Message(message) if message.role == MessageRole::User => {
+                Some(message.content.as_str())
+            }
+            _ => None,
+        })
+        .partition(|content| {
+            content.starts_with(super::retained_facts::FACTS_LABEL)
+                || content.starts_with(super::retained_users::LEDGER_LABEL)
+        });
+    assert_eq!(users, ["use the tool", "inspect new work"]);
+    assert_eq!(facts.len(), 1, "{facts:?}");
+    assert!(
+        matches!(input.first(), Some(CodexInputItem::Message(message)) if message.content == facts[0])
+    );
+    assert!(!facts[0].contains("- \"use the tool\"\n"), "{}", facts[0]);
+    assert!(
+        facts[0].contains("- read {\"path\":\"fixture.txt\"} -> "),
+        "{}",
+        facts[0]
+    );
+}
+
+/// A lost outcome is a notice without the exchange; a settled one keeps the
+/// call and its exact output.
+fn assert_post_cut_exchange(input: &[CodexInputItem], call: &ToolCallId, outcome: &str) {
+    if outcome == "missing-failed" {
+        assert!(input.iter().any(|item| matches!(item, CodexInputItem::Message(message) if message.content.contains("effects are unknown"))));
+        assert!(!input.iter().any(|item| matches!(
+            item,
+            CodexInputItem::ToolCall { .. } | CodexInputItem::ToolOutput { .. }
+        )));
+    } else {
+        assert!(input.iter().any(
+            |item| matches!(item, CodexInputItem::ToolCall { call: held, .. } if held == call)
+        ));
+        let expected = if outcome == "complete" {
+            "after compaction output"
+        } else {
+            "Tool failed: EffectFailed"
+        };
+        assert!(input.iter().any(|item| matches!(item, CodexInputItem::ToolOutput { call: held, output, is_error } if held == call && output.as_str() == expected && *is_error == (outcome == "failed"))));
+    }
+}
+
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn scc_post_compaction_tool_history_survives_new_input_and_restart() -> Result<(), String> {
     for outcome in ["complete", "failed", "missing-failed", "missing-live"] {
         let mut fixture = Fixture::new(outcome)?;
         fixture.record_exchange().await?;
-        let mut owner = DurableAttemptOwner::elect_owned(
-            fixture.inbox()?.clone(),
-            open_artifacts(&fixture.artifact_root)?,
-            Arc::new(FixedClock),
-            Arc::new(CountingIds(AtomicU64::new(100))),
-            NoLiveSubscribers,
-            fixture.session.clone(),
-            StepNumber::new(2).ok_or("step")?,
-            None,
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-        owner
-            .commit(DurableFact::AttemptStarted {
-                attempt: PhysicalAttemptId::new("scc-after-cut").ok_or("attempt")?,
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-        let continuation = fixture.continuation(fixture.input.clone())?;
-        let compaction = grapt_types::CompactionId::new("scc-post-cut").ok_or("compaction")?;
-        let selected = continuation.prepare_summary("use the tool", &compaction, 128_000)?;
-        assert!(selected.text.contains("fixture output"));
-        commit_selection(&fixture, &selected, compaction)?;
-        drop(continuation);
-        let call = ToolCallId::new("call_after_compaction").ok_or("call")?;
-        owner
-            .commit(DurableFact::Fragment {
-                fragment: Box::new(AttemptFragment::ToolCalled {
-                    call: call.clone(),
-                    tool: READ_TOOL.to_owned(),
-                    input: r#"{"path":"fixture.txt"}"#.to_owned(),
-                    execution: ToolExecution::Local,
-                    state: AdapterState::none(),
-                }),
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-        fixture.ask_permission("evt_after_cut_permission", "per_after_cut", &call)?;
-        if outcome == "complete" || outcome == "failed" {
-            let terminal = if outcome == "complete" {
-                let captured = fixture
-                    .artifacts()?
-                    .capture(
-                        Cursor::new(b"after compaction output"),
-                        CaptureBound::new(4096, 4096).ok_or("capture bound")?,
-                        ArtifactKind::CapturedOutput,
-                        Sensitivity::Ordinary,
-                    )
-                    .map_err(|error| error.to_string())?;
-                ToolTerminalOutcome::Completed {
-                    output: Some(
-                        ToolTerminalArtifact::new(
-                            captured.reference().clone(),
-                            captured.disposition(),
-                        )
-                        .ok_or("terminal artifact")?,
-                    ),
-                }
-            } else {
-                ToolTerminalOutcome::Failed {
-                    reason: grapt_types::ToolFailureReason::EffectFailed,
-                    detail: None,
-                }
-            };
-            owner
-                .commit(DurableFact::ToolTerminal {
-                    call: call.clone(),
-                    outcome: terminal,
-                })
-                .await
-                .map_err(|error| error.to_string())?;
-            owner
-                .commit(DurableFact::StepEnded {
-                    finish: FinishReason::ToolCalls,
-                })
-                .await
-                .map_err(|error| error.to_string())?;
-        } else if outcome == "missing-failed" {
-            owner
-                .commit(DurableFact::StepFailed {
-                    failure: grapt_runtime::StepFailure::new(
-                        grapt_types::StepTerminalReason::Interrupted {
-                            by: grapt_types::InterruptionSource::User,
-                        },
-                        "fixture lost outcome",
-                    ),
-                })
-                .await
-                .map_err(|error| error.to_string())?;
-        }
-        drop(owner);
+        let call = call_tool_after_compaction(&fixture, outcome).await?;
         let next: MessageId = "msg_after_compaction"
             .parse()
             .map_err(|error: grapt_types::IdError| error.to_string())?;
@@ -316,48 +388,8 @@ async fn scc_post_compaction_tool_history_survives_new_input_and_restart() -> Re
             continue;
         }
         let input = result?;
-        // The input selected by the descriptor keeps its exact position on
-        // later inputs too; moving it into the facts would rewrite the prefix.
-        let (facts, users): (Vec<_>, Vec<_>) = input
-            .iter()
-            .filter_map(|item| match item {
-                CodexInputItem::Message(message) if message.role == MessageRole::User => {
-                    Some(message.content.as_str())
-                }
-                _ => None,
-            })
-            .partition(|content| {
-                content.starts_with(super::retained_facts::FACTS_LABEL)
-                    || content.starts_with(super::retained_users::LEDGER_LABEL)
-            });
-        assert_eq!(users, ["use the tool", "inspect new work"]);
-        assert_eq!(facts.len(), 1, "{facts:?}");
-        assert!(
-            matches!(input.first(), Some(CodexInputItem::Message(message)) if message.content == facts[0])
-        );
-        assert!(!facts[0].contains("- \"use the tool\"\n"), "{}", facts[0]);
-        assert!(
-            facts[0].contains("- read {\"path\":\"fixture.txt\"} -> "),
-            "{}",
-            facts[0]
-        );
-        if outcome == "missing-failed" {
-            assert!(input.iter().any(|item| matches!(item, CodexInputItem::Message(message) if message.content.contains("effects are unknown"))));
-            assert!(!input.iter().any(|item| matches!(
-                item,
-                CodexInputItem::ToolCall { .. } | CodexInputItem::ToolOutput { .. }
-            )));
-        } else {
-            assert!(input.iter().any(
-                |item| matches!(item, CodexInputItem::ToolCall { call: held, .. } if held == &call)
-            ));
-            let expected = if outcome == "complete" {
-                "after compaction output"
-            } else {
-                "Tool failed: EffectFailed"
-            };
-            assert!(input.iter().any(|item| matches!(item, CodexInputItem::ToolOutput { call: held, output, is_error } if held == &call && output.as_str() == expected && *is_error == (outcome == "failed"))));
-        }
+        assert_facts_lead_and_users_keep_their_place(&input);
+        assert_post_cut_exchange(&input, &call, outcome);
         assert!(continuation.request_input("use the tool", false).is_err());
     }
     Ok(())

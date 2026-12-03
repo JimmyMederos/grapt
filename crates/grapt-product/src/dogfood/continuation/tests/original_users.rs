@@ -83,6 +83,123 @@ fn original_prefix(
         Ok((cut, prefix))
     })?
 }
+
+/// The calls and the results paired with them, in request order.
+fn call_and_result_ids(input: &[CodexInputItem]) -> (Vec<&ToolCallId>, Vec<&ToolCallId>) {
+    let calls = input
+        .iter()
+        .filter_map(|item| match item {
+            CodexInputItem::ToolCall { call, .. } => Some(call),
+            _ => None,
+        })
+        .collect();
+    let results = input
+        .iter()
+        .filter_map(|item| match item {
+            CodexInputItem::ToolOutput { call, .. } => Some(call),
+            _ => None,
+        })
+        .collect();
+    (calls, results)
+}
+
+/// Promote `next` as a later input on the reopened store and build its request.
+fn later_request(
+    fixture: &Fixture,
+    reopened: &DurableContinuation,
+    next: MessageId,
+    text: &str,
+) -> Result<Vec<CodexInputItem>, String> {
+    let aggregate = AggregateId::Session(fixture.session.clone());
+    on_test_writer(reopened.test_gateway(), move |inbox| {
+        inbox
+            .store_mut()
+            .elect_writer(&aggregate)
+            .map_err(|error| error.to_string())
+    })??;
+    promote_test_input(reopened.test_gateway(), &fixture.session, &next, text)?;
+    let next = DurableContinuation::new(
+        reopened.test_gateway().clone(),
+        reopened.artifacts.clone(),
+        fixture.session.clone(),
+        next,
+    );
+    next.request_input(text, false)
+}
+
+/// The committed recovery reference is the one the selection rebuilt, and its
+/// coordinates name this session's compaction and cut.
+fn assert_recovery_reference(
+    fixture: &Fixture,
+    before: &[CodexInputItem],
+    selected: &super::super::summarization::SummaryPreparation,
+) -> Result<(), String> {
+    let reference = before
+        .iter()
+        .find_map(|item| match item {
+            CodexInputItem::Message(message)
+                if message
+                    .content
+                    .starts_with("[Compaction recovery reference]") =>
+            {
+                Some(&message.content)
+            }
+            _ => None,
+        })
+        .ok_or("committed recovery reference")?;
+    assert!(selected
+        .rebuilt_input("summary")
+        .iter()
+        .any(|item| matches!(item,
+        CodexInputItem::Message(message) if &message.content == reference)));
+    let coordinates = reference
+        .lines()
+        .next()
+        .ok_or("reference line")?
+        .strip_prefix("[Compaction recovery reference] ")
+        .ok_or("reference label")?;
+    let coordinates: serde_json::Value =
+        serde_json::from_str(coordinates).map_err(|e| e.to_string())?;
+    assert_eq!(coordinates["session"], fixture.session.as_str());
+    assert_eq!(coordinates["compaction"], "original-users-reopen");
+    assert_eq!(
+        coordinates["exactHistoryFromEvent"],
+        selected.selection.from
+    );
+    assert!(coordinates["summaryThroughEvent"]
+        .as_u64()
+        .is_some_and(|seq| seq < selected.selection.from));
+    assert!(coordinates["lastMessageOpenedBeforeCut"].as_str().is_some());
+    Ok(())
+}
+
+/// The seed leads, the summary states user precedence, the current input ends
+/// the request, and every retained call keeps its result.
+fn assert_seed_summary_and_pairs(before: &[CodexInputItem]) -> Result<(), String> {
+    assert!(
+        matches!(before.first(), Some(CodexInputItem::Message(message))
+        if message.role == MessageRole::User && message.content == "use the tool")
+    );
+    let summary = before
+        .iter()
+        .find_map(|item| match item {
+            CodexInputItem::Message(message) if message.content.starts_with(SUMMARY_LABEL) => {
+                Some(&message.content)
+            }
+            _ => None,
+        })
+        .ok_or("summary absent")?;
+    assert!(summary.contains("Later user corrections and the current input take precedence"));
+    assert!(summary.contains("do not repeat completed or cancelled work"));
+    assert_eq!(
+        users(before).last(),
+        Some(&"cancel the old task; inspect only")
+    );
+    let (calls, results) = call_and_result_ids(before);
+    assert!(!calls.is_empty(), "fixture retained no exact exchange");
+    assert_eq!(calls, results, "a retained exchange lost its pair");
+    Ok(())
+}
 #[test]
 fn lifetime_history_beyond_one_page_continues_after_compacted_restart() -> Result<(), String> {
     let mut fixture = Fixture::new("original-users-long-restart")?;
@@ -152,32 +269,12 @@ fn lifetime_history_beyond_one_page_continues_after_compacted_restart() -> Resul
     let reopened = fixture.reopen(current)?;
     assert_eq!(reopened.request_input("current objective", false)?, before);
     let next: MessageId = "msg_lifetime_next".parse().map_err(|_| "next")?;
-    let aggregate = AggregateId::Session(fixture.session.clone());
-    on_test_writer(reopened.test_gateway(), move |inbox| {
-        inbox
-            .store_mut()
-            .elect_writer(&aggregate)
-            .map_err(|error| error.to_string())
-    })??;
-    promote_test_input(
-        reopened.test_gateway(),
-        &fixture.session,
-        &next,
-        "later objective",
-    )?;
-    let next = DurableContinuation::new(
-        reopened.test_gateway().clone(),
-        reopened.artifacts.clone(),
-        fixture.session.clone(),
-        next,
-    );
-    let after = next.request_input("later objective", false)?;
+    let after = later_request(&fixture, &reopened, next, "later objective")?;
     assert_eq!(&after[..before.len()], &before);
     Ok(())
 }
 
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn original_seed_summary_precedence_and_tool_pairs_survive_commit_and_restart(
 ) -> Result<(), String> {
     let mut fixture = Fixture::new("original-users-reopen")?;
@@ -207,78 +304,8 @@ async fn original_seed_summary_precedence_and_tool_pairs_survive_commit_and_rest
     assert_eq!(users(&selected.prefix).first(), Some(&"use the tool"));
     super::summary_tests::commit_selection(&fixture, &selected, id)?;
     let before = continuation.request_input("cancel the old task; inspect only", false)?;
-    let reference = before
-        .iter()
-        .find_map(|item| match item {
-            CodexInputItem::Message(message)
-                if message
-                    .content
-                    .starts_with("[Compaction recovery reference]") =>
-            {
-                Some(&message.content)
-            }
-            _ => None,
-        })
-        .ok_or("committed recovery reference")?;
-    assert!(selected
-        .rebuilt_input("summary")
-        .iter()
-        .any(|item| matches!(item,
-        CodexInputItem::Message(message) if &message.content == reference)));
-    let coordinates = reference
-        .lines()
-        .next()
-        .ok_or("reference line")?
-        .strip_prefix("[Compaction recovery reference] ")
-        .ok_or("reference label")?;
-    let coordinates: serde_json::Value =
-        serde_json::from_str(coordinates).map_err(|e| e.to_string())?;
-    assert_eq!(coordinates["session"], fixture.session.as_str());
-    assert_eq!(coordinates["compaction"], "original-users-reopen");
-    assert_eq!(
-        coordinates["exactHistoryFromEvent"],
-        selected.selection.from
-    );
-    assert!(coordinates["summaryThroughEvent"]
-        .as_u64()
-        .is_some_and(|seq| seq < selected.selection.from));
-    assert!(coordinates["lastMessageOpenedBeforeCut"].as_str().is_some());
-
-    assert!(
-        matches!(before.first(), Some(CodexInputItem::Message(message))
-        if message.role == MessageRole::User && message.content == "use the tool")
-    );
-    let summary = before
-        .iter()
-        .find_map(|item| match item {
-            CodexInputItem::Message(message) if message.content.starts_with(SUMMARY_LABEL) => {
-                Some(&message.content)
-            }
-            _ => None,
-        })
-        .ok_or("summary absent")?;
-    assert!(summary.contains("Later user corrections and the current input take precedence"));
-    assert!(summary.contains("do not repeat completed or cancelled work"));
-    assert_eq!(
-        users(&before).last(),
-        Some(&"cancel the old task; inspect only")
-    );
-    let calls: Vec<_> = before
-        .iter()
-        .filter_map(|item| match item {
-            CodexInputItem::ToolCall { call, .. } => Some(call),
-            _ => None,
-        })
-        .collect();
-    let results: Vec<_> = before
-        .iter()
-        .filter_map(|item| match item {
-            CodexInputItem::ToolOutput { call, .. } => Some(call),
-            _ => None,
-        })
-        .collect();
-    assert!(!calls.is_empty(), "fixture retained no exact exchange");
-    assert_eq!(calls, results, "a retained exchange lost its pair");
+    assert_recovery_reference(&fixture, &before, &selected)?;
+    assert_seed_summary_and_pairs(&before)?;
     drop(continuation);
     fixture.close();
     let reopened = fixture.reopen(current.clone())?;
@@ -288,87 +315,52 @@ async fn original_seed_summary_precedence_and_tool_pairs_survive_commit_and_rest
     );
     // A later input cannot migrate the selected current input into the prefix.
     let next: MessageId = "msg_original_later".parse().map_err(|_| "next")?;
-    let aggregate = AggregateId::Session(fixture.session.clone());
-    on_test_writer(reopened.test_gateway(), move |inbox| {
-        inbox
-            .store_mut()
-            .elect_writer(&aggregate)
-            .map_err(|error| error.to_string())
-    })??;
-    promote_test_input(
-        reopened.test_gateway(),
-        &fixture.session,
-        &next,
-        "new objective",
-    )?;
-    let next = DurableContinuation::new(
-        reopened.test_gateway().clone(),
-        reopened.artifacts.clone(),
-        fixture.session.clone(),
-        next,
-    );
-    let after = next.request_input("new objective", false)?;
+    let after = later_request(&fixture, &reopened, next, "new objective")?;
     assert_eq!(&after[..before.len()], &before);
     Ok(())
 }
 
-#[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-async fn fork_and_history_inheriting_child_keep_originals_after_compaction() -> Result<(), String> {
-    let mut fixture = Fixture::new("original-users-inheritance")?;
-    // One identity sequence across every creation and fork, as one owner mints.
-    let ids = Arc::new(CountingIds(AtomicU64::new(0x7200_0000)));
+/// Create a listed session from the shared identity sequence.
+fn create_listed_session(fixture: &Fixture, ids: &Arc<CountingIds>) -> Result<SessionId, String> {
     let seed = grapt_session::SessionSeed::new(
         ProjectId::new("prj_original_users").ok_or("project")?,
         "/work/original-users",
         "original users",
     )
     .map_err(|error| error.to_string())?;
-    fixture.session = {
-        let ids = Arc::clone(&ids);
-        fixture.on_writer(move |inbox| {
-            let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*ids);
-            grapt_session::create_session(
-                inbox.store_mut(),
-                &authorities,
-                &seed,
-                &mut [&mut grapt_session::SessionListProjector],
-            )
-            .map(|created| created.session)
-            .map_err(|error| error.to_string())
-        })??
-    };
-    fixture.record_exchange().await?;
-    let current: MessageId = "msg_inherited_current".parse().map_err(|_| "current")?;
-    promote_test_input(
-        fixture.inbox()?,
-        &fixture.session,
-        &current,
-        "current objective",
-    )?;
-    let continuation = fixture.continuation(current)?;
-    let id = grapt_types::CompactionId::new("original-inheritance").ok_or("compaction")?;
-    let selected = continuation.prepare_summary("current objective", &id, 128_000)?;
-    super::summary_tests::commit_selection(&fixture, &selected, id)?;
-    let fork = {
-        let (ids, session) = (Arc::clone(&ids), fixture.session.clone());
-        fixture.on_writer(move |inbox| {
-            let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*ids);
-            grapt_session::fork_session(
-                inbox.store_mut(),
-                &authorities,
-                &session,
-                &mut [&mut grapt_inbox::InboxProjector],
-            )
-            .map(|forked| forked.session)
-            .map_err(|error| error.to_string())
-        })??
-    };
-    // This is the source boundary used by spawn_agent with inherited history:
-    // forks rebuild the full durable conversation with fresh message IDs,
-    // including the originals, but never the invoking tool call.
-    let call = ToolCallId::new("original-child-call").ok_or("call")?;
-    let mut owner = super::sustained_defects::step_owner(&fixture, 2).await?;
+    let ids = Arc::clone(ids);
+    fixture.on_writer(move |inbox| {
+        let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*ids);
+        grapt_session::create_session(
+            inbox.store_mut(),
+            &authorities,
+            &seed,
+            &mut [&mut grapt_session::SessionListProjector],
+        )
+        .map(|created| created.session)
+        .map_err(|error| error.to_string())
+    })?
+}
+
+/// Fork the fixture's whole session.
+fn fork_whole_session(fixture: &Fixture, ids: &Arc<CountingIds>) -> Result<SessionId, String> {
+    let (ids, session) = (Arc::clone(ids), fixture.session.clone());
+    fixture.on_writer(move |inbox| {
+        let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*ids);
+        grapt_session::fork_session(
+            inbox.store_mut(),
+            &authorities,
+            &session,
+            &mut [&mut grapt_inbox::InboxProjector],
+        )
+        .map(|forked| forked.session)
+        .map_err(|error| error.to_string())
+    })?
+}
+
+/// Record a step whose only effect is the `spawn_agent` call that inherits history.
+async fn record_spawn_agent_call(fixture: &Fixture, call: &ToolCallId) -> Result<(), String> {
+    let mut owner = super::sustained_defects::step_owner(fixture, 2).await?;
     owner
         .commit(DurableFact::Fragment {
             fragment: Box::new(AttemptFragment::ToolCalled {
@@ -388,53 +380,88 @@ async fn fork_and_history_inheriting_child_keep_originals_after_compaction() -> 
         .await
         .map_err(|error| error.to_string())?;
     drop(owner);
-    let child = {
-        let (ids, session, call) = (Arc::clone(&ids), fixture.session.clone(), call.clone());
-        fixture.on_writer(move |inbox| {
-            let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*ids);
-            grapt_session::fork_session_before_call(
-                inbox.store_mut(),
-                &authorities,
-                &session,
-                &call,
-                &mut [&mut grapt_inbox::InboxProjector],
-            )
-            .map(|forked| forked.session)
-            .map_err(|error| error.to_string())
-        })??
-    };
+    Ok(())
+}
+
+/// Fork the fixture's session up to, but excluding, the invoking `call`.
+fn fork_before_call(
+    fixture: &Fixture,
+    ids: &Arc<CountingIds>,
+    call: &ToolCallId,
+) -> Result<SessionId, String> {
+    let (ids, session, call) = (Arc::clone(ids), fixture.session.clone(), call.clone());
+    fixture.on_writer(move |inbox| {
+        let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*ids);
+        grapt_session::fork_session_before_call(
+            inbox.store_mut(),
+            &authorities,
+            &session,
+            &call,
+            &mut [&mut grapt_inbox::InboxProjector],
+        )
+        .map(|forked| forked.session)
+        .map_err(|error| error.to_string())
+    })?
+}
+
+/// A child's first request keeps the originals and whole exchanges, but never
+/// the invoking call.
+fn assert_child_inherits_originals(
+    fixture: &Fixture,
+    index: usize,
+    session: SessionId,
+    call: &ToolCallId,
+) -> Result<(), String> {
+    let input: MessageId = format!("msg_original_child_{index}")
+        .parse()
+        .map_err(|_| "input")?;
+    promote_test_input(fixture.inbox()?, &session, &input, "child objective")?;
+    let inherited = DurableContinuation::new(
+        fixture.inbox()?.clone(),
+        fixture.artifacts()?.clone(),
+        session,
+        input,
+    );
+    let input = inherited.request_input("child objective", false)?;
+    assert_eq!(users(&input).first(), Some(&"use the tool"));
+    assert_eq!(users(&input).last(), Some(&"child objective"));
+    assert!(users(&input).contains(&"current objective"));
+    let (calls, results) = call_and_result_ids(&input);
+    assert!(!calls.is_empty());
+    assert_eq!(calls, results, "inherited full history broke an exchange");
+    assert!(!input.iter().any(
+        |item| matches!(item, CodexInputItem::ToolCall { call: inherited, .. } if inherited == call)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn fork_and_history_inheriting_child_keep_originals_after_compaction() -> Result<(), String> {
+    let mut fixture = Fixture::new("original-users-inheritance")?;
+    // One identity sequence across every creation and fork, as one owner mints.
+    let ids = Arc::new(CountingIds(AtomicU64::new(0x7200_0000)));
+    fixture.session = create_listed_session(&fixture, &ids)?;
+    fixture.record_exchange().await?;
+    let current: MessageId = "msg_inherited_current".parse().map_err(|_| "current")?;
+    promote_test_input(
+        fixture.inbox()?,
+        &fixture.session,
+        &current,
+        "current objective",
+    )?;
+    let continuation = fixture.continuation(current)?;
+    let id = grapt_types::CompactionId::new("original-inheritance").ok_or("compaction")?;
+    let selected = continuation.prepare_summary("current objective", &id, 128_000)?;
+    super::summary_tests::commit_selection(&fixture, &selected, id)?;
+    let fork = fork_whole_session(&fixture, &ids)?;
+    // This is the source boundary used by spawn_agent with inherited history:
+    // forks rebuild the full durable conversation with fresh message IDs,
+    // including the originals, but never the invoking tool call.
+    let call = ToolCallId::new("original-child-call").ok_or("call")?;
+    record_spawn_agent_call(&fixture, &call).await?;
+    let child = fork_before_call(&fixture, &ids, &call)?;
     for (index, session) in [fork, child].into_iter().enumerate() {
-        let input: MessageId = format!("msg_original_child_{index}")
-            .parse()
-            .map_err(|_| "input")?;
-        promote_test_input(fixture.inbox()?, &session, &input, "child objective")?;
-        let inherited = DurableContinuation::new(
-            fixture.inbox()?.clone(),
-            fixture.artifacts()?.clone(),
-            session,
-            input,
-        );
-        let input = inherited.request_input("child objective", false)?;
-        assert_eq!(users(&input).first(), Some(&"use the tool"));
-        assert_eq!(users(&input).last(), Some(&"child objective"));
-        assert!(users(&input).contains(&"current objective"));
-        let calls: Vec<_> = input
-            .iter()
-            .filter_map(|item| match item {
-                CodexInputItem::ToolCall { call, .. } => Some(call),
-                _ => None,
-            })
-            .collect();
-        let results: Vec<_> = input
-            .iter()
-            .filter_map(|item| match item {
-                CodexInputItem::ToolOutput { call, .. } => Some(call),
-                _ => None,
-            })
-            .collect();
-        assert!(!calls.is_empty());
-        assert_eq!(calls, results, "inherited full history broke an exchange");
-        assert!(!input.iter().any(|item| matches!(item, CodexInputItem::ToolCall { call: inherited, .. } if inherited == &call)));
+        assert_child_inherits_originals(&fixture, index, session, &call)?;
     }
     Ok(())
 }

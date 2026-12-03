@@ -341,42 +341,45 @@ fn requested_calls(items: &[CodexInputItem]) -> Vec<ToolCallId> {
         .collect()
 }
 
-/// A parent whose top-level call made nested calls is forked through the
-/// lifecycle owner, as the product's fork route does. The fork's next turn
-/// goes through the real continuation consumer, before and after the store
-/// reopens: it carries the parent's top-level call and result, never a nested
-/// call as one the model made, and runs nothing again.
-#[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-async fn a_fork_of_a_nested_tool_session_continues_with_only_top_level_calls() -> Result<(), String>
-{
-    let mut fixture = Fixture::new("nested-fork")?;
-    // One identity sequence across the creation and the fork.
-    let ids = Arc::new(CountingIds(AtomicU64::new(0x7100_0000)));
+/// Create the listed parent session from the shared identity sequence.
+fn create_parent_session(fixture: &Fixture, ids: &Arc<CountingIds>) -> Result<SessionId, String> {
     let seed = grapt_session::SessionSeed::new(
         grapt_types::ProjectId::new("prj_nested_fork").ok_or("project")?,
         "/work/nested-fork",
         "nested-fork",
     )
     .map_err(|e| e.to_string())?;
-    fixture.session = {
-        let ids = Arc::clone(&ids);
-        fixture.on_writer(move |inbox| {
-            let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*ids);
-            let mut listed = grapt_session::SessionListProjector;
-            grapt_session::create_session(
-                inbox.store_mut(),
-                &authorities,
-                &seed,
-                &mut [&mut listed],
-            )
+    let ids = Arc::clone(ids);
+    fixture.on_writer(move |inbox| {
+        let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*ids);
+        let mut listed = grapt_session::SessionListProjector;
+        grapt_session::create_session(inbox.store_mut(), &authorities, &seed, &mut [&mut listed])
             .map(|created| created.session)
             .map_err(|e| e.to_string())
-        })??
-    };
-    fixture.record_exchange().await?;
-    let output = file_output(&fixture)?;
-    let mut step = owner(&fixture, 2).await?;
+    })?
+}
+
+/// Fork the fixture's session through the lifecycle owner.
+fn fork_parent(fixture: &Fixture, ids: &Arc<CountingIds>) -> Result<SessionId, String> {
+    let (ids, session) = (Arc::clone(ids), fixture.session.clone());
+    fixture.on_writer(move |inbox| {
+        let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*ids);
+        let mut projector = grapt_inbox::InboxProjector;
+        grapt_session::fork_session(
+            inbox.store_mut(),
+            &authorities,
+            &session,
+            &mut [&mut projector],
+        )
+        .map(|forked| forked.session)
+        .map_err(|e| e.to_string())
+    })?
+}
+
+/// Settle step 2 with one top-level call that made two nested calls.
+async fn record_top_call_with_nested(fixture: &Fixture) -> Result<ToolCallId, String> {
+    let output = file_output(fixture)?;
+    let mut step = owner(fixture, 2).await?;
     let top = call(&mut step, "fork-top", 2, &output).await?;
     step.commit(DurableFact::StepEnded {
         finish: FinishReason::ToolCalls,
@@ -384,6 +387,83 @@ async fn a_fork_of_a_nested_tool_session_continues_with_only_top_level_calls() -
     .await
     .map_err(|e| e.to_string())?;
     drop(step);
+    Ok(top)
+}
+
+/// How many tool terminals `session`'s own aggregate holds, read on `gateway`.
+fn tool_terminals(gateway: &InboxGateway, session: &SessionId) -> Result<i64, String> {
+    let session = session.clone();
+    on_test_writer(gateway, move |inbox| {
+        inbox
+            .store()
+            .connection()
+            .query_row(
+                "SELECT count(*) FROM event WHERE aggregate_id = ?1
+                 AND type = 'session.tool.terminal.1'",
+                [session.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())
+    })?
+}
+
+/// What the fork's continuation must show after the parent: the parent's
+/// top-level calls, no nested call, and no work run again.
+struct ForkExpectation<'a> {
+    child: &'a SessionId,
+    parent_calls: &'a [ToolCallId],
+    nested: &'a [ToolCallId],
+    copied: i64,
+}
+
+/// Compact and continue the fork, then check it against `expected`.
+fn assert_fork_continues_with_top_level_calls(
+    continuation: &DurableContinuation,
+    reopened: bool,
+    expected: &ForkExpectation<'_>,
+) -> Result<(), String> {
+    // Compacting the fork reads its settled tool calls through the
+    // model-terminal and recent-window consumers, which tell nested from
+    // top-level only by the classification row in the fork's own aggregate.
+    let cut = grapt_types::CompactionId::new("nested-fork-cut").ok_or("compaction")?;
+    continuation
+        .prepare_summary("continue in the fork", &cut, 128_000)
+        .map_err(|error| format!("compacting the fork refused (reopened: {reopened}): {error}"))?;
+    let request = continuation.request_input("continue in the fork", false)?;
+    let calls = requested_calls(&request);
+    assert_eq!(
+        calls, expected.parent_calls,
+        "the fork's next turn hands the model other calls than the parent's (reopened: {reopened})"
+    );
+    for call in expected.nested {
+        assert!(
+            !calls.contains(call),
+            "the fork hands the model nested call {} as its own (reopened: {reopened})",
+            call.as_str()
+        );
+    }
+    assert_eq!(
+        tool_terminals(continuation.test_gateway(), expected.child)?,
+        expected.copied,
+        "continuing the fork ran parent work again"
+    );
+    Ok(())
+}
+
+/// A parent whose top-level call made nested calls is forked through the
+/// lifecycle owner, as the product's fork route does. The fork's next turn
+/// goes through the real continuation consumer, before and after the store
+/// reopens: it carries the parent's top-level call and result, never a nested
+/// call as one the model made, and runs nothing again.
+#[tokio::test]
+async fn a_fork_of_a_nested_tool_session_continues_with_only_top_level_calls() -> Result<(), String>
+{
+    let mut fixture = Fixture::new("nested-fork")?;
+    // One identity sequence across the creation and the fork.
+    let ids = Arc::new(CountingIds(AtomicU64::new(0x7100_0000)));
+    fixture.session = create_parent_session(&fixture, &ids)?;
+    fixture.record_exchange().await?;
+    let top = record_top_call_with_nested(&fixture).await?;
     let nested: Vec<ToolCallId> = (0..2)
         .map(|index| ToolCallId::new(format!("fork-top-child-{index}")).ok_or("child"))
         .collect::<Result<_, _>>()?;
@@ -395,41 +475,17 @@ async fn a_fork_of_a_nested_tool_session_continues_with_only_top_level_calls() -
     );
     assert!(parent_calls.contains(&top));
 
-    let child = {
-        let (ids, session) = (Arc::clone(&ids), fixture.session.clone());
-        fixture.on_writer(move |inbox| {
-            let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*ids);
-            let mut projector = grapt_inbox::InboxProjector;
-            grapt_session::fork_session(
-                inbox.store_mut(),
-                &authorities,
-                &session,
-                &mut [&mut projector],
-            )
-            .map(|forked| forked.session)
-            .map_err(|e| e.to_string())
-        })??
-    };
+    let child = fork_parent(&fixture, &ids)?;
     let next = "msg_nested_fork_next"
         .parse::<MessageId>()
         .map_err(|e| e.to_string())?;
     promote_test_input(fixture.inbox()?, &child, &next, "continue in the fork")?;
-    let terminals = |gateway: &InboxGateway| -> Result<i64, String> {
-        let child = child.clone();
-        on_test_writer(gateway, move |inbox| {
-            inbox
-                .store()
-                .connection()
-                .query_row(
-                    "SELECT count(*) FROM event WHERE aggregate_id = ?1
-                 AND type = 'session.tool.terminal.1'",
-                    [child.as_str()],
-                    |row| row.get(0),
-                )
-                .map_err(|e| e.to_string())
-        })?
+    let expected = ForkExpectation {
+        child: &child,
+        parent_calls: &parent_calls,
+        nested: &nested,
+        copied: tool_terminals(fixture.inbox()?, &child)?,
     };
-    let copied = terminals(fixture.inbox()?)?;
 
     for reopened in [false, true] {
         let continuation = if reopened {
@@ -444,33 +500,7 @@ async fn a_fork_of_a_nested_tool_session_continues_with_only_top_level_calls() -
                 next.clone(),
             )
         };
-        // Compacting the fork reads its settled tool calls through the
-        // model-terminal and recent-window consumers, which tell nested from
-        // top-level only by the classification row in the fork's own aggregate.
-        let cut = grapt_types::CompactionId::new("nested-fork-cut").ok_or("compaction")?;
-        continuation
-            .prepare_summary("continue in the fork", &cut, 128_000)
-            .map_err(|error| {
-                format!("compacting the fork refused (reopened: {reopened}): {error}")
-            })?;
-        let request = continuation.request_input("continue in the fork", false)?;
-        let calls = requested_calls(&request);
-        assert_eq!(
-            calls, parent_calls,
-            "the fork's next turn hands the model other calls than the parent's (reopened: {reopened})"
-        );
-        for call in &nested {
-            assert!(
-                !calls.contains(call),
-                "the fork hands the model nested call {} as its own (reopened: {reopened})",
-                call.as_str()
-            );
-        }
-        assert_eq!(
-            terminals(continuation.test_gateway())?,
-            copied,
-            "continuing the fork ran parent work again"
-        );
+        assert_fork_continues_with_top_level_calls(&continuation, reopened, &expected)?;
     }
     Ok(())
 }
