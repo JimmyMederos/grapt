@@ -59,9 +59,10 @@ pub struct ReadPool {
 #[derive(Debug)]
 struct Pool {
     path: PathBuf,
-    file: DatabaseFileHandle,
     state: Mutex<State>,
     available: Condvar,
+    /// Declared last: idle connections close before the file they share.
+    file: DatabaseFileHandle,
 }
 
 #[derive(Debug, Default)]
@@ -121,7 +122,7 @@ impl EventStore {
             // Bound to the file the writer opened, not to whatever the path
             // names now; `validate` refuses once the two differ.
             let file = match &self.file {
-                crate::write::FileBinding::Bound(handle) => handle.try_clone()?,
+                crate::write::FileBinding::Bound(handle) => handle.clone(),
                 crate::write::FileBinding::Unbound(reason) => {
                     return Err(ReadPoolError::Identity(std::io::Error::other(*reason)))
                 }

@@ -39,7 +39,8 @@ pub struct EventStore {
     /// This connection's governed-write denial and the only lift for it.
     pub(super) gate: WriteGate,
     pub(crate) commit_executor: Option<std::sync::Arc<dyn crate::commit_executor::CommitExecutor>>,
-    /// The file this writer opened; see [`FileBinding`].
+    /// The file this writer opened; see [`FileBinding`]. Declared after
+    /// `conn`, so the connection closes before the descriptor it relies on.
     pub(crate) file: FileBinding,
     pub(crate) read_projection:
         Option<std::sync::Arc<dyn crate::commit_projection::CommittedReadProjection>>,
@@ -80,6 +81,16 @@ pub(crate) enum FileBinding {
 }
 
 impl EventStore {
+    /// The file this store holds open, when it holds one.
+    pub(crate) fn bound_file(
+        &self,
+    ) -> Option<&crate::migration_engine::authority::DatabaseFileHandle> {
+        match &self.file {
+            FileBinding::Bound(handle) => Some(handle),
+            FileBinding::Unbound(_) => None,
+        }
+    }
+
     pub(crate) fn with_read_only<R>(&self, read: impl FnOnce() -> R) -> rusqlite::Result<R> {
         let mut query_only = QueryOnly::enable(&self.conn)?;
         // SQLite authorizes at prepare time. A cached writer statement must

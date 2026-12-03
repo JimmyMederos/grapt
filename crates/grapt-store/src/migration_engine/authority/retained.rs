@@ -1,0 +1,200 @@
+//! One open descriptor per database file in this process.
+//!
+//! On Unix, closing any descriptor for a file drops every POSIX lock this
+//! process holds on it, SQLite's included. So every handle this process keeps
+//! on a database file shares one generation of descriptors, found by device
+//! and inode, and that generation closes only once the last handle is gone. A
+//! descriptor handed in for a file that is already held stays open beside the
+//! shared one and closes with it, never before. A new generation for the same
+//! file starts only after the previous one has closed, so its connections
+//! never take locks that a late close would then drop.
+//!
+//! The process-wide map is touched only in memory; every `stat` and `open`
+//! runs outside it, and an `open` runs under the one file's slot, so a slow
+//! or blocking path never stalls an unrelated database. Windows locks belong
+//! to handles, so each handle there keeps its own.
+use super::DatabaseFileIdentity;
+use std::fs::{File, OpenOptions};
+use std::path::Path;
+use std::sync::Arc;
+
+#[cfg(unix)]
+use std::collections::HashMap;
+#[cfg(unix)]
+use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
+
+/// The descriptors every handle on one database file shares.
+#[derive(Debug)]
+pub(super) struct Generation {
+    pub(super) identity: DatabaseFileIdentity,
+    /// Later descriptors for the same file, closed only with this one.
+    #[cfg(unix)]
+    spares: Mutex<Vec<File>>,
+    /// Declared last, so it drops after every descriptor above has closed.
+    #[cfg(unix)]
+    _closed: Closed,
+}
+
+/// The state of one file's generations.
+#[cfg(unix)]
+#[derive(Debug, Default)]
+struct Slot {
+    state: Mutex<SlotState>,
+    closed: Condvar,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Default)]
+struct SlotState {
+    live: Weak<Generation>,
+    /// A generation has started and its descriptors have not all closed.
+    open: bool,
+}
+
+/// Marks its generation closed once every descriptor in it has closed.
+#[cfg(unix)]
+#[derive(Debug)]
+struct Closed(Arc<Slot>);
+
+#[cfg(unix)]
+impl Drop for Closed {
+    fn drop(&mut self) {
+        self.0.lock().open = false;
+        self.0.closed.notify_all();
+    }
+}
+
+#[cfg(unix)]
+impl Slot {
+    fn lock(&self) -> MutexGuard<'_, SlotState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The live generation, after waiting out one that is still closing.
+    fn settle<'a>(
+        &'a self,
+        mut state: MutexGuard<'a, SlotState>,
+    ) -> (MutexGuard<'a, SlotState>, Option<Arc<Generation>>) {
+        loop {
+            if let Some(live) = state.live.upgrade() {
+                return (state, Some(live));
+            }
+            if !state.open {
+                return (state, None);
+            }
+            state = self
+                .closed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Start a generation around `file`; the previous one has closed.
+    fn start(
+        self: &Arc<Self>,
+        state: &mut SlotState,
+        file: File,
+    ) -> std::io::Result<Arc<Generation>> {
+        let generation = Arc::new(Generation {
+            identity: DatabaseFileIdentity(same_file::Handle::from_file(file)?),
+            spares: Mutex::new(Vec::new()),
+            _closed: Closed(Arc::clone(self)),
+        });
+        state.live = Arc::downgrade(&generation);
+        state.open = true;
+        Ok(generation)
+    }
+}
+
+/// Each held file's slot, by device and inode.
+#[cfg(unix)]
+type Registry = HashMap<(u64, u64), Weak<Slot>>;
+
+#[cfg(unix)]
+static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The slot for one file. In memory only: no filesystem call runs under the
+/// process-wide lock.
+#[cfg(unix)]
+fn slot(key: (u64, u64)) -> Arc<Slot> {
+    let mut registry = REGISTRY.lock().unwrap_or_else(PoisonError::into_inner);
+    registry.retain(|_, slot| slot.strong_count() > 0);
+    if let Some(slot) = registry.get(&key).and_then(Weak::upgrade) {
+        return slot;
+    }
+    let slot = Arc::new(Slot::default());
+    registry.insert(key, Arc::downgrade(&slot));
+    slot
+}
+
+/// The device and inode of a regular file; anything else is refused before
+/// it is opened, so a FIFO or device never blocks an open.
+#[cfg(unix)]
+fn regular_key(metadata: &std::fs::Metadata) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    if !metadata.is_file() {
+        return Err(not_a_file());
+    }
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+fn not_a_file() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "database path is not a file",
+    )
+}
+
+/// Retain `file`: the generation already held for its file when there is
+/// one, keeping `file` open beside it, else a new one around `file`.
+pub(super) fn adopt(file: File) -> std::io::Result<Arc<Generation>> {
+    #[cfg(unix)]
+    {
+        let slot = slot(regular_key(&file.metadata()?)?);
+        let (mut state, live) = slot.settle(slot.lock());
+        if let Some(live) = live {
+            live.spares
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(file);
+            return Ok(live);
+        }
+        slot.start(&mut state, file)
+    }
+    #[cfg(not(unix))]
+    {
+        if !file.metadata()?.is_file() {
+            return Err(not_a_file());
+        }
+        Ok(Arc::new(Generation {
+            identity: DatabaseFileIdentity(same_file::Handle::from_file(file)?),
+        }))
+    }
+}
+
+/// The generation held for the file `path` names, opened with `options` only
+/// when none is held. A held generation is reused without opening the path,
+/// so nothing is opened or closed on a file this process holds; the path is
+/// resolved by `stat`, following links as an open would.
+pub(super) fn open(path: &Path, options: &OpenOptions) -> std::io::Result<Arc<Generation>> {
+    #[cfg(unix)]
+    {
+        let key = regular_key(&std::fs::metadata(path)?)?;
+        let slot = slot(key);
+        let (mut state, live) = slot.settle(slot.lock());
+        if let Some(live) = live {
+            return Ok(live);
+        }
+        let file = options.open(path)?;
+        if regular_key(&file.metadata()?)? != key {
+            // The path now names another file: hold it under that file's slot.
+            drop(state);
+            return adopt(file);
+        }
+        slot.start(&mut state, file)
+    }
+    #[cfg(not(unix))]
+    {
+        adopt(options.open(path)?)
+    }
+}

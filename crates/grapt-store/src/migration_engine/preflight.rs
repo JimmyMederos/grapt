@@ -66,11 +66,11 @@ enum PreflightFailure {
 /// Historical pages are checked when read; this is not a whole-database audit.
 /// Initialization, migration and explicit full inspection retain page validation.
 pub fn preflight_metadata_read_only(path: &Path) -> StoreReadiness {
-    super::authority::preflight_metadata_observed(path).readiness
+    super::authority::preflight_metadata_unheld(path)
 }
 
 pub fn preflight_read_only(path: &Path) -> StoreReadiness {
-    super::authority::preflight_observed(path).readiness
+    super::authority::preflight_unheld(path)
 }
 
 /// The operations the launch classification may spend on its page walk.

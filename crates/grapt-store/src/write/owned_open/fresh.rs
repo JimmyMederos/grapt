@@ -37,7 +37,7 @@ pub(super) fn initialize_and_open(
     driver.hook(OpenHook::FreshCreated, path)?;
     let store = EventStore::open_created_with_authorities(
         path,
-        &handle,
+        handle,
         engine_version,
         clock,
         ids,
@@ -71,11 +71,16 @@ pub(super) fn initialize_and_open(
         }
     })?;
     // The file was just created and migrated by this call; a second full
-    // walk would repeat that work, so this reclassifies metadata only.
-    let observation = preflight_metadata_observed(path);
-    match observation.readiness {
+    // walk would repeat that work, so this reclassifies metadata only. The
+    // store is open now, so the check holds no handle of its own.
+    match preflight_metadata_unheld(path) {
         StoreReadiness::Ready => {
-            if require_handle(observation.handle)?.identity() != handle.identity() {
+            let named = store
+                .bound_file()
+                .map(|handle| handle.identity().named_by(path))
+                .transpose()
+                .map_err(OwnedOpenError::FileIdentity)?;
+            if named != Some(true) {
                 return Err(OwnedOpenError::PathIdentityChanged);
             }
             Ok(OwnedEventStore {
