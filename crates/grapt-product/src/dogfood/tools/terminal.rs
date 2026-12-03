@@ -149,7 +149,48 @@ impl Default for TerminalRegistry {
     }
 }
 
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
+/// Whether an owner has settled the terminal's outcome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Supervision {
+    /// Neither the supervisor nor a spawn failure has settled it yet.
+    Pending,
+    /// The outcome is settled; the command may have run.
+    Settled,
+    /// Spawn failed with certainty that the command never ran.
+    NotStarted,
+}
+
+impl Supervision {
+    fn is_settled(self) -> bool {
+        self != Self::Pending
+    }
+
+    /// The supervisor settled the outcome. A start already known to have
+    /// failed stays `NotStarted`.
+    fn settle(&mut self) {
+        if *self == Self::Pending {
+            *self = Self::Settled;
+        }
+    }
+}
+
+/// Whether the terminal's end is in durable history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EndRecord {
+    /// History is configured and the end is not saved yet.
+    Pending,
+    /// The end was saved to history.
+    Recorded,
+    /// No history is configured, so there is nothing to save.
+    NotRequired,
+}
+
+impl EndRecord {
+    fn is_settled(self) -> bool {
+        self != Self::Pending
+    }
+}
+
 struct Observation {
     enforcement: RealizedEnforcement,
     output: output::OutputBuffer,
@@ -163,11 +204,10 @@ struct Observation {
     /// A Ctrl-C written to the terminal did not end the command, and the
     /// fallback requested termination. What happened is read from `exit`.
     forced_interrupt: bool,
-    end_recorded: bool,
+    end_record: EndRecord,
     /// The blocking spawn owner has returned and cannot install more workers.
     startup_settled: bool,
-    supervised: bool,
-    did_not_start: bool,
+    supervision: Supervision,
     persistence_error: Option<String>,
     process_notes: Vec<String>,
 }
@@ -278,7 +318,7 @@ impl Entry {
         let data = lock(&self.observation);
         data.exit.is_some()
             && data.startup_settled
-            && data.end_recorded
+            && data.end_record.is_settled()
             && data.pipe.is_settled()
             && data.cleanup() == CleanupState::Complete
             && data.observed_cleanup_error().is_none()
@@ -458,10 +498,13 @@ impl TerminalRegistry {
                 cleanup: CleanupState::Pending,
                 cleanup_error: None,
                 forced_interrupt: false,
-                end_recorded: self.history.is_none(),
+                end_record: if self.history.is_none() {
+                    EndRecord::NotRequired
+                } else {
+                    EndRecord::Pending
+                },
                 startup_settled: false,
-                supervised: false,
-                did_not_start: false,
+                supervision: Supervision::Pending,
                 persistence_error: None,
                 process_notes: Vec::new(),
             }),
@@ -782,8 +825,11 @@ async fn settle_spawn_failure(
             data.enforcement = receipt.enforcement;
         }
         data.exit = Some(ShellTerminal::Failed(failure.detail.clone()));
-        data.supervised = true;
-        data.did_not_start = !uncertain;
+        data.supervision = if uncertain {
+            Supervision::Settled
+        } else {
+            Supervision::NotStarted
+        };
         data.pipe = PipeState::Drained;
         if uncertain {
             data.cleanup_error = Some(

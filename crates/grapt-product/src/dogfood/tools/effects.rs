@@ -240,7 +240,6 @@ pub(super) async fn run_shell(
 }
 
 /// The session shell owner retains this future through cleanup receipt capture.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) async fn run_shell_cancellable(
     root: &Path,
     expected: &str,
@@ -266,11 +265,56 @@ pub(super) async fn run_shell_cancellable(
         .timeout_ms
         .map(BoundedU64::get)
         .unwrap_or(SHELL_DEFAULT_TIMEOUT_MS);
+    let launch = ShellLaunch {
+        root,
+        program,
+        environment,
+        command: args.command.as_str(),
+        timeout_ms,
+        credentials,
+    };
+    let mut outcome = launch.supervise(control).await?;
+    if !environment.msys_executables().is_empty() {
+        // This effect is reachable only through the separately logged MSYS
+        // permission and the command's ordinary authorization.
+        outcome.enforcement = environment.intended();
+    }
+    outcome
+        .notices
+        .extend(environment.sandbox_notes(&outcome.err.bytes));
+    if outcome.status.code().is_some_and(|code| code != 0) {
+        outcome.notices.extend(developer_help::failures(
+            &outcome.out.bytes,
+            &outcome.err.bytes,
+        ));
+    }
+    Ok(outcome)
+}
+
+/// One authorized shell command, ready for its platform's native spawner.
+struct ShellLaunch<'a> {
+    root: &'a Path,
+    program: &'a Path,
+    environment: &'a shell_environment::Environment,
+    command: &'a str,
+    timeout_ms: u64,
+    credentials: &'a [String],
+}
+
+impl ShellLaunch<'_> {
     #[cfg(not(windows))]
-    let mut outcome = {
+    async fn supervise(&self, control: ShellControl) -> Result<ShellOutcome, String> {
+        let Self {
+            root,
+            program,
+            environment,
+            command: text,
+            timeout_ms,
+            credentials,
+        } = *self;
         let mut command = tokio::process::Command::new(program);
         command
-            .args(shell_arguments(args.command.as_str()))
+            .args(shell_arguments(text))
             .current_dir(root)
             .env_clear()
             .stdin(Stdio::null())
@@ -281,7 +325,7 @@ pub(super) async fn run_shell_cancellable(
         #[cfg(target_os = "linux")]
         let pending = if let Some(plan) = environment.sandbox() {
             use sandbox::posix::{command_line, Pending};
-            let arguments = shell_arguments(args.command.as_str())
+            let arguments = shell_arguments(text)
                 .into_iter()
                 .map(Into::into)
                 .collect::<Vec<_>>();
@@ -315,10 +359,19 @@ pub(super) async fn run_shell_cancellable(
             pending,
             Some(control),
         )
-        .await?
-    };
+        .await
+    }
+
     #[cfg(windows)]
-    let mut outcome = {
+    async fn supervise(&self, control: ShellControl) -> Result<ShellOutcome, String> {
+        let Self {
+            root,
+            program,
+            environment,
+            command: text,
+            timeout_ms,
+            credentials,
+        } = *self;
         let mut command = if let Some(launch) = environment.msys_launch() {
             let mut command = windows_spawn::Command::new(terminal::launch_path(&launch.program)?);
             command.args(&launch.arguments);
@@ -328,7 +381,7 @@ pub(super) async fn run_shell_cancellable(
             // cmd /S removes the framing pair; preserve approved text verbatim.
             command
                 .args(["/D", "/S", "/C"])
-                .raw_arg(format!("\"{}\"", args.command.as_str()));
+                .raw_arg(format!("\"{text}\""));
             command
         };
         command
@@ -338,9 +391,8 @@ pub(super) async fn run_shell_cancellable(
         let pending = if let Some(plan) = environment.sandbox() {
             use sandbox::windows::{quote, Pending};
             let line = format!(
-                "{} /D /S /C \"{}\"",
+                "{} /D /S /C \"{text}\"",
                 quote(terminal::launch_path(program)?.as_os_str())?,
-                args.command.as_str()
             );
             let pending = Pending::prepare(
                 plan,
@@ -362,23 +414,8 @@ pub(super) async fn run_shell_cancellable(
             None
         };
         windows_shell::supervise_prepared(command, pending, timeout_ms, credentials, Some(control))
-            .await?
-    };
-    if !environment.msys_executables().is_empty() {
-        // This effect is reachable only through the separately logged MSYS
-        // permission and the command's ordinary authorization.
-        outcome.enforcement = environment.intended();
+            .await
     }
-    outcome
-        .notices
-        .extend(environment.sandbox_notes(&outcome.err.bytes));
-    if outcome.status.code().is_some_and(|code| code != 0) {
-        outcome.notices.extend(developer_help::failures(
-            &outcome.out.bytes,
-            &outcome.err.bytes,
-        ));
-    }
-    Ok(outcome)
 }
 
 /// How long output keeps draining after the command ends or is killed.

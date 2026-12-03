@@ -59,6 +59,95 @@ impl Entry {
     }
 }
 
+impl Entry {
+    /// Apply one user-owned field of an `lsp` entry, refusing unknown or unbounded values.
+    fn apply_field(&mut self, key: &str, value: &ConfigValue) -> Result<(), String> {
+        match key {
+            "disabled" => {
+                self.disabled = value.as_bool().ok_or("lsp disabled must be boolean")?;
+                Ok(())
+            }
+            "command" => self.set_command(value),
+            "extensions" => self.set_extensions(value),
+            "env" => self.merge_environment(value),
+            "initialization" => self.set_initialization(value),
+            _ => Err("unknown lsp entry field".into()),
+        }
+    }
+
+    fn set_command(&mut self, value: &ConfigValue) -> Result<(), String> {
+        self.command = strings(value, 128)?;
+        if self.command.is_empty()
+            || self.command.iter().map(String::len).sum::<usize>() > 8192
+            || self.command[0].contains("$FILE")
+        {
+            return Err("lsp command requires bounded argv and a fixed executable".into());
+        }
+        Ok(())
+    }
+
+    fn set_extensions(&mut self, value: &ConfigValue) -> Result<(), String> {
+        self.extensions = strings(value, 64)?;
+        if self
+            .extensions
+            .iter()
+            .any(|s| !s.starts_with('.') || s.len() > 64 || s.contains(['/', '\\']))
+        {
+            return Err("lsp extensions must be dot-prefixed suffixes".into());
+        }
+        Ok(())
+    }
+
+    fn merge_environment(&mut self, value: &ConfigValue) -> Result<(), String> {
+        let variables = value.as_object().ok_or("lsp env must be a string object")?;
+        for (key, value) in variables {
+            let name = key.value().as_str();
+            let value = value
+                .value()
+                .as_str()
+                .ok_or("lsp env values must be strings")?;
+            if name.is_empty()
+                || name.len() > 256
+                || name.contains(['=', '\0'])
+                || value.len() > 32768
+                || value.contains('\0')
+            {
+                return Err("lsp env name or value is invalid".into());
+            }
+            if cfg!(windows) {
+                self.environment
+                    .retain(|key, _| !key.eq_ignore_ascii_case(name));
+            }
+            self.environment.insert(name.into(), value.into());
+        }
+        if self.environment.len() > 128
+            || self
+                .environment
+                .iter()
+                .map(|(k, v)| k.len() + v.len())
+                .sum::<usize>()
+                > 65536
+        {
+            return Err("lsp env exceeds its bound".into());
+        }
+        Ok(())
+    }
+
+    fn set_initialization(&mut self, value: &ConfigValue) -> Result<(), String> {
+        if value.as_object().is_none() {
+            return Err("lsp initialization must be an object".into());
+        }
+        let initialization = config_json(value)?;
+        let encoded = serde_json::to_vec(&initialization)
+            .map_err(|_| "lsp initialization cannot be serialized".to_owned())?;
+        if encoded.len() > 16 * 1024 {
+            return Err("lsp initialization exceeds 16 KiB".into());
+        }
+        self.initialization = initialization;
+        Ok(())
+    }
+}
+
 pub(in crate::dogfood::tools) struct Settings(pub(super) BTreeMap<Name, Entry>);
 impl Default for Settings {
     fn default() -> Self {
@@ -122,7 +211,6 @@ impl Settings {
         Ok(settings)
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn apply(&mut self, value: &ConfigValue) -> Result<(), String> {
         if let Some(enabled) = value.as_bool() {
             self.0.clear();
@@ -153,81 +241,7 @@ impl Settings {
             }
             let entry = self.0.entry(name).or_default();
             for (key, value) in fields {
-                let value = value.value();
-                match key.value().as_str() {
-                    "disabled" => {
-                        entry.disabled = value.as_bool().ok_or("lsp disabled must be boolean")?;
-                    }
-                    "command" => {
-                        entry.command = strings(value, 128)?;
-                        if entry.command.is_empty()
-                            || entry.command.iter().map(String::len).sum::<usize>() > 8192
-                            || entry.command[0].contains("$FILE")
-                        {
-                            return Err(
-                                "lsp command requires bounded argv and a fixed executable".into()
-                            );
-                        }
-                    }
-                    "extensions" => {
-                        entry.extensions = strings(value, 64)?;
-                        if entry
-                            .extensions
-                            .iter()
-                            .any(|s| !s.starts_with('.') || s.len() > 64 || s.contains(['/', '\\']))
-                        {
-                            return Err("lsp extensions must be dot-prefixed suffixes".into());
-                        }
-                    }
-                    "env" => {
-                        let variables =
-                            value.as_object().ok_or("lsp env must be a string object")?;
-                        for (key, value) in variables {
-                            let name = key.value().as_str();
-                            let value = value
-                                .value()
-                                .as_str()
-                                .ok_or("lsp env values must be strings")?;
-                            if name.is_empty()
-                                || name.len() > 256
-                                || name.contains(['=', '\0'])
-                                || value.len() > 32768
-                                || value.contains('\0')
-                            {
-                                return Err("lsp env name or value is invalid".into());
-                            }
-                            if cfg!(windows) {
-                                entry
-                                    .environment
-                                    .retain(|key, _| !key.eq_ignore_ascii_case(name));
-                            }
-                            entry.environment.insert(name.into(), value.into());
-                        }
-                        if entry.environment.len() > 128
-                            || entry
-                                .environment
-                                .iter()
-                                .map(|(k, v)| k.len() + v.len())
-                                .sum::<usize>()
-                                > 65536
-                        {
-                            return Err("lsp env exceeds its bound".into());
-                        }
-                    }
-                    "initialization" => {
-                        if value.as_object().is_none() {
-                            return Err("lsp initialization must be an object".into());
-                        }
-                        let initialization = config_json(value)?;
-                        let encoded = serde_json::to_vec(&initialization)
-                            .map_err(|_| "lsp initialization cannot be serialized".to_owned())?;
-                        if encoded.len() > 16 * 1024 {
-                            return Err("lsp initialization exceeds 16 KiB".into());
-                        }
-                        entry.initialization = initialization;
-                    }
-                    _ => return Err("unknown lsp entry field".into()),
-                }
+                entry.apply_field(key.value().as_str(), value.value())?;
             }
         }
         Ok(())

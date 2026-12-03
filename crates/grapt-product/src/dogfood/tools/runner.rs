@@ -557,8 +557,54 @@ impl PermissionToolRunner {
         }
     }
 
+    /// Mint the permission, watch its approvers and register the pending
+    /// decision, in that order. A refusal is the early failure to return.
+    fn open_permission(
+        &self,
+        call: &ToolCallId,
+        prepared: &PreparedEffect,
+        plan: permission_hooks::PermissionPlan,
+        tool: &str,
+        refused: Option<&sandbox::Receipt>,
+    ) -> Result<PermissionRequest, BoxFuture<'static, ToolTerminalOutcome>> {
+        let permission: PermissionId = match format!("per_{}", self.ids.mint().as_str()).parse() {
+            Ok(permission) => permission,
+            Err(_) => {
+                return Err(self.early_failure(
+                    tool,
+                    ToolFailureReason::AuthorityUnavailable,
+                    refusal_detail(refused, "tool permission identity was invalid"),
+                ))
+            }
+        };
+        let approvals = match self.hub.watch_approvals(
+            &self.principal,
+            &self.session,
+            &permission,
+            self.approval_location.clone(),
+        ) {
+            Ok(watch) => watch,
+            Err(error) => {
+                return Err(self.early_failure(
+                    tool,
+                    ToolFailureReason::AuthorityUnavailable,
+                    refusal_detail(refused, &error.to_string()),
+                ))
+            }
+        };
+        match self.begin(call, prepared, permission, plan) {
+            Ok((pending, guard)) => Ok(PermissionRequest {
+                approvals,
+                pending,
+                guard,
+            }),
+            Err(error) => {
+                Err(self.early_failure(tool, error.reason, refusal_detail(refused, &error.detail)))
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn authorize_prepared(
         &self,
         attempt: Option<grapt_types::PhysicalAttemptId>,
@@ -572,51 +618,14 @@ impl PermissionToolRunner {
         if let Some(observation) = &options.observation {
             observation.prepared(&prepared.target);
         }
-        let refused = match &prepared.target {
-            EffectTarget::Shell { environment, .. }
-                if !environment.msys_executables().is_empty() =>
-            {
-                Some(environment.pending_receipt())
-            }
-            EffectTarget::TerminalExec(spec) if !spec.environment.msys_executables().is_empty() => {
-                Some(spec.environment.pending_receipt())
-            }
-            _ => None,
-        };
-        let permission: PermissionId = match format!("per_{}", self.ids.mint().as_str()).parse() {
-            Ok(permission) => permission,
-            Err(_) => {
-                return self.early_failure(
-                    &tool,
-                    ToolFailureReason::AuthorityUnavailable,
-                    refusal_detail(refused.as_ref(), "tool permission identity was invalid"),
-                )
-            }
-        };
-        let approvals = match self.hub.watch_approvals(
-            &self.principal,
-            &self.session,
-            &permission,
-            self.approval_location.clone(),
-        ) {
-            Ok(watch) => watch,
-            Err(error) => {
-                return self.early_failure(
-                    &tool,
-                    ToolFailureReason::AuthorityUnavailable,
-                    refusal_detail(refused.as_ref(), &error.to_string()),
-                )
-            }
-        };
-        let (pending, guard) = match self.begin(&call, &prepared, permission, plan) {
-            Ok(pending) => pending,
-            Err(error) => {
-                return self.early_failure(
-                    &tool,
-                    error.reason,
-                    refusal_detail(refused.as_ref(), &error.detail),
-                )
-            }
+        let refused = msys_refusal_receipt(&prepared.target);
+        let PermissionRequest {
+            approvals,
+            pending,
+            guard,
+        } = match self.open_permission(&call, &prepared, plan, &tool, refused.as_ref()) {
+            Ok(request) => request,
+            Err(refusal) => return refusal,
         };
         let waiting_hooks = self.hooks.as_ref().map(Arc::clone);
         let hook_session = self.session.clone();
@@ -643,25 +652,16 @@ impl PermissionToolRunner {
             let _cancel = cancel;
             let waiting = pending.awaits_decision();
             if waiting {
-                if let Some(hooks) = waiting_hooks {
-                    if let Err(reason) = hooks
-                        .fire(
-                            super::super::hooks::Event::WaitingForInput,
-                            &hook_session,
-                            None,
-                        )
-                        .await
-                    {
-                        unexecuted_approvals.clear(&call);
-                        return captured_failure(
-                            &failure_artifacts,
-                            ToolFailureReason::EffectFailed,
-                            &refusal_detail(
-                                refused.as_ref(),
-                                &format!("permission wait hook failed; no effect ran: {reason}"),
-                            ),
-                        );
-                    }
+                if let Err(reason) = announce_wait(waiting_hooks, &hook_session).await {
+                    unexecuted_approvals.clear(&call);
+                    return captured_failure(
+                        &failure_artifacts,
+                        ToolFailureReason::EffectFailed,
+                        &refusal_detail(
+                            refused.as_ref(),
+                            &format!("permission wait hook failed; no effect ran: {reason}"),
+                        ),
+                    );
                 }
             }
             let call_for_cleanup = call.clone();
@@ -688,6 +688,42 @@ impl PermissionToolRunner {
             )
             .await
         })
+    }
+}
+
+/// An opened permission request: its approver watch, the pending effect and
+/// the decision guard that settles it.
+struct PermissionRequest {
+    approvals: grapt_api::ApprovalWatch,
+    pending: grapt_permission::PendingToolEffect,
+    guard: PendingDecision,
+}
+
+/// The pending receipt of a shell or terminal effect that names MSYS
+/// executables; every refusal before dispatch carries it.
+fn msys_refusal_receipt(target: &EffectTarget) -> Option<sandbox::Receipt> {
+    match target {
+        EffectTarget::Shell { environment, .. } if !environment.msys_executables().is_empty() => {
+            Some(environment.pending_receipt())
+        }
+        EffectTarget::TerminalExec(spec) if !spec.environment.msys_executables().is_empty() => {
+            Some(spec.environment.pending_receipt())
+        }
+        _ => None,
+    }
+}
+
+/// Fire the waiting-for-input hook, when hooks are configured.
+async fn announce_wait(
+    hooks: Option<Arc<crate::dogfood::hooks::HookRuntime>>,
+    session: &SessionId,
+) -> Result<(), String> {
+    match hooks {
+        Some(hooks) => hooks
+            .fire(crate::dogfood::hooks::Event::WaitingForInput, session, None)
+            .await
+            .map(drop),
+        None => Ok(()),
     }
 }
 

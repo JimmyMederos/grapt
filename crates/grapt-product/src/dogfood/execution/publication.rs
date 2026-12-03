@@ -130,7 +130,6 @@ impl LiveExecutor {
         unavailable
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     async fn published_tools_for(
         &self,
         session: &SessionId,
@@ -142,24 +141,10 @@ impl LiveExecutor {
         // across that point would make it unable to.
         let roots_revision = match self.mcp.roots_revision() {
             Ok(revision) => revision,
-            Err(reason) => {
-                return (
-                    mcp::PublishedTools {
-                        refresh_failed: true,
-                        ..Default::default()
-                    },
-                    Some(vec![Unavailable::new("MCP roots", &reason)]),
-                )
-            }
+            Err(reason) => return refused(Some(vec![Unavailable::new("MCP roots", &reason)])),
         };
         let Ok(record) = self.location.access.record(session).await else {
-            return (
-                mcp::PublishedTools {
-                    refresh_failed: true,
-                    ..Default::default()
-                },
-                None,
-            );
+            return refused(None);
         };
         let continuity = continuity_pairing(
             &self.location.access,
@@ -168,96 +153,27 @@ impl LiveExecutor {
             revision,
         )
         .await;
-        let (
-            location,
-            directory,
+        let Some((required_continuity, producer)) = continuity else {
+            return refused(None);
+        };
+        let directory = registry_location(&record.placement);
+        let connections::McpSnapshot {
             declared,
             roots,
             codemode_servers,
             blocked,
-            required_continuity,
-            producer,
-        ) = {
-            let Some((required_continuity, producer)) = continuity else {
-                return (
-                    mcp::PublishedTools {
-                        refresh_failed: true,
-                        ..Default::default()
-                    },
-                    None,
-                );
-            };
-            let directory = registry_location(&record.placement);
-            // A source that cannot be read refuses, as every other reader
-            // does: publishing nothing silently looked like no MCP at all.
-            // The binding is read on the writer: a held reader pool must not
-            // fail the turn's MCP refresh.
-            let gateway = self.location.access.gateway();
-            let sources = crate::dogfood::read_projection::blocking(|| {
-                session_config::sources_with(
-                    || session_config::current_via_writer(&gateway, session),
-                    session,
-                    &self.location.service_root,
-                    Path::new(&directory),
-                )
-            });
-            let sources = match sources {
-                Ok(sources) => sources,
-                Err(refusal) => {
-                    let refused = Unavailable::new(
-                        "MCP configuration",
-                        &format!("{CONFIG_UNREADABLE}{refusal}"),
-                    );
-                    return (
-                        mcp::PublishedTools {
-                            refresh_failed: true,
-                            ..Default::default()
-                        },
-                        Some(vec![refused]),
-                    );
-                }
-            };
-            // The refusal is this product's own wording, which names config
-            // keys and server names but never a configured value.
-            let snapshot = match connections::McpSnapshot::read(&sources, &directory) {
-                Ok(snapshot) => snapshot,
-                Err(refusal) => {
-                    let refused = Unavailable::new(
-                        "MCP configuration",
-                        &format!("{CONFIG_REFUSED}{refusal}"),
-                    );
-                    return (
-                        mcp::PublishedTools {
-                            refresh_failed: true,
-                            ..Default::default()
-                        },
-                        Some(vec![refused]),
-                    );
-                }
-            };
-            (
-                session_config::key_for_revision(session, &directory, revision),
-                directory,
-                snapshot.declared,
-                snapshot.roots,
-                snapshot.codemode_servers,
-                snapshot.blocked,
-                required_continuity,
-                producer,
-            )
+            ..
+        } = match self.read_snapshot(session, &directory) {
+            Ok(snapshot) => snapshot,
+            Err(source) => return refused(Some(vec![source])),
         };
+        let location = session_config::key_for_revision(session, &directory, revision);
         if let Err(reason) = self
             .mcp
             .configure_roots(&location, &roots, &declared, roots_revision)
             .await
         {
-            return (
-                mcp::PublishedTools {
-                    refresh_failed: true,
-                    ..Default::default()
-                },
-                Some(vec![Unavailable::new("MCP roots", &reason)]),
-            );
+            return refused(Some(vec![Unavailable::new("MCP roots", &reason)]));
         }
         let project = |entries: &BTreeMap<String, mcp::ServerEntry>| {
             let mut published = mcp::tool_definitions_for_session(
@@ -298,17 +214,58 @@ impl LiveExecutor {
         );
         published.blocked_servers = blocked;
         if self.plugins.contribute_tools(&mut published).is_err() {
-            return (
-                mcp::PublishedTools {
-                    refresh_failed: true,
-                    ..Default::default()
-                },
-                Some(unavailable),
-            );
+            return refused(Some(unavailable));
         }
         published.refresh_failed = !unavailable.is_empty();
         (published, Some(unavailable))
     }
+
+    /// Read the Session's MCP declarations for one registry directory, or the
+    /// source that refused, worded for the Session's unavailable notice.
+    fn read_snapshot(
+        &self,
+        session: &SessionId,
+        directory: &str,
+    ) -> Result<connections::McpSnapshot, Unavailable> {
+        // A source that cannot be read refuses, as every other reader
+        // does: publishing nothing silently looked like no MCP at all.
+        // The binding is read on the writer: a held reader pool must not
+        // fail the turn's MCP refresh.
+        let gateway = self.location.access.gateway();
+        let sources = crate::dogfood::read_projection::blocking(|| {
+            session_config::sources_with(
+                || session_config::current_via_writer(&gateway, session),
+                session,
+                &self.location.service_root,
+                Path::new(directory),
+            )
+        })
+        .map_err(|refusal| {
+            Unavailable::new(
+                "MCP configuration",
+                &format!("{CONFIG_UNREADABLE}{refusal}"),
+            )
+        })?;
+        // The refusal is this product's own wording, which names config
+        // keys and server names but never a configured value.
+        connections::McpSnapshot::read(&sources, directory).map_err(|refusal| {
+            Unavailable::new("MCP configuration", &format!("{CONFIG_REFUSED}{refusal}"))
+        })
+    }
+}
+
+/// A refresh that publishes no tools, with the sources it could name as
+/// unavailable, or `None` when that could not be read at all.
+fn refused(
+    unavailable: Option<Vec<Unavailable>>,
+) -> (mcp::PublishedTools, Option<Vec<Unavailable>>) {
+    (
+        mcp::PublishedTools {
+            refresh_failed: true,
+            ..Default::default()
+        },
+        unavailable,
+    )
 }
 
 #[cfg(test)]

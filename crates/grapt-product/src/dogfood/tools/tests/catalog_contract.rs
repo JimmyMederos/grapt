@@ -25,10 +25,24 @@ fn sandbox_inactive_resource_matches_published_schema() -> Result<(), String> {
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn provider_projection_and_strict_rust_decode_agree() -> Result<(), String> {
     let definitions = definitions();
+    assert_projections_published(&definitions);
+    let schemas = definitions
+        .iter()
+        .map(|definition| {
+            serde_json::from_str::<serde_json::Value>(&definition.input_schema)
+                .map_err(|error| error.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_schema_shapes(&schemas);
+    assert_strict_decoding()?;
+    assert_preparation_refuses_out_of_bounds()
+}
+
+/// Every provider projection of a strict Rust decoder is published unchanged,
+/// and every published tool carries a bounded description.
+fn assert_projections_published(definitions: &[ToolDefinition]) {
     let projections = vec![
         tool_definition::<ReadArguments>(READ_DESCRIPTION),
         tool_definition::<EditArguments>(EDIT_DESCRIPTION),
@@ -77,14 +91,12 @@ fn provider_projection_and_strict_rust_decode_agree() -> Result<(), String> {
         .description
         .as_ref()
         .is_some_and(|description| !description.is_empty() && description.len() <= 512)));
-    let schemas = definitions
-        .iter()
-        .map(|definition| {
-            serde_json::from_str::<serde_json::Value>(&definition.input_schema)
-                .map_err(|error| error.to_string())
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    for schema in &schemas {
+}
+
+/// Published schemas are closed objects whose read, edit, shell and exclude
+/// fields project the bounded Rust field types.
+fn assert_schema_shapes(schemas: &[serde_json::Value]) {
+    for schema in schemas {
         assert_eq!(
             schema.get("additionalProperties"),
             Some(&serde_json::Value::Bool(false))
@@ -136,7 +148,11 @@ fn provider_projection_and_strict_rust_decode_agree() -> Result<(), String> {
         schemas[2]["properties"]["timeout_ms"],
         <BoundedU64<1, SHELL_MAX_TIMEOUT_MS> as ProviderFieldSchema>::provider_schema()
     );
+}
 
+/// The strict decoders accept the published shapes, keep absent optionals
+/// absent, and refuse nulls, unknown fields and out-of-bound values.
+fn assert_strict_decoding() -> Result<(), String> {
     let decoded_read: ReadArguments =
         decode_input(&input(r#"{"path":"src/lib.rs","offset":4,"limit":2000}"#)?)?;
     assert_eq!(
@@ -200,7 +216,11 @@ fn provider_projection_and_strict_rust_decode_agree() -> Result<(), String> {
     ] {
         assert!(decode_input::<ShellArguments>(&input(raw)?).is_err());
     }
+    Ok(())
+}
 
+/// Preparation refuses the same out-of-bound arguments the decoders refuse.
+fn assert_preparation_refuses_out_of_bounds() -> Result<(), String> {
     let scratch = Scratch::new()?;
     std::fs::write(scratch.0.join("sample.txt"), b"bounded").map_err(|error| error.to_string())?;
     assert!(prepare_effect(

@@ -111,33 +111,6 @@
     "crates/grapt-product/src/dogfood/execution.rs": {
       "impl LocationRuntime for LiveLocation::fn open_chain :: clippy::too_many_lines": 1
     },
-    "crates/grapt-product/src/dogfood/execution/compose.rs": {
-      "impl LiveExecutor::fn open_mode :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/execution/credentials/tests.rs": {
-      "fn cancelled_grant_is_persisted :: clippy::cognitive_complexity": 1
-    },
-    "crates/grapt-product/src/dogfood/execution/credentials/tests/generation.rs": {
-      "fn three_oauth_installs_retire_the_old_opener_and_refuse_an_interleaved_refresh_overwrite :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/execution/credentials/tests/generation/removal_race.rs": {
-      "fn paused_current_and_recovery_refuse_disconnect_without_recreating_locks :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/execution/providers.rs": {
-      "fn opener :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/execution/providers_tests.rs": {
-      "fn retained_openers_keep_their_key_and_version_after_three_connection_installs :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/execution/publication.rs": {
-      "impl LiveExecutor::fn published_tools_for :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/execution/run.rs": {
-      "impl LiveExecutor::fn run :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/execution/transient.rs": {
-      "impl LiveExecutor::fn transient_generate :: clippy::too_many_lines": 1
-    },
     "crates/grapt-product/src/dogfood/history_json.rs": {
       "fn tool_state_json :: clippy::too_many_lines": 1,
       "mod recovery_tests::fn sr_h02_public_failure_detail_is_actionable_bounded_and_selective :: clippy::too_many_lines": 1
@@ -147,15 +120,6 @@
     },
     "crates/grapt-product/src/dogfood/input_events.rs": {
       "fn project :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/mcp/auth/login.rs": {
-      "impl AuthManager::fn login :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/mcp/auth/tests/flow.rs": {
-      "fn setup_race :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/mcp/remote/tests.rs": {
-      "fn fixture :: clippy::too_many_lines": 1
     },
     "crates/grapt-product/src/dogfood/native_mail.rs": {
       "struct NativeMailContext :: clippy::struct_excessive_bools": 1
@@ -227,80 +191,6 @@
       "fn exercise :: clippy::too_many_lines": 1,
       "fn server :: clippy::cognitive_complexity": 1,
       "fn server :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/codemode/worker.rs": {
-      "impl WorkerRegistry::fn stop_session :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/coding/checkpoints/owner_tests.rs": {
-      "fn pu_native_restore_authority_matches_the_exact_operation_and_capability_once :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/coding/checkpoints/uncertain_tests.rs": {
-      "fn pu_incomplete_creates_make_prompt_undo_unavailable :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/coding/patch/apply_patch/filesystem.rs": {
-      "impl Planner < ' a >::fn location :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/coding/patch/receipt.rs": {
-      "fn run_observed :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/coding/tests/scoped_rules.rs": {
-      "fn instruction_acquisition_substitutions_cannot_redirect_or_block_file_reads :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/diagnostics/config.rs": {
-      "impl Settings::fn apply :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/effects.rs": {
-      "fn run_shell_cancellable :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/effects/unix_shell.rs": {
-      "fn supervise_prepared :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/executor.rs": {
-      "impl GovernedToolExecutor < FilesystemArtifactStore > for ProjectToolExecutor::fn execute :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/mcp_call.rs": {
-      "fn run_mcp :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/native_failure.rs": {
-      "mod tests::fn census_native_failures_keep_cause_exit_and_stderr_without_credentials :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/runner.rs": {
-      "impl PermissionToolRunner::fn authorize_prepared :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/sandbox/config.rs": {
-      "fn read :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/sandbox/tests.rs": {
-      "fn isolation_defaults_off_and_repository_settings_cannot_widen_a_user_policy :: clippy::cognitive_complexity": 1,
-      "fn isolation_defaults_off_and_repository_settings_cannot_widen_a_user_policy :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/terminal.rs": {
-      "struct Observation :: clippy::struct_excessive_bools": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/terminal/process.rs": {
-      "fn spawn :: clippy::too_many_lines": 1,
-      "impl Control::fn poll :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/terminal/supervise.rs": {
-      "fn start :: clippy::too_many_lines": 1,
-      "fn supervise :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/terminal/tests/observed.rs": {
-      "fn completion_survives_eviction_and_owner_loss_without_replaying_commands :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/terminal/windows_process.rs": {
-      "fn spawn :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/terminal/windows_shim.rs": {
-      "fn supervise :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/tests/catalog_contract.rs": {
-      "fn provider_projection_and_strict_rust_decode_agree :: clippy::cognitive_complexity": 1,
-      "fn provider_projection_and_strict_rust_decode_agree :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/tools/tests/windows_authority.rs": {
-      "fn configured_denials_govern_native_windows_prepared_file_effects :: clippy::too_many_lines": 1,
-      "fn shell_denials :: clippy::too_many_lines": 1
     },
     "crates/grapt-product/src/dogfood/workspace_worktree_tests.rs": {
       "fn worktree_lifecycle_uses_saved_source_and_excludes_admitted_work_in_both_checkouts :: clippy::too_many_lines": 1

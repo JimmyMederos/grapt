@@ -1,7 +1,6 @@
 use super::*;
 use std::io::{Read, Write};
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn start(entry: Arc<Entry>, spec: ExecSpec) -> Result<(), process::SpawnFailure> {
     if entry.cancelled.load(Ordering::Acquire) {
         return Err("terminal startup was cancelled before spawn".into());
@@ -27,51 +26,21 @@ pub(super) fn start(entry: Arc<Entry>, spec: ExecSpec) -> Result<(), process::Sp
     *lock(&entry.control) = Some(Arc::clone(&control));
     let readers = std::mem::take(&mut spawned.readers);
     lock(&entry.observation).readers = readers.len();
-    let (input, mut receiver) = mpsc::channel::<Input>(1);
+    let (input, receiver) = mpsc::channel::<Input>(1);
     *lock(&entry.input) = Some(input);
-    let mut writer = std::mem::replace(&mut spawned.writer, Box::new(std::io::sink()));
+    let writer = std::mem::replace(&mut spawned.writer, Box::new(std::io::sink()));
     let watcher = Arc::clone(&entry);
     tokio::spawn(async move {
         supervise(watcher, control).await;
     });
     spawned.disarm();
     lock(&entry.observation).writer_open = true;
+    // Keeping the entry in the worker also keeps its global resource permit
+    // while a platform write is blocked, even if the model's wait has expired.
     let writer_entry = Arc::clone(&entry);
     let writer_started = std::thread::Builder::new()
         .name("grapt-terminal-input".into())
-        .spawn(move || {
-            // Keeping the entry here also keeps its global resource permit while
-            // a platform write is blocked, even if the model's wait has expired.
-            #[cfg(windows)]
-            let mut tty_input = super::windows_input::WindowsTtyInputNormalizer::default();
-            while let Some(input) = receiver.blocking_recv() {
-                if writer_entry.cancelled.load(Ordering::Acquire) {
-                    let _reply = input.reply.send(Err("terminal was cancelled".into()));
-                    break;
-                }
-                #[cfg(windows)]
-                let bytes = if writer_entry.spec.tty {
-                    tty_input.normalise(&input.bytes)
-                } else {
-                    input.bytes
-                };
-                #[cfg(not(windows))]
-                let bytes = input.bytes;
-                let result = writer
-                    .write_all(&bytes)
-                    .and_then(|()| writer.flush())
-                    .map_err(|error| format!("terminal input write failed: {error}"));
-                let failed = result.is_err();
-                let _reply = input.reply.send(result);
-                if failed {
-                    writer_entry.cancel();
-                    break;
-                }
-            }
-            drop(writer);
-            lock(&writer_entry.observation).writer_open = false;
-            writer_entry.changed.notify_waiters();
-        });
+        .spawn(move || write_input(&writer_entry, writer, receiver));
     if let Err(error) = writer_started {
         // No output worker has started. Close handles before clearing counts.
         drop(readers);
@@ -84,58 +53,11 @@ pub(super) fn start(entry: Arc<Entry>, spec: ExecSpec) -> Result<(), process::Sp
         return Err(format!("terminal input worker failed: {error}").into());
     }
     let reader_count = readers.len();
-    for (index, mut reader) in readers.into_iter().enumerate() {
+    for (index, reader) in readers.into_iter().enumerate() {
         let reader_entry = Arc::clone(&entry);
         let started = std::thread::Builder::new()
             .name("grapt-terminal-output".into())
-            .spawn(move || {
-                let entry = reader_entry;
-                let mut bytes = [0_u8; 8192];
-                loop {
-                    match reader.read(&mut bytes) {
-                        Ok(0) => break,
-                        Ok(count) => {
-                            let result = {
-                                let mut data = lock(&entry.observation);
-                                if data.pipe.is_settled() {
-                                    break;
-                                }
-                                data.output.append(&bytes[..count])
-                            };
-                            if let Err(error) = result {
-                                lock(&entry.observation).cleanup_error = Some(error.into());
-                                entry.cancel();
-                                break;
-                            }
-                            entry.changed.notify_waiters();
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                        // Linux PTYs report EIO after the last slave descriptor
-                        // closes. Ordinary pipes never treat EIO as EOF.
-                        #[cfg(target_os = "linux")]
-                        Err(error)
-                            if entry.spec.tty && error.raw_os_error() == Some(nix::libc::EIO) =>
-                        {
-                            break;
-                        }
-                        Err(error) => {
-                            let mut data = lock(&entry.observation);
-                            data.pipe = PipeState::TimedOut;
-                            data.cleanup_error =
-                                Some(format!("terminal output read failed: {error}"));
-                            break;
-                        }
-                    }
-                }
-                drop(reader);
-                let mut data = lock(&entry.observation);
-                data.readers = data.readers.saturating_sub(1);
-                if data.readers == 0 && data.pipe == PipeState::Open {
-                    data.pipe = PipeState::Drained;
-                }
-                drop(data);
-                entry.changed.notify_waiters();
-            });
+            .spawn(move || read_output(&reader_entry, reader));
         if let Err(error) = started {
             let mut data = lock(&entry.observation);
             data.readers = data.readers.saturating_sub(reader_count - index);
@@ -155,63 +77,15 @@ pub(super) fn start(entry: Arc<Entry>, spec: ExecSpec) -> Result<(), process::Sp
     Ok(())
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn supervise(entry: Arc<Entry>, control: Arc<Mutex<process::Control>>) {
-    let lifetime = tokio::time::sleep(Duration::from_millis(entry.spec.timeout_ms));
-    tokio::pin!(lifetime);
-    let mut requested = None;
-    let mut failure = None;
-    let observed = loop {
-        if entry.cancelled.load(Ordering::Acquire) {
-            requested = Some(ShellTerminal::Cancelled);
-            break None;
-        }
-        match lock(&control).poll() {
-            Ok(Some(exit)) => break Some(exit),
-            Ok(None) => (),
-            Err(error) => {
-                failure = Some(error);
-                break None;
-            }
-        }
-        tokio::select! {
-            () = &mut lifetime => { requested = Some(ShellTerminal::TimedOut); break None; }
-            () = entry.cancel.notified() => (),
-            () = tokio::time::sleep(Duration::from_millis(50)) => (),
-        }
-    };
+    let WaitOutcome {
+        observed,
+        requested,
+        mut failure,
+    } = wait_for_exit(&entry, &control).await;
     let observed = match observed {
         Some(exit) => Some(exit),
-        None => {
-            if let Err(error) = lock(&control).cancel() {
-                failure = Some(error);
-            }
-            let reaped = tokio::time::timeout(STOP_SETTLE_BOUND, async {
-                loop {
-                    match lock(&control).poll() {
-                        Ok(Some(exit)) => return Ok(exit),
-                        Ok(None) => (),
-                        Err(error) => return Err(error),
-                    }
-                    tokio::time::sleep(Duration::from_millis(25)).await;
-                }
-            })
-            .await;
-            match reaped {
-                Ok(Ok(exit)) => Some(exit),
-                Ok(Err(error)) => {
-                    failure = Some(error);
-                    None
-                }
-                Err(_) => {
-                    failure = Some(format!(
-                        "terminal cleanup did not confirm process exit within {} ms",
-                        STOP_SETTLE_BOUND.as_millis()
-                    ));
-                    None
-                }
-            }
-        }
+        None => stop_and_reap(&control, &mut failure).await,
     };
     lock(&entry.input).take();
     #[cfg(windows)]
@@ -276,8 +150,171 @@ async fn supervise(entry: Arc<Entry>, control: Arc<Mutex<process::Control>>) {
         if failure.is_none() {
             data.cleanup = CleanupState::Complete;
         }
-        data.supervised = true;
+        data.supervision.settle();
     }
     entry.persist_end().await;
     entry.changed.notify_waiters();
+}
+
+/// The input worker: deliver queued writes until cancellation, a failed
+/// write or a closed queue, then close the writer and report it closed.
+fn write_input(
+    writer_entry: &Entry,
+    mut writer: Box<dyn Write + Send>,
+    mut receiver: mpsc::Receiver<Input>,
+) {
+    #[cfg(windows)]
+    let mut tty_input = super::windows_input::WindowsTtyInputNormalizer::default();
+    while let Some(input) = receiver.blocking_recv() {
+        if writer_entry.cancelled.load(Ordering::Acquire) {
+            let _reply = input.reply.send(Err("terminal was cancelled".into()));
+            break;
+        }
+        #[cfg(windows)]
+        let bytes = if writer_entry.spec.tty {
+            tty_input.normalise(&input.bytes)
+        } else {
+            input.bytes
+        };
+        #[cfg(not(windows))]
+        let bytes = input.bytes;
+        let result = writer
+            .write_all(&bytes)
+            .and_then(|()| writer.flush())
+            .map_err(|error| format!("terminal input write failed: {error}"));
+        let failed = result.is_err();
+        let _reply = input.reply.send(result);
+        if failed {
+            writer_entry.cancel();
+            break;
+        }
+    }
+    drop(writer);
+    lock(&writer_entry.observation).writer_open = false;
+    writer_entry.changed.notify_waiters();
+}
+
+/// One output worker: append what `reader` yields until EOF, a settled pipe
+/// or a failure, then close it and count it out.
+fn read_output(entry: &Entry, mut reader: Box<dyn Read + Send>) {
+    let mut bytes = [0_u8; 8192];
+    loop {
+        match reader.read(&mut bytes) {
+            Ok(0) => break,
+            Ok(count) => {
+                let result = {
+                    let mut data = lock(&entry.observation);
+                    if data.pipe.is_settled() {
+                        break;
+                    }
+                    data.output.append(&bytes[..count])
+                };
+                if let Err(error) = result {
+                    lock(&entry.observation).cleanup_error = Some(error.into());
+                    entry.cancel();
+                    break;
+                }
+                entry.changed.notify_waiters();
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            // Linux PTYs report EIO after the last slave descriptor
+            // closes. Ordinary pipes never treat EIO as EOF.
+            #[cfg(target_os = "linux")]
+            Err(error) if entry.spec.tty && error.raw_os_error() == Some(nix::libc::EIO) => {
+                break;
+            }
+            Err(error) => {
+                let mut data = lock(&entry.observation);
+                data.pipe = PipeState::TimedOut;
+                data.cleanup_error = Some(format!("terminal output read failed: {error}"));
+                break;
+            }
+        }
+    }
+    drop(reader);
+    let mut data = lock(&entry.observation);
+    data.readers = data.readers.saturating_sub(1);
+    if data.readers == 0 && data.pipe == PipeState::Open {
+        data.pipe = PipeState::Drained;
+    }
+    drop(data);
+    entry.changed.notify_waiters();
+}
+
+/// How the supervision wait for the process ended.
+struct WaitOutcome {
+    /// The exit code and cleanup error the control observed.
+    observed: Option<(i32, Option<String>)>,
+    /// The ending requested by cancellation or the lifetime bound.
+    requested: Option<ShellTerminal>,
+    failure: Option<String>,
+}
+
+/// Poll the process until it exits, the run is cancelled, its lifetime
+/// expires or observation fails.
+async fn wait_for_exit(entry: &Entry, control: &Mutex<process::Control>) -> WaitOutcome {
+    let lifetime = tokio::time::sleep(Duration::from_millis(entry.spec.timeout_ms));
+    tokio::pin!(lifetime);
+    let mut requested = None;
+    let mut failure = None;
+    let observed = loop {
+        if entry.cancelled.load(Ordering::Acquire) {
+            requested = Some(ShellTerminal::Cancelled);
+            break None;
+        }
+        match lock(control).poll() {
+            Ok(Some(exit)) => break Some(exit),
+            Ok(None) => (),
+            Err(error) => {
+                failure = Some(error);
+                break None;
+            }
+        }
+        tokio::select! {
+            () = &mut lifetime => { requested = Some(ShellTerminal::TimedOut); break None; }
+            () = entry.cancel.notified() => (),
+            () = tokio::time::sleep(Duration::from_millis(50)) => (),
+        }
+    };
+    WaitOutcome {
+        observed,
+        requested,
+        failure,
+    }
+}
+
+/// Stop the process and wait, within the settle bound, for its exit to be
+/// confirmed. A stop or confirmation failure replaces `failure`.
+async fn stop_and_reap(
+    control: &Mutex<process::Control>,
+    failure: &mut Option<String>,
+) -> Option<(i32, Option<String>)> {
+    if let Err(error) = lock(control).cancel() {
+        *failure = Some(error);
+    }
+    let reaped = tokio::time::timeout(STOP_SETTLE_BOUND, async {
+        loop {
+            match lock(control).poll() {
+                Ok(Some(exit)) => return Ok(exit),
+                Ok(None) => (),
+                Err(error) => return Err(error),
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    match reaped {
+        Ok(Ok(exit)) => Some(exit),
+        Ok(Err(error)) => {
+            *failure = Some(error);
+            None
+        }
+        Err(_) => {
+            *failure = Some(format!(
+                "terminal cleanup did not confirm process exit within {} ms",
+                STOP_SETTLE_BOUND.as_millis()
+            ));
+            None
+        }
+    }
 }

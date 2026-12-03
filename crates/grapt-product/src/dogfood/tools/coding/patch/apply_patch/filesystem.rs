@@ -26,8 +26,39 @@ impl<'a> Planner<'a> {
         self.steps
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn location(&self, requested: &str) -> Result<(PathBuf, Vec<PathBuf>), String> {
+        let relative = self.requested_relative(requested)?;
+        let parent = relative.parent().ok_or("patch path has no parent")?;
+        let (mut current, missing) = self.walk_parent(parent)?;
+        let planned_parent = self
+            .directories
+            .iter()
+            .any(|parent| current.starts_with(parent));
+        if missing.is_empty() && !planned_parent {
+            let parent = current
+                .strip_prefix(self.root)
+                .map_err(|_| "patch parent escaped workspace")?;
+            current = resolve_existing(
+                self.root,
+                parent.to_str().ok_or("patch parent is not UTF-8")?,
+                true,
+            )?;
+        }
+        let target = current.join(relative.file_name().ok_or("patch path has no filename")?);
+        if let Some((known, _)) = self
+            .files
+            .iter()
+            .find(|(known, _)| same_path(known, &target))
+        {
+            return Ok((known.clone(), missing));
+        }
+        let target = self.existing_target(target, !missing.is_empty() || planned_parent)?;
+        Ok((target, missing))
+    }
+
+    /// The requested path as normal workspace-relative components, refusing
+    /// oversized, filename-less and protected control-metadata paths.
+    fn requested_relative(&self, requested: &str) -> Result<PathBuf, String> {
         if requested.len() > 256 {
             return Err("patch path exceeds 256 bytes".into());
         }
@@ -55,7 +86,13 @@ impl<'a> Planner<'a> {
         {
             return Err("tool path names protected control metadata".into());
         }
-        let parent = relative.parent().ok_or("patch path has no parent")?;
+        Ok(relative)
+    }
+
+    /// Walk the parent's components through planned directories, planned
+    /// files and the filesystem, returning the reached path and every
+    /// directory the patch must still create.
+    fn walk_parent(&self, parent: &Path) -> Result<(PathBuf, Vec<PathBuf>), String> {
         let mut current = self.root.to_path_buf();
         let mut missing = Vec::new();
         for part in parent.components() {
@@ -92,29 +129,13 @@ impl<'a> Planner<'a> {
                 Err(error) => return Err(format!("patch parent metadata unreadable: {error}")),
             }
         }
-        let planned_parent = self
-            .directories
-            .iter()
-            .any(|parent| current.starts_with(parent));
-        if missing.is_empty() && !planned_parent {
-            let parent = current
-                .strip_prefix(self.root)
-                .map_err(|_| "patch parent escaped workspace")?;
-            current = resolve_existing(
-                self.root,
-                parent.to_str().ok_or("patch parent is not UTF-8")?,
-                true,
-            )?;
-        }
-        let target = current.join(relative.file_name().ok_or("patch path has no filename")?);
-        if let Some((known, _)) = self
-            .files
-            .iter()
-            .find(|(known, _)| same_path(known, &target))
-        {
-            return Ok((known.clone(), missing));
-        }
-        let target = match std::fs::symlink_metadata(&target) {
+        Ok((current, missing))
+    }
+
+    /// Resolve an unplanned target against the filesystem. A parent the patch
+    /// creates or plans makes a not-a-directory answer an absent target.
+    fn existing_target(&self, target: PathBuf, parent_pending: bool) -> Result<PathBuf, String> {
+        match std::fs::symlink_metadata(&target) {
             Ok(metadata) if metadata.is_file() && !is_link(&metadata) => {
                 let requested = target
                     .strip_prefix(self.root)
@@ -123,22 +144,18 @@ impl<'a> Planner<'a> {
                     self.root,
                     requested.to_str().ok_or("patch path is not UTF-8")?,
                     true,
-                )?
+                )
             }
             Ok(metadata) if is_link(&metadata) => {
-                return Err("patch target is a symlink or reparse point".into())
+                Err("patch target is a symlink or reparse point".into())
             }
-            Ok(_) => target,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => target,
-            Err(error)
-                if error.kind() == std::io::ErrorKind::NotADirectory
-                    && (!missing.is_empty() || planned_parent) =>
-            {
-                target
+            Ok(_) => Ok(target),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(target),
+            Err(error) if error.kind() == std::io::ErrorKind::NotADirectory && parent_pending => {
+                Ok(target)
             }
-            Err(error) => return Err(format!("patch target metadata unreadable: {error}")),
-        };
-        Ok((target, missing))
+            Err(error) => Err(format!("patch target metadata unreadable: {error}")),
+        }
     }
 
     fn file(&mut self, path: &Path, parent_absent: bool) -> Result<Option<Vec<u8>>, String> {

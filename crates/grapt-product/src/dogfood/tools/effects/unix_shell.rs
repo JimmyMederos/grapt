@@ -1,6 +1,6 @@
 //! Unix shell supervision shares the effect owner and bounded capture path.
 use super::{collect_shell, containment_notice, shell_cancelled, ShellOutcome, ShellWait};
-use crate::dogfood::process_control::ShellControl;
+use crate::dogfood::process_control::{ShellCleanup, ShellControl};
 #[cfg(target_os = "linux")]
 use crate::dogfood::tools::sandbox;
 use crate::tools_local::terminal::STOP_SETTLE_BOUND;
@@ -27,9 +27,8 @@ pub(in crate::dogfood::tools) async fn supervise(
 }
 
 /// The registered owner keeps this future alive until explicit cleanup completes.
-#[cfg_attr(not(windows), expect(clippy::too_many_lines, reason = "legacy"))]
 pub(in crate::dogfood::tools) async fn supervise_prepared(
-    mut command: tokio::process::Command,
+    command: tokio::process::Command,
     timeout_ms: u64,
     group: Result<processkit::ProcessGroup, String>,
     credentials: &[String],
@@ -42,39 +41,7 @@ pub(in crate::dogfood::tools) async fn supervise_prepared(
         .map(|control| control.cleanup.clone())
         .unwrap_or_default();
     receipt.started();
-    let (mut child, group) = match group {
-        Ok(group) => {
-            notices.extend(containment_notice(group.mechanism()).map(str::to_owned));
-            let child = match group.spawn(command) {
-                Ok(child) => child,
-                Err(error) => {
-                    let cleanup = receipt.failed_spawn(&group, &error).await;
-                    return Err(match cleanup {
-                        Ok(()) => format!("shell spawn failed: {error}"),
-                        Err(cleanup) => format!(
-                            "shell spawn failed: {error}; shell cleanup unconfirmed: {cleanup}"
-                        ),
-                    });
-                }
-            };
-            (child, Some(group))
-        }
-        Err(error) => {
-            notices.push(format!(
-                "process containment is unavailable ({error}); processes this command starts may outlive it"
-            ));
-            let child = match command.spawn() {
-                Ok(child) => child,
-                Err(error) => {
-                    let cleanup =
-                        "shell containment is unavailable; failed launch cleanup is unconfirmed";
-                    receipt.settled(Err(cleanup.into()));
-                    return Err(format!("shell spawn failed: {error}; {cleanup}"));
-                }
-            };
-            (child, None)
-        }
-    };
+    let (mut child, group) = spawn_contained(command, group, &receipt, &mut notices).await?;
     // Observation timestamps are needed only by the Windows spawner.
     let _observed_ms = control.as_ref().and_then(|control| control.observed_ms);
     #[cfg(target_os = "linux")]
@@ -126,13 +93,74 @@ pub(in crate::dogfood::tools) async fn supervise_prepared(
         captured
     }
     .await;
-    // Startup and pipe setup failures still owe an explicit stop and wait.
+    settle_setup_failure(
+        &mut child,
+        group.as_ref(),
+        #[cfg(target_os = "linux")]
+        plan.as_ref(),
+        &receipt,
+        captured,
+    )
+    .await
+}
+
+/// Spawn the command inside a process group when one is available, recording
+/// the containment notice; a failed launch settles the cleanup receipt.
+async fn spawn_contained(
+    mut command: tokio::process::Command,
+    group: Result<processkit::ProcessGroup, String>,
+    receipt: &ShellCleanup,
+    notices: &mut Vec<String>,
+) -> Result<(tokio::process::Child, Option<processkit::ProcessGroup>), String> {
+    match group {
+        Ok(group) => {
+            notices.extend(containment_notice(group.mechanism()).map(str::to_owned));
+            let child = match group.spawn(command) {
+                Ok(child) => child,
+                Err(error) => {
+                    let cleanup = receipt.failed_spawn(&group, &error).await;
+                    return Err(match cleanup {
+                        Ok(()) => format!("shell spawn failed: {error}"),
+                        Err(cleanup) => format!(
+                            "shell spawn failed: {error}; shell cleanup unconfirmed: {cleanup}"
+                        ),
+                    });
+                }
+            };
+            Ok((child, Some(group)))
+        }
+        Err(error) => {
+            notices.push(format!(
+                "process containment is unavailable ({error}); processes this command starts may outlive it"
+            ));
+            let child = match command.spawn() {
+                Ok(child) => child,
+                Err(error) => {
+                    let cleanup =
+                        "shell containment is unavailable; failed launch cleanup is unconfirmed";
+                    receipt.settled(Err(cleanup.into()));
+                    return Err(format!("shell spawn failed: {error}; {cleanup}"));
+                }
+            };
+            Ok((child, None))
+        }
+    }
+}
+
+/// Startup and pipe setup failures still owe an explicit stop and wait.
+async fn settle_setup_failure(
+    child: &mut tokio::process::Child,
+    group: Option<&processkit::ProcessGroup>,
+    #[cfg(target_os = "linux")] plan: Option<&sandbox::Plan>,
+    receipt: &ShellCleanup,
+    captured: Result<ShellOutcome, String>,
+) -> Result<ShellOutcome, String> {
     if receipt.pending() {
         let cleanup = stop(
-            &mut child,
-            group.as_ref(),
+            child,
+            group,
             #[cfg(target_os = "linux")]
-            plan.as_ref(),
+            plan,
         )
         .await
         .1;

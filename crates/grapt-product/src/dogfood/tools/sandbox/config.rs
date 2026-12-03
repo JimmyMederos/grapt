@@ -75,64 +75,18 @@ pub(super) fn check_path_budget(count: usize, reserves_private_temp: bool) -> Re
     Ok(())
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>, String> {
-    let mut enabled = true;
-    let mut git_metadata_read_only = false;
-    let mut network = true;
-    let mut declared = Vec::new();
-    for document in sources.documents.iter().filter(|d| user_owned(d.origin)) {
-        let Some(settings) = settings(&document.value)? else {
-            continue;
-        };
-        git_metadata_read_only |= boolean(settings, "git_metadata_read_only")? == Some(true);
-        if let Some(value) = boolean(settings, "enabled")? {
-            enabled = value;
-        }
-        if let Some(value) = boolean(settings, "network")? {
-            network = value;
-        }
-        if let Some(paths) = settings.get("writable_roots") {
-            let paths = paths
-                .value()
-                .as_array()
-                .ok_or("sandbox.writable_roots must be an array")?;
-            if paths.len() > 32 {
-                return Err("sandbox.writable_roots exceeds 32 paths".into());
-            }
-            declared.clear();
-            for path in paths {
-                let path = path
-                    .value()
-                    .as_str()
-                    .ok_or("sandbox writable roots must be strings")?;
-                let path = PathBuf::from(path);
-                if !path.is_absolute() {
-                    return Err("sandbox writable roots must be absolute".into());
-                }
-                declared.push(canonical(&path)?);
-            }
-        }
-    }
-    for document in sources.documents.iter().filter(|d| !user_owned(d.origin)) {
-        let Some(settings) = settings(&document.value)? else {
-            continue;
-        };
-        git_metadata_read_only |= boolean(settings, "git_metadata_read_only")? == Some(true);
-        enabled |= boolean(settings, "enabled")? == Some(true);
-        network &= boolean(settings, "network")? != Some(false);
-        // Validate the shape without consuming repository authority as a grant.
-        if let Some(paths) = settings.get("writable_roots") {
-            if paths.value().as_array().is_none() {
-                return Err("sandbox.writable_roots must be an array".into());
-            }
-        }
-    }
+    let Declared {
+        enabled,
+        git_metadata_read_only,
+        network,
+        writable_roots,
+    } = Declared::read(sources)?;
     if !enabled && !git_metadata_read_only {
         return Ok(None);
     }
     let (mut writable, canonical_temp) = initial_writable_roots(root)?;
-    writable.extend(declared);
+    writable.extend(writable_roots);
     writable.sort();
     writable.dedup();
     let writable_overlaps_temp = writable
@@ -142,6 +96,123 @@ pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>
     if writable.iter().any(|path| path.parent().is_none()) {
         return Err("sandbox cannot make a filesystem root writable".into());
     }
+    let (protected, protected_scratch_anchor) = protected_roots(
+        root,
+        sources,
+        &canonical_temp,
+        writable_overlaps_temp,
+        git_metadata_read_only,
+    )?;
+    let mut denied = vec![PathBuf::from(
+        crate::dogfood::permission_preset::resolved_path(&sources.environment.home.join(".ssh"))?,
+    )];
+    denied.sort();
+    denied.dedup();
+    let readable = readable_roots(&writable, &protected)?;
+    check_path_budget(
+        readable.len() + writable.len() + protected.len() + denied.len(),
+        private_temp_parent.is_some(),
+    )?;
+    Ok(Some(Plan {
+        git_metadata_read_only,
+        readable,
+        writable,
+        protected,
+        denied,
+        network,
+        private_temp_parent,
+        protected_scratch_anchor,
+    }))
+}
+
+/// The sandbox settings every document declares, after user documents set
+/// them and repository documents may only tighten them.
+struct Declared {
+    enabled: bool,
+    git_metadata_read_only: bool,
+    network: bool,
+    writable_roots: Vec<PathBuf>,
+}
+
+impl Declared {
+    fn read(sources: &CatalogSources) -> Result<Self, String> {
+        let mut declared = Self {
+            enabled: true,
+            git_metadata_read_only: false,
+            network: true,
+            writable_roots: Vec::new(),
+        };
+        for document in sources.documents.iter().filter(|d| user_owned(d.origin)) {
+            if let Some(settings) = settings(&document.value)? {
+                declared.apply_user(settings)?;
+            }
+        }
+        for document in sources.documents.iter().filter(|d| !user_owned(d.origin)) {
+            if let Some(settings) = settings(&document.value)? {
+                declared.apply_repository(settings)?;
+            }
+        }
+        Ok(declared)
+    }
+
+    /// A user document sets each value; its writable roots replace earlier ones.
+    fn apply_user(&mut self, settings: &ConfigValue) -> Result<(), String> {
+        self.git_metadata_read_only |= boolean(settings, "git_metadata_read_only")? == Some(true);
+        if let Some(value) = boolean(settings, "enabled")? {
+            self.enabled = value;
+        }
+        if let Some(value) = boolean(settings, "network")? {
+            self.network = value;
+        }
+        if let Some(paths) = settings.get("writable_roots") {
+            let paths = paths
+                .value()
+                .as_array()
+                .ok_or("sandbox.writable_roots must be an array")?;
+            if paths.len() > 32 {
+                return Err("sandbox.writable_roots exceeds 32 paths".into());
+            }
+            self.writable_roots.clear();
+            for path in paths {
+                let path = path
+                    .value()
+                    .as_str()
+                    .ok_or("sandbox writable roots must be strings")?;
+                let path = PathBuf::from(path);
+                if !path.is_absolute() {
+                    return Err("sandbox writable roots must be absolute".into());
+                }
+                self.writable_roots.push(canonical(&path)?);
+            }
+        }
+        Ok(())
+    }
+
+    /// A repository document can only turn isolation on and network off.
+    fn apply_repository(&mut self, settings: &ConfigValue) -> Result<(), String> {
+        self.git_metadata_read_only |= boolean(settings, "git_metadata_read_only")? == Some(true);
+        self.enabled |= boolean(settings, "enabled")? == Some(true);
+        self.network &= boolean(settings, "network")? != Some(false);
+        // Validate the shape without consuming repository authority as a grant.
+        if let Some(paths) = settings.get("writable_roots") {
+            if paths.value().as_array().is_none() {
+                return Err("sandbox.writable_roots must be an array".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Control metadata, product binaries, legacy project directories, git control
+/// paths and instruction files no sandboxed command may change, resolved,
+/// sorted and unique, plus the scratch anchor when a grant overlaps it.
+fn protected_roots(
+    root: &Path,
+    sources: &CatalogSources,
+    canonical_temp: &Path,
+    writable_overlaps_temp: bool,
+    git_metadata_read_only: bool,
+) -> Result<(Vec<PathBuf>, Option<PathBuf>), String> {
     let exe = std::env::current_exe().map_err(|e| format!("sandbox image unavailable: {e}"))?;
     let binaries = exe
         .parent()
@@ -155,7 +226,7 @@ pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>
         root.join(".stateengine"),
     ]);
     let protected_scratch_anchor =
-        maybe_protect_unix_scratch_anchor(&mut protected, &canonical_temp, writable_overlaps_temp)?;
+        maybe_protect_unix_scratch_anchor(&mut protected, canonical_temp, writable_overlaps_temp)?;
     protected.extend(
         crate::dogfood::legacy_names::PROJECT_DIRECTORIES
             .iter()
@@ -175,16 +246,15 @@ pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>
     }
     protected.sort();
     protected.dedup();
-    let mut denied = vec![PathBuf::from(
-        crate::dogfood::permission_preset::resolved_path(&sources.environment.home.join(".ssh"))?,
-    )];
-    denied.sort();
-    denied.dedup();
-    // This write-only policy permits normal toolchains to read their installed
-    // libraries. Read authority is explicit for every drive touched by the plan.
+    Ok((protected, protected_scratch_anchor))
+}
+
+/// This write-only policy permits normal toolchains to read their installed
+/// libraries. Read authority is explicit for every drive touched by the plan.
+fn readable_roots(writable: &[PathBuf], protected: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     let mut readable = writable
         .iter()
-        .chain(&protected)
+        .chain(protected)
         .filter_map(|path| path.ancestors().last().map(Path::to_path_buf))
         .collect::<Vec<_>>();
     #[cfg(windows)]
@@ -202,20 +272,7 @@ pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>
     }
     readable.sort();
     readable.dedup();
-    check_path_budget(
-        readable.len() + writable.len() + protected.len() + denied.len(),
-        private_temp_parent.is_some(),
-    )?;
-    Ok(Some(Plan {
-        git_metadata_read_only,
-        readable,
-        writable,
-        protected,
-        denied,
-        network,
-        private_temp_parent,
-        protected_scratch_anchor,
-    }))
+    Ok(readable)
 }
 
 fn canonical(path: &Path) -> Result<PathBuf, String> {

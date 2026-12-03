@@ -110,7 +110,66 @@ impl Drop for LoginTask {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
+/// A fixture authorization server that holds the first login's setup at its
+/// first resource request until the test releases it.
+struct SetupGate {
+    server: Server,
+    entered: tokio::sync::oneshot::Receiver<()>,
+    resume: std::sync::mpsc::SyncSender<()>,
+}
+
+impl SetupGate {
+    fn start(requests: usize) -> Result<Self, Box<dyn std::error::Error>> {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let entered = Mutex::new(Some(entered_tx));
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        let resume = Mutex::new(resume_rx);
+        let first = AtomicBool::new(true);
+        let server = Server::new(requests, move |base, request| {
+            if request.path == "/mcp" && first.swap(false, Ordering::AcqRel) {
+                if let Some(sender) = entered.lock().ok().and_then(|mut entered| entered.take()) {
+                    let _ = sender.send(());
+                }
+                let released = resume
+                    .lock()
+                    .is_ok_and(|receiver| receiver.recv_timeout(Duration::from_secs(5)).is_ok());
+                if !released {
+                    return Reply {
+                        status: "500 Setup Gate Timed Out",
+                        headers: Vec::new(),
+                        body: Vec::new(),
+                        delay: Duration::ZERO,
+                    };
+                }
+            }
+            reply(base, request)
+        })?;
+        Ok(Self {
+            server,
+            entered: entered_rx,
+            resume: resume_tx,
+        })
+    }
+}
+
+/// Start a login for the fixture's pre-registered public client.
+async fn fixture_login(
+    manager: Arc<AuthManager>,
+    resource: String,
+    id: McpLoginId,
+) -> Result<Secret<String>, AuthError> {
+    manager
+        .login(
+            "docs".to_owned(),
+            resource,
+            id,
+            Some("fixture-client".to_owned()),
+            None,
+            std::sync::Weak::new(),
+        )
+        .await
+}
+
 async fn setup_race(replacement: bool) -> TestResult {
     let profile = Profile::new()?;
     let database = profile.0.join("credentials.sqlite");
@@ -124,60 +183,24 @@ async fn setup_race(replacement: bool) -> TestResult {
         .http
         .set(Ok(client()?))
         .map_err(|_| "fixture HTTP client was already installed")?;
-    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-    let entered = Mutex::new(Some(entered_tx));
-    let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
-    let resume = Mutex::new(resume_rx);
-    let first = AtomicBool::new(true);
-    let server = Server::new(if replacement { 8 } else { 4 }, move |base, request| {
-        if request.path == "/mcp" && first.swap(false, Ordering::AcqRel) {
-            if let Some(sender) = entered.lock().ok().and_then(|mut entered| entered.take()) {
-                let _ = sender.send(());
-            }
-            let released = resume
-                .lock()
-                .is_ok_and(|receiver| receiver.recv_timeout(Duration::from_secs(5)).is_ok());
-            if !released {
-                return Reply {
-                    status: "500 Setup Gate Timed Out",
-                    headers: Vec::new(),
-                    body: Vec::new(),
-                    delay: Duration::ZERO,
-                };
-            }
-        }
-        reply(base, request)
-    })?;
+    let SetupGate {
+        server,
+        entered,
+        resume,
+    } = SetupGate::start(if replacement { 8 } else { 4 })?;
     let resource = format!("{}/mcp", server.base);
     let old_id: McpLoginId = "mcl_older".parse()?;
     let new_id: McpLoginId = "mcl_newer".parse()?;
-    let older_manager = manager.clone();
-    let older_resource = resource.clone();
-    let older_id = old_id.clone();
-    let mut older = LoginTask(tokio::spawn(async move {
-        older_manager
-            .login(
-                "docs".to_owned(),
-                older_resource,
-                older_id,
-                Some("fixture-client".to_owned()),
-                None,
-                std::sync::Weak::new(),
-            )
-            .await
-    }));
-    tokio::time::timeout(Duration::from_secs(3), entered_rx).await??;
+    let mut older = LoginTask(tokio::spawn(fixture_login(
+        manager.clone(),
+        resource.clone(),
+        old_id.clone(),
+    )));
+    tokio::time::timeout(Duration::from_secs(3), entered).await??;
     if replacement {
         let authorization = tokio::time::timeout(
             Duration::from_secs(4),
-            manager.login(
-                "docs".to_owned(),
-                resource.clone(),
-                new_id.clone(),
-                Some("fixture-client".to_owned()),
-                None,
-                std::sync::Weak::new(),
-            ),
+            fixture_login(manager.clone(), resource.clone(), new_id.clone()),
         )
         .await??;
         callback(&authorization, "new-code").await?;
@@ -191,7 +214,7 @@ async fn setup_race(replacement: bool) -> TestResult {
     let key = AuthManager::key("docs", &resource)?;
     let preserved = manager.read(&key).await?;
     assert_eq!(preserved.revision, McpCredentialRevision::Stored(1));
-    resume_tx.try_send(())?;
+    resume.try_send(())?;
     let authorization = tokio::time::timeout(Duration::from_secs(4), &mut older.0).await???;
     callback(&authorization, "old-code").await?;
     assert_eq!(

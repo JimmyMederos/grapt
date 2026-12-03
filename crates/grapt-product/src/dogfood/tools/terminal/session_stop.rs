@@ -49,14 +49,14 @@ async fn await_cleanup(entry: &Entry, deadline: tokio::time::Instant) -> Result<
             // An exit value can describe requested cancellation rather than
             // observed exit. Only the supervisor's complete cleanup is proof.
             // Startup must also return: it can still install I/O workers.
-            if data.startup_settled && data.supervised {
+            if data.startup_settled && data.supervision.is_settled() {
                 if let Some(reason) = data.observed_cleanup_error() {
                     return Err(reason);
                 }
                 if data.exit.is_some()
                     && data.pipe.is_settled()
                     && data.cleanup() == CleanupState::Complete
-                    && data.end_recorded
+                    && data.end_record.is_settled()
                 {
                     return Ok(());
                 }
@@ -68,12 +68,12 @@ async fn await_cleanup(entry: &Entry, deadline: tokio::time::Instant) -> Result<
                 "session stop could not confirm terminal startup, process, I/O and durable cleanup within {} ms (startup settled: {}, supervised: {}, exit recorded: {}, cleanup complete: {}, output readers: {}, input writer open: {}, durable end recorded: {}); cleanup remains owned by the terminal registry",
                 SESSION_STOP_BOUND.as_millis(),
                 data.startup_settled,
-                data.supervised,
+                data.supervision.is_settled(),
                 data.exit.is_some(),
                 data.cleanup() == CleanupState::Complete,
                 data.readers,
                 data.writer_open,
-                data.end_recorded,
+                data.end_record.is_settled(),
             );
             return Err(match data.observed_cleanup_error() {
                 Some(error) => format!("{reason}; {error}"),

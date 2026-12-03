@@ -121,7 +121,6 @@ pub(super) fn planned_images(root: &Path, fresh: &PatchPlan) -> Result<PlannedSt
     Ok(PlannedSteps(steps))
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(in crate::dogfood::tools) fn run_observed(
     root: &Path,
     expected: &PatchPlan,
@@ -129,122 +128,184 @@ pub(in crate::dogfood::tools) fn run_observed(
     expected_modes: Option<&BTreeMap<PathBuf, u32>>,
 ) -> Result<FileExecution, String> {
     let fresh = replan(root, expected, input)?;
-    let relative = |path: &Path| {
-        path.strip_prefix(root)
-            .map(Path::to_path_buf)
-            .map_err(|_| "patch escaped workspace".to_owned())
-    };
-    let mut applied = BTreeSet::new();
-    let mut applied_modes = BTreeMap::new();
-    let mut applied_steps = 0;
-    let mut partial = Vec::new();
-    let mut uncertain = false;
+    let mut observation = Observation::new(root);
     let output = run_steps(root, &fresh, |root, step, index| {
         if let Some(modes) = expected_modes {
-            // A file's first touch meets its captured mode; a later text hunk
-            // meets the mode this patch's previous step left.
-            let sources = match step {
-                PatchStep::Create { .. }
-                | PatchStep::MakeDirectory { .. }
-                | PatchStep::TextPatchWrite {
-                    before_sha256: None,
-                    ..
-                } => Vec::new(),
-                PatchStep::Update { path, .. }
-                | PatchStep::Delete { path, .. }
-                | PatchStep::TextPatchWrite { path, .. } => vec![path],
-                PatchStep::Rename { from, .. } => vec![from],
-                PatchStep::TextPatchMove {
-                    from,
-                    to,
-                    destination_sha256,
-                    ..
-                } => match destination_sha256 {
-                    Some(_) => vec![from, to],
-                    None => vec![from],
-                },
-            };
-            for source in sources {
-                let path = relative(source)?;
-                let expected = if applied.contains(&path) {
-                    applied_modes.get(&path)
-                } else {
-                    modes.get(&path)
-                }
-                .ok_or("patch source has no captured mode")?;
-                let metadata =
-                    std::fs::symlink_metadata(source).map_err(|error| error.to_string())?;
-                if !metadata.is_file() || is_link(&metadata) || mode(&metadata) != *expected {
-                    return Err("patch source mode changed after automatic capture".into());
-                }
-            }
+            observation.check_source_modes(step, modes)?;
         }
-        let written = |path: &Path| -> Result<u32, String> {
-            std::fs::symlink_metadata(path)
-                .map(|metadata| mode(&metadata))
-                .map_err(|error| format!("patched file metadata unavailable: {error}"))
-        };
-        // Create and rename report the mode they gave their destination.
         let mut progress = Progress::default();
-        let effect = match step {
-            PatchStep::Create { path, content } => {
-                create_observed(root, path, content.as_bytes(), None, &mut progress).map(Some)
-            }
-            PatchStep::Rename { from, .. } => std::fs::metadata(from)
-                .map_err(|error| error.to_string())
-                .and_then(|source| {
-                    apply(root, step, index, &mut progress).map(|()| Some(mode(&source)))
-                }),
-            _ => apply(root, step, index, &mut progress).map(|()| None),
-        };
-        let given = match effect {
+        let given = match observed_effect(root, step, index, &mut progress) {
             Ok(given) => given,
             Err(error) => {
-                uncertain = progress.uncertain;
-                for path in &progress.written {
-                    let path_mode = written(path)?;
-                    let path = relative(path)?;
-                    applied.insert(path.clone());
-                    applied_modes.insert(path.clone(), path_mode);
-                    partial.push(path);
-                }
+                observation.record_failure(&progress)?;
                 return Err(error);
             }
         };
+        observation.record_success(step, given)
+    });
+    Ok(observation.finish(output))
+}
+
+/// The files and modes an observed run has applied so far, relative to the
+/// workspace root.
+struct Observation<'a> {
+    root: &'a Path,
+    applied: BTreeSet<PathBuf>,
+    applied_modes: BTreeMap<PathBuf, u32>,
+    applied_steps: usize,
+    partial: Vec<PathBuf>,
+    uncertain: bool,
+}
+
+impl<'a> Observation<'a> {
+    fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            applied: BTreeSet::new(),
+            applied_modes: BTreeMap::new(),
+            applied_steps: 0,
+            partial: Vec::new(),
+            uncertain: false,
+        }
+    }
+
+    fn relative(&self, path: &Path) -> Result<PathBuf, String> {
+        path.strip_prefix(self.root)
+            .map(Path::to_path_buf)
+            .map_err(|_| "patch escaped workspace".to_owned())
+    }
+
+    /// A file's first touch meets its captured mode; a later text hunk
+    /// meets the mode this patch's previous step left.
+    fn check_source_modes(
+        &self,
+        step: &PatchStep,
+        modes: &BTreeMap<PathBuf, u32>,
+    ) -> Result<(), String> {
+        for source in mode_sources(step) {
+            let path = self.relative(source)?;
+            let expected = if self.applied.contains(&path) {
+                self.applied_modes.get(&path)
+            } else {
+                modes.get(&path)
+            }
+            .ok_or("patch source has no captured mode")?;
+            let metadata = std::fs::symlink_metadata(source).map_err(|error| error.to_string())?;
+            if !metadata.is_file() || is_link(&metadata) || mode(&metadata) != *expected {
+                return Err("patch source mode changed after automatic capture".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Record the files a failing step had already given their planned bytes.
+    fn record_failure(&mut self, progress: &Progress) -> Result<(), String> {
+        self.uncertain = progress.uncertain;
+        for path in &progress.written {
+            let path_mode = written_mode(path)?;
+            let path = self.relative(path)?;
+            self.applied.insert(path.clone());
+            self.applied_modes.insert(path.clone(), path_mode);
+            self.partial.push(path);
+        }
+        Ok(())
+    }
+
+    /// Record a completed step's destination modes and touched paths.
+    fn record_success(&mut self, step: &PatchStep, given: Option<u32>) -> Result<(), String> {
         match step {
             PatchStep::Create { path, .. } => {
-                applied_modes.insert(relative(path)?, given.ok_or("create reported no mode")?);
+                self.applied_modes.insert(
+                    self.relative(path)?,
+                    given.ok_or("create reported no mode")?,
+                );
             }
             PatchStep::Rename { from, to, .. } => {
-                applied_modes.remove(&relative(from)?);
-                applied_modes.insert(relative(to)?, given.ok_or("rename reported no mode")?);
+                self.applied_modes.remove(&self.relative(from)?);
+                self.applied_modes
+                    .insert(self.relative(to)?, given.ok_or("rename reported no mode")?);
             }
             PatchStep::TextPatchWrite { path, .. } => {
-                applied_modes.insert(relative(path)?, written(path)?);
+                self.applied_modes
+                    .insert(self.relative(path)?, written_mode(path)?);
             }
             PatchStep::TextPatchMove { from, to, .. } => {
-                applied_modes.remove(&relative(from)?);
-                applied_modes.insert(relative(to)?, written(to)?);
+                self.applied_modes.remove(&self.relative(from)?);
+                self.applied_modes
+                    .insert(self.relative(to)?, written_mode(to)?);
             }
             PatchStep::Delete { path, .. } => {
-                applied_modes.remove(&relative(path)?);
+                self.applied_modes.remove(&self.relative(path)?);
             }
             PatchStep::Update { .. } | PatchStep::MakeDirectory { .. } => {}
         }
         if !matches!(step, PatchStep::MakeDirectory { .. }) {
             for path in step.paths() {
-                applied.insert(relative(path)?);
+                self.applied.insert(self.relative(path)?);
             }
         }
-        applied_steps += 1;
+        self.applied_steps += 1;
         Ok(())
-    });
-    Ok(FileExecution {
-        output,
-        applied: applied.into_iter().collect(),
-        applied_modes,
-        applied_steps,
-        partial,
-        uncertain,
-    })
+    }
+
+    fn finish(self, output: Result<Vec<u8>, String>) -> FileExecution {
+        FileExecution {
+            output,
+            applied: self.applied.into_iter().collect(),
+            applied_modes: self.applied_modes,
+            applied_steps: self.applied_steps,
+            partial: self.partial,
+            uncertain: self.uncertain,
+        }
+    }
+}
+
+/// The existing files whose mode a step must find unchanged before it runs.
+fn mode_sources(step: &PatchStep) -> Vec<&PathBuf> {
+    match step {
+        PatchStep::Create { .. }
+        | PatchStep::MakeDirectory { .. }
+        | PatchStep::TextPatchWrite {
+            before_sha256: None,
+            ..
+        } => Vec::new(),
+        PatchStep::Update { path, .. }
+        | PatchStep::Delete { path, .. }
+        | PatchStep::TextPatchWrite { path, .. } => vec![path],
+        PatchStep::Rename { from, .. } => vec![from],
+        PatchStep::TextPatchMove {
+            from,
+            to,
+            destination_sha256,
+            ..
+        } => match destination_sha256 {
+            Some(_) => vec![from, to],
+            None => vec![from],
+        },
+    }
+}
+
+fn written_mode(path: &Path) -> Result<u32, String> {
+    std::fs::symlink_metadata(path)
+        .map(|metadata| mode(&metadata))
+        .map_err(|error| format!("patched file metadata unavailable: {error}"))
+}
+
+/// Apply one step. Create and rename report the mode they gave their
+/// destination.
+fn observed_effect(
+    root: &Path,
+    step: &PatchStep,
+    index: usize,
+    progress: &mut Progress,
+) -> Result<Option<u32>, String> {
+    match step {
+        PatchStep::Create { path, content } => {
+            create_observed(root, path, content.as_bytes(), None, progress).map(Some)
+        }
+        PatchStep::Rename { from, .. } => std::fs::metadata(from)
+            .map_err(|error| error.to_string())
+            .and_then(|source| apply(root, step, index, progress).map(|()| Some(mode(&source)))),
+        _ => apply(root, step, index, progress).map(|()| None),
+    }
 }

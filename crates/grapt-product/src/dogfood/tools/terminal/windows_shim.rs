@@ -73,10 +73,9 @@ fn run(invocation: ShimInvocation) -> i32 {
     i32::from_ne_bytes(exit.to_ne_bytes())
 }
 
-#[cfg_attr(windows, expect(clippy::too_many_lines, reason = "legacy"))]
 fn supervise(
     launch: &ShellLaunch,
-    mut control: std::fs::File,
+    control: std::fs::File,
 ) -> (u32, Cleanup, Option<serde_json::Value>) {
     let failed = |reason: String| (1, Cleanup::Unconfirmed(reason), None);
     // Held until this process exits, before the shell can receive anything.
@@ -102,29 +101,9 @@ fn supervise(
         Ok(job) => job,
         Err(failure) => return (1, Cleanup::Unconfirmed(failure.detail), failure.diagnostic),
     };
-    let mut command = match launch {
-        ShellLaunch::Cmd { program, command } => {
-            let mut built = windows_spawn::Command::new(program);
-            let mut quoted = OsString::from("\"");
-            quoted.push(command);
-            quoted.push("\"");
-            built.args(["/D", "/S", "/C"]).raw_arg(quoted);
-            built
-        }
-        ShellLaunch::Exec { program, arguments } => {
-            let mut built = windows_spawn::Command::new(program);
-            match super::super::sandbox::windows::forwarded_command(program, arguments) {
-                Ok(Some(command)) => {
-                    job.observe_msys();
-                    command
-                }
-                Ok(None) => {
-                    built.args(arguments);
-                    built
-                }
-                Err(reason) => return failed(reason),
-            }
-        }
+    let mut command = match shell_command(launch, &mut job) {
+        Ok(command) => command,
+        Err(reason) => return failed(reason),
     };
     let job = Arc::new(job);
     // The shell attaches to this process's console, the pseudoconsole, but
@@ -165,11 +144,61 @@ fn supervise(
         }
     };
     drop(context);
-    let watched = Arc::clone(&job);
-    // The owner asks for termination with one byte, and a closed control pipe
-    // means the owner is gone: either way the shell's job stops. An interrupt
-    // the console could not deliver ends the job with Ctrl-C's own status.
-    let _control = std::thread::Builder::new()
+    let _control = watch_control(control, Arc::clone(&job));
+    let exit = match child.wait() {
+        Ok(status) => match status.code() {
+            Some(code) => u32::from_ne_bytes(code.to_ne_bytes()),
+            None => return confirm_after(&job, "terminal shell exit has no code".into()),
+        },
+        Err(error) => {
+            return confirm_after(
+                &job,
+                format!("terminal shell exit observation failed: {error}"),
+            );
+        }
+    };
+    finish(&job, exit)
+}
+
+/// The shell's command on the pseudoconsole. A sandbox forwarding command
+/// also asks `job` to observe MSYS processes.
+fn shell_command(
+    launch: &ShellLaunch,
+    job: &mut ConfirmedJob,
+) -> Result<windows_spawn::Command, String> {
+    Ok(match launch {
+        ShellLaunch::Cmd { program, command } => {
+            let mut built = windows_spawn::Command::new(program);
+            let mut quoted = OsString::from("\"");
+            quoted.push(command);
+            quoted.push("\"");
+            built.args(["/D", "/S", "/C"]).raw_arg(quoted);
+            built
+        }
+        ShellLaunch::Exec { program, arguments } => {
+            let mut built = windows_spawn::Command::new(program);
+            match super::super::sandbox::windows::forwarded_command(program, arguments)? {
+                Some(command) => {
+                    job.observe_msys();
+                    command
+                }
+                None => {
+                    built.args(arguments);
+                    built
+                }
+            }
+        }
+    })
+}
+
+/// The owner asks for termination with one byte, and a closed control pipe
+/// means the owner is gone: either way the shell's job stops. An interrupt
+/// the console could not deliver ends the job with Ctrl-C's own status.
+fn watch_control(
+    mut control: std::fs::File,
+    watched: Arc<ConfirmedJob>,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
         .name("grapt-terminal-shim-control".into())
         .spawn(move || {
             let mut byte = [0_u8; 1];
@@ -184,19 +213,12 @@ fn supervise(
                 }
             };
             let _stopped = watched.terminate(status);
-        });
-    let exit = match child.wait() {
-        Ok(status) => match status.code() {
-            Some(code) => u32::from_ne_bytes(code.to_ne_bytes()),
-            None => return confirm_after(&job, "terminal shell exit has no code".into()),
-        },
-        Err(error) => {
-            return confirm_after(
-                &job,
-                format!("terminal shell exit observation failed: {error}"),
-            );
-        }
-    };
+        })
+}
+
+/// After the shell exited: note an observed MSYS failure on the console,
+/// then terminate and confirm the job.
+fn finish(job: &ConfirmedJob, exit: u32) -> (u32, Cleanup, Option<serde_json::Value>) {
     job.stop_msys();
     if job.msys_observation_requested() {
         if let Some(note) = super::super::sandbox::msys::failure_note(

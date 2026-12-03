@@ -510,7 +510,6 @@ async fn a_refresh_grant_with_unchanged_access_material_is_not_submitted_repeate
     Ok(())
 }
 
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
 async fn cancelled_grant_is_persisted(proactive: bool) -> TestResult {
     let label = if proactive {
         "cancelled-proactive-grant"
@@ -527,6 +526,33 @@ async fn cancelled_grant_is_persisted(proactive: bool) -> TestResult {
     )
     .await?;
     let owner = owner(&profile, &issuer)?;
+    interrupt_held_renewal(&owner, &consumed, proactive).await?;
+    assert_grant_lock_held(&profile)?;
+    release.notify_one();
+    let replacement = tokio::time::timeout(Duration::from_secs(3), owner.current()).await??;
+    let stored = chatgpt::load(&profile.0)?.ok_or("missing rotated generation")?;
+    assert_eq!(
+        stored.refresh, "second-refresh-token",
+        "cancelled refresh lost its rotated generation"
+    );
+    assert!(
+        !owner.recover(replacement.revision).await?,
+        "cancelled caller lost the replacement guard"
+    );
+    assert_eq!(issuer.calls.load(Ordering::SeqCst), 1);
+    owner.accepted(replacement.revision).await?;
+    assert!(owner.recover(replacement.revision).await?);
+    assert_rotated_grants(&issuer)
+}
+
+/// Start a renewal against the held issuer, wait until the issuer has
+/// consumed its refresh grant, then cancel the renewal (proactive) or let
+/// its caller time out (rejected token).
+async fn interrupt_held_renewal(
+    owner: &LiveCredentials,
+    consumed: &tokio::sync::Notify,
+    proactive: bool,
+) -> TestResult {
     let rejected = if proactive {
         None
     } else {
@@ -549,6 +575,11 @@ async fn cancelled_grant_is_persisted(proactive: bool) -> TestResult {
             .await
             .is_err());
     }
+    Ok(())
+}
+
+/// The consumed grant keeps the profile's sign-in lock until it is persisted.
+fn assert_grant_lock_held(profile: &Profile) -> TestResult {
     let lock = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -557,20 +588,11 @@ async fn cancelled_grant_is_persisted(proactive: bool) -> TestResult {
         matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
         "cancellation released the consumed refresh grant before persistence"
     );
-    release.notify_one();
-    let replacement = tokio::time::timeout(Duration::from_secs(3), owner.current()).await??;
-    let stored = chatgpt::load(&profile.0)?.ok_or("missing rotated generation")?;
-    assert_eq!(
-        stored.refresh, "second-refresh-token",
-        "cancelled refresh lost its rotated generation"
-    );
-    assert!(
-        !owner.recover(replacement.revision).await?,
-        "cancelled caller lost the replacement guard"
-    );
-    assert_eq!(issuer.calls.load(Ordering::SeqCst), 1);
-    owner.accepted(replacement.revision).await?;
-    assert!(owner.recover(replacement.revision).await?);
+    Ok(())
+}
+
+/// The issuer saw the first refresh grant once, then only its rotation.
+fn assert_rotated_grants(issuer: &Issuer) -> TestResult {
     let grants = issuer.grants.lock().map_err(|_| "issuer record poisoned")?;
     assert_eq!(grants.len(), 2);
     assert!(grants[0].contains("refresh_token=first-refresh-token"));

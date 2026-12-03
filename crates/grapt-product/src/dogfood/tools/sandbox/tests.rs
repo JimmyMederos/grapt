@@ -50,8 +50,6 @@ fn isolation_defaults_on_and_user_disable_turns_it_off() -> Result<(), String> {
 }
 
 #[test]
-#[cfg_attr(windows, expect(clippy::cognitive_complexity, reason = "legacy"))]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn isolation_defaults_off_and_repository_settings_cannot_widen_a_user_policy() -> Result<(), String>
 {
     let root = std::env::temp_dir().join(format!(
@@ -61,128 +59,177 @@ fn isolation_defaults_off_and_repository_settings_cannot_widen_a_user_policy() -
     ));
     std::fs::create_dir(&root).map_err(|e| e.to_string())?;
     let result = (|| {
-        let workspace = root.join("work");
+        let layout = Layout {
+            root: root.clone(),
+            workspace: root.join("work"),
+        };
         let granted = root.join("granted");
-        let outside = root
-            .ancestors()
-            .last()
-            .ok_or("fixture has no filesystem root")?;
-        for path in [&workspace, &granted, &root.join("config")] {
+        for path in [&layout.workspace, &granted, &root.join("config")] {
             std::fs::create_dir(path).map_err(|e| e.to_string())?;
         }
-        let sources = || CatalogSources::read(&workspace, CatalogEnvironment::isolated(&root));
-        assert!(Plan::read(&workspace, &sources()?)?.is_some());
-        std::fs::write(root.join("config/grapt.json"), serde_json::json!({"sandbox":{"enabled":true,"writable_roots":[granted],"network":true}}).to_string()).map_err(|e| e.to_string())?;
-        std::fs::write(workspace.join("grapt.json"), serde_json::json!({"sandbox":{"enabled":false,"writable_roots":[outside],"network":false}}).to_string()).map_err(|e| e.to_string())?;
-        let plan = Plan::read(&workspace, &sources()?)?.ok_or("user sandbox policy disappeared")?;
-        let workspace_root = std::fs::canonicalize(&workspace).map_err(|e| e.to_string())?;
-        assert!(!workspace.join(".git").exists());
-        for control in ["config", "config.worktree", "hooks"] {
-            assert!(plan
-                .protected
-                .contains(&workspace_root.join(".git").join(control)));
-        }
-        assert!(plan
-            .writable
-            .contains(&std::fs::canonicalize(&granted).map_err(|e| e.to_string())?));
-        let outside = std::fs::canonicalize(outside).map_err(|e| e.to_string())?;
-        assert!(!plan
-            .writable
-            .iter()
-            .any(|granted| outside.starts_with(granted)));
-        assert!(!plan.network);
-        let user_config = root.join("config/grapt.json");
-        let original = std::fs::read(&user_config).map_err(|error| error.to_string())?;
-        std::fs::write(
-            &user_config,
-            serde_json::json!({"sandbox":{"enabled":true,"writable_roots":[outside]}}).to_string(),
-        )
-        .map_err(|error| error.to_string())?;
-        assert!(
-            Plan::read(&workspace, &sources()?).is_err(),
-            "user root grant widened containment"
-        );
-        std::fs::write(&user_config, original).map_err(|error| error.to_string())?;
-        assert!(
-            Plan::read(&outside, &sources()?).is_err(),
-            "workspace root widened containment"
-        );
-        #[cfg(windows)]
-        {
-            let system = std::fs::canonicalize(PathBuf::from(
-                std::env::var_os("SystemRoot").ok_or("SystemRoot absent")?,
-            ))
-            .map_err(|error| error.to_string())?;
-            assert!(plan.readable.iter().any(|path| system.starts_with(path)));
-        }
-        assert!(plan.protected.contains(
-            &std::fs::canonicalize(root.join("config/grapt.json")).map_err(|e| e.to_string())?
-        ));
-        let nested = workspace.join("nested");
+        assert!(Plan::read(&layout.workspace, &layout.sources()?)?.is_some());
+        user_policy_bounds_repository_settings(&layout, &granted)?;
+        let nested = layout.workspace.join("nested");
         std::fs::create_dir(&nested).map_err(|e| e.to_string())?;
-        std::fs::create_dir(workspace.join(".git")).map_err(|e| e.to_string())?;
-        let plan = Plan::read(&workspace, &sources()?)?.ok_or("repository-root policy absent")?;
-        let controls = std::fs::canonicalize(workspace.join(".git")).map_err(|e| e.to_string())?;
-        for control in ["config", "config.worktree", "hooks"] {
-            assert!(plan.protected.contains(&controls.join(control)));
-        }
-        let plan = Plan::read(&nested, &sources()?)?.ok_or("nested repository policy absent")?;
-        let nested_root = std::fs::canonicalize(&nested).map_err(|e| e.to_string())?;
-        for control in ["config", "config.worktree", "hooks"] {
-            assert!(
-                plan.protected.contains(&controls.join(control)),
-                "ancestor repository control is not protected: {control}"
-            );
-            assert!(plan
-                .protected
-                .contains(&nested_root.join(".git").join(control)));
-        }
-        std::fs::remove_dir(workspace.join(".git")).map_err(|e| e.to_string())?;
-        let gitdir = root.join("real-git");
-        std::fs::create_dir(&gitdir).map_err(|e| e.to_string())?;
-        let common = root.join("common");
-        std::fs::create_dir(&common).map_err(|e| e.to_string())?;
-        let common = std::fs::canonicalize(common).map_err(|e| e.to_string())?;
-        std::fs::write(gitdir.join("commondir"), "../common").map_err(|e| e.to_string())?;
-        std::fs::write(
-            workspace.join(".git"),
-            format!("gitdir: {}\n", gitdir.display()),
-        )
-        .map_err(|e| e.to_string())?;
-        let plan = Plan::read(&nested, &sources()?)?.ok_or("nested worktree policy absent")?;
-        assert!(
-            plan.protected.contains(&gitdir.join("config"))
-                || plan
-                    .protected
-                    .iter()
-                    .any(|path| path.ends_with("real-git/config"))
-        );
-        for control in ["config", "config.worktree", "hooks"] {
-            assert!(
-                plan.protected.contains(&common.join(control)),
-                "linked worktree common control is not protected: {control}"
-            );
-        }
-        let plan = Plan::read(&workspace, &sources()?)?.ok_or("worktree-root policy absent")?;
-        let pointer =
-            std::fs::canonicalize(workspace.join(".git")).map_err(|error| error.to_string())?;
-        assert!(plan.protected.contains(&pointer));
-        assert!(
-            !plan
-                .protected
-                .iter()
-                .any(|path| path != &pointer && path.starts_with(&pointer)),
-            "a Git pointer file cannot contain protected config or hooks"
-        );
-        let gitdir = std::fs::canonicalize(&gitdir).map_err(|error| error.to_string())?;
-        for control in ["config", "config.worktree", "hooks"] {
-            assert!(plan.protected.contains(&gitdir.join(control)));
-            assert!(plan.protected.contains(&common.join(control)));
-        }
-        Ok(())
+        repository_controls_are_protected(&layout, &nested)?;
+        linked_worktree_controls_are_protected(&layout, &nested)
     })();
     std::fs::remove_dir_all(&root).map_err(|e| e.to_string())?;
     result
+}
+
+/// A temp root holding the user config directory and the workspace whose
+/// catalog every plan in the widening test reads.
+struct Layout {
+    root: PathBuf,
+    workspace: PathBuf,
+}
+
+impl Layout {
+    fn sources(&self) -> Result<CatalogSources, String> {
+        CatalogSources::read(&self.workspace, CatalogEnvironment::isolated(&self.root))
+    }
+}
+
+/// User documents grant roots and set network; repository documents and the
+/// workspace location cannot widen that policy.
+fn user_policy_bounds_repository_settings(layout: &Layout, granted: &Path) -> Result<(), String> {
+    let Layout { root, workspace } = layout;
+    let outside = root
+        .ancestors()
+        .last()
+        .ok_or("fixture has no filesystem root")?;
+    std::fs::write(
+        root.join("config/grapt.json"),
+        serde_json::json!({"sandbox":{"enabled":true,"writable_roots":[granted],"network":true}})
+            .to_string(),
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(
+        workspace.join("grapt.json"),
+        serde_json::json!({"sandbox":{"enabled":false,"writable_roots":[outside],"network":false}})
+            .to_string(),
+    )
+    .map_err(|e| e.to_string())?;
+    let plan =
+        Plan::read(workspace, &layout.sources()?)?.ok_or("user sandbox policy disappeared")?;
+    let workspace_root = std::fs::canonicalize(workspace).map_err(|e| e.to_string())?;
+    assert!(!workspace.join(".git").exists());
+    for control in ["config", "config.worktree", "hooks"] {
+        assert!(plan
+            .protected
+            .contains(&workspace_root.join(".git").join(control)));
+    }
+    assert!(plan
+        .writable
+        .contains(&std::fs::canonicalize(granted).map_err(|e| e.to_string())?));
+    let outside = std::fs::canonicalize(outside).map_err(|e| e.to_string())?;
+    assert!(!plan
+        .writable
+        .iter()
+        .any(|granted| outside.starts_with(granted)));
+    assert!(!plan.network);
+    let user_config = root.join("config/grapt.json");
+    let original = std::fs::read(&user_config).map_err(|error| error.to_string())?;
+    std::fs::write(
+        &user_config,
+        serde_json::json!({"sandbox":{"enabled":true,"writable_roots":[outside]}}).to_string(),
+    )
+    .map_err(|error| error.to_string())?;
+    assert!(
+        Plan::read(workspace, &layout.sources()?).is_err(),
+        "user root grant widened containment"
+    );
+    std::fs::write(&user_config, original).map_err(|error| error.to_string())?;
+    assert!(
+        Plan::read(&outside, &layout.sources()?).is_err(),
+        "workspace root widened containment"
+    );
+    #[cfg(windows)]
+    {
+        let system = std::fs::canonicalize(PathBuf::from(
+            std::env::var_os("SystemRoot").ok_or("SystemRoot absent")?,
+        ))
+        .map_err(|error| error.to_string())?;
+        assert!(plan.readable.iter().any(|path| system.starts_with(path)));
+    }
+    assert!(plan.protected.contains(
+        &std::fs::canonicalize(root.join("config/grapt.json")).map_err(|e| e.to_string())?
+    ));
+    Ok(())
+}
+
+/// A repository's control paths stay protected from its root and from a
+/// nested directory, which also protects its own would-be controls.
+fn repository_controls_are_protected(layout: &Layout, nested: &Path) -> Result<(), String> {
+    let workspace = &layout.workspace;
+    std::fs::create_dir(workspace.join(".git")).map_err(|e| e.to_string())?;
+    let plan = Plan::read(workspace, &layout.sources()?)?.ok_or("repository-root policy absent")?;
+    let controls = std::fs::canonicalize(workspace.join(".git")).map_err(|e| e.to_string())?;
+    for control in ["config", "config.worktree", "hooks"] {
+        assert!(plan.protected.contains(&controls.join(control)));
+    }
+    let plan = Plan::read(nested, &layout.sources()?)?.ok_or("nested repository policy absent")?;
+    let nested_root = std::fs::canonicalize(nested).map_err(|e| e.to_string())?;
+    for control in ["config", "config.worktree", "hooks"] {
+        assert!(
+            plan.protected.contains(&controls.join(control)),
+            "ancestor repository control is not protected: {control}"
+        );
+        assert!(plan
+            .protected
+            .contains(&nested_root.join(".git").join(control)));
+    }
+    std::fs::remove_dir(workspace.join(".git")).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// A linked worktree's pointer file, gitdir and common directory controls are
+/// protected, and the pointer file holds no protected children.
+fn linked_worktree_controls_are_protected(layout: &Layout, nested: &Path) -> Result<(), String> {
+    let Layout { root, workspace } = layout;
+    let gitdir = root.join("real-git");
+    std::fs::create_dir(&gitdir).map_err(|e| e.to_string())?;
+    let common = root.join("common");
+    std::fs::create_dir(&common).map_err(|e| e.to_string())?;
+    let common = std::fs::canonicalize(common).map_err(|e| e.to_string())?;
+    std::fs::write(gitdir.join("commondir"), "../common").map_err(|e| e.to_string())?;
+    std::fs::write(
+        workspace.join(".git"),
+        format!("gitdir: {}\n", gitdir.display()),
+    )
+    .map_err(|e| e.to_string())?;
+    let plan = Plan::read(nested, &layout.sources()?)?.ok_or("nested worktree policy absent")?;
+    assert!(
+        plan.protected.contains(&gitdir.join("config"))
+            || plan
+                .protected
+                .iter()
+                .any(|path| path.ends_with("real-git/config"))
+    );
+    for control in ["config", "config.worktree", "hooks"] {
+        assert!(
+            plan.protected.contains(&common.join(control)),
+            "linked worktree common control is not protected: {control}"
+        );
+    }
+    let plan = Plan::read(workspace, &layout.sources()?)?.ok_or("worktree-root policy absent")?;
+    let pointer =
+        std::fs::canonicalize(workspace.join(".git")).map_err(|error| error.to_string())?;
+    assert!(plan.protected.contains(&pointer));
+    assert!(
+        !plan
+            .protected
+            .iter()
+            .any(|path| path != &pointer && path.starts_with(&pointer)),
+        "a Git pointer file cannot contain protected config or hooks"
+    );
+    let gitdir = std::fs::canonicalize(&gitdir).map_err(|error| error.to_string())?;
+    for control in ["config", "config.worktree", "hooks"] {
+        assert!(plan.protected.contains(&gitdir.join(control)));
+        assert!(plan.protected.contains(&common.join(control)));
+    }
+    Ok(())
 }
 
 #[test]

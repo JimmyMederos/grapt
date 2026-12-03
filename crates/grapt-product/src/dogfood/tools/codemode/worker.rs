@@ -89,7 +89,6 @@ pub(in crate::dogfood) struct WorkerRegistry {
 
 impl WorkerRegistry {
     /// Stop retained workers after the session's execution has drained.
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     pub(in crate::dogfood) async fn stop_session(&self, session: &SessionId) -> Result<(), String> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
         let mut affected = self
@@ -104,79 +103,12 @@ impl WorkerRegistry {
         let mut failures = Vec::new();
         // Signal every snapshotted child before draining any nested jobs.
         for ((_, call), process, terminating) in &mut affected {
-            match tokio::time::timeout_at(deadline, process.child.lock()).await {
-                Ok(mut child) => match child.start_kill() {
-                    Ok(()) => *terminating = true,
-                    Err(error) => match child.try_wait() {
-                        // A concurrent reap may have collected this child
-                        // after the registry snapshot, before we took its lock.
-                        Ok(Some(_)) => *terminating = true,
-                        status => {
-                            failures.push(format!(
-                                "CodeMode worker {}: start_kill failed: {error}",
-                                call.as_str()
-                            ));
-                            if let Err(error) = status {
-                                failures.push(format!(
-                                    "CodeMode worker {}: try_wait failed: {error}",
-                                    call.as_str()
-                                ));
-                            }
-                        }
-                    },
-                },
-                Err(_) => failures.push(format!(
-                    "CodeMode worker {}: timed out acquiring child for termination",
-                    call.as_str()
-                )),
-            }
+            *terminating = signal_stop(call, process, deadline, &mut failures).await;
         }
         let mut confirmed = Vec::new();
         for (key, process, terminating) in &affected {
-            let call = key.1.as_str();
             let before = failures.len();
-            let (waited, drained) = tokio::join!(
-                tokio::time::timeout_at(deadline, async {
-                    let mut child = process.child.lock().await;
-                    child.wait().await
-                }),
-                tokio::time::timeout_at(deadline, async {
-                    let mut jobs = process.jobs.lock().await;
-                    jobs.abort_all();
-                    while let Some(result) = jobs.join_next().await {
-                        match result {
-                            Err(error) if !error.is_cancelled() => {
-                                failures.push(format!(
-                                    "CodeMode worker {call}: nested job failed: {error}"
-                                ));
-                            }
-                            _ => {}
-                        }
-                    }
-                }),
-            );
-            match waited {
-                Ok(Ok(_)) => {
-                    match tokio::time::timeout_at(deadline, process.settle_tree(deadline)).await {
-                        Ok(Ok(())) => {}
-                        Ok(Err(error)) => failures.push(format!("CodeMode worker {call}: {error}")),
-                        Err(_) => failures.push(format!(
-                            "CodeMode worker {call}: timed out draining its process tree"
-                        )),
-                    }
-                }
-                Ok(Err(error)) => {
-                    failures.push(format!("CodeMode worker {call}: wait failed: {error}"));
-                }
-                Err(_) => failures.push(format!(
-                    "CodeMode worker {call}: timed out acquiring child or waiting for exit"
-                )),
-            }
-            if drained.is_err() {
-                failures.push(format!(
-                    "CodeMode worker {call}: timed out acquiring or draining nested jobs"
-                ));
-            }
+            drain_stopped(key.1.as_str(), process, deadline, &mut failures).await;
             if *terminating && failures.len() == before {
                 confirmed.push((key, process));
             }
@@ -231,6 +163,96 @@ impl WorkerRegistry {
             "CodeMode registry lock timed out; workers remain retained for a session stop retry"
                 .into()
         })
+    }
+}
+
+/// Signal one snapshotted worker to stop; true once it is terminating or
+/// already reaped. Failures are recorded against the worker's call.
+async fn signal_stop(
+    call: &ToolCallId,
+    process: &Process,
+    deadline: tokio::time::Instant,
+    failures: &mut Vec<String>,
+) -> bool {
+    match tokio::time::timeout_at(deadline, process.child.lock()).await {
+        Ok(mut child) => match child.start_kill() {
+            Ok(()) => true,
+            Err(error) => match child.try_wait() {
+                // A concurrent reap may have collected this child
+                // after the registry snapshot, before we took its lock.
+                Ok(Some(_)) => true,
+                status => {
+                    failures.push(format!(
+                        "CodeMode worker {}: start_kill failed: {error}",
+                        call.as_str()
+                    ));
+                    if let Err(error) = status {
+                        failures.push(format!(
+                            "CodeMode worker {}: try_wait failed: {error}",
+                            call.as_str()
+                        ));
+                    }
+                    false
+                }
+            },
+        },
+        Err(_) => {
+            failures.push(format!(
+                "CodeMode worker {}: timed out acquiring child for termination",
+                call.as_str()
+            ));
+            false
+        }
+    }
+}
+
+/// Wait for one signalled worker to exit, drain its nested jobs and its
+/// process tree, recording every failure before `deadline`.
+async fn drain_stopped(
+    call: &str,
+    process: &Process,
+    deadline: tokio::time::Instant,
+    failures: &mut Vec<String>,
+) {
+    let (waited, drained) = tokio::join!(
+        tokio::time::timeout_at(deadline, async {
+            let mut child = process.child.lock().await;
+            child.wait().await
+        }),
+        tokio::time::timeout_at(deadline, async {
+            let mut jobs = process.jobs.lock().await;
+            jobs.abort_all();
+            while let Some(result) = jobs.join_next().await {
+                match result {
+                    Err(error) if !error.is_cancelled() => {
+                        failures.push(format!(
+                            "CodeMode worker {call}: nested job failed: {error}"
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }),
+    );
+    match waited {
+        Ok(Ok(_)) => match tokio::time::timeout_at(deadline, process.settle_tree(deadline)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => failures.push(format!("CodeMode worker {call}: {error}")),
+            Err(_) => failures.push(format!(
+                "CodeMode worker {call}: timed out draining its process tree"
+            )),
+        },
+        Ok(Err(error)) => {
+            failures.push(format!("CodeMode worker {call}: wait failed: {error}"));
+        }
+        Err(_) => failures.push(format!(
+            "CodeMode worker {call}: timed out acquiring child or waiting for exit"
+        )),
+    }
+    if drained.is_err() {
+        failures.push(format!(
+            "CodeMode worker {call}: timed out acquiring or draining nested jobs"
+        ));
     }
 }
 

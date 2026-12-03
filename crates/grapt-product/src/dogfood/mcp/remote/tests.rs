@@ -10,7 +10,6 @@ type FixtureTask = tokio::task::JoinHandle<Result<Vec<String>, FixtureError>>;
 type TestResult = Result<(), Box<dyn Error>>;
 const BUDGET: Duration = Duration::from_secs(5);
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn fixture(disconnect_call: bool) -> Result<(String, FixtureTask), Box<dyn Error>> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}/mcp", listener.local_addr()?);
@@ -44,59 +43,7 @@ async fn fixture(disconnect_call: bool) -> Result<(String, FixtureTask), Box<dyn
             } else {
                 serde_json::from_str(body)?
             };
-            let id = message["id"].clone();
-            let reply = match step {
-                0 => {
-                    assert_eq!(message["method"], "initialize");
-                    response("200 OK", "Content-Type: application/json\r\nMcp-Session-Id: remote-fixture\r\n", &json!({
-                        "jsonrpc":"2.0", "id":id, "result": {
-                            "protocolVersion":"2025-06-18", "serverInfo":{"name":"remote-fixture"},
-                            "capabilities":{"tools":{}}
-                        }
-                    }).to_string())
-                }
-                1 => {
-                    assert_eq!(message["method"], "notifications/initialized");
-                    response("202 Accepted", "", "")
-                }
-                2 => {
-                    assert_eq!(message["method"], "tools/list");
-                    response(
-                        "200 OK",
-                        "Content-Type: application/json\r\n",
-                        &json!({
-                            "jsonrpc":"2.0", "id":id, "result":{"tools":[{
-                                "name":"echo", "inputSchema":{"type":"object"}
-                            }]}
-                        })
-                        .to_string(),
-                    )
-                }
-                3 => {
-                    assert_eq!(message["method"], "tools/call");
-                    if disconnect_call {
-                        response(
-                            "200 OK",
-                            "Content-Type: text/event-stream\r\n",
-                            "id: primed\ndata:\n\nid: incomplete\ndata: {",
-                        )
-                    } else {
-                        response("200 OK", "Content-Type: application/json\r\n", &json!({
-                            "jsonrpc":"2.0", "id":id, "result":{"content":[{"type":"text","text":"remote result"}]}
-                        }).to_string())
-                    }
-                }
-                _ => {
-                    assert!(
-                        request.starts_with("GET "),
-                        "a tool call was replayed instead of resumed"
-                    );
-                    assert!(request
-                        .to_ascii_lowercase()
-                        .contains("last-event-id: primed"));
-                    response("405 Method Not Allowed", "", "")
-                }
-            };
+            let reply = reply(step, &message, &request, disconnect_call);
             stream.write_all(reply.as_bytes()).await?;
             requests.push(request);
             step += 1;
@@ -112,6 +59,69 @@ async fn fixture(disconnect_call: bool) -> Result<(String, FixtureTask), Box<dyn
         Ok(requests)
     });
     Ok((url, task))
+}
+
+/// The fixture server's scripted reply to the `step`th protocol message,
+/// asserting that the client sent the message that step expects.
+fn reply(step: usize, message: &Value, request: &str, disconnect_call: bool) -> String {
+    let id = message["id"].clone();
+    match step {
+        0 => {
+            assert_eq!(message["method"], "initialize");
+            response(
+                "200 OK",
+                "Content-Type: application/json\r\nMcp-Session-Id: remote-fixture\r\n",
+                &json!({
+                    "jsonrpc":"2.0", "id":id, "result": {
+                        "protocolVersion":"2025-06-18", "serverInfo":{"name":"remote-fixture"},
+                        "capabilities":{"tools":{}}
+                    }
+                })
+                .to_string(),
+            )
+        }
+        1 => {
+            assert_eq!(message["method"], "notifications/initialized");
+            response("202 Accepted", "", "")
+        }
+        2 => {
+            assert_eq!(message["method"], "tools/list");
+            response(
+                "200 OK",
+                "Content-Type: application/json\r\n",
+                &json!({
+                    "jsonrpc":"2.0", "id":id, "result":{"tools":[{
+                        "name":"echo", "inputSchema":{"type":"object"}
+                    }]}
+                })
+                .to_string(),
+            )
+        }
+        3 => {
+            assert_eq!(message["method"], "tools/call");
+            if disconnect_call {
+                response(
+                    "200 OK",
+                    "Content-Type: text/event-stream\r\n",
+                    "id: primed\ndata:\n\nid: incomplete\ndata: {",
+                )
+            } else {
+                response("200 OK", "Content-Type: application/json\r\n", &json!({
+                    "jsonrpc":"2.0", "id":id, "result":{"content":[{"type":"text","text":"remote result"}]}
+                }).to_string())
+            }
+        }
+        _ => {
+            assert!(
+                request.starts_with("GET "),
+                "a tool call was replayed instead of resumed"
+            );
+            assert!(request
+                .to_ascii_lowercase()
+                .contains("last-event-id: primed"));
+            response("405 Method Not Allowed", "", "")
+        }
+    }
 }
 
 fn declaration(url: String) -> Declaration {

@@ -153,7 +153,6 @@ async fn call_binding(
 /// The call id is the SESSION's tool-call id, so the connection's ledger and
 /// this execution agree on what "already ran" means. That is what makes a
 /// retry after an ambiguous outcome refuse rather than run the tool twice.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) async fn run_mcp(
     mcp: &crate::dogfood::mcp::McpRegistry,
     location: &str,
@@ -175,14 +174,7 @@ pub(super) async fn run_mcp(
     // here ignored the `timeout.execution` a user configured, which is half of
     // the reason that field did nothing.
     let admitted = tokio::time::Instant::now();
-    let budget = mcp
-        .execution_budget(location, &route.server)
-        .await
-        .unwrap_or_else(|| match route.launch.declaration.as_ref() {
-            crate::dogfood::mcp::Declaration::Local { timeouts, .. }
-            | crate::dogfood::mcp::Declaration::Remote { timeouts, .. } => timeouts.execution,
-            crate::dogfood::mcp::Declaration::Disabled => MCP_CALL_BUDGET,
-        });
+    let budget = execution_budget(mcp, location, route).await;
     let gateway = forms.gateway.clone();
     let CallBinding {
         metadata,
@@ -204,19 +196,18 @@ pub(super) async fn run_mcp(
     }
     let bound_stateengine = route.server == "stateengine" && metadata.is_some();
     let private = super::mcp_failure::private_values(&arguments, metadata.as_ref());
-    let mut outcome = mcp
-        .call_with(
-            location,
-            &route.server,
-            &route.tool,
-            // The connection this call was APPROVED against. A replacement is
-            // refused rather than substituted.
-            &route.launch,
-            call.as_str(),
+    let approved = ApprovedCall {
+        mcp,
+        location,
+        route,
+        call,
+        attempt,
+    };
+    let mut outcome = approved
+        .dispatch(
             arguments.clone(),
             budget.saturating_sub(admitted.elapsed()),
-            Some(&mut forms),
-            attempt,
+            &mut forms,
             metadata.clone(),
         )
         .await;
@@ -239,19 +230,14 @@ pub(super) async fn run_mcp(
         {
             Ok(human_paused) => match admitted.checked_add(human_paused) {
                 Some(admitted) => {
-                    mcp.call_with(
-                        location,
-                        &route.server,
-                        &route.tool,
-                        &route.launch,
-                        call.as_str(),
-                        arguments,
-                        budget.saturating_sub(admitted.elapsed()),
-                        Some(&mut forms),
-                        attempt,
-                        metadata,
-                    )
-                    .await
+                    approved
+                        .dispatch(
+                            arguments,
+                            budget.saturating_sub(admitted.elapsed()),
+                            &mut forms,
+                            metadata,
+                        )
+                        .await
                 }
                 None => Err(crate::dogfood::mcp::McpCallRefusal::TimedOut),
             },
@@ -265,10 +251,78 @@ pub(super) async fn run_mcp(
             outcome.as_ref().err()
         ),
     })?;
+    terminal_output(
+        outcome,
+        route,
+        bound_stateengine,
+        private.as_deref(),
+        machine,
+    )
+}
+
+/// One approved MCP call: the route, connection and identity it was admitted with.
+struct ApprovedCall<'a> {
+    mcp: &'a crate::dogfood::mcp::McpRegistry,
+    location: &'a str,
+    route: &'a crate::dogfood::mcp::McpRoute,
+    call: &'a ToolCallId,
+    attempt: Option<&'a grapt_types::PhysicalAttemptId>,
+}
+
+impl ApprovedCall<'_> {
+    async fn dispatch(
+        &self,
+        arguments: serde_json::Value,
+        deadline: std::time::Duration,
+        forms: &mut crate::dogfood::elicitation::LiveForms,
+        metadata: Option<serde_json::Value>,
+    ) -> Result<grapt_mcp::ToolCallOutcome, crate::dogfood::mcp::McpCallRefusal> {
+        self.mcp
+            .call_with(
+                self.location,
+                &self.route.server,
+                &self.route.tool,
+                // The connection this call was APPROVED against. A replacement is
+                // refused rather than substituted.
+                &self.route.launch,
+                self.call.as_str(),
+                arguments,
+                deadline,
+                Some(forms),
+                self.attempt,
+                metadata,
+            )
+            .await
+    }
+}
+
+/// The server's own execution budget, falling back to its declared timeout.
+async fn execution_budget(
+    mcp: &crate::dogfood::mcp::McpRegistry,
+    location: &str,
+    route: &crate::dogfood::mcp::McpRoute,
+) -> std::time::Duration {
+    mcp.execution_budget(location, &route.server)
+        .await
+        .unwrap_or_else(|| match route.launch.declaration.as_ref() {
+            crate::dogfood::mcp::Declaration::Local { timeouts, .. }
+            | crate::dogfood::mcp::Declaration::Remote { timeouts, .. } => timeouts.execution,
+            crate::dogfood::mcp::Declaration::Disabled => MCP_CALL_BUDGET,
+        })
+}
+
+/// Turn a settled MCP call outcome into the tool terminal's bytes or failure.
+fn terminal_output(
+    outcome: Result<grapt_mcp::ToolCallOutcome, crate::dogfood::mcp::McpCallRefusal>,
+    route: &crate::dogfood::mcp::McpRoute,
+    bound_stateengine: bool,
+    private: Option<&[String]>,
+    machine: Option<&BoundedArtifactWriter<FilesystemArtifactStore>>,
+) -> Result<Vec<u8>, EffectFailure> {
     let outcome = outcome.map_err(|error| {
         let mut failure = refusal(error, bound_stateengine, machine.is_some());
         if machine.is_some() {
-            failure.detail = super::mcp_failure::routed(&failure.detail, route, private.as_deref());
+            failure.detail = super::mcp_failure::routed(&failure.detail, route, private);
         }
         failure
     })?;
@@ -283,7 +337,7 @@ pub(super) async fn run_mcp(
         let cause = super::mcp_failure::server_refusal(bound_stateengine, outcome.text());
         let detail = super::mcp_failure::capture(cause, outcome.text(), machine.is_some());
         let detail = if machine.is_some() {
-            super::mcp_failure::routed(&detail, route, private.as_deref())
+            super::mcp_failure::routed(&detail, route, private)
         } else {
             detail
         };
