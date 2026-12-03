@@ -222,6 +222,166 @@ fn workspace_dependencies_match_the_reviewed_graph() -> Result<(), Box<dyn Error
     Err(problems.join("\n").into())
 }
 
+/// Thin client and UI crates: they observe and drive the product only
+/// through the versioned wire surface, embedded or remote.
+const THIN_CLIENTS: &[&str] = &[
+    "grapt-client-transport",
+    "grapt-client",
+    "grapt-tui",
+    "grapt-cli",
+];
+
+/// Engine and product crates no thin client may build against.
+const ENGINE: &[&str] = &[
+    "grapt-product",
+    "grapt-runtime",
+    "grapt-store",
+    "grapt-inbox",
+    "grapt-session",
+    "grapt-event",
+    "grapt-mcp",
+    "grapt-sandbox",
+];
+
+/// Cargo's resolution of the workspace at `root`, offline. The boundary law
+/// reads `resolve.nodes`, so a registry name patched onto a workspace crate
+/// resolves to the member it builds. Every feature is on, so an optional edge
+/// counts; `--locked` keeps the law from rewriting the lock it reads.
+fn resolved_metadata(root: &Path, locked: bool) -> Result<Value, Box<dyn Error>> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut command = Command::new(cargo);
+    command.current_dir(root).args([
+        "metadata",
+        "--format-version",
+        "1",
+        "--offline",
+        "--all-features",
+    ]);
+    if locked {
+        command.arg("--locked");
+    }
+    let output = command.output()?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("cargo metadata failed: {stderr}").into());
+    }
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+/// The resolved graph, restricted to edges between workspace members.
+fn resolved(metadata: &Value) -> Result<Graph, String> {
+    let id = |value: &Value| text(value, "package id").map(str::to_owned);
+    let members = metadata["workspace_members"]
+        .as_array()
+        .ok_or("cargo metadata has no workspace_members")?
+        .iter()
+        .map(id)
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    let mut names = BTreeMap::new();
+    for package in packages(metadata)? {
+        names.insert(id(&package["id"])?, id(&package["name"])?);
+    }
+    let name = |id: &String| {
+        names
+            .get(id)
+            .cloned()
+            .ok_or(format!("unknown package {id}"))
+    };
+    let nodes = metadata["resolve"]["nodes"]
+        .as_array()
+        .ok_or("cargo metadata has no resolved graph")?;
+    let mut graph = Graph::new();
+    for node in nodes {
+        let node_id = id(&node["id"])?;
+        if !members.contains(&node_id) {
+            continue;
+        }
+        let edges = graph.entry(name(&node_id)?).or_default();
+        for dependency in node["deps"].as_array().ok_or("node deps is not an array")? {
+            let target = id(&dependency["pkg"])?;
+            if !members.contains(&target) {
+                continue;
+            }
+            let kinds = dependency["dep_kinds"]
+                .as_array()
+                .ok_or("dependency has no dep_kinds")?;
+            for kind in kinds {
+                let set = match kind["kind"].as_str() {
+                    None => &mut edges.deps,
+                    Some("build") => &mut edges.build,
+                    Some("dev") => &mut edges.dev,
+                    Some(other) => return Err(format!("unknown dependency kind {other}")),
+                };
+                set.insert(name(&target)?);
+            }
+        }
+    }
+    Ok(graph)
+}
+
+/// Every engine crate `client` builds against, with the path that reaches it.
+/// The client's own normal, build and dev edges count; past the first hop only
+/// normal and build edges do, since a dependency's dev edges never build here.
+fn engine_paths(graph: &Graph, client: &str) -> Vec<String> {
+    let mut reached = BTreeMap::from([(client.to_owned(), client.to_owned())]);
+    let mut queue = std::collections::VecDeque::from([client.to_owned()]);
+    while let Some(name) = queue.pop_front() {
+        let Some(edges) = graph.get(&name) else {
+            continue;
+        };
+        let path = reached.get(&name).cloned().unwrap_or_default();
+        let dev = if name == client {
+            Some(&edges.dev)
+        } else {
+            None
+        };
+        for target in edges
+            .deps
+            .iter()
+            .chain(&edges.build)
+            .chain(dev.into_iter().flatten())
+        {
+            if !reached.contains_key(target) {
+                reached.insert(target.clone(), format!("{path} -> {target}"));
+                queue.push_back(target.clone());
+            }
+        }
+    }
+    ENGINE
+        .iter()
+        .filter_map(|engine| reached.get(*engine).cloned())
+        .collect()
+}
+
+/// Boundary breaches across `clients`. A name missing from the graph is a
+/// breach too, so a rename cannot leave the law checking nothing.
+fn boundary_violations(graph: &Graph, clients: &[&str]) -> Vec<String> {
+    let mut problems: Vec<String> = clients
+        .iter()
+        .chain(ENGINE)
+        .filter(|name| !graph.contains_key(**name))
+        .map(|name| format!("{name}: not a workspace member; update the embedded-boundary law"))
+        .collect();
+    for client in clients {
+        problems.extend(
+            engine_paths(graph, client)
+                .into_iter()
+                .map(|path| format!("embedded boundary crossed: {path}")),
+        );
+    }
+    problems
+}
+
+#[test]
+fn thin_clients_never_reach_the_engine() -> Result<(), Box<dyn Error>> {
+    let graph = resolved(&resolved_metadata(&workspace_root(), true)?)?;
+    let problems = boundary_violations(&graph, THIN_CLIENTS);
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(problems.join("\n").into())
+}
+
 #[test]
 fn every_member_inherits_the_workspace_lints() -> Result<(), Box<dyn Error>> {
     let metadata = metadata(&workspace_root())?;
@@ -307,4 +467,131 @@ fn out_of_workspace_path_crate_sharing_member_name_is_rejected() {
         ]
     });
     assert!(actual(&metadata).is_err_and(|err| err.contains("outside the workspace member")));
+}
+
+fn engine_fixture(client: Edges, middle: Edges) -> Graph {
+    let mut graph: Graph = ENGINE
+        .iter()
+        .map(|name| ((*name).to_owned(), Edges::default()))
+        .collect();
+    graph.insert("client".to_owned(), client);
+    graph.insert("middle".to_owned(), middle);
+    graph
+}
+
+#[test]
+fn direct_and_transitive_engine_edges_fail_closed() {
+    let set = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    let direct = engine_fixture(
+        Edges {
+            build: set(&["grapt-store"]),
+            ..Edges::default()
+        },
+        Edges::default(),
+    );
+    assert_eq!(
+        boundary_violations(&direct, &["client"]),
+        ["embedded boundary crossed: client -> grapt-store"]
+    );
+    let transitive = engine_fixture(
+        Edges {
+            dev: set(&["middle"]),
+            ..Edges::default()
+        },
+        Edges {
+            deps: set(&["grapt-session"]),
+            dev: set(&["grapt-runtime"]),
+            ..Edges::default()
+        },
+    );
+    assert_eq!(
+        boundary_violations(&transitive, &["client"]),
+        ["embedded boundary crossed: client -> middle -> grapt-session"]
+    );
+    assert_eq!(
+        boundary_violations(&transitive, &["renamed"]),
+        ["renamed: not a workspace member; update the embedded-boundary law"]
+    );
+}
+
+/// A scratch directory this test created, removed when dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    /// Create a fresh directory exclusively. An existing path is never
+    /// adopted, so the guard only ever removes what this test made.
+    fn create(prefix: &str) -> Result<Self, Box<dyn Error>> {
+        let base = std::env::temp_dir();
+        for attempt in 0..1000_u32 {
+            let root = base.join(format!("{prefix}-{}-{attempt}", std::process::id()));
+            match std::fs::create_dir(&root) {
+                Ok(()) => return Ok(Self(root)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(format!("no free {prefix} scratch directory").into())
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A real workspace whose `client` crate reaches `grapt-store` through a
+/// registry name `[patch.crates-io]` points back at the member (declared in
+/// `patched_table`), and `grapt-session` through a non-default optional edge.
+fn engine_workspace(
+    prefix: &str,
+    client: &str,
+    patched_table: &str,
+) -> Result<Scratch, Box<dyn Error>> {
+    let scratch = Scratch::create(prefix)?;
+    let package = |name: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")
+    };
+    let members = [
+        (
+            "",
+            "[workspace]\nmembers = [\"client\", \"store\", \"session\"]\nresolver = \"2\"\n\n\
+             [patch.crates-io]\ngrapt-store = { path = \"store\" }\n"
+                .to_owned(),
+        ),
+        (
+            "client",
+            format!(
+                "{}\n[dependencies]\nsession = {{ package = \"grapt-session\", path = \"../session\", optional = true }}\n\n\
+                 {patched_table}\nstore = {{ package = \"grapt-store\", version = \"0.1\" }}\n",
+                package(client)
+            ),
+        ),
+        ("store", package("grapt-store")),
+        ("session", package("grapt-session")),
+    ];
+    for (dir, manifest) in members {
+        let member = scratch.0.join(dir);
+        std::fs::create_dir_all(member.join("src"))?;
+        if !dir.is_empty() {
+            std::fs::write(member.join("src/lib.rs"), "")?;
+        }
+        std::fs::write(member.join("Cargo.toml"), manifest)?;
+    }
+    Ok(scratch)
+}
+
+#[test]
+fn patched_and_optional_engine_edges_fail_closed() -> Result<(), Box<dyn Error>> {
+    let scratch = engine_workspace(
+        "grapt-boundary",
+        "grapt-cli",
+        "[target.'cfg(windows)'.dependencies]",
+    )?;
+    let graph = resolved(&resolved_metadata(&scratch.0, false)?)?;
+    assert_eq!(
+        engine_paths(&graph, "grapt-cli"),
+        ["grapt-cli -> grapt-store", "grapt-cli -> grapt-session"]
+    );
+    Ok(())
 }

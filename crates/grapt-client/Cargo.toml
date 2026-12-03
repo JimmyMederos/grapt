@@ -32,6 +32,10 @@ path = "tests/single_ingress.rs"
 name = "typed_identity"
 path = "tests/typed_identity.rs"
 
+[[test]]
+name = "dependency_direction"
+path = "tests/dependency_direction.rs"
+
 [dependencies]
 # Clients observe product truth through the versioned DTO/protocol surface,
 # never through a runtime, store or provider dependency.
