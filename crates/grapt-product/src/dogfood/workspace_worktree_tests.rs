@@ -23,10 +23,19 @@ fn git(directory: &Path, args: &[&str]) -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-async fn worktree_lifecycle_uses_saved_source_and_excludes_admitted_work_in_both_checkouts(
-) -> TestResult {
+/// Fields drop in order: the application stops before its directory is removed.
+struct Fixture {
+    application: std::sync::Arc<ServerApplication>,
+    _driver: crate::dogfood::prompt_driver::PromptDriver,
+    session: grapt_types::SessionId,
+    query: ProjectCurrentLocationQueryDto,
+    repo: PathBuf,
+    source: PathBuf,
+    root: Root,
+}
+
+/// A committed repository whose session starts in a nested source directory.
+fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     let ids = grapt_store::OsRandomIds::seed()?;
     let root = Root(std::env::temp_dir().join(format!("worktree-api-{}", ids.mint().as_str())));
     let repo = root.0.join("repo");
@@ -38,7 +47,7 @@ async fn worktree_lifecycle_uses_saved_source_and_excludes_admitted_work_in_both
     git(&repo, &["commit", "-qm", "initial"])?;
     let service = root.0.join("service");
     std::fs::create_dir(&service)?;
-    let (application, _driver) = crate::dogfood::test_provider::open(
+    let (application, driver) = crate::dogfood::test_provider::open(
         &service,
         grapt_store::EventStore::open_in_memory()?,
         &crate::dogfood::production::tests::projection_target()?,
@@ -52,55 +61,68 @@ async fn worktree_lifecycle_uses_saved_source_and_excludes_admitted_work_in_both
     )?)?;
     let query: ProjectCurrentLocationQueryDto =
         decode(json!({"session":session.as_str(),"location":{"directory":repo}}))?;
-    let create = || {
-        decode(
-            json!({"action":"create","destination":"../../checkout","setup_files":["nested/setup.local"]}),
-        )
-    };
-    assert!(
-        response(application.as_ref().clone(), decode(json!({}))?, create()?)
-            .await
-            .is_err()
-    );
-    for request in [
-        json!({"action":"create","destination":""}),
-        json!({"action":"create","destination":"../../repo"}),
-        json!({"action":"remove","directory":"../../missing"}),
-        json!({"action":"create","destination":"../../unused","setup_files":vec!["file";33]}),
-    ] {
-        let outcome = response(
-            application.as_ref().clone(),
-            query.clone(),
+    Ok(Fixture {
+        application,
+        _driver: driver,
+        session,
+        query,
+        repo,
+        source,
+        root,
+    })
+}
+
+impl Fixture {
+    /// Send `request` from the saved source; a transport refusal is an error
+    /// labelled with `label`.
+    async fn send(
+        &self,
+        label: &str,
+        request: serde_json::Value,
+    ) -> Result<WorkspaceWorktreeResponseDto, Box<dyn std::error::Error>> {
+        Ok(response(
+            self.application.as_ref().clone(),
+            self.query.clone(),
             decode(request)?,
         )
         .await
-        .map_err(|error| error.message().get().as_str().to_owned())?;
-        assert_eq!(
-            *outcome.data().get().effect().get(),
-            WorkspaceWorktreeEffectDto::NotStarted
-        );
-        assert!(!outcome.data().get().message().get().as_str().is_empty());
+        .map_err(|error| format!("{label}{}", error.message().get().as_str()))?)
     }
-    // The source index no longer tracks this file, but HEAD still places it in
-    // the new checkout. Its no-overwrite setup copy fails after checkout creation.
-    git(&repo, &["rm", "--cached", "--", "nested/file.txt"])?;
-    let partial = response(application.as_ref().clone(), query.clone(),
-        decode(json!({"action":"create","destination":"../../partial","setup_files":["nested/file.txt"]}))?)
-        .await.map_err(|error| error.message().get().as_str().to_owned())?;
+}
+
+fn create_request() -> serde_json::Value {
+    json!({"action":"create","destination":"../../checkout","setup_files":["nested/setup.local"]})
+}
+
+/// The source index no longer tracks this file, but HEAD still places it in
+/// the new checkout. Its no-overwrite setup copy fails after checkout creation.
+async fn assert_partial_create_may_have_changed(fixture: &Fixture) -> TestResult {
+    git(&fixture.repo, &["rm", "--cached", "--", "nested/file.txt"])?;
+    let partial = fixture
+        .send(
+            "",
+            json!({"action":"create","destination":"../../partial","setup_files":["nested/file.txt"]}),
+        )
+        .await?;
     assert_eq!(
         *partial.data().get().effect().get(),
         WorkspaceWorktreeEffectDto::MayHaveChanged
     );
     assert_eq!(
         std::fs::canonicalize(partial.data().get().directory().get().as_str())?,
-        std::fs::canonicalize(&source)?
+        std::fs::canonicalize(&fixture.source)?
     );
-    assert!(root.0.join("partial/.git").is_file());
-    git(&repo, &["add", "--", "nested/file.txt"])?;
+    assert!(fixture.root.0.join("partial/.git").is_file());
+    git(&fixture.repo, &["add", "--", "nested/file.txt"])?;
+    Ok(())
+}
+
+/// Create the checkout with an explicit setup copy, then commit a child change
+/// in it. Returns the checkout's working directory.
+async fn create_checkout(fixture: &Fixture) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let source = &fixture.source;
     std::fs::write(source.join("setup.local"), "explicit setup")?;
-    let created = response(application.as_ref().clone(), query.clone(), create()?)
-        .await
-        .map_err(|error| format!("create: {}", error.message().get().as_str()))?;
+    let created = fixture.send("create: ", create_request()).await?;
     let created = serde_json::to_value(created)?;
     assert_eq!(created["data"]["effect"], "completed");
     let checkout_cwd = PathBuf::from(
@@ -114,7 +136,7 @@ async fn worktree_lifecycle_uses_saved_source_and_excludes_admitted_work_in_both
                 .as_str()
                 .ok_or("source directory")?
         )?,
-        std::fs::canonicalize(&source)?
+        std::fs::canonicalize(source)?
     );
     assert_eq!(
         std::fs::read(source.join("setup.local"))?,
@@ -125,18 +147,20 @@ async fn worktree_lifecycle_uses_saved_source_and_excludes_admitted_work_in_both
     std::fs::write(checkout_cwd.join("file.txt"), "committed child")?;
     git(&checkout_cwd, &["add", "file.txt"])?;
     git(&checkout_cwd, &["commit", "-qm", "child"])?;
-    for busy_directory in [&source, &checkout_cwd] {
-        let _busy = application
+    Ok(checkout_cwd)
+}
+
+/// Admitted work in either checkout refuses both merge and remove.
+async fn assert_admitted_work_refuses(fixture: &Fixture, checkout_cwd: &Path) -> TestResult {
+    for busy_directory in [fixture.source.as_path(), checkout_cwd] {
+        let _busy = fixture
+            .application
             .wake_slots
-            .reserve_for_workspace(&session, busy_directory)?;
+            .reserve_for_workspace(&fixture.session, busy_directory)?;
         for action in ["merge", "remove"] {
-            let result = response(
-                application.as_ref().clone(),
-                query.clone(),
-                decode(json!({"action":action,"directory":"../../checkout"}))?,
-            )
-            .await;
-            let outcome = result.map_err(|error| error.message().get().as_str().to_owned())?;
+            let outcome = fixture
+                .send("", json!({"action":action,"directory":"../../checkout"}))
+                .await?;
             let data = outcome.data().get();
             assert_eq!(*data.effect().get(), WorkspaceWorktreeEffectDto::NotStarted);
             let message = data.message().get().as_str();
@@ -147,23 +171,52 @@ async fn worktree_lifecycle_uses_saved_source_and_excludes_admitted_work_in_both
             );
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn worktree_lifecycle_uses_saved_source_and_excludes_admitted_work_in_both_checkouts(
+) -> TestResult {
+    let fixture = fixture()?;
+    assert!(response(
+        fixture.application.as_ref().clone(),
+        decode(json!({}))?,
+        decode(create_request())?
+    )
+    .await
+    .is_err());
+    for request in [
+        json!({"action":"create","destination":""}),
+        json!({"action":"create","destination":"../../repo"}),
+        json!({"action":"remove","directory":"../../missing"}),
+        json!({"action":"create","destination":"../../unused","setup_files":vec!["file";33]}),
+    ] {
+        let outcome = fixture.send("", request).await?;
+        assert_eq!(
+            *outcome.data().get().effect().get(),
+            WorkspaceWorktreeEffectDto::NotStarted
+        );
+        assert!(!outcome.data().get().message().get().as_str().is_empty());
+    }
+    assert_partial_create_may_have_changed(&fixture).await?;
+    let checkout_cwd = create_checkout(&fixture).await?;
+    assert_admitted_work_refuses(&fixture, &checkout_cwd).await?;
     for action in ["merge", "remove"] {
-        let outcome = response(
-            application.as_ref().clone(),
-            query.clone(),
-            decode(json!({"action":action,"directory":"../../checkout"}))?,
-        )
-        .await
-        .map_err(|error| format!("{action}: {}", error.message().get().as_str()))?;
+        let outcome = fixture
+            .send(
+                &format!("{action}: "),
+                json!({"action":action,"directory":"../../checkout"}),
+            )
+            .await?;
         assert_eq!(
             *outcome.data().get().effect().get(),
             WorkspaceWorktreeEffectDto::Completed
         );
     }
     assert_eq!(
-        std::fs::read_to_string(source.join("file.txt"))?,
+        std::fs::read_to_string(fixture.source.join("file.txt"))?,
         "committed child"
     );
-    assert!(!root.0.join("checkout").exists());
+    assert!(!fixture.root.0.join("checkout").exists());
     Ok(())
 }

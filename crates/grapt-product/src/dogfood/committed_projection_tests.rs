@@ -243,8 +243,72 @@ fn input_events_use_exact_committed_rows_and_refuse_foreign_or_corrupt_cursors(
     Ok(())
 }
 
+/// One model selection projects its committed identity, and repeating it is a
+/// no-op without a cursor.
+fn assert_model_selection_projects(
+    held: &mut Inbox,
+    authorities: &DeterministicAuthorities<'_>,
+    selected: &SessionId,
+    provider: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_session::selection::select_model_committed;
+    let model = serde_json::json!({"providerID":provider,"id":"model"});
+    let seq = select_model_committed(held.store_mut(), authorities, selected, &model, &mut [])?
+        .ok_or("selection cursor absent")?;
+    let value = serde_json::to_value(super::input_events::project(held, selected, seq)?)?;
+    let (id, time): (String, i64) = held.store().connection().query_row(
+        "SELECT id, created FROM event WHERE aggregate_id=?1 AND seq=?2",
+        (selected.as_str(), i64::try_from(seq)?),
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    assert_eq!(value["type"], "session.model.selected");
+    assert_eq!(value["id"], id);
+    assert_eq!(value["created"].as_f64(), Some(time as f64));
+    assert_eq!(value["data"]["model"], model);
+    assert_eq!(value["durable"]["seq"], seq);
+    assert_eq!(
+        select_model_committed(held.store_mut(), authorities, selected, &model, &mut [])?,
+        None
+    );
+    assert!(super::input_events::project(held, &session("ses_foreign"), seq).is_err());
+    Ok(())
+}
+
+/// A selection whose event insert fails leaves no publishable event behind.
+fn assert_failed_selection_persists_nothing(
+    held: &mut Inbox,
+    authorities: &DeterministicAuthorities<'_>,
+    selected: &SessionId,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _fault = commit_fault::CommitFault::install(
+        held.store_mut(),
+        rusqlite::hooks::Action::SQLITE_INSERT,
+        "event",
+        0,
+    )?;
+    let count = |held: &Inbox| {
+        held.store()
+            .connection()
+            .query_row("SELECT count(*) FROM event", [], |row| row.get::<_, i64>(0))
+    };
+    let before = count(held)?;
+    assert!(grapt_session::selection::select_model_committed(
+        held.store_mut(),
+        authorities,
+        selected,
+        &serde_json::json!({"providerID":"openai","id":"model"}),
+        &mut []
+    )
+    .is_err());
+    assert_eq!(
+        count(held)?,
+        before,
+        "failed selection persisted a publishable event"
+    );
+    Ok(())
+}
+
 #[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 fn selection_projection_uses_committed_identity_and_noop_has_no_cursor(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use grapt_session::selection::{select_agent_committed, select_model_committed};
@@ -263,38 +327,7 @@ fn selection_projection_uses_committed_identity_and_noop_has_no_cursor(
     )?)?;
     let mut held = inbox;
     for provider in ["openrouter", "openai", "openrouter"] {
-        let model = serde_json::json!({"providerID":provider,"id":"model"});
-        let seq = select_model_committed(
-            held.store_mut(),
-            &authorities,
-            &created.session,
-            &model,
-            &mut [],
-        )?
-        .ok_or("selection cursor absent")?;
-        let value =
-            serde_json::to_value(super::input_events::project(&held, &created.session, seq)?)?;
-        let (id, time): (String, i64) = held.store().connection().query_row(
-            "SELECT id, created FROM event WHERE aggregate_id=?1 AND seq=?2",
-            (created.session.as_str(), i64::try_from(seq)?),
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        assert_eq!(value["type"], "session.model.selected");
-        assert_eq!(value["id"], id);
-        assert_eq!(value["created"].as_f64(), Some(time as f64));
-        assert_eq!(value["data"]["model"], model);
-        assert_eq!(value["durable"]["seq"], seq);
-        assert_eq!(
-            select_model_committed(
-                held.store_mut(),
-                &authorities,
-                &created.session,
-                &model,
-                &mut []
-            )?,
-            None
-        );
-        assert!(super::input_events::project(&held, &session("ses_foreign"), seq).is_err());
+        assert_model_selection_projects(&mut held, &authorities, &created.session, provider)?;
     }
     let agent = grapt_types::AgentId::new("agt_selection").ok_or("agent identity")?;
     let seq = select_agent_committed(
@@ -326,32 +359,7 @@ fn selection_projection_uses_committed_identity_and_noop_has_no_cursor(
         &mut []
     )
     .is_err());
-    let _fault = commit_fault::CommitFault::install(
-        held.store_mut(),
-        rusqlite::hooks::Action::SQLITE_INSERT,
-        "event",
-        0,
-    )?;
-    let count = |held: &Inbox| {
-        held.store()
-            .connection()
-            .query_row("SELECT count(*) FROM event", [], |row| row.get::<_, i64>(0))
-    };
-    let before = count(&held)?;
-    assert!(select_model_committed(
-        held.store_mut(),
-        &authorities,
-        &created.session,
-        &serde_json::json!({"providerID":"openai","id":"model"}),
-        &mut []
-    )
-    .is_err());
-    assert_eq!(
-        count(&held)?,
-        before,
-        "failed selection persisted a publishable event"
-    );
-    Ok(())
+    assert_failed_selection_persists_nothing(&mut held, &authorities, &created.session)
 }
 
 #[test]

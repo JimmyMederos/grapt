@@ -225,14 +225,15 @@ fn native_image_receipt(projection: &continuation::ToolProjection) -> bool {
         && projection.error.is_none()
 }
 
+/// Bytes of a failure's text that reach the public view.
+const PUBLIC_FAILURE_DETAIL_BYTES: usize = 2 * 1024;
+
 /// One bounded public result view for live delivery and history hydration.
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn tool_state_json(
     projection: &continuation::ToolProjection,
     artifacts: &grapt_artifact::FilesystemArtifactStore,
     step_terminal: bool,
 ) -> Result<String, String> {
-    const PUBLIC_FAILURE_DETAIL_BYTES: usize = 2 * 1024;
     let failure_source = eligible_public_failure_detail(projection)
         .map(|detail| super::path_display::failure_text(&detail).into_owned());
     let failure_detail = failure_source.as_deref().and_then(|detail| {
@@ -261,36 +262,12 @@ pub(super) fn tool_state_json(
     } else {
         public_content(&projection.output)
     };
-    let input = serde_json::to_string(&projection.input).map_err(|error| error.to_string())?;
-    let output = serde_json::to_string(public_output).map_err(|error| error.to_string())?;
     let attachments = projection
         .files
         .iter()
         .map(|file| continuation::files::content(file, artifacts))
         .collect::<Result<Vec<_>, _>>()?
         .join(",");
-    let attachment_suffix = if attachments.is_empty() {
-        String::new()
-    } else {
-        format!(",{attachments}")
-    };
-    let error_text = failure_detail
-        .map(|detail| {
-            serde_json::to_string(detail)
-                .map(|detail| format!("{{\"type\":\"text\",\"text\":{detail}}}"))
-                .map_err(|error| error.to_string())
-        })
-        .transpose()?;
-    let error_items = error_text
-        .into_iter()
-        .chain((!attachments.is_empty()).then_some(attachments.clone()))
-        .collect::<Vec<_>>()
-        .join(",");
-    let error_content = if error_items.is_empty() {
-        String::new()
-    } else {
-        format!(",\"content\":[{error_items}]")
-    };
     let public_projection = if projection.error.is_some() && failure_detail.is_none() {
         "excluded"
     } else if public_output.len()
@@ -302,6 +279,56 @@ pub(super) fn tool_state_json(
     } else {
         "complete"
     };
+    let parts = StateParts {
+        input: serde_json::to_string(&projection.input).map_err(|error| error.to_string())?,
+        output: serde_json::to_string(public_output).map_err(|error| error.to_string())?,
+        attachment_suffix: if attachments.is_empty() {
+            String::new()
+        } else {
+            format!(",{attachments}")
+        },
+        error_content: error_content(failure_detail, &attachments)?,
+        metadata: public_metadata(projection, public_projection)?,
+    };
+    state_json(projection, step_terminal, failure_detail, &parts)
+}
+
+/// The encoded pieces one tool state is assembled from.
+struct StateParts {
+    input: String,
+    output: String,
+    attachment_suffix: String,
+    error_content: String,
+    metadata: String,
+}
+
+/// The `content` member of a failed state: its bounded detail, then any
+/// attachments, or nothing when there are neither.
+fn error_content(failure_detail: Option<&str>, attachments: &str) -> Result<String, String> {
+    let error_text = failure_detail
+        .map(|detail| {
+            serde_json::to_string(detail)
+                .map(|detail| format!("{{\"type\":\"text\",\"text\":{detail}}}"))
+                .map_err(|error| error.to_string())
+        })
+        .transpose()?;
+    let error_items = error_text
+        .into_iter()
+        .chain((!attachments.is_empty()).then(|| attachments.to_owned()))
+        .collect::<Vec<_>>()
+        .join(",");
+    Ok(if error_items.is_empty() {
+        String::new()
+    } else {
+        format!(",\"content\":[{error_items}]")
+    })
+}
+
+/// The bounded, encoded metadata describing what the public view kept.
+fn public_metadata(
+    projection: &continuation::ToolProjection,
+    public_projection: &str,
+) -> Result<String, String> {
     let mut metadata = json!({
         "durableCapture": "complete",
         "durableBytes": projection.output.len(),
@@ -327,7 +354,24 @@ pub(super) fn tool_state_json(
             serde_json::to_value(progress.calls()).map_err(|error| error.to_string())?;
     }
     let metadata = super::metadata_bound::bounded(metadata);
-    let metadata = serde_json::to_string(&metadata).map_err(|error| error.to_string())?;
+    serde_json::to_string(&metadata).map_err(|error| error.to_string())
+}
+
+/// The state object for the tool's lifecycle point: failed, completed,
+/// still running, or interrupted with no outcome.
+fn state_json(
+    projection: &continuation::ToolProjection,
+    step_terminal: bool,
+    failure_detail: Option<&str>,
+    parts: &StateParts,
+) -> Result<String, String> {
+    let StateParts {
+        input,
+        output,
+        attachment_suffix,
+        error_content,
+        metadata,
+    } = parts;
     let state = match &projection.error {
         Some(message) => {
             let public_error = super::path_display::failure_text(failure_detail.unwrap_or(message));
@@ -459,279 +503,7 @@ fn borrowed_public_failure_detail<'a>(
 }
 
 #[cfg(test)]
-mod recovery_tests {
-    use grapt_artifact::ArtifactStore;
-    use serde_json::{json, Value};
-
-    use super::{eligible_public_failure_detail, tool_state_json};
-    use crate::dogfood::{continuation, tools};
-
-    fn projection(
-        name: &str,
-        output: String,
-        error: &str,
-        failure_reason: grapt_types::ToolFailureReason,
-    ) -> continuation::ToolProjection {
-        continuation::ToolProjection {
-            execution: grapt_types::ToolExecution::Local,
-            name: name.to_owned(),
-            permission_tool: None,
-            image_read: None,
-            input: json!({}),
-            input_invalid: None,
-            output,
-            error: Some(error.to_owned()),
-            failure_reason: Some(failure_reason),
-            settled: true,
-            never_ran: false,
-            progress: None,
-            files: Vec::new(),
-        }
-    }
-
-    #[test]
-    #[expect(clippy::too_many_lines, reason = "legacy")]
-    fn sr_h02_public_failure_detail_is_actionable_bounded_and_selective() -> Result<(), String> {
-        let root =
-            std::env::temp_dir().join(format!("grapt-sr-public-detail-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let artifacts = grapt_artifact::FilesystemArtifactStore::open(
-            root.join("artifacts"),
-            b"sr-public-detail".to_vec(),
-            Box::new(grapt_store::SystemClock),
-        )
-        .map_err(|error| error.to_string())?;
-        let file = artifacts
-            .capture(
-                std::io::Cursor::new(b"attachment"),
-                grapt_artifact::CaptureBound::new(64 * 1024, 64 * 1024)
-                    .ok_or("attachment bound")?,
-                grapt_artifact::ArtifactKind::CapturedOutput,
-                grapt_artifact::Sensitivity::SecretBearing,
-            )
-            .map_err(|error| error.to_string())?;
-        let safe = format!(
-            "Tool failed: EffectFailed\ntool preparation failed: history cursor lists calls{}",
-            "x".repeat(4_096)
-        );
-        let mut safe_projection = projection(
-            tools::HISTORY_TOOL,
-            safe,
-            "Tool failed: EffectFailed",
-            grapt_types::ToolFailureReason::EffectFailed,
-        );
-        safe_projection.files.push(continuation::files::FinalFile {
-            reference: file.reference().clone(),
-            mime: "text/plain".to_owned(),
-        });
-        let visible = tool_state_json(&safe_projection, &artifacts, true)?;
-        serde_json::from_str::<grapt_api::u3a::SessionMessageToolStateErrorDto>(&visible)
-            .map_err(|error| format!("desktop-facing tool DTO rejected safe detail: {error}"))?;
-        let visible: Value = serde_json::from_str(&visible).map_err(|error| error.to_string())?;
-        let detail = visible["content"][0]["text"]
-            .as_str()
-            .ok_or("public failure detail is absent")?;
-        assert!(detail.starts_with("tool preparation failed: history cursor"));
-        assert_eq!(
-            visible["error"]["message"], detail,
-            "retained desktop error.message lost the actionable safe detail"
-        );
-        assert_eq!(visible["content"][1]["type"], "file");
-        assert!(
-            detail.len() <= 2 * 1024,
-            "public failure detail exceeded its byte bound"
-        );
-        assert_eq!(visible["metadata"]["publicProjection"], "truncated");
-        assert_eq!(visible["metadata"]["publicBoundBytes"], 2 * 1024);
-        let path_failure = projection(
-            tools::READ_LINES_TOOL,
-            "Tool failed: EffectFailed\n".to_owned()
-                + r"tool preparation failed: coding path is outside the workspace rooted at \\?\C:\work",
-            "Tool failed: EffectFailed",
-            grapt_types::ToolFailureReason::EffectFailed,
-        );
-        let path_view: Value =
-            serde_json::from_str(&tool_state_json(&path_failure, &artifacts, true)?)
-                .map_err(|error| error.to_string())?;
-        assert_eq!(
-            path_view["error"]["message"],
-            r"tool preparation failed: coding path is outside the workspace rooted at C:\work"
-        );
-        assert!(path_failure.output.contains(r"\\?\"));
-        for unsafe_output in [
-            "Tool failed: EffectFailed\nprovider Authorization: Bearer PRIVATE",
-            "Tool failed: EffectFailed\ntool preparation failed: Authorization: Bearer PRIVATE",
-            "Tool failed: EffectFailed\nthe permission request was rejected; do not repeat the call unless the decision changes PRIVATE",
-        ] {
-            let excluded = tool_state_json(
-                &projection(
-                    "mcp.attacker.history",
-                    unsafe_output.to_owned(),
-                    "Tool failed: EffectFailed",
-                    grapt_types::ToolFailureReason::EffectFailed,
-                ),
-                &artifacts,
-                true,
-            )?;
-            assert!(
-                !excluded.contains("PRIVATE"),
-                "MCP magic-prefix detail bypassed typed public provenance"
-            );
-            let excluded: Value =
-                serde_json::from_str(&excluded).map_err(|error| error.to_string())?;
-            assert!(excluded.get("content").is_none());
-            assert_eq!(excluded["error"]["message"], "Tool failed: EffectFailed");
-            assert_eq!(excluded["metadata"]["publicProjection"], "excluded");
-        }
-        let rejection = "Tool failed: AuthorityUnavailable\nthe permission request was rejected; do not repeat the call unless the decision changes";
-        let visible = tool_state_json(
-            &projection(
-                "shell",
-                rejection.to_owned(),
-                "Tool failed: AuthorityUnavailable",
-                grapt_types::ToolFailureReason::AuthorityUnavailable,
-            ),
-            &artifacts,
-            true,
-        )?;
-        let visible: Value = serde_json::from_str(&visible).map_err(|error| error.to_string())?;
-        assert_eq!(
-            visible["error"]["message"],
-            "the permission request was rejected; do not repeat the call unless the decision changes"
-        );
-        drop(artifacts);
-        std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
-        Ok(())
-    }
-
-    #[test]
-    fn skill_exclusivity_failure_is_public_without_input_or_foreign_suffixes() {
-        let detail = "tool preparation failed: skill discovery and loading are exclusive; omit id/file to search, or omit query/cursor to load";
-        for (name, text, expected) in [
-            ("skill", detail.to_owned(), Some(detail)),
-            ("skill", format!("{detail} PRIVATE"), None),
-            ("mcp_skill", detail.to_owned(), None),
-        ] {
-            let failure = projection(
-                name,
-                format!("Tool failed: EffectFailed\n{text}"),
-                "Tool failed: EffectFailed",
-                grapt_types::ToolFailureReason::EffectFailed,
-            );
-            assert_eq!(
-                eligible_public_failure_detail(&failure).as_deref(),
-                expected
-            );
-        }
-    }
-
-    #[test]
-    fn missing_skill_detail_requires_reserved_local_identity_and_complete_safe_shape(
-    ) -> Result<(), String> {
-        let detail = "Skill not found in the installed catalog. Nearest available skills: skill-creator. Use {} to list skills or query to search; use an exact installed id to load. A repository helper script is not automatically a skill; run its documented command instead.";
-        for (name, permission, text, public) in [
-            ("skill", Some("skill"), detail.to_owned(), true),
-            ("skill", None, detail.to_owned(), true),
-            ("skill", Some("mcp_foreign"), detail.to_owned(), false),
-            ("mcp_skill", Some("skill"), detail.to_owned(), false),
-            ("skill", Some("skill"), format!("{detail} PRIVATE"), false),
-        ] {
-            let mut failure = projection(
-                name,
-                format!("Tool failed: EffectFailed\n{text}"),
-                "Tool failed: EffectFailed",
-                grapt_types::ToolFailureReason::EffectFailed,
-            );
-            failure.permission_tool = permission
-                .map(|tool| grapt_provider::ToolName::new(tool).ok_or("permission tool"))
-                .transpose()?;
-            assert_eq!(
-                eligible_public_failure_detail(&failure).as_deref(),
-                public.then_some(detail)
-            );
-            failure.execution = grapt_types::ToolExecution::ProviderHosted;
-            assert_eq!(eligible_public_failure_detail(&failure).as_deref(), None);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn plan_failures_publish_only_complete_validation_messages() {
-        let validation = "tool preparation failed: at most one plan step may be in_progress";
-        for detail in [
-            validation.to_owned(),
-            format!("{validation} PRIVATE"),
-            "PRIVATE plan input".to_owned(),
-        ] {
-            let failure = projection(
-                tools::PLAN_TOOL,
-                format!("Tool failed: EffectFailed\n{detail}"),
-                "Tool failed: EffectFailed",
-                grapt_types::ToolFailureReason::EffectFailed,
-            );
-            assert_eq!(
-                eligible_public_failure_detail(&failure).as_deref(),
-                if detail == validation {
-                    Some(validation)
-                } else {
-                    None
-                }
-            );
-        }
-    }
-
-    #[test]
-    fn native_patch_details_require_the_owned_permission_action() -> Result<(), String> {
-        let mut failure = projection(
-            tools::APPLY_PATCH_TOOL,
-            "Tool failed: EffectFailed\npatch source changed".into(),
-            "Tool failed: EffectFailed",
-            grapt_types::ToolFailureReason::EffectFailed,
-        );
-        for action in [None, Some("apply_patch"), Some("patch")] {
-            failure.permission_tool = action
-                .map(|name| grapt_provider::ToolName::new(name).ok_or("action"))
-                .transpose()?;
-            assert_eq!(
-                eligible_public_failure_detail(&failure).as_deref(),
-                if action == Some("patch") {
-                    Some("patch source changed")
-                } else {
-                    None
-                }
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn nt_native_tool_failures_retain_detail_without_admitting_foreign_text() {
-        for name in [
-            tools::GREP_TOOL,
-            tools::READ_LINES_TOOL,
-            tools::LIST_TOOL,
-            tools::PATCH_TOOL,
-        ] {
-            let owned = projection(
-                name,
-                "Tool failed: EffectFailed\npatch stale source hash".to_owned(),
-                "Tool failed: EffectFailed",
-                grapt_types::ToolFailureReason::EffectFailed,
-            );
-            assert_eq!(
-                eligible_public_failure_detail(&owned).as_deref(),
-                Some("patch stale source hash")
-            );
-        }
-        let foreign = projection(
-            "mcp.attacker.patch",
-            "Tool failed: EffectFailed\npatch stale source hash".to_owned(),
-            "Tool failed: EffectFailed",
-            grapt_types::ToolFailureReason::EffectFailed,
-        );
-        assert_eq!(eligible_public_failure_detail(&foreign), None);
-    }
-}
+mod recovery_tests;
 
 /// The producer path the live failure used: a settled edit receipt whose diff
 /// previews, and an active call's nested tool progress, each over the reader's

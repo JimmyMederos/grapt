@@ -378,8 +378,110 @@ fn event_json(frame: &[u8]) -> Result<Value, String> {
         .map_err(|error| format!("event owner returned invalid JSON: {error}"))
 }
 
+/// The host's read-only inventory answers.
+impl ProductPluginHost {
+    fn agent_get(application: &super::ServerApplication, payload: &Value) -> Result<Value, String> {
+        let id = payload
+            .get("agentID")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "agent.get requires agentID".to_owned())?;
+        let agent = super::super::selection::agent_inventory(
+            &application.catalog_snapshot(),
+            application.plugins.service_root(),
+            Path::new(&application.catalog_snapshot().directory),
+        )?
+        .as_array()
+        .and_then(|agents| agents.iter().find(|agent| agent["id"] == id))
+        .cloned()
+        .ok_or_else(|| format!("Agent not found: {id}"))?;
+        Ok(Self::located(application, agent))
+    }
+
+    fn provider_get(
+        application: &super::ServerApplication,
+        payload: &Value,
+    ) -> Result<Value, String> {
+        let id = payload
+            .get("providerID")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "catalog.provider.get requires providerID".to_owned())?;
+        let provider = super::model_inventory::providers(&application.catalog_snapshot())
+            .as_array()
+            .and_then(|providers| providers.iter().find(|provider| provider["id"] == id))
+            .cloned()
+            .ok_or_else(|| format!("Provider not found: {id}"))?;
+        Ok(Self::located(application, provider))
+    }
+
+    fn catalog_list(
+        &self,
+        application: &super::ServerApplication,
+        kind: super::catalogs::Kind,
+    ) -> Result<Value, String> {
+        self.handle
+            .block_on(super::catalogs::response::<Value>(
+                Arc::clone(&application.catalog_snapshot()),
+                Self::query()?,
+                kind,
+            ))
+            .map_err(|error| format!("{error:?}"))
+    }
+
+    fn integration_list(&self, application: &super::ServerApplication) -> Result<Value, String> {
+        let query = Self::query()?;
+        self.handle
+            .block_on(crate::dogfood::integration_catalog::response(
+                &application.catalog_snapshot(),
+                &query,
+            ))
+            .map_err(|error| format!("{error:?}"))
+    }
+
+    fn integration_get(
+        &self,
+        application: &super::ServerApplication,
+        payload: &Value,
+    ) -> Result<Value, String> {
+        let response = self.integration_list(application)?;
+        let id = payload
+            .get("integrationID")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "integration.get requires integrationID".to_owned())?;
+        let integration = response["data"]
+            .as_array()
+            .and_then(|items| items.iter().find(|item| item["id"] == id))
+            .cloned();
+        Ok(Self::located(
+            application,
+            integration.unwrap_or(Value::Null),
+        ))
+    }
+
+    fn plugin_list(application: &super::ServerApplication) -> Value {
+        Self::located(
+            application,
+            Value::Array(
+                application
+                    .plugins
+                    .active()
+                    .into_iter()
+                    .map(|plugin| {
+                        json!({
+                            "id":plugin.id,
+                            "exportedID":plugin.id,
+                            "declaredTarget":plugin.target,
+                            "origin":plugin.origin,
+                            "source":plugin.source,
+                            "status":plugin.status,
+                        })
+                    })
+                    .collect(),
+            ),
+        )
+    }
+}
+
 impl PluginHost for ProductPluginHost {
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn call(
         &self,
         context: &PluginHostContext,
@@ -400,38 +502,12 @@ impl PluginHost for ProductPluginHost {
                     Path::new(&application.catalog_snapshot().directory),
                 )?,
             )),
-            HostOperation::AgentGet => {
-                let id = payload
-                    .get("agentID")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "agent.get requires agentID".to_owned())?;
-                let agent = super::super::selection::agent_inventory(
-                    &application.catalog_snapshot(),
-                    application.plugins.service_root(),
-                    Path::new(&application.catalog_snapshot().directory),
-                )?
-                .as_array()
-                .and_then(|agents| agents.iter().find(|agent| agent["id"] == id))
-                .cloned()
-                .ok_or_else(|| format!("Agent not found: {id}"))?;
-                Ok(Self::located(&application, agent))
-            }
+            HostOperation::AgentGet => Self::agent_get(&application, &payload),
             HostOperation::CatalogProviderList => Ok(Self::located(
                 &application,
                 super::model_inventory::providers(&application.catalog_snapshot()),
             )),
-            HostOperation::CatalogProviderGet => {
-                let id = payload
-                    .get("providerID")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "catalog.provider.get requires providerID".to_owned())?;
-                let provider = super::model_inventory::providers(&application.catalog_snapshot())
-                    .as_array()
-                    .and_then(|providers| providers.iter().find(|provider| provider["id"] == id))
-                    .cloned()
-                    .ok_or_else(|| format!("Provider not found: {id}"))?;
-                Ok(Self::located(&application, provider))
-            }
+            HostOperation::CatalogProviderGet => Self::provider_get(&application, &payload),
             HostOperation::CatalogModelList => Ok(Self::located(
                 &application,
                 super::model_inventory::models(&application.catalog_snapshot()),
@@ -440,47 +516,17 @@ impl PluginHost for ProductPluginHost {
                 &application,
                 super::model_inventory::default_model(&application.catalog_snapshot()),
             )),
-            HostOperation::CommandList
-            | HostOperation::SkillList
-            | HostOperation::ReferenceList => {
-                let kind = match operation {
-                    HostOperation::CommandList => super::catalogs::Kind::Commands,
-                    HostOperation::SkillList => super::catalogs::Kind::Skills,
-                    _ => super::catalogs::Kind::References,
-                };
-                self.handle
-                    .block_on(super::catalogs::response::<Value>(
-                        Arc::clone(&application.catalog_snapshot()),
-                        Self::query()?,
-                        kind,
-                    ))
-                    .map_err(|error| format!("{error:?}"))
+            HostOperation::CommandList => {
+                self.catalog_list(&application, super::catalogs::Kind::Commands)
             }
-            HostOperation::IntegrationList | HostOperation::IntegrationGet => {
-                let query = Self::query()?;
-                let response = self
-                    .handle
-                    .block_on(crate::dogfood::integration_catalog::response(
-                        &application.catalog_snapshot(),
-                        &query,
-                    ))
-                    .map_err(|error| format!("{error:?}"))?;
-                if operation == HostOperation::IntegrationList {
-                    return Ok(response);
-                }
-                let id = payload
-                    .get("integrationID")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "integration.get requires integrationID".to_owned())?;
-                let integration = response["data"]
-                    .as_array()
-                    .and_then(|items| items.iter().find(|item| item["id"] == id))
-                    .cloned();
-                Ok(Self::located(
-                    &application,
-                    integration.unwrap_or(Value::Null),
-                ))
+            HostOperation::SkillList => {
+                self.catalog_list(&application, super::catalogs::Kind::Skills)
             }
+            HostOperation::ReferenceList => {
+                self.catalog_list(&application, super::catalogs::Kind::References)
+            }
+            HostOperation::IntegrationList => self.integration_list(&application),
+            HostOperation::IntegrationGet => self.integration_get(&application, &payload),
             HostOperation::IntegrationConnectKey
             | HostOperation::IntegrationConnectionActive
             | HostOperation::IntegrationConnectionResolve => {
@@ -507,26 +553,7 @@ impl PluginHost for ProductPluginHost {
             | HostOperation::WebsearchReload => {
                 self.websearch(operation, &application, &authorized, &payload)
             }
-            HostOperation::PluginList => Ok(Self::located(
-                &application,
-                Value::Array(
-                    application
-                        .plugins
-                        .active()
-                        .into_iter()
-                        .map(|plugin| {
-                            json!({
-                                "id":plugin.id,
-                                "exportedID":plugin.id,
-                                "declaredTarget":plugin.target,
-                                "origin":plugin.origin,
-                                "source":plugin.source,
-                                "status":plugin.status,
-                            })
-                        })
-                        .collect(),
-                ),
-            )),
+            HostOperation::PluginList => Ok(Self::plugin_list(&application)),
             HostOperation::AgentReload
             | HostOperation::CatalogReload
             | HostOperation::CommandReload

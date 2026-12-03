@@ -125,57 +125,55 @@ async fn bind(
     Ok(())
 }
 
-#[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-async fn authenticated_config_binding_survives_restart_without_cross_seat_inheritance() -> TestResult
-{
-    let root = Root::new()?;
-    let (app, driver) = root.open()?;
-    let alice = session(&root, &app, "alice")?;
-    let bob = session(&root, &app, "bob")?;
-    let path = root.config("private/alice.json", &alice, "alice")?;
-    bind(&app, &alice, &path, true).await?;
-    let prior = binding(&app, &alice)?.ok_or("binding")?;
-    let published = sources(
+/// `session`'s catalog sources for the fixture's service and project.
+fn project_sources(
+    app: &ServerApplication,
+    root: &Root,
+    session: &SessionId,
+) -> Result<CatalogSources, String> {
+    sources(
         &app.inbox_gateway(),
-        &alice,
+        session,
         &root.0.join("service"),
         &root.0.join("project"),
-    )?;
-    assert_eq!(
-        published.documents.last().ok_or("document")?.source,
-        path.to_string_lossy()
-    );
-    let bob_sources = sources(
+    )
+}
+
+/// `session`'s declaration namespace for the fixture's project directory.
+fn project_key(app: &ServerApplication, root: &Root, session: &SessionId) -> TestResult<String> {
+    Ok(registry_key(
         &app.inbox_gateway(),
-        &bob,
-        &root.0.join("service"),
-        &root.0.join("project"),
-    )?;
-    assert!(!bob_sources.document_paths.contains(&path));
-    assert_ne!(
-        registry_key(&app.inbox_gateway(), &alice, "same-directory")?,
-        registry_key(&app.inbox_gateway(), &bob, "same-directory")?
-    );
-    // A mismatched selected file cannot revoke or replace the old binding.
-    let wrong = root.config("private/wrong.json", &bob, "alice")?;
+        session,
+        root.0.join("project").to_str().ok_or("path")?,
+    )?)
+}
+
+/// A mismatched selected file cannot revoke or replace the old binding.
+async fn assert_failed_binds_keep_custody(
+    root: &Root,
+    app: &Arc<ServerApplication>,
+    alice: &SessionId,
+    bob: &SessionId,
+    prior: &Selection,
+) -> TestResult {
+    let wrong = root.config("private/wrong.json", bob, "alice")?;
     let prior_capability = app
         .session_capabilities
         .lock()
         .map_err(|_| "custody")?
         .values
-        .get(&alice)
+        .get(alice)
         .cloned()
         .ok_or("prior capability")?;
-    bind(&app, &alice, &wrong, false).await?;
-    let wrong_agent = root.config("private/wrong-agent.json", &alice, "bob")?;
-    bind(&app, &alice, &wrong_agent, false).await?;
-    let wrong_project = root.config("private/wrong-project.json", &alice, "alice")?;
+    bind(app, alice, &wrong, false).await?;
+    let wrong_agent = root.config("private/wrong-agent.json", alice, "bob")?;
+    bind(app, alice, &wrong_agent, false).await?;
+    let wrong_project = root.config("private/wrong-project.json", alice, "alice")?;
     let mut wrong_project_json: Value = serde_json::from_slice(&std::fs::read(&wrong_project)?)?;
     wrong_project_json["mcp"]["stateengine"]["environment"]["STATEENGINE_PROJECT_ID"] =
         json!("foreign");
     std::fs::write(&wrong_project, serde_json::to_vec(&wrong_project_json)?)?;
-    bind(&app, &alice, &wrong_project, false).await?;
+    bind(app, alice, &wrong_project, false).await?;
     assert!(
         Arc::ptr_eq(
             &prior_capability,
@@ -183,28 +181,31 @@ async fn authenticated_config_binding_survives_restart_without_cross_seat_inheri
                 .lock()
                 .map_err(|_| "custody")?
                 .values
-                .get(&alice)
+                .get(alice)
                 .ok_or("retained capability")?
         ),
         "failed config bind revoked private custody"
     );
-    assert_eq!(binding(&app, &alice)?, Some(prior.clone()));
-    let prior_registry_key = registry_key(
-        &app.inbox_gateway(),
-        &alice,
-        root.0.join("project").to_str().ok_or("path")?,
-    )?;
-    let replacement = root.config("private/replacement.json", &alice, "alice")?;
-    bind(&app, &alice, &replacement, true).await?;
-    let replaced = binding(&app, &alice)?.ok_or("replacement")?;
+    assert_eq!(binding(app, alice)?, Some(prior.clone()));
+    Ok(())
+}
+
+/// A rebind is audited and moves the session to a new declaration namespace
+/// that the old route cannot use. Returns the replacement binding and file.
+async fn rebind_to_new_namespace(
+    root: &Root,
+    app: &Arc<ServerApplication>,
+    alice: &SessionId,
+    prior: &Selection,
+) -> TestResult<(Selection, PathBuf)> {
+    let prior_registry_key = project_key(app, root, alice)?;
+    let replacement = root.config("private/replacement.json", alice, "alice")?;
+    bind(app, alice, &replacement, true).await?;
+    let replaced = binding(app, alice)?.ok_or("replacement")?;
     assert!(replaced.sequence > prior.sequence, "rebind was not audited");
     assert_ne!(
         prior_registry_key,
-        registry_key(
-            &app.inbox_gateway(),
-            &alice,
-            root.0.join("project").to_str().ok_or("path")?
-        )?,
+        project_key(app, root, alice)?,
         "rebound transport shares an old declaration namespace"
     );
     let (owner, key) = (alice.clone(), prior_registry_key.clone());
@@ -213,18 +214,25 @@ async fn authenticated_config_binding_survives_restart_without_cross_seat_inheri
             .is_err(),
         "old route received replacement capability custody"
     );
-    let current_key = registry_key(
-        &app.inbox_gateway(),
-        &alice,
-        root.0.join("project").to_str().ok_or("path")?,
-    )?;
+    let current_key = project_key(app, root, alice)?;
     let owner = alice.clone();
     app.on_writer(move |inbox| validate_registry_key_on(inbox, &owner, &current_key))??;
+    Ok((replaced, replacement))
+}
+
+/// Asynchronous work bound to the old sequence never publishes; work bound to
+/// the current one does.
+async fn assert_only_current_binding_publishes(
+    app: &ServerApplication,
+    alice: &SessionId,
+    prior: &Selection,
+    replaced: &Selection,
+) -> TestResult {
     let stale_published = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stale = Arc::clone(&stale_published);
     assert!(publish_current(
         &app.inbox_gateway(),
-        &alice,
+        alice,
         Some(prior.sequence),
         move || { stale.store(true, Ordering::SeqCst) }
     )
@@ -238,40 +246,56 @@ async fn authenticated_config_binding_survives_restart_without_cross_seat_inheri
     let current = Arc::clone(&current_published);
     publish_current(
         &app.inbox_gateway(),
-        &alice,
+        alice,
         Some(replaced.sequence),
         move || current.store(true, Ordering::SeqCst),
     )
     .await?;
     assert!(current_published.load(Ordering::SeqCst));
+    Ok(())
+}
+
+#[tokio::test]
+async fn authenticated_config_binding_survives_restart_without_cross_seat_inheritance() -> TestResult
+{
+    let root = Root::new()?;
+    let (app, driver) = root.open()?;
+    let alice = session(&root, &app, "alice")?;
+    let bob = session(&root, &app, "bob")?;
+    let path = root.config("private/alice.json", &alice, "alice")?;
+    bind(&app, &alice, &path, true).await?;
+    let prior = binding(&app, &alice)?.ok_or("binding")?;
+    let published = project_sources(&app, &root, &alice)?;
+    assert_eq!(
+        published.documents.last().ok_or("document")?.source,
+        path.to_string_lossy()
+    );
+    let bob_sources = project_sources(&app, &root, &bob)?;
+    assert!(!bob_sources.document_paths.contains(&path));
+    assert_ne!(
+        registry_key(&app.inbox_gateway(), &alice, "same-directory")?,
+        registry_key(&app.inbox_gateway(), &bob, "same-directory")?
+    );
+    assert_failed_binds_keep_custody(&root, &app, &alice, &bob, &prior).await?;
+    let (replaced, replacement) = rebind_to_new_namespace(&root, &app, &alice, &prior).await?;
+    assert_only_current_binding_publishes(&app, &alice, &prior, &replaced).await?;
     drop(driver);
     drop(app);
     let (app, _driver) = root.open()?;
     assert_eq!(binding(&app, &alice)?, Some(replaced));
     assert!(binding(&app, &bob)?.is_none());
     assert_eq!(
-        sources(
-            &app.inbox_gateway(),
-            &alice,
-            &root.0.join("service"),
-            &root.0.join("project")
-        )?
-        .documents
-        .last()
-        .ok_or("reopened document")?
-        .source,
+        project_sources(&app, &root, &alice)?
+            .documents
+            .last()
+            .ok_or("reopened document")?
+            .source,
         replacement.to_string_lossy()
     );
     // An atomic replacement is reread, and invalid content never falls back.
     root.config("private/replacement.json", &bob, "bob")?;
     assert!(
-        sources(
-            &app.inbox_gateway(),
-            &alice,
-            &root.0.join("service"),
-            &root.0.join("project")
-        )
-        .is_err(),
+        project_sources(&app, &root, &alice).is_err(),
         "mismatched atomically replaced configuration fell back"
     );
     Ok(())
@@ -371,12 +395,120 @@ async fn mcp_inspection_uses_the_selected_session_and_refuses_stale_or_mismatche
     Ok(())
 }
 
+/// Poll the cwd form list until the global startup form appears, then
+/// answer it.
+async fn answer_startup_form(app: &Arc<ServerApplication>, query: &str, cwd: &str) -> TestResult {
+    use grapt_api::u3a::{FormListResponseDto, FormReplyRequestDto};
+    for _ in 0..100 {
+        let forms: FormListResponseDto = ingress::page(
+            &ingress::call(app, "GET", &format!("/api/form/request?{query}"), "").await?,
+        )?;
+        assert_eq!(forms.location().get().directory().get().as_str(), cwd);
+        if let Some(form) = forms
+            .data()
+            .get()
+            .as_slice()
+            .iter()
+            .find(|form| form.session_id().get().as_str() == "global")
+        {
+            let info = serde_json::to_value(form)?;
+            assert_eq!(info["metadata"]["message"], "Alice startup");
+            assert_eq!(info["metadata"]["startup"], true);
+            let id = form.id().get().as_inner();
+            let request: FormReplyRequestDto =
+                serde_json::from_value(json!({"answer":{"name":"Alice"}}))?;
+            let reply = ingress::call(
+                app,
+                "POST",
+                &format!("/api/session/global/form/{id}/reply?{query}"),
+                &serde_json::to_string(&request)?,
+            )
+            .await?;
+            assert!(
+                reply.starts_with(b"HTTP/1.1 204"),
+                "{}",
+                String::from_utf8_lossy(&reply)
+            );
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    Err("startup form was not available through the cwd API".into())
+}
+
+/// `owner` sees only its own prompt and resource, both at `cwd`.
+async fn assert_owner_catalog(
+    app: &Arc<ServerApplication>,
+    owner: &SessionId,
+    commands: &grapt_api::u3a::CommandInspectionResponseDto,
+    label: &str,
+    cwd: &str,
+) -> TestResult {
+    let prompts: Vec<_> = commands
+        .data()
+        .get()
+        .as_slice()
+        .iter()
+        .filter_map(|row| row.mcp().as_present())
+        .map(|binding| binding.name().get().as_str())
+        .collect();
+    assert_eq!(prompts, [format!("{label}_prompt")]);
+    assert_eq!(commands.location().get().directory().get().as_str(), cwd);
+    let resources: grapt_api::u3a::McpResourcesResponseDto = ingress::page(
+        &ingress::call(
+            app,
+            "GET",
+            &format!("/api/mcp/resource?session={owner}"),
+            "",
+        )
+        .await?,
+    )?;
+    let names: Vec<_> = resources
+        .data()
+        .get()
+        .resources()
+        .get()
+        .as_slice()
+        .iter()
+        .map(|row| row.name().get().as_str())
+        .collect();
+    assert_eq!(names, [format!("{label}_resource")]);
+    assert_eq!(resources.location().get().directory().get().as_str(), cwd);
+    Ok(())
+}
+
+/// The scopes of the catalog-change notifications a cancelled subscription
+/// still holds.
+fn catalog_refresh_scopes(
+    refresh: &grapt_api::DogfoodEventSubscription,
+) -> TestResult<Vec<String>> {
+    let mut scopes = Vec::new();
+    for _ in 0..16 {
+        let Some(frame) = refresh.next_frame()? else {
+            break;
+        };
+        let text = std::str::from_utf8(&frame)?;
+        let data = text
+            .lines()
+            .find_map(|line| line.strip_prefix("data:"))
+            .ok_or("SSE data")?;
+        let event: Value = serde_json::from_str(data.trim())?;
+        if event["type"] == "mcp.catalog.changed" {
+            scopes.push(
+                event["data"]["scope"]
+                    .as_str()
+                    .ok_or("refresh scope")?
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(scopes)
+}
+
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn scoped_content_keeps_startup_directory_and_refresh_namespace_distinct() -> TestResult {
     use grapt_api::u3a::{
-        CommandInspectionResponseDto, FormListResponseDto, FormReplyRequestDto,
-        McpContentRequestDto, McpContentResponseDto, McpResourcesResponseDto,
+        CommandInspectionResponseDto, McpContentRequestDto, McpContentResponseDto,
     };
     let root = Root::new()?;
     let (app, _driver) = root.open()?;
@@ -399,45 +531,10 @@ async fn scoped_content_keeps_startup_directory_and_refresh_namespace_distinct()
         .finish();
     let (host, recipient) = ingress::approver(&app, &query).await?;
     let discover_path = format!("/api/command/inspect?session={alice}");
-    let answer = async {
-        for _ in 0..100 {
-            let forms: FormListResponseDto = ingress::page(
-                &ingress::call(&app, "GET", &format!("/api/form/request?{query}"), "").await?,
-            )?;
-            assert_eq!(forms.location().get().directory().get().as_str(), cwd);
-            if let Some(form) = forms
-                .data()
-                .get()
-                .as_slice()
-                .iter()
-                .find(|form| form.session_id().get().as_str() == "global")
-            {
-                let info = serde_json::to_value(form)?;
-                assert_eq!(info["metadata"]["message"], "Alice startup");
-                assert_eq!(info["metadata"]["startup"], true);
-                let id = form.id().get().as_inner();
-                let request: FormReplyRequestDto =
-                    serde_json::from_value(json!({"answer":{"name":"Alice"}}))?;
-                let reply = ingress::call(
-                    &app,
-                    "POST",
-                    &format!("/api/session/global/form/{id}/reply?{query}"),
-                    &serde_json::to_string(&request)?,
-                )
-                .await?;
-                assert!(
-                    reply.starts_with(b"HTTP/1.1 204"),
-                    "{}",
-                    String::from_utf8_lossy(&reply)
-                );
-                return Ok::<_, Box<dyn std::error::Error>>(());
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        Err("startup form was not available through the cwd API".into())
-    };
-    let (discovered, answered) =
-        tokio::join!(ingress::call(&app, "GET", &discover_path, ""), answer);
+    let (discovered, answered) = tokio::join!(
+        ingress::call(&app, "GET", &discover_path, ""),
+        answer_startup_form(&app, &query, cwd)
+    );
     answered?;
     let alice_commands: CommandInspectionResponseDto = ingress::page(&discovered?)?;
     let bob_commands: CommandInspectionResponseDto = ingress::page(
@@ -453,36 +550,7 @@ async fn scoped_content_keeps_startup_directory_and_refresh_namespace_distinct()
         (&alice, &alice_commands, "alice"),
         (&bob, &bob_commands, "bob"),
     ] {
-        let prompts: Vec<_> = commands
-            .data()
-            .get()
-            .as_slice()
-            .iter()
-            .filter_map(|row| row.mcp().as_present())
-            .map(|binding| binding.name().get().as_str())
-            .collect();
-        assert_eq!(prompts, [format!("{label}_prompt")]);
-        assert_eq!(commands.location().get().directory().get().as_str(), cwd);
-        let resources: McpResourcesResponseDto = ingress::page(
-            &ingress::call(
-                &app,
-                "GET",
-                &format!("/api/mcp/resource?session={owner}"),
-                "",
-            )
-            .await?,
-        )?;
-        let names: Vec<_> = resources
-            .data()
-            .get()
-            .resources()
-            .get()
-            .as_slice()
-            .iter()
-            .map(|row| row.name().get().as_str())
-            .collect();
-        assert_eq!(names, [format!("{label}_resource")]);
-        assert_eq!(resources.location().get().directory().get().as_str(), cwd);
+        assert_owner_catalog(&app, owner, commands, label, cwd).await?;
     }
     let cwd_commands: CommandInspectionResponseDto = ingress::page(
         &ingress::call(&app, "GET", &format!("/api/command/inspect?{query}"), "").await?,
@@ -517,27 +585,7 @@ async fn scoped_content_keeps_startup_directory_and_refresh_namespace_distinct()
     assert!(content.text.as_str().contains("alice private content"));
     assert!(!content.text.as_str().contains("bob private content"));
     refresh.cancel();
-    let mut scopes = Vec::new();
-    for _ in 0..16 {
-        let Some(frame) = refresh.next_frame()? else {
-            break;
-        };
-        let text = std::str::from_utf8(&frame)?;
-        let data = text
-            .lines()
-            .find_map(|line| line.strip_prefix("data:"))
-            .ok_or("SSE data")?;
-        let event: Value = serde_json::from_str(data.trim())?;
-        if event["type"] == "mcp.catalog.changed" {
-            scopes.push(
-                event["data"]["scope"]
-                    .as_str()
-                    .ok_or("refresh scope")?
-                    .to_owned(),
-            );
-        }
-    }
-    assert_eq!(scopes, [alice_scope]);
+    assert_eq!(catalog_refresh_scopes(&refresh)?, [alice_scope]);
     alice_peer.finish().await?;
     drop(recipient);
     assert!(matches!(

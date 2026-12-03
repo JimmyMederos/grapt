@@ -81,68 +81,55 @@ impl Drop for Root {
     }
 }
 
-#[test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-fn permission_poll_finishes_before_a_staged_commit_releases_inbox() -> TestResult {
-    let root = Root::new()?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
-        &root.0,
-        grapt_store::EventStore::open(&root.0.join("database.sqlite3"), "permission-view")?,
-        &target()?,
-        super::super::event_hub()?,
-        super::super::plugins::PluginRuntime::empty(),
-    )?;
-    let project = ProjectId::new("prj_poll").ok_or("project")?;
-    let seed = grapt_session::SessionSeed::new(
-        project.clone(),
-        root.0.to_str().ok_or("root encoding")?.to_owned(),
-        "before",
-    )?;
-    let session = app.create_session_record(&seed)?;
-    let client = AuthenticatedClientId::new("client_poll").ok_or("client")?;
-    let owner = PermissionOwner {
-        subject: "subject_poll",
-        client: &client,
-    };
-    let permission: PermissionId = "per_poll".parse()?;
+/// Create one pending permission that asks its owner.
+fn create_asking_permission(
+    app: &ServerApplication,
+    session: &SessionId,
+    client: &AuthenticatedClientId,
+    project: &ProjectId,
+    permission: &PermissionId,
+) -> TestResult {
     let event: EventId = "evt_poll_permission".parse()?;
     let agent = AgentId::new("agt_poll").ok_or("agent")?;
-    {
-        let (event, permission, session) = (event.clone(), permission.clone(), session.clone());
-        let (client, project) = (client.clone(), project.clone());
-        let effect = on_app_writer(&app, move |app, inbox| {
-            let owner = PermissionOwner {
-                subject: "subject_poll",
-                client: &client,
-            };
-            Ok(app.lock_permissions().create(
-                inbox.store_mut(),
-                &owner,
-                &event,
-                &permission,
-                &session,
-                &agent,
-                &[],
-                &project,
-                "read",
-                &["file.txt".to_owned()],
-                None,
-                None,
-                None,
-                100,
-            )?)
-        })?;
-        assert_eq!(effect, PermissionCreateEffect::Ask);
-    }
-    let initial = polling_page(&app, &owner, Some(&session))
-        .map_err(|error| format!("initial permission poll: {error:?}"))?;
-    assert_eq!(initial.requests.len(), 1);
-    let (entered_tx, entered_rx) = mpsc::sync_channel(1);
-    let (release_tx, release_rx) = mpsc::sync_channel(1);
-    let (answer_tx, answer_rx) = mpsc::sync_channel(1);
-    let writer_app = Arc::clone(&app);
+    let (permission, session) = (permission.clone(), session.clone());
+    let (client, project) = (client.clone(), project.clone());
+    let effect = on_app_writer(app, move |app, inbox| {
+        let owner = PermissionOwner {
+            subject: "subject_poll",
+            client: &client,
+        };
+        Ok(app.lock_permissions().create(
+            inbox.store_mut(),
+            &owner,
+            &event,
+            &permission,
+            &session,
+            &agent,
+            &[],
+            &project,
+            "read",
+            &["file.txt".to_owned()],
+            None,
+            None,
+            None,
+            100,
+        )?)
+    })?;
+    assert_eq!(effect, PermissionCreateEffect::Ask);
+    Ok(())
+}
+
+/// Stage a real rename transaction on the writer and hold it, with the
+/// production Inbox, until `release` arrives.
+fn spawn_staged_rename(
+    app: &Arc<ServerApplication>,
+    session: &SessionId,
+    entered: mpsc::SyncSender<()>,
+    release: mpsc::Receiver<()>,
+) -> std::thread::JoinHandle<Result<(), String>> {
+    let writer_app = Arc::clone(app);
     let writer_session = session.clone();
-    let writer = std::thread::spawn(move || -> Result<(), String> {
+    std::thread::spawn(move || -> Result<(), String> {
         writer_app.on_writer(move |inbox| -> Result<(), String> {
             let aggregate = grapt_store::AggregateId::Session(writer_session.clone());
             let writer = inbox
@@ -173,16 +160,49 @@ fn permission_poll_finishes_before_a_staged_commit_releases_inbox() -> TestResul
                 &mut [&mut projector],
             )
             .map_err(|e| e.to_string())?;
-            entered_tx.send(()).map_err(|e| e.to_string())?;
+            entered.send(()).map_err(|e| e.to_string())?;
             // Bounded real transaction, staged and holding the production Inbox.
             // No sleep or ambient clock; failure cleanup releases before joining.
-            release_rx
+            release
                 .recv_timeout(Duration::from_secs(10))
                 .map_err(|e| e.to_string())?;
             tx.commit().map_err(|e| e.to_string())?.discard();
             Ok(())
         })?
-    });
+    })
+}
+
+#[test]
+fn permission_poll_finishes_before_a_staged_commit_releases_inbox() -> TestResult {
+    let root = Root::new()?;
+    let (app, _driver) = crate::dogfood::test_provider::open(
+        &root.0,
+        grapt_store::EventStore::open(&root.0.join("database.sqlite3"), "permission-view")?,
+        &target()?,
+        super::super::event_hub()?,
+        super::super::plugins::PluginRuntime::empty(),
+    )?;
+    let project = ProjectId::new("prj_poll").ok_or("project")?;
+    let seed = grapt_session::SessionSeed::new(
+        project.clone(),
+        root.0.to_str().ok_or("root encoding")?.to_owned(),
+        "before",
+    )?;
+    let session = app.create_session_record(&seed)?;
+    let client = AuthenticatedClientId::new("client_poll").ok_or("client")?;
+    let owner = PermissionOwner {
+        subject: "subject_poll",
+        client: &client,
+    };
+    let permission: PermissionId = "per_poll".parse()?;
+    create_asking_permission(&app, &session, &client, &project, &permission)?;
+    let initial = polling_page(&app, &owner, Some(&session))
+        .map_err(|error| format!("initial permission poll: {error:?}"))?;
+    assert_eq!(initial.requests.len(), 1);
+    let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+    let (release_tx, release_rx) = mpsc::sync_channel(1);
+    let (answer_tx, answer_rx) = mpsc::sync_channel(1);
+    let writer = spawn_staged_rename(&app, &session, entered_tx, release_rx);
     let entered = entered_rx.recv_timeout(Duration::from_secs(5));
     let reader_app = Arc::clone(&app);
     let reader_session = session.clone();

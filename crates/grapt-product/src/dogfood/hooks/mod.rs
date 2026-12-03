@@ -123,7 +123,6 @@ impl HookRuntime {
             .await
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     async fn dispatch(
         &self,
         event: Event,
@@ -163,34 +162,10 @@ impl HookRuntime {
             let mut bytes = 0usize;
             for hook in commands.iter().filter(|hook| hook.matches(name, alias)) {
                 // Legacy bindings retain their metadata-only input contract.
-                let input = metadata(
-                    event,
-                    session,
-                    &self.workspace,
-                    tool,
-                    hook.matcher.as_ref().and(result.input.as_ref().or(payload)),
-                );
-                let output = match (input, &self.process_owner) {
-                    (Err(reason), _) => Err(HookError::Failed(reason)),
-                    (Ok(input), Some(shells)) => {
-                        let hook = hook.clone();
-                        let environment = environment.clone();
-                        shells
-                            .run_helper_owned(session.clone(), move |control| async move {
-                                Ok(command::run_controlled(
-                                    &hook,
-                                    &environment,
-                                    &input,
-                                    Some(&control),
-                                )
-                                .await)
-                            })
-                            .await
-                            .unwrap_or_else(|reason| Err(HookError::Failed(reason)))
-                    }
-                    (Ok(input), None) => command::run(hook, environment, &input).await,
-                }
-                .and_then(|output| conforms(event, hook, output).map_err(HookError::Failed));
+                let prior = hook.matcher.as_ref().and(result.input.as_ref().or(payload));
+                let output = self
+                    .run_one(event, session, tool, hook, prior, environment)
+                    .await;
                 finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let output = match output {
                     Ok(output) => output,
@@ -210,28 +185,7 @@ impl HookRuntime {
                         ))
                     }
                 };
-                if matches!(event, Event::PreToolUse | Event::PermissionRequest)
-                    && hook.matcher.is_some()
-                {
-                    // Approval is bound to the arguments the approving hook saw.
-                    // A later replacement cannot carry an earlier allow to a new call.
-                    if output.input.is_some() && result.permission == PermissionDecision::Allow {
-                        result.permission = PermissionDecision::Default;
-                    }
-                    if output.permission == PermissionDecision::Ask || hook.permits_allow {
-                        result.permission = result.permission.max(output.permission);
-                    }
-                    if output.input.is_some() {
-                        result.input = output.input;
-                    }
-                }
-                for note in output.notes {
-                    bytes = bytes.saturating_add(note.len());
-                    if bytes > grapt_session::notice::MAX_HOOK_RESULT_BYTES / 2 {
-                        return Err("combined hook annotations exceed 8192 bytes".into());
-                    }
-                    result.notes.push(note);
-                }
+                merge(event, hook, output, result, &mut bytes)?;
             }
             Ok::<_, String>(())
         })
@@ -259,7 +213,51 @@ impl HookRuntime {
                 }
             }
         };
-        let text = match &result {
+        self.record_dispatch(session, event, &result, warnings)
+            .await?;
+        result
+    }
+
+    /// Run one matching hook on its input and check its output conforms.
+    async fn run_one(
+        &self,
+        event: Event,
+        session: &SessionId,
+        tool: Option<(&str, &ToolCallId)>,
+        hook: &config::HookCommand,
+        prior: Option<&serde_json::Value>,
+        environment: &Environment,
+    ) -> Result<HookResult, HookError> {
+        let input = metadata(event, session, &self.workspace, tool, prior);
+        match (input, &self.process_owner) {
+            (Err(reason), _) => Err(HookError::Failed(reason)),
+            (Ok(input), Some(shells)) => {
+                let hook = hook.clone();
+                let environment = environment.clone();
+                shells
+                    .run_helper_owned(session.clone(), move |control| async move {
+                        Ok(
+                            command::run_controlled(&hook, &environment, &input, Some(&control))
+                                .await,
+                        )
+                    })
+                    .await
+                    .unwrap_or_else(|reason| Err(HookError::Failed(reason)))
+            }
+            (Ok(input), None) => command::run(hook, environment, &input).await,
+        }
+        .and_then(|output| conforms(event, hook, output).map_err(HookError::Failed))
+    }
+
+    /// Record the event's outcome, then each warning, as bounded notices.
+    async fn record_dispatch(
+        &self,
+        session: &SessionId,
+        event: Event,
+        result: &Result<HookResult, String>,
+        warnings: Vec<String>,
+    ) -> Result<(), String> {
+        let text = match result {
             Ok(output) => serde_json::to_string(&serde_json::json!({
                 "decision":format!("{:?}", output.permission),
                 "modifiedInput":output.input.is_some(), "notes":output.notes,
@@ -273,7 +271,7 @@ impl HookRuntime {
         for text in std::iter::once(text).chain(warnings) {
             self.record(session, event, bounded_notice(&text)).await?;
         }
-        result
+        Ok(())
     }
 
     pub(in crate::dogfood) async fn rejected_input(
@@ -342,6 +340,38 @@ impl HookRuntime {
             .await
             .map_err(|error| error.to_string())?
     }
+}
+
+/// Fold one hook's output into the event's result. Notes share one byte
+/// budget across the event's hooks.
+fn merge(
+    event: Event,
+    hook: &config::HookCommand,
+    output: HookResult,
+    result: &mut HookResult,
+    bytes: &mut usize,
+) -> Result<(), String> {
+    if matches!(event, Event::PreToolUse | Event::PermissionRequest) && hook.matcher.is_some() {
+        // Approval is bound to the arguments the approving hook saw.
+        // A later replacement cannot carry an earlier allow to a new call.
+        if output.input.is_some() && result.permission == PermissionDecision::Allow {
+            result.permission = PermissionDecision::Default;
+        }
+        if output.permission == PermissionDecision::Ask || hook.permits_allow {
+            result.permission = result.permission.max(output.permission);
+        }
+        if output.input.is_some() {
+            result.input = output.input;
+        }
+    }
+    for note in output.notes {
+        *bytes = bytes.saturating_add(note.len());
+        if *bytes > grapt_session::notice::MAX_HOOK_RESULT_BYTES / 2 {
+            return Err("combined hook annotations exceed 8192 bytes".into());
+        }
+        result.notes.push(note);
+    }
+    Ok(())
 }
 
 /// Events whose outcome belongs to one tool call: a failure refuses that call

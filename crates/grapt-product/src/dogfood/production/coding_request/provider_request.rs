@@ -1,0 +1,172 @@
+//! Shape a prepared coding input into the request its protocol family sends.
+use super::*;
+
+use crate::dogfood::continuation::admission::OUTPUT_RESERVE;
+
+/// A fully prepared input and the choices its wire request carries.
+pub(super) struct Shaped<'a> {
+    pub(super) target: &'a ResolvedModelTarget,
+    pub(super) input: Vec<grapt_provider::CodexInputItem>,
+    pub(super) tools: Vec<grapt_provider::ToolDefinition>,
+    pub(super) web_search: Option<grapt_provider::WebSearchSpec>,
+    pub(super) instructions: Option<&'a crate::dogfood::instructions::PreparedInstructions>,
+    pub(super) epochs: bool,
+}
+
+fn refusal(detail: String) -> PlanRefusal {
+    PlanRefusal::new(detail, None)
+}
+
+impl ProductPlan {
+    pub(super) fn provider_request(
+        &self,
+        shaped: Shaped<'_>,
+    ) -> Result<ProviderRequest, PlanRefusal> {
+        let model = shaped.target.model_ref().clone();
+        let (input, tools) = (shaped.input, shaped.tools);
+        let reserve = || grapt_provider::MaxOutputTokens::new(OUTPUT_RESERVE);
+        Ok(match self.family {
+            ProtocolFamily::BedrockConverse => self.bedrock_request(model, input, tools)?,
+            ProtocolFamily::OpenAiResponses => {
+                ProviderRequest::OpenAiResponses(grapt_provider::OpenAiResponsesRequest {
+                    model,
+                    input,
+                    prompt_cache_key: Some(self.prompt_cache_key.clone()),
+                    max_output_tokens: reserve(),
+                    tools,
+                    web_search: shaped.web_search,
+                    tool_choice: Some(ToolChoice::Auto),
+                })
+            }
+            family @ (ProtocolFamily::AnthropicMessages | ProtocolFamily::VertexAnthropic) => {
+                let request = self.anthropic_request(
+                    model,
+                    input,
+                    tools,
+                    shaped.instructions,
+                    shaped.epochs,
+                )?;
+                if family == ProtocolFamily::VertexAnthropic {
+                    ProviderRequest::VertexAnthropic(request)
+                } else {
+                    ProviderRequest::AnthropicMessages(request)
+                }
+            }
+            ProtocolFamily::ChatGptCodex => ProviderRequest::ChatGptCodex(ChatGptCodexRequest {
+                model,
+                input,
+                prompt_cache_key: Some(self.prompt_cache_key.clone()),
+                tools,
+                web_search: shaped.web_search,
+                tool_choice: Some(ToolChoice::Auto),
+                reasoning: self.targets.codex_reasoning(),
+                turn: self.codex_turn.clone(),
+            }),
+            ProtocolFamily::GoogleGemini => {
+                ProviderRequest::GoogleGemini(gemini_request(model, input, tools))
+            }
+            ProtocolFamily::CohereChat => {
+                ProviderRequest::CohereChat(grapt_provider::CohereChatRequest {
+                    model,
+                    messages: input,
+                    max_tokens: Some(self.targets.output_bound(OUTPUT_RESERVE).map_err(refusal)?),
+                    tools,
+                    tool_choice: Some(ToolChoice::Auto),
+                })
+            }
+            ProtocolFamily::VertexGemini => {
+                ProviderRequest::VertexGemini(gemini_request(model, input, tools))
+            }
+            family @ (ProtocolFamily::OpenAiCompatible | ProtocolFamily::WatsonxChat) => {
+                let request = grapt_provider::OpenAiCompatibleRequest {
+                    reasoning_replay: self.targets.compatible_reasoning_replay(),
+                    prompt_cache: compatible_prompt_cache(&model),
+                    model,
+                    messages: input,
+                    max_tokens: reserve(),
+                    tools,
+                    tool_choice: Some(ToolChoice::Auto),
+                    routing_session: (family == ProtocolFamily::OpenAiCompatible)
+                        .then(|| self.prompt_cache_key.clone()),
+                };
+                if family == ProtocolFamily::WatsonxChat {
+                    ProviderRequest::WatsonxChat(request)
+                } else {
+                    ProviderRequest::OpenAiCompatible(request)
+                }
+            }
+        })
+    }
+
+    /// Bedrock's output bound is the Anthropic bound, capped at the reserve.
+    fn bedrock_request(
+        &self,
+        model: grapt_types::ModelRef,
+        messages: Vec<grapt_provider::CodexInputItem>,
+        tools: Vec<grapt_provider::ToolDefinition>,
+    ) -> Result<ProviderRequest, PlanRefusal> {
+        let bound = self
+            .targets
+            .anthropic_max_tokens()
+            .map_err(refusal)?
+            .value()
+            .min(OUTPUT_RESERVE);
+        let max_tokens = grapt_provider::MaxOutputTokens::new(bound)
+            .ok_or_else(|| refusal("Bedrock output bound is invalid".into()))?;
+        Ok(ProviderRequest::BedrockConverse(
+            grapt_provider::BedrockConverseRequest {
+                model,
+                messages,
+                max_tokens,
+                tools,
+                tool_choice: Some(ToolChoice::Auto),
+            },
+        ))
+    }
+
+    fn anthropic_request(
+        &self,
+        model: grapt_types::ModelRef,
+        messages: Vec<grapt_provider::CodexInputItem>,
+        tools: Vec<grapt_provider::ToolDefinition>,
+        instructions: Option<&crate::dogfood::instructions::PreparedInstructions>,
+        epochs: bool,
+    ) -> Result<grapt_provider::AnthropicMessagesRequest, PlanRefusal> {
+        let max_tokens = self.targets.anthropic_max_tokens().map_err(refusal)?;
+        let thinking =
+            thinking::bounded(self.targets.anthropic_thinking(), max_tokens).map_err(refusal)?;
+        Ok(grapt_provider::AnthropicMessagesRequest {
+            web_search: None,
+            uncached_system_suffix: instructions
+                .and_then(|value| value.session_context())
+                .map(str::to_owned),
+            effort: self.targets.effort_policy(),
+            model,
+            messages,
+            max_tokens,
+            instruction_mode: if epochs {
+                grapt_provider::AnthropicInstructionMode::Epochs
+            } else {
+                grapt_provider::AnthropicInstructionMode::CurrentPrefix
+            },
+            thinking,
+            prompt_cache: grapt_provider::AnthropicPromptCache::StablePrefix,
+            tools,
+            tool_choice: Some(ToolChoice::Auto),
+        })
+    }
+}
+
+fn gemini_request(
+    model: grapt_types::ModelRef,
+    messages: Vec<grapt_provider::CodexInputItem>,
+    tools: Vec<grapt_provider::ToolDefinition>,
+) -> grapt_provider::GoogleGeminiRequest {
+    grapt_provider::GoogleGeminiRequest {
+        model,
+        messages,
+        max_tokens: grapt_provider::MaxOutputTokens::new(OUTPUT_RESERVE),
+        tools,
+        tool_choice: Some(ToolChoice::Auto),
+    }
+}
