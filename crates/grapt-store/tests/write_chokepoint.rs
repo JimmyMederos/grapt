@@ -115,10 +115,7 @@ const AUTOCOMMIT_SITES: &[(&str, usize)] = &[
     // Native-mail fixtures install the read seam and simulate binding revocation.
     // Retry-mode tests remove a promoted projection and damage a pending mode;
     // both in-memory corruption writes are bound to their exact fixture below.
-    // The shared gateway backend's cleanup witness leaves two raw BEGINs open
-    // in an in-memory store to prove the next job gets autocommit back.
-    // Its in-memory projection witness also attempts one raw BEGIN.
-    ("grapt-inbox", 23),
+    ("grapt-inbox", 20),
     // REL-15 fork_sequence_restart fixtures delete a projection to prove rebuild,
     // seed the exact legacy fork cache, and corrupt its through-sequence to prove
     // refusal. These three test-only projection writes add no production writer.
@@ -803,13 +800,6 @@ fn autocommit_writes_through_the_read_accessor_are_exactly_inventoried() {
     assert_eq!(autocommit_hits(&read(&form.join("src/service.rs"))), 0);
 
     let fixture = read(&crates.join("grapt-inbox/tests/inbox_gateway.rs"));
-    let projection = named_test_body(
-        &fixture,
-        "fn a_shared_memory_projection_cannot_write_or_leave_a_transaction()",
-    );
-    assert_eq!(autocommit_hits(projection), 1);
-    assert!(projection.contains("EventStore::open_in_memory()?"));
-    assert!(projection.contains(".execute_batch(\"BEGIN\")"));
     let writer = named_test_body(
         &fixture,
         "fn a_memory_store_projection_runs_on_the_writer_and_cannot_write()",

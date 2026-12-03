@@ -1,8 +1,8 @@
 //! The work the writer thread runs. A write runs in a transaction of its
 //! own and is answered from that transaction's outcome; an exclusive job
 //! takes the whole store. Either way the next job starts outside any
-//! transaction, or the writer stops. [`write_on`] and [`exclusive_on`] run
-//! the same work, with the same answers, on a store the caller holds.
+//! transaction, or the writer stops. [`project_read_only`] runs a
+//! projection, with the same cleanup, on a connection the caller holds.
 use super::{Committed, Durability, GatewayError, WriteFailure};
 use crate::{EventStore, GovernedTransaction};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -126,39 +126,6 @@ fn enter(store: &EventStore) -> Result<(), GatewayError> {
             "a transaction left open on the store could not be rolled back: {error}"
         ))
     })
-}
-
-/// Run one write on `store` in the calling thread, with the writer
-/// thread's savepoint witness, panic handling and cleanup, so it answers
-/// exactly as [`super::GatewayHandle::write`] would. For a store the writer
-/// thread does not own yet; the caller must hold it exclusively.
-pub fn write_on<F, R, E>(
-    store: &mut EventStore,
-    durability: Durability,
-    work: F,
-) -> WriteAnswer<R, E>
-where
-    F: FnOnce(&GovernedTransaction<'_>) -> Result<R, E>,
-{
-    enter(store).map_err(WriteFailure::Gateway)?;
-    let answer = transact(store, durability, work, || false);
-    // Nobody can abandon this write, so `transact` always answers; the
-    // fallback is the conservative answer if that ever changes.
-    settle_write(store, answer)
-        .0
-        .unwrap_or(Err(WriteFailure::Gateway(GatewayError::OutcomeUnknown)))
-}
-
-/// Run one exclusive job on `store` in the calling thread, with the writer
-/// thread's panic handling and cleanup, so it answers exactly as
-/// [`super::GatewayHandle::exclusive`] would. For a store the writer thread
-/// does not own yet; the caller must hold it exclusively.
-pub fn exclusive_on<R>(
-    store: &mut EventStore,
-    work: impl FnOnce(&mut EventStore) -> R,
-) -> Result<R, GatewayError> {
-    enter(store)?;
-    run_exclusive(store, work).0
 }
 
 /// Run a projection on a connection the caller already holds exclusively.
