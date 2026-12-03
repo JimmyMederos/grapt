@@ -4,6 +4,10 @@ mod observed_calls;
 pub use observed_calls::{CallCost, CallObservation, CostEstimate, ObservedCalls};
 mod request_change;
 pub use request_change::RequestChange;
+mod call_accounting;
+use call_accounting::CallAccounting;
+mod cost_subtotal;
+use cost_subtotal::CostSubtotal;
 
 // Estimates reaching these status lines have already been validated. Keep a
 // positive amount visible even when it falls below the six-decimal precision.
@@ -29,11 +33,8 @@ pub struct CacheUsage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[expect(clippy::struct_excessive_bools, reason = "legacy")]
 pub struct CacheSummary {
-    observed_calls: Option<ObservedCalls>,
-    capture_changed: bool,
-    calls_unreadable: bool,
+    calls: CallAccounting,
     pub latest: CacheUsage,
     last_miss: Option<CacheUsage>,
     input: u64,
@@ -42,10 +43,7 @@ pub struct CacheSummary {
     unreported: usize,
     overflowed: bool,
     history_complete: bool,
-    cost_usd: f64,
-    cost_measured: usize,
-    cost_unreported: usize,
-    cost_overflow: bool,
+    cost: CostSubtotal,
 }
 
 impl CacheSummary {
@@ -55,26 +53,8 @@ impl CacheSummary {
 
     /// History recovery builds a new projection and folds each assistant row once.
     pub fn observe(&mut self, usage: CacheUsage) {
-        match usage.observed_calls {
-            Some(CallObservation::Unreadable) => self.calls_unreadable = true,
-            Some(CallObservation::Reported(newer)) => self.merge_calls(newer),
-            None => {}
-        }
-        match usage
-            .estimated_usd
-            .filter(|amount| amount.is_finite() && *amount >= 0.0)
-        {
-            Some(amount) => {
-                self.cost_measured = self.cost_measured.saturating_add(1);
-                let sum = self.cost_usd + amount;
-                if sum.is_finite() {
-                    self.cost_usd = sum;
-                } else {
-                    self.cost_overflow = true;
-                }
-            }
-            None => self.cost_unreported = self.cost_unreported.saturating_add(1),
-        }
+        self.calls.observe(usage.observed_calls);
+        self.cost.observe(usage.estimated_usd);
         self.latest = usage;
         match (usage.input, usage.read) {
             (Some(input), Some(read)) if read <= input => {
@@ -95,33 +75,6 @@ impl CacheSummary {
         }
     }
 
-    fn merge_calls(&mut self, newer: ObservedCalls) {
-        match self.observed_calls {
-            Some(older) if older.scope != newer.scope => self.capture_changed = true,
-            Some(older) => {
-                let latest = if older.attempts > newer.attempts {
-                    older
-                } else {
-                    newer
-                };
-                // Refreshed rows and live updates can carry older snapshots.
-                // Missing evidence never recovers within the same capture.
-                self.observed_calls = Some(ObservedCalls {
-                    cost: latest.cost.preserve_gaps(older.cost, newer.cost),
-                    unreported: older.unreported.max(newer.unreported),
-                    loss: older.loss.max(newer.loss),
-                    overflow: older.overflow || newer.overflow,
-                    write: match (older.write, newer.write) {
-                        (Some(_), Some(_)) => latest.write,
-                        _ => None,
-                    },
-                    ..latest
-                });
-            }
-            None => self.observed_calls = Some(newer),
-        }
-    }
-
     /// Fold an OLDER window's observations in before this one's, once.
     ///
     /// Chronological: what this summary already holds is newer, so `latest`
@@ -132,11 +85,7 @@ impl CacheSummary {
     pub fn prepend(&mut self, older: Self) {
         let newer = std::mem::replace(self, older);
         let complete = newer.history_complete;
-        if let Some(calls) = newer.observed_calls {
-            self.merge_calls(calls);
-        }
-        self.capture_changed |= newer.capture_changed;
-        self.calls_unreadable |= newer.calls_unreadable;
+        self.calls.append(newer.calls);
         if newer.measured.saturating_add(newer.unreported) > 0 {
             self.latest = newer.latest;
         }
@@ -154,37 +103,12 @@ impl CacheSummary {
         self.overflowed |= newer.overflowed;
         self.measured = self.measured.saturating_add(newer.measured);
         self.unreported = self.unreported.saturating_add(newer.unreported);
-        self.cost_usd += newer.cost_usd;
-        self.cost_overflow |= newer.cost_overflow || !self.cost_usd.is_finite();
-        self.cost_measured = self.cost_measured.saturating_add(newer.cost_measured);
-        self.cost_unreported = self.cost_unreported.saturating_add(newer.cost_unreported);
+        self.cost.append(newer.cost);
         self.history_complete = complete;
     }
 
     pub fn cost_status(&self) -> String {
-        if self.cost_overflow {
-            return "unavailable: estimate overflow".into();
-        }
-        if self.cost_measured == 0 {
-            return "unavailable: pricing or usage unreported".into();
-        }
-        let coverage = if self.history_complete && self.cost_unreported == 0 {
-            "assistant history".to_owned()
-        } else {
-            format!(
-                "subtotal; {} unpriced; history {}",
-                crate::format::count(self.cost_unreported as u64),
-                if self.history_complete {
-                    "complete"
-                } else {
-                    "incomplete"
-                }
-            )
-        };
-        format!(
-            "estimated API USD {} ({coverage}; retries/compaction excluded)",
-            usd_amount(self.cost_usd)
-        )
+        self.cost.status(self.history_complete)
     }
 
     /// Tool hints may reread older draft rows. Full reconciliation replaces
@@ -210,13 +134,7 @@ impl CacheSummary {
     }
 
     pub fn calls_status(&self) -> Option<String> {
-        if self.calls_unreadable {
-            return Some("calls - · accounting data unreadable".to_owned());
-        }
-        if self.capture_changed {
-            return Some("calls - · capture changed during history refresh".to_owned());
-        }
-        self.observed_calls.map(ObservedCalls::status)
+        self.calls.status()
     }
 
     pub fn miss_status(&self) -> Option<String> {

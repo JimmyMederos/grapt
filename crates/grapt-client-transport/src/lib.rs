@@ -11,6 +11,7 @@ pub mod connection;
 pub mod contract;
 pub mod format;
 pub mod http;
+mod identity;
 pub mod local;
 mod outgoing;
 pub mod preset;

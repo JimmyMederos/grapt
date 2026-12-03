@@ -1,22 +1,6 @@
 {
   "comment": "Shrink-only scoped item+lint counts of #[expect(..., reason = \"legacy\")] attributes per file. Lower or remove an entry as legacy markers are retired; never add, raise, or swap one.",
   "files": {
-    "crates/grapt-client-transport/src/cache.rs": {
-      "struct CacheSummary :: clippy::struct_excessive_bools": 1
-    },
-    "crates/grapt-client-transport/src/contract.rs": {
-      "impl EventEnvelope::fn decode :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-client-transport/src/contract/tests.rs": {
-      "fn every_named_operation_matches_frozen_or_approved_extensions :: clippy::cognitive_complexity": 1,
-      "fn every_named_operation_matches_frozen_or_approved_extensions :: clippy::too_many_lines": 1,
-      "fn the_all_slice_contains_every_operation_the_client_can_name :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-client-transport/src/wire/messages.rs": {
-      "fn assistant_message :: clippy::too_many_lines": 1,
-      "fn assistant_tool_message_in :: clippy::too_many_lines": 1,
-      "fn decode_messages :: clippy::too_many_lines": 1
-    },
     "crates/grapt-mail-transport/src/http/decode.rs": {
       "fn binding :: clippy::too_many_lines": 1,
       "fn message :: clippy::too_many_lines": 1

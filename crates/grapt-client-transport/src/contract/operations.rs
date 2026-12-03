@@ -1,7 +1,7 @@
 //! The native client's closed HTTP operation vocabulary and path resolution.
 
 use super::ContractError;
-use crate::wire::Spelled;
+use crate::identity::Spelled;
 
 /// A route this client drives, named by its frozen `operationId`.
 ///
@@ -541,7 +541,7 @@ impl Operation {
     /// domain would refuse.
     pub fn path(
         self,
-        session: Option<&crate::wire::SessionWireId>,
+        session: Option<&crate::identity::SessionWireId>,
         request: Option<&str>,
     ) -> Result<String, ContractError> {
         let mut path = self.template().to_owned();

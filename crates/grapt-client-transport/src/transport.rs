@@ -60,12 +60,12 @@ impl WireRequest {
     /// a loose string — while admitting the second kind the frozen route set
     /// actually has. A `&str` overload here would have reopened the hole
     /// `new_typed` exists to close.
-    pub fn new_typed<S: crate::wire::Spelled + ?Sized>(
+    pub fn new_typed<S: crate::identity::Spelled + ?Sized>(
         operation: Operation,
-        session: Option<&crate::wire::SessionWireId>,
+        session: Option<&crate::identity::SessionWireId>,
         request: Option<&S>,
     ) -> Result<Self, TransportError> {
-        use crate::wire::Spelled;
+        use crate::identity::Spelled;
         Self::new(operation, session, request.map(Spelled::spelled))
     }
 
@@ -76,7 +76,7 @@ impl WireRequest {
     /// domain refuses reaches the wire.
     pub fn new(
         operation: Operation,
-        session: Option<&crate::wire::SessionWireId>,
+        session: Option<&crate::identity::SessionWireId>,
         request: Option<&str>,
     ) -> Result<Self, TransportError> {
         let path = operation
@@ -96,7 +96,7 @@ impl WireRequest {
                     .map(|id| {
                         (
                             "session".to_owned(),
-                            crate::wire::Spelled::spelled(id).to_owned(),
+                            crate::identity::Spelled::spelled(id).to_owned(),
                         )
                     })
                     .into_iter()

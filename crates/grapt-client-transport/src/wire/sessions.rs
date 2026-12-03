@@ -6,28 +6,6 @@
 
 use super::*;
 
-/// Parse an event id at the wire edge, once, through `grapt_types::EventId`.
-pub fn event_id(value: &str) -> Result<EventWireId, WireError> {
-    WireId::parse(value.to_owned()).ok_or_else(|| WireError::Invalid {
-        what: "event id",
-        value: value.to_owned(),
-    })
-}
-
-/// Parse an execution id at the wire edge, once.
-///
-/// `ExecutionId` is an OPAQUE identity — the domain gives it no prefix law,
-/// only non-emptiness — so this parse is genuinely weaker than the session one.
-/// It is still a parse rather than a `String`, because the point of the newtype
-/// is that an execution id cannot be passed where a session id is expected; the
-/// compiler enforces that even where the value law is thin.
-pub fn execution_id(value: &str) -> Result<ExecutionWireId, WireError> {
-    WireId::parse(value.to_owned()).ok_or_else(|| WireError::Invalid {
-        what: "execution id",
-        value: value.to_owned(),
-    })
-}
-
 // ---------------------------------------------------------------------------
 // Session list
 // ---------------------------------------------------------------------------

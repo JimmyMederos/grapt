@@ -3,44 +3,8 @@
  "deep": [
   "grapt_product::dogfood"
  ],
- "cycles": {
-  "grapt-client-transport": [
-   [
-    "grapt_client_transport::contract",
-    "grapt_client_transport::preset",
-    "grapt_client_transport::transport",
-    "grapt_client_transport::wire"
-   ]
-  ]
- },
- "edges": {
-  "grapt-client-transport": [
-   [
-    "grapt_client_transport::contract",
-    "grapt_client_transport::wire"
-   ],
-   [
-    "grapt_client_transport::preset",
-    "grapt_client_transport::wire"
-   ],
-   [
-    "grapt_client_transport::transport",
-    "grapt_client_transport::contract"
-   ],
-   [
-    "grapt_client_transport::transport",
-    "grapt_client_transport::wire"
-   ],
-   [
-    "grapt_client_transport::wire",
-    "grapt_client_transport::preset"
-   ],
-   [
-    "grapt_client_transport::wire",
-    "grapt_client_transport::transport"
-   ]
-  ]
- },
+ "cycles": {},
+ "edges": {},
  "configs": [
   "grapt-api",
   "grapt-artifact",

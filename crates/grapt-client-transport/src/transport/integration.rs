@@ -1,6 +1,6 @@
 //! Integration addresses use the engine's parsed DTO identities.
 use super::*;
-use crate::wire::Spelled;
+use crate::identity::Spelled;
 use grapt_api::u3a::{CredentialIdDto, IntegrationAttemptIdDto, IntegrationIdDto};
 
 impl WireRequest {
