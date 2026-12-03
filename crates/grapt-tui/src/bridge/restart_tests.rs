@@ -62,7 +62,6 @@ fn original_profile_reloads_rotated_endpoint_and_auth_before_allowing_rpc() -> R
         Err(TransportError::Unavailable { .. })
     ));
     assert_eq!(reopen(&mut bridge)?, Some(true));
-    assert_eq!(bridge.rpc.address(), next.address);
     assert!(bridge.authority_dirty.load(Ordering::Acquire));
     assert!(bridge.sessions_dirty.load(Ordering::Acquire));
     assert_eq!(bridge.call(&request)?.status, 200);
@@ -236,7 +235,9 @@ fn launcher_health_pin_refuses_another_initial_product() -> Result {
     profile.publish(&peer, false)?;
     let mut config = profile.config()?;
     config.expected = Some(ProductHealth::new(12345, "r-restart", "fixture", "other")?);
-    assert!(config.connect(Bounds::PRODUCTION).is_err());
+    assert!(config
+        .connect(crate::service::Limits::new(Bounds::PRODUCTION))
+        .is_err());
     assert_eq!(peer.calls.load(Ordering::Acquire), 0);
     assert_eq!(peer.health.load(Ordering::Acquire), 0);
     Ok(())

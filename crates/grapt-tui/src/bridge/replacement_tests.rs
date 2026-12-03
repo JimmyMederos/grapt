@@ -1,16 +1,16 @@
 //! The reader's ordered replacement barrier separates old and new live facts.
 use super::*;
 use grapt_client::supervise::Connection as State;
-use grapt_client::BasicCredential;
+use grapt_client::{BasicCredential, HttpConnection};
 use std::time::Duration;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn rpc() -> Result<HttpConnection> {
-    Ok(HttpConnection::attach(
+fn rpc() -> Result<Box<dyn Commands>> {
+    Ok(Box::new(HttpConnection::attach(
         "127.0.0.1:1".parse()?,
         BasicCredential::new("fixture", "local-only")?,
         Bounds::PRODUCTION,
-    ))
+    )))
 }
 /// A live, verified attachment fed by the returned sender.
 fn live() -> Result<(SyncSender<Delivery>, Receiver<()>, Bridge)> {

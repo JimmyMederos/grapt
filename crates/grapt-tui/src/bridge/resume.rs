@@ -57,7 +57,7 @@ pub(super) fn offer(custody: &SharedCustody) -> (Option<ResumeToken>, usize) {
 pub(super) fn record(
     custody: &SharedCustody,
     valid: &Arc<AtomicBool>,
-    stream: &HttpConnection,
+    stream: &dyn crate::service::Events,
     offer: Option<ResumeToken>,
     suffix: usize,
 ) -> Suppress {
@@ -216,7 +216,9 @@ mod tests {
         let peer = Peer::start("old")?;
         peer.window_requests.positioned(true);
         profile.publish(&peer, false)?;
-        let (_, mut stream) = profile.config()?.connect(Bounds::PRODUCTION)?;
+        let (_, mut stream, _) = profile
+            .config()?
+            .connect(crate::service::Limits::new(Bounds::PRODUCTION))?;
         stream.resubscribe();
         let custody = SharedCustody::default();
         let valid = Arc::new(AtomicBool::new(true));
@@ -235,7 +237,7 @@ mod tests {
         }
         let offer = ResumeToken {
             id: "fixture-1".into(),
-            binding: stream.stream_binding().ok_or("binding")?,
+            binding: Connection::stream_binding(&stream).ok_or("binding")?,
         };
         let mut suppress = record(&custody, &valid, &stream, Some(offer), 3);
         let text = r#"{"type":"permission.asked"}"#;

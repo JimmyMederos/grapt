@@ -1,5 +1,6 @@
 //! R forwards the shared incremental lane instead of falling back to blocking RPC.
 use super::*;
+use grapt_client::HttpConnection;
 use grapt_client::{wire::session_id, BasicCredential, Operation};
 use std::{
     io::{Read, Write},
@@ -27,7 +28,10 @@ fn fixture_with_startup_allowance(allowance: Duration) -> Result<(Bridge, TcpLis
     )?;
     let (_events, frames) = mpsc::sync_channel(32);
     let (reconnect, _retry) = mpsc::sync_channel(1);
-    Ok((Bridge::assembled(rpc, frames, reconnect), listener))
+    Ok((
+        Bridge::assembled(Box::new(rpc), frames, reconnect),
+        listener,
+    ))
 }
 
 fn begin(bridge: &mut Bridge, listener: &TcpListener) -> Result<TcpStream> {

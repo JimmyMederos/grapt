@@ -1,7 +1,8 @@
 //! Only the engine connect API owns authentication and credential storage.
 use super::*;
 use crate::config::Config;
-use grapt_client::{Bounds, HttpConnection, Operation, Transport, WireRequest};
+use crate::service::Commands;
+use grapt_client::{Bounds, Operation, Transport, WireRequest};
 use std::{
     sync::mpsc::{self, Receiver, SyncSender},
     time::Duration,
@@ -28,7 +29,7 @@ pub struct Worker {
     pub requests: SyncSender<Request>,
     pub replies: Receiver<Reply>,
 }
-struct Api<T: Transport = HttpConnection> {
+struct Api<T: Transport = Box<dyn Commands>> {
     peer: T,
     directory: Option<String>,
     attempt: Option<(IntegrationIdDto, IntegrationOAuthAttemptDto)>,
@@ -41,8 +42,8 @@ impl Worker {
         std::thread::Builder::new()
             .name("tui-connect".into())
             .spawn(move || {
-                let result = config.connect(Bounds::PRODUCTION).map(|(peer, _)| Api {
-                    peer,
+                let result = config.attach(Bounds::PRODUCTION).map(|attached| Api {
+                    peer: attached.commands,
                     directory: config.directory.clone(),
                     attempt: None,
                     browser: None,
@@ -70,8 +71,8 @@ impl Worker {
                                 if matches!(&request, Request::Cancel) || (matches!(&request, Request::List(_)) && api.attempt.is_none()) {
                                     let mut refreshed = config.clone();
                                     refreshed.expected = None;
-                                    match refreshed.connect(Bounds::PRODUCTION) {
-                                        Ok((peer, _)) => { api.peer = peer; api.execute(request) }
+                                    match refreshed.attach(Bounds::PRODUCTION) {
+                                        Ok(attached) => { api.peer = attached.commands; api.execute(request) }
                                         Err(_) => Err("Connection service unavailable. Close and reopen to retry.".into()),
                                     }
                                 } else { api.execute(request) }
