@@ -31,6 +31,9 @@ pub(super) trait Run: Send {
     /// `Err` means the job left the connection in a state the writer cannot
     /// safely continue from; the job has already been answered.
     fn run(self: Box<Self>, store: &mut EventStore) -> Result<(), String>;
+
+    /// Answer `error` without running: nothing began, so nothing committed.
+    fn refuse(self: Box<Self>, error: GatewayError);
 }
 
 /// Return the connection to autocommit so the next job starts clean. True
@@ -91,6 +94,10 @@ where
             let _ = reply.send(answer);
         }
         stopped
+    }
+
+    fn refuse(self: Box<Self>, error: GatewayError) {
+        let _ = self.reply.send(Err(WriteFailure::Gateway(error)));
     }
 }
 
@@ -314,6 +321,18 @@ where
             return Ok(());
         }
         let (answer, left) = run_exclusive(store, work);
+        Self::reply_with(reply, answer);
+        left
+    }
+
+    fn refuse(self: Box<Self>, error: GatewayError) {
+        let Self { reply, .. } = *self;
+        Self::reply_with(reply, Err(error));
+    }
+}
+
+impl<F, R> Exclusive<F, R> {
+    fn reply_with(reply: ExclusiveReply<R>, answer: Result<R, GatewayError>) {
         match reply {
             ExclusiveReply::Async(reply) => {
                 let _ = reply.send(answer);
@@ -322,6 +341,5 @@ where
                 let _ = reply.send(answer);
             }
         }
-        left
     }
 }

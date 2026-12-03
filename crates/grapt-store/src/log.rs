@@ -31,6 +31,7 @@ impl EventLog {
         let real =
             crate::migration_engine::authority::real_database_path(path).map_err(LogError::Path)?;
         let conn = Connection::open_with_flags(real, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        crate::temp_store::keep_in_memory(&conn)?;
         Ok(Self {
             conn: RefCell::new(conn),
         })

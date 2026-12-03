@@ -20,6 +20,30 @@ mod macos_binding;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct DatabaseFileIdentity(same_file::Handle);
 
+impl DatabaseFileIdentity {
+    /// Whether `path` names this file. On Unix this compares device and inode
+    /// by `stat`, without opening the file: closing any descriptor for the
+    /// database drops every POSIX lock this process holds on it, SQLite's
+    /// included. Windows locks belong to handles, so opening one there is
+    /// safe.
+    pub(crate) fn named_by(&self, path: &Path) -> Result<bool, std::io::Error> {
+        #[cfg(unix)]
+        {
+            Ok(self.matches(&std::fs::metadata(path)?))
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(database_file_identity(path)? == *self)
+        }
+    }
+
+    #[cfg(unix)]
+    fn matches(&self, metadata: &std::fs::Metadata) -> bool {
+        use std::os::unix::fs::MetadataExt as _;
+        metadata.dev() == self.0.dev() && metadata.ino() == self.0.ino()
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct DatabaseFileHandle {
     identity: DatabaseFileIdentity,
@@ -46,11 +70,19 @@ impl DatabaseFileHandle {
         Self::from_file(self.identity.0.as_file().try_clone()?)
     }
 
+    /// Whether the retained handle still has the identity it was opened
+    /// with. On Unix this reads it by `fstat` on the retained descriptor; no
+    /// descriptor is duplicated or closed (see [`DatabaseFileIdentity::named_by`]).
     pub(crate) fn revalidate(&self) -> Result<(), std::io::Error> {
-        let observed = DatabaseFileIdentity(same_file::Handle::from_file(
+        #[cfg(unix)]
+        let same = self
+            .identity
+            .matches(&self.identity.0.as_file().metadata()?);
+        #[cfg(not(unix))]
+        let same = DatabaseFileIdentity(same_file::Handle::from_file(
             self.identity.0.as_file().try_clone()?,
-        )?);
-        if observed == self.identity {
+        )?) == self.identity;
+        if same {
             Ok(())
         } else {
             Err(std::io::Error::other(
@@ -142,8 +174,11 @@ pub(crate) fn validate_bound_path(
     handle: &DatabaseFileHandle,
 ) -> Result<(), MigrationError> {
     handle.revalidate().map_err(MigrationError::FileIdentity)?;
-    let observed = database_file_identity(path).map_err(MigrationError::FileIdentity)?;
-    if observed != *handle.identity() {
+    if !handle
+        .identity()
+        .named_by(path)
+        .map_err(MigrationError::FileIdentity)?
+    {
         return Err(MigrationError::PathIdentityChanged);
     }
     Ok(())
@@ -268,8 +303,12 @@ pub(super) fn validate_before_sqlite_open(
         .handle
         .revalidate()
         .map_err(MigrationError::FileIdentity)?;
-    let observed = database_file_identity(path).map_err(MigrationError::FileIdentity)?;
-    if observed != *authorized.handle.identity() {
+    if !authorized
+        .handle
+        .identity()
+        .named_by(path)
+        .map_err(MigrationError::FileIdentity)?
+    {
         return Err(MigrationError::PathIdentityChanged);
     }
     let metadata = path.metadata().map_err(MigrationError::FileIdentity)?;
@@ -289,12 +328,16 @@ pub(super) fn validate_authorization(
     pending: &[usize],
     authorized: AuthorizedMigration<'_>,
 ) -> Result<(), MigrationError> {
-    let identity = database_file_identity(path).map_err(MigrationError::FileIdentity)?;
+    let named = authorized
+        .handle
+        .identity()
+        .named_by(path)
+        .map_err(MigrationError::FileIdentity)?;
     authorized
         .handle
         .revalidate()
         .map_err(MigrationError::FileIdentity)?;
-    if identity != *authorized.handle.identity() {
+    if !named {
         return Err(MigrationError::PathIdentityChanged);
     }
     let metadata = path.metadata().map_err(MigrationError::FileIdentity)?;

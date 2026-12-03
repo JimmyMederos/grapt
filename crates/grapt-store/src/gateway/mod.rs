@@ -14,7 +14,9 @@
 //! a closure opens inside its own transaction are its own scope, as they are
 //! under [`EventStore::governed_transaction`]. `wal_autocheckpoint` is off
 //! on the writer; a separate thread copies the WAL back with PASSIVE
-//! checkpoints so commits never pay for it. Reads use the store's
+//! checkpoints so commits never pay for it. Before each job the writer cuts
+//! a WAL grown past [`GatewayConfig::wal_cap_bytes`], and refuses the job if
+//! a reader still holds it there. Reads use the store's
 //! [`crate::read_pool::ReadPool`] on Tokio's blocking pool.
 //!
 //! Async entrypoints need a Tokio runtime only for `spawn_blocking`; the
@@ -22,6 +24,7 @@
 //! when full.
 //!
 //! [`GatewayError::OutcomeUnknown`]: crate::gateway::GatewayError::OutcomeUnknown
+//! [`GatewayConfig::wal_cap_bytes`]: crate::gateway::GatewayConfig::wal_cap_bytes
 use crate::notify::CommittedNotices;
 use crate::read_pool::{ReadPoolError, READ_CAPACITY};
 use crate::{EventStore, GovernedTransaction};
@@ -33,6 +36,7 @@ use tokio::sync::{mpsc, oneshot};
 mod checkpoint;
 mod job;
 mod read;
+mod wal_cap;
 mod writer;
 
 #[cfg(test)]
@@ -59,6 +63,9 @@ pub enum Durability {
 /// File reads admitted at once by default, running or waiting.
 const DEFAULT_READS: usize = 4 * READ_CAPACITY;
 
+/// The WAL size past which the writer cuts it before the next job.
+const DEFAULT_WAL_CAP_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Bounds the gateway admits work under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GatewayConfig {
@@ -66,6 +73,11 @@ pub struct GatewayConfig {
     pub queue: usize,
     /// File reads admitted at once, running or waiting for a blocking thread.
     pub reads: usize,
+    /// The `-wal` size past which the writer runs a TRUNCATE checkpoint
+    /// before its next job. A job the cut cannot bring under it, because a
+    /// reader still holds the WAL, is refused with
+    /// [`GatewayError::StorageStalled`] before it begins.
+    pub wal_cap_bytes: u64,
 }
 
 impl Default for GatewayConfig {
@@ -73,6 +85,7 @@ impl Default for GatewayConfig {
         Self {
             queue: 256,
             reads: DEFAULT_READS,
+            wal_cap_bytes: DEFAULT_WAL_CAP_BYTES,
         }
     }
 }
@@ -80,9 +93,10 @@ impl Default for GatewayConfig {
 /// Why the gateway did not deliver an answer.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GatewayError {
-    /// The writer's queue is full: storage is not keeping up. Nothing was
-    /// queued; retry after backing off.
-    #[error("storage is stalled: the writer queue is full; nothing was queued")]
+    /// Storage is not keeping up: the writer's queue or the read admission
+    /// is full, or a reader holds the WAL past its cap so the writer could
+    /// not cut it. Nothing was committed; retry after backing off.
+    #[error("storage is stalled: admission is full or a reader holds the WAL past its cap; nothing was committed")]
     StorageStalled,
     /// Another connection holds the database lock, or every reader is lent
     /// out. Nothing was committed; retry the request.
@@ -247,9 +261,9 @@ impl StoreGateway {
     /// Take ownership of the writer store and start its threads. Turns off
     /// the store's automatic checkpoint; the checkpoint thread replaces it.
     pub fn start(store: EventStore, config: GatewayConfig) -> Result<Self, GatewayError> {
-        if config.queue == 0 || config.reads == 0 {
+        if config.queue == 0 || config.reads == 0 || config.wal_cap_bytes == 0 {
             return Err(GatewayError::Start(
-                "queue and read bounds must be at least one".into(),
+                "queue, read and WAL bounds must be at least one".into(),
             ));
         }
         let admission = Arc::new(Admission::default());
@@ -265,6 +279,7 @@ impl StoreGateway {
             Arc::clone(&admission),
             readers.as_ref().map(Readers::pool),
             Arc::clone(&checkpoints),
+            config.wal_cap_bytes,
         )?;
         Ok(Self {
             handle: GatewayHandle {

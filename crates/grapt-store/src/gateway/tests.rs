@@ -104,3 +104,36 @@ async fn a_failed_rollback_stops_the_writer_and_keeps_earlier_commits() -> TestR
     let _removed = std::fs::remove_dir_all(&root);
     Ok(())
 }
+
+/// Dropping the gateway without `close`, with no handle left, ends the
+/// writer: it drains, joins the checkpoint thread and releases the store.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_the_last_owner_drains_the_writer_and_joins_its_checkpoint_thread() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("events.db");
+    let store = EventStore::open(&path, "gateway-drop-fixture")?;
+    store
+        .connection()
+        .execute_batch("CREATE TABLE probe (name TEXT PRIMARY KEY)")?;
+    let owner = StoreGateway::start(store, GatewayConfig::default())?;
+    owner
+        .handle()
+        .write_full(|tx| tx.execute("INSERT INTO probe (name) VALUES ('kept')", []))
+        .await
+        .map_err(|error| error.to_string())?;
+    let checkpoints = std::sync::Arc::clone(&owner.handle.checkpoints);
+    assert!(checkpoints.stats().running);
+    drop(owner);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while checkpoints.stats().running {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await?;
+    let reopened = EventStore::open(&path, "gateway-drop-fixture")?;
+    let kept: String = reopened
+        .connection()
+        .query_row("SELECT name FROM probe", [], |row| row.get(0))?;
+    assert_eq!(kept, "kept");
+    Ok(())
+}

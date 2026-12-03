@@ -109,9 +109,10 @@ impl EventStore {
         path: &Path,
         expected: &crate::migration_engine::authority::DatabaseFileIdentity,
     ) -> Result<(), ExistingOpenError> {
-        let observed = crate::migration_engine::authority::database_file_identity(path)
-            .map_err(ExistingOpenError::Identity)?;
-        if &observed != expected {
+        if !expected
+            .named_by(path)
+            .map_err(ExistingOpenError::Identity)?
+        {
             return Err(ExistingOpenError::Replaced);
         }
         Ok(())
@@ -260,9 +261,11 @@ fn require_same_file(
     path: &Path,
     file: &crate::migration_engine::authority::DatabaseFileHandle,
 ) -> Result<(), WriteError> {
-    let named = crate::migration_engine::authority::database_file_identity(path)
+    let named = file
+        .identity()
+        .named_by(path)
         .map_err(|error| cannot_open(path, &error))?;
-    if &named != file.identity() {
+    if !named {
         return Err(cannot_open(
             path,
             &"the path named another file while the store opened",

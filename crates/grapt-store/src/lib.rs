@@ -92,6 +92,7 @@ pub mod session_message;
 pub mod step_ended;
 pub mod step_failed;
 pub mod stored_terminal;
+mod temp_store;
 mod timing;
 pub mod tool_terminal;
 pub mod write;
