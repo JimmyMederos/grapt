@@ -1,5 +1,4 @@
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
 
 use grapt_types::DeliveryMode;
 
@@ -13,13 +12,14 @@ use crate::{CoordinatorError, WakeOutcome};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_durably_admitted_input_runs_once_and_leaves_one_transcript_row() {
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("admit");
-    seed(&inbox, &ses, "/work/one");
-    admit(&inbox, &ses, "a", DeliveryMode::Queue);
+    seed(&inbox, &ses, "/work/one").await;
+    admit(&inbox, &ses, "a", DeliveryMode::Queue).await;
 
     let (harness, runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/one",
             LocationSpec {
@@ -51,13 +51,13 @@ async fn a_durably_admitted_input_runs_once_and_leaves_one_transcript_row() {
         "the admitted input becomes exactly one transcript row"
     );
     assert_eq!(
-        event_count(&harness.inbox, &ses, "session.input.promoted.1"),
+        event_count(&harness.inbox, &ses, "session.input.promoted.1").await,
         1,
         "one promotion, one durable promoted event"
     );
-    assert_eq!(pending_count(&harness.inbox, &ses), 0);
+    assert_eq!(pending_count(&harness.inbox, &ses).await, 0);
     assert!(
-        event_count(&harness.inbox, &ses, "session.step.ended.1") > 0,
+        event_count(&harness.inbox, &ses, "session.step.ended.1").await > 0,
         "the Step wrote durable facts through the owner"
     );
 }
@@ -68,16 +68,17 @@ async fn a_durably_admitted_input_runs_once_and_leaves_one_transcript_row() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn each_session_runs_on_the_location_its_seed_names() {
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let here = session("here");
     let there = session("there");
-    seed(&inbox, &here, "/work/here");
-    seed(&inbox, &there, "/work/there");
-    admit(&inbox, &here, "h", DeliveryMode::Queue);
-    admit(&inbox, &there, "t", DeliveryMode::Queue);
+    seed(&inbox, &here, "/work/here").await;
+    seed(&inbox, &there, "/work/there").await;
+    admit(&inbox, &here, "h", DeliveryMode::Queue).await;
+    admit(&inbox, &there, "t", DeliveryMode::Queue).await;
 
     let (harness, runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![
             (
                 "/work/here",
@@ -119,12 +120,13 @@ async fn admission_alone_never_boots_a_location() {
     // a prompt must not start a Location's services. The inbox is
     // Session-scoped durable state in the one store, so admission never reaches
     // the service map at all.
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("lazyadmit");
-    seed(&inbox, &ses, "/work/lazyadmit");
+    seed(&inbox, &ses, "/work/lazyadmit").await;
 
     let (harness, _) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/lazyadmit",
             LocationSpec {
@@ -136,14 +138,14 @@ async fn admission_alone_never_boots_a_location() {
         allowance(2),
     );
 
-    admit(&inbox, &ses, "a", DeliveryMode::Queue);
-    admit(&inbox, &ses, "b", DeliveryMode::Steer);
+    admit(&inbox, &ses, "a", DeliveryMode::Queue).await;
+    admit(&inbox, &ses, "b", DeliveryMode::Steer).await;
     assert_eq!(
         harness.map.boots.load(Ordering::SeqCst),
         0,
         "admission must boot nothing — only a drain may"
     );
-    assert_eq!(pending_count(&harness.inbox, &ses), 2);
+    assert_eq!(pending_count(&harness.inbox, &ses).await, 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -152,12 +154,13 @@ async fn a_drain_resolves_its_location_once_at_the_start_even_when_empty() {
     // LocationServiceMap.get(session.location) only when a drain starts". Once,
     // at the start — including a drain that turns out to have nothing to run,
     // because the drain is what owns the resolution, not the promotion.
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("lazy");
-    seed(&inbox, &ses, "/work/lazy");
+    seed(&inbox, &ses, "/work/lazy").await;
 
     let (harness, _) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/lazy",
             LocationSpec {
@@ -194,16 +197,17 @@ async fn a_multi_promotion_drain_resolves_one_location_and_runs_everything_on_it
     // The R3-d correction: resolving per promotion is not a cache question. A
     // drain that promoted four inputs could reach four runtimes, and two
     // resolutions of one drain's placement are two chances to disagree.
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("onceloc");
-    seed(&inbox, &ses, "/work/onceloc");
-    admit(&inbox, &ses, "s1", DeliveryMode::Steer);
-    admit(&inbox, &ses, "s2", DeliveryMode::Steer);
-    admit(&inbox, &ses, "q1", DeliveryMode::Queue);
-    admit(&inbox, &ses, "q2", DeliveryMode::Queue);
+    seed(&inbox, &ses, "/work/onceloc").await;
+    admit(&inbox, &ses, "s1", DeliveryMode::Steer).await;
+    admit(&inbox, &ses, "s2", DeliveryMode::Steer).await;
+    admit(&inbox, &ses, "q1", DeliveryMode::Queue).await;
+    admit(&inbox, &ses, "q2", DeliveryMode::Queue).await;
 
     let (harness, runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/onceloc",
             LocationSpec {
@@ -247,13 +251,14 @@ async fn a_multi_promotion_drain_resolves_one_location_and_runs_everything_on_it
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_whose_location_cannot_be_served_fails_as_a_placement_fault() {
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("noloc");
-    seed(&inbox, &ses, "/work/unregistered");
-    admit(&inbox, &ses, "x", DeliveryMode::Queue);
+    seed(&inbox, &ses, "/work/unregistered").await;
+    admit(&inbox, &ses, "x", DeliveryMode::Queue).await;
 
     // No Location is registered for the seeded directory.
-    let (harness, _) = build(Arc::clone(&inbox), Vec::new(), fast_policy(1), allowance(2));
+    let (harness, _) = build(inbox_owner, Vec::new(), fast_policy(1), allowance(2));
 
     let outcome = within("wake", harness.coordinator.wake(ses.clone())).await;
     assert!(
@@ -265,9 +270,9 @@ async fn a_session_whose_location_cannot_be_served_fails_as_a_placement_fault() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unseeded_session_is_a_typed_rejection_not_an_empty_drain() {
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
     let ghost = session("ghost");
-    let (harness, _) = build(Arc::clone(&inbox), Vec::new(), fast_policy(1), allowance(2));
+    let (harness, _) = build(inbox_owner, Vec::new(), fast_policy(1), allowance(2));
 
     assert!(matches!(
         within("wake", harness.coordinator.wake(ghost.clone())).await,

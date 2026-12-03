@@ -1,7 +1,7 @@
 //! Wire mail reaches durable readback, acknowledgment and both notification consumers.
 mod mailbox_receiving;
 
-use grapt_inbox::Inbox;
+use grapt_inbox::{InboxGateway, InboxGatewayOwner};
 use grapt_mail_transport::{
     MailTransportClientInstanceId, ProjectPair, SourcePrincipalId, SourceProjectId, TargetProjectId,
 };
@@ -9,13 +9,14 @@ use grapt_runtime::mailbox::{
     presentation::{append_mail_page, MailPresentationRow},
     remote::http::{http_mailbox, http_mailbox_v2},
 };
+use grapt_store::gateway::GatewayConfig;
 use grapt_store::{EventStore, MailBindingExpectation, RemoteMailboxScope};
 use grapt_types::{
     ClockAuthority, InstructionKey, MailboxCursor, SeatRecipientId, Secret, StepNumber, Timestamp,
 };
 use mailbox_receiving::Peer;
 use std::num::NonZeroU16;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -37,7 +38,9 @@ async fn receive(version: u8, kind: &str, body: &str) -> TestResult {
         principal: SourcePrincipalId::try_new("recipient")?,
         recipient: SeatRecipientId::try_new("recipient")?,
     };
-    let inbox = Arc::new(Mutex::new(Inbox::new(EventStore::open_in_memory()?)?));
+    let inbox_owner =
+        InboxGatewayOwner::start(EventStore::open_in_memory()?, GatewayConfig::default())?;
+    let inbox = inbox_owner.handle();
     let port = NonZeroU16::new(peer.address.port()).ok_or("port")?;
     let capability = Arc::new(Secret::new("MAIL_FIXTURE_CAPABILITY".to_owned()));
     let client = MailTransportClientInstanceId::try_new("fixture-client")?;
@@ -45,19 +48,13 @@ async fn receive(version: u8, kind: &str, body: &str) -> TestResult {
         http_mailbox_v2(
             port,
             capability,
-            grapt_inbox::InboxGateway::shared(inbox.clone()),
+            inbox.clone(),
             scope.clone(),
             client,
             Arc::new(Clock),
         )?
     } else {
-        http_mailbox(
-            port,
-            capability,
-            grapt_inbox::InboxGateway::shared(inbox.clone()),
-            scope.clone(),
-            client,
-        )?
+        http_mailbox(port, capability, inbox.clone(), scope.clone(), client)?
     };
     let (_sender, cancel) = tokio::sync::watch::channel(None);
     let observed = read_admitted(&mut owner, &inbox, &scope, &cancel).await;
@@ -66,12 +63,12 @@ async fn receive(version: u8, kind: &str, body: &str) -> TestResult {
     closed?;
     let (record, batch, decode_failures) = observed?;
     assert_eq!(decode_failures, 0);
-    verify_received(&inbox, &scope, &record, &batch, &requests, kind, body)
+    verify_received(&inbox, &scope, &record, &batch, &requests, kind, body).await
 }
 
 async fn read_admitted(
     owner: &mut grapt_runtime::mailbox::remote::http::HttpMailbox,
-    inbox: &Mutex<Inbox>,
+    inbox: &InboxGateway,
     scope: &RemoteMailboxScope,
     cancel: &tokio::sync::watch::Receiver<Option<grapt_types::InterruptionSource>>,
 ) -> TestResult<(
@@ -87,11 +84,12 @@ async fn read_admitted(
     if !owner.is_live() {
         return Err("wire mailbox did not reach its live boundary".into());
     }
+    let read_scope = scope.clone();
     let mut records = inbox
-        .lock()
-        .map_err(|_| "inbox")?
-        .store()
-        .read_remote_mailbox(scope, MailboxCursor::START, 64, 1_048_576)?
+        .read_store(move |store| {
+            store.read_remote_mailbox(&read_scope, MailboxCursor::START, 64, 1_048_576)
+        })
+        .await??
         .records;
     if records.len() != 1 {
         return Err(format!("received row was not listed: {} rows", records.len()).into());
@@ -112,8 +110,8 @@ async fn read_admitted(
     Ok((record, batch, owner.recorded_decode_failures()))
 }
 
-fn verify_received(
-    inbox: &Mutex<Inbox>,
+async fn verify_received(
+    inbox: &InboxGateway,
     scope: &RemoteMailboxScope,
     record: &grapt_store::RemoteMailboxRecord,
     batch: &grapt_runtime::mailbox::remote::NativeMailBatch,
@@ -124,10 +122,11 @@ fn verify_received(
     assert_eq!(record.message().kind().as_str(), kind);
     assert_eq!(record.message().body().as_str(), body);
     assert!(record.actionable() && !record.delivery_pending());
-    let mut held = inbox.lock().map_err(|_| "inbox")?;
-    let reread = held
-        .store()
-        .remote_mailbox_message(scope, record.message().id())?;
+    let read_scope = scope.clone();
+    let message = record.message().id().clone();
+    let reread = inbox
+        .read_store(move |store| store.remote_mailbox_message(&read_scope, &message))
+        .await??;
     assert_eq!(reread.message(), record.message());
     let acknowledgments: Vec<_> = requests
         .iter()
@@ -166,12 +165,15 @@ fn verify_received(
         "\nfrom: {:?}\n",
         record.message().sender().as_str()
     )));
-    held.store_mut()
-        .consume_remote_mailbox(scope, record.message().id())?;
-    assert!(held
-        .store()
-        .remote_mailbox_message(scope, record.message().id())?
-        .consumed());
+    let scope = scope.clone();
+    let message = record.message().id().clone();
+    let consumed = inbox
+        .exclusive(move |inbox| {
+            inbox.store_mut().consume_remote_mailbox(&scope, &message)?;
+            inbox.store().remote_mailbox_message(&scope, &message)
+        })
+        .await??;
+    assert!(consumed.consumed());
     Ok(())
 }
 

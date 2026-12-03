@@ -8,9 +8,10 @@
 
 use super::*;
 use grapt_artifact::FilesystemArtifactStore;
-use grapt_inbox::Inbox;
+use grapt_inbox::{InboxGateway, InboxGatewayOwner};
 use grapt_provider::{AdapterState, BlockOrdinal, FinishReason};
 use grapt_session::{HistoryRow, MessageHistory, StepTerminal};
+use grapt_store::gateway::GatewayConfig;
 use grapt_store::EventStore;
 use grapt_types::usage::{UsageField, UsageProvenance};
 use grapt_types::{
@@ -98,24 +99,23 @@ impl CommittedFactSink for RecordingSink {
 
 #[derive(Debug)]
 struct CoordinateSink {
-    store: Arc<Mutex<Inbox>>,
+    store: InboxGateway,
     notices: Vec<(CommittedPosition, serde_json::Value)>,
 }
 
 impl CoordinateSink {
     fn record(&mut self, position: &CommittedPosition, data: serde_json::Value) {
-        let store = self
+        let event = position.event.clone();
+        let row: (i64, i64, String) = self
             .store
-            .try_lock()
-            .unwrap_or_else(|_| panic!("publication still holds the commit transaction"));
-        let row: (i64, i64, String) = store
-            .store()
-            .connection()
-            .query_row(
-                "SELECT seq, created, data FROM event WHERE id = ?1",
-                [position.event.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
+            .exclusive_blocking(move |inbox| {
+                inbox.store().connection().query_row(
+                    "SELECT seq, created, data FROM event WHERE id = ?1",
+                    [event.as_str()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+            })
+            .unwrap_or_else(|error| panic!("publication could not read the writer: {error}"))
             .unwrap_or_else(|error| panic!("notice preceded its committed row: {error}"));
         assert_eq!(u64::try_from(row.0).ok(), Some(position.seq));
         assert_eq!(row.1, position.created_ms);
@@ -150,11 +150,11 @@ async fn reused_normalized_block_numbers_publish_exact_distinct_commits(
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let sink = CoordinateSink {
-        store: Arc::clone(&store),
+        store: store.handle(),
         notices: Vec::new(),
     };
     let mut owner = DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -207,7 +207,7 @@ async fn one_step_writes_one_message_with_ordered_content_and_one_terminal() {
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -242,7 +242,7 @@ async fn one_step_writes_one_message_with_ordered_content_and_one_terminal() {
     )
     .await;
 
-    let history = history(&store);
+    let history = history(&store.handle()).await;
     let messages = match history.messages() {
         Ok(messages) => messages,
         Err(error) => panic!("the folded history must render: {error}"),
@@ -287,7 +287,7 @@ async fn replaying_the_durable_log_yields_the_same_history_and_one_terminal() {
     let ids = CountingIds::default();
     {
         let mut owner = match DurableAttemptOwner::elect(
-            grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+            store.handle(),
             scratch.artifacts(),
             &clock,
             &ids,
@@ -317,11 +317,11 @@ async fn replaying_the_durable_log_yields_the_same_history_and_one_terminal() {
         )
         .await;
     }
-    let first = match history(&store).messages() {
+    let first = match history(&store.handle()).await.messages() {
         Ok(messages) => messages,
         Err(error) => panic!("the first read must render: {error}"),
     };
-    let second = match history(&store).messages() {
+    let second = match history(&store.handle()).await.messages() {
         Ok(messages) => messages,
         Err(error) => panic!("the second read must render: {error}"),
     };
@@ -332,7 +332,8 @@ async fn replaying_the_durable_log_yields_the_same_history_and_one_terminal() {
         Some(StepTerminal::Ended { .. })
     ));
     // And the durable log itself holds exactly ONE Step terminal row.
-    let terminals = rows(&store)
+    let terminals = rows(&store.handle())
+        .await
         .into_iter()
         .filter(|(_, kind, _)| kind == "session.step.ended.2" || kind == "session.step.failed.2")
         .count();
@@ -362,7 +363,7 @@ async fn interrupted_content(closed: bool) {
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -406,7 +407,7 @@ async fn interrupted_content(closed: bool) {
     }
     drive(&mut owner, facts).await;
 
-    let history = history(&store);
+    let history = history(&store.handle()).await;
     let messages = match history.messages() {
         Ok(messages) => messages,
         Err(error) => panic!("the folded history must render: {error}"),
@@ -425,7 +426,8 @@ async fn interrupted_content(closed: bool) {
             reason: StepTerminalReason::Interrupted { .. }
         })
     ));
-    let tool_terminals = rows(&store)
+    let tool_terminals = rows(&store.handle())
+        .await
         .into_iter()
         .filter(|(_, kind, _)| kind == "session.tool.terminal.1")
         .count();
@@ -442,7 +444,7 @@ async fn a_second_step_terminal_is_refused_by_the_owner() {
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -484,7 +486,8 @@ async fn a_second_step_terminal_is_refused_by_the_owner() {
         Ok(()) => panic!("a second Step terminal must be refused"),
     }
     // And nothing reached the log: still exactly one terminal row.
-    let terminals = rows(&store)
+    let terminals = rows(&store.handle())
+        .await
         .into_iter()
         .filter(|(_, kind, _)| kind == "session.step.ended.2")
         .count();
@@ -501,7 +504,7 @@ async fn a_failure_shaped_finish_cannot_be_written_as_a_step_success() {
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -529,7 +532,7 @@ async fn a_failure_shaped_finish_cannot_be_written_as_a_step_success() {
         Ok(()) => panic!("a content-policy finish is not a Step success"),
     }
     assert!(!owner.is_settled());
-    assert!(rows(&store).is_empty());
+    assert!(rows(&store.handle()).await.is_empty());
 }
 
 /// USAGE: an absent field stays absent through the durable round trip, and the
@@ -542,7 +545,7 @@ async fn usage_observations_reach_the_log_with_their_phase_and_absent_fields() {
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -577,7 +580,7 @@ async fn usage_observations_reach_the_log_with_their_phase_and_absent_fields() {
         ],
     )
     .await;
-    let history = history(&store);
+    let history = history(&store.handle()).await;
     let observed = history.usage_for(&attempt("pat_1"));
     assert_eq!(observed.len(), 2);
     assert_eq!(observed[0].phase(), UsageObservationPhase::DuringStream);
@@ -620,7 +623,7 @@ async fn usage_survives_restart_before_terminal_without_duplication() {
     let ids = CountingIds::default();
     {
         let mut owner = match DurableAttemptOwner::elect(
-            grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+            store.handle(),
             scratch.artifacts(),
             &clock,
             &ids,
@@ -654,10 +657,12 @@ async fn usage_survives_restart_before_terminal_without_duplication() {
         );
     }
 
-    let first = history(&store)
+    let first = history(&store.handle())
+        .await
         .usage_for(&attempt("pat_usage_crash"))
         .to_vec();
-    let restarted = history(&store)
+    let restarted = history(&store.handle())
+        .await
         .usage_for(&attempt("pat_usage_crash"))
         .to_vec();
     assert_eq!(first, restarted);
@@ -665,7 +670,7 @@ async fn usage_survives_restart_before_terminal_without_duplication() {
     assert_eq!(first[0].phase(), UsageObservationPhase::DuringStream);
     assert_eq!(first[0].output_tokens().value(), Some(3));
 
-    let durable = rows(&store);
+    let durable = rows(&store.handle()).await;
     assert_eq!(
         durable
             .iter()
@@ -691,7 +696,7 @@ async fn an_empty_block_mints_no_content_item() {
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -718,7 +723,7 @@ async fn an_empty_block_mints_no_content_item() {
     .await;
     // The attempt has a replayable identity, but no fabricated content item.
     assert!(owner.message().is_some());
-    let recorded = rows(&store);
+    let recorded = rows(&store.handle()).await;
     assert_eq!(recorded.len(), 2);
     assert_eq!(recorded[0].1, "session.assistant-message.opened.1");
     assert_eq!(recorded[1].1, "session.content-block.opened.1");
@@ -731,7 +736,7 @@ async fn attempt_opening_is_replayable_before_content_and_retries_reuse_it() {
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -752,12 +757,12 @@ async fn attempt_opening_is_replayable_before_content_and_retries_reuse_it() {
         }],
     )
     .await;
-    let first = rows(&store);
+    let first = rows(&store.handle()).await;
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].1, "session.assistant-message.opened.1");
     let message = owner.message().cloned();
     assert!(message.is_some());
-    let projected = match history(&store).messages() {
+    let projected = match history(&store.handle()).await.messages() {
         Ok(messages) => messages,
         Err(error) => panic!("an opening without content must replay: {error}"),
     };
@@ -770,7 +775,11 @@ async fn attempt_opening_is_replayable_before_content_and_retries_reuse_it() {
     )
     .await;
     assert_eq!(owner.message(), message.as_ref());
-    assert_eq!(rows(&store), first, "retry must not append another opening");
+    assert_eq!(
+        rows(&store.handle()).await,
+        first,
+        "retry must not append another opening"
+    );
     drive(
         &mut owner,
         vec![
@@ -780,7 +789,7 @@ async fn attempt_opening_is_replayable_before_content_and_retries_reuse_it() {
         ],
     )
     .await;
-    let recorded = rows(&store);
+    let recorded = rows(&store.handle()).await;
     assert_eq!(recorded.len(), 3);
     assert_eq!(recorded[0], first[0]);
 }
@@ -799,7 +808,7 @@ async fn selected_model_commits_with_opening_before_any_content(
         Some(grapt_types::ModelVariantId::new("high").ok_or("variant")?),
     );
     let mut owner = DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -817,7 +826,7 @@ async fn selected_model_commits_with_opening_before_any_content(
         }],
     )
     .await;
-    let recorded = rows(&store);
+    let recorded = rows(&store.handle()).await;
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].1, "session.assistant-message.opened.2");
     let fact = grapt_event::session_message::decode_opened_v2(&recorded[0].2)?;
@@ -837,7 +846,7 @@ async fn content_before_an_attempt_opens_is_refused() {
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -860,7 +869,7 @@ async fn content_before_an_attempt_opens_is_refused() {
         Ok(()) => panic!("content with no attempt must be refused"),
     }
     assert!(owner.commit(text_delta(0, "orphan")).await.is_err());
-    assert!(rows(&store).is_empty());
+    assert!(rows(&store.handle()).await.is_empty());
 }
 
 /// Publication happens once per committed fact, and only for facts that
@@ -872,7 +881,7 @@ async fn every_committed_fact_is_offered_once_and_a_refused_one_never_is() {
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,

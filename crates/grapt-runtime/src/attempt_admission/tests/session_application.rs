@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::{Clock, EventIds};
-use grapt_inbox::{AdmitRequest, Inbox};
+use grapt_inbox::{AdmitRequest, InboxGateway};
 use grapt_store::{AggregateId, AppendInput};
 use grapt_types::{DeliveryMode, EventId, EventVersion, MessageId, SessionId};
 use serde_json::json;
@@ -303,107 +303,129 @@ fn locked<T>(guard: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 // ---------------------------------------------------------------------------
 
 /// Seed a Session durably at a directory, exactly as `session.create` does.
-fn seed(inbox: &Arc<Mutex<Inbox>>, ses: &SessionId, directory: &str) {
-    let mut guard = locked(inbox);
-    let event: EventId = match format!("evt_seed{}", ses.as_str()).parse() {
-        Ok(id) => id,
-        Err(error) => panic!("seed event id must parse: {error}"),
-    };
-    let data = json!({
-        "sessionID": ses.as_str(),
-        "info": { "id": ses.as_str(), "directory": directory },
-    });
-    // Test setup elects explicitly; the append path never does.
-    let aggregate = AggregateId::Session(ses.clone());
-    let writer = match guard
-        .store_mut()
-        .elect_writer(&aggregate)
-        .and_then(|_| guard.store().fencing_token(&aggregate))
-    {
-        Ok(writer) => writer,
-        Err(error) => panic!("seeding must be able to elect a writer: {error}"),
-    };
-    let appended = guard.store_mut().append(
-        AppendInput {
-            id: &event,
-            aggregate,
-            writer,
-            kind_name: "session.created",
-            version: version_one(),
-            created_ms: CREATED_MS,
-            data: &data,
-        },
-        &mut [],
-    );
-    if let Err(error) = appended {
-        panic!("seeding must succeed: {error}");
-    }
+async fn seed(inbox: &InboxGateway, ses: &SessionId, directory: &str) {
+    let ses = ses.clone();
+    let directory = directory.to_owned();
+    inbox
+        .exclusive(move |inbox| {
+            let event: EventId = match format!("evt_seed{}", ses.as_str()).parse() {
+                Ok(id) => id,
+                Err(error) => panic!("seed event id must parse: {error}"),
+            };
+            let data = json!({
+                "sessionID": ses.as_str(),
+                "info": { "id": ses.as_str(), "directory": directory },
+            });
+            // Test setup elects explicitly; the append path never does.
+            let aggregate = AggregateId::Session(ses.clone());
+            let writer = match inbox
+                .store_mut()
+                .elect_writer(&aggregate)
+                .and_then(|_| inbox.store().fencing_token(&aggregate))
+            {
+                Ok(writer) => writer,
+                Err(error) => panic!("seeding must be able to elect a writer: {error}"),
+            };
+            let appended = inbox.store_mut().append(
+                AppendInput {
+                    id: &event,
+                    aggregate,
+                    writer,
+                    kind_name: "session.created",
+                    version: version_one(),
+                    created_ms: CREATED_MS,
+                    data: &data,
+                },
+                &mut [],
+            );
+            if let Err(error) = appended {
+                panic!("seeding must succeed: {error}");
+            }
+        })
+        .await
+        .unwrap_or_else(|error| panic!("fixture writer must run: {error}"));
 }
 
 /// Durable admission through the real inbox.
-fn admit(inbox: &Arc<Mutex<Inbox>>, ses: &SessionId, id: &str, delivery: DeliveryMode) {
-    let mut guard = locked(inbox);
-    let event: EventId = match format!("evt_adm{id}").parse() {
-        Ok(id) => id,
-        Err(error) => panic!("admission event id must parse: {error}"),
-    };
-    let input = message(id);
-    let outcome = guard.admit(AdmitRequest {
-        event_id: &event,
-        session: ses,
-        input: &input,
-        text: id,
-        delivery,
-        resume: true,
-        created_ms: CREATED_MS,
-    });
-    if let Err(error) = outcome {
-        panic!("admission must succeed: {error}");
-    }
+async fn admit(inbox: &InboxGateway, ses: &SessionId, id: &str, delivery: DeliveryMode) {
+    let ses = ses.clone();
+    let id = id.to_owned();
+    inbox
+        .exclusive(move |inbox| {
+            let event: EventId = match format!("evt_adm{id}").parse() {
+                Ok(id) => id,
+                Err(error) => panic!("admission event id must parse: {error}"),
+            };
+            let input = message(&id);
+            let outcome = inbox.admit(AdmitRequest {
+                event_id: &event,
+                session: &ses,
+                input: &input,
+                text: &id,
+                delivery,
+                resume: true,
+                created_ms: CREATED_MS,
+            });
+            if let Err(error) = outcome {
+                panic!("admission must succeed: {error}");
+            }
+        })
+        .await
+        .unwrap_or_else(|error| panic!("fixture writer must run: {error}"));
 }
 
 /// The projected transcript for a Session, in durable order.
-fn transcript(inbox: &Arc<Mutex<Inbox>>, ses: &SessionId) -> Vec<String> {
-    let guard = locked(inbox);
-    let conn = guard.store().connection();
-    let mut stmt = match conn.prepare(
+fn transcript(inbox: &InboxGateway, ses: &SessionId) -> Vec<String> {
+    let ses = ses.clone();
+    inbox
+        .exclusive_blocking(move |inbox| {
+            let conn = inbox.store().connection();
+            let mut stmt = match conn.prepare(
         "SELECT id FROM session_message WHERE session_id = ?1 AND type = 'user' ORDER BY seq",
     ) {
         Ok(stmt) => stmt,
         Err(error) => panic!("transcript query must prepare: {error}"),
     };
-    let rows = stmt.query_map([ses.as_str()], |row| row.get::<_, String>(0));
-    match rows {
-        Ok(rows) => rows
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap_or_else(|error| panic!("transcript rows must read: {error}")),
-        Err(error) => panic!("transcript query must run: {error}"),
-    }
+            let rows = stmt.query_map([ses.as_str()], |row| row.get::<_, String>(0));
+            match rows {
+                Ok(rows) => rows
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap_or_else(|error| panic!("transcript rows must read: {error}")),
+                Err(error) => panic!("transcript query must run: {error}"),
+            }
+        })
+        .unwrap_or_else(|error| panic!("the request transcript must read: {error}"))
 }
 
 /// How many durable events of one kind exist for a Session.
-fn event_count(inbox: &Arc<Mutex<Inbox>>, ses: &SessionId, kind: &str) -> i64 {
-    let guard = locked(inbox);
-    match guard.store().connection().query_row(
-        "SELECT COUNT(*) FROM event WHERE aggregate_id = ?1 AND type = ?2",
-        rusqlite::params![ses.as_str(), kind],
-        |row| row.get(0),
-    ) {
-        Ok(count) => count,
-        Err(error) => panic!("event count must read: {error}"),
-    }
+async fn event_count(inbox: &InboxGateway, ses: &SessionId, kind: &'static str) -> i64 {
+    let ses = ses.clone();
+    inbox
+        .read_store(move |store| {
+            store.connection().query_row(
+                "SELECT COUNT(*) FROM event WHERE aggregate_id = ?1 AND type = ?2",
+                rusqlite::params![ses.as_str(), kind],
+                |row| row.get(0),
+            )
+        })
+        .await
+        .unwrap_or_else(|error| panic!("event reader must open: {error}"))
+        .unwrap_or_else(|error| panic!("event count must read: {error}"))
 }
 
-fn pending_count(inbox: &Arc<Mutex<Inbox>>, ses: &SessionId) -> i64 {
-    let guard = locked(inbox);
-    match guard.store().connection().query_row(
-        "SELECT COUNT(*) FROM session_pending WHERE session_id = ?1",
-        [ses.as_str()],
-        |row| row.get(0),
-    ) {
-        Ok(count) => count,
-        Err(error) => panic!("pending count must read: {error}"),
-    }
+async fn pending_count(inbox: &InboxGateway, ses: &SessionId) -> i64 {
+    let ses = ses.clone();
+    inbox
+        .read_store(move |store| {
+            store.connection().query_row(
+                "SELECT COUNT(*) FROM session_pending WHERE session_id = ?1",
+                [ses.as_str()],
+                |row| row.get(0),
+            )
+        })
+        .await
+        .unwrap_or_else(|error| panic!("pending reader must open: {error}"))
+        .unwrap_or_else(|error| panic!("pending count must read: {error}"))
 }
 
 mod runtime_and_harness;

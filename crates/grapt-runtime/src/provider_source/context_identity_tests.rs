@@ -50,24 +50,24 @@ async fn assert_context_admission(mode: &str) -> Result<(), Box<dyn std::error::
     ));
     let mut harness = harness("ses_scc_context", opener, Box::new(planner));
     if mode != "missing" {
-        write_context_descriptor(&harness, &context, mode == "wrong-epoch")?;
+        write_context_descriptor(&harness, &context, mode == "wrong-epoch").await?;
     }
     let (finished, report) = run(harness, policy(Duration::ZERO)).await;
     harness = finished;
-    let inbox = harness.inbox.lock().map_err(|_| "lock")?;
-    let rows: Vec<serde_json::Value> = {
-        let mut statement = inbox
-            .store()
-            .connection()
-            .prepare("SELECT data FROM event WHERE type='session.request.context.1'")?;
-        let values = statement
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        values
-            .into_iter()
-            .map(|value| serde_json::from_str(&value))
-            .collect::<Result<Vec<_>, _>>()?
-    };
+    let values = harness
+        .inbox
+        .read_store(|store| {
+            let mut statement = store
+                .connection()
+                .prepare("SELECT data FROM event WHERE type='session.request.context.1'")?;
+            let values = statement.query_map([], |row| row.get::<_, String>(0))?;
+            values.collect::<Result<Vec<_>, _>>()
+        })
+        .await??;
+    let rows = values
+        .iter()
+        .map(|value| serde_json::from_str(value))
+        .collect::<Result<Vec<_>, _>>()?;
     if mode == "matching" {
         assert_eq!(rows.len(), 1);
         let (observed, attempt, step) = grapt_event::request_context::decode(&rows[0])?;
@@ -77,9 +77,10 @@ async fn assert_context_admission(mode: &str) -> Result<(), Box<dyn std::error::
         assert_eq!(report.receipts.len(), 1);
         assert_eq!(report.receipts[0].attempt, attempt);
         assert!(
-            inbox
-                .store()
-                .attempt_receipt(&attempt, ceiling())?
+            harness
+                .inbox
+                .read_store(move |store| store.attempt_receipt(&attempt, ceiling()))
+                .await??
                 .is_none(),
             "successful Step settlement releases its transient receipt"
         );
@@ -89,16 +90,17 @@ async fn assert_context_admission(mode: &str) -> Result<(), Box<dyn std::error::
             rows.is_empty(),
             "refused receipt must not leave a context fact"
         );
-        assert!(inbox
-            .store()
-            .attempt_receipt(&attempt("pat_u2_1"), ceiling())?
+        assert!(harness
+            .inbox
+            .read_store(|store| store.attempt_receipt(&attempt("pat_u2_1"), ceiling()))
+            .await??
             .is_none());
     }
     assert_eq!(harness.source.ledger().held(), 0);
     Ok(())
 }
 
-fn write_context_descriptor(
+async fn write_context_descriptor(
     harness: &Harness,
     context: &RequestContextIdentity,
     wrong_epoch: bool,
@@ -126,18 +128,22 @@ fn write_context_descriptor(
         next_request: NextRequestRef::new(harness.step, artifact),
     })
     .map_err(|error| format!("{error:?}"))?;
-    let mut inbox = harness.inbox.lock().map_err(|_| "lock")?;
-    let aggregate = AggregateId::Session(harness.session.clone());
-    let writer = inbox.store().fencing_token(&aggregate)?;
-    let tx = inbox.store_mut().governed_transaction()?;
-    grapt_store::compaction::record(
-        &tx,
-        &context.descriptor,
-        writer,
-        1_724_000_000,
-        grapt_store::compaction::CompactionAttempt::Settled(&descriptor),
-        &mut [],
-    )?;
-    tx.commit()?.discard();
+    let event = context.descriptor.clone();
+    let writer = harness.writer;
+    harness
+        .inbox
+        .write_full(move |tx| {
+            grapt_store::compaction::record(
+                tx,
+                &event,
+                writer,
+                1_724_000_000,
+                grapt_store::compaction::CompactionAttempt::Settled(&descriptor),
+                &mut [],
+            )
+        })
+        .await?
+        .notices
+        .discard();
     Ok(())
 }

@@ -27,14 +27,15 @@ async fn a_steer_admitted_mid_chain_reaches_the_next_request_before_queued_work_
     // input must not jump into that same boundary. The cut is exact — the
     // steer is admitted while the first attempt's reader is blocked, so it
     // provably lands mid-chain rather than before the drain started.
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("midsteer");
-    seed(&inbox, &ses, "/work/midsteer");
-    admit(&inbox, &ses, "a", DeliveryMode::Queue);
+    seed(&inbox, &ses, "/work/midsteer").await;
+    admit(&inbox, &ses, "a", DeliveryMode::Queue).await;
 
     let gate = Gate::new();
     let (harness, runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/midsteer",
             LocationSpec {
@@ -57,8 +58,8 @@ async fn a_steer_admitted_mid_chain_reaches_the_next_request_before_queued_work_
 
     // Exact cut: step 1's reader is open, so the chain is genuinely mid-flight.
     gate.wait().await;
-    admit(&inbox, &ses, "mid", DeliveryMode::Steer);
-    admit(&inbox, &ses, "later", DeliveryMode::Queue);
+    admit(&inbox, &ses, "mid", DeliveryMode::Steer).await;
+    admit(&inbox, &ses, "later", DeliveryMode::Queue).await;
     // Release this attempt and every later one. Permits cannot be lost, so this
     // is a release, not a race.
     for _ in 0..8 {
@@ -111,7 +112,7 @@ async fn a_steer_admitted_mid_chain_reaches_the_next_request_before_queued_work_
         ],
         "steer before queue, in durable order"
     );
-    assert_eq!(pending_count(&harness.inbox, &ses), 0);
+    assert_eq!(pending_count(&harness.inbox, &ses).await, 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -123,14 +124,15 @@ async fn a_promoted_batch_resets_the_step_allowance_exactly_once() {
     // promotes at that boundary — if the reset were per steer the chain would
     // get four more Steps; because the batch resets once it gets exactly two,
     // and the fifth Step is refused.
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("reset");
-    seed(&inbox, &ses, "/work/reset");
-    admit(&inbox, &ses, "a", DeliveryMode::Queue);
+    seed(&inbox, &ses, "/work/reset").await;
+    admit(&inbox, &ses, "a", DeliveryMode::Queue).await;
 
     let gate = Gate::new();
     let (harness, runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/reset",
             LocationSpec {
@@ -158,8 +160,8 @@ async fn a_promoted_batch_resets_the_step_allowance_exactly_once() {
     gate.wait().await; // step 1's reader
     gate.open();
     gate.wait().await; // step 2's reader — the allowance is about to be spent
-    admit(&inbox, &ses, "m1", DeliveryMode::Steer);
-    admit(&inbox, &ses, "m2", DeliveryMode::Steer);
+    admit(&inbox, &ses, "m1", DeliveryMode::Steer).await;
+    admit(&inbox, &ses, "m2", DeliveryMode::Steer).await;
     for _ in 0..8 {
         gate.open();
     }
@@ -211,12 +213,13 @@ async fn racing_wakes_promote_every_input_exactly_once() {
     // transcript row and one run per admitted input, however the wakes race.
     const INPUTS: usize = 24;
 
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("race");
-    seed(&inbox, &ses, "/work/race");
+    seed(&inbox, &ses, "/work/race").await;
 
     let (harness, runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/race",
             LocationSpec {
@@ -230,7 +233,7 @@ async fn racing_wakes_promote_every_input_exactly_once() {
 
     let mut handles = Vec::new();
     for index in 0..INPUTS {
-        admit(&inbox, &ses, &format!("r{index}"), DeliveryMode::Steer);
+        admit(&inbox, &ses, &format!("r{index}"), DeliveryMode::Steer).await;
         let coordinator = Arc::clone(&harness.coordinator);
         let ses = ses.clone();
         handles.push(tokio::spawn(async move { coordinator.wake(ses).await }));
@@ -253,11 +256,11 @@ async fn racing_wakes_promote_every_input_exactly_once() {
     deduped.dedup();
     assert_eq!(deduped.len(), INPUTS, "no duplicate transcript rows");
     assert_eq!(
-        event_count(&harness.inbox, &ses, "session.input.promoted.1"),
+        event_count(&harness.inbox, &ses, "session.input.promoted.1").await,
         INPUTS as i64,
         "one promoted event per input"
     );
-    assert_eq!(pending_count(&harness.inbox, &ses), 0);
+    assert_eq!(pending_count(&harness.inbox, &ses).await, 0);
 
     // How many CHAINS the Location opened depends on how the racing wakes fell
     // into batches, and that is not a law — a steer that joins a chain in
@@ -304,16 +307,17 @@ async fn an_eligibility_pass_promotes_at_most_one_input() {
     // The unit the drain needs: promoting a whole boundary up front would put
     // inputs into transcript history that an interrupt then guarantees never
     // run.
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("single");
-    seed(&inbox, &ses, "/work/single");
-    admit(&inbox, &ses, "s1", DeliveryMode::Steer);
-    admit(&inbox, &ses, "s2", DeliveryMode::Steer);
+    seed(&inbox, &ses, "/work/single").await;
+    admit(&inbox, &ses, "s1", DeliveryMode::Steer).await;
+    admit(&inbox, &ses, "s2", DeliveryMode::Steer).await;
 
     let ids = Arc::new(TestIds::default());
     let map = Arc::new(TestMap::default());
     let application = RuntimeApplication::new_internal(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+        inbox.clone(),
         map,
         ids,
         Arc::new(FixedClock),
@@ -332,7 +336,7 @@ async fn an_eligibility_pass_promotes_at_most_one_input() {
 
     let registered = Arc::new(TestMap::default());
     let application = RuntimeApplication::new_internal(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+        inbox.clone(),
         Arc::clone(&registered),
         Arc::new(TestIds::default()),
         Arc::new(FixedClock),
@@ -344,7 +348,7 @@ async fn an_eligibility_pass_promotes_at_most_one_input() {
             Ok(reference) => reference.canonical_id(),
             Err(error) => panic!("witness directory must be valid: {error}"),
         },
-        inbox: Arc::clone(&inbox),
+        inbox: inbox.clone(),
         ids: Arc::new(TestIds::default()),
         adapter: Arc::new(Mutex::new(DeterministicAdapter::new(vec![stop_script()]))),
         log: Arc::new(Mutex::new(AttemptLog::default())),
@@ -380,7 +384,7 @@ async fn an_eligibility_pass_promotes_at_most_one_input() {
         other => panic!("expected exactly one steer, got {other:?}"),
     }
     assert_eq!(
-        pending_count(&inbox, &ses),
+        pending_count(&inbox, &ses).await,
         1,
         "the second steer is still pending after one pass"
     );
@@ -396,7 +400,7 @@ async fn an_eligibility_pass_promotes_at_most_one_input() {
         Ok(Some(Promotion { input, .. })) => assert_eq!(input.message().as_str(), "msg_s2"),
         other => panic!("expected the second steer, got {other:?}"),
     }
-    assert_eq!(pending_count(&inbox, &ses), 0);
+    assert_eq!(pending_count(&inbox, &ses).await, 0);
     assert_eq!(
         locked(&registered_runtime(&registered).opened).len(),
         1,
@@ -410,13 +414,14 @@ async fn an_eligibility_pass_promotes_at_most_one_input() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dropped_step_spends_its_drain_and_a_new_drain_recovers() {
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("prepare");
-    seed(&inbox, &ses, "/work/prepare");
-    admit(&inbox, &ses, "p1", DeliveryMode::Queue);
+    seed(&inbox, &ses, "/work/prepare").await;
+    admit(&inbox, &ses, "p1", DeliveryMode::Queue).await;
     let gate = Arc::new(BeginGate::closed());
     let (harness, _runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/prepare",
             LocationSpec {
@@ -429,7 +434,7 @@ async fn a_dropped_step_spends_its_drain_and_a_new_drain_recovers() {
         allowance(1),
     );
     let application = RuntimeApplication::new_internal(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+        inbox.clone(),
         Arc::clone(&harness.map),
         harness.ids.clone(),
         harness.clock.clone(),
@@ -469,7 +474,7 @@ async fn a_dropped_step_spends_its_drain_and_a_new_drain_recovers() {
     ));
     drop(drain);
 
-    admit(&inbox, &ses, "p2", DeliveryMode::Queue);
+    admit(&inbox, &ses, "p2", DeliveryMode::Queue).await;
     let mut drain = match application.begin_drain(&ses).await {
         Ok(drain) => drain,
         Err(error) => panic!("a new drain must begin from durable state: {error}"),
@@ -512,12 +517,13 @@ async fn placement_is_re_read_from_the_store_at_every_drain_start() {
     // WOULD take effect: placement is read from the store at every drain start,
     // never cached across drains, so a future move event changes where the next
     // drain runs without any change here.
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("reread");
-    seed(&inbox, &ses, "/work/reread");
+    seed(&inbox, &ses, "/work/reread").await;
 
     let (harness, _) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/reread",
             LocationSpec {
@@ -529,11 +535,11 @@ async fn placement_is_re_read_from_the_store_at_every_drain_start() {
         allowance(2),
     );
 
-    admit(&inbox, &ses, "a", DeliveryMode::Queue);
+    admit(&inbox, &ses, "a", DeliveryMode::Queue).await;
     assert!(within("first", harness.coordinator.wake(ses.clone()))
         .await
         .is_ok());
-    admit(&inbox, &ses, "b", DeliveryMode::Queue);
+    admit(&inbox, &ses, "b", DeliveryMode::Queue).await;
     assert!(within("second", harness.coordinator.wake(ses.clone()))
         .await
         .is_ok());
@@ -558,12 +564,13 @@ async fn placement_is_re_read_from_the_store_at_every_drain_start() {
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn placement_is_the_canonical_key_of_the_seeded_directory() {
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("canon");
-    seed(&inbox, &ses, "C:\\work\\canon");
+    seed(&inbox, &ses, "C:\\work\\canon").await;
 
     let (harness, runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "C:/work/canon",
             LocationSpec {
@@ -574,7 +581,7 @@ async fn placement_is_the_canonical_key_of_the_seeded_directory() {
         fast_policy(1),
         allowance(2),
     );
-    admit(&inbox, &ses, "a", DeliveryMode::Queue);
+    admit(&inbox, &ses, "a", DeliveryMode::Queue).await;
 
     assert!(within("wake", harness.coordinator.wake(ses.clone()))
         .await
@@ -588,12 +595,13 @@ async fn a_trailing_separator_names_a_different_location_than_the_bare_path() {
     // are two Locations in the oracle. Trimming the separator here would make a
     // Session seeded at one directory run on a runtime registered for another —
     // and being *close* to the seeded directory is not the same as being it.
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("trail");
-    seed(&inbox, &ses, "/work/trail/");
+    seed(&inbox, &ses, "/work/trail/").await;
 
     let (harness, runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/trail",
             LocationSpec {
@@ -604,7 +612,7 @@ async fn a_trailing_separator_names_a_different_location_than_the_bare_path() {
         fast_policy(1),
         allowance(2),
     );
-    admit(&inbox, &ses, "a", DeliveryMode::Queue);
+    admit(&inbox, &ses, "a", DeliveryMode::Queue).await;
 
     match within("wake", harness.coordinator.wake(ses.clone())).await {
         Err(CoordinatorError::Placement { .. }) => {}

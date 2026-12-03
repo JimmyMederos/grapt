@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use grapt_types::DeliveryMode;
 
 use super::super::{admit, seed, session, within};
@@ -23,13 +21,14 @@ use crate::WakeOutcome;
 /// ruled behaviour until it is: refuse, loudly.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_truncated_stream_is_not_settled_as_a_complete_drain() {
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("truncated");
-    seed(&inbox, &ses, "/work/truncated");
-    admit(&inbox, &ses, "a", DeliveryMode::Queue);
+    seed(&inbox, &ses, "/work/truncated").await;
+    admit(&inbox, &ses, "a", DeliveryMode::Queue).await;
 
     let (harness, _runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/truncated",
             LocationSpec {
@@ -63,13 +62,14 @@ async fn a_truncated_stream_is_not_settled_as_a_complete_drain() {
 /// every finish would pass the truncation witness.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_clean_stop_still_settles_the_drain() {
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("cleanstop");
-    seed(&inbox, &ses, "/work/clean");
-    admit(&inbox, &ses, "a", DeliveryMode::Queue);
+    seed(&inbox, &ses, "/work/clean").await;
+    admit(&inbox, &ses, "a", DeliveryMode::Queue).await;
 
     let (harness, _runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/clean",
             LocationSpec {
@@ -92,13 +92,14 @@ async fn a_clean_stop_still_settles_the_drain() {
 /// dispositions and route differently.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unstated_finish_still_uses_the_no_unsettled_work_fallback() {
-    let inbox = open_inbox();
+    let inbox_owner = open_inbox();
+    let inbox = inbox_owner.handle();
     let ses = session("unstated");
-    seed(&inbox, &ses, "/work/unstated");
-    admit(&inbox, &ses, "a", DeliveryMode::Queue);
+    seed(&inbox, &ses, "/work/unstated").await;
+    admit(&inbox, &ses, "a", DeliveryMode::Queue).await;
 
     let (harness, _runtimes) = build(
-        Arc::clone(&inbox),
+        inbox_owner,
         vec![(
             "/work/unstated",
             LocationSpec {

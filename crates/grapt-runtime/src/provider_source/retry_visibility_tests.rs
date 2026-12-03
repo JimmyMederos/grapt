@@ -47,7 +47,7 @@ async fn a_drop_while_tool_arguments_stream_retries_instead_of_ending_the_chain(
     );
     assert_eq!(report.receipts.len(), 2, "one retry, two physical attempts");
     assert_eq!(
-        terminal_rows(&harness.inbox, &harness.session, "session.step.ended.3"),
+        terminal_rows(&harness.inbox, &harness.session, "session.step.ended.3").await,
         1
     );
     assert_eq!(
@@ -55,11 +55,14 @@ async fn a_drop_while_tool_arguments_stream_retries_instead_of_ending_the_chain(
             &harness.inbox,
             &harness.session,
             "session.tool.input.started.1"
-        ) + terminal_rows(
-            &harness.inbox,
-            &harness.session,
-            "session.tool.input.started.2"
-        ),
+        )
+        .await
+            + terminal_rows(
+                &harness.inbox,
+                &harness.session,
+                "session.tool.input.started.2"
+            )
+            .await,
         0,
         "the dropped call never started"
     );

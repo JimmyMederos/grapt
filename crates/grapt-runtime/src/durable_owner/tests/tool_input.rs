@@ -13,30 +13,33 @@ impl grapt_store::commit_executor::CommitExecutor for Commits {
 
 /// Counts every commit on `store` and, when `refuse`, vetoes the first event
 /// insert. The veto lasts while the returned fault is held.
-fn counted_commits(
-    store: &Arc<Mutex<Inbox>>,
+async fn counted_commits(
+    store: &InboxGateway,
     refuse: bool,
 ) -> Result<(Option<commit_fault::CommitFault>, Arc<Commits>), Box<dyn std::error::Error>> {
-    let mut inbox = store.lock().map_err(|_| "store lock poisoned")?;
-    let fault = match refuse {
-        true => Some(commit_fault::CommitFault::install(
-            inbox.store_mut(),
-            rusqlite::hooks::Action::SQLITE_INSERT,
-            "event",
-            0,
-        )?),
-        false => None,
-    };
-    let commits = Arc::new(Commits::default());
-    inbox.store_mut().install_commit_executor(commits.clone());
-    Ok((fault, commits))
+    Ok(store
+        .exclusive(move |inbox| {
+            let fault = match refuse {
+                true => Some(commit_fault::CommitFault::install(
+                    inbox.store_mut(),
+                    rusqlite::hooks::Action::SQLITE_INSERT,
+                    "event",
+                    0,
+                )?),
+                false => None,
+            };
+            let commits = Arc::new(Commits::default());
+            inbox.store_mut().install_commit_executor(commits.clone());
+            Ok::<_, rusqlite::Error>((fault, commits))
+        })
+        .await??)
 }
 
 /// An owner whose sink reads committed coordinates back from `store`, with
 /// its first attempt open.
 async fn opened<'a>(
     scratch: &Scratch,
-    store: &Arc<Mutex<Inbox>>,
+    store: &InboxGateway,
     clock: &'a FrozenClock,
     ids: &'a CountingIds,
     name: &str,
@@ -45,11 +48,11 @@ async fn opened<'a>(
     Box<dyn std::error::Error>,
 > {
     let sink = CoordinateSink {
-        store: Arc::clone(store),
+        store: store.clone(),
         notices: Vec::new(),
     };
     let mut owner = DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(store)),
+        store.clone(),
         scratch.artifacts(),
         clock,
         ids,
@@ -81,8 +84,15 @@ async fn assert_tool_replay_commit(refuse: bool) -> Result<(), Box<dyn std::erro
     let store = store();
     let clock = FrozenClock;
     let ids = CountingIds::default();
-    let mut owner = opened(&scratch, &store, &clock, &ids, "native-tool-replay").await?;
-    let (_fault, commits) = counted_commits(&store, refuse)?;
+    let mut owner = opened(
+        &scratch,
+        &store.handle(),
+        &clock,
+        &ids,
+        "native-tool-replay",
+    )
+    .await?;
+    let (_fault, commits) = counted_commits(&store.handle(), refuse).await?;
     let replay = r#"{"functionCall":{"id":"signed-call","name":"read","args":{}},"thoughtSignature":"synthetic-signature"}"#;
     let input = r#"{"path":"example.txt"}"#;
     let result = owner
@@ -97,7 +107,7 @@ async fn assert_tool_replay_commit(refuse: bool) -> Result<(), Box<dyn std::erro
         })
         .await;
     assert_eq!(result.is_err(), refuse);
-    let persisted = rows(&store);
+    let persisted = rows(&store.handle()).await;
     let identities: Vec<_> = persisted
         .iter()
         .filter(|(_, kind, _)| kind.starts_with("session.tool.input.started."))
@@ -163,7 +173,7 @@ async fn tool_identity_and_input_commit_together_or_neither_is_published(
         let store = store();
         let clock = FrozenClock;
         let ids = CountingIds::default();
-        let mut owner = opened(&scratch, &store, &clock, &ids, "tool-segment").await?;
+        let mut owner = opened(&scratch, &store.handle(), &clock, &ids, "tool-segment").await?;
         let call = ToolCallId::new("segment-call").ok_or("call")?;
         let fact = DurableFact::Fragment {
             fragment: Box::new(AttemptFragment::ToolCalled {
@@ -174,17 +184,19 @@ async fn tool_identity_and_input_commit_together_or_neither_is_published(
                 state: AdapterState::none(),
             }),
         };
-        let fault = {
-            let mut guard = store.lock().map_err(|_| "store lock poisoned")?;
-            commit_fault::CommitFault::install(
-                guard.store_mut(),
-                rusqlite::hooks::Action::SQLITE_INSERT,
-                "event",
-                0,
-            )?
-        };
+        let fault = store
+            .handle()
+            .exclusive(|inbox| {
+                commit_fault::CommitFault::install(
+                    inbox.store_mut(),
+                    rusqlite::hooks::Action::SQLITE_INSERT,
+                    "event",
+                    0,
+                )
+            })
+            .await??;
         assert!(owner.commit(fact.clone()).await.is_err());
-        let refused = rows(&store);
+        let refused = rows(&store.handle()).await;
         assert!(!refused
             .iter()
             .any(|(_, kind, _)| kind.starts_with("session.tool.input.started.")));
@@ -198,18 +210,20 @@ async fn tool_identity_and_input_commit_together_or_neither_is_published(
         assert_eq!(owner.next_ordinal, ContentOrdinal::FIRST);
         drop(fault);
         let commits = Arc::new(Commits::default());
+        let executor = commits.clone();
         store
-            .lock()
-            .map_err(|_| "store lock poisoned")?
-            .store_mut()
-            .install_commit_executor(commits.clone());
+            .handle()
+            .exclusive(move |inbox| {
+                inbox.store_mut().install_commit_executor(executor);
+            })
+            .await?;
         owner.commit(fact).await?;
         assert_eq!(
             commits.0.load(Ordering::SeqCst),
             1,
             "one tool input is one intent transaction"
         );
-        let committed = rows(&store);
+        let committed = rows(&store.handle()).await;
         let identity = committed
             .iter()
             .position(|(_, kind, _)| kind.starts_with("session.tool.input.started."))
@@ -220,8 +234,8 @@ async fn tool_identity_and_input_commit_together_or_neither_is_published(
         assert_eq!(decoded.tool.as_str(), "shell");
         assert_eq!(committed[identity + 1].1, "session.content.appended.1");
         assert_eq!(owner.sink.notices.len(), 1);
-        // CoordinateSink queries the committed event after the store lock and
-        // transaction have both been released.
+        // CoordinateSink queries the committed event after the writer job and
+        // transaction have both completed.
         assert_eq!(owner.sink.notices[0].1["item"]["ordinal"], 0);
     }
     Ok(())
@@ -236,7 +250,7 @@ async fn text_and_replay_remain_atomic_when_the_commit_is_vetoed(
         let clock = FrozenClock;
         let ids = CountingIds::default();
         let mut owner = DurableAttemptOwner::elect(
-            grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+            store.handle(),
             scratch.artifacts(),
             &clock,
             &ids,
@@ -253,7 +267,7 @@ async fn text_and_replay_remain_atomic_when_the_commit_is_vetoed(
             .await?;
         owner.commit(text_opened(0)).await?;
         owner.commit(text_delta(0, "cited text")).await?;
-        let (_fault, commits) = counted_commits(&store, refuse)?;
+        let (_fault, commits) = counted_commits(&store.handle(), refuse).await?;
         let result = owner
             .commit(DurableFact::Fragment {
                 fragment: Box::new(AttemptFragment::TextClosed {
@@ -263,7 +277,8 @@ async fn text_and_replay_remain_atomic_when_the_commit_is_vetoed(
             })
             .await;
         assert_eq!(result.is_err(), refuse);
-        let content: Vec<_> = rows(&store)
+        let content: Vec<_> = rows(&store.handle())
+            .await
             .into_iter()
             .filter(|(_, kind, _)| kind == "session.content.appended.1")
             .collect();
@@ -312,22 +327,11 @@ async fn assert_reasoning_segment(
     let store = store();
     let clock = FrozenClock;
     let ids = CountingIds::default();
-    let mut owner = opened(&scratch, &store, &clock, &ids, "reasoning-segment").await?;
-    if visible {
-        visible_prefix(&mut owner).await?;
-    }
-    let contents_before = rows(&store)
-        .iter()
-        .filter(|(_, kind, _)| kind == "session.content.appended.1")
-        .count();
-    let ordinal_before = owner.next_ordinal;
-    let block = if visible { 1 } else { 0 };
-    owner.commit(reasoning_opened(block)).await?;
-    owner
-        .commit(reasoning_delta(block, "reasoning text"))
-        .await?;
+    let mut owner = opened(&scratch, &store.handle(), &clock, &ids, "reasoning-segment").await?;
+    let (block, contents_before, ordinal_before) =
+        prepare_reasoning_block(&mut owner, &store.handle(), visible).await?;
     let notices_before = owner.sink.notices.len();
-    let (_fault, commits) = counted_commits(&store, refuse)?;
+    let (_fault, commits) = counted_commits(&store.handle(), refuse).await?;
     let result = owner
         .commit(DurableFact::Fragment {
             fragment: Box::new(AttemptFragment::ReasoningClosed {
@@ -348,10 +352,7 @@ async fn assert_reasoning_segment(
         owner.commit_held().await
     };
     assert_eq!(result.is_err(), refuse);
-    let contents: Vec<_> = rows(&store)
-        .into_iter()
-        .filter(|(_, kind, _)| kind == "session.content.appended.1")
-        .collect();
+    let contents = content_events(&store.handle()).await;
     if refuse {
         assert!(
             contents.len() == contents_before,
@@ -377,27 +378,56 @@ async fn assert_reasoning_segment(
     Ok(())
 }
 
+async fn prepare_reasoning_block(
+    owner: &mut DurableAttemptOwner<'_, FilesystemArtifactStore, CoordinateSink>,
+    store: &InboxGateway,
+    visible: bool,
+) -> Result<(u32, usize, ContentOrdinal), crate::owner::OwnerError> {
+    if visible {
+        visible_prefix(owner).await?;
+    }
+    let contents_before = content_events(store).await.len();
+    let ordinal_before = owner.next_ordinal;
+    let block = u32::from(visible);
+    owner.commit(reasoning_opened(block)).await?;
+    owner
+        .commit(reasoning_delta(block, "reasoning text"))
+        .await?;
+    Ok((block, contents_before, ordinal_before))
+}
+
+async fn content_events(store: &InboxGateway) -> Vec<(u64, String, serde_json::Value)> {
+    rows(store)
+        .await
+        .into_iter()
+        .filter(|(_, kind, _)| kind == "session.content.appended.1")
+        .collect()
+}
+
 #[tokio::test]
 async fn a_blocked_checkpoint_cannot_lose_committed_tool_input_owner_state(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new("tool-reader-segment");
     std::fs::create_dir_all(&scratch.0)?;
     let path = scratch.0.join("store.db");
-    let store = Arc::new(Mutex::new(Inbox::new(EventStore::open(
-        &path,
-        "tool-reader",
-    )?)?));
+    let store = InboxGatewayOwner::start(
+        EventStore::open(&path, "tool-reader")?,
+        GatewayConfig::default(),
+    )?;
     let clock = FrozenClock;
     let ids = CountingIds::default();
-    let mut owner = opened(&scratch, &store, &clock, &ids, "tool-reader").await?;
+    let mut owner = opened(&scratch, &store.handle(), &clock, &ids, "tool-reader").await?;
     let reader = rusqlite::Connection::open(&path)?;
     reader.execute_batch("BEGIN; SELECT * FROM event")?;
     store
-        .lock()
-        .map_err(|_| "store lock poisoned")?
-        .store_mut()
-        .connection()
-        .busy_timeout(std::time::Duration::ZERO)?;
+        .handle()
+        .exclusive(|inbox| {
+            inbox
+                .store()
+                .connection()
+                .busy_timeout(std::time::Duration::ZERO)
+        })
+        .await??;
     let call = ToolCallId::new("reader-call").ok_or("call")?;
     owner
         .commit(DurableFact::Fragment {
@@ -418,12 +448,10 @@ async fn a_blocked_checkpoint_cannot_lose_committed_tool_input_owner_state(
         |row| row.get(0),
     )?;
     assert_eq!(old, 0);
-    let committed: Vec<_> = rows(&store)
-        .into_iter()
-        .filter(|(_, kind, _)| kind == "session.content.appended.1")
-        .collect();
+    let committed = content_events(&store.handle()).await;
     assert_eq!(committed.len(), 1);
     assert_eq!(committed[0].2["item"]["ordinal"], 0);
     reader.execute_batch("COMMIT")?;
+    drop(store.close().await?);
     Ok(())
 }

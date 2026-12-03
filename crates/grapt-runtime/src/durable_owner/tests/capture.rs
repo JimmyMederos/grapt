@@ -9,7 +9,7 @@ async fn an_oversized_block_captures_truncated_rather_than_growing_without_bound
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -38,7 +38,7 @@ async fn an_oversized_block_captures_truncated_rather_than_growing_without_bound
         ],
     )
     .await;
-    let history = history(&store);
+    let history = history(&store.handle()).await;
     let messages = match history.messages() {
         Ok(messages) => messages,
         Err(error) => panic!("the folded history must render: {error}"),
@@ -95,7 +95,7 @@ async fn a_block_at_the_public_bound_is_captured_whole() {
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -120,7 +120,7 @@ async fn a_block_at_the_public_bound_is_captured_whole() {
     facts.extend((0..chunks).map(|_| text_delta(0, &chunk)));
     facts.push(text_closed(0));
     drive(&mut owner, facts).await;
-    let history = history(&store);
+    let history = history(&store.handle()).await;
     let messages = match history.messages() {
         Ok(messages) => messages,
         Err(error) => panic!("the folded history must render: {error}"),

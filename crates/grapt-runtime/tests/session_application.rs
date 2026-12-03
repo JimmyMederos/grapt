@@ -2,14 +2,14 @@
 
 use std::io::Read;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::time::Duration;
 
 use grapt_artifact::{
     ArtifactKind, ArtifactMetadata, ArtifactStore, CaptureBound, CaptureError, CapturedArtifact,
     FetchError, ReadBudget, ReadPage, Sensitivity, StatError,
 };
-use grapt_inbox::{AdmitRequest, Inbox};
+use grapt_inbox::{AdmitRequest, InboxGateway, InboxGatewayOwner, LentInbox};
 use grapt_provider::AttemptFragment;
 use grapt_runtime::{
     AttemptAdmissionRefusal, AttemptPreparation, AttemptSource, BoundedArtifactWriter,
@@ -19,6 +19,7 @@ use grapt_runtime::{
     RuntimeApplication, SessionCoordinator, SessionWriter, StepAllowance, StepChain, StepPolicy,
     ToolCancellation, ToolExecutionTerminal, ToolOutcome, ToolRunner,
 };
+use grapt_store::gateway::GatewayConfig;
 use grapt_store::{AggregateId, AppendInput, EventStore};
 use grapt_types::{
     ArtifactId, CapabilityId, DeliveryMode, EventId, EventVersion, LocationId, MessageId,
@@ -27,13 +28,6 @@ use grapt_types::{
 use serde_json::json;
 
 const CREATED_MS: i64 = 1_786_060_800_000;
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    match mutex.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
-}
 
 #[derive(Debug)]
 struct FixedClock;
@@ -302,9 +296,8 @@ fn session() -> SessionId {
     }
 }
 
-fn seed_and_admit(inbox: &Arc<Mutex<Inbox>>, session: &SessionId) {
+fn seed_and_admit(inbox: &mut LentInbox<'_>, session: &SessionId) {
     let aggregate = AggregateId::Session(session.clone());
-    let mut inbox = lock(inbox);
     let writer = match inbox
         .store_mut()
         .elect_writer(&aggregate)
@@ -367,7 +360,7 @@ fn seed_and_admit(inbox: &Arc<Mutex<Inbox>>, session: &SessionId) {
 }
 
 fn application<L: LocationRuntime>(
-    inbox: &Arc<Mutex<Inbox>>,
+    inbox: &InboxGateway,
     location: L,
     executor_calls: &Arc<AtomicUsize>,
 ) -> SessionCoordinator<RuntimeApplication<impl LocationServiceMap>> {
@@ -390,7 +383,7 @@ fn application<L: LocationRuntime>(
         None => panic!("step allowance must be positive"),
     };
     SessionCoordinator::new(Arc::new(RuntimeApplication::new_governed(
-        grapt_inbox::InboxGateway::shared(Arc::clone(inbox)),
+        inbox.clone(),
         Arc::new(OneLocation(Arc::new(location))),
         Arc::new(NeverExecutor {
             calls: Arc::clone(executor_calls),
@@ -411,13 +404,17 @@ async fn a_refused_chain_keeps_the_successor_writers_epoch() {
         Err(error) => panic!("temp dir must create: {error}"),
     };
     let database = directory.path().join("store.db");
-    let inbox = match EventStore::open(&database, "test-engine").map(Inbox::new) {
-        Ok(Ok(inbox)) => Arc::new(Mutex::new(inbox)),
-        Ok(Err(error)) => panic!("inbox must initialize: {error}"),
-        Err(error) => panic!("file event store must open: {error}"),
-    };
+    let store = EventStore::open(&database, "test-engine")
+        .unwrap_or_else(|error| panic!("file event store must open: {error}"));
+    let inbox_owner = InboxGatewayOwner::start(store, GatewayConfig::default())
+        .unwrap_or_else(|error| panic!("inbox must initialize: {error}"));
+    let inbox = inbox_owner.handle();
     let session = session();
-    seed_and_admit(&inbox, &session);
+    let seeded = session.clone();
+    inbox
+        .exclusive(move |inbox| seed_and_admit(inbox, &seeded))
+        .await
+        .unwrap_or_else(|error| panic!("fixture must seed and admit: {error}"));
     let executor_calls = Arc::new(AtomicUsize::new(0));
     let coordinator = application(&inbox, SupersededLocation { database }, &executor_calls);
     let result = tokio::time::timeout(Duration::from_secs(5), coordinator.wake(session.clone()));
@@ -427,15 +424,25 @@ async fn a_refused_chain_keeps_the_successor_writers_epoch() {
     );
     // The drain held epoch 1 and the successor took epoch 2; any election
     // after that would have moved it again.
-    let epoch: i64 = match lock(&inbox).store().connection().query_row(
-        "SELECT epoch FROM aggregate_writer WHERE aggregate_id = ?1",
-        [session.as_str()],
-        |row| row.get(0),
-    ) {
+    let epoch: i64 = match inbox
+        .read_store(move |store| {
+            store.connection().query_row(
+                "SELECT epoch FROM aggregate_writer WHERE aggregate_id = ?1",
+                [session.as_str()],
+                |row| row.get(0),
+            )
+        })
+        .await
+        .unwrap_or_else(|error| panic!("fixture reader must open: {error}"))
+    {
         Ok(epoch) => epoch,
         Err(error) => panic!("the Session writer must read back: {error}"),
     };
     assert_eq!(epoch, 2);
+    inbox_owner
+        .close()
+        .await
+        .unwrap_or_else(|error| panic!("inbox must close: {error}"));
 }
 
 /// A chain settles under the writer it elected. Once superseded it is fenced,
@@ -447,13 +454,17 @@ async fn a_superseded_chain_cannot_settle_under_a_newer_epoch() {
         Err(error) => panic!("temp dir must create: {error}"),
     };
     let database = directory.path().join("store.db");
-    let inbox = match EventStore::open(&database, "test-engine").map(Inbox::new) {
-        Ok(Ok(inbox)) => Arc::new(Mutex::new(inbox)),
-        Ok(Err(error)) => panic!("inbox must initialize: {error}"),
-        Err(error) => panic!("file event store must open: {error}"),
-    };
+    let store = EventStore::open(&database, "test-engine")
+        .unwrap_or_else(|error| panic!("file event store must open: {error}"));
+    let inbox_owner = InboxGatewayOwner::start(store, GatewayConfig::default())
+        .unwrap_or_else(|error| panic!("inbox must initialize: {error}"));
+    let inbox = inbox_owner.handle();
     let session = session();
-    seed_and_admit(&inbox, &session);
+    let seeded = session.clone();
+    inbox
+        .exclusive(move |inbox| seed_and_admit(inbox, &seeded))
+        .await
+        .unwrap_or_else(|error| panic!("fixture must seed and admit: {error}"));
     let executor_calls = Arc::new(AtomicUsize::new(0));
     let coordinator = application(&inbox, OvertakenLocation { database }, &executor_calls);
     let result = tokio::time::timeout(Duration::from_secs(5), coordinator.wake(session));
@@ -461,15 +472,25 @@ async fn a_superseded_chain_cannot_settle_under_a_newer_epoch() {
         matches!(result.await, Ok(Err(CoordinatorError::Run { .. }))),
         "the fenced settlement must end the wake as a run failure"
     );
-    let terminals: i64 = match lock(&inbox).store().connection().query_row(
-        "SELECT COUNT(*) FROM event WHERE type LIKE 'session.step.%'",
-        [],
-        |row| row.get(0),
-    ) {
+    let terminals: i64 = match inbox
+        .read_store(move |store| {
+            store.connection().query_row(
+                "SELECT COUNT(*) FROM event WHERE type LIKE 'session.step.%'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .await
+        .unwrap_or_else(|error| panic!("fixture reader must open: {error}"))
+    {
         Ok(count) => count,
         Err(error) => panic!("terminal census must read: {error}"),
     };
     assert_eq!(terminals, 0, "a superseded chain wrote a Step terminal");
+    inbox_owner
+        .close()
+        .await
+        .unwrap_or_else(|error| panic!("inbox must close: {error}"));
 }
 
 #[tokio::test]
@@ -478,12 +499,15 @@ async fn public_runtime_application_refusal_opens_zero_provider_streams() {
         Ok(store) => store,
         Err(error) => panic!("in-memory event store must open: {error}"),
     };
-    let inbox = match Inbox::new(store) {
-        Ok(inbox) => Arc::new(Mutex::new(inbox)),
-        Err(error) => panic!("inbox must initialize: {error}"),
-    };
+    let inbox_owner = InboxGatewayOwner::start(store, GatewayConfig::default())
+        .unwrap_or_else(|error| panic!("inbox must initialize: {error}"));
+    let inbox = inbox_owner.handle();
     let session = session();
-    seed_and_admit(&inbox, &session);
+    let seeded = session.clone();
+    inbox
+        .exclusive(move |inbox| seed_and_admit(inbox, &seeded))
+        .await
+        .unwrap_or_else(|error| panic!("fixture must seed and admit: {error}"));
 
     let executor_calls = Arc::new(AtomicUsize::new(0));
     let coordinator = application(&inbox, RefusedLocation, &executor_calls);
@@ -501,11 +525,17 @@ async fn public_runtime_application_refusal_opens_zero_provider_streams() {
         other => panic!("attempt refusal must remain a typed run failure: {other}"),
     }
     assert_eq!(executor_calls.load(Ordering::SeqCst), 0);
-    let terminal_count: i64 = match lock(&inbox).store().connection().query_row(
-        "SELECT COUNT(*) FROM event WHERE type = 'session.tool.terminal.1'",
-        [],
-        |row| row.get(0),
-    ) {
+    let terminal_count: i64 = match inbox
+        .read_store(move |store| {
+            store.connection().query_row(
+                "SELECT COUNT(*) FROM event WHERE type = 'session.tool.terminal.1'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .await
+        .unwrap_or_else(|error| panic!("fixture reader must open: {error}"))
+    {
         Ok(count) => count,
         Err(error) => panic!("terminal census must read: {error}"),
     };

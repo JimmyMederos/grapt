@@ -3,10 +3,11 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use grapt_inbox::Inbox;
+use grapt_inbox::{InboxGateway, InboxGatewayOwner};
 use grapt_provider::{
     AttemptFragment, AttemptStream, DeterministicAdapter, FinishReason, Script, ScriptBuilder,
 };
+use grapt_store::gateway::GatewayConfig;
 use grapt_store::{AggregateId, AppendInput, EventStore};
 use grapt_types::{
     LocationId, PhysicalAttemptId, PolicyVersion, SessionId, StepNumber, ToolCallId,
@@ -37,23 +38,26 @@ use crate::{
 /// advance means the previous Step's terminals are not visible yet.
 #[derive(Debug)]
 struct StoreHistory {
-    inbox: Arc<Mutex<Inbox>>,
+    inbox: InboxGateway,
     session: SessionId,
     generation: HistoryGeneration,
     reloads: Arc<AtomicUsize>,
 }
 
 impl StoreHistory {
-    fn depth(inbox: &Arc<Mutex<Inbox>>, session: &SessionId) -> Result<u64, CompactionError> {
-        let guard = locked(inbox);
-        let depth: i64 = guard
-            .store()
-            .connection()
-            .query_row(
-                "SELECT COUNT(*) FROM event WHERE aggregate_id = ?1",
-                [session.as_str()],
-                |row| row.get(0),
-            )
+    fn depth(inbox: &InboxGateway, session: &SessionId) -> Result<u64, CompactionError> {
+        let session = session.clone();
+        let depth: i64 = inbox
+            .exclusive_blocking(move |inbox| {
+                inbox.store().connection().query_row(
+                    "SELECT COUNT(*) FROM event WHERE aggregate_id = ?1",
+                    [session.as_str()],
+                    |row| row.get(0),
+                )
+            })
+            .map_err(|error| CompactionError {
+                reason: format!("history reader unavailable: {error}"),
+            })?
             .map_err(|error| CompactionError {
                 reason: format!("history depth unreadable: {error}"),
             })?;
@@ -85,7 +89,7 @@ impl HistorySource for StoreHistory {
 /// Commits every `DurableFact` as a real event on the Session aggregate.
 #[derive(Debug)]
 struct StoreOwner {
-    inbox: Arc<Mutex<Inbox>>,
+    inbox: InboxGateway,
     session: SessionId,
     ids: Arc<TestIds>,
     /// Refuse commits once this many have succeeded. Models the store
@@ -141,40 +145,46 @@ impl AttemptOwner for StoreOwner {
             "sessionID": self.session.as_str(),
             "fact": format!("{fact:?}"),
         });
-        // Synchronous, and the guard is dropped before this function returns:
-        // no store lock can reach an await.
-        let mut guard = locked(&self.inbox);
         let aggregate = AggregateId::Session(self.session.clone());
-        let writer = guard
-            .store()
-            .fencing_token(&aggregate)
+        self.inbox
+            .exclusive(move |inbox| {
+                let writer =
+                    inbox
+                        .store()
+                        .fencing_token(&aggregate)
+                        .map_err(|error| OwnerError {
+                            reason: error.to_string(),
+                        })?;
+                inbox
+                    .store_mut()
+                    .append(
+                        AppendInput {
+                            id: &id,
+                            aggregate,
+                            writer,
+                            // A REAL durable kind from the closed vocabulary. This fixture used to
+                            // mint "test.step.fact", a fabricated name the open store
+                            // decoder accepted; the closed decoder correctly refuses it.
+                            kind_name: "session.step.ended",
+                            version: version_one(),
+                            created_ms: CREATED_MS,
+                            data: &data,
+                        },
+                        &mut [],
+                    )
+                    .map_err(|error| OwnerError {
+                        reason: error.to_string(),
+                    })?
+                    // This fixture drives the session application over durable state; it
+                    // has no live subscriber to deliver to.
+                    .1
+                    .discard();
+                Ok::<_, OwnerError>(())
+            })
+            .await
             .map_err(|error| OwnerError {
                 reason: error.to_string(),
-            })?;
-        guard
-            .store_mut()
-            .append(
-                AppendInput {
-                    id: &id,
-                    aggregate,
-                    writer,
-                    // A REAL durable kind from the closed vocabulary. This fixture used to
-                    // mint "test.step.fact", a fabricated name the open store
-                    // decoder accepted; the closed decoder correctly refuses it.
-                    kind_name: "session.step.ended",
-                    version: version_one(),
-                    created_ms: CREATED_MS,
-                    data: &data,
-                },
-                &mut [],
-            )
-            .map_err(|error| OwnerError {
-                reason: error.to_string(),
-            })?
-            // This fixture drives the session application over durable state; it
-            // has no live subscriber to deliver to.
-            .1
-            .discard();
+            })??;
         self.committed += 1;
         Ok(())
     }
@@ -256,7 +266,7 @@ struct ScriptedAttempts {
     census: Arc<ReaderCensus>,
     close_gate: Option<Arc<CloseGate>>,
     /// Read at attempt-open to record what the request would contain.
-    inbox: Arc<Mutex<Inbox>>,
+    inbox: InboxGateway,
     /// Distinguishes attempts across chains within one Session, so a reused
     /// identity is a real defect rather than an artefact of the harness.
     chain: u64,
@@ -356,7 +366,7 @@ impl ToolRunner for RecordingTools {
 struct TestLocation {
     step_limit: Option<std::num::NonZeroU32>,
     location: LocationId,
-    inbox: Arc<Mutex<Inbox>>,
+    inbox: InboxGateway,
     ids: Arc<TestIds>,
     adapter: Arc<Mutex<DeterministicAdapter>>,
     log: Arc<Mutex<AttemptLog>>,
@@ -442,18 +452,18 @@ impl LocationRuntime for TestLocation {
                 session: session.clone(),
                 census: Arc::clone(&self.readers),
                 close_gate: self.close_gate.clone(),
-                inbox: Arc::clone(&self.inbox),
+                inbox: self.inbox.clone(),
                 chain: self.chains.fetch_add(1, Ordering::SeqCst),
             },
             history: StoreHistory {
-                inbox: Arc::clone(&self.inbox),
+                inbox: self.inbox.clone(),
                 session: session.clone(),
                 generation: HistoryGeneration::new(depth),
                 reloads: Arc::clone(&self.reloads),
             },
             tools: Arc::clone(&self.tools),
             owner: StoreOwner {
-                inbox: Arc::clone(&self.inbox),
+                inbox: self.inbox.clone(),
                 session: session.clone(),
                 ids: Arc::clone(&self.ids),
                 refuse_after: self.refuse_commits_after,
@@ -500,13 +510,13 @@ impl LocationServiceMap for TestMap {
 // Harness assembly
 // ---------------------------------------------------------------------------
 
-fn open_inbox() -> Arc<Mutex<Inbox>> {
+fn open_inbox() -> InboxGatewayOwner {
     let store = match EventStore::open_in_memory() {
         Ok(store) => store,
         Err(error) => panic!("in-memory store must open: {error}"),
     };
-    match Inbox::new(store) {
-        Ok(inbox) => Arc::new(Mutex::new(inbox)),
+    match InboxGatewayOwner::start(store, GatewayConfig::default()) {
+        Ok(owner) => owner,
         Err(error) => panic!("inbox must initialise: {error}"),
     }
 }
@@ -533,14 +543,24 @@ fn fast_policy(max_attempts: u32) -> StepPolicy {
 }
 
 struct Harness {
-    inbox: Arc<Mutex<Inbox>>,
+    inbox: InboxGateway,
+    inbox_owner: InboxGatewayOwner,
     map: Arc<TestMap>,
     coordinator: Arc<SessionCoordinator<RuntimeApplication<TestMap>>>,
     ids: Arc<TestIds>,
     clock: Arc<CountingClock>,
 }
 
-fn open_file_inbox(name: &str) -> (std::path::PathBuf, std::path::PathBuf, Arc<Mutex<Inbox>>) {
+impl Harness {
+    async fn close(self) {
+        self.inbox_owner
+            .close()
+            .await
+            .unwrap_or_else(|error| panic!("the fixture writer must close: {error}"));
+    }
+}
+
+fn open_file_inbox(name: &str) -> (std::path::PathBuf, std::path::PathBuf, InboxGatewayOwner) {
     let dir =
         std::env::temp_dir().join(format!("grapt-runtime-r2b3-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -552,8 +572,8 @@ fn open_file_inbox(name: &str) -> (std::path::PathBuf, std::path::PathBuf, Arc<M
         Ok(store) => store,
         Err(error) => panic!("file-backed store must open: {error}"),
     };
-    let inbox = match Inbox::new(store) {
-        Ok(inbox) => Arc::new(Mutex::new(inbox)),
+    let inbox = match InboxGatewayOwner::start(store, GatewayConfig::default()) {
+        Ok(owner) => owner,
         Err(error) => panic!("file-backed inbox must initialise: {error}"),
     };
     (dir, db, inbox)
@@ -573,11 +593,12 @@ struct LocationSpec {
 }
 
 fn build(
-    inbox: Arc<Mutex<Inbox>>,
+    inbox_owner: InboxGatewayOwner,
     locations: Vec<(&str, LocationSpec)>,
     policy: StepPolicy,
     allowance: StepAllowance,
 ) -> (Harness, Vec<Arc<TestLocation>>) {
+    let inbox = inbox_owner.handle();
     let ids = Arc::new(TestIds::default());
     let clock = Arc::new(CountingClock::default());
     let owner_ids = Arc::new(TestIds::named("owner"));
@@ -591,7 +612,7 @@ fn build(
         let runtime = Arc::new(TestLocation {
             step_limit: spec.step_limit,
             location: reference.canonical_id(),
-            inbox: Arc::clone(&inbox),
+            inbox: inbox.clone(),
             ids: Arc::clone(&owner_ids),
             adapter: Arc::new(Mutex::new(DeterministicAdapter::new(spec.scripts))),
             log: Arc::new(Mutex::new(AttemptLog::default())),
@@ -616,7 +637,7 @@ fn build(
     }
 
     let application = RuntimeApplication::new_internal(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+        inbox.clone(),
         Arc::clone(&map),
         ids.clone(),
         clock.clone(),
@@ -627,6 +648,7 @@ fn build(
     (
         Harness {
             inbox,
+            inbox_owner,
             map,
             coordinator,
             ids,

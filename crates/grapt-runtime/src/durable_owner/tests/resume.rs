@@ -29,7 +29,7 @@ async fn a_resumed_owner_continues_ordinals_from_durable_truth() {
     let first_message;
     {
         let mut owner = match DurableAttemptOwner::elect(
-            grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+            store.handle(),
             scratch.artifacts(),
             &clock,
             &ids,
@@ -63,7 +63,7 @@ async fn a_resumed_owner_continues_ordinals_from_durable_truth() {
 
     // The process "restarts": a new owner reads the next ordinal out of the
     // durable log, exactly as a caller would.
-    let resume_at = history(&store).next_ordinal(&first_message);
+    let resume_at = history(&store.handle()).await.next_ordinal(&first_message);
     assert_eq!(resume_at, ContentOrdinal::new(1));
     // The runtime reconciled the loss BEFORE the owner exists: `pat_2` died
     // with no visible output of its own, the Step wrote no terminal, and
@@ -82,7 +82,7 @@ async fn a_resumed_owner_continues_ordinals_from_durable_truth() {
         Err(error) => panic!("a reconciled loss admits a continuation: {error}"),
     };
     let mut resumed = match DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -113,7 +113,7 @@ async fn a_resumed_owner_continues_ordinals_from_durable_truth() {
     // already owned rather than minting a second one for the same Step. Its
     // item landed at ordinal ONE, so the sequence is still dense from zero and
     // the fold renders both items.
-    let history = history(&store);
+    let history = history(&store.handle()).await;
     let messages = match history.messages() {
         Ok(messages) => messages,
         Err(error) => panic!("the folded history must render: {error}"),
@@ -255,7 +255,7 @@ async fn a_resumed_owner_refuses_an_attempt_its_authority_did_not_name() {
     };
     assert_eq!(resume.continuation_attempt().as_str(), "pat_3");
     let mut owner = match DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,

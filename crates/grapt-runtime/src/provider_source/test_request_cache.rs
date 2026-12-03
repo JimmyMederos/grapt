@@ -1,13 +1,16 @@
 //! Admission-time request facts have their own codec, separate from completions.
 use super::*;
 
-pub(super) fn request_rows(inbox: &Mutex<Inbox>, session: &SessionId) -> usize {
-    let guard = match inbox.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let mut query = guard
-        .store()
+pub(super) async fn request_rows(inbox: &InboxGateway, session: &SessionId) -> usize {
+    let session = session.clone();
+    inbox
+        .read_store(move |store| read_request_rows(store, &session))
+        .await
+        .unwrap_or_else(|error| panic!("the event reader must open: {error}"))
+}
+
+fn read_request_rows(store: &EventStore, session: &SessionId) -> usize {
+    let mut query = store
         .connection()
         .prepare(
             "SELECT created,

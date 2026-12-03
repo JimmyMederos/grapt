@@ -61,7 +61,7 @@ async fn run(
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -77,7 +77,7 @@ async fn run(
     };
     drive(&mut owner, facts).await;
     let discarded = owner.sink.discarded;
-    let history = history(&store);
+    let history = history(&store.handle()).await;
     let messages = match history.messages() {
         Ok(messages) => messages,
         Err(error) => panic!("the folded history must render: {error}"),
@@ -283,7 +283,7 @@ async fn sc_rel_02b_a_crash_after_a_discard_folds_only_committed_items() {
     let ids = CountingIds::default();
     {
         let mut owner = match DurableAttemptOwner::elect(
-            grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+            store.handle(),
             scratch.artifacts(),
             &clock,
             &ids,
@@ -317,8 +317,7 @@ async fn sc_rel_02b_a_crash_after_a_discard_folds_only_committed_items() {
         )
         .await;
     }
-    let fold = |store: &Arc<Mutex<Inbox>>| {
-        let history = history(store);
+    let fold = |history: MessageHistory| {
         let messages = match history.messages() {
             Ok(messages) => messages,
             Err(error) => panic!("the folded history must render: {error}"),
@@ -340,9 +339,13 @@ async fn sc_rel_02b_a_crash_after_a_discard_folds_only_committed_items() {
             None => Vec::new(),
         }
     };
-    let first = fold(&store);
+    let first = fold(history(&store.handle()).await);
     assert_eq!(first, vec![(ContentOrdinal::FIRST, ContentKind::Text, 6)]);
-    assert_eq!(fold(&store), first, "replay is deterministic");
+    assert_eq!(
+        fold(history(&store.handle()).await),
+        first,
+        "replay is deterministic"
+    );
 }
 
 /// SC-REL-02c: finished reasoning with nothing visible after it is held, so
@@ -422,7 +425,7 @@ async fn sc_rel_02c_reasoning_past_the_hold_bound_commits_and_forbids_the_retry(
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -473,7 +476,7 @@ async fn sc_rel_02c_reasoning_past_the_hold_bound_commits_and_forbids_the_retry(
     )
     .await;
     assert_eq!(owner.sink.discarded, 0);
-    let history = history(&store);
+    let history = history(&store.handle()).await;
     let messages = match history.messages() {
         Ok(messages) => messages,
         Err(error) => panic!("the folded history must render: {error}"),
@@ -498,7 +501,7 @@ async fn sc_rel_02c_held_reasoning_is_bounded_by_count_and_ignores_empty_blocks(
     let clock = FrozenClock;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&store)),
+        store.handle(),
         scratch.artifacts(),
         &clock,
         &ids,
@@ -560,7 +563,7 @@ async fn sc_rel_02c_held_reasoning_is_bounded_by_count_and_ignores_empty_blocks(
         "past the count bound the hold commits"
     );
     assert!(owner.committed_output());
-    let history = history(&store);
+    let history = history(&store.handle()).await;
     let messages = match history.messages() {
         Ok(messages) => messages,
         Err(error) => panic!("the folded history must render: {error}"),

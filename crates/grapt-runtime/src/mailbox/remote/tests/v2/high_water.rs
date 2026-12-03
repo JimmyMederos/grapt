@@ -4,7 +4,8 @@ use super::*;
 
 #[tokio::test]
 async fn a_v2_page_reporting_a_quiet_row_again_as_wake_below_the_mark_is_presented() -> ResultTest {
-    let inbox = new_inbox()?;
+    let inbox_owner = new_inbox()?;
+    let inbox = inbox_owner.handle();
     let old = message("old", "bind-1", MailAttention::Quiet)?;
     let newer = message("newer", "bind-1", MailAttention::Quiet)?;
     let newer_cursor = newer.source_cursor().clone();
@@ -56,7 +57,8 @@ async fn a_v2_page_reporting_a_quiet_row_again_as_wake_below_the_mark_is_present
 
 #[tokio::test]
 async fn a_v2_progress_recovery_of_an_older_row_reaches_the_wake_scan() -> ResultTest {
-    let inbox = new_inbox()?;
+    let inbox_owner = new_inbox()?;
+    let inbox = inbox_owner.handle();
     let old = message("old", "bind-1", MailAttention::Wake)?;
     let last = old.source_cursor().clone();
     let ack = predicted_ack(&old)?;

@@ -8,6 +8,7 @@ struct AdmissionCounts {
     refreshes: AtomicUsize,
     admissions: AtomicUsize,
     waiting: tokio::sync::Notify,
+    backoff: Mutex<Option<Duration>>,
 }
 
 struct OneShotPlan {
@@ -27,7 +28,12 @@ impl AttemptPlan for OneShotPlan {
     }
 
     fn retrying(&mut self, notice: Option<crate::step::RetryNotice>) {
-        if notice.is_some() {
+        if let Some(notice) = notice {
+            *self
+                .counts
+                .backoff
+                .lock()
+                .unwrap_or_else(|error| panic!("{error}")) = Some(notice.after);
             self.counts.waiting.notify_one();
         }
     }
@@ -84,11 +90,27 @@ fn one_shot_source(busy: usize) -> (Harness, Arc<AdmissionCounts>, Arc<SeqAttemp
 
 #[tokio::test(start_paused = true)]
 async fn local_capacity_late_admission_reuses_one_shot_input_until_capacity_recovers() {
-    let (harness, counts, _ids) = one_shot_source(7);
-    let (harness, report) = tokio::time::timeout(
-        Duration::from_secs(1000),
-        run(harness, policy(Duration::from_secs(1))),
-    )
+    let _clock = hold_paused_clock();
+    let busy = 7;
+    let (harness, counts, _ids) = one_shot_source(busy);
+    let advance_backoffs = async {
+        for _ in 0..busy {
+            counts.waiting.notified().await;
+            let after = counts
+                .backoff
+                .lock()
+                .unwrap_or_else(|error| panic!("{error}"))
+                .take()
+                .unwrap_or_else(|| panic!("an observed retry must have a delay"));
+            tokio::time::advance(after).await;
+        }
+    };
+    let ((harness, report), ()) = tokio::time::timeout(Duration::from_secs(1000), async {
+        tokio::join!(
+            run(harness, policy(Duration::from_secs(1))),
+            advance_backoffs
+        )
+    })
     .await
     .unwrap_or_else(|_| panic!("late admission never recovered"));
     assert!(
@@ -116,6 +138,7 @@ async fn local_capacity_late_admission_reuses_one_shot_input_until_capacity_reco
 
 #[tokio::test(start_paused = true)]
 async fn local_capacity_cancelling_late_admission_sends_nothing_and_joins_shutdown() {
+    let _clock = hold_paused_clock();
     let (harness, counts, ids) = one_shot_source(usize::MAX);
     let (interrupt, cancellation) = step_interrupt();
     let stopping = async {
@@ -258,6 +281,9 @@ async fn verify_refusal(refusal: PlanRefusal, busy: bool) {
         Ok(_) => panic!("a refused plan admitted a provider attempt"),
     }
     assert_eq!(ids.0.load(Ordering::SeqCst), 0, "refusal minted an attempt");
-    assert_eq!(receipt_row(&harness.inbox, &attempt("pat_u2_1")), None);
+    assert_eq!(
+        receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
+        None
+    );
     assert_eq!(harness.source.ledger().held(), 0);
 }

@@ -561,10 +561,10 @@ mod tests {
 
     use super::*;
     use crate::owner::{RecordingOwner, StepFailure};
-    use grapt_inbox::Inbox;
+    use grapt_inbox::InboxGatewayOwner;
+    use grapt_store::gateway::GatewayConfig;
     use grapt_store::{AggregateId, EventStore};
     use grapt_types::{InterruptionSource, PolicyVersion, StepTerminalReason, ToolTerminalOutcome};
-    use std::sync::{Mutex, MutexGuard};
 
     #[derive(Debug)]
     struct TestIds;
@@ -599,20 +599,13 @@ mod tests {
         }
     }
 
-    fn lock(inbox: &Mutex<Inbox>) -> MutexGuard<'_, Inbox> {
-        match inbox.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
-    }
-
     /// Harness for one Step terminal: an elected in-memory store, a captured
     /// context, and the wrapped owner the driver would use.
     fn settled(
         label: &str,
     ) -> (
         SessionId,
-        Arc<Mutex<Inbox>>,
+        InboxGatewayOwner,
         StepSettlementOwner<RecordingOwner>,
     ) {
         let session: SessionId = match label.parse() {
@@ -631,10 +624,8 @@ mod tests {
             Ok(writer) => writer,
             Err(error) => panic!("the elected writer token must exist: {error}"),
         };
-        let inbox = match Inbox::new(store) {
-            Ok(inbox) => Arc::new(Mutex::new(inbox)),
-            Err(error) => panic!("inbox must initialise: {error}"),
-        };
+        let inbox = InboxGatewayOwner::start(store, GatewayConfig::default())
+            .unwrap_or_else(|error| panic!("inbox must initialise: {error}"));
         let event_id: EventId = match "evt_l4a_step_ended".parse() {
             Ok(event_id) => event_id,
             Err(error) => panic!("event id must parse: {error}"),
@@ -652,25 +643,24 @@ mod tests {
             Arc::new(TestIds),
             Arc::new(TestClock),
         );
-        let owner = StepSettlementOwner::new(
-            RecordingOwner::new(),
-            grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
-            context,
-        );
+        let owner = StepSettlementOwner::new(RecordingOwner::new(), inbox.handle(), context);
         (session, inbox, owner)
     }
 
-    fn rows(inbox: &Mutex<Inbox>, session: &SessionId, kind: &str) -> i64 {
-        let guard = lock(inbox);
-        let sql = format!("SELECT COUNT(*) FROM event WHERE aggregate_id = ?1 AND type = '{kind}'");
-        match guard
-            .store()
-            .connection()
-            .query_row(&sql, [session.as_str()], |row| row.get(0))
-        {
-            Ok(rows) => rows,
-            Err(error) => panic!("durable {kind} count must read: {error}"),
-        }
+    async fn rows(inbox: &InboxGatewayOwner, session: &SessionId, kind: &'static str) -> i64 {
+        let session = session.clone();
+        inbox
+            .handle()
+            .read_store(move |store| {
+                store.connection().query_row(
+                    "SELECT COUNT(*) FROM event WHERE aggregate_id = ?1 AND type = ?2",
+                    [session.as_str(), kind],
+                    |row| row.get(0),
+                )
+            })
+            .await
+            .unwrap_or_else(|error| panic!("the event reader must open: {error}"))
+            .unwrap_or_else(|error| panic!("durable {kind} count must read: {error}"))
     }
 
     /// THE LANE. A Step that SUCCEEDS now writes a durable terminal.
@@ -692,12 +682,12 @@ mod tests {
         owner.notify(&fact);
 
         assert_eq!(
-            rows(&inbox, &session, "session.step.ended.3"),
+            rows(&inbox, &session, "session.step.ended.3").await,
             1,
             "a successful Step writes exactly one durable terminal"
         );
         assert_eq!(
-            rows(&inbox, &session, "session.step.ended.1"),
+            rows(&inbox, &session, "session.step.ended.1").await,
             0,
             "the frozen oracle v1 kind is never written"
         );
@@ -723,17 +713,18 @@ mod tests {
         if let Err(error) = owner.commit(fact.clone()).await {
             panic!("the success terminal must commit: {error}");
         }
-        let data: String = {
-            let guard = lock(&inbox);
-            match guard.store().connection().query_row(
-                "SELECT data FROM event WHERE aggregate_id = ?1",
-                [session.as_str()],
-                |row| row.get(0),
-            ) {
-                Ok(data) => data,
-                Err(error) => panic!("the durable row must read: {error}"),
-            }
-        };
+        let data: String = inbox
+            .handle()
+            .read_store(move |store| {
+                store.connection().query_row(
+                    "SELECT data FROM event WHERE aggregate_id = ?1",
+                    [session.as_str()],
+                    |row| row.get(0),
+                )
+            })
+            .await
+            .unwrap_or_else(|error| panic!("the event reader must open: {error}"))
+            .unwrap_or_else(|error| panic!("the durable row must read: {error}"));
         assert!(
             data.contains("asserted-continue"),
             "the normalized disposition is what is stored: {data}"
@@ -765,7 +756,7 @@ mod tests {
                 error.reason
             );
             assert_eq!(
-                rows(&inbox, &session, "session.step.ended.3"),
+                rows(&inbox, &session, "session.step.ended.3").await,
                 0,
                 "a refused terminal writes nothing"
             );
@@ -789,7 +780,7 @@ mod tests {
             owner.notify(&fact);
         }
         assert_eq!(
-            rows(&inbox, &session, "session.step.ended.3"),
+            rows(&inbox, &session, "session.step.ended.3").await,
             1,
             "exact replay leaves one row and one sequence"
         );
@@ -818,10 +809,8 @@ mod tests {
             Ok(writer) => writer,
             Err(error) => panic!("the elected writer token must exist: {error}"),
         };
-        let inbox = match Inbox::new(store) {
-            Ok(inbox) => Arc::new(Mutex::new(inbox)),
-            Err(error) => panic!("inbox must initialise: {error}"),
-        };
+        let inbox = InboxGatewayOwner::start(store, GatewayConfig::default())
+            .unwrap_or_else(|error| panic!("inbox must initialise: {error}"));
         let event_id: EventId = match "evt_r2b3_idempotent".parse() {
             Ok(event_id) => event_id,
             Err(error) => panic!("event id must parse: {error}"),
@@ -848,11 +837,7 @@ mod tests {
             Arc::new(TestIds),
             Arc::new(TestClock),
         );
-        let mut owner = StepSettlementOwner::new(
-            RecordingOwner::new(),
-            grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
-            context,
-        );
+        let mut owner = StepSettlementOwner::new(RecordingOwner::new(), inbox.handle(), context);
 
         for _ in 0..2 {
             if let Err(error) = owner.commit(fact.clone()).await {
@@ -871,15 +856,7 @@ mod tests {
             1,
             "Idempotent emits no duplicate existing advisory"
         );
-        let inbox_guard = lock(&inbox);
-        let rows: i64 = match inbox_guard.store().connection().query_row(
-            "SELECT COUNT(*) FROM event WHERE aggregate_id = ?1 AND type = 'session.step.failed.3'",
-            [session.as_str()],
-            |row| row.get(0),
-        ) {
-            Ok(rows) => rows,
-            Err(error) => panic!("durable Step failure count must read: {error}"),
-        };
+        let rows = rows(&inbox, &session, "session.step.failed.3").await;
         assert_eq!(rows, 1, "exact replay leaves one row and one sequence");
     }
 
@@ -901,10 +878,8 @@ mod tests {
             Ok(writer) => writer,
             Err(error) => panic!("the elected writer token must exist: {error}"),
         };
-        let inbox = match Inbox::new(store) {
-            Ok(inbox) => Arc::new(Mutex::new(inbox)),
-            Err(error) => panic!("inbox must initialise: {error}"),
-        };
+        let inbox = InboxGatewayOwner::start(store, GatewayConfig::default())
+            .unwrap_or_else(|error| panic!("inbox must initialise: {error}"));
         let step = match StepNumber::new(1) {
             Some(step) => step,
             None => panic!("Step 1 must be positive"),
@@ -921,11 +896,7 @@ mod tests {
             Arc::new(SequenceIds(AtomicUsize::new(0))),
             Arc::new(TestClock),
         );
-        let mut owner = StepSettlementOwner::new(
-            RecordingOwner::new(),
-            grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
-            context,
-        );
+        let mut owner = StepSettlementOwner::new(RecordingOwner::new(), inbox.handle(), context);
         let call = match ToolCallId::new("call_reused_by_provider") {
             Some(call) => call,
             None => panic!("static call id must be valid"),
@@ -971,15 +942,7 @@ mod tests {
             2,
             "same pair suppresses its retry while the new attempt projects once"
         );
-        let inbox_guard = lock(&inbox);
-        let rows: i64 = match inbox_guard.store().connection().query_row(
-            "SELECT COUNT(*) FROM event WHERE aggregate_id = ?1 AND type = 'session.tool.terminal.1'",
-            [session.as_str()],
-            |row| row.get(0),
-        ) {
-            Ok(rows) => rows,
-            Err(error) => panic!("durable tool-terminal count must read: {error}"),
-        };
+        let rows = rows(&inbox, &session, "session.tool.terminal.1").await;
         assert_eq!(
             rows, 2,
             "the same call token under two Physical Attempts has two stable identities"

@@ -10,7 +10,7 @@ use grapt_types::{
 fn mail(
     name: &str,
     supersedes: Option<&str>,
-) -> Result<grapt_store::RemoteMailboxInput, Box<dyn std::error::Error>> {
+) -> Result<grapt_store::RemoteMailboxInput, TestError> {
     let mut row = input(&scope()?, &message(name, "original", MailAttention::Wake)?);
     row.supersedes = supersedes
         .map(RemoteMailboxMessageId::try_new)
@@ -18,15 +18,22 @@ fn mail(
     Ok(row)
 }
 
-fn admit(inbox: &Mutex<Inbox>, row: &grapt_store::RemoteMailboxInput) -> ResultTest {
-    let mut held = inbox.lock().map_err(|_| "inbox")?;
-    let ack = held.store_mut().admit_remote_mailbox(&row.scope, row)?.ack;
-    held.store_mut()
-        .settle_remote_mailbox_delivery(&row.scope, &ack, None)?;
-    Ok(())
+async fn admit(inbox: &InboxGateway, row: grapt_store::RemoteMailboxInput) -> ResultTest {
+    inbox
+        .exclusive(move |inbox| {
+            let ack = inbox
+                .store_mut()
+                .admit_remote_mailbox(&row.scope, &row)?
+                .ack;
+            inbox
+                .store_mut()
+                .settle_remote_mailbox_delivery(&row.scope, &ack, None)?;
+            Ok(())
+        })
+        .await?
 }
 
-fn step(value: u32) -> Result<StepNumber, Box<dyn std::error::Error>> {
+fn step(value: u32) -> Result<StepNumber, TestError> {
     Ok(StepNumber::new(value).ok_or("step")?)
 }
 
@@ -82,7 +89,7 @@ fn capture(store: &mut EventStore, batch: &NativeMailBatch, number: u32) -> Resu
     Ok(())
 }
 
-fn replay(store: &EventStore, number: u32) -> Result<String, Box<dyn std::error::Error>> {
+fn replay(store: &EventStore, number: u32) -> Result<String, TestError> {
     let facts =
         store.remote_mail_presentations_for_step(&"ses_notification".parse()?, step(number)?)?;
     assert_eq!(facts.len(), 1);
@@ -97,9 +104,9 @@ fn replay(store: &EventStore, number: u32) -> Result<String, Box<dyn std::error:
 #[tokio::test]
 async fn later_superseding_mail_reaches_model_handoff_and_preserves_captured_history() -> ResultTest
 {
-    let (mut owner, inbox) = notification_owner(vec![mail("instruction-a", None)?]).await?;
-    {
-        let mut inbox = inbox.lock().map_err(|_| "inbox")?;
+    let (mut owner, inbox_owner) = notification_owner(vec![mail("instruction-a", None)?]).await?;
+    let inbox = inbox_owner.handle();
+    inbox.exclusive(|inbox| -> ResultTest {
         inbox
             .store_mut()
             .elect_writer(&AggregateId::Session("ses_notification".parse()?))?;
@@ -109,7 +116,8 @@ async fn later_superseding_mail_reaches_model_handoff_and_preserves_captured_his
              INSERT INTO instruction_entry VALUES('ses_notification','stateengine-identity','bound-coder',0);"
         )?;
         tx.commit()?.discard();
-    }
+        Ok(())
+    }).await??;
     let session = "ses_notification".parse()?;
     let first = owner
         .prepare_notifications(&session, step(1)?, notification_binding()?)
@@ -118,9 +126,11 @@ async fn later_superseding_mail_reaches_model_handoff_and_preserves_captured_his
         .ok_or("first handoff")?;
     assert_eq!(first.count(), 1);
     assert!(!first.content().contains("withdrawn"));
-    capture(inbox.lock().map_err(|_| "inbox")?.store_mut(), &first, 1)?;
-    let old_history = replay(inbox.lock().map_err(|_| "inbox")?.store(), 1)?;
-    admit(&inbox, &mail("instruction-b", Some("instruction-a"))?)?;
+    inbox
+        .exclusive(move |inbox| capture(inbox.store_mut(), &first, 1))
+        .await??;
+    let old_history = inbox.read_store(|store| replay(store, 1)).await??;
+    admit(&inbox, mail("instruction-b", Some("instruction-a"))?).await?;
     let second = owner
         .prepare_notifications(&session, step(2)?, notification_binding()?)
         .await?
@@ -139,11 +149,16 @@ async fn later_superseding_mail_reaches_model_handoff_and_preserves_captured_his
         model_message.content.contains("instruction-b")
             && model_message.content.contains("instruction-a")
     );
-    capture(inbox.lock().map_err(|_| "inbox")?.store_mut(), &second, 2)?;
-    admit(&inbox, &mail("instruction-c", Some("instruction-b"))?)?;
-    let inbox = inbox.lock().map_err(|_| "inbox")?;
-    assert_eq!(replay(inbox.store(), 1)?, old_history);
-    assert_eq!(replay(inbox.store(), 2)?, second.content());
+    let captured = second.clone();
+    inbox
+        .exclusive(move |inbox| capture(inbox.store_mut(), &captured, 2))
+        .await??;
+    admit(&inbox, mail("instruction-c", Some("instruction-b"))?).await?;
+    let (first_history, second_history) = inbox
+        .read_store(|store| Ok::<_, TestError>((replay(store, 1)?, replay(store, 2)?)))
+        .await??;
+    assert_eq!(first_history, old_history);
+    assert_eq!(second_history, second.content());
     Ok(())
 }
 
@@ -160,8 +175,9 @@ async fn either_arrival_order_names_source_identity_and_preserves_other_origins(
         foreign.scope = foreign
             .scope
             .for_origin(SourceProjectId::try_new("independent-origin")?);
-        let (mut owner, inbox) = notification_owner(rows).await?;
-        admit(&inbox, &foreign)?;
+        let (mut owner, inbox_owner) = notification_owner(rows).await?;
+        let inbox = inbox_owner.handle();
+        admit(&inbox, foreign).await?;
         let batch = owner
             .prepare_notifications(
                 &"ses_notification".parse()?,
@@ -172,11 +188,7 @@ async fn either_arrival_order_names_source_identity_and_preserves_other_origins(
             .batch
             .ok_or("handoff")?;
         assert_eq!(batch.count(), 2);
-        let inbox = inbox.lock().map_err(|_| "inbox")?;
-        let records = inbox
-            .store()
-            .read_remote_mailbox_for_binding(&scope()?, MailboxCursor::START, 64, 4194304)?
-            .records;
+        let records = super::origin::all_origins(&inbox).await?;
         let b = records
             .iter()
             .find(|record| record.ack().source_message().as_str() == "instruction-b")

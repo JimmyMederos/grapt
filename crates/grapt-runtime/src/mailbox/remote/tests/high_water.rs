@@ -2,23 +2,26 @@
 //! that lower the mark: a wake re-report in place, or a recovered delivery.
 use super::*;
 
-fn settled(
-    inbox: &Arc<Mutex<Inbox>>,
+async fn settled(
+    inbox: &InboxGateway,
     mail: &BoundRemoteSeatMailMessageV1,
-) -> Result<DeliveryAdmissionAck, Box<dyn std::error::Error>> {
-    let mut held = inbox.lock().map_err(|_| "inbox")?;
-    let ack = held
-        .store_mut()
-        .admit_remote_mailbox(&scope()?, &input(&scope()?, mail))?
-        .ack;
-    held.store_mut()
-        .settle_remote_mailbox_delivery(&scope()?, &ack, None)?;
-    Ok(ack)
+) -> Result<DeliveryAdmissionAck, TestError> {
+    let scope = scope()?;
+    let row = input(&scope, mail);
+    inbox
+        .exclusive(move |inbox| {
+            let ack = inbox.store_mut().admit_remote_mailbox(&scope, &row)?.ack;
+            inbox
+                .store_mut()
+                .settle_remote_mailbox_delivery(&scope, &ack, None)?;
+            Ok(ack)
+        })
+        .await?
 }
 
 async fn live(
     owner: &mut RemoteMailboxRuntime<DeterministicTransport>,
-) -> Result<RemoteMailboxSlice, Box<dyn std::error::Error>> {
+) -> Result<RemoteMailboxSlice, TestError> {
     let (_send, cancel) = cancel();
     for _ in 0..4 {
         let slice = owner.advance_slice(&cancel).await?;
@@ -31,9 +34,10 @@ async fn live(
 
 #[tokio::test]
 async fn a_quiet_row_reported_again_as_wake_below_the_mark_is_presented() -> ResultTest {
-    let inbox = new_inbox()?;
-    let old = settled(&inbox, &message("old", "original", MailAttention::Quiet)?)?;
-    settled(&inbox, &message("newer", "original", MailAttention::Quiet)?)?;
+    let inbox_owner = new_inbox()?;
+    let inbox = inbox_owner.handle();
+    let old = settled(&inbox, &message("old", "original", MailAttention::Quiet)?).await?;
+    settled(&inbox, &message("newer", "original", MailAttention::Quiet)?).await?;
     let mut owner = runtime(
         inbox,
         TransportScript {
@@ -74,17 +78,10 @@ async fn a_quiet_row_reported_again_as_wake_below_the_mark_is_presented() -> Res
 
 #[tokio::test]
 async fn a_recovered_delivery_of_an_older_row_reaches_the_wake_scan() -> ResultTest {
-    let inbox = new_inbox()?;
-    let old = inbox
-        .lock()
-        .map_err(|_| "inbox")?
-        .store_mut()
-        .admit_remote_mailbox(
-            &scope()?,
-            &input(&scope()?, &message("old", "original", MailAttention::Wake)?),
-        )?
-        .ack;
-    settled(&inbox, &message("newer", "original", MailAttention::Quiet)?)?;
+    let inbox_owner = new_inbox()?;
+    let inbox = inbox_owner.handle();
+    let old = admit_row(&inbox, &message("old", "original", MailAttention::Wake)?).await?;
+    settled(&inbox, &message("newer", "original", MailAttention::Quiet)?).await?;
     let mut owner = runtime(
         inbox,
         TransportScript {

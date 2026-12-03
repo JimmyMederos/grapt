@@ -3,24 +3,26 @@ use super::*;
 
 #[tokio::test]
 async fn seat03_fake_v2_burst_and_warm_reconnect_preserve_one_canonical_wake() -> ResultTest {
-    let inbox = new_inbox()?;
+    let inbox_owner = new_inbox()?;
+    let inbox = inbox_owner.handle();
     let session: grapt_types::SessionId = "ses_notification".parse()?;
-    {
-        let mut held = inbox.lock().map_err(|_| "inbox")?;
+    let seeded = session.clone();
+    inbox.exclusive(move |held| -> ResultTest {
         held.store_mut()
-            .elect_writer(&grapt_store::AggregateId::Session(session.clone()))?;
+            .elect_writer(&grapt_store::AggregateId::Session(seeded))?;
         held.store().connection().execute_batch(
             "CREATE TABLE instruction_entry(session_id TEXT,key TEXT,value TEXT,removed INTEGER);
              INSERT INTO instruction_entry VALUES('ses_notification','stateengine-identity','bound-coder',0);",
         )?;
-    }
+        Ok(())
+    }).await??;
     let first = message("first", "bind-1", MailAttention::Wake)?;
     let second = message("second", "bind-1", MailAttention::Wake)?;
     let quiet = message("quiet", "bind-1", MailAttention::Quiet)?;
     let acks = [&first, &second, &quiet]
         .into_iter()
         .map(|row| predicted_ack(row).map(|ack| Ok(ack_receipt(&ack))))
-        .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
+        .collect::<Result<Vec<_>, TestError>>()?;
     let mut connected = owner(
         inbox.clone(),
         TransportScript {
@@ -37,7 +39,7 @@ async fn seat03_fake_v2_burst_and_warm_reconnect_preserve_one_canonical_wake() -
     assert!(connected.advance_slice(&signal).await?.live);
     let checkpoint = connected.validated_checkpoint()?.cloned();
     assert!(checkpoint.is_some());
-    admit_coalesced_wake(&inbox, &session)?;
+    admit_coalesced_wake(&inbox, &session).await?;
     connected.close().await?;
     let mut reconnected = owner(
         inbox.clone(),
@@ -51,15 +53,41 @@ async fn seat03_fake_v2_burst_and_warm_reconnect_preserve_one_canonical_wake() -
         limits(8, 512),
     )?;
     assert!(reconnected.advance_slice(&signal).await?.live);
-    {
-        let held = inbox.lock().map_err(|_| "inbox")?;
-        let recovered = held
-            .pending_native_mail_wake(&session)?
-            .ok_or("recoverable wake")?;
-        assert_eq!(recovered.input.as_str(), "msg_native_wake_fake");
-        assert_eq!(recovered.text, "first\nsecond");
-        assert!(
-            held.store()
+    inbox
+        .exclusive(move |held| -> ResultTest {
+            let recovered = held
+                .pending_native_mail_wake(&session)?
+                .ok_or("recoverable wake")?;
+            assert_eq!(recovered.input.as_str(), "msg_native_wake_fake");
+            assert_eq!(recovered.text, "first\nsecond");
+            assert!(
+                held.store()
+                    .prepare_remote_mail_wake(
+                        &session,
+                        &scope()?,
+                        notification_binding()?,
+                        MailboxCursor::START,
+                    )?
+                    .claim
+                    .is_none(),
+                "reconnect injected a second wake"
+            );
+            Ok(())
+        })
+        .await??;
+    reconnected.close().await?;
+    Ok(())
+}
+
+async fn admit_coalesced_wake(
+    inbox: &InboxGateway,
+    session: &grapt_types::SessionId,
+) -> ResultTest {
+    let session = session.clone();
+    inbox
+        .exclusive(move |held| {
+            let claim = held
+                .store()
                 .prepare_remote_mail_wake(
                     &session,
                     &scope()?,
@@ -67,52 +95,35 @@ async fn seat03_fake_v2_burst_and_warm_reconnect_preserve_one_canonical_wake() -
                     MailboxCursor::START,
                 )?
                 .claim
-                .is_none(),
-            "reconnect injected a second wake"
-        );
-    }
-    reconnected.close().await?;
-    Ok(())
-}
-
-fn admit_coalesced_wake(inbox: &Mutex<Inbox>, session: &grapt_types::SessionId) -> ResultTest {
-    let mut held = inbox.lock().map_err(|_| "inbox")?;
-    let claim = held
-        .store()
-        .prepare_remote_mail_wake(
-            session,
-            &scope()?,
-            notification_binding()?,
-            MailboxCursor::START,
-        )?
-        .claim
-        .ok_or("coalesced wake")?;
-    let names = claim
-        .source_messages()
-        .map(|id| id.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(names, ["first", "second"], "quiet mail entered the wake");
-    let metadata = claim.metadata();
-    let event = "evt_native_wake_fake".parse()?;
-    let input = "msg_native_wake_fake".parse()?;
-    held.admit_native_mail_wake(
-        &claim,
-        grapt_inbox::SyntheticAdmitRequest {
-            event_id: &event,
-            session,
-            input: &input,
-            text: &names.join("\n"),
-            description: Some("Native inbox wake"),
-            metadata: Some(&metadata),
-            delivery: grapt_types::DeliveryMode::Queue,
-            resume: true,
-            created_ms: 17,
-        },
-    )?;
-    assert_eq!(
-        held.pending_inputs(session)?.len(),
-        1,
-        "burst produced multiple inputs"
-    );
-    Ok(())
+                .ok_or("coalesced wake")?;
+            let names = claim
+                .source_messages()
+                .map(|id| id.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(names, ["first", "second"], "quiet mail entered the wake");
+            let metadata = claim.metadata();
+            let event = "evt_native_wake_fake".parse()?;
+            let input = "msg_native_wake_fake".parse()?;
+            held.admit_native_mail_wake(
+                &claim,
+                grapt_inbox::SyntheticAdmitRequest {
+                    event_id: &event,
+                    session: &session,
+                    input: &input,
+                    text: &names.join("\n"),
+                    description: Some("Native inbox wake"),
+                    metadata: Some(&metadata),
+                    delivery: grapt_types::DeliveryMode::Queue,
+                    resume: true,
+                    created_ms: 17,
+                },
+            )?;
+            assert_eq!(
+                held.pending_inputs(&session)?.len(),
+                1,
+                "burst produced multiple inputs"
+            );
+            Ok(())
+        })
+        .await?
 }
