@@ -25,11 +25,14 @@ impl BackgroundChild {
         admitted_seq: u64,
         cancellation: watch::Receiver<bool>,
     ) -> Result<Option<Self>, String> {
-        let context = {
-            let held = application.lock_inbox();
-            SubagentService::child_context_on(held.store(), child)
-                .map_err(|error| error.to_string())?
-        };
+        let target = child.clone();
+        let context = application
+            .inbox_gateway()
+            .exclusive_blocking(move |inbox| {
+                SubagentService::child_context_on(inbox.store(), &target)
+                    .map_err(|error| error.to_string())
+            })
+            .map_err(|error| error.to_string())??;
         let Some(context) = context.filter(|context| context.mode == SubagentMode::Background)
         else {
             return Ok(None);

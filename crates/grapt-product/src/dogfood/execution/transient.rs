@@ -51,9 +51,9 @@ impl LiveExecutor {
             .ok_or_else(|| "selected provider opener absent".to_owned())?;
         let step =
             StepNumber::new(1).ok_or_else(|| "transient Step identity is invalid".to_owned())?;
-        let cache = super::super::cache_scope::session_cache_key(
+        let cache = super::super::cache_scope::session_cache_key_via_gateway(
             &self.location.service_root,
-            &self.location.shared_inbox,
+            &self.location.access.gateway(),
             &session,
             &record.project,
             &first_target,

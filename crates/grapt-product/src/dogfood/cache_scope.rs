@@ -14,18 +14,6 @@ use crate::input::{read_prompt_cache_scope, PromptCacheScope};
 
 /// The key for `session`'s requests to `target`, under the profile at
 /// `service_root`.
-pub(super) fn session_cache_key(
-    service_root: &Path,
-    inbox: &std::sync::Arc<std::sync::Mutex<grapt_inbox::Inbox>>,
-    session: &SessionId,
-    project: &ProjectId,
-    target: &ResolvedModelTarget,
-) -> Result<PromptCacheKey, String> {
-    // Execution supplies the shared writer until it receives the gateway.
-    let gateway = grapt_inbox::InboxGateway::shared(inbox.clone());
-    session_cache_key_via_gateway(service_root, &gateway, session, project, target)
-}
-
 pub(super) fn session_cache_key_via_gateway(
     service_root: &Path,
     gateway: &grapt_inbox::InboxGateway,

@@ -56,12 +56,18 @@ impl LiveLocation {
     pub(super) fn preflight(&self, session: &SessionId) -> Result<Preflight, String> {
         let record = self.access.record_blocking(session)?;
         self.require_ephemeral_config(session, &record)?;
-        super::super::session_config::validate_selected(
-            &self.shared_inbox,
-            session,
-            &self.service_root,
-            Path::new(record.placement.directory()),
-        )?;
+        let gateway = self.access.gateway();
+        let selected = super::super::read_projection::blocking(|| {
+            super::super::session_config::current_via_writer(&gateway, session)
+        })?;
+        if let Some(selected) = selected {
+            super::super::session_config::document(
+                &selected.binding,
+                session,
+                Path::new(record.placement.directory()),
+                &self.service_root,
+            )?;
+        }
         let compaction = super::super::compaction_config::CompactionSettings::read(
             &self.service_root,
             Path::new(record.placement.directory()),

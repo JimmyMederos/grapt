@@ -20,6 +20,8 @@
 //! Async entrypoints need a Tokio runtime only for `spawn_blocking`; the
 //! queue and the read admission have no timer, so either refuses at once
 //! when full.
+//!
+//! [`GatewayError::OutcomeUnknown`]: crate::gateway::GatewayError::OutcomeUnknown
 use crate::notify::CommittedNotices;
 use crate::read_pool::{ReadPoolError, READ_CAPACITY};
 use crate::{EventStore, GovernedTransaction};

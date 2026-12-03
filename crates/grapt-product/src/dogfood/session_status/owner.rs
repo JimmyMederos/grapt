@@ -26,15 +26,7 @@ impl LiveActiveExecutions {
             session,
             execution,
             Change::Start,
-            |inbox| {
-                if !inbox
-                    .pending_inputs(session)
-                    .map_err(|error| error.to_string())?
-                    .iter()
-                    .any(|pending| &pending.input == input)
-                {
-                    return Ok(None);
-                }
+            || {
                 if self
                     .status_inputs(session, None)
                     .is_some_and(|entry| &entry.execution != execution)
@@ -47,6 +39,16 @@ impl LiveActiveExecutions {
                     reason,
                     Some(Action::InspectSession),
                 )))
+            },
+            {
+                let (session, input) = (session.clone(), input.clone());
+                move |inbox| {
+                    Ok(inbox
+                        .pending_inputs(&session)
+                        .map_err(|error| error.to_string())?
+                        .iter()
+                        .any(|pending| pending.input == input))
+                }
             },
             |_| {},
             |snapshot| {
@@ -69,7 +71,7 @@ impl LiveActiveExecutions {
             return;
         };
         let result = emitter.observe_owned(session, execution, Change::Recover,
-            |_| {
+            || {
                 if self.status_inputs(session, None).is_some() { return Ok(None); }
                 let state = match (released.cancelled, released.shutdown) {
                     (true, shutdown) => {
@@ -85,7 +87,7 @@ impl LiveActiveExecutions {
                         "The execution owner stopped without a terminal status; work so far is kept. Send a follow-up prompt to continue.", Some(Action::FollowUp)),
                 };
                 Ok(Some(state))
-            }, |_| {},
+            }, |_| Ok(true), |_| {},
             |snapshot| self.status_presentation(session, snapshot).map_err(|_| "session status owner is unconfirmed".to_owned()),
         );
         if let Err(error) = result {
@@ -122,7 +124,7 @@ impl LiveActiveExecutions {
     }
 
     /// No registry guard survives the call into the journal; the publisher
-    /// captures the current owner only after taking the store's lock.
+    /// captures the current owner only after taking the journal's order.
     pub(crate) fn record_state(
         &self,
         session: &SessionId,
@@ -136,7 +138,8 @@ impl LiveActiveExecutions {
             session,
             execution,
             change,
-            |_| Ok(self.current_state(session, execution)),
+            || Ok(self.current_state(session, execution)),
+            |_| Ok(true),
             |available| {
                 self.status_committed(session, execution, available);
             },

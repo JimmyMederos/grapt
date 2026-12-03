@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use grapt_api::SealedPrincipal;
+use grapt_session::{SessionRecord, SessionStore};
 use grapt_subagent::{
     AgentMessageRequest, FollowupCancelReason, FollowupDecision, FollowupReceipt, FollowupStart,
     FollowupState, SubagentAdmission, SubagentMode, SubagentService,
@@ -64,6 +65,192 @@ fn response(child: &SessionId, receipt: &FollowupReceipt) -> Result<Vec<u8>, Str
     serde_json::to_vec(&value).map_err(|error| error.to_string())
 }
 
+/// One followup custody step on the writer: these reads and writes decide a
+/// run, so none waits on a pooled reader, and none holds an inbox lock.
+fn on_writer<R: Send + 'static>(
+    app: &ServerApplication,
+    work: impl FnOnce(&mut grapt_inbox::LentInbox<'_>) -> Result<R, String> + Send + 'static,
+) -> Result<R, String> {
+    let gateway = app.inbox_gateway();
+    super::read_projection::blocking(|| gateway.exclusive_blocking(work))
+        .map_err(|error| error.to_string())?
+}
+
+/// `session`'s record, read on the writer. A read records the launch mode,
+/// as every recorded Session read does.
+fn record(app: &ServerApplication, session: &SessionId) -> Result<SessionRecord, String> {
+    let owner = session.clone();
+    let record = on_writer(app, move |inbox| {
+        SessionStore::over(inbox.store())
+            .record(&owner)
+            .map_err(|source| grapt_runtime::SessionPortError::Read { source }.to_string())
+    })?;
+    if let Some(launch) = record.launch {
+        app.launches.remember(session, launch);
+    }
+    Ok(record)
+}
+
+/// Why a followup was not delivered: refused with nothing queued, or queued
+/// perhaps, with no wake this process can confirm it owns.
+pub(super) enum SubmitFailure {
+    Refused(String),
+    Unconfirmed(String),
+}
+
+impl From<String> for SubmitFailure {
+    fn from(detail: String) -> Self {
+        Self::Refused(detail)
+    }
+}
+
+impl From<&str> for SubmitFailure {
+    fn from(detail: &str) -> Self {
+        Self::Refused(detail.to_owned())
+    }
+}
+
+/// Queue `message`. A write whose answer was lost is read back on the
+/// writer: a followup still queued may need this call's wake, which only
+/// [`take_wake`] grants.
+pub(super) fn queue(
+    app: &ServerApplication,
+    message: &Arc<OwnedMessage>,
+) -> Result<FollowupReceipt, SubmitFailure> {
+    let generation = app.runtime_generation;
+    let queued = {
+        let (gateway, message) = (app.inbox_gateway(), Arc::clone(message));
+        super::read_projection::blocking(|| {
+            gateway.exclusive_blocking(move |inbox| {
+                SubagentService::queue_followup_on(
+                    inbox.store_mut(),
+                    &message.request(),
+                    generation,
+                )
+                .map_err(|error| error.to_string())
+            })
+        })
+    };
+    let lost = match queued {
+        Ok(answer) => return answer.map_err(SubmitFailure::Refused),
+        Err(error) if error.nothing_committed() => {
+            return Err(SubmitFailure::Refused(error.to_string()))
+        }
+        Err(error) => error,
+    };
+    let message = Arc::clone(message);
+    match on_writer(app, move |inbox| {
+        SubagentService::existing_followup_on(inbox.store(), &message.request())
+            .map_err(|error| error.to_string())
+    }) {
+        Ok(Some(receipt)) => Ok(receipt),
+        Ok(None) => Err(SubmitFailure::Refused(lost.to_string())),
+        Err(error) => Err(SubmitFailure::Unconfirmed(format!(
+            "the followup may be queued ({lost}); reading it back failed: {error}"
+        ))),
+    }
+}
+
+/// The wake a queued followup gets, unless another call's wake already
+/// holds it: every caller holding a queued receipt, whether it queued the
+/// row, read it back or found it, may be the one to wake it, and only one
+/// may. A receipt can be stale by the time its claim is free, so the claim
+/// stands only while the followup is still durably queued.
+pub(super) fn take_wake(
+    app: &ServerApplication,
+    receipt: &FollowupReceipt,
+) -> Result<Option<super::wake_custody::FollowupWakeClaim>, SubmitFailure> {
+    if receipt.state != FollowupState::Queued {
+        return Ok(None);
+    }
+    let Some(claim) = app.wake_slots.claim_followup(&receipt.message) else {
+        return Ok(None);
+    };
+    let message = receipt.message.clone();
+    let current = on_writer(app, move |inbox| {
+        SubagentService::followup_on(inbox.store(), &message).map_err(|error| error.to_string())
+    })
+    .map_err(|error| {
+        SubmitFailure::Unconfirmed(format!(
+            "the followup is queued; reading whether it still needs a wake failed: {error}"
+        ))
+    })?;
+    Ok(current
+        .is_some_and(|followup| followup.state == FollowupState::Queued)
+        .then_some(claim))
+}
+
+/// An owned agent message, so a writer job can carry it.
+pub(super) struct OwnedMessage {
+    pub(super) sender: SessionId,
+    pub(super) target: SessionId,
+    pub(super) call: ToolCallId,
+    pub(super) text: String,
+    pub(super) created_ms: i64,
+}
+
+impl OwnedMessage {
+    fn request(&self) -> AgentMessageRequest<'_> {
+        AgentMessageRequest {
+            sender: &self.sender,
+            target: &self.target,
+            call: &self.call,
+            text: &self.text,
+            created_ms: self.created_ms,
+        }
+    }
+}
+
+/// What a followup's wake needs before it can be submitted.
+struct Admission {
+    receipt: FollowupReceipt,
+    claim: Option<wake_custody::FollowupWakeClaim>,
+    reservation: super::prompt_driver::Reservation,
+    wake: wake_custody::WakeReservation,
+    ids: RunIds,
+}
+
+/// Reserve a wake for `child`, then queue `message`, or keep the claim a
+/// retry already took on the followup it left queued.
+fn admit(
+    app: &ServerApplication,
+    child: &SessionId,
+    message: &Arc<OwnedMessage>,
+    retried: Option<(FollowupReceipt, wake_custody::FollowupWakeClaim)>,
+) -> Result<Admission, SubmitFailure> {
+    let prepared = (|| {
+        let record = record(app, child)?;
+        let reservation = app.prompt_mailbox.reserve()?;
+        let wake = app
+            .wake_slots
+            .reserve_for_workspace(child, Path::new(record.placement.directory()))?;
+        let ids = RunIds::mint(app)?;
+        app.ensure_session_writer(child)?;
+        Ok::<_, String>((reservation, wake, ids))
+    })();
+    let ((receipt, claim), (reservation, wake, ids)) = match (retried, prepared) {
+        (Some((receipt, claim)), Ok(prepared)) => ((receipt, Some(claim)), prepared),
+        (Some(_), Err(error)) => {
+            return Err(SubmitFailure::Unconfirmed(format!(
+                "the followup is queued; its wake could not start: {error}"
+            )))
+        }
+        (None, prepared) => {
+            let prepared = prepared?;
+            let receipt = queue(app, message)?;
+            let claim = take_wake(app, &receipt)?;
+            ((receipt, claim), prepared)
+        }
+    };
+    Ok(Admission {
+        receipt,
+        claim,
+        reservation,
+        wake,
+        ids,
+    })
+}
+
 pub(super) fn submit(
     app: &Arc<ServerApplication>,
     sender: &SessionId,
@@ -71,41 +258,42 @@ pub(super) fn submit(
     principal: &SealedPrincipal,
     call: &ToolCallId,
     text: &str,
-) -> Result<Vec<u8>, String> {
-    let request = AgentMessageRequest {
-        sender,
-        target: child,
-        call,
-        text,
+) -> Result<Vec<u8>, SubmitFailure> {
+    let message = Arc::new(OwnedMessage {
+        sender: sender.clone(),
+        target: child.clone(),
+        call: call.clone(),
+        text: text.to_owned(),
         created_ms: app.clock.now().as_millis(),
+    });
+    let existing = {
+        let message = Arc::clone(&message);
+        on_writer(app, move |inbox| {
+            let store = inbox.store();
+            SubagentService::authorize_message_on(store, &message.sender, &message.target)
+                .map_err(|error| error.to_string())?;
+            SubagentService::child_context_on(store, &message.target)
+                .map_err(|error| error.to_string())?
+                .ok_or("followup cannot target the root agent")?;
+            SubagentService::existing_followup_on(store, &message.request())
+                .map_err(|error| error.to_string())
+        })?
     };
-    {
-        let held = app.lock_inbox();
-        SubagentService::authorize_message_on(held.store(), sender, child)
-            .map_err(|error| error.to_string())?;
-        SubagentService::child_context_on(held.store(), child)
-            .map_err(|error| error.to_string())?
-            .ok_or("followup cannot target the root agent")?;
-        if let Some(receipt) = SubagentService::existing_followup_on(held.store(), &request)
-            .map_err(|error| error.to_string())?
-        {
-            return response(child, &receipt);
-        }
-    }
-    let record = app.get_record(child)?;
-    let reservation = app.prompt_mailbox.reserve()?;
-    let wake = app
-        .wake_slots
-        .reserve_for_workspace(child, Path::new(record.placement.directory()))?;
-    let ids = RunIds::mint(app)?;
-    app.ensure_session_writer(child)?;
-    let receipt = SubagentService::queue_followup_on(
-        app.lock_inbox().store_mut(),
-        &request,
-        app.runtime_generation,
-    )
-    .map_err(|error| error.to_string())?;
-    if receipt.admitted {
+    let retried = match existing {
+        Some(receipt) => match take_wake(app, &receipt)? {
+            Some(claim) => Some((receipt, claim)),
+            None => return Ok(response(child, &receipt)?),
+        },
+        None => None,
+    };
+    let Admission {
+        receipt,
+        claim,
+        reservation,
+        wake,
+        ids,
+    } = admit(app, child, &message, retried)?;
+    if let Some(claim) = claim {
         let (cancel, cancelled) = watch::channel(false);
         let wake_cancelled = wake.cancellation();
         let pending = PendingFollowup {
@@ -133,7 +321,7 @@ pub(super) fn submit(
         reservation.submit_shutdown(
             ids.execution.clone(),
             Box::pin(async move {
-                let _completion = completion;
+                let (_completion, _claim) = (completion, claim);
                 if let Err(error) = drive(
                     &application,
                     &target,
@@ -158,7 +346,7 @@ pub(super) fn submit(
         );
         app.agent_activity.send_replace(());
     }
-    response(child, &receipt)
+    Ok(response(child, &receipt)?)
 }
 
 /// The admitted followup run whose shutdown and start failure settle its
@@ -228,14 +416,15 @@ fn cancel_queued(
     message: &MessageId,
     reason: FollowupCancelReason,
 ) -> Result<(), String> {
-    SubagentService::cancel_followup_on(
-        app.lock_inbox().store_mut(),
-        message,
+    let (message, generation, now) = (
+        message.clone(),
         app.runtime_generation,
-        reason,
         app.clock.now().as_millis(),
-    )
-    .map_err(|error| error.to_string())?;
+    );
+    on_writer(app, move |inbox| {
+        SubagentService::cancel_followup_on(inbox.store_mut(), &message, generation, reason, now)
+            .map_err(|error| error.to_string())
+    })?;
     app.agent_activity.send_replace(());
     Ok(())
 }
@@ -247,20 +436,21 @@ fn abandon(
     execution: &ExecutionId,
     reason: FollowupCancelReason,
 ) -> Result<(), String> {
-    let run = {
-        let held = app.lock_inbox();
-        match SubagentService::followup_on(held.store(), message)
+    let owned = message.clone();
+    let run = on_writer(app, move |inbox| {
+        let store = inbox.store();
+        match SubagentService::followup_on(store, &owned)
             .map_err(|error| error.to_string())?
             .ok_or("owned followup has no durable intent")?
             .state
         {
             FollowupState::Started(operation) => {
-                SubagentService::followup_run_on(held.store(), &operation)
-                    .map_err(|error| error.to_string())?
+                SubagentService::followup_run_on(store, &operation)
+                    .map_err(|error| error.to_string())
             }
-            _ => None,
+            _ => Ok(None),
         }
-    };
+    })?;
     if let Some(run) = run {
         if run.child != *child || run.execution != *execution {
             return Err("followup lost its exact run binding".into());
@@ -329,39 +519,53 @@ fn claim_with_custody(
     ids: &RunIds,
 ) -> Result<(FollowupDecision, grapt_types::AgentId), String> {
     guard.require_session(child)?;
-    let record = app.get_record(child)?;
+    let record = record(app, child)?;
     let agent = grapt_types::AgentId::new(record.agent.unwrap_or_else(|| "default".into()))
         .ok_or("child agent identity")?;
     let model = app.executor.session_target(record.model.as_ref())?;
-    let mut held = app.lock_inbox();
-    let context = SubagentService::child_context_on(held.store(), child)
-        .map_err(|error| error.to_string())?
-        .ok_or("followup target is no longer a child")?;
-    let admission = SubagentAdmission {
-        operation: ids.operation.clone(),
-        subagent: ids.subagent.clone(),
-        child: child.clone(),
-        parent: context.parent,
-        agent: agent.clone(),
-        model,
-        description: "Agent followup".into(),
-        mode: SubagentMode::Background,
-        tool_call: None,
-        effective_graph: ids.graph.clone(),
-    };
-    let decision = SubagentService::claim_followup_on(
-        held.store_mut(),
-        &FollowupStart {
-            message,
-            generation: app.runtime_generation,
-            admission: &admission,
-            execution: &ids.execution,
-            input: &ids.input,
-            input_event: &ids.input_event,
-            created_ms: app.clock.now().as_millis(),
-        },
-    )
-    .map_err(|error| error.to_string())?;
+    let (child, message, claimant) = (child.clone(), message.clone(), agent.clone());
+    let (operation, subagent, graph) = (
+        ids.operation.clone(),
+        ids.subagent.clone(),
+        ids.graph.clone(),
+    );
+    let (execution, input, input_event) = (
+        ids.execution.clone(),
+        ids.input.clone(),
+        ids.input_event.clone(),
+    );
+    let (generation, created_ms) = (app.runtime_generation, app.clock.now().as_millis());
+    // The child check and the claim share one writer turn.
+    let decision = on_writer(app, move |inbox| {
+        let context = SubagentService::child_context_on(inbox.store(), &child)
+            .map_err(|error| error.to_string())?
+            .ok_or("followup target is no longer a child")?;
+        let admission = SubagentAdmission {
+            operation,
+            subagent,
+            child,
+            parent: context.parent,
+            agent: claimant,
+            model,
+            description: "Agent followup".into(),
+            mode: SubagentMode::Background,
+            tool_call: None,
+            effective_graph: graph,
+        };
+        SubagentService::claim_followup_on(
+            inbox.store_mut(),
+            &FollowupStart {
+                message: &message,
+                generation,
+                admission: &admission,
+                execution: &execution,
+                input: &input,
+                input_event: &input_event,
+                created_ms,
+            },
+        )
+        .map_err(|error| error.to_string())
+    })?;
     Ok((decision, agent))
 }
 
@@ -385,18 +589,19 @@ async fn drive(
         if *cancelled.borrow() || *wake_cancelled.borrow() {
             return Ok(());
         }
-        let next = {
-            let held = app.lock_inbox();
-            SubagentService::next_followup_on(held.store(), child)
-                .map_err(|error| error.to_string())?
-        };
+        let (owner, owned) = (child.clone(), message.clone());
+        let next = on_writer(app, move |inbox| {
+            SubagentService::next_followup_on(inbox.store(), &owner)
+                .map_err(|error| error.to_string())
+        })?;
         if next.as_ref().is_some_and(|next| next.message == *message) {
             break;
         }
-        let state = SubagentService::followup_on(app.lock_inbox().store(), message)
-            .map_err(|error| error.to_string())?
-            .ok_or("owned followup disappeared")?
-            .state;
+        let state = on_writer(app, move |inbox| {
+            SubagentService::followup_on(inbox.store(), &owned).map_err(|error| error.to_string())
+        })?
+        .ok_or("owned followup disappeared")?
+        .state;
         if state != FollowupState::Queued {
             pending.armed = false;
             return Ok(());
@@ -442,7 +647,20 @@ async fn drive(
                 );
                 pending.armed = false;
                 if new_input {
-                    input_events::publish(&app.lock_inbox(), &app.hub, child, run.admitted_seq);
+                    let (hub, owner, seq) = (Arc::clone(&app.hub), child.clone(), run.admitted_seq);
+                    // The input is durable either way; an unread one leaves
+                    // the stream stale rather than failing the run.
+                    if let Err(error) = on_writer(app, move |inbox| {
+                        input_events::publish(inbox, &hub, &owner, seq);
+                        Ok(())
+                    }) {
+                        app.hub.invalidate_session_because(
+                            child,
+                            &format!(
+                                "session {child}: the followup input was not published: {error}"
+                            ),
+                        );
+                    }
                 }
                 app.agent_activity.send_replace(());
                 let (started, _accepted) = super::execution_started::Started::channel();

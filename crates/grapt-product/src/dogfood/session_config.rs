@@ -6,7 +6,9 @@ use grapt_instruction::InstructionService;
 use grapt_session::config_binding::{self, ConfigBinding, Selection};
 use grapt_types::SessionId;
 use serde_json::Value;
-use std::{path::Path, sync::Mutex};
+use std::path::Path;
+#[cfg(test)]
+use std::sync::Mutex;
 
 #[cfg(test)]
 mod tests;
@@ -70,21 +72,25 @@ pub(super) fn revision<S: grapt_inbox::ExposedStore>(
     current(inbox, session).map(|selection| selection.map(|selection| selection.sequence))
 }
 
-/// Compare and publish under the same short lock used by a rebind commit.
-pub(super) fn publish_current(
-    inbox: &Mutex<grapt_inbox::Inbox>,
+/// Compare and publish in one writer turn, which a rebind's commit also
+/// takes, so no rebind lands between the comparison and the publication.
+pub(super) async fn publish_current(
+    gateway: &grapt_inbox::InboxGateway,
     session: &SessionId,
     expected: Option<u64>,
-    publish: impl FnOnce(),
+    publish: impl FnOnce() + Send + 'static,
 ) -> Result<(), String> {
-    let held = inbox
-        .lock()
-        .map_err(|_| "Session config custody unavailable")?;
-    if revision(&held, session)? != expected {
-        return Err("Session config changed during publication; retry the turn".into());
-    }
-    publish();
-    Ok(())
+    let owner = session.clone();
+    gateway
+        .exclusive(move |inbox| {
+            if revision(inbox, &owner)? != expected {
+                return Err("Session config changed during publication; retry the turn".into());
+            }
+            publish();
+            Ok(())
+        })
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 /// The actual opened bytes, not a path check followed by a second catalog read.
@@ -240,39 +246,19 @@ pub(super) fn sources_with(
     Ok(sources)
 }
 
-pub(super) fn validate_selected(
-    inbox: &Mutex<grapt_inbox::Inbox>,
-    session: &SessionId,
-    service: &Path,
-    directory: &Path,
-) -> Result<(), String> {
-    let selected = current(
-        &*inbox
-            .lock()
-            .map_err(|_| "Session config custody unavailable")?,
-        session,
-    )?;
-    if let Some(selected) = selected {
-        document(&selected.binding, session, directory, service)?;
-    }
-    Ok(())
-}
-
+/// The key `session`'s MCP connections are held under, at the config
+/// revision the writer records now.
 pub(super) fn registry_key(
-    inbox: &Mutex<grapt_inbox::Inbox>,
+    gateway: &grapt_inbox::InboxGateway,
     session: &SessionId,
     directory: &str,
 ) -> Result<String, String> {
-    Ok(key_for_revision(
-        session,
-        directory,
-        revision(
-            &*inbox
-                .lock()
-                .map_err(|_| "Session config custody unavailable")?,
-            session,
-        )?,
-    ))
+    let owner = session.clone();
+    let revision = super::read_projection::blocking(|| {
+        gateway.exclusive_blocking(move |inbox| revision(inbox, &owner))
+    })
+    .map_err(|error| error.to_string())??;
+    Ok(key_for_revision(session, directory, revision))
 }
 
 pub(super) fn key_for_revision(

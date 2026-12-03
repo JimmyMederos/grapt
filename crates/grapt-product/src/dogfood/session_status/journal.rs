@@ -9,20 +9,98 @@ pub(crate) struct Presentation {
     pub phase: Option<grapt_api::u3a::SessionStatusPhase>,
 }
 
+/// Where authoritative status commits, and the one order every status
+/// decision, commit and offer takes. Each decision and its commit, and each
+/// final revision check and its offer, holds that order around one writer
+/// job, so a delayed producer cannot record or offer over a newer one. The
+/// final check holds the writer until its offer is made, so no commit, the
+/// journal's or an execution's lifecycle, lands between the two.
+pub(super) struct Journal {
+    gateway: grapt_inbox::InboxGateway,
+    order: Mutex<()>,
+}
+
+impl Journal {
+    fn ordered(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.order
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn on_writer<R: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut grapt_inbox::LentInbox<'_>) -> Result<R, String> + Send + 'static,
+    ) -> Result<R, String> {
+        crate::dogfood::read_projection::blocking(|| self.gateway.exclusive_blocking(work))
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Offer `snapshot` only while it is still the store's current status.
+    /// A writer job reads the status and holds the writer while this thread
+    /// makes the offer, which borrows what a writer job cannot carry.
+    pub(super) fn offer_if_current(
+        &self,
+        session: &SessionId,
+        snapshot: &Snapshot,
+        offer: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _ordered = self.ordered();
+        let (checked_tx, checked) = std::sync::mpsc::sync_channel(1);
+        let (release, released) = std::sync::mpsc::sync_channel::<()>(1);
+        let (gateway, session) = (self.gateway.clone(), session.clone());
+        crate::dogfood::read_projection::blocking(|| {
+            std::thread::scope(|scope| {
+                let holder = scope.spawn(move || {
+                    gateway.exclusive_blocking(move |inbox| {
+                        let current =
+                            grapt_service_state::read(inbox.store().connection(), &session);
+                        if checked_tx.send(current).is_ok() {
+                            // Ends when the offer is made or abandoned.
+                            let _ended = released.recv();
+                        }
+                    })
+                });
+                let outcome = match checked.recv() {
+                    Ok(Ok(current)) if current == *snapshot => offer(),
+                    Ok(Ok(_)) => Ok(()),
+                    Ok(Err(error)) => Err(error),
+                    Err(_) => Err("the status writer job did not run".to_owned()),
+                };
+                drop(release);
+                holder
+                    .join()
+                    .map_err(|_| "the status writer thread panicked".to_owned())?
+                    .map_err(|error| error.to_string())?;
+                outcome
+            })
+        })
+    }
+}
+
 impl SessionStatusEmitter {
-    pub(crate) fn with_journal(mut self, inbox: Arc<Mutex<grapt_inbox::Inbox>>) -> Self {
-        self.journal = Some(inbox);
+    pub(crate) fn with_journal(mut self, gateway: grapt_inbox::InboxGateway) -> Self {
+        self.journal = Some(Journal {
+            gateway,
+            order: Mutex::new(()),
+        });
         self
     }
 
-    /// Store callbacks cannot await. Presentation is confirmed again under
+    /// Store callbacks cannot await. `current` decides from the registry and
+    /// `admit` from the store, in the journal's order, and the store check and
+    /// the commit share one writer job. Presentation is confirmed again under
     /// the hub lock so a delayed offer cannot replace a newer legacy phase.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one observation: its owner, its two deciders and its two reporters"
+    )]
     pub(crate) fn observe_owned(
         &self,
         session: &SessionId,
         execution: &ExecutionId,
         change: Change,
-        current: impl FnOnce(&grapt_inbox::Inbox) -> Result<Option<State>, String>,
+        current: impl FnOnce() -> Result<Option<State>, String>,
+        admit: impl FnOnce(&grapt_inbox::LentInbox<'_>) -> Result<bool, String> + Send + 'static,
         completed: impl FnOnce(bool),
         present: impl Fn(&Snapshot) -> Result<Presentation, String>,
     ) -> Result<(), String> {
@@ -30,11 +108,8 @@ impl SessionStatusEmitter {
             return Ok(());
         };
         let snapshot = {
-            let mut inbox = match journal.lock() {
-                Ok(held) => held,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            let state = match current(&inbox) {
+            let _ordered = journal.ordered();
+            let state = match current() {
                 Ok(state) => state,
                 Err(error) => {
                     completed(false);
@@ -44,22 +119,34 @@ impl SessionStatusEmitter {
             let Some(state) = state else {
                 return Ok(());
             };
-            let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-            let result = grapt_service_state::record(
-                inbox.store_mut(),
-                &authorities,
-                session,
-                execution,
-                state,
-                change,
-            );
-            let result = result.and_then(|snapshot| {
-                if snapshot.state.active() && snapshot.execution.as_ref() != Some(execution) {
-                    Err("session status producer no longer owns the execution".into())
-                } else {
-                    Ok(snapshot)
+            let (clock, ids) = (Arc::clone(&self.clock), Arc::clone(&self.ids));
+            let (owner, owned) = (session.clone(), execution.clone());
+            let recorded = journal.on_writer(move |inbox| {
+                if !admit(inbox)? {
+                    return Ok(None);
                 }
+                let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+                grapt_service_state::record(
+                    inbox.store_mut(),
+                    &authorities,
+                    &owner,
+                    &owned,
+                    state,
+                    change,
+                )
+                .map(Some)
             });
+            let result = match recorded {
+                Ok(None) => return Ok(()),
+                Ok(Some(snapshot)) => {
+                    if snapshot.state.active() && snapshot.execution.as_ref() != Some(execution) {
+                        Err("session status producer no longer owns the execution".into())
+                    } else {
+                        Ok(snapshot)
+                    }
+                }
+                Err(error) => Err(error),
+            };
             completed(result.is_ok());
             result?
         };
@@ -75,11 +162,11 @@ impl SessionStatusEmitter {
             return Ok(());
         };
         let snapshot = {
-            let inbox = match journal.lock() {
-                Ok(held) => held,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            let snapshot = grapt_service_state::read(inbox.store().connection(), session)?;
+            let _ordered = journal.ordered();
+            let owner = session.clone();
+            let snapshot = journal.on_writer(move |inbox| {
+                grapt_service_state::read(inbox.store().connection(), &owner)
+            })?;
             present(&snapshot)?;
             snapshot
         };

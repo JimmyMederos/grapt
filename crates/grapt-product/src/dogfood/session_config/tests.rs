@@ -151,8 +151,8 @@ async fn authenticated_config_binding_survives_restart_without_cross_seat_inheri
     )?;
     assert!(!bob_sources.document_paths.contains(&path));
     assert_ne!(
-        registry_key(&app.inbox, &alice, "same-directory")?,
-        registry_key(&app.inbox, &bob, "same-directory")?
+        registry_key(&app.inbox_gateway(), &alice, "same-directory")?,
+        registry_key(&app.inbox_gateway(), &bob, "same-directory")?
     );
     // A mismatched selected file cannot revoke or replace the old binding.
     let wrong = root.config("private/wrong.json", &bob, "alice")?;
@@ -190,7 +190,7 @@ async fn authenticated_config_binding_survives_restart_without_cross_seat_inheri
         Some(prior.clone())
     );
     let prior_registry_key = registry_key(
-        &app.inbox,
+        &app.inbox_gateway(),
         &alice,
         root.0.join("project").to_str().ok_or("path")?,
     )?;
@@ -202,7 +202,7 @@ async fn authenticated_config_binding_survives_restart_without_cross_seat_inheri
     assert_ne!(
         prior_registry_key,
         registry_key(
-            &app.inbox,
+            &app.inbox_gateway(),
             &alice,
             root.0.join("project").to_str().ok_or("path")?
         )?,
@@ -213,27 +213,35 @@ async fn authenticated_config_binding_survives_restart_without_cross_seat_inheri
         "old route received replacement capability custody"
     );
     let current_key = registry_key(
-        &app.inbox,
+        &app.inbox_gateway(),
         &alice,
         root.0.join("project").to_str().ok_or("path")?,
     )?;
     validate_registry_key(&app.lock_inbox(), &alice, &current_key)?;
-    let mut stale_published = false;
+    let stale_published = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stale = Arc::clone(&stale_published);
+    assert!(publish_current(
+        &app.inbox_gateway(),
+        &alice,
+        Some(prior.sequence),
+        move || { stale.store(true, Ordering::SeqCst) }
+    )
+    .await
+    .is_err());
     assert!(
-        publish_current(&app.inbox, &alice, Some(prior.sequence), || {
-            stale_published = true
-        })
-        .is_err()
-    );
-    assert!(
-        !stale_published,
+        !stale_published.load(Ordering::SeqCst),
         "stale asynchronous work published the old config"
     );
-    let mut current_published = false;
-    publish_current(&app.inbox, &alice, Some(replaced.sequence), || {
-        current_published = true
-    })?;
-    assert!(current_published);
+    let current_published = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let current = Arc::clone(&current_published);
+    publish_current(
+        &app.inbox_gateway(),
+        &alice,
+        Some(replaced.sequence),
+        move || current.store(true, Ordering::SeqCst),
+    )
+    .await?;
+    assert!(current_published.load(Ordering::SeqCst));
     drop(driver);
     drop(app);
     let (app, _driver) = root.open()?;

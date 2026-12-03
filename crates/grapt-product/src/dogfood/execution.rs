@@ -168,9 +168,9 @@ struct LiveLocation {
     service_root: PathBuf,
     providers: provider_generation::Publication,
     access: InboxAccess,
-    /// Handed only to the configuration, cache-scope, tool-runner and error
-    /// readers outside execution that still take the shared inbox. Execution
-    /// itself reaches the store through `access`.
+    /// Handed only to the tool runner, whose constructor still takes the
+    /// shared inbox until composition hands it a gateway. Execution itself
+    /// reaches the store through `access`.
     shared_inbox: Arc<Mutex<Inbox>>,
     ids: Arc<OsRandomIds>,
     clock: Arc<SystemClock>,
@@ -350,9 +350,9 @@ impl LocationRuntime for LiveLocation {
             grapt_types::timing::TimingClass::Content,
         ));
         let step = next_step(&gateway, session).await.map_err(&refusal)?;
-        let prompt_cache_key = super::cache_scope::session_cache_key(
+        let prompt_cache_key = super::cache_scope::session_cache_key_via_gateway(
             &self.service_root,
-            &self.shared_inbox,
+            &gateway,
             session,
             &record.project,
             &first_target,
@@ -474,7 +474,7 @@ impl LocationRuntime for LiveLocation {
                         session.clone(),
                         prompt_principal.agent.clone(),
                         super::session_config::registry_key(
-                            &self.shared_inbox,
+                            &gateway,
                             session,
                             record.placement.directory(),
                         )
@@ -536,12 +536,9 @@ impl LocationRuntime for LiveLocation {
         // `placement.directory()` unmodified. On Windows the canonical form
         // is a verbatim \\?\ path, so it never matched and every
         // approved call reported `NoSuchServer` for a connected server.
-        let tool_location = super::session_config::registry_key(
-            &self.shared_inbox,
-            session,
-            record.placement.directory(),
-        )
-        .map_err(refusal)?;
+        let tool_location =
+            super::session_config::registry_key(&gateway, session, record.placement.directory())
+                .map_err(refusal)?;
         // Elected after every local setup refusal above, so none of them takes
         // the Session from a rightful writer, and in one transaction with the
         // execution's lifecycle start.

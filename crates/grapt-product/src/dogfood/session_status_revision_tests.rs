@@ -22,6 +22,8 @@ struct Fixture {
     emitter: Arc<SessionStatusEmitter>,
     active: Arc<LiveActiveExecutions>,
     hub: Arc<DogfoodEventHub>,
+    inbox: Arc<Mutex<Inbox>>,
+    authorities: (Arc<SystemClock>, Arc<OsRandomIds>),
 }
 
 fn fixture() -> Result<Fixture> {
@@ -60,6 +62,8 @@ fn fixture() -> Result<Fixture> {
         emitter,
         active,
         hub,
+        inbox,
+        authorities: (clock, ids),
     })
 }
 
@@ -87,6 +91,7 @@ fn a_delayed_status_offer_cannot_regress_same_owner_committed_revision() -> Resu
         emitter,
         active,
         hub,
+        ..
     } = fixture()?;
     let execution = ExecutionId::new("exe_revision_fixture").ok_or("execution")?;
     let owner = active.register(session.clone(), execution.clone(), 1)?;
@@ -106,7 +111,8 @@ fn a_delayed_status_offer_cannot_regress_same_owner_committed_revision() -> Resu
                 &session,
                 &execution,
                 Change::Start,
-                |_| Ok(Some(wait_state(Reason::Permission))),
+                || Ok(Some(wait_state(Reason::Permission))),
+                |_| Ok(true),
                 |_| {},
                 |snapshot| {
                     if first.swap(false, Ordering::SeqCst) {
@@ -127,7 +133,8 @@ fn a_delayed_status_offer_cannot_regress_same_owner_committed_revision() -> Resu
         &session,
         &execution,
         Change::Update,
-        |_| Ok(Some(wait_state(Reason::Question))),
+        || Ok(Some(wait_state(Reason::Question))),
+        |_| Ok(true),
         |_| {},
         |snapshot| {
             let presentation = active
@@ -157,6 +164,83 @@ fn a_delayed_status_offer_cannot_regress_same_owner_committed_revision() -> Resu
         states.last().and_then(|state| state["reason"].as_str()),
         Some("question"),
         "delayed permission status replaced the newer question state"
+    );
+    Ok(())
+}
+
+#[test]
+fn no_newer_revision_commits_between_the_final_check_and_its_offer() -> Result {
+    let Fixture {
+        session,
+        emitter,
+        active,
+        inbox,
+        authorities,
+        ..
+    } = fixture()?;
+    let execution = ExecutionId::new("exe_offer_fixture").ok_or("execution")?;
+    let owner = active.register(session.clone(), execution.clone(), 1)?;
+    let (calls, committed, stale) = (
+        std::sync::atomic::AtomicUsize::new(0),
+        Arc::new(AtomicBool::new(false)),
+        AtomicBool::new(false),
+    );
+    let racer = Mutex::new(None);
+    emitter.observe_owned(
+        &session,
+        &execution,
+        Change::Start,
+        || Ok(Some(wait_state(Reason::Permission))),
+        |_| Ok(true),
+        |_| {},
+        |snapshot| {
+            // The second presentation is the offer's own, after its final
+            // check: a newer status commits now if anything lets it.
+            if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                let (gateway, session, execution, done, (clock, ids)) = (
+                    grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+                    session.clone(),
+                    execution.clone(),
+                    Arc::clone(&committed),
+                    authorities.clone(),
+                );
+                let newer = std::thread::spawn(move || {
+                    let recorded = gateway.exclusive_blocking(move |inbox| {
+                        grapt_service_state::record(
+                            inbox.store_mut(),
+                            &DeterministicAuthorities::new(&*clock, &*ids),
+                            &session,
+                            &execution,
+                            wait_state(Reason::Question),
+                            Change::Update,
+                        )
+                    });
+                    done.store(true, Ordering::SeqCst);
+                    recorded
+                });
+                std::thread::sleep(Duration::from_millis(300));
+                stale.store(committed.load(Ordering::SeqCst), Ordering::SeqCst);
+                if let Ok(mut slot) = racer.lock() {
+                    *slot = Some(newer);
+                }
+            }
+            active
+                .status_presentation(&session, snapshot)
+                .map_err(|_| "owner confirmation failed".to_owned())
+        },
+    )?;
+    let newer = racer
+        .lock()
+        .map_err(|_| "racer slot poisoned")?
+        .take()
+        .ok_or("the offer never presented")?;
+    newer
+        .join()
+        .map_err(|_| "the newer status producer panicked")???;
+    drop(owner);
+    assert!(
+        !stale.load(Ordering::SeqCst),
+        "a newer status committed between the final check and the offer"
     );
     Ok(())
 }

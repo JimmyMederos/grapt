@@ -43,6 +43,7 @@ tokio = { workspace = true, default-features = true, features = ["rt", "sync"] }
 # Compile-fail probes only, matching the pattern grapt-types/-event/-schema/
 # -permission/-provider already use.
 trybuild = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true, default-features = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]

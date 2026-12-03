@@ -94,7 +94,7 @@ pub(crate) struct SessionStatusEmitter {
     /// made while the offering registry's lock is held, so a concurrent settle is ordered
     /// against it.
     owed: Mutex<HashSet<SessionId>>,
-    journal: Option<Arc<Mutex<grapt_inbox::Inbox>>>,
+    journal: Option<journal::Journal>,
 }
 
 impl core::fmt::Debug for SessionStatusEmitter {
@@ -120,9 +120,11 @@ impl SessionStatusEmitter {
         hub: &Arc<DogfoodEventHub>,
         inbox: &Arc<Mutex<grapt_inbox::Inbox>>,
     ) -> Arc<Self> {
+        // Composition still hands over the shared inbox; its owner's gateway
+        // replaces this when composition does.
         Arc::new(
             Self::new(Arc::clone(ids), Arc::clone(clock), Arc::clone(hub))
-                .with_journal(Arc::clone(inbox)),
+                .with_journal(grapt_inbox::InboxGateway::shared(Arc::clone(inbox))),
         )
     }
 
@@ -348,21 +350,15 @@ impl SessionStatusEmitter {
         let Some(journal) = &self.journal else {
             return Ok(());
         };
-        let inbox = match journal.lock() {
-            Ok(held) => held,
-            Err(poisoned) => poisoned.into_inner(),
-        };
         // Serialize the final revision check and live offer with journal writes.
-        if grapt_service_state::read(inbox.store().connection(), session)? != snapshot {
-            return Ok(());
-        }
-        self.hub
-            .publish_if(&event, || {
-                present(&snapshot).is_ok_and(|current| current == presentation)
-            })
-            .map_err(|error| error.to_string())?;
-        drop(inbox);
-        Ok(())
+        journal.offer_if_current(session, &snapshot, || {
+            self.hub
+                .publish_if(&event, || {
+                    present(&snapshot).is_ok_and(|current| current == presentation)
+                })
+                .map(drop)
+                .map_err(|error| error.to_string())
+        })
     }
 
     /// Publish one edge. A dropped listener or an unbuildable frame can
