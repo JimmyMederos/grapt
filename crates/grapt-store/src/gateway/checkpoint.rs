@@ -2,6 +2,8 @@
 //! no commit pays for a checkpoint; this thread runs PASSIVE checkpoints on
 //! its own connection after commits and on a slow tick. PASSIVE never waits
 //! for readers or the writer: it copies what it can and tries again later.
+//! A pass holds the checkpoint lock the writer takes for its WAL cut, so the
+//! two never refuse each other as busy.
 //!
 //! Its connection runs only `wal_checkpoint`, so it carries no governed-write
 //! denial; it is crate-private and never lent out.
@@ -9,7 +11,7 @@ use super::GatewayError;
 use crate::read_pool::ReadPool;
 use rusqlite::{Connection, OpenFlags};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -31,6 +33,12 @@ pub struct CheckpointStats {
     /// Passes SQLite refused, and the latest refusal.
     pub failures: u64,
     pub last_error: Option<String>,
+    /// TRUNCATE cuts the writer ran because the WAL passed its cap, and
+    /// how many of them a reader held back.
+    pub cuts: u64,
+    pub cuts_held: u64,
+    /// Jobs refused because the WAL stayed past its cap.
+    pub stalled: u64,
 }
 
 #[derive(Debug, Default)]
@@ -43,6 +51,11 @@ pub(super) struct State {
     failures: AtomicU64,
     stop: AtomicBool,
     last_error: Mutex<Option<String>>,
+    cuts: AtomicU64,
+    cuts_held: AtomicU64,
+    stalled: AtomicU64,
+    /// Held by one checkpoint at a time: a PASSIVE pass or the writer's cut.
+    pass: Mutex<()>,
 }
 
 impl State {
@@ -56,9 +69,30 @@ impl State {
             last_error: self
                 .last_error
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(PoisonError::into_inner)
                 .clone(),
+            cuts: self.cuts.load(Ordering::Acquire),
+            cuts_held: self.cuts_held.load(Ordering::Acquire),
+            stalled: self.stalled.load(Ordering::Acquire),
         }
+    }
+
+    /// The checkpoint lock, for one checkpoint at a time on this database.
+    pub(super) fn pass(&self) -> MutexGuard<'_, ()> {
+        self.pass.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The writer cut the WAL; `held` when a reader kept it from resetting.
+    pub(super) fn cut(&self, held: bool) {
+        self.cuts.fetch_add(1, Ordering::AcqRel);
+        if held {
+            self.cuts_held.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// The writer refused a job because the WAL stayed past its cap.
+    pub(super) fn stall(&self) {
+        self.stalled.fetch_add(1, Ordering::AcqRel);
     }
 
     fn fail(&self, error: &rusqlite::Error) {
@@ -66,7 +100,7 @@ impl State {
         *self
             .last_error
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(error.to_string());
+            .unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
     }
 }
 
@@ -155,7 +189,10 @@ fn copy(connection: &Connection, state: &State) {
     while !state.stop.load(Ordering::Acquire) {
         let commits = state.commits.load(Ordering::Acquire);
         if state.copied.load(Ordering::Acquire) != commits {
-            match passive(connection) {
+            let pass = state.pass();
+            let copied = passive(connection);
+            drop(pass);
+            match copied {
                 Ok(true) => {
                     state.copied.store(commits, Ordering::Release);
                     state.complete.fetch_add(1, Ordering::AcqRel);

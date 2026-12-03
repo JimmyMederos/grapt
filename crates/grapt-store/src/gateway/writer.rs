@@ -1,7 +1,8 @@
 //! The writer thread: owns the store and runs queued jobs one at a time,
-//! each write in a transaction of its own.
+//! each write in a transaction of its own, each admitted by the WAL cap.
 use super::checkpoint::{self, Worker};
 use super::job::Job;
+use super::wal_cap::{Refusal, WalCap};
 use super::{Admission, GatewayError};
 use crate::read_pool::ReadPool;
 use crate::EventStore;
@@ -21,8 +22,10 @@ impl Thread {
         admission: Arc<Admission>,
         readers: Option<&ReadPool>,
         checkpoints: Arc<checkpoint::State>,
+        wal_cap_bytes: u64,
     ) -> Result<Self, GatewayError> {
         let start = |error: &dyn std::fmt::Display| GatewayError::Start(error.to_string());
+        let cap = WalCap::new(readers, wal_cap_bytes);
         // Restored on close: the store leaves as it arrived.
         let autocheckpoint: i64 = store
             .connection()
@@ -32,7 +35,7 @@ impl Thread {
         let worker = connection
             .pragma_update(None, "wal_autocheckpoint", 0)
             .map_err(|error| start(&error))
-            .and_then(|()| Worker::start(connection, readers, checkpoints));
+            .and_then(|()| Worker::start(connection, readers, Arc::clone(&checkpoints)));
         let worker = match worker {
             Ok(worker) => worker,
             Err(error) => {
@@ -45,6 +48,8 @@ impl Thread {
             admission,
             worker,
             autocheckpoint,
+            cap,
+            checkpoints,
         };
         std::thread::Builder::new()
             .name("grapt-store-writer".into())
@@ -67,6 +72,8 @@ struct Serving {
     admission: Arc<Admission>,
     worker: Worker,
     autocheckpoint: i64,
+    cap: WalCap,
+    checkpoints: Arc<checkpoint::State>,
 }
 
 impl Serving {
@@ -76,8 +83,23 @@ impl Serving {
             admission,
             worker,
             autocheckpoint,
+            cap,
+            checkpoints,
         } = self;
-        let served = drain(&mut queue, &admission, &worker, &mut store);
+        let gate = Gate {
+            worker: &worker,
+            cap: &cap,
+            checkpoints: &checkpoints,
+        };
+        // A store may arrive inside a transaction its earlier owner leaked;
+        // no job, and no WAL cut, runs inside it.
+        let served = super::job::leave_transaction(&store)
+            .map_err(|error| {
+                GatewayError::WriterStopped(format!(
+                    "a transaction left open on the store could not be rolled back: {error}"
+                ))
+            })
+            .and_then(|_| drain(&mut queue, &admission, &gate, &mut store));
         // Dropping the queue answers everything still waiting with `Closed`.
         drop(queue);
         drop(worker);
@@ -90,19 +112,35 @@ impl Serving {
     }
 }
 
+/// What a job passes before and after it runs.
+struct Gate<'a> {
+    worker: &'a Worker,
+    cap: &'a WalCap,
+    checkpoints: &'a checkpoint::State,
+}
+
 /// Run queued jobs until the queue ends or a job leaves the writer unable
 /// to continue.
 fn drain(
     queue: &mut mpsc::Receiver<Job>,
     admission: &Admission,
-    worker: &Worker,
+    gate: &Gate<'_>,
     store: &mut EventStore,
 ) -> Result<(), GatewayError> {
     while let Some(job) = queue.blocking_recv() {
         if let Job::Run(run) = job {
-            let healthy = run.run(store);
-            worker.nudge();
-            healthy.map_err(GatewayError::WriterStopped)?;
+            match gate.cap.admit(store.connection(), gate.checkpoints) {
+                Ok(()) => {
+                    let healthy = run.run(store);
+                    gate.worker.nudge();
+                    healthy.map_err(GatewayError::WriterStopped)?;
+                }
+                Err(Refusal::Refused(error)) => run.refuse(error),
+                Err(Refusal::Stop(error)) => {
+                    run.refuse(GatewayError::WriterStopped(error.clone()));
+                    return Err(GatewayError::WriterStopped(error));
+                }
+            }
         }
         // Seen after every job, so a close that could not queue its wake-up
         // still ends the writer once the queue drains.

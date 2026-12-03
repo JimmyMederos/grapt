@@ -9,6 +9,7 @@ pub(super) fn configure(conn: &Connection) -> Result<(), WriteError> {
         [],
         |row| row.get(0),
     )?;
+    crate::temp_store::keep_in_memory(conn)?;
     let journal: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     let synchronous: i64 = conn.pragma_query_value(None, "synchronous", |row| row.get(0))?;

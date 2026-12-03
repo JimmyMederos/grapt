@@ -61,9 +61,11 @@ impl<'a> StorePath<'a> {
     fn still_names(&self, handle: &DatabaseFileHandle) -> Result<(), OwnedOpenError> {
         let real = crate::migration_engine::authority::real_database_path(self.supplied)
             .map_err(|_| OwnedOpenError::PathIdentityChanged)?;
-        let identity = crate::migration_engine::authority::database_file_identity(self.supplied)
+        let named = handle
+            .identity()
+            .named_by(self.supplied)
             .map_err(|_| OwnedOpenError::PathIdentityChanged)?;
-        if real != self.real || identity != *handle.identity() {
+        if real != self.real || !named {
             return Err(OwnedOpenError::PathIdentityChanged);
         }
         Ok(())

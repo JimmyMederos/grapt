@@ -1,5 +1,5 @@
 //! Bounded independent WAL snapshots for finite synchronous projections.
-use crate::migration_engine::authority::{database_file_identity, DatabaseFileHandle};
+use crate::migration_engine::authority::DatabaseFileHandle;
 use crate::{EventStore, WriteError};
 use rusqlite::{ErrorCode, OpenFlags};
 use std::path::PathBuf;
@@ -141,12 +141,18 @@ impl EventStore {
 }
 
 impl ReadPool {
-    fn validate(&self) -> Result<(), ReadPoolError> {
+    /// Whether the path still names the file this pool is bound to.
+    pub(crate) fn validate(&self) -> Result<(), ReadPoolError> {
         self.inner.file.revalidate()?;
-        if database_file_identity(&self.inner.path)? != *self.inner.file.identity() {
+        if !self.inner.file.identity().named_by(&self.inner.path)? {
             return Err(ReadPoolError::Replaced);
         }
         Ok(())
+    }
+
+    /// The path the pool was bound through; see [`Self::validate`].
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.inner.path
     }
 
     pub fn checkout(&self) -> Result<ReadLease, ReadPoolError> {
@@ -223,7 +229,12 @@ impl ReadPool {
         // The file SQLite actually opened, by the name it resolved. Read
         // from the handle, not by query, so it takes no lock and cannot wait.
         let opened = connection.path().ok_or(ReadPoolError::Replaced)?;
-        if database_file_identity(std::path::Path::new(opened))? != *self.inner.file.identity() {
+        if !self
+            .inner
+            .file
+            .identity()
+            .named_by(std::path::Path::new(opened))?
+        {
             return Err(ReadPoolError::Replaced);
         }
         Ok(connection)
@@ -233,6 +244,7 @@ impl ReadPool {
         let connection = self.open_bound(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.busy_timeout(busy)?;
         connection.pragma_update(None, "query_only", true)?;
+        crate::temp_store::keep_in_memory(&connection)?;
         let journal: String =
             connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         if journal != "wal" {
