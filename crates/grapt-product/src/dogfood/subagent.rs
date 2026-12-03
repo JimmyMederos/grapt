@@ -3,7 +3,7 @@
 //! Admission selects empty or forked conversation with parent lineage. Foreground operations
 //! deliver tool results; background operations deliver typed inbox facts.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use grapt_subagent::{SubagentMode, SubagentService};
 use grapt_types::{AgentId, ClockAuthority, SessionId, SubagentOperationId, ToolCallId};
@@ -151,12 +151,11 @@ fn child_routing(
 ///
 /// The generation is one past the highest ever recorded, so this process cannot
 /// be mistaken for its predecessor and cannot settle its OWN live operations.
-// Transitional assembly adapter, removed when composition passes a gateway.
 pub(super) fn adopt_runtime(
-    inbox: &Arc<Mutex<grapt_inbox::Inbox>>,
+    gateway: &grapt_inbox::InboxGateway,
     now_ms: i64,
 ) -> Result<grapt_types::RuntimeGeneration, String> {
-    grapt_inbox::InboxGateway::shared(Arc::clone(inbox))
+    gateway
         .exclusive_blocking(move |inbox| {
             SubagentService::ensure_schema_on(inbox.store()).map_err(|error| error.to_string())?;
             let generation = SubagentService::next_generation_on(inbox.store())

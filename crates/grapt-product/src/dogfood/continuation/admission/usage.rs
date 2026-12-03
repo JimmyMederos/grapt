@@ -42,14 +42,15 @@ impl super::super::DurableContinuation {
         &self,
         attempt: &grapt_types::PhysicalAttemptId,
     ) -> Result<ConfirmedUsage, ContextFailure> {
-        self.read_projection(|reader| {
-            confirmed_usage_in(reader.inbox, &reader.continuation.session, attempt)
+        let attempt = attempt.clone();
+        self.read_projection(move |reader| {
+            confirmed_usage_in(reader.inbox, &reader.continuation.session, &attempt)
         })
         .map_err(|_: String| ContextFailure::CompactionFailed)
     }
 }
 
-impl super::super::ContinuationRead<'_> {
+impl super::super::ContinuationRead<'_, '_> {
     pub(in crate::dogfood) fn confirmed_usage(
         &self,
         attempt: &grapt_types::PhysicalAttemptId,

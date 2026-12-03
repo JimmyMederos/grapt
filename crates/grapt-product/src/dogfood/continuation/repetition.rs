@@ -32,7 +32,7 @@ impl DurableContinuation {
     }
 }
 
-impl ContinuationRead<'_> {
+impl ContinuationRead<'_, '_> {
     /// Whether durable history the latest compaction did not summarize exists
     /// besides the current input: an earlier user input or an assistant
     /// message after its source head. Without any, compacting again could only

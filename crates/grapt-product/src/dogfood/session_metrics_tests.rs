@@ -62,9 +62,14 @@ impl Drop for Root {
 
 fn listed(app: &ServerApplication) -> Result<Value, Box<dyn std::error::Error>> {
     let query: SessionListQueryDto = decode(json!({}))?;
-    let page = list::response(&super::application_read::ApplicationRead::live(app), query)
-        .map_err(|error| format!("list refused: {error:?}"))?;
-    Ok(serde_json::to_value(page)?)
+    Ok(app.read_on_writer_blocking(
+        move |read| {
+            let page =
+                list::response(read, query).map_err(|error| format!("list refused: {error:?}"))?;
+            serde_json::to_value(page).map_err(|error| error.to_string())
+        },
+        std::convert::identity,
+    )?)
 }
 
 fn got(app: &ServerApplication, session: &SessionId) -> Result<Value, Box<dyn std::error::Error>> {
@@ -85,15 +90,12 @@ fn a_committed_manual_title_change_notifies_idle_catalog_readers_once() -> TestR
         crate::dogfood::event_hub()?,
         crate::dogfood::plugins::PluginRuntime::empty(),
     )?;
-    let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
     let seed = SessionSeed::new(
         app.catalog_snapshot().project.clone(),
         root.0.to_str().ok_or("directory")?.to_owned(),
         "Before",
     )?;
-    let owner = SessionPorts::new(&mut crate::dogfood::hold_inbox(&app.inbox), &authorities)
-        .create(&seed)?
-        .session;
+    let owner = app.create_session_record(&seed)?;
     let feed = app.hub.subscribe_host()?;
     for title in ["Renamed elsewhere", "Renamed elsewhere"] {
         session_title::manual(&app, owner.clone(), decode(json!({"title":title}))?)
@@ -161,15 +163,12 @@ fn check_list_and_detail_metrics(persistent: bool) -> TestResult {
     let directory = root.0.to_str().ok_or("fixture path encoding")?;
     let mut sessions = Vec::new();
     for title in ["long", "short"] {
-        let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
         let seed = SessionSeed::new(
             app.catalog_snapshot().project.clone(),
             directory.to_owned(),
             title,
         )?;
-        let created = SessionPorts::new(&mut crate::dogfood::hold_inbox(&app.inbox), &authorities)
-            .create(&seed)?;
-        sessions.push(created.session);
+        sessions.push(app.create_session_record(&seed)?);
     }
 
     // List rows omit lifetime accounting even when detail totals are known.
@@ -249,15 +248,12 @@ fn review_public_session_does_not_invent_reasoning_from_an_inclusive_stamp() -> 
             crate::dogfood::event_hub()?,
             crate::dogfood::plugins::PluginRuntime::empty(),
         )?;
-        let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
         let seed = SessionSeed::new(
             app.catalog_snapshot().project.clone(),
             root.0.to_str().ok_or("directory")?.to_owned(),
             "Accounting",
         )?;
-        let session = SessionPorts::new(&mut crate::dogfood::hold_inbox(&app.inbox), &authorities)
-            .create(&seed)?
-            .session;
+        let session = app.create_session_record(&seed)?;
         let field = |n| TokenCount::new(n).map(UsageField::reported);
         let reasoning = if reasoning_present {
             field(0)?
@@ -278,35 +274,41 @@ fn review_public_session_does_not_invent_reasoning_from_an_inclusive_stamp() -> 
             usage.protocol = Some(UsageProtocolFamily::InclusiveInput);
         }
         {
-            let mut inbox = app.lock_inbox();
-            let store = inbox.store_mut();
-            let writer =
-                store.fencing_token(&grapt_store::AggregateId::Session(session.clone()))?;
-            let tx = store.governed_transaction()?;
-            let attempt = PhysicalAttemptId::new("pat_protocol_usage").ok_or("attempt")?;
-            grapt_store::session_message::record_opened(
-                &tx,
-                &session,
-                &"evt_protocol_opened".parse()?,
-                writer,
-                1,
-                &grapt_event::session_message::AssistantMessageOpenedFact::new(
-                    attempt.clone(),
-                    StepNumber::new(1).ok_or("step")?,
-                    "msg_protocol_usage".parse()?,
-                ),
-                &mut [],
-            )?;
-            grapt_store::session_message::record_observed(
-                &tx,
-                &session,
-                &"evt_protocol_usage".parse()?,
-                writer,
-                2,
-                &grapt_event::session_message::UsageObservedFact::new(attempt, usage),
-                &mut [],
-            )?;
-            tx.commit()?.discard();
+            let session = session.clone();
+            app.on_writer(
+                move |inbox| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+                    let store = inbox.store_mut();
+                    let writer =
+                        store.fencing_token(&grapt_store::AggregateId::Session(session.clone()))?;
+                    let tx = store.governed_transaction()?;
+                    let attempt = PhysicalAttemptId::new("pat_protocol_usage").ok_or("attempt")?;
+                    grapt_store::session_message::record_opened(
+                        &tx,
+                        &session,
+                        &"evt_protocol_opened".parse()?,
+                        writer,
+                        1,
+                        &grapt_event::session_message::AssistantMessageOpenedFact::new(
+                            attempt.clone(),
+                            StepNumber::new(1).ok_or("step")?,
+                            "msg_protocol_usage".parse()?,
+                        ),
+                        &mut [],
+                    )?;
+                    grapt_store::session_message::record_observed(
+                        &tx,
+                        &session,
+                        &"evt_protocol_usage".parse()?,
+                        writer,
+                        2,
+                        &grapt_event::session_message::UsageObservedFact::new(attempt, usage),
+                        &mut [],
+                    )?;
+                    tx.commit()?.discard();
+                    Ok(())
+                },
+            )?
+            .map_err(|error| error.to_string())?;
         }
         let response = got(&app, &session)?;
         assert_eq!(

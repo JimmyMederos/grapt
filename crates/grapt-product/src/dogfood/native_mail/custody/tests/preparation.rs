@@ -1,6 +1,6 @@
 //! Product preparation uses actual native HTTP ownership through the Step driver.
 use super::*;
-use crate::dogfood::native_mail::tests::http::serve_preparation_retry;
+use crate::dogfood::native_mail::tests::{http::serve_preparation_retry, on_writer};
 use crate::dogfood::production::{tests::projection_targets, ProductPlan};
 use grapt_provider::{
     deterministic::ScriptBuilder, AttemptOpener, CredentialPlacement, FinishReason,
@@ -32,7 +32,7 @@ impl grapt_runtime::ToolRunner for NoTools {
 }
 
 fn source(
-    inbox: Arc<Mutex<Inbox>>,
+    gateway: InboxGateway,
     session: SessionId,
     mail: NativeMailPlan,
 ) -> Result<ProviderAttemptSource<ProductPlan>, Box<dyn std::error::Error>> {
@@ -63,14 +63,13 @@ fn source(
         step,
     )
     .with_mail_owner(mail);
-    let writer = inbox
-        .lock()
-        .map_err(|_| "inbox lock poisoned")?
-        .store()
-        .fencing_token(&grapt_store::AggregateId::Session(session.clone()))?;
+    let aggregate = grapt_store::AggregateId::Session(session.clone());
+    let writer = on_writer(&gateway, move |inbox| {
+        Ok(inbox.store().fencing_token(&aggregate)?)
+    })?;
     let mut source = ProviderAttemptSource::new(
         Arc::new(opener),
-        grapt_inbox::InboxGateway::shared(inbox),
+        gateway,
         Arc::new(grapt_store::OsRandomIds::seed()?),
         Arc::new(Clock),
         session,
@@ -117,7 +116,7 @@ async fn product_retries_preparation_after_confirmed_native_close_and_succeeds()
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     context.use_test_port(NonZeroU16::new(listener.local_addr()?.port()).ok_or("port")?);
     let mut source = source(
-        context.test_inbox()?.clone(),
+        context.test_gateway().clone(),
         context.session.clone(),
         NativeMailPlan::private(context),
     )?;

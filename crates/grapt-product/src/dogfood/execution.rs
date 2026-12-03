@@ -168,10 +168,6 @@ struct LiveLocation {
     service_root: PathBuf,
     providers: provider_generation::Publication,
     access: InboxAccess,
-    /// Handed only to the tool runner, whose constructor still takes the
-    /// shared inbox until composition hands it a gateway. Execution itself
-    /// reaches the store through `access`.
-    shared_inbox: Arc<Mutex<Inbox>>,
     ids: Arc<OsRandomIds>,
     clock: Arc<SystemClock>,
     runtime_clock: Arc<RuntimeClock>,
@@ -578,7 +574,7 @@ impl LocationRuntime for LiveLocation {
                         record.project,
                         Arc::clone(&self.permissions),
                         Arc::clone(&self.tool_permissions),
-                        Arc::clone(&self.shared_inbox),
+                        self.access.gateway(),
                         Arc::clone(&self.ids),
                         Arc::clone(&self.clock),
                         Arc::clone(&self.tool_artifacts),
@@ -659,7 +655,7 @@ mod published_snapshot_tests;
 pub(super) struct LiveDependencies {
     pub(super) catalog: Arc<super::CatalogProjection>,
     pub(super) wake_slots: Arc<WakeSlots>,
-    pub(super) inbox: Arc<Mutex<Inbox>>,
+    pub(super) gateway: InboxGateway,
     pub(super) status: Arc<super::session_status::SessionStatusEmitter>,
     pub(super) ids: Arc<OsRandomIds>,
     pub(super) clock: Arc<SystemClock>,

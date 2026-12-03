@@ -10,9 +10,9 @@ async fn history_fetch_ignores_listing_cursor_and_preserves_exact_output_scope(
         .await?;
     let call = ToolCallId::new("call_d2a_read").ok_or("call")?;
     let fetch = |session: &SessionId, call: &ToolCallId, cursor, offset| {
-        history(
+        writer_history(
             fixture.inbox()?,
-            fixture.artifacts()?.as_ref(),
+            fixture.artifacts()?,
             session,
             Some(call),
             cursor,

@@ -22,7 +22,7 @@ async fn signed_exchange_at(fixture: &Fixture, replay: &str, step: u32) -> Resul
         None,
     );
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(u64::from(step - 1) * 100))),
@@ -120,7 +120,7 @@ async fn native_text_replaces_only_its_exact_adjacent_rendering_after_restart() 
             None,
         );
         let mut owner = DurableAttemptOwner::elect_owned(
-            grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+            fixture.inbox()?.clone(),
             open_artifacts(&fixture.artifact_root)?,
             Arc::new(FixedClock),
             Arc::new(CountingIds::default()),
@@ -224,16 +224,17 @@ async fn native_text_replaces_only_its_exact_adjacent_rendering_after_restart() 
 #[expect(clippy::too_many_lines, reason = "legacy")]
 async fn fork_omits_inherited_thinking_but_keeps_its_own_across_restart() -> Result<(), String> {
     let mut fixture = Fixture::new("fork-signed")?;
-    let ids = CountingIds(AtomicU64::new(1_000_000));
-    let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &ids);
-    let parent = {
-        let mut inbox = lock(fixture.inbox()?);
-        let seed = grapt_session::SessionSeed::new(
-            ProjectId::new("prj_signed_fork").ok_or("project")?,
-            fixture.artifact_root.to_string_lossy(),
-            "signed fork",
-        )
-        .map_err(|error| error.to_string())?;
+    // One identity sequence across every writer step.
+    let ids = Arc::new(CountingIds(AtomicU64::new(1_000_000)));
+    let seed = grapt_session::SessionSeed::new(
+        ProjectId::new("prj_signed_fork").ok_or("project")?,
+        fixture.artifact_root.to_string_lossy(),
+        "signed fork",
+    )
+    .map_err(|error| error.to_string())?;
+    let minting = Arc::clone(&ids);
+    let parent = fixture.on_writer(move |inbox| {
+        let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*minting);
         let mut projector = grapt_session::SessionListProjector;
         grapt_session::create_session(
             inbox.store_mut(),
@@ -241,9 +242,9 @@ async fn fork_omits_inherited_thinking_but_keeps_its_own_across_restart() -> Res
             &seed,
             &mut [&mut projector],
         )
-        .map_err(|error| error.to_string())?
-        .session
-    };
+        .map(|created| created.session)
+        .map_err(|error| error.to_string())
+    })??;
     fixture.session = parent.clone();
     signed_exchange(&fixture, &replay()).await?;
     let parent_input = fixture
@@ -252,18 +253,19 @@ async fn fork_omits_inherited_thinking_but_keeps_its_own_across_restart() -> Res
     assert!(parent_input
         .iter()
         .any(|item| matches!(item, CodexInputItem::ProviderReplay(_))));
-    let child = {
-        let mut inbox = lock(fixture.inbox()?);
+    let (minting, forked) = (Arc::clone(&ids), parent.clone());
+    let child = fixture.on_writer(move |inbox| {
+        let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*minting);
         let mut projector = grapt_inbox::InboxProjector;
         grapt_session::fork_session(
             inbox.store_mut(),
             &authorities,
-            &parent,
+            &forked,
             &mut [&mut projector],
         )
-        .map_err(|error| error.to_string())?
-        .session
-    };
+        .map(|forked| forked.session)
+        .map_err(|error| error.to_string())
+    })??;
     fixture.session = child;
     fixture.input = "msg_child_signed"
         .parse::<MessageId>()
@@ -286,15 +288,13 @@ async fn fork_omits_inherited_thinking_but_keeps_its_own_across_restart() -> Res
     assert!(inherited
         .iter()
         .any(|item| matches!(item, CodexInputItem::ToolOutput { .. })));
-    {
-        let mut inbox = lock(fixture.inbox()?);
-        grapt_session::execution::begin(
-            inbox.store_mut(),
-            &authorities,
-            &fixture.session,
-            &grapt_types::ExecutionId::new("exe_child_signed").ok_or("execution")?,
-        )?;
-    }
+    let execution = grapt_types::ExecutionId::new("exe_child_signed").ok_or("execution")?;
+    let (minting, session) = (Arc::clone(&ids), fixture.session.clone());
+    fixture.on_writer(move |inbox| {
+        let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*minting);
+        grapt_session::execution::begin(inbox.store_mut(), &authorities, &session, &execution)
+            .map(drop)
+    })??;
     let selection = AssistantSelection::new(
         AgentId::new("pc-agent").ok_or("agent")?,
         grapt_types::ProviderId::new("pc-anthropic").ok_or("provider")?,
@@ -302,7 +302,7 @@ async fn fork_omits_inherited_thinking_but_keeps_its_own_across_restart() -> Res
         None,
     );
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(2_000_000))),
@@ -385,7 +385,7 @@ async fn pc_signed_history_survives_tool_followup_restart_and_summary_without_si
     assert!(settled.text.contains("arguments") && settled.text.contains("output"));
     assert!(!settled.text.contains("PC_SIGNATURE_NEVER_PROSE"));
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(100))),
@@ -433,13 +433,13 @@ async fn pc_missing_or_corrupt_opaque_object_refuses_restarted_request() -> Resu
     for missing in [true, false] {
         let mut fixture = Fixture::new("pc-opaque-object")?;
         signed_exchange(&fixture, &replay()).await?;
-        let reference = {
-            let inbox = lock(fixture.inbox()?);
+        let session = fixture.session.clone();
+        let reference = fixture.on_writer(move |inbox| -> Result<_, String> {
             let history = SessionHistoryStore::over(inbox.store())
-                .fold(&fixture.session)
+                .fold(&session)
                 .map_err(|error| error.to_string())?;
             let messages = history.messages().map_err(|error| error.to_string())?;
-            messages
+            Ok(messages
                 .iter()
                 .filter_map(|message| message.content.as_ref())
                 .flat_map(|content| content.items())
@@ -447,8 +447,8 @@ async fn pc_missing_or_corrupt_opaque_object_refuses_restarted_request() -> Resu
                 .ok_or("opaque artifact missing")?
                 .item
                 .payload()
-                .clone()
-        };
+                .clone())
+        })??;
         let identity = reference.id().as_str();
         let metadata = fixture
             .artifacts()?
@@ -502,7 +502,7 @@ async fn pc_public_hydration_never_reads_or_displays_private_replay_artifacts() 
     )
     .map_err(|error| error.to_string())?;
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(&app.inbox)),
+        app.inbox_gateway(),
         artifacts,
         Arc::new(FixedClock),
         Arc::new(CountingIds::default()),
@@ -544,18 +544,18 @@ async fn pc_public_hydration_never_reads_or_displays_private_replay_artifacts() 
         .await
         .map_err(|error| error.to_string())?;
     drop(owner);
-    let message = {
-        let inbox = lock(&app.inbox);
+    let session = fixture.session.clone();
+    let message = app.on_writer(move |inbox| {
         let history = SessionHistoryStore::over(inbox.store())
-            .fold(&fixture.session)
+            .fold(&session)
             .map_err(|error| error.to_string())?;
         history
             .messages()
             .map_err(|error| error.to_string())?
             .into_iter()
             .next()
-            .ok_or("message")?
-    };
+            .ok_or_else(|| "message".to_owned())
+    })??;
     let before = app.assistant_json(&fixture.session, &message)?;
     assert!(!before.contains("PC_SIGNATURE_NEVER_PROSE"));
     let content = message.content.as_ref().ok_or("content")?;

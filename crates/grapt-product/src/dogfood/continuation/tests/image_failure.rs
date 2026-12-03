@@ -16,7 +16,7 @@ async fn failed(
         "view image",
     )?;
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds::default()),
@@ -78,7 +78,7 @@ async fn failed(
 }
 
 fn public(fixture: &Fixture) -> Result<serde_json::Value, String> {
-    let projection = tool_projection(
+    let projection = writer_tool_projection(
         fixture.inbox()?,
         fixture.artifacts()?,
         &fixture.session,

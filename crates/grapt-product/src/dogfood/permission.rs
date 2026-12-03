@@ -29,7 +29,7 @@ pub(crate) fn saved(
     project: Option<grapt_types::ProjectId>,
 ) -> ApplicationFuture<grapt_api::u3a::PermissionSavedListResponseDto, PermissionApplicationError> {
     application.read_projection(
-        move |read| saved_on(read.lock_inbox().store(), project.as_ref()),
+        move |read| saved_on(read.inbox().store(), project.as_ref()),
         |_| unavailable(),
     )
 }
@@ -200,7 +200,7 @@ pub(crate) fn get(
     let id = request_id.into_inner();
     application.read_projection(
         move |read| {
-            let inbox = read.lock_inbox();
+            let inbox = read.inbox();
             session_record(inbox.store(), &session)?;
             let owner = permission_owner(&principal);
             let row = read
@@ -363,7 +363,7 @@ fn list_for(
     application.read_projection(
         move |read| {
             page_on(
-                read.lock_inbox().store(),
+                read.inbox().store(),
                 &permission_owner(&principal),
                 session.as_ref(),
             )
@@ -501,8 +501,16 @@ fn polling_page(
     if let Some(page) = committed_page(application, owner, session) {
         return page;
     }
+    let (subject, client) = (owner.subject.to_owned(), owner.client.clone());
+    let session = session.cloned();
     application.read_blocking(
-        |read| page_on(read.lock_inbox().store(), owner, session),
+        move |read| {
+            let owner = PermissionOwner {
+                subject: &subject,
+                client: &client,
+            };
+            page_on(read.inbox().store(), &owner, session.as_ref())
+        },
         |_| unavailable(),
     )
 }

@@ -1,6 +1,6 @@
 use crate::commit_fault;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use grapt_event::session_message::AssistantMessageOpenedFact;
 use grapt_event::session_step_ended::StepEndedFact;
@@ -168,28 +168,30 @@ fn step_opening_uses_its_committed_identity_and_rejects_missing_or_duplicate_ste
 #[test]
 fn input_events_use_exact_committed_rows_and_refuse_foreign_or_corrupt_cursors(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let inbox = Arc::new(Mutex::new(Inbox::new(EventStore::open_in_memory()?)?));
+    let mut inbox = Inbox::new(EventStore::open_in_memory()?)?;
     let clock = FixedClock;
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let project = ProjectId::new("prj_inputs").ok_or("project identity")?;
-    let created = SessionPorts::new(&mut crate::dogfood::hold_inbox(&inbox), &authorities)
-        .create(&SessionSeed::new(project, "E:/inputs", "inputs")?)?;
+    let created = SessionPorts::new(&mut inbox, &authorities).create(&SessionSeed::new(
+        project,
+        "E:/inputs",
+        "inputs",
+    )?)?;
     let input = message("msg_input_event");
     let text = "first\n\tsecond";
-    let admission = SessionPorts::new(&mut crate::dogfood::hold_inbox(&inbox), &authorities)
-        .prompt_with_id(
-            &created.session,
-            input.clone(),
-            text,
-            DeliveryMode::Queue,
-            false,
-        )?;
+    let admission = SessionPorts::new(&mut inbox, &authorities).prompt_with_id(
+        &created.session,
+        input.clone(),
+        text,
+        DeliveryMode::Queue,
+        false,
+    )?;
     let seq = match admission.outcome {
         grapt_inbox::AdmitOutcome::Admitted { seq, .. } => seq,
         other => panic!("fresh admission reconciled: {other:?}"),
     };
-    let mut held = inbox.lock().map_err(|_| "inbox poisoned")?;
+    let mut held = inbox;
     let projected = super::input_events::project(&held, &created.session, seq)?;
     let value = serde_json::to_value(projected)?;
     assert_eq!(value["type"], "session.input.admitted");
@@ -246,22 +248,20 @@ fn input_events_use_exact_committed_rows_and_refuse_foreign_or_corrupt_cursors(
 fn selection_projection_uses_committed_identity_and_noop_has_no_cursor(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use grapt_session::selection::{select_agent_committed, select_model_committed};
-    let inbox = Arc::new(Mutex::new(Inbox::new(EventStore::open_in_memory()?)?));
+    let mut inbox = Inbox::new(EventStore::open_in_memory()?)?;
     let clock = FixedClock;
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
-    let created = SessionPorts::new(&mut crate::dogfood::hold_inbox(&inbox), &authorities).create(
-        &SessionSeed::new(
-            ProjectId::new("prj_selection").ok_or("project")?,
-            if cfg!(windows) {
-                "E:/selection"
-            } else {
-                "/selection"
-            },
-            "selection",
-        )?,
-    )?;
-    let mut held = inbox.lock().map_err(|_| "inbox poisoned")?;
+    let created = SessionPorts::new(&mut inbox, &authorities).create(&SessionSeed::new(
+        ProjectId::new("prj_selection").ok_or("project")?,
+        if cfg!(windows) {
+            "E:/selection"
+        } else {
+            "/selection"
+        },
+        "selection",
+    )?)?;
+    let mut held = inbox;
     for provider in ["openrouter", "openai", "openrouter"] {
         let model = serde_json::json!({"providerID":provider,"id":"model"});
         let seq = select_model_committed(
@@ -360,8 +360,8 @@ fn terminal_projection_stays_bound_to_n_when_input_n_plus_one_admits_before_seri
         Ok(store) => store,
         Err(error) => panic!("in-memory store failed: {error}"),
     };
-    let inbox = match Inbox::new(store) {
-        Ok(inbox) => Arc::new(Mutex::new(inbox)),
+    let mut inbox = match Inbox::new(store) {
+        Ok(inbox) => inbox,
         Err(error) => panic!("inbox failed: {error}"),
     };
     let clock = FixedClock;
@@ -371,7 +371,7 @@ fn terminal_projection_stays_bound_to_n_when_input_n_plus_one_admits_before_seri
         .unwrap_or_else(|| panic!("the deterministic project identity is non-empty"));
     let seed = SessionSeed::new(project, "E:/projection", "projection witness")
         .unwrap_or_else(|error| panic!("session seed failed: {error}"));
-    let created = SessionPorts::new(&mut crate::dogfood::hold_inbox(&inbox), &authorities)
+    let created = SessionPorts::new(&mut inbox, &authorities)
         .create(&seed)
         .unwrap_or_else(|error| panic!("session create failed: {error}"));
     let session: SessionId = created.session;
@@ -381,10 +381,7 @@ fn terminal_projection_stays_bound_to_n_when_input_n_plus_one_admits_before_seri
     let assistant = message("msg_projection_assistant");
 
     let terminal_seq = {
-        let mut guard = match inbox.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let guard = &mut inbox;
         let aggregate = AggregateId::Session(session.clone());
         let writer = guard
             .store()
@@ -424,7 +421,7 @@ fn terminal_projection_stays_bound_to_n_when_input_n_plus_one_admits_before_seri
     };
 
     let later = message("msg_projection_input_n_plus_one");
-    let admission = SessionPorts::new(&mut crate::dogfood::hold_inbox(&inbox), &authorities)
+    let admission = SessionPorts::new(&mut inbox, &authorities)
         .prompt_with_id(
             &session,
             later,
@@ -441,17 +438,12 @@ fn terminal_projection_stays_bound_to_n_when_input_n_plus_one_admits_before_seri
     };
     assert!(later_seq > terminal_seq);
     assert_eq!(
-        grapt_session::SessionHistoryStore::over(
-            inbox
-                .lock()
-                .unwrap_or_else(|error| panic!("fixture lock failed: {error}"))
-                .store()
-        )
-        .fold(&session)
-        .unwrap_or_else(|error| panic!("typed terminal projection failed: {error}"))
-        .latest_terminal_committed()
-        .unwrap_or_else(|| panic!("typed terminal projection is missing"))
-        .seq,
+        grapt_session::SessionHistoryStore::over(inbox.store())
+            .fold(&session)
+            .unwrap_or_else(|error| panic!("typed terminal projection failed: {error}"))
+            .latest_terminal_committed()
+            .unwrap_or_else(|| panic!("typed terminal projection is missing"))
+            .seq,
         terminal_seq,
         "the Step projection must retain terminal N, never input N+1"
     );

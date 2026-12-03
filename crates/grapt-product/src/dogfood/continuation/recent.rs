@@ -391,8 +391,8 @@ fn promoted_rows(
 /// The window conversation: promoted inputs plus the folded assistant
 /// messages, each serialized per the oracle, in durable sequence order.
 #[expect(clippy::too_many_lines, reason = "legacy")]
-fn conversation_entries(
-    inbox: &Inbox,
+fn conversation_entries<S: grapt_inbox::ExposedStore>(
+    inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     from: u64,
@@ -631,8 +631,8 @@ use window::window_recent;
 /// The live-path projection: the public recent value the in-progress
 /// compaction will publish, from the committed chain's retained cut. The
 /// caller holds the inbox guard; this function never re-locks.
-pub(super) fn prepare_recent(
-    inbox: &Inbox,
+pub(super) fn prepare_recent<S: grapt_inbox::ExposedStore>(
+    inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     head: u64,

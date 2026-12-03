@@ -1,4 +1,5 @@
 //! Retained messages are original history, not newly issued requests.
+use super::super::test_support::on_test_writer;
 use super::*;
 
 fn retained(first: &str, later: &[&str]) -> Result<Vec<CodexInputItem>, String> {
@@ -11,15 +12,17 @@ fn retained(first: &str, later: &[&str]) -> Result<Vec<CodexInputItem>, String> 
             .map_err(|error: grapt_types::IdError| error.to_string())?;
         promote_test_input(fixture.inbox()?, &fixture.session, &current, text)?;
     }
-    let result = super::super::retained_users::prefix(
-        &lock(fixture.inbox()?),
-        fixture.artifacts()?,
-        &fixture.session,
-        &current,
-        grapt_types::EventSeq::new(1_000_000),
-        true,
-    );
-    result
+    let (artifacts, session) = (Arc::clone(fixture.artifacts()?), fixture.session.clone());
+    fixture.on_writer(move |inbox| {
+        super::super::retained_users::prefix(
+            inbox,
+            &artifacts,
+            &session,
+            &current,
+            grapt_types::EventSeq::new(1_000_000),
+            true,
+        )
+    })?
 }
 
 fn users(input: &[CodexInputItem]) -> Vec<&str> {
@@ -53,6 +56,33 @@ fn originals_are_whole_verbatim_newest_within_budget_then_chronological() -> Res
     Ok(())
 }
 
+/// The input's promoted sequence and the original-user prefix retained
+/// before it, read on the writer.
+fn original_prefix(
+    fixture: &Fixture,
+    current: &MessageId,
+) -> Result<(u64, Vec<CodexInputItem>), String> {
+    let (artifacts, session, current) = (
+        Arc::clone(fixture.artifacts()?),
+        fixture.session.clone(),
+        current.clone(),
+    );
+    fixture.on_writer(move |inbox| {
+        let cut = inbox
+            .promoted_input(&session, &current)
+            .map_err(|error| error.to_string())?
+            .seq;
+        let prefix = super::super::retained_users::prefix(
+            inbox,
+            &artifacts,
+            &session,
+            &current,
+            grapt_types::EventSeq::new(cut),
+            true,
+        )?;
+        Ok((cut, prefix))
+    })?
+}
 #[test]
 fn lifetime_history_beyond_one_page_continues_after_compacted_restart() -> Result<(), String> {
     let mut fixture = Fixture::new("original-users-long-restart")?;
@@ -80,22 +110,7 @@ fn lifetime_history_beyond_one_page_continues_after_compacted_restart() -> Resul
         &current,
         "current objective",
     )?;
-    let (cut, prefix) = {
-        let inbox = lock(fixture.inbox()?);
-        let cut = inbox
-            .promoted_input(&fixture.session, &current)
-            .map_err(|error| error.to_string())?
-            .seq;
-        let prefix = super::super::retained_users::prefix(
-            &inbox,
-            fixture.artifacts()?,
-            &fixture.session,
-            &current,
-            grapt_types::EventSeq::new(cut),
-            true,
-        )?;
-        (cut, prefix)
-    };
+    let (cut, prefix) = original_prefix(&fixture, &current)?;
     let originals = users(&prefix);
     assert_eq!(originals.len(), MAX_CONTINUATION_ROWS);
     assert_eq!(originals.first(), Some(&"input 0012"));
@@ -137,18 +152,21 @@ fn lifetime_history_beyond_one_page_continues_after_compacted_restart() -> Resul
     let reopened = fixture.reopen(current)?;
     assert_eq!(reopened.request_input("current objective", false)?, before);
     let next: MessageId = "msg_lifetime_next".parse().map_err(|_| "next")?;
-    lock(reopened.test_inbox()?)
-        .store_mut()
-        .elect_writer(&AggregateId::Session(fixture.session.clone()))
-        .map_err(|error| error.to_string())?;
+    let aggregate = AggregateId::Session(fixture.session.clone());
+    on_test_writer(reopened.test_gateway(), move |inbox| {
+        inbox
+            .store_mut()
+            .elect_writer(&aggregate)
+            .map_err(|error| error.to_string())
+    })??;
     promote_test_input(
-        reopened.test_inbox()?,
+        reopened.test_gateway(),
         &fixture.session,
         &next,
         "later objective",
     )?;
-    let next = DurableContinuation::from_test_inbox(
-        reopened.test_inbox()?.clone(),
+    let next = DurableContinuation::new(
+        reopened.test_gateway().clone(),
         reopened.artifacts.clone(),
         fixture.session.clone(),
         next,
@@ -270,18 +288,21 @@ async fn original_seed_summary_precedence_and_tool_pairs_survive_commit_and_rest
     );
     // A later input cannot migrate the selected current input into the prefix.
     let next: MessageId = "msg_original_later".parse().map_err(|_| "next")?;
-    lock(reopened.test_inbox()?)
-        .store_mut()
-        .elect_writer(&AggregateId::Session(fixture.session.clone()))
-        .map_err(|error| error.to_string())?;
+    let aggregate = AggregateId::Session(fixture.session.clone());
+    on_test_writer(reopened.test_gateway(), move |inbox| {
+        inbox
+            .store_mut()
+            .elect_writer(&aggregate)
+            .map_err(|error| error.to_string())
+    })??;
     promote_test_input(
-        reopened.test_inbox()?,
+        reopened.test_gateway(),
         &fixture.session,
         &next,
         "new objective",
     )?;
-    let next = DurableContinuation::from_test_inbox(
-        reopened.test_inbox()?.clone(),
+    let next = DurableContinuation::new(
+        reopened.test_gateway().clone(),
         reopened.artifacts.clone(),
         fixture.session.clone(),
         next,
@@ -295,9 +316,8 @@ async fn original_seed_summary_precedence_and_tool_pairs_survive_commit_and_rest
 #[expect(clippy::too_many_lines, reason = "legacy")]
 async fn fork_and_history_inheriting_child_keep_originals_after_compaction() -> Result<(), String> {
     let mut fixture = Fixture::new("original-users-inheritance")?;
-    let ids = CountingIds(AtomicU64::new(0x7200_0000));
-    let clock = FixedClock;
-    let authorities = grapt_types::DeterministicAuthorities::new(&clock, &ids);
+    // One identity sequence across every creation and fork, as one owner mints.
+    let ids = Arc::new(CountingIds(AtomicU64::new(0x7200_0000)));
     let seed = grapt_session::SessionSeed::new(
         ProjectId::new("prj_original_users").ok_or("project")?,
         "/work/original-users",
@@ -305,15 +325,18 @@ async fn fork_and_history_inheriting_child_keep_originals_after_compaction() -> 
     )
     .map_err(|error| error.to_string())?;
     fixture.session = {
-        let mut inbox = lock(fixture.inbox()?);
-        grapt_session::create_session(
-            inbox.store_mut(),
-            &authorities,
-            &seed,
-            &mut [&mut grapt_session::SessionListProjector],
-        )
-        .map_err(|error| error.to_string())?
-        .session
+        let ids = Arc::clone(&ids);
+        fixture.on_writer(move |inbox| {
+            let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*ids);
+            grapt_session::create_session(
+                inbox.store_mut(),
+                &authorities,
+                &seed,
+                &mut [&mut grapt_session::SessionListProjector],
+            )
+            .map(|created| created.session)
+            .map_err(|error| error.to_string())
+        })??
     };
     fixture.record_exchange().await?;
     let current: MessageId = "msg_inherited_current".parse().map_err(|_| "current")?;
@@ -328,15 +351,18 @@ async fn fork_and_history_inheriting_child_keep_originals_after_compaction() -> 
     let selected = continuation.prepare_summary("current objective", &id, 128_000)?;
     super::summary_tests::commit_selection(&fixture, &selected, id)?;
     let fork = {
-        let mut inbox = lock(fixture.inbox()?);
-        grapt_session::fork_session(
-            inbox.store_mut(),
-            &authorities,
-            &fixture.session,
-            &mut [&mut grapt_inbox::InboxProjector],
-        )
-        .map_err(|error| error.to_string())?
-        .session
+        let (ids, session) = (Arc::clone(&ids), fixture.session.clone());
+        fixture.on_writer(move |inbox| {
+            let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*ids);
+            grapt_session::fork_session(
+                inbox.store_mut(),
+                &authorities,
+                &session,
+                &mut [&mut grapt_inbox::InboxProjector],
+            )
+            .map(|forked| forked.session)
+            .map_err(|error| error.to_string())
+        })??
     };
     // This is the source boundary used by spawn_agent with inherited history:
     // forks rebuild the full durable conversation with fresh message IDs,
@@ -363,23 +389,26 @@ async fn fork_and_history_inheriting_child_keep_originals_after_compaction() -> 
         .map_err(|error| error.to_string())?;
     drop(owner);
     let child = {
-        let mut inbox = lock(fixture.inbox()?);
-        grapt_session::fork_session_before_call(
-            inbox.store_mut(),
-            &authorities,
-            &fixture.session,
-            &call,
-            &mut [&mut grapt_inbox::InboxProjector],
-        )
-        .map_err(|error| error.to_string())?
-        .session
+        let (ids, session, call) = (Arc::clone(&ids), fixture.session.clone(), call.clone());
+        fixture.on_writer(move |inbox| {
+            let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*ids);
+            grapt_session::fork_session_before_call(
+                inbox.store_mut(),
+                &authorities,
+                &session,
+                &call,
+                &mut [&mut grapt_inbox::InboxProjector],
+            )
+            .map(|forked| forked.session)
+            .map_err(|error| error.to_string())
+        })??
     };
     for (index, session) in [fork, child].into_iter().enumerate() {
         let input: MessageId = format!("msg_original_child_{index}")
             .parse()
             .map_err(|_| "input")?;
         promote_test_input(fixture.inbox()?, &session, &input, "child objective")?;
-        let inherited = DurableContinuation::from_test_inbox(
+        let inherited = DurableContinuation::new(
             fixture.inbox()?.clone(),
             fixture.artifacts()?.clone(),
             session,

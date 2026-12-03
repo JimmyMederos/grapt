@@ -39,10 +39,7 @@ async fn seat03_cancelled_wake_survives_duplicate_advisory_and_explicit_resume_w
                 }
                 tokio::task::yield_now().await;
             }
-            let original = application
-                .lock_inbox()
-                .pending_native_mail_wake(&session)?
-                .ok_or("queued wake")?;
+            let original = pending_wake(&application, &session)?.ok_or("queued wake")?;
             assert!(
                 owner.wake_scheduled.load(Ordering::SeqCst),
                 "native wake never queued behind busy Session"
@@ -64,10 +61,7 @@ async fn seat03_cancelled_wake_survives_duplicate_advisory_and_explicit_resume_w
                 "authenticated interrupt failed"
             );
             assert!(
-                application
-                    .lock_inbox()
-                    .pending_native_mail_wake(&session)?
-                    .is_none(),
+                pending_wake(&application, &session)?.is_none(),
                 "cancelled native input still authorized automatic recovery"
             );
             for _ in 0..1024 {
@@ -98,7 +92,7 @@ async fn seat03_cancelled_wake_survives_duplicate_advisory_and_explicit_resume_w
                 "advisory recreated a cancelled job"
             );
             assert_eq!(
-                application.lock_inbox().pending_inputs(&session)?,
+                pending_inputs(&application, &session)?,
                 vec![original.clone()],
                 "cancelled input was lost or rewritten"
             );
@@ -117,22 +111,25 @@ async fn seat03_cancelled_wake_survives_duplicate_advisory_and_explicit_resume_w
             );
             while provider.request()?.is_none() {
                 {
-                    let held = application.lock_inbox();
-                    let notices = grapt_session::notice::not_run_yet_notices(
-                        held.store().connection(),
-                        &session,
-                    )?;
-                    if let Some(notice) = notices.last() {
-                        return Err(format!("provider not reached: {}", notice.reason).into());
+                    let read = session.clone();
+                    let reason = on_app_writer(&application, move |held| {
+                        let notices = grapt_session::notice::not_run_yet_notices(
+                            held.store().connection(),
+                            &read,
+                        )?;
+                        Ok(notices.last().map(|notice| notice.reason.to_string()))
+                    })?;
+                    if let Some(reason) = reason {
+                        return Err(format!("provider not reached: {reason}").into());
                     }
                 }
                 tokio::task::yield_now().await;
             }
+            let (read, input) = (session.clone(), original.input.clone());
             assert!(
-                application
-                    .lock_inbox()
-                    .promoted_cursor(&session, &original.input)?
-                    .is_some(),
+                on_app_writer(&application, move |inbox| {
+                    Ok(inbox.promoted_cursor(&read, &input)?.is_some())
+                })?,
                 "explicit resume did not promote the held input"
             );
             if user_first {
@@ -170,11 +167,13 @@ async fn seat03_cancelled_wake_survives_duplicate_advisory_and_explicit_resume_w
         }
         transport?;
         run?;
-        let held = application.lock_inbox();
-        let payload: String = held.store().connection().query_row(
-            "SELECT data FROM event WHERE aggregate_id=?1 AND type IN ('session.step.failed.2','session.step.failed.3') ORDER BY seq DESC LIMIT 1",
-            [session.as_str()], |row| row.get(0),
-        )?;
+        let read = session.clone();
+        let payload: String = on_app_writer(&application, move |held| {
+            Ok(held.store().connection().query_row(
+                "SELECT data FROM event WHERE aggregate_id=?1 AND type IN ('session.step.failed.2','session.step.failed.3') ORDER BY seq DESC LIMIT 1",
+                [read.as_str()], |row| row.get(0),
+            )?)
+        })?;
         let fact = grapt_event::session_step_failed::decode(&serde_json::from_str(&payload)?)?;
         assert_eq!(
             fact.reason(),

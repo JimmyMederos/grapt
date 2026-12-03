@@ -3,22 +3,24 @@ use std::path::Path;
 use grapt_api::u3a::{
     ApplicationFuture, CompactRequestDto, CompactResponseDto, InstructionEntryKeyDto,
     InstructionEntryListDto, InstructionEntryPutDto, InstructionInspectionDto, InterruptRequestDto,
-    InvalidRequestErrorDto, MessageListQueryDto, MessageListView, NoContent, PromptRequestDto,
-    PromptResponseDto, SandboxWorktreeConfigRequestDto, SandboxWorktreeConfigResponseDto,
+    MessageListQueryDto, MessageListView, NoContent, PromptRequestDto, PromptResponseDto,
+    SandboxWorktreeConfigRequestDto, SandboxWorktreeConfigResponseDto,
     SessionActiveApplicationError, SessionActiveResponseDto, SessionAgentSelectDto,
-    SessionCapabilityPutDto, SessionCompactApplicationError, SessionCreateRequestDto,
-    SessionForkRequestDto, SessionListApplicationError, SessionListQueryDto,
-    SessionLookupApplicationError, SessionMessageApplicationError, SessionMessageResponseDto,
-    SessionMessagesApplicationError, SessionMessagesResponseDto, SessionModelSelectDto,
-    SessionPendingListResponseDto, SessionPresetResponseDto, SessionPresetSelectDto,
-    SessionPromptApplicationError, SessionRenameRequestDto, SessionResponseDto,
-    SessionSubagentModelResponseDto, SessionsResponseDto, SideQuestionRequestDto,
-    SideQuestionResponseDto, WireId,
+    SessionCapabilityPutDto, SessionCompactApplicationError, SessionCreateApplicationError,
+    SessionCreateRequestDto, SessionForkRequestDto, SessionListApplicationError,
+    SessionListQueryDto, SessionLookupApplicationError, SessionMessageApplicationError,
+    SessionMessageResponseDto, SessionMessagesApplicationError, SessionMessagesResponseDto,
+    SessionModelSelectDto, SessionPendingListResponseDto, SessionPresetResponseDto,
+    SessionPresetSelectDto, SessionPromptApplicationError, SessionRenameRequestDto,
+    SessionResponseDto, SessionSubagentModelResponseDto, SessionsResponseDto,
+    SideQuestionRequestDto, SideQuestionResponseDto, WireId,
 };
 use grapt_api::SealedPrincipal;
 use grapt_types::{MessageId, SessionId, SessionLaunch};
 
-use crate::dogfood::support::{active_read_failure, invalid, ready};
+use crate::dogfood::read_projection::off_worker;
+use crate::dogfood::support::{active_read_failure, invalid};
+use crate::dogfood::writer_refusal::WriterRefusal;
 use crate::dogfood::{
     context, history, list, sandbox_worktree_config, selection, session_title, ServerApplication,
 };
@@ -28,11 +30,11 @@ pub(super) fn session_rename(
     session_id: WireId<SessionId>,
     request: SessionRenameRequestDto,
 ) -> ApplicationFuture<NoContent, SessionLookupApplicationError> {
-    ready(session_title::manual(
+    off_worker(
         application,
-        session_id.into_inner(),
-        request,
-    ))
+        move |application| session_title::manual(application, session_id.into_inner(), request),
+        route_failed,
+    )
 }
 
 pub(super) fn session_agent_select(
@@ -40,11 +42,11 @@ pub(super) fn session_agent_select(
     session_id: WireId<SessionId>,
     request: SessionAgentSelectDto,
 ) -> ApplicationFuture<NoContent, SessionLookupApplicationError> {
-    ready(selection::agent(
+    off_worker(
         application,
-        session_id.into_inner(),
-        request,
-    ))
+        move |application| selection::agent(application, session_id.into_inner(), request),
+        route_failed,
+    )
 }
 
 pub(super) fn session_model_select(
@@ -52,11 +54,11 @@ pub(super) fn session_model_select(
     session_id: WireId<SessionId>,
     request: SessionModelSelectDto,
 ) -> ApplicationFuture<NoContent, SessionLookupApplicationError> {
-    ready(selection::model(
+    off_worker(
         application,
-        session_id.into_inner(),
-        request,
-    ))
+        move |application| selection::model(application, session_id.into_inner(), request),
+        route_failed,
+    )
 }
 
 pub(super) fn session_preset_get(
@@ -71,11 +73,11 @@ pub(super) fn session_preset_select(
     session_id: WireId<SessionId>,
     request: SessionPresetSelectDto,
 ) -> ApplicationFuture<NoContent, SessionLookupApplicationError> {
-    ready(selection::preset(
+    off_worker(
         application,
-        session_id.into_inner(),
-        request,
-    ))
+        move |application| selection::preset(application, session_id.into_inner(), request),
+        route_failed,
+    )
 }
 
 pub(super) fn session_subagent_model_get(
@@ -90,11 +92,11 @@ pub(super) fn session_subagent_model_set(
     session_id: WireId<SessionId>,
     request: Option<SessionModelSelectDto>,
 ) -> ApplicationFuture<NoContent, SessionLookupApplicationError> {
-    ready(selection::subagent_set(
+    off_worker(
         application,
-        session_id.into_inner(),
-        request,
-    ))
+        move |application| selection::subagent_set(application, session_id.into_inner(), request),
+        route_failed,
+    )
 }
 
 pub(super) fn session_pending_list(
@@ -113,12 +115,13 @@ pub(super) fn session_capability_put(
     session_id: WireId<SessionId>,
     request: SessionCapabilityPutDto,
 ) -> ApplicationFuture<NoContent, SessionLookupApplicationError> {
-    ready(context::capability(
+    off_worker(
         application,
-        principal,
-        session_id.into_inner(),
-        request,
-    ))
+        move |application| {
+            context::capability(application, principal, session_id.into_inner(), request)
+        },
+        route_failed,
+    )
 }
 
 pub(super) fn instruction_entry_list(
@@ -141,12 +144,11 @@ pub(super) fn instruction_entry_put(
     key: InstructionEntryKeyDto,
     request: InstructionEntryPutDto,
 ) -> ApplicationFuture<NoContent, SessionLookupApplicationError> {
-    ready(context::put(
+    off_worker(
         application,
-        session_id.into_inner(),
-        key,
-        request,
-    ))
+        move |application| context::put(application, session_id.into_inner(), key, request),
+        route_failed,
+    )
 }
 
 pub(super) fn instruction_entry_remove(
@@ -154,7 +156,11 @@ pub(super) fn instruction_entry_remove(
     session_id: WireId<SessionId>,
     key: InstructionEntryKeyDto,
 ) -> ApplicationFuture<NoContent, SessionLookupApplicationError> {
-    ready(context::remove(application, session_id.into_inner(), key))
+    off_worker(
+        application,
+        move |application| context::remove(application, session_id.into_inner(), key),
+        route_failed,
+    )
 }
 
 pub(super) fn session_list(
@@ -186,25 +192,30 @@ pub(super) fn session_create(
     application: &ServerApplication,
     request: SessionCreateRequestDto,
     launch: Option<SessionLaunch>,
-) -> ApplicationFuture<SessionResponseDto, InvalidRequestErrorDto> {
+) -> ApplicationFuture<SessionResponseDto, SessionCreateApplicationError> {
     let application = application.clone();
     Box::pin(async move {
+        let bad = SessionCreateApplicationError::InvalidRequest;
         let requested_id = request.id().as_value().map(|id| id.as_inner().clone());
-        let request = serde_json::to_value(request).map_err(invalid)?;
+        let request = serde_json::to_value(request).map_err(|error| bad(invalid(error)))?;
         let prepared = application
-            .prepare_create(&request, requested_id, launch)
-            .await?;
-        let session = application
-            .create_session_record(&prepared.seed)
-            .map_err(invalid)?;
-        let record = application.get_record(&session).map_err(invalid)?;
+            .prepare_create(&request, requested_id.clone(), launch)
+            .await
+            .map_err(bad)?;
+        let creator = application.clone();
+        let seed = prepared.seed;
+        let created =
+            tokio::task::spawn_blocking(move || creator.create_session(&seed, requested_id))
+                .await
+                .map_err(|error| bad(invalid(format!("session create task failed: {error}"))))?
+                .map_err(create_refusal)?;
         sandbox_worktree_config::observe(
             &application,
-            &session,
-            Path::new(record.placement.directory()),
+            &created.record.session,
+            Path::new(created.record.placement.directory()),
         )
         .await;
-        application.session_response(&record)
+        created.response().map_err(bad)
     })
 }
 
@@ -234,10 +245,11 @@ pub(super) fn session_delete(
     application: &ServerApplication,
     session_id: WireId<SessionId>,
 ) -> ApplicationFuture<NoContent, SessionLookupApplicationError> {
-    ready(context::delete_session(
+    off_worker(
         application,
-        session_id.into_inner(),
-    ))
+        move |application| context::delete_session(application, session_id.into_inner()),
+        route_failed,
+    )
 }
 
 pub(super) fn side_question(
@@ -322,5 +334,28 @@ pub(super) fn session_compact(
     session_id: WireId<SessionId>,
     request: CompactRequestDto,
 ) -> ApplicationFuture<CompactResponseDto, SessionCompactApplicationError> {
-    ready(application.submit_compact(session_id, request))
+    off_worker(
+        application,
+        move |application| application.submit_compact(session_id, request),
+        |detail| SessionCompactApplicationError::InvalidRequest(invalid(detail)),
+    )
+}
+
+/// A synchronous route whose blocking task failed never ran to an answer.
+fn route_failed(detail: String) -> SessionLookupApplicationError {
+    SessionLookupApplicationError::InvalidRequest(invalid(detail))
+}
+
+/// A busy writer is a retryable wait. A create whose writer job may have
+/// committed says so; the rest keep the gateway's or the job's own reason.
+fn create_refusal(refusal: WriterRefusal) -> SessionCreateApplicationError {
+    match refusal {
+        unavailable if unavailable.is_unavailable() => SessionCreateApplicationError::Unavailable,
+        WriterRefusal::Gateway(error) if !error.nothing_committed() => {
+            SessionCreateApplicationError::InvalidRequest(invalid(format!(
+                "The create's outcome is unknown ({error}); list sessions before retrying."
+            )))
+        }
+        other => SessionCreateApplicationError::InvalidRequest(invalid(other)),
+    }
 }

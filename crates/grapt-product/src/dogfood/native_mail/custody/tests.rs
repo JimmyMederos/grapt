@@ -1,5 +1,5 @@
 use super::*;
-use crate::dogfood::native_mail::tests::{context, http::serve};
+use crate::dogfood::native_mail::tests::{context, http::serve, on_writer};
 use grapt_api::u3a::{ServerConnectedEvent, SseLimitValues, SseLimits};
 use grapt_types::Timestamp;
 use tokio::{net::TcpListener, sync::oneshot};
@@ -28,7 +28,7 @@ fn owners(
         ServerConnectedEvent::new(WireId::parse("evt_native_custody".into()).ok_or("event")?);
     let hub = Arc::new(DogfoodEventHub::try_new(limits, connected)?);
     Ok(NativeMailOwners::new(
-        context.test_inbox()?.clone(),
+        context.test_gateway().clone(),
         context.custody.clone(),
         context.ids.clone(),
         Arc::new(Clock),
@@ -206,7 +206,7 @@ async fn external_host_bound_session_has_no_legacy_mail_consumer() -> TestResult
     )?;
     let standalone = owners(&context)?;
     let external = NativeMailOwners::with_external_host(
-        context.test_inbox()?.clone(),
+        context.test_gateway().clone(),
         context.custody.clone(),
         context.ids.clone(),
         Arc::new(Clock),
@@ -278,13 +278,15 @@ async fn lost_subscription_restores_snapshot_with_one_admission_and_original_ack
                         frame["data"]["status"],
                         serde_json::json!({"type":"ready","pending":1,"incomplete":false})
                     );
-                    let held = context.test_inbox()?.lock().map_err(|_| "inbox")?;
-                    let page = held.store().read_remote_mailbox(
-                        &scope,
-                        grapt_types::MailboxCursor::START,
-                        64,
-                        1048576,
-                    )?;
+                    let read = scope.clone();
+                    let page = on_writer(context.test_gateway(), move |held| {
+                        Ok(held.store().read_remote_mailbox(
+                            &read,
+                            grapt_types::MailboxCursor::START,
+                            64,
+                            1048576,
+                        )?)
+                    })?;
                     assert_eq!(page.records.len(), 2, "replay must not admit another copy");
                     assert!(page
                         .records
@@ -486,11 +488,15 @@ fn assert_rescan_preserves_mail(
     context: &NativeMailContext,
     scope: &grapt_store::RemoteMailboxScope,
 ) -> TestResult {
-    let inbox = context.test_inbox()?.lock().map_err(|_| "inbox")?;
-    let page =
-        inbox
-            .store()
-            .read_remote_mailbox(scope, grapt_types::MailboxCursor::START, 64, 1048576)?;
+    let scope = scope.clone();
+    let page = on_writer(context.test_gateway(), move |inbox| {
+        Ok(inbox.store().read_remote_mailbox(
+            &scope,
+            grapt_types::MailboxCursor::START,
+            64,
+            1048576,
+        )?)
+    })?;
     assert_eq!(page.records.len(), 2, "rescan duplicated admitted mail");
     assert_eq!(
         page.records.iter().filter(|row| row.actionable()).count(),

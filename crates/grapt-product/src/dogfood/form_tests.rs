@@ -1,6 +1,5 @@
 //! Session-form recovery keeps the Product's canonical Session writer and CAS.
 use super::*;
-use grapt_runtime::SessionPorts;
 use grapt_types::*;
 use std::{
     path::{Path, PathBuf},
@@ -82,12 +81,7 @@ fn session(app: &ServerApplication, root: &Path) -> TestResult<SessionId> {
         root.to_str().ok_or("path encoding")?.to_owned(),
         "form recovery",
     )?;
-    let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
-    Ok(
-        SessionPorts::new(&mut crate::dogfood::hold_inbox(&app.inbox), &authorities)
-            .create(&seed)?
-            .session,
-    )
+    Ok(app.create_session_record(&seed)?)
 }
 
 fn create_form(app: &ServerApplication, owner: &SessionId, name: &str) -> TestResult<FormId> {
@@ -109,21 +103,26 @@ fn answer(
 }
 
 fn facts(app: &ServerApplication, owner: &SessionId) -> TestResult<Vec<String>> {
-    let inbox = app.lock_inbox();
-    let mut query = inbox.store().connection().prepare(
-        "SELECT type FROM event WHERE aggregate_family='session' AND aggregate_id=?1 AND type LIKE 'form.%' ORDER BY seq")?;
-    let rows = query
-        .query_map([owner.as_str()], |row| row.get(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
+    let owner = owner.clone();
+    Ok(app.on_writer(move |inbox| {
+        let mut query = inbox.store().connection().prepare(
+            "SELECT type FROM event WHERE aggregate_family='session' AND aggregate_id=?1 AND type LIKE 'form.%' ORDER BY seq")?;
+        let rows = query
+            .query_map([owner.as_str()], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>();
+        rows
+    })??)
 }
 
 fn epoch(app: &ServerApplication, owner: &SessionId) -> TestResult<i64> {
-    Ok(app.lock_inbox().store().connection().query_row(
-        "SELECT epoch FROM aggregate_writer WHERE aggregate_family='session' AND aggregate_id=?1",
-        [owner.as_str()],
-        |row| row.get(0),
-    )?)
+    let owner = owner.clone();
+    Ok(app.on_writer(move |inbox| {
+        inbox.store().connection().query_row(
+            "SELECT epoch FROM aggregate_writer WHERE aggregate_family='session' AND aggregate_id=?1",
+            [owner.as_str()],
+            |row| row.get(0),
+        )
+    })??)
 }
 
 #[test]
@@ -136,10 +135,9 @@ fn pending_session_forms_answer_and_cancel_after_reopen_once() -> TestResult {
     let previous = epoch(&first, &owner)?;
     drop(first);
     let app = open(&root.0)?;
+    let aggregate = grapt_store::AggregateId::Session(owner.clone());
     assert!(matches!(
-        app.lock_inbox()
-            .store()
-            .fencing_token(&grapt_store::AggregateId::Session(owner.clone())),
+        app.on_writer(move |inbox| inbox.store().fencing_token(&aggregate))?,
         Err(grapt_store::WriteError::NotElected { .. })
     ));
     answer(&app, &owner, &answered).map_err(|error| format!("reopened reply: {error:?}"))?;
@@ -303,10 +301,13 @@ fn corrupt_pending_form_is_refused_without_acquiring_a_writer() -> TestResult {
     let previous = epoch(&app, &owner)?;
     drop(app);
     let app = open(&root.0)?;
-    app.lock_inbox().store().connection().execute(
-        "UPDATE form_request SET title='corrupt projection' WHERE id=?1",
-        [form.as_str()],
-    )?;
+    let corrupt = form.clone();
+    app.on_writer(move |inbox| {
+        inbox.store().connection().execute(
+            "UPDATE form_request SET title='corrupt projection' WHERE id=?1",
+            [corrupt.as_str()],
+        )
+    })??;
     assert!(matches!(
         answer(&app, &owner, &form),
         Err(FormReplyApplicationError::InvalidRequest(_))

@@ -52,10 +52,12 @@ impl Contested {
         )?)
     }
 
-    fn challenger(&self) -> Result<Arc<Mutex<Inbox>>, Box<dyn std::error::Error>> {
-        Ok(Arc::new(Mutex::new(Inbox::new(
+    fn challenger(
+        &self,
+    ) -> Result<crate::dogfood::test_gateway::TestGateway, Box<dyn std::error::Error>> {
+        Ok(crate::dogfood::test_gateway::TestGateway::start(
             grapt_store::EventStore::open(&self.path, "challenger")?,
-        )?)))
+        )?)
     }
 
     fn starts(&self) -> Result<usize, Box<dyn std::error::Error>> {
@@ -102,7 +104,8 @@ impl Contested {
 async fn a_start_refused_in_sqlite_leaves_the_writer_epoch_unmoved() -> TestResult {
     let contested = Contested::new()?;
     let held = contested.writer_epoch()?;
-    let gateway = InboxGateway::shared(contested.challenger()?);
+    let challenger = contested.challenger()?;
+    let gateway = challenger.gateway();
 
     // An engine error on the start's first append, after the election ran.
     rusqlite::Connection::open(&contested.path)?.execute_batch(
@@ -153,12 +156,12 @@ async fn a_start_whose_commit_answer_is_lost_is_read_back_and_held() -> TestResu
     let contested = Contested::new()?;
     let held = contested.writer_epoch()?;
     let challenger = contested.challenger()?;
-    challenger
-        .lock()
-        .map_err(|_| "challenger lock poisoned")?
-        .store_mut()
-        .install_commit_executor(Arc::new(PanicAfterCommit(AtomicBool::new(true))));
-    let gateway = InboxGateway::shared(challenger);
+    challenger.on_writer(|inbox| {
+        inbox
+            .store_mut()
+            .install_commit_executor(Arc::new(PanicAfterCommit(AtomicBool::new(true))))
+    })?;
+    let gateway = challenger.gateway();
 
     let (writer, started) = contested.start(&gateway).await?;
     assert!(started.is_some(), "the committed start was not read back");
@@ -213,7 +216,8 @@ async fn a_read_back_that_fails_keeps_the_start_uncertain() -> TestResult {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_execution_with_a_durable_terminal_is_never_reopened() -> TestResult {
     let contested = Contested::new()?;
-    let gateway = InboxGateway::shared(contested.challenger()?);
+    let challenger = contested.challenger()?;
+    let gateway = challenger.gateway();
     contested.start(&gateway).await?;
     let (clock, ids) = contested.authorities.clone();
     let (session, execution) = (contested.session.clone(), contested.execution.clone());

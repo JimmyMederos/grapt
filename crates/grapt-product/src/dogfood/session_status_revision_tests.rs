@@ -22,7 +22,7 @@ struct Fixture {
     emitter: Arc<SessionStatusEmitter>,
     active: Arc<LiveActiveExecutions>,
     hub: Arc<DogfoodEventHub>,
-    inbox: Arc<Mutex<Inbox>>,
+    gateway: crate::dogfood::test_gateway::TestGateway,
     authorities: (Arc<SystemClock>, Arc<OsRandomIds>),
 }
 
@@ -39,10 +39,9 @@ fn fixture() -> Result<Fixture> {
         limits,
         ServerConnectedEvent::new(WireId::parse("evt_revision_fixture".into()).ok_or("event")?),
     )?);
-    let inbox = Arc::new(Mutex::new(Inbox::new(
+    let gateway = crate::dogfood::test_gateway::TestGateway::start(
         grapt_store::EventStore::open_in_memory()?,
-    )?));
-    let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+    )?;
     let directory = std::env::temp_dir();
     let directory = directory
         .to_str()
@@ -52,17 +51,21 @@ fn fixture() -> Result<Fixture> {
         directory,
         "revision fixture",
     )?;
-    let session = SessionPorts::new(&mut crate::dogfood::hold_inbox(&inbox), &authorities)
-        .create(&seed)?
-        .session;
-    let emitter = SessionStatusEmitter::journaled(&ids, &clock, &hub, &inbox);
+    let (seed_clock, seed_ids) = (Arc::clone(&clock), Arc::clone(&ids));
+    let session = gateway.on_writer(move |inbox| {
+        let authorities = DeterministicAuthorities::new(&*seed_clock, &*seed_ids);
+        SessionPorts::new(inbox, &authorities)
+            .create(&seed)
+            .map(|created| created.session)
+    })??;
+    let emitter = SessionStatusEmitter::journaled(&ids, &clock, &hub, &gateway.gateway());
     let active = Arc::new(LiveActiveExecutions::with_status(Arc::clone(&emitter)));
     Ok(Fixture {
         session,
         emitter,
         active,
         hub,
-        inbox,
+        gateway,
         authorities: (clock, ids),
     })
 }
@@ -91,6 +94,7 @@ fn a_delayed_status_offer_cannot_regress_same_owner_committed_revision() -> Resu
         emitter,
         active,
         hub,
+        gateway: _gateway,
         ..
     } = fixture()?;
     let execution = ExecutionId::new("exe_revision_fixture").ok_or("execution")?;
@@ -174,7 +178,7 @@ fn no_newer_revision_commits_between_the_final_check_and_its_offer() -> Result {
         session,
         emitter,
         active,
-        inbox,
+        gateway,
         authorities,
         ..
     } = fixture()?;
@@ -198,7 +202,7 @@ fn no_newer_revision_commits_between_the_final_check_and_its_offer() -> Result {
             // check: a newer status commits now if anything lets it.
             if calls.fetch_add(1, Ordering::SeqCst) == 1 {
                 let (gateway, session, execution, done, (clock, ids)) = (
-                    grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+                    gateway.gateway(),
                     session.clone(),
                     execution.clone(),
                     Arc::clone(&committed),

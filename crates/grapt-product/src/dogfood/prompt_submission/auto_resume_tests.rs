@@ -24,11 +24,12 @@ async fn an_aborted_driver_cannot_join_before_its_recovery_write_lands() -> Test
     // Another owner holds the inbox, so the recovery write waits for it.
     let (release, released) = std::sync::mpsc::channel::<()>();
     let (locked, holding) = std::sync::mpsc::channel::<()>();
-    let inbox = Arc::clone(&app.inbox);
+    let gateway = app.inbox_gateway();
     let holder = std::thread::spawn(move || {
-        let _held = crate::dogfood::hold_inbox(&inbox);
-        let _ = locked.send(());
-        let _ = released.recv();
+        gateway.exclusive_blocking(move |_held| {
+            let _ = locked.send(());
+            let _ = released.recv();
+        })
     });
     holding.recv()?;
     let (started, running) = tokio::sync::oneshot::channel();
@@ -45,7 +46,7 @@ async fn an_aborted_driver_cannot_join_before_its_recovery_write_lands() -> Test
     task.abort();
     let early = tokio::time::timeout(Duration::from_millis(200), &mut task).await;
     release.send(())?;
-    holder.join().map_err(|_| "inbox holder panicked")?;
+    holder.join().map_err(|_| "inbox holder panicked")??;
     let written = task.await;
     assert!(early.is_err(), "the aborted driver joined before its write");
     written?.map_err(|error| format!("the recovery write failed: {error}"))?;
@@ -87,9 +88,11 @@ async fn an_admission_whose_answer_is_lost_stays_unconfirmed() -> TestResult {
     let principal =
         crate::dogfood::undo_route::route_capacity_tests::host_principal(root.path(), &app)?;
     app.ensure_session_writer(&session)?;
-    crate::dogfood::hold_inbox(&app.inbox)
-        .store_mut()
-        .install_commit_executor(Arc::new(PanicAfterCommit(true.into())));
+    app.inbox_gateway().exclusive_blocking(|inbox| {
+        inbox
+            .store_mut()
+            .install_commit_executor(Arc::new(PanicAfterCommit(true.into())));
+    })?;
     let input: MessageId = "msg_lost_resume".parse()?;
     let admitted = app
         .submit_auto_resume(

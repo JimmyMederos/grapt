@@ -95,7 +95,7 @@ mod provider_generation;
 mod provider_limits;
 mod public_content;
 mod public_terminal;
-mod read_projection;
+pub(crate) mod read_projection;
 mod read_refusal;
 mod reconcile_route;
 mod rewind_route;
@@ -139,6 +139,7 @@ mod wake_admission;
 mod wake_custody;
 pub(crate) mod wire_dto;
 mod writer_observation;
+pub(crate) mod writer_refusal;
 // Existing route imports use this path for wire DTOs.
 pub(crate) use wire_dto as support;
 mod web_search;
@@ -148,7 +149,7 @@ pub(crate) mod workspace_worktree;
 #[cfg(test)]
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
 use grapt_api::u3a::SessionListQueryDto;
@@ -158,7 +159,7 @@ use grapt_api::u3a::{
 };
 use grapt_api::DogfoodEventHub;
 use grapt_artifact::{ArtifactStore, ReadBudget};
-use grapt_inbox::Inbox;
+use grapt_inbox::{Inbox, InboxGateway, InboxGatewayOwner};
 use grapt_permission::{PermissionHttpState, ToolPermissionAuthority};
 use grapt_runtime::SessionPorts;
 use grapt_session::{AssistantMessage, SessionSeed};
@@ -167,6 +168,7 @@ use grapt_store::{AggregateId, OsRandomIds, SystemClock, WriteError};
 use grapt_types::ResolvedModelTarget;
 use grapt_types::{DeterministicAuthorities, EventId, ExecutionId, IdAuthority, SessionId};
 use serde_json::{json, Value};
+use writer_refusal::WriterRefusal;
 
 use self::execution_port::ExecutionPort;
 use self::provider_catalog::CatalogProjection;
@@ -224,7 +226,10 @@ pub struct ServerApplication {
     agent_activity: tokio::sync::watch::Sender<()>,
     writer_observations: writer_observation::WriterObservations,
     hub: Arc<DogfoodEventHub>,
-    inbox: Arc<Mutex<Inbox>>,
+    /// The one writer thread and its readers; shared so they outlive every
+    /// clone of the application and stop once the last one drops.
+    _gateway_owner: Arc<InboxGatewayOwner>,
+    gateway: InboxGateway,
     sandbox_worktree_notices: sandbox_worktree_notices::SandboxWorktreeNotices,
     ids: Arc<OsRandomIds>,
     clock: Arc<SystemClock>,
@@ -292,12 +297,17 @@ impl ServerApplication {
             .map_err(|_| "event identity was invalid".to_owned())
     }
 
-    fn lock_inbox(&self) -> MutexGuard<'_, Inbox> {
-        hold_inbox(&self.inbox)
+    pub(crate) fn inbox_gateway(&self) -> InboxGateway {
+        self.gateway.clone()
     }
 
-    pub(crate) fn inbox_gateway(&self) -> grapt_inbox::InboxGateway {
-        grapt_inbox::InboxGateway::shared(Arc::clone(&self.inbox))
+    /// Run `work` on the writer thread and wait for it, off async workers.
+    fn on_writer<R: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut grapt_inbox::LentInbox<'_>) -> R + Send + 'static,
+    ) -> Result<R, WriterRefusal> {
+        read_projection::blocking(|| self.gateway.exclusive_blocking(work))
+            .map_err(WriterRefusal::Gateway)
     }
 
     pub(crate) fn catalog_snapshot(&self) -> Arc<CatalogProjection> {
@@ -308,47 +318,96 @@ impl ServerApplication {
         Arc::clone(&self.plugins)
     }
 
+    #[cfg(test)]
     pub(crate) fn create_session_record(
         &self,
         seed: &grapt_session::SessionSeed,
-    ) -> Result<SessionId, grapt_runtime::SessionPortError> {
-        let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-        SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
-            .create(seed)
-            .map(|created| created.session)
+    ) -> Result<SessionId, WriterRefusal> {
+        self.create_session(seed, None)
+            .map(|created| created.record.session)
     }
 
-    pub(crate) fn pending_forms_for_session(
+    /// Create a Session and project its answer in the same writer job, so a
+    /// committed create is never answered with a later queue refusal.
+    /// `requested` is the client-chosen id the seed carries, if any.
+    pub(crate) fn create_session(
         &self,
-        session: &SessionId,
-    ) -> Result<Vec<grapt_form::catalog::PendingForm>, grapt_form::catalog::FormCatalogError> {
-        let held = self.lock_inbox();
-        grapt_form::catalog::pending_forms_for(held.store(), Some(session))
+        seed: &grapt_session::SessionSeed,
+        requested: Option<SessionId>,
+    ) -> Result<session_info::CommittedSession, WriterRefusal> {
+        let (application, seed) = (self.clone(), seed.clone());
+        let created = self.on_writer(move |inbox| {
+            let created = {
+                let authorities =
+                    DeterministicAuthorities::new(&*application.clock, &*application.ids);
+                let created = SessionPorts::new(&mut *inbox, &authorities).create(&seed);
+                match created {
+                    Ok(created) => created.session,
+                    // A requested id is claimed in its own commit before the
+                    // seed. Once claimed, repeating the request cannot succeed,
+                    // so the refusal must not invite a retry.
+                    Err(error) if requested_claimed(inbox, requested.as_ref()) => {
+                        return Err(WriterRefusal::Refused(error.to_string()));
+                    }
+                    Err(error) => {
+                        return Err(writer_refusal::job_refusal(&error, error.to_string()))
+                    }
+                }
+            };
+            application
+                .committed_session(inbox, &created)
+                .map_err(WriterRefusal::Refused)
+        })??;
+        self.remember_launch(&created.record);
+        Ok(created)
+    }
+
+    /// Every recorded read of a Session is the moment the launch mode is
+    /// cheap to observe. Caching it here means the close-grace loop never
+    /// has to touch the store to honour a headless launch.
+    pub(crate) fn remember_launch(&self, record: &grapt_session::SessionRecord) {
+        if let Some(launch) = record.launch {
+            self.launches.remember(&record.session, launch);
+        }
     }
 
     /// Writer admission: every carried object is re-digested.
-    pub(super) fn verify_session_carry(&self, session: &SessionId) -> Result<(), String> {
+    pub(super) fn verify_session_carry(&self, session: &SessionId) -> Result<(), WriterRefusal> {
         self.verified_carries.check(
-            || self.lock_inbox(),
+            |bounds| {
+                let session = session.clone();
+                self.on_writer(move |inbox| {
+                    grapt_store::session_content_refs(inbox.store().connection(), &session, &bounds)
+                        .map_err(|error| error.to_string())
+                })?
+                .map_err(WriterRefusal::Refused)
+            },
             self.executor.artifacts(),
             session,
             carry::Depth::Digest,
         )
     }
 
-    fn ensure_session_writer(&self, session: &SessionId) -> Result<(), String> {
+    fn ensure_session_writer(&self, session: &SessionId) -> Result<(), WriterRefusal> {
         self.verify_session_carry(session)?;
         let aggregate = AggregateId::Session(session.clone());
-        let mut inbox = self.lock_inbox();
-        match inbox.store().fencing_token(&aggregate) {
+        self.on_writer(move |inbox| match inbox.store().fencing_token(&aggregate) {
             Ok(_) => Ok(()),
             Err(WriteError::NotElected { .. }) => inbox
                 .store_mut()
                 .elect_writer(&aggregate)
                 .map(|_| ())
-                .map_err(|error| format!("session writer election refused: {error}")),
-            Err(error) => Err(format!("session writer authority is unreadable: {error}")),
-        }
+                .map_err(|error| {
+                    writer_refusal::job_refusal(
+                        &error,
+                        format!("session writer election refused: {error}"),
+                    )
+                }),
+            Err(error) => Err(writer_refusal::job_refusal(
+                &error,
+                format!("session writer authority is unreadable: {error}"),
+            )),
+        })?
     }
 
     pub(crate) fn session_response(
@@ -361,25 +420,35 @@ impl ServerApplication {
     pub(crate) fn get_record(
         &self,
         session: &SessionId,
-    ) -> Result<grapt_session::SessionRecord, String> {
-        let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-        let record = SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
-            .get(session)
-            .map_err(|error| error.to_string())?;
-        // Every recorded read of a Session is the moment the launch mode is
-        // cheap to observe. Caching it here means the close-grace loop never
-        // has to touch the store to honour a headless launch.
-        if let Some(launch) = record.launch {
-            self.launches.remember(session, launch);
-        }
+    ) -> Result<grapt_session::SessionRecord, WriterRefusal> {
+        let (clock, ids, owner) = (
+            Arc::clone(&self.clock),
+            Arc::clone(&self.ids),
+            session.clone(),
+        );
+        let record = self.on_writer(move |inbox| {
+            let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+            SessionPorts::new(inbox, &authorities)
+                .get(&owner)
+                .map_err(|error| error.to_string())
+        })??;
+        self.remember_launch(&record);
         Ok(record)
     }
 
     fn message_history(&self, session: &SessionId) -> Result<Vec<AssistantMessage>, String> {
-        let authorities = DeterministicAuthorities::new(&*self.clock, &*self.ids);
-        SessionPorts::new(&mut crate::dogfood::hold_inbox(&self.inbox), &authorities)
-            .history(session)
-            .map_err(|error| error.to_string())
+        let (clock, ids, session) = (
+            Arc::clone(&self.clock),
+            Arc::clone(&self.ids),
+            session.clone(),
+        );
+        self.on_writer(move |inbox| {
+            let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+            SessionPorts::new(inbox, &authorities)
+                .history(&session)
+                .map_err(|error| error.to_string())
+        })
+        .map_err(String::from)?
     }
 
     fn read_artifact(&self, reference: &grapt_types::ArtifactRef) -> Result<String, String> {
@@ -406,14 +475,22 @@ impl ServerApplication {
     }
 }
 
-/// Hold the shared inbox for one borrow. A poisoned lock means a sibling
-/// panicked; its transaction rolled back, so the data is not in doubt.
-pub(crate) fn hold_inbox(inbox: &Mutex<Inbox>) -> MutexGuard<'_, Inbox> {
-    match inbox.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
+/// Whether a client-requested Session id already has a recorded writer: an
+/// unreadable authority counts as claimed, because only a clean "not elected"
+/// proves a retry is safe.
+fn requested_claimed(inbox: &grapt_inbox::LentInbox<'_>, requested: Option<&SessionId>) -> bool {
+    requested.is_some_and(|session| {
+        !matches!(
+            inbox
+                .store()
+                .fencing_token(&AggregateId::Session(session.clone())),
+            Err(WriteError::NotElected { .. })
+        )
+    })
 }
+
+#[cfg(test)]
+pub(crate) mod test_gateway;
 
 #[cfg(test)]
 mod basic_tests;

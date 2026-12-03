@@ -1,7 +1,11 @@
 //! A first partial wake contains only settled rows and preserves the rest.
 use super::*;
 
-pub(super) fn assert_settled_wake_coverage(inbox: &Inbox, input: &PendingInput) -> TestResult {
+/// The addressed rows a wake draws from, read where the caller's other reads
+/// run so the coverage check sees one state.
+pub(super) fn settled_rows<S: grapt_inbox::ExposedStore>(
+    inbox: &Inbox<S>,
+) -> Result<grapt_store::RemoteMailboxPage, WriterError> {
     let scope = RemoteMailboxScope {
         projects: ProjectPair::new(
             SourceProjectId::try_new("secode")?,
@@ -10,12 +14,18 @@ pub(super) fn assert_settled_wake_coverage(inbox: &Inbox, input: &PendingInput) 
         principal: SourcePrincipalId::try_new("coder")?,
         recipient: SeatRecipientId::try_new("coder")?,
     };
-    let page = inbox.store().read_remote_mailbox_for_binding(
+    Ok(inbox.store().read_remote_mailbox_for_binding(
         &scope,
         grapt_types::MailboxCursor::START,
         64,
         1_048_576,
-    )?;
+    )?)
+}
+
+pub(super) fn assert_settled_wake_coverage(
+    page: &grapt_store::RemoteMailboxPage,
+    input: &PendingInput,
+) -> TestResult {
     assert!(page.next_after.is_none());
     let mut selected = 0;
     for name in ["mail-a", "mail-b"] {

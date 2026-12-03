@@ -175,7 +175,7 @@ async fn peer(
 
 struct Fixture {
     packet: packet::tests::Fixture,
-    inbox: Arc<Mutex<Inbox>>,
+    inbox: crate::dogfood::test_gateway::TestGateway,
     custody: Arc<Mutex<SessionCapabilities>>,
     registry: Arc<McpRegistry>,
     session: SessionId,
@@ -215,7 +215,7 @@ impl Fixture {
         Ok(Self {
             packet,
             session,
-            inbox: Arc::new(Mutex::new(Inbox::new(store)?)),
+            inbox: crate::dogfood::test_gateway::TestGateway::start(store)?,
             custody: Arc::new(Mutex::new(custody)),
             registry: Arc::new(super::super::mcp::registry(Arc::new(
                 grapt_store::SystemClock,
@@ -258,7 +258,7 @@ impl Fixture {
                 LOCATION.into(),
             ),
             (
-                InboxGateway::shared(self.inbox.clone()),
+                self.inbox.gateway(),
                 self.custody.clone(),
                 self.registry.clone(),
             ),

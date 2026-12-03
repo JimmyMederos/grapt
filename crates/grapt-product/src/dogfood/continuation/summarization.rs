@@ -210,13 +210,16 @@ impl DurableContinuation {
         history_bytes: u64,
         coverage: Coverage,
     ) -> Result<SummaryPreparation, PreparationError> {
-        self.read_projection(|reader| {
-            self.prepare_at(reader, prompt, compaction, history_bytes, coverage)
+        let (prompt, compaction) = (prompt.to_owned(), compaction.clone());
+        self.read_projection(move |reader| {
+            reader
+                .continuation
+                .prepare_at(reader, &prompt, &compaction, history_bytes, coverage)
         })
     }
 }
 
-impl ContinuationRead<'_> {
+impl ContinuationRead<'_, '_> {
     /// What a request planned now can carry: the Session's newest durable
     /// row, read before the plan reads its history, and the first input
     /// promoted after this one, where the request's own context stops.
@@ -250,7 +253,7 @@ impl DurableContinuation {
     #[expect(clippy::too_many_lines, reason = "legacy")]
     fn prepare_at(
         &self,
-        reader: &ContinuationRead<'_>,
+        reader: &ContinuationRead<'_, '_>,
         prompt: &str,
         compaction: &grapt_types::CompactionId,
         history_bytes: u64,
@@ -534,8 +537,8 @@ impl SummaryPreparation {
 }
 
 /// The first row after `head` a request planned at `head` could not carry.
-fn first_content_after(
-    inbox: &Inbox,
+fn first_content_after<S: grapt_inbox::ExposedStore>(
+    inbox: &Inbox<S>,
     session: &SessionId,
     head: u64,
 ) -> Result<Option<u64>, String> {

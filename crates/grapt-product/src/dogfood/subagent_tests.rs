@@ -1,6 +1,5 @@
 use super::*;
 use crate::dogfood::ServerApplication;
-use grapt_runtime::SessionPorts;
 use grapt_session::SessionSeed;
 use grapt_types::{
     AccountId, BaseModelId, CredentialVersion, ModelCatalog, ModelCatalogRecord,
@@ -11,6 +10,16 @@ use grapt_types::{DeterministicAuthorities, IdAuthority};
 use std::path::PathBuf;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+type WriterResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// Run fixture work on the application's inbox writer and wait for it.
+fn on_writer<R: Send + 'static>(
+    app: &ServerApplication,
+    work: impl FnOnce(&mut grapt_inbox::LentInbox<'_>) -> WriterResult<R> + Send + 'static,
+) -> Result<R, Box<dyn std::error::Error>> {
+    app.on_writer(work)?
+        .map_err(|error| error as Box<dyn std::error::Error>)
+}
 
 #[path = "background_child_tests.rs"]
 mod background;
@@ -89,13 +98,7 @@ fn a_parent(
     let project = grapt_types::ProjectId::new("prj_fixture".to_owned()).ok_or("project")?;
     let seed = SessionSeed::new(project, directory.to_owned(), "parent")?
         .with_agent("agt_live_headless1")?;
-    let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
-    let created = SessionPorts::new(
-        &mut crate::dogfood::hold_inbox(&application.inbox),
-        &authorities,
-    )
-    .create(&seed)?;
-    Ok(created.session)
+    Ok(application.create_session_record(&seed)?)
 }
 
 #[test]
@@ -137,22 +140,24 @@ fn admitting_a_child_records_its_lineage_without_inventing_a_fork() -> TestResul
     // AND NOT A FORK. A fork inherits capped parent history through
     // `session.forked.2`; a subagent starts empty with a recorded ancestor.
     // Emitting one here would claim a transcript the child does not have.
-    let held = app.lock_inbox();
-    let forked: i64 = held.store().connection().query_row(
-        "SELECT COUNT(*) FROM event WHERE type LIKE 'session.forked%'",
-        [],
-        |row| row.get(0),
-    )?;
-    assert_eq!(forked, 0, "no fork event was emitted for a subagent child");
-
-    // The operation is ADMITTED, holding both ends of the lineage.
-    let (mode, status, stored_parent, stored_child): (String, String, String, String) =
-        held.store().connection().query_row(
+    let operation = child.operation.clone();
+    let (forked, (mode, status, stored_parent, stored_child)) = on_writer(&app, move |held| {
+        let forked: i64 = held.store().connection().query_row(
+            "SELECT COUNT(*) FROM event WHERE type LIKE 'session.forked%'",
+            [],
+            |row| row.get(0),
+        )?;
+        // The operation is ADMITTED, holding both ends of the lineage.
+        let operation: (String, String, String, String) = held.store().connection().query_row(
             "SELECT mode, status, parent_session_id, child_session_id
                  FROM subagent_operation WHERE operation_id = ?1",
-            [child.operation.as_str()],
+            [operation.as_str()],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
+        Ok((forked, operation))
+    })?;
+    assert_eq!(forked, 0, "no fork event was emitted for a subagent child");
+
     assert_eq!(mode, "foreground");
     assert_eq!(status, "admitted", "a freshly opened operation is admitted");
     assert_eq!(stored_parent, parent.as_str());
@@ -174,12 +179,14 @@ fn missing_or_non_regular_service_config_refuses_before_child_creation() -> Test
         )?;
         let parent = a_parent(&app, root.0.to_str().ok_or("fixture path encoding")?)?;
         let agent = AgentId::new("agt_live_headless1").ok_or("agent")?;
-        let count_events = || -> Result<i64, rusqlite::Error> {
-            app.lock_inbox().store().connection().query_row(
-                "SELECT COUNT(*) FROM event",
-                [],
-                |row| row.get(0),
-            )
+        let count_events = || -> Result<i64, Box<dyn std::error::Error>> {
+            on_writer(&app, |inbox| {
+                Ok(inbox.store().connection().query_row(
+                    "SELECT COUNT(*) FROM event",
+                    [],
+                    |row| row.get(0),
+                )?)
+            })
         };
         let before = count_events()?;
         let configuration = root.0.join("service.conf");
@@ -222,12 +229,14 @@ fn background_admission_records_its_mode_and_keeps_parent_placement() -> TestRes
     assert_eq!(record.parent.as_ref(), Some(&parent));
     assert_eq!(record.placement.directory(), directory);
     assert_eq!(record.preset.as_deref(), Some("author"));
-    let held = app.lock_inbox();
-    let mode: String = held.store().connection().query_row(
-        "SELECT mode FROM subagent_operation WHERE operation_id = ?1",
-        [child.operation.as_str()],
-        |row| row.get(0),
-    )?;
+    let operation = child.operation.clone();
+    let mode: String = on_writer(&app, move |held| {
+        Ok(held.store().connection().query_row(
+            "SELECT mode FROM subagent_operation WHERE operation_id = ?1",
+            [operation.as_str()],
+            |row| row.get(0),
+        )?)
+    })?;
     assert_eq!(mode, "background");
     Ok(())
 }
@@ -257,8 +266,9 @@ fn named_child_uses_its_model_and_cannot_widen_ancestor_tools() -> TestResult {
     let worker = AgentId::new("worker").ok_or("worker")?;
     let grandchild = admit(&app, &child.session, &worker, "nested task", None)?;
     let record = app.get_record(&grandchild.session)?;
-    let policy =
-        crate::dogfood::permission_preset::effective(&root.0, &record, |id| app.get_record(id))?;
+    let policy = crate::dogfood::permission_preset::effective(&root.0, &record, |id| {
+        app.get_record(id).map_err(String::from)
+    })?;
     assert!(policy.permits_agent_tool("read"));
     assert!(!policy.permits_agent_tool("exec_command"));
     assert!(policy.withholds("exec_command"));

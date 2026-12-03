@@ -14,7 +14,7 @@ const ROWS: u32 = MAX_CONTINUATION_ROWS as u32;
 /// all called before any returns, as one response's parallel calls are.
 async fn exchange(fixture: &Fixture, step: u32, texts: u32, calls: u32) -> Result<(), String> {
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(u64::from(step) * 100_000))),
@@ -88,16 +88,19 @@ async fn exchange(fixture: &Fixture, step: u32, texts: u32, calls: u32) -> Resul
 /// The event type at `seq` and, for a tool terminal, its call.
 fn event_at(fixture: &Fixture, seq: u64) -> Result<(String, Option<String>), String> {
     let seq = i64::try_from(seq).map_err(|e| e.to_string())?;
-    lock(fixture.inbox()?)
-        .store()
-        .connection()
-        .query_row(
-            "SELECT type, json_extract(data, '$.call') FROM event
+    let session = fixture.session.clone();
+    fixture.on_writer(move |inbox| {
+        inbox
+            .store()
+            .connection()
+            .query_row(
+                "SELECT type, json_extract(data, '$.call') FROM event
              WHERE aggregate_family = 'session' AND aggregate_id = ?1 AND seq = ?2",
-            (fixture.session.as_str(), seq),
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .map_err(|e| e.to_string())
+                (session.as_str(), seq),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|e| e.to_string())
+    })?
 }
 
 /// Steps 2..=ROWS+1 of one text block and one call each: four context items

@@ -1,22 +1,5 @@
 use super::*;
 
-/// Assembly supplies the shared inbox until the writer cutover.
-pub(in crate::dogfood) trait IntoToolGateway {
-    fn into_tool_gateway(self) -> InboxGateway;
-}
-
-impl IntoToolGateway for Arc<Mutex<Inbox>> {
-    fn into_tool_gateway(self) -> InboxGateway {
-        InboxGateway::shared(self)
-    }
-}
-
-impl IntoToolGateway for InboxGateway {
-    fn into_tool_gateway(self) -> InboxGateway {
-        self
-    }
-}
-
 impl PermissionToolRunner {
     pub(super) fn early_failure(
         &self,
@@ -41,7 +24,7 @@ impl PermissionToolRunner {
         project: ProjectId,
         permissions: Arc<Mutex<PermissionHttpState>>,
         authority: Arc<ToolPermissionAuthority>,
-        gateway: impl IntoToolGateway,
+        gateway: InboxGateway,
         ids: Arc<OsRandomIds>,
         clock: Arc<SystemClock>,
         artifacts: Arc<FilesystemArtifactStore>,
@@ -58,7 +41,6 @@ impl PermissionToolRunner {
         policy: super::super::permission_preset::ResolvedPolicy,
         credential_environment: Vec<String>,
     ) -> Self {
-        let gateway = gateway.into_tool_gateway();
         Self {
             shadow: Arc::new(shadow::Ledger::disabled()),
             approval_location,

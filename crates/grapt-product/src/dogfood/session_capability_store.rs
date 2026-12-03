@@ -113,35 +113,35 @@ impl<ResumeProof> SessionCapabilityStore<ResumeProof> {
 /// capability as needing a rebind, so a window sees it before any turn.
 pub(in crate::dogfood) fn seed_rebind<ResumeProof>(
     attention: &super::continuity_attention::ContinuityAttention,
-    inbox: &Arc<Mutex<grapt_inbox::Inbox>>,
-    custody: &Mutex<SessionCapabilityStore<ResumeProof>>,
-) {
-    seed_rebind_gateway(
-        attention,
-        &grapt_inbox::InboxGateway::shared(Arc::clone(inbox)),
-        custody,
-    );
-}
-
-pub(in crate::dogfood) fn seed_rebind_gateway<ResumeProof>(
-    attention: &super::continuity_attention::ContinuityAttention,
     gateway: &grapt_inbox::InboxGateway,
     custody: &Mutex<SessionCapabilityStore<ResumeProof>>,
 ) {
+    // Seeding runs once at composition, before any capability is admitted.
+    let held = match custody.lock() {
+        Ok(custody) => custody
+            .values
+            .keys()
+            .cloned()
+            .collect::<std::collections::HashSet<_>>(),
+        Err(_) => {
+            crate::diagnostics::report(
+                "stateengine-continuity rebind seeding skipped: capability custody lock is poisoned"
+                    .to_owned(),
+            );
+            return;
+        }
+    };
     let unbound = gateway
         .snapshot_source()
         .and_then(|snapshot| {
-            snapshot.project(|inbox| {
-                let custody = custody
-                    .lock()
-                    .map_err(|_| "capability custody lock is poisoned".to_owned())?;
+            snapshot.project(move |inbox| {
                 let sessions = inbox
                     .continuity_bound_sessions(HELD)
                     .map_err(|error| error.to_string())?;
                 let store = grapt_session::SessionStore::over(inbox.store());
                 sessions
                     .into_iter()
-                    .filter(|session| !custody.values.contains_key(session))
+                    .filter(|session| !held.contains(session))
                     .map(|session| {
                         let record = store.record(&session).map_err(|error| error.to_string())?;
                         Ok((session, record.placement))

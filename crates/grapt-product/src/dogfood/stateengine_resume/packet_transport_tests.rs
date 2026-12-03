@@ -17,7 +17,7 @@ impl IdAuthority for Ids {
 struct Peer {
     calls: Arc<AtomicUsize>,
     mode: &'static str,
-    inbox: Arc<Mutex<Inbox>>,
+    inbox: InboxGateway,
     session: SessionId,
 }
 
@@ -46,15 +46,17 @@ impl Peer {
         }
         assert!(args.get("agent_id").is_none());
         if self.mode == "pointer-rebind" {
-            let mut inbox = self.inbox.lock().map_err(|_| "inbox")?;
-            InstructionService::put_entry(
-                inbox.store_mut(),
-                &self.session,
-                &InstructionKey::new("stateengine-packet").ok_or("key")?,
-                "{}",
-                2,
-            )
-            .map_err(|error| error.to_string())?;
+            let (session, key) = (
+                self.session.clone(),
+                InstructionKey::new("stateengine-packet").ok_or("key")?,
+            );
+            crate::dogfood::read_projection::blocking(|| {
+                self.inbox.exclusive_blocking(move |inbox| {
+                    InstructionService::put_entry(inbox.store_mut(), &session, &key, "{}", 2)
+                        .map_err(|error| error.to_string())
+                })
+            })
+            .map_err(|error| error.to_string())??;
         }
         let mut body = json!({"schema_version":2,
             "principal":{"project_id":"fixture","agent_id":if self.mode == "wrong-principal" {"foreign"} else {"agt_fixture"},"verified":true,"identity_fingerprint":if self.mode == "identity-principal-fingerprint" { "b".repeat(64) } else if self.mode.starts_with("identity-") { "a".repeat(64) } else { "packet-fingerprint".to_owned() }},
@@ -169,7 +171,8 @@ async fn packet_resume_requires_ack_and_reuses_verified_bytes_after_compaction(
                 1,
             )?;
         }
-        let inbox = Arc::new(Mutex::new(Inbox::new(store)?));
+        let gateway_fixture = crate::dogfood::test_gateway::TestGateway::start(store)?;
+        let inbox = gateway_fixture.gateway();
         let custody = Arc::new(Mutex::new(SessionCapabilities::default()));
         custody
             .lock()
@@ -185,7 +188,7 @@ async fn packet_resume_requires_ack_and_reuses_verified_bytes_after_compaction(
             Peer {
                 calls: Arc::clone(&calls),
                 mode,
-                inbox: Arc::clone(&inbox),
+                inbox: inbox.clone(),
                 session: session.clone(),
             },
         ));
@@ -219,11 +222,7 @@ async fn packet_resume_requires_ack_and_reuses_verified_bytes_after_compaction(
                 AgentId::new("fixture").ok_or("agent")?,
                 directory.into(),
             ),
-            (
-                InboxGateway::shared(Arc::clone(&inbox)),
-                Arc::clone(&custody),
-                Arc::clone(&registry),
-            ),
+            (inbox.clone(), Arc::clone(&custody), Arc::clone(&registry)),
             published,
             Arc::new(Ids::default()),
         );

@@ -6,6 +6,18 @@ use std::{
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+type Sendable = Box<dyn std::error::Error + Send + Sync>;
+
+/// Run `work` on the application's writer thread, with the application.
+fn on_app_writer<R: Send + 'static>(
+    app: &ServerApplication,
+    work: impl FnOnce(&ServerApplication, &mut grapt_inbox::LentInbox<'_>) -> Result<R, Sendable>
+        + Send
+        + 'static,
+) -> Result<R, Box<dyn std::error::Error>> {
+    let owner = app.clone();
+    Ok(app.on_writer(move |inbox| work(&owner, inbox).map_err(|error| error.to_string()))??)
+}
 
 #[path = "permission_view_behavior.rs"]
 mod behavior;
@@ -86,11 +98,7 @@ fn permission_poll_finishes_before_a_staged_commit_releases_inbox() -> TestResul
         root.0.to_str().ok_or("root encoding")?.to_owned(),
         "before",
     )?;
-    let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
-    let session =
-        grapt_runtime::SessionPorts::new(&mut crate::dogfood::hold_inbox(&app.inbox), &authorities)
-            .create(&seed)?
-            .session;
+    let session = app.create_session_record(&seed)?;
     let client = AuthenticatedClientId::new("client_poll").ok_or("client")?;
     let owner = PermissionOwner {
         subject: "subject_poll",
@@ -100,10 +108,14 @@ fn permission_poll_finishes_before_a_staged_commit_releases_inbox() -> TestResul
     let event: EventId = "evt_poll_permission".parse()?;
     let agent = AgentId::new("agt_poll").ok_or("agent")?;
     {
-        let mut permissions = app.lock_permissions();
-        let mut inbox = app.lock_inbox();
-        assert_eq!(
-            permissions.create(
+        let (event, permission, session) = (event.clone(), permission.clone(), session.clone());
+        let (client, project) = (client.clone(), project.clone());
+        let effect = on_app_writer(&app, move |app, inbox| {
+            let owner = PermissionOwner {
+                subject: "subject_poll",
+                client: &client,
+            };
+            Ok(app.lock_permissions().create(
                 inbox.store_mut(),
                 &owner,
                 &event,
@@ -118,9 +130,9 @@ fn permission_poll_finishes_before_a_staged_commit_releases_inbox() -> TestResul
                 None,
                 None,
                 100,
-            )?,
-            PermissionCreateEffect::Ask
-        );
+            )?)
+        })?;
+        assert_eq!(effect, PermissionCreateEffect::Ask);
     }
     let initial = polling_page(&app, &owner, Some(&session))
         .map_err(|error| format!("initial permission poll: {error:?}"))?;
@@ -131,44 +143,45 @@ fn permission_poll_finishes_before_a_staged_commit_releases_inbox() -> TestResul
     let writer_app = Arc::clone(&app);
     let writer_session = session.clone();
     let writer = std::thread::spawn(move || -> Result<(), String> {
-        let mut inbox = writer_app.lock_inbox();
-        let aggregate = grapt_store::AggregateId::Session(writer_session.clone());
-        let writer = inbox
-            .store()
-            .fencing_token(&aggregate)
+        writer_app.on_writer(move |inbox| -> Result<(), String> {
+            let aggregate = grapt_store::AggregateId::Session(writer_session.clone());
+            let writer = inbox
+                .store()
+                .fencing_token(&aggregate)
+                .map_err(|e| e.to_string())?;
+            let tx = inbox
+                .store_mut()
+                .governed_transaction()
+                .map_err(|e| e.to_string())?;
+            let event = "evt_poll_rename"
+                .parse::<EventId>()
+                .map_err(|e| e.to_string())?;
+            let version = EventVersion::new(1).ok_or("version")?;
+            let data = json!({"sessionID":writer_session.as_str(),"title":"after"});
+            let mut projector = grapt_session::SessionListProjector;
+            grapt_store::EventStore::append_within(
+                &tx,
+                grapt_store::AppendInput {
+                    id: &event,
+                    aggregate,
+                    writer,
+                    kind_name: "session.renamed",
+                    version,
+                    created_ms: 101,
+                    data: &data,
+                },
+                &mut [&mut projector],
+            )
             .map_err(|e| e.to_string())?;
-        let tx = inbox
-            .store_mut()
-            .governed_transaction()
-            .map_err(|e| e.to_string())?;
-        let event = "evt_poll_rename"
-            .parse::<EventId>()
-            .map_err(|e| e.to_string())?;
-        let version = EventVersion::new(1).ok_or("version")?;
-        let data = json!({"sessionID":writer_session.as_str(),"title":"after"});
-        let mut projector = grapt_session::SessionListProjector;
-        grapt_store::EventStore::append_within(
-            &tx,
-            grapt_store::AppendInput {
-                id: &event,
-                aggregate,
-                writer,
-                kind_name: "session.renamed",
-                version,
-                created_ms: 101,
-                data: &data,
-            },
-            &mut [&mut projector],
-        )
-        .map_err(|e| e.to_string())?;
-        entered_tx.send(()).map_err(|e| e.to_string())?;
-        // Bounded real transaction, staged and holding the production Inbox.
-        // No sleep or ambient clock; failure cleanup releases before joining.
-        release_rx
-            .recv_timeout(Duration::from_secs(10))
-            .map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?.discard();
-        Ok(())
+            entered_tx.send(()).map_err(|e| e.to_string())?;
+            // Bounded real transaction, staged and holding the production Inbox.
+            // No sleep or ambient clock; failure cleanup releases before joining.
+            release_rx
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?.discard();
+            Ok(())
+        })?
     });
     let entered = entered_rx.recv_timeout(Duration::from_secs(5));
     let reader_app = Arc::clone(&app);
@@ -232,23 +245,27 @@ async fn permission_settlement_works_while_reads_are_unavailable() -> TestResult
         .map_err(|error| format!("fixture authentication: {error:?}"))?;
     let id: PermissionId = "per_reader_pressure".parse()?;
     let seeded = {
-        let mut inbox = app.lock_inbox();
-        app.lock_permissions().create(
-            inbox.store_mut(),
-            &permission_owner(&principal),
-            &"evt_reader_pressure".parse()?,
-            &id,
-            &session,
-            &AgentId::new("fixture").ok_or("agent")?,
-            &[],
-            &app.catalog_snapshot().project,
-            "read",
-            &["file.txt".to_owned()],
-            None,
-            None,
-            None,
-            1,
-        )?
+        let (owner, id, session) = (principal.clone(), id.clone(), session.clone());
+        let event: EventId = "evt_reader_pressure".parse()?;
+        let agent = AgentId::new("fixture").ok_or("agent")?;
+        on_app_writer(&app, move |app, inbox| {
+            Ok(app.lock_permissions().create(
+                inbox.store_mut(),
+                &permission_owner(&owner),
+                &event,
+                &id,
+                &session,
+                &agent,
+                &[],
+                &app.catalog_snapshot().project,
+                "read",
+                &["file.txt".to_owned()],
+                None,
+                None,
+                None,
+                1,
+            )?)
+        })?
     };
     assert_eq!(seeded, PermissionCreateEffect::Ask);
     let session = WireId::parse(session.as_str().to_owned()).ok_or("session wire identity")?;

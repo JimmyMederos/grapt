@@ -259,16 +259,22 @@ mod tests {
         let root = tempfile::tempdir()?;
         let ids = Arc::new(grapt_store::OsRandomIds::seed()?);
         let clock = Arc::new(grapt_store::SystemClock);
-        let mut inbox = grapt_inbox::Inbox::new(grapt_store::EventStore::open_in_memory()?)?;
-        let authorities = DeterministicAuthorities::new(&*clock, &*ids);
-        let session = grapt_runtime::SessionPorts::new(&mut inbox, &authorities)
-            .create(&grapt_session::SessionSeed::new(
-                ProjectId::new("prj_diagnostic").ok_or("project")?,
-                root.path().to_str().ok_or("fixture path")?.to_owned(),
-                "diagnostic fixture",
-            )?)?
-            .session;
-        let gateway = grapt_inbox::InboxGateway::shared(Arc::new(std::sync::Mutex::new(inbox)));
+        let fixture = crate::dogfood::test_gateway::TestGateway::start(
+            grapt_store::EventStore::open_in_memory()?,
+        )?;
+        let seed = grapt_session::SessionSeed::new(
+            ProjectId::new("prj_diagnostic").ok_or("project")?,
+            root.path().to_str().ok_or("fixture path")?.to_owned(),
+            "diagnostic fixture",
+        )?;
+        let (seed_clock, seed_ids) = (Arc::clone(&clock), Arc::clone(&ids));
+        let session = fixture.on_writer(move |inbox| {
+            let authorities = DeterministicAuthorities::new(&*seed_clock, &*seed_ids);
+            grapt_runtime::SessionPorts::new(inbox, &authorities)
+                .create(&seed)
+                .map(|created| created.session)
+        })??;
+        let gateway = fixture.gateway();
         let execution = ExecutionId::new("exe_diagnostic").ok_or("execution")?;
         let attempt = PhysicalAttemptId::new("pat_diagnostic").ok_or("attempt")?;
         let observer = Observer {

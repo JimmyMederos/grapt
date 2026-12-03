@@ -16,12 +16,10 @@ async fn a_restarted_door_resubscribes_after_fast_retries_without_relaunch() -> 
     let (entered, poll) = tokio::sync::oneshot::channel();
     let mut validated_fence = None;
     let stop = async {
-        let input = std::future::poll_fn(|_| {
-            match application.lock_inbox().pending_native_mail_wake(&session) {
-                Ok(Some(input)) => Poll::Ready(input.input),
-                Ok(None) => Poll::Pending,
-                Err(error) => panic!("restart admission evidence unavailable: {error}"),
-            }
+        let input = std::future::poll_fn(|_| match pending_wake(&application, &session) {
+            Ok(Some(input)) => Poll::Ready(input.input),
+            Ok(None) => Poll::Pending,
+            Err(error) => panic!("restart admission evidence unavailable: {error}"),
         })
         .await;
         let context = owner.context.lock().await;
@@ -95,13 +93,14 @@ async fn a_restarted_door_resubscribes_after_fast_retries_without_relaunch() -> 
         &native.snapshot()?.first().ok_or("same owner")?.1,
         &owner
     ));
-    let pending = application.lock_inbox().pending_inputs(&session)?;
+    let pending = pending_inputs(&application, &session)?;
     assert_eq!(
         pending.len(),
         1,
         "recovery duplicated the canonical mail wake"
     );
-    assert_settled_wake_coverage(&application.lock_inbox(), &pending[0])?;
+    let rows = on_app_writer(&application, |inbox| settled_rows(inbox))?;
+    assert_settled_wake_coverage(&rows, &pending[0])?;
     assert!(calls.iter().any(|call| call == "close"));
     completed.1?;
     // Current cleanup joined successfully; the old missing receipt stays history.

@@ -18,7 +18,7 @@ pub(crate) fn list(
     session: SessionId,
 ) -> ApplicationFuture<SandboxGrantListResponseDto, PermissionApplicationError> {
     application.read_projection(
-        move |read| list_on(read.app(), read.lock_inbox().store(), &session),
+        move |read| list_on(read.app(), read.inbox().store(), &session),
         |_| unavailable(),
     )
 }

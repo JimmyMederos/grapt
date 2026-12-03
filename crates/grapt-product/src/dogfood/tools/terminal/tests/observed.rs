@@ -1,7 +1,8 @@
 use super::*;
 use crate::commit_fault;
+use crate::dogfood::test_gateway::TestGateway;
+use grapt_event::session_terminal::TerminalFact;
 use grapt_event::session_terminal::TerminalState;
-use grapt_inbox::Inbox;
 use grapt_types::DeterministicAuthorities;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -31,6 +32,20 @@ fn crash_after_admission() -> TestResult {
     // Leave without running store, registry or runtime destructors. No command
     // may be recreated from this durable admission after its owner disappears.
     std::process::exit(86);
+}
+
+/// The latest durable terminal fact, read on the gateway's writer.
+async fn latest(
+    gateway: &InboxGateway,
+    session: &SessionId,
+    operation: &OperationId,
+) -> Result<Option<TerminalFact>, Box<dyn std::error::Error>> {
+    let (session, operation) = (session.clone(), operation.clone());
+    Ok(gateway
+        .exclusive(move |inbox| {
+            grapt_session::terminal::latest(inbox.store(), &session, &operation)
+        })
+        .await??)
 }
 
 async fn settled(entry: &Entry) -> Result<(), String> {
@@ -64,9 +79,8 @@ async fn cancelled_exec_waiting_for_settlement_leaves_no_starting_fact() -> Test
         &mut [],
     )?
     .session;
-    let inbox = Arc::new(Mutex::new(Inbox::new(store)?));
-    let registry =
-        TerminalRegistry::with_history(InboxGateway::shared(Arc::clone(&inbox)), ids, clock);
+    let fixture = TestGateway::start(store)?;
+    let registry = TerminalRegistry::with_history(fixture.gateway(), ids, clock);
     let earlier = registry.reserve(
         session.clone(),
         operation("op_settling")?,
@@ -88,7 +102,9 @@ async fn cancelled_exec_waiting_for_settlement_leaves_no_starting_fact() -> Test
     drop(waiting);
 
     assert!(!registry.contains(&session, &operation));
-    assert!(grapt_session::terminal::latest(lock(&inbox).store(), &session, &operation)?.is_none());
+    assert!(latest(&fixture.gateway(), &session, &operation)
+        .await?
+        .is_none());
     Ok(())
 }
 
@@ -100,32 +116,41 @@ async fn completion_survives_eviction_and_owner_loss_without_replaying_commands(
     let path = scratch.0.join("terminal.sqlite3");
     let ids = Arc::new(OsRandomIds::seed()?);
     let clock = Arc::new(SystemClock);
-    let inbox = Arc::new(Mutex::new(Inbox::new(grapt_store::EventStore::open(
-        &path,
-        "terminal-retention",
-    )?)?));
-    let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+    // Owned here, not by a fixture, so the store can be closed before the
+    // owner-loss child opens it.
+    let store_owner = grapt_inbox::InboxGatewayOwner::start(
+        grapt_store::EventStore::open(&path, "terminal-retention")?,
+        grapt_store::gateway::GatewayConfig::default(),
+    )?;
+    let inbox = store_owner.handle();
     let seed = grapt_session::SessionSeed::new(
         grapt_types::ProjectId::new("prj_terminal_retention").ok_or("project")?,
         scratch.0.to_string_lossy(),
         "terminal retention",
     )?;
-    let owner =
-        grapt_session::create_session(lock(&inbox).store_mut(), &authorities, &seed, &mut [])?
-            .session;
-    let registry = TerminalRegistry::with_history(
-        InboxGateway::shared(Arc::clone(&inbox)),
-        Arc::clone(&ids),
-        Arc::clone(&clock),
-    );
-    let fail_after = |allowed: usize| {
-        commit_fault::CommitFault::install(
-            lock(&inbox).store_mut(),
-            rusqlite::hooks::Action::SQLITE_INSERT,
-            "event",
-            allowed,
-        )
-    };
+    let (seed_clock, seed_ids) = (Arc::clone(&clock), Arc::clone(&ids));
+    let owner = inbox
+        .exclusive(move |inbox| {
+            let authorities = DeterministicAuthorities::new(&*seed_clock, &*seed_ids);
+            grapt_session::create_session(inbox.store_mut(), &authorities, &seed, &mut [])
+                .map(|created| created.session)
+        })
+        .await??;
+    let registry =
+        TerminalRegistry::with_history(inbox.clone(), Arc::clone(&ids), Arc::clone(&clock));
+    let fail_after =
+        |allowed: usize| -> Result<commit_fault::CommitFault, Box<dyn std::error::Error>> {
+            Ok(crate::dogfood::read_projection::blocking(|| {
+                inbox.exclusive_blocking(move |inbox| {
+                    commit_fault::CommitFault::install(
+                        inbox.store_mut(),
+                        rusqlite::hooks::Action::SQLITE_INSERT,
+                        "event",
+                        allowed,
+                    )
+                })
+            })??)
+        };
     let first = operation("op_retained_exit")?;
     let command = if cfg!(windows) {
         "echo ran>>marker&exit /b 17"
@@ -189,7 +214,8 @@ async fn completion_survives_eviction_and_owner_loss_without_replaying_commands(
         "an unsaved process end released its handle"
     );
     assert_eq!(
-        grapt_session::terminal::latest(lock(&inbox).store(), &owner, &first)?
+        latest(&inbox, &owner, &first)
+            .await?
             .ok_or("admission")?
             .state(),
         &TerminalState::Starting
@@ -213,7 +239,8 @@ async fn completion_survives_eviction_and_owner_loss_without_replaying_commands(
     drop(bytes);
     settled(&entry).await?;
     assert!(entry.evictable());
-    let fact = grapt_session::terminal::latest(lock(&inbox).store(), &owner, &first)?
+    let fact = latest(&inbox, &owner, &first)
+        .await?
         .ok_or("completion was not saved by polling after storage recovered")?;
     assert_eq!(fact.state(), &TerminalState::Exited { code: 17 });
     drop(entry);
@@ -230,7 +257,8 @@ async fn completion_survives_eviction_and_owner_loss_without_replaying_commands(
     }
     assert!(
         matches!(
-            grapt_session::terminal::latest(lock(&inbox).store(), &owner, &no_start)?
+            latest(&inbox, &owner, &no_start)
+                .await?
                 .ok_or("failed start admission")?
                 .state(),
             TerminalState::NotStarted { .. }
@@ -261,14 +289,8 @@ async fn completion_survives_eviction_and_owner_loss_without_replaying_commands(
     assert!(!error.contains("status 17"), "{error}");
     let lost = operation("op_retained_owner_loss")?;
     drop(registry);
-    let weak = Arc::downgrade(&inbox);
     drop(inbox);
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while weak.strong_count() != 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?;
+    drop(tokio::time::timeout(Duration::from_secs(5), store_owner.close()).await??);
     let status = tokio::time::timeout(
         Duration::from_secs(10),
         tokio::process::Command::new(std::env::current_exe()?)
@@ -287,12 +309,8 @@ async fn completion_survives_eviction_and_owner_loss_without_replaying_commands(
         Some(86),
         "owner did not exit after durable admission"
     );
-    let reopened = Arc::new(Mutex::new(Inbox::new(grapt_store::EventStore::open(
-        &path,
-        "terminal-retention",
-    )?)?));
-    let registry =
-        TerminalRegistry::with_history(InboxGateway::shared(Arc::clone(&reopened)), ids, clock);
+    let reopened = TestGateway::start(grapt_store::EventStore::open(&path, "terminal-retention")?)?;
+    let registry = TerminalRegistry::with_history(reopened.gateway(), ids, clock);
     let error = registry
         .lookup(&owner, &first)
         .await
@@ -306,7 +324,8 @@ async fn completion_survives_eviction_and_owner_loss_without_replaying_commands(
         .ok_or("lost owner recreated a command")?;
     assert!(error.contains("handle was lost"), "{error}");
     assert!(matches!(
-        grapt_session::terminal::latest(lock(&reopened).store(), &owner, &lost)?
+        latest(&reopened.gateway(), &owner, &lost)
+            .await?
             .ok_or("lost fact")?
             .state(),
         TerminalState::Lost { .. }

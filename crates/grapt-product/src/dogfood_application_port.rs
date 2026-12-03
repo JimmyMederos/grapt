@@ -21,15 +21,15 @@ use grapt_api::u3a::{
     SandboxGrantRevokeResponseDto, SandboxWorktreeConfigRequestDto,
     SandboxWorktreeConfigResponseDto, SessionActiveApplicationError, SessionActiveResponseDto,
     SessionAgentSelectDto, SessionCapabilityPutDto, SessionCompactApplicationError,
-    SessionCreateRequestDto, SessionForkRequestDto, SessionFormListResponseDto,
-    SessionListApplicationError, SessionListQueryDto, SessionLookupApplicationError,
-    SessionMessageApplicationError, SessionMessageResponseDto, SessionMessagesApplicationError,
-    SessionMessagesResponseDto, SessionModelSelectDto, SessionPendingListResponseDto,
-    SessionPresetResponseDto, SessionPresetSelectDto, SessionPromptApplicationError,
-    SessionRenameRequestDto, SessionResponseDto, SessionSubagentModelResponseDto,
-    SessionsResponseDto, ShellListResponseDto, SideQuestionRequestDto, SideQuestionResponseDto,
-    SkillListResponseDto, WireId, WorkspaceDiffResponseDto, WorkspaceWorktreeRequestDto,
-    WorkspaceWorktreeResponseDto,
+    SessionCreateApplicationError, SessionCreateRequestDto, SessionForkRequestDto,
+    SessionFormListResponseDto, SessionListApplicationError, SessionListQueryDto,
+    SessionLookupApplicationError, SessionMessageApplicationError, SessionMessageResponseDto,
+    SessionMessagesApplicationError, SessionMessagesResponseDto, SessionModelSelectDto,
+    SessionPendingListResponseDto, SessionPresetResponseDto, SessionPresetSelectDto,
+    SessionPromptApplicationError, SessionRenameRequestDto, SessionResponseDto,
+    SessionSubagentModelResponseDto, SessionsResponseDto, ShellListResponseDto,
+    SideQuestionRequestDto, SideQuestionResponseDto, SkillListResponseDto, WireId,
+    WorkspaceDiffResponseDto, WorkspaceWorktreeRequestDto, WorkspaceWorktreeResponseDto,
 };
 use grapt_api::SealedPrincipal;
 use grapt_types::{FormId, MessageId, PermissionId, ProjectId, SessionId, SessionLaunch};
@@ -543,7 +543,7 @@ impl ApplicationPort for ServerApplication {
         _principal: SealedPrincipal,
         request: SessionCreateRequestDto,
         launch: Option<SessionLaunch>,
-    ) -> ApplicationFuture<SessionResponseDto, InvalidRequestErrorDto> {
+    ) -> ApplicationFuture<SessionResponseDto, SessionCreateApplicationError> {
         sessions::session_create(self, request, launch)
     }
 

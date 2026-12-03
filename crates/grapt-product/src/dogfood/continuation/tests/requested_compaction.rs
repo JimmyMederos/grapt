@@ -51,15 +51,18 @@ fn a_requested_compaction_is_planned_only_before_the_chains_first_attempt() -> R
     let request: MessageId = "msg_requested_gate_compact"
         .parse()
         .map_err(|_| "request id")?;
-    lock(fixture.inbox()?)
-        .admit_compaction(grapt_inbox::CompactionAdmitRequest {
-            event_id: &event,
-            session: &fixture.session,
-            input: &request,
-            created_ms: 1_789_560_000_000,
-            instructions: None,
-        })
-        .map_err(|error| error.to_string())?;
+    let session = fixture.session.clone();
+    fixture.on_writer(move |inbox| {
+        inbox
+            .admit_compaction(grapt_inbox::CompactionAdmitRequest {
+                event_id: &event,
+                session: &session,
+                input: &request,
+                created_ms: 1_789_560_000_000,
+                instructions: None,
+            })
+            .map_err(|error| error.to_string())
+    })??;
 
     // A later Step of a running chain, or a later attempt of its first Step:
     // the request waits for the next input.

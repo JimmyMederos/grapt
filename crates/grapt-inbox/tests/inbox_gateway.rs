@@ -380,12 +380,14 @@ fn a_shared_memory_projection_cannot_write_or_leave_a_transaction() -> TestResul
     let shared = Arc::new(Mutex::new(inbox));
     let snapshot = InboxGateway::shared(shared.clone()).snapshot_source()?;
     let count = "SELECT count(*) FROM snapshot_probe";
-    let (rows, write, begin) = snapshot.project(|inbox| {
+    let (rows, write, begin) = snapshot.project(move |inbox| {
         let connection = inbox.store().connection();
         let rows = grapt_store::gateway::project_read_only(inbox.store(), || {
             connection.query_row(count, [], |row| row.get::<_, i64>(0))
-        })??;
-        Ok::<_, Box<dyn std::error::Error>>((
+        })
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+        Ok::<_, String>((
             rows,
             connection
                 .prepare_cached(insert)
@@ -407,5 +409,46 @@ fn a_shared_memory_projection_cannot_write_or_leave_a_transaction() -> TestResul
     let tx = inbox.store_mut().governed_transaction()?;
     assert_eq!(tx.execute(insert, [])?, 1);
     tx.commit()?.discard();
+    Ok(())
+}
+
+#[test]
+fn a_memory_store_projection_runs_on_the_writer_and_cannot_write() -> TestResult {
+    let mut store = EventStore::open_in_memory()?;
+    let tx = store.governed_transaction()?;
+    tx.execute_batch("CREATE TABLE snapshot_probe (value INTEGER)")?;
+    tx.execute("INSERT INTO snapshot_probe VALUES (7)", [])?;
+    tx.commit()?.discard();
+    let owner = InboxGatewayOwner::start(store, GatewayConfig::default())?;
+    let gateway = owner.handle();
+    let (rows, write, begin) = gateway.snapshot_source()?.project(|inbox| {
+        let connection = inbox.store().connection();
+        Ok::<_, String>((
+            connection
+                .query_row("SELECT sum(value) FROM snapshot_probe", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .map_err(|error| error.to_string())?,
+            connection.execute("INSERT INTO snapshot_probe VALUES (1)", []),
+            connection.execute_batch("BEGIN"),
+        ))
+    })??;
+    assert_eq!(rows, 7, "the projection did not read the committed row");
+    assert!(write.is_err(), "a memory snapshot wrote: {write:?}");
+    assert!(
+        begin.is_err(),
+        "a memory snapshot began a transaction: {begin:?}"
+    );
+    let after = gateway.exclusive_blocking(|inbox| {
+        let connection = inbox.store().connection();
+        (
+            connection.is_autocommit(),
+            connection.query_row("SELECT count(*) FROM snapshot_probe", [], |row| {
+                row.get::<_, i64>(0)
+            }),
+        )
+    })?;
+    assert!(after.0, "the projection left the writer in a transaction");
+    assert_eq!(after.1?, 1, "the refused write left a row");
     Ok(())
 }

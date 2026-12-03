@@ -64,7 +64,7 @@ async fn a_structural_refusal_hands_the_compactor_the_request_last_sent() -> Res
 /// A settled response of one text block, `text`, at `step`.
 async fn answer(fixture: &Fixture, step: u32, text: &str) -> Result<(), String> {
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(u64::from(step) * 100_000))),
@@ -215,9 +215,13 @@ async fn a_reused_request_never_covers_inputs_that_arrived_after_it() -> Result<
         } else {
             continuation.prepare_summary("use the tool", &id, 1_000_000)?
         };
-        let first_seq = lock(fixture.inbox()?)
-            .promoted_input(&fixture.session, &first.ok_or("no input")?)
-            .map_err(|e| e.to_string())?
+        let (session, first) = (fixture.session.clone(), first.ok_or("no input")?);
+        let first_seq = fixture
+            .on_writer(move |inbox| {
+                inbox
+                    .promoted_input(&session, &first)
+                    .map_err(|e| e.to_string())
+            })??
             .seq;
         // Later inputs are no rows of this input's request (its context stops
         // at the next input), so the cut alone decides whether they stay exact.
@@ -227,15 +231,18 @@ async fn a_reused_request_never_covers_inputs_that_arrived_after_it() -> Result<
             selected.selection.from
         );
         super::summary_tests::commit_selection(&fixture, &selected, id)?;
-        let durable = lock(fixture.inbox()?)
-            .store()
-            .connection()
-            .query_row(
-                "SELECT COUNT(*) FROM session_message WHERE session_id = ?1 AND text = ?2",
-                (fixture.session.as_str(), INPUT_MARKER),
-                |row| row.get::<_, i64>(0),
-            )
-            .map_err(|e| e.to_string())?;
+        let session = fixture.session.clone();
+        let durable = fixture.on_writer(move |inbox| {
+            inbox
+                .store()
+                .connection()
+                .query_row(
+                    "SELECT COUNT(*) FROM session_message WHERE session_id = ?1 AND text = ?2",
+                    (session.as_str(), INPUT_MARKER),
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(|e| e.to_string())
+        })??;
         assert_eq!(durable, 1, "the unseen input is no longer durable");
     }
     Ok(())

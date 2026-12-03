@@ -1,6 +1,19 @@
 use super::*;
 use crate::dogfood::tools::TerminalRegistry;
 
+/// The background recovery notice, read on `gateway`'s writer.
+fn notice(
+    gateway: &InboxGateway,
+    artifacts: &Arc<FilesystemArtifactStore>,
+    session: &SessionId,
+    live: &Arc<TerminalRegistry>,
+) -> Result<Option<String>, String> {
+    let (artifacts, session, live) = (Arc::clone(artifacts), session.clone(), Arc::clone(live));
+    super::super::test_support::on_test_writer(gateway, move |inbox| {
+        super::super::background::notice(inbox.store(), &artifacts, &session, &live)
+    })?
+}
+
 fn report(done: bool) -> Vec<u8> {
     serde_json::json!({
         "session_id":"op_restart_command", "status":if done {"exited"} else {"running"},
@@ -27,9 +40,9 @@ async fn detached_work_is_recovered_after_database_and_artifact_reopen_without_r
     let input = fixture.input.clone();
     fixture.close();
     let continuation = fixture.reopen(input)?;
-    let live = TerminalRegistry::default();
-    let note = super::super::background::notice(
-        continuation.test_inbox()?,
+    let live = Arc::new(TerminalRegistry::default());
+    let note = notice(
+        continuation.test_gateway(),
         &continuation.artifacts,
         &continuation.session,
         &live,
@@ -58,8 +71,8 @@ async fn detached_work_is_recovered_after_database_and_artifact_reopen_without_r
         matches!(items.first(), Some(CodexInputItem::Message(InputMessage { role: MessageRole::System, content })) if content == &note)
     );
     let foreign = "ses_recovery_foreign".parse().map_err(|_| "session")?;
-    assert!(super::super::background::notice(
-        recovered.test_inbox()?,
+    assert!(notice(
+        recovered.test_gateway(),
         &recovered.artifacts,
         &foreign,
         &live
@@ -93,11 +106,11 @@ async fn final_observations_and_server_tool_impostors_do_not_become_background_w
                 execution,
             )
             .await?;
-        let actual = super::super::background::notice(
+        let actual = notice(
             fixture.inbox()?,
             fixture.artifacts()?,
             &fixture.session,
-            &TerminalRegistry::default(),
+            &Arc::new(TerminalRegistry::default()),
         );
         if action == "mcp.remote" {
             let error = actual
@@ -125,8 +138,8 @@ async fn unrelated_reads_keep_recovery_and_a_later_final_poll_removes_it() -> Re
         .await?;
     // Source reads do not count toward the native terminal recovery window.
     super::sustained_defects::settled_step(&fixture, 2, 70, "later-read").await?;
-    let registry = TerminalRegistry::default();
-    assert!(super::super::background::notice(
+    let registry = Arc::new(TerminalRegistry::default());
+    assert!(notice(
         fixture.inbox()?,
         fixture.artifacts()?,
         &fixture.session,
@@ -174,7 +187,7 @@ async fn unrelated_reads_keep_recovery_and_a_later_final_poll_removes_it() -> Re
         .await
         .map_err(|error| error.to_string())?;
     assert!(
-        super::super::background::notice(
+        notice(
             fixture.inbox()?,
             fixture.artifacts()?,
             &fixture.session,
@@ -266,14 +279,14 @@ async fn background_nested_terminal_results_survive_a_silent_execute_parent_and_
         let input = fixture.input.clone();
         fixture.close();
         let reopened = fixture.reopen(input)?;
-        let note = super::super::background::notice(
-            reopened.test_inbox()?,
+        let note = notice(
+            reopened.test_gateway(),
             &reopened.artifacts,
             &reopened.session,
-            &TerminalRegistry::default(),
+            &Arc::new(TerminalRegistry::default()),
         )?;
-        let result = history(
-            reopened.test_inbox()?,
+        let result = writer_history(
+            reopened.test_gateway(),
             &reopened.artifacts,
             &reopened.session,
             Some(&call),
@@ -291,8 +304,8 @@ async fn background_nested_terminal_results_survive_a_silent_execute_parent_and_
                 String::from_utf8(report(false)).map_err(|error| error.to_string())?
             );
             let foreign = "ses_background_foreign".parse().map_err(|_| "session")?;
-            assert!(history(
-                reopened.test_inbox()?,
+            assert!(writer_history(
+                reopened.test_gateway(),
                 &reopened.artifacts,
                 &foreign,
                 Some(&call),

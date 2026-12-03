@@ -23,7 +23,12 @@ async fn edit_fork_and_stop_routes_answer_while_every_reader_is_held() -> TestRe
         "route capacity fixture",
     )?)?;
     let prompt: grapt_types::MessageId = "msg_route_prompt".parse()?;
-    crate::dogfood::continuation::promote_test_input(&app.inbox, &session, &prompt, "first")?;
+    crate::dogfood::continuation::promote_test_input(
+        &app.inbox_gateway(),
+        &session,
+        &prompt,
+        "first",
+    )?;
     let wire = || WireId::parse(session.as_str().to_owned()).ok_or("session wire id");
     let held = HeldReaders::new(pool)?;
 
@@ -79,11 +84,12 @@ async fn edit_and_stop_dispatch_yield_before_touching_the_writer() -> TestResult
     // Another owner holds the writer for the whole dispatch.
     let (release, released) = std::sync::mpsc::channel::<()>();
     let (locked, holding) = std::sync::mpsc::channel::<()>();
-    let inbox = std::sync::Arc::clone(&app.inbox);
+    let gateway = app.inbox_gateway();
     let holder = std::thread::spawn(move || {
-        let _held = crate::dogfood::hold_inbox(&inbox);
-        let _ = locked.send(());
-        let _ = released.recv();
+        gateway.exclusive_blocking(move |_held| {
+            let _ = locked.send(());
+            let _ = released.recv();
+        })
     });
     holding.recv()?;
     let dispatcher = std::sync::Arc::clone(&app);
@@ -111,7 +117,7 @@ async fn edit_and_stop_dispatch_yield_before_touching_the_writer() -> TestResult
     )
     .await;
     release.send(())?;
-    holder.join().map_err(|_| "inbox holder panicked")?;
+    holder.join().map_err(|_| "inbox holder panicked")??;
     dispatched.map_err(|_| "route dispatch blocked on the writer before yielding")???;
     Ok(())
 }
@@ -184,10 +190,12 @@ async fn a_fork_behind_another_writers_lock_answers_503_and_copies_nothing() -> 
     .start();
     let address = host.ready().observed_address();
     let path = format!("/api/session/{session}/fork");
-    crate::dogfood::hold_inbox(&app.inbox)
-        .store()
-        .connection()
-        .busy_timeout(std::time::Duration::ZERO)?;
+    app.on_writer(|inbox| {
+        inbox
+            .store()
+            .connection()
+            .busy_timeout(std::time::Duration::ZERO)
+    })??;
     let competitor = rusqlite::Connection::open(&database)?;
     let rows = |connection: &rusqlite::Connection| -> rusqlite::Result<i64> {
         connection.query_row("SELECT COUNT(*) FROM event", [], |row| row.get(0))
@@ -264,10 +272,12 @@ async fn a_forced_shutdown_keeps_the_stop_fence_until_its_hold_commits() -> Test
     )?)?;
     let principal = host_principal(root.path(), &app)?;
     // The hold outwaits the drain allowance instead of failing busy.
-    crate::dogfood::hold_inbox(&app.inbox)
-        .store()
-        .connection()
-        .busy_timeout(Duration::from_secs(30))?;
+    app.on_writer(|inbox| {
+        inbox
+            .store()
+            .connection()
+            .busy_timeout(Duration::from_secs(30))
+    })??;
     let competitor = rusqlite::Connection::open(&database)?;
     let holds = |connection: &rusqlite::Connection| -> rusqlite::Result<i64> {
         let sql = "SELECT COUNT(*) FROM event WHERE id LIKE 'evt_native_pause_%'";
@@ -282,7 +292,8 @@ async fn a_forced_shutdown_keeps_the_stop_fence_until_its_hold_commits() -> Test
         Ok(competitor.query_row(indexed, [], |row| row.get::<_, i64>(0))? == 1)
     })
     .await?;
-    drop(crate::dogfood::hold_inbox(&app.inbox));
+    // Writer work queued before this point has finished.
+    app.on_writer(|_| ())?;
     competitor.execute_batch("BEGIN IMMEDIATE")?;
     let wire = WireId::parse(session.as_str().to_owned()).ok_or("session wire id")?;
     // A parked wake sees the stop's hold begin on the driver.

@@ -7,8 +7,6 @@ use grapt_session::config_binding::{self, ConfigBinding, Selection};
 use grapt_types::SessionId;
 use serde_json::Value;
 use std::path::Path;
-#[cfg(test)]
-use std::sync::Mutex;
 
 #[cfg(test)]
 mod tests;
@@ -171,22 +169,17 @@ pub(super) fn document(
     })
 }
 
+/// The sources with the binding read on the writer, so a test sees exactly
+/// what the writer committed.
 #[cfg(test)]
 pub(super) fn sources(
-    inbox: &Mutex<grapt_inbox::Inbox>,
+    gateway: &grapt_inbox::InboxGateway,
     session: &SessionId,
     service: &Path,
     directory: &Path,
 ) -> Result<CatalogSources, String> {
     sources_with(
-        || {
-            current(
-                &*inbox
-                    .lock()
-                    .map_err(|_| "Session config custody unavailable")?,
-                session,
-            )
-        },
+        || current_via_writer(gateway, session),
         session,
         service,
         directory,
@@ -201,9 +194,10 @@ pub(super) fn sources_via_gateway(
 ) -> Result<CatalogSources, String> {
     sources_with(
         || {
+            let session = session.clone();
             gateway
                 .snapshot_source()
-                .and_then(|source| source.project(|inbox| current(inbox, session)))
+                .and_then(|source| source.project(move |inbox| current(inbox, &session)))
                 .map_err(|error| error.to_string())?
         },
         session,
@@ -274,8 +268,8 @@ pub(super) fn key_for_revision(
 }
 
 /// Refuse a previously planned route before it receives replacement custody.
-pub(super) fn validate_registry_key(
-    inbox: &grapt_inbox::Inbox,
+pub(super) fn validate_registry_key<S: grapt_inbox::ExposedStore>(
+    inbox: &grapt_inbox::Inbox<S>,
     session: &SessionId,
     key: &str,
 ) -> Result<(), String> {

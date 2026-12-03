@@ -51,7 +51,7 @@ use grapt_api::{DogfoodEventHub, SealedPrincipal};
 use grapt_artifact::FilesystemArtifactStore;
 #[cfg(test)]
 use grapt_artifact::{ArtifactStore, ReadBudget};
-use grapt_inbox::{Inbox, InboxGateway};
+use grapt_inbox::InboxGateway;
 use grapt_permission::{
     PermissionHttpSource, PermissionHttpState, ToolAuthorizationError, ToolPermissionAuthority,
 };

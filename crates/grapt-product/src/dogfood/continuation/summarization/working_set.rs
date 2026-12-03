@@ -6,8 +6,8 @@ pub(super) const TOKEN_BUDGET: u64 = 8_000;
 
 /// Newest-first bounded retention (Apache-2.0).
 /// SE retains whole exchanges so calls keep their outputs.
-pub(super) fn cut(
-    (inbox, session): (&Inbox, &SessionId),
+pub(super) fn cut<S: grapt_inbox::ExposedStore>(
+    (inbox, session): (&Inbox<S>, &SessionId),
     context: &RequestContext,
     (current, head): (u64, u64),
     candidates: impl Iterator<Item = u64>,

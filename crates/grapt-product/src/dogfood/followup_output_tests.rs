@@ -4,32 +4,29 @@ use grapt_session::execution::{self, Outcome};
 use grapt_types::ExecutionId;
 
 fn observe(fixture: &Fixture, execution: &ExecutionId, outcome: Option<Outcome>) -> TestResult {
-    let authorities = DeterministicAuthorities::new(&*fixture.app.clock, &*fixture.app.ids);
-    let mut held = fixture.app.lock_inbox();
-    match outcome {
-        None => {
-            execution::begin(held.store_mut(), &authorities, &fixture.child, execution)?;
+    let (clock, ids) = (Arc::clone(&fixture.app.clock), Arc::clone(&fixture.app.ids));
+    let (child, execution) = (fixture.child.clone(), execution.clone());
+    on_writer(&fixture.app, move |held| {
+        let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+        match outcome {
+            None => {
+                execution::begin(held.store_mut(), &authorities, &child, &execution)?;
+            }
+            Some(outcome) => {
+                execution::settle(held.store_mut(), &authorities, &child, &execution, outcome)?;
+            }
         }
-        Some(outcome) => {
-            execution::settle(
-                held.store_mut(),
-                &authorities,
-                &fixture.child,
-                execution,
-                outcome,
-            )?;
-        }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 async fn answer(fixture: &Fixture, marker: &str) -> TestResult {
     use grapt_provider::{AdapterState, AttemptFragment, BlockOrdinal, FinishReason};
     use grapt_runtime::{AttemptOwner, DurableAttemptOwner, DurableFact, NoLiveSubscribers};
-    let gateway = grapt_inbox::InboxGateway::shared(fixture.app.inbox.clone());
+    let gateway = fixture.app.inbox_gateway();
     let step = crate::dogfood::execution::next_step(&gateway, &fixture.child).await?;
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(fixture.app.inbox.clone()),
+        fixture.app.inbox_gateway(),
         fixture.app.executor.artifacts().shared_clone(),
         fixture.app.clock.clone(),
         fixture.app.ids.clone(),
@@ -114,19 +111,20 @@ async fn followup_output_never_uses_an_old_or_later_answer() -> TestResult {
 fn initial_capacity_refusal_reaches_the_parent_even_without_an_assistant_step() -> TestResult {
     let fixture = Fixture::new(SubagentMode::Foreground)?;
     let execution = ExecutionId::new("exe_capacity_refused").ok_or("execution")?;
-    let authorities = DeterministicAuthorities::new(&*fixture.app.clock, &*fixture.app.ids);
-    let (start, end) = {
-        let mut held = fixture.app.lock_inbox();
-        let start = execution::begin(held.store_mut(), &authorities, &fixture.child, &execution)?;
+    let (clock, ids) = (Arc::clone(&fixture.app.clock), Arc::clone(&fixture.app.ids));
+    let (child, settled) = (fixture.child.clone(), execution.clone());
+    let (start, end) = on_writer(&fixture.app, move |held| {
+        let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+        let start = execution::begin(held.store_mut(), &authorities, &child, &settled)?;
         let end = execution::settle_failed(
             held.store_mut(),
             &authorities,
-            &fixture.child,
-            &execution,
+            &child,
+            &settled,
             execution::Failure::ProviderCapacity,
         )?;
-        (start.position.seq, end.position.seq)
-    };
+        Ok((start.position.seq, end.position.seq))
+    })?;
     let result = child_output(
         &fixture.app,
         &fixture.child,

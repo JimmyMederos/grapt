@@ -72,7 +72,7 @@ async fn refused_refresh(
         r#"{"scope":"project","project_id":"fixture","agent_id":"agt_fixture"}"#,
         1,
     )?;
-    let inbox = Arc::new(Mutex::new(Inbox::new(store)?));
+    let fixture = crate::dogfood::test_gateway::TestGateway::start(store)?;
     let custody = Arc::new(Mutex::new(SessionCapabilities::default()));
     custody
         .lock()
@@ -113,11 +113,7 @@ async fn refused_refresh(
             AgentId::new("fixture").ok_or("agent")?,
             directory.into(),
         ),
-        (
-            InboxGateway::shared(inbox),
-            custody.clone(),
-            registry.clone(),
-        ),
+        (fixture.gateway(), custody.clone(), registry.clone()),
         published,
         Arc::new(grapt_store::OsRandomIds::seed()?),
     );

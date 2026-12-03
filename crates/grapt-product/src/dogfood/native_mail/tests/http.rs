@@ -355,7 +355,7 @@ async fn plan_tail(family: ProtocolFamily, lifecycle: Lifecycle) -> TestResult {
     };
     let mut mail = context(Some(raw), true)?;
     mail.use_test_port(NonZeroU16::new(listener.local_addr()?.port()).ok_or("port")?);
-    let inbox = mail.test_inbox()?.clone();
+    let gateway = mail.test_gateway().clone();
     let scope = mail
         .current_binding()
         .map_err(|e| e.to_string())?
@@ -446,8 +446,10 @@ async fn plan_tail(family: ProtocolFamily, lifecycle: Lifecycle) -> TestResult {
                 assert!(!rendered.contains("future-kind-body-sensitive"));
                 assert!(!rendered.contains("fixture-secret"));
             }
-            let held = inbox.lock().map_err(|_|"inbox")?;
-            let page = held.store().read_remote_mailbox(&scope,grapt_types::MailboxCursor::START,64,1048576)?;
+            let read = scope.clone();
+            let page = on_writer(&gateway, move |held| {
+                Ok(held.store().read_remote_mailbox(&read,grapt_types::MailboxCursor::START,64,1048576)?)
+            })?;
             assert_eq!(page.records.len(),2);
             assert!(page.records.iter().all(|r|!r.consumed()&&!r.delivery_pending()));
             assert_eq!(page.records.iter().filter(|r|r.actionable()).count(),1);

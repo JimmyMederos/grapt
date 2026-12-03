@@ -110,9 +110,9 @@ pub use application::{
     ApplicationUnavailableError, CaptureApplicationPort, CatalogApplicationError,
     FormCancelApplicationError, FormCreateApplicationError, FormLookupApplicationError,
     FormReplyApplicationError, MessageListView, PermissionApplicationError,
-    SessionActiveApplicationError, SessionCompactApplicationError, SessionEditApplicationPort,
-    SessionListApplicationError, SessionLookupApplicationError, SessionMessageApplicationError,
-    SessionMessagesApplicationError, SessionPromptApplicationError,
+    SessionActiveApplicationError, SessionCompactApplicationError, SessionCreateApplicationError,
+    SessionEditApplicationPort, SessionListApplicationError, SessionLookupApplicationError,
+    SessionMessageApplicationError, SessionMessagesApplicationError, SessionPromptApplicationError,
     SessionReconcileApplicationError, SessionRewindApplicationError, SessionUndoApplicationError,
 };
 pub use capture::{

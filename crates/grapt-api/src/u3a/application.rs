@@ -731,7 +731,7 @@ pub trait ApplicationPort:
         principal: SealedPrincipal,
         request: SessionCreateRequestDto,
         launch: Option<grapt_types::SessionLaunch>,
-    ) -> ApplicationFuture<SessionResponseDto, InvalidRequestErrorDto>;
+    ) -> ApplicationFuture<SessionResponseDto, SessionCreateApplicationError>;
 
     fn session_get(
         &self,

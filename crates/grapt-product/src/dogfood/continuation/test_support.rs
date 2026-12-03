@@ -2,43 +2,55 @@
 //! durable continuation over scratch storage.
 use super::*;
 
+/// Run `work` on `gateway`'s writer thread and wait for it.
+#[cfg(test)]
+pub(in crate::dogfood) fn on_test_writer<R: Send + 'static>(
+    gateway: &InboxGateway,
+    work: impl FnOnce(&mut grapt_inbox::LentInbox<'_>) -> R + Send + 'static,
+) -> Result<R, String> {
+    crate::dogfood::read_projection::blocking(|| gateway.exclusive_blocking(work))
+        .map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 pub(in crate::dogfood) fn promote_test_input(
-    inbox: &Arc<Mutex<Inbox>>,
+    gateway: &InboxGateway,
     session: &SessionId,
     input: &MessageId,
     text: &str,
 ) -> Result<(), String> {
-    let admitted = format!("evt_admit_{}", input.as_str())
+    let admitted: grapt_types::EventId = format!("evt_admit_{}", input.as_str())
         .parse()
         .map_err(|error: grapt_types::IdError| error.to_string())?;
     let promoted: grapt_types::EventId = format!("evt_promote_{}", input.as_str())
         .parse()
         .map_err(|error: grapt_types::IdError| error.to_string())?;
-    let mut inbox = lock(inbox);
-    inbox
-        .admit(grapt_inbox::AdmitRequest {
-            event_id: &admitted,
-            session,
-            input,
-            text,
-            delivery: grapt_types::DeliveryMode::Queue,
-            resume: true,
-            created_ms: 1234,
-        })
-        .map_err(|error| error.to_string())?;
-    let result = inbox
-        .promote_next(
-            session,
-            grapt_inbox::PromoteScope::InputAtIdle,
-            &mut || promoted.clone(),
-            1234,
-        )
-        .map_err(|error| error.to_string())?;
-    if result.is_none() {
-        return Err("fixture input was not promoted".to_owned());
-    }
-    Ok(())
+    let (session, input, text) = (session.clone(), input.clone(), text.to_owned());
+    on_test_writer(gateway, move |inbox| {
+        inbox
+            .admit(grapt_inbox::AdmitRequest {
+                event_id: &admitted,
+                session: &session,
+                input: &input,
+                text: &text,
+                delivery: grapt_types::DeliveryMode::Queue,
+                resume: true,
+                created_ms: 1234,
+            })
+            .map_err(|error| error.to_string())?;
+        let result = inbox
+            .promote_next(
+                &session,
+                grapt_inbox::PromoteScope::InputAtIdle,
+                &mut || promoted.clone(),
+                1234,
+            )
+            .map_err(|error| error.to_string())?;
+        if result.is_none() {
+            return Err("fixture input was not promoted".to_owned());
+        }
+        Ok(())
+    })?
 }
 
 #[cfg(test)]
@@ -53,13 +65,25 @@ impl grapt_types::ClockAuthority for TestClock {
 }
 
 #[cfg(test)]
-#[derive(Debug)]
-pub(in crate::dogfood) struct TestContinuationScratch(std::path::PathBuf);
+pub(in crate::dogfood) struct TestContinuationScratch {
+    root: std::path::PathBuf,
+    _gateway: crate::dogfood::test_gateway::TestGateway,
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for TestContinuationScratch {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("TestContinuationScratch")
+            .field(&self.root)
+            .finish()
+    }
+}
 
 #[cfg(test)]
 impl Drop for TestContinuationScratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -110,7 +134,6 @@ impl DurableContinuation {
         ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-        let scratch = TestContinuationScratch(root.clone());
         let session = "ses_d2a_plan"
             .parse::<SessionId>()
             .map_err(|error| error.to_string())?;
@@ -121,9 +144,8 @@ impl DurableContinuation {
         store
             .elect_writer(&AggregateId::Session(session.clone()))
             .map_err(|error| error.to_string())?;
-        let inbox = Arc::new(Mutex::new(
-            Inbox::new(store).map_err(|error| error.to_string())?,
-        ));
+        let fixture = crate::dogfood::test_gateway::TestGateway::start(store)?;
+        let gateway = fixture.gateway();
         let artifacts = Arc::new(
             FilesystemArtifactStore::open(
                 root.join("artifacts"),
@@ -136,12 +158,13 @@ impl DurableContinuation {
             let earlier = format!("msg_d2a_earlier{ordinal}")
                 .parse::<MessageId>()
                 .map_err(|error| error.to_string())?;
-            promote_test_input(&inbox, &session, &earlier, text)?;
+            promote_test_input(&gateway, &session, &earlier, text)?;
         }
-        promote_test_input(&inbox, &session, &input, prompt)?;
-        Ok((
-            Self::from_test_inbox(inbox, artifacts, session, input),
-            scratch,
-        ))
+        promote_test_input(&gateway, &session, &input, prompt)?;
+        let scratch = TestContinuationScratch {
+            root,
+            _gateway: fixture,
+        };
+        Ok((Self::new(gateway, artifacts, session, input), scratch))
     }
 }

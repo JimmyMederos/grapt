@@ -9,23 +9,23 @@ use super::*;
 #[path = "provisional_snapshot_tests.rs"]
 mod provisional_snapshot;
 
-fn sink(root: &Path, hub: Arc<DogfoodEventHub>) -> Result<LiveSink, String> {
-    let inbox =
-        Inbox::new(grapt_store::EventStore::open_in_memory().map_err(|error| error.to_string())?)
-            .map_err(|error| error.to_string())?;
+/// A sink over a live fixture gateway; keep the gateway for the sink's life.
+fn sink(
+    root: &Path,
+    hub: Arc<DogfoodEventHub>,
+) -> Result<(LiveSink, crate::dogfood::test_gateway::TestGateway), String> {
+    let gateway = crate::dogfood::test_gateway::TestGateway::start(
+        grapt_store::EventStore::open_in_memory().map_err(|error| error.to_string())?,
+    )?;
     let ids = Arc::new(OsRandomIds::seed().map_err(|error| error.to_string())?);
     let clock = Arc::new(SystemClock);
     let session: SessionId = "ses_latch_witness"
         .parse()
         .map_err(|_| "session id refused".to_owned())?;
-    Ok(LiveSink {
+    let sink = LiveSink {
         artifacts: Arc::new(open_artifacts(root).map_err(|error| error.to_string())?),
         tools: BTreeMap::new(),
-        access: InboxAccess::new(
-            InboxGateway::shared(Arc::new(Mutex::new(inbox))),
-            Arc::clone(&clock),
-            Arc::clone(&ids),
-        ),
+        access: InboxAccess::new(gateway.gateway(), Arc::clone(&clock), Arc::clone(&ids)),
         hub,
         ids,
         clock,
@@ -43,7 +43,8 @@ fn sink(root: &Path, hub: Arc<DogfoodEventHub>) -> Result<LiveSink, String> {
         agent: WireId::parse("agt_latch_witness".to_owned()).ok_or("agent refused")?,
         model: super::super::decode(serde_json::json!({"providerID":"openai","id":"gpt-live"}))?,
         message: None,
-    })
+    };
+    Ok((sink, gateway))
 }
 
 /// Whether this subscriber was invalidated: an invalidated host queue
@@ -57,7 +58,7 @@ fn a_refused_block_invalidates_subscribers_once_not_per_delta() -> Result<(), St
     let root = std::env::temp_dir().join(format!("grapt-latch-{}", std::process::id()));
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
     let hub = super::super::event_hub()?;
-    let mut sink = sink(&root, Arc::clone(&hub))?;
+    let (mut sink, _gateway) = sink(&root, Arc::clone(&hub))?;
     let first = hub.subscribe_host().map_err(|error| error.to_string())?;
     // No opened block: the delta is refused, as every delta was when the
     // Step opening disagreed.
@@ -92,7 +93,7 @@ fn sequential_refused_blocks_never_grow_the_latch_past_one_per_kind() -> Result<
     let root = std::env::temp_dir().join(format!("grapt-latch-bound-{}", std::process::id()));
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
     let hub = super::super::event_hub()?;
-    let mut sink = sink(&root, hub)?;
+    let (mut sink, _gateway) = sink(&root, hub)?;
     for block in 0..100 {
         sink.latched_delta(block, ContentKind::Text, "token ");
         sink.latched_delta(1_000 + block, ContentKind::Reasoning, "thinking ");
@@ -112,7 +113,7 @@ fn a_bound_refusal_drains_queued_frames_before_ending_the_stream() -> Result<(),
     let root = std::env::temp_dir().join(format!("grapt-drain-{}", std::process::id()));
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
     let hub = super::super::event_hub()?;
-    let sink = sink(&root, Arc::clone(&hub))?;
+    let (sink, _gateway) = sink(&root, Arc::clone(&hub))?;
 
     let unread = hub.subscribe_host().map_err(|error| error.to_string())?;
     sink.publication_refusal(ExecutionRefusal::Run(format!(
@@ -199,7 +200,7 @@ fn an_at_bound_block_ends_with_an_elided_frame_and_the_stream_lives() -> Result<
         .flat_map(|case| texts.iter().map(move |text| (case.clone(), text.clone())))
     {
         let hub = super::super::event_hub()?;
-        let mut sink = sink(&root, Arc::clone(&hub))?;
+        let (mut sink, _gateway) = sink(&root, Arc::clone(&hub))?;
         let subscriber = hub.subscribe_host().map_err(|error| error.to_string())?;
         let message: MessageId = "msg_elision_witness"
             .parse()
@@ -287,7 +288,7 @@ fn a_ceiling_sized_delta_of_worst_case_text_fits_one_live_event() -> Result<(), 
     let root = std::env::temp_dir().join(format!("grapt-coalesce-{}", std::process::id()));
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
     let hub = super::super::event_hub()?;
-    let mut sink = sink(&root, Arc::clone(&hub))?;
+    let (mut sink, _gateway) = sink(&root, Arc::clone(&hub))?;
     let subscriber = hub.subscribe_host().map_err(|error| error.to_string())?;
     let message: MessageId = "msg_coalesce_witness"
         .parse()
@@ -346,7 +347,7 @@ async fn a_hosted_tool_publishes_its_committed_v2_opening_and_terminal(
     std::fs::create_dir(&path)?;
     let profile = Profile(path);
     let hub = super::super::event_hub()?;
-    let sink = sink(&profile.0, hub.clone())?;
+    let (sink, _gateway) = sink(&profile.0, hub.clone())?;
     let publication = sink.publication.clone();
     let session = sink.session.clone();
     let subscriber = hub.subscribe_host()?;
@@ -433,7 +434,7 @@ fn a_retried_attempt_rewinds_its_public_ordinals_and_invalidates_once_seen() -> 
     let attempt = PhysicalAttemptId::new("pat_retry_witness").ok_or("attempt refused")?;
     for published in [true, false] {
         let hub = super::super::event_hub()?;
-        let mut sink = sink(&root, Arc::clone(&hub))?;
+        let (mut sink, _gateway) = sink(&root, Arc::clone(&hub))?;
         let subscriber = hub.subscribe_host().map_err(|error| error.to_string())?;
         // One finished text before this attempt: its ordinal stays taken.
         sink.text_ordinal = 1;
@@ -492,7 +493,7 @@ fn held_reasoning_ends_on_its_deferred_capture_or_drops_with_its_attempt() -> Re
     let attempt = PhysicalAttemptId::new("pat_held_witness").ok_or("attempt refused")?;
     for discard in [false, true] {
         let hub = super::super::event_hub()?;
-        let mut sink = sink(&root, Arc::clone(&hub))?;
+        let (mut sink, _gateway) = sink(&root, Arc::clone(&hub))?;
         let subscriber = hub.subscribe_host().map_err(|error| error.to_string())?;
         sink.message = Some(message.clone());
         sink.attempt = Some(attempt.clone());

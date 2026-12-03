@@ -49,9 +49,6 @@ async fn a_quiet_long_poll_deadline_renews_the_same_subscription() -> TestResult
         2,
         "quiet renewal must probe once without amplifying snapshot reads"
     );
-    assert!(application
-        .lock_inbox()
-        .pending_inputs(&session)?
-        .is_empty());
+    assert!(pending_inputs(&application, &session)?.is_empty());
     Ok(())
 }

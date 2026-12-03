@@ -129,7 +129,7 @@ impl LiveExecutor {
         let LiveDependencies {
             catalog,
             wake_slots,
-            inbox,
+            gateway,
             ids,
             clock,
             hub,
@@ -153,12 +153,10 @@ impl LiveExecutor {
         if !ephemeral {
             crate::dogfood::session_capability_store::seed_rebind(
                 &continuity,
-                &inbox,
+                &gateway,
                 &session_capabilities,
             );
         }
-        // One gateway for the executor, so every route shares its read bound.
-        let gateway = InboxGateway::shared(Arc::clone(&inbox));
         if ephemeral {
             Self::require_memory_inbox(&gateway).map_err(ExecutionRefusal::Compose)?;
         }
@@ -243,7 +241,6 @@ impl LiveExecutor {
             service_root: service_root.to_path_buf(),
             providers,
             access: InboxAccess::new(gateway.clone(), Arc::clone(&clock), Arc::clone(&ids)),
-            shared_inbox: inbox,
             ids: Arc::clone(&ids),
             clock: Arc::clone(&clock),
             runtime_clock,

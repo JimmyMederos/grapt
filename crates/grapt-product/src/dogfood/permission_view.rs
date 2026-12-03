@@ -59,16 +59,16 @@ impl Drop for ReaderLease<'_> {
 }
 
 impl PermissionView {
-    pub(super) fn attach(application_inbox: &Arc<Mutex<grapt_inbox::Inbox>>) -> Arc<Self> {
+    pub(super) fn attach(gateway: &grapt_inbox::InboxGateway) -> Result<Arc<Self>, String> {
         let view = Arc::new(Self::default());
-        let mut inbox = match application_inbox.lock() {
-            Ok(inbox) => inbox,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        inbox
-            .store_mut()
-            .install_read_projection(Arc::new(ViewProjection(Arc::clone(&view))));
-        view
+        let projection = Arc::new(ViewProjection(Arc::clone(&view)));
+        super::read_projection::blocking(|| {
+            gateway.exclusive_blocking(move |inbox| {
+                inbox.store_mut().install_read_projection(projection);
+            })
+        })
+        .map_err(|error| format!("permission view could not attach: {error}"))?;
+        Ok(view)
     }
 
     /// The lease and Arc never escape this synchronous operation, including

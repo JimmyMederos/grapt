@@ -1,6 +1,6 @@
 //! Endpoint selection uses the same verified Session file as MCP discovery.
 use super::*;
-use crate::dogfood::native_mail::tests::{context_at, http::serve};
+use crate::dogfood::native_mail::tests::{context_at, http::serve, on_writer};
 use grapt_instruction::InstructionService;
 use grapt_session::config_binding::{self, ConfigBinding};
 use grapt_types::{DeterministicAuthorities, IdAuthority, IdToken, InstructionKey, StepNumber};
@@ -71,22 +71,21 @@ impl Drop for Root {
     }
 }
 fn bind(context: &crate::dogfood::native_mail::NativeMailContext, path: &Path) -> TestResult {
-    let authorities = DeterministicAuthorities::new(&*context.clock, &*context.ids);
-    config_binding::bind(
-        context
-            .test_inbox()?
-            .lock()
-            .map_err(|_| "inbox")?
-            .store_mut(),
-        &authorities,
-        &context.session,
-        ConfigBinding {
-            path: path.to_str().ok_or("path")?.to_owned(),
-            project: grapt_types::remote_mail::SourceProjectId::try_new("secode")?,
-            agent: grapt_types::remote_mail::SourcePrincipalId::try_new("coder")?,
-        },
-    )?;
-    Ok(())
+    let binding = ConfigBinding {
+        path: path.to_str().ok_or("path")?.to_owned(),
+        project: grapt_types::remote_mail::SourceProjectId::try_new("secode")?,
+        agent: grapt_types::remote_mail::SourcePrincipalId::try_new("coder")?,
+    };
+    let (clock, ids, session) = (
+        context.clock.clone(),
+        context.ids.clone(),
+        context.session.clone(),
+    );
+    on_writer(context.test_gateway(), move |inbox| {
+        let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+        config_binding::bind(inbox.store_mut(), &authorities, &session, binding)?;
+        Ok(())
+    })
 }
 async fn roundtrip(
     context: &mut crate::dogfood::native_mail::NativeMailContext,
@@ -158,23 +157,26 @@ async fn bound_endpoint_wins_and_retained_context_uses_the_rebound_file() -> Tes
     roundtrip(&mut context, second).await?;
 
     let other_session = {
-        let authorities = DeterministicAuthorities::new(&*context.clock, &*context.ids);
-        let mut inbox = context.test_inbox()?.lock().map_err(|_| "inbox")?;
+        let (clock, ids) = (context.clock.clone(), context.ids.clone());
         let seed = grapt_session::SessionSeed::new(
             grapt_types::ProjectId::new("prj_other").ok_or("project")?,
             context.location.directory(),
             "other Session",
         )?;
-        let other_session =
-            grapt_session::create_session(inbox.store_mut(), &authorities, &seed, &mut [])?.session;
-        InstructionService::put_entry(
-            inbox.store_mut(),
-            &other_session,
-            &InstructionKey::new("stateengine-identity").ok_or("identity")?,
-            r#"{"scope":"project","project_id":"secode","agent_id":"other"}"#,
-            1,
-        )?;
-        other_session
+        on_writer(context.test_gateway(), move |inbox| {
+            let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+            let other_session =
+                grapt_session::create_session(inbox.store_mut(), &authorities, &seed, &mut [])?
+                    .session;
+            InstructionService::put_entry(
+                inbox.store_mut(),
+                &other_session,
+                &InstructionKey::new("stateengine-identity").ok_or("identity")?,
+                r#"{"scope":"project","project_id":"secode","agent_id":"other"}"#,
+                1,
+            )?;
+            Ok(other_session)
+        })?
     };
     assert_eq!(
         read(

@@ -1,6 +1,9 @@
 //! Delayed HTTP work belongs to its session across service-driver selections.
 use super::*;
-use crate::dogfood::native_mail::tests::http::{row, FramingSlots};
+use crate::dogfood::native_mail::tests::{
+    http::{row, FramingSlots},
+    on_writer,
+};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -18,40 +21,38 @@ fn second_context(
     first: &NativeMailContext,
     raw: &str,
 ) -> Result<NativeMailContext, Box<dyn std::error::Error>> {
-    let authorities = grapt_types::DeterministicAuthorities::new(&Clock, &SecondIds);
     let seed = grapt_session::SessionSeed::new(
         grapt_types::ProjectId::new("prj_native_fixture").ok_or("project")?,
         "/fixture",
         "second native session",
     )?;
-    let session = {
-        let mut inbox = first.test_inbox()?.lock().map_err(|_| "inbox")?;
+    let raw = raw.to_owned();
+    let session = on_writer(first.test_gateway(), move |inbox| {
+        let authorities = grapt_types::DeterministicAuthorities::new(&Clock, &SecondIds);
         let session =
             grapt_session::create_session(inbox.store_mut(), &authorities, &seed, &mut [])?.session;
         InstructionService::put_entry(
             inbox.store_mut(),
             &session,
             &InstructionKey::new("stateengine-identity").ok_or("key")?,
-            raw,
+            &raw,
             1,
         )?;
-        session
-    };
+        Ok(session)
+    })?;
     first
         .custody
         .lock()
         .map_err(|_| "capability")?
         .put(session.clone(), "fixture-secret")?;
-    let inbox = first.test_inbox()?.clone();
     Ok(NativeMailContext::new(
         session,
-        grapt_inbox::InboxGateway::shared(inbox.clone()),
+        first.test_gateway().clone(),
         first.custody.clone(),
         Arc::new(SecondIds),
         Arc::new(Clock),
     )
-    .map_err(|e| e.to_string())?
-    .with_test_inbox(inbox))
+    .map_err(|e| e.to_string())?)
 }
 
 async fn reply(socket: &mut TcpStream, value: Value) -> TestResult {
@@ -403,13 +404,14 @@ async fn delayed_pair(
                     .map_err(|error| error.to_string())?
                     .ok_or("scope")?
                     .scope;
-                let inbox = held.test_inbox()?.lock().map_err(|_| "inbox")?;
-                let page = inbox.store().read_remote_mailbox(
-                    &scope,
-                    grapt_types::MailboxCursor::START,
-                    64,
-                    1048576,
-                )?;
+                let page = on_writer(held.test_gateway(), move |inbox| {
+                    Ok(inbox.store().read_remote_mailbox(
+                        &scope,
+                        grapt_types::MailboxCursor::START,
+                        64,
+                        1048576,
+                    )?)
+                })?;
                 assert_eq!(
                     page.records.len(),
                     usize::from(delayed_operation == "acknowledge_delivery")
@@ -586,13 +588,14 @@ async fn delayed_pair(
             .map_err(|e| e.to_string())?
             .ok_or("scope")?
             .scope;
-        let inbox = context.test_inbox()?.lock().map_err(|_| "inbox")?;
-        let page = inbox.store().read_remote_mailbox(
-            &scope,
-            grapt_types::MailboxCursor::START,
-            64,
-            1048576,
-        )?;
+        let page = on_writer(context.test_gateway(), move |inbox| {
+            Ok(inbox.store().read_remote_mailbox(
+                &scope,
+                grapt_types::MailboxCursor::START,
+                64,
+                1048576,
+            )?)
+        })?;
         assert_eq!(
             page.records.len(),
             usize::from(!(shutdown && delayed_operation == "fetch_snapshot_page")),

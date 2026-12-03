@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use grapt_api::DogfoodEventHub;
-use grapt_inbox::{Inbox, InboxGateway};
+use grapt_inbox::{InboxGateway, InboxGatewayOwner};
 use grapt_permission::{PermissionHttpState, ToolPermissionAuthority};
 use grapt_platform::{CredentialAuthority, ProviderTargetAuthority};
 use grapt_store::{OsRandomIds, SystemClock};
@@ -37,7 +37,7 @@ pub(crate) enum Mode {
     reason = "the application owns the seeded production identity adapter"
 )]
 struct InitializedProductionInbox {
-    inbox: Arc<Mutex<Inbox>>,
+    owner: Arc<InboxGatewayOwner>,
     gateway: InboxGateway,
     readers: Option<grapt_store::read_pool::ReadPool>,
     ids: Arc<OsRandomIds>,
@@ -62,7 +62,6 @@ impl InitializedProductionInbox {
     ) -> Result<Arc<mcp::McpRegistry>, ServerRefusal> {
         mcp::registry_with_forms(
             directory,
-            Arc::clone(&self.inbox),
             self.gateway.clone(),
             Arc::clone(&self.ids),
             Arc::clone(&self.clock),
@@ -109,15 +108,14 @@ fn initialize_production_inbox(
         Arc::new(OsRandomIds::seed().map_err(|error| ServerRefusal::Compose(error.to_string()))?);
     let clock = Arc::new(SystemClock);
     recover_at_startup(service_root, &mut store, &ids, &clock)?;
-    let inbox = Inbox::new(store).map_err(|error| ServerRefusal::Compose(error.to_string()))?;
-    let readers = inbox
-        .store()
+    let readers = store
         .read_pool()
         .map_err(|error| ServerRefusal::Compose(error.to_string()))?;
-    let inbox = Arc::new(Mutex::new(inbox));
-    let gateway = InboxGateway::shared(Arc::clone(&inbox));
+    let owner = InboxGatewayOwner::start(store, grapt_store::gateway::GatewayConfig::default())
+        .map_err(|error| ServerRefusal::Compose(error.to_string()))?;
+    let gateway = owner.handle();
     Ok(InitializedProductionInbox {
-        inbox,
+        owner: Arc::new(owner),
         gateway,
         readers,
         ids,
@@ -126,7 +124,7 @@ fn initialize_production_inbox(
 }
 
 fn build_native_mail_owners(
-    inbox: &Arc<Mutex<Inbox>>,
+    gateway: &InboxGateway,
     session_capabilities: &Arc<Mutex<session_capabilities::SessionCapabilities>>,
     ids: &Arc<OsRandomIds>,
     clock: &Arc<SystemClock>,
@@ -136,7 +134,7 @@ fn build_native_mail_owners(
 ) -> Arc<native_mail::custody::NativeMailOwners> {
     if external_host {
         native_mail::custody::NativeMailOwners::with_external_host(
-            inbox.clone(),
+            gateway.clone(),
             session_capabilities.clone(),
             ids.clone(),
             clock.clone(),
@@ -146,7 +144,7 @@ fn build_native_mail_owners(
         )
     } else {
         native_mail::custody::NativeMailOwners::new(
-            inbox.clone(),
+            gateway.clone(),
             session_capabilities.clone(),
             ids.clone(),
             clock.clone(),
@@ -177,7 +175,8 @@ pub(crate) fn open(
     let mcp = initialized.mcp_registry((!ephemeral).then_some(service_root), &hub)?;
     let sandbox_worktree_notices = initialized.sandbox_worktree_notices(&hub);
     let InitializedProductionInbox {
-        inbox,
+        owner,
+        gateway,
         readers,
         ids,
         clock,
@@ -191,7 +190,7 @@ pub(crate) fn open(
         session_capabilities::SessionCapabilities::default(),
     ));
     let native_mail = build_native_mail_owners(
-        &inbox,
+        &gateway,
         &session_capabilities,
         &ids,
         &clock,
@@ -207,11 +206,11 @@ pub(crate) fn open(
         LiveDependencies {
             catalog: Arc::clone(&catalog),
             wake_slots: Arc::clone(&wake_slots),
-            inbox: Arc::clone(&inbox),
+            gateway: gateway.clone(),
             ids: Arc::clone(&ids),
             clock: Arc::clone(&clock),
             hub: Arc::clone(&hub),
-            status: session_status::SessionStatusEmitter::journaled(&ids, &clock, &hub, &inbox),
+            status: session_status::SessionStatusEmitter::journaled(&ids, &clock, &hub, &gateway),
             permissions: Arc::clone(&permissions),
             tool_permissions: Arc::clone(&tool_permissions),
             mcp: Arc::clone(&mcp),
@@ -227,9 +226,7 @@ pub(crate) fn open(
         limits,
     )?;
     let (prompt_mailbox, mut driver) = prompt_driver::PromptMailbox::new();
-    let runtime_generation =
-        subagent::adopt_runtime(&inbox, clock.now().as_millis()).map_err(ServerRefusal::Compose)?;
-    let permission_view = permission_view::PermissionView::attach(&inbox);
+    let (runtime_generation, permission_view) = claim_store(&gateway, &clock)?;
     let session_ends = executor.session_ends();
     let application = Arc::new(ServerApplication {
         readers,
@@ -243,7 +240,8 @@ pub(crate) fn open(
         agent_activity: tokio::sync::watch::channel(()).0,
         writer_observations: super::writer_observation::WriterObservations::new(),
         hub,
-        inbox,
+        _gateway_owner: owner,
+        gateway,
         sandbox_worktree_notices,
         ids,
         clock,
@@ -269,6 +267,24 @@ pub(crate) fn open(
         ephemeral,
     );
     Ok((application, driver))
+}
+
+/// Claim the store for this process on its writer: a new subagent runtime
+/// generation, and the permission view's read projection.
+fn claim_store(
+    gateway: &InboxGateway,
+    clock: &SystemClock,
+) -> Result<
+    (
+        grapt_types::RuntimeGeneration,
+        Arc<permission_view::PermissionView>,
+    ),
+    ServerRefusal,
+> {
+    let generation = subagent::adopt_runtime(gateway, clock.now().as_millis())
+        .map_err(ServerRefusal::Compose)?;
+    let view = permission_view::PermissionView::attach(gateway).map_err(ServerRefusal::Compose)?;
+    Ok((generation, view))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -307,7 +323,7 @@ fn attach_live_hooks(
     ephemeral: bool,
 ) {
     driver.attach_mcp(application.mcp.clone());
-    driver.attach_scan_indexes(application.inbox.clone());
+    driver.attach_scan_indexes(application.inbox_gateway());
     // A `Weak`, so the application is not kept alive by the executor it
     // owns. `set` cannot fail here — this is the only writer — and a seam
     // that were somehow left empty refuses the child loudly rather than

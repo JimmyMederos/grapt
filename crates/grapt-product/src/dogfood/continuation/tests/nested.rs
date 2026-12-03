@@ -7,7 +7,7 @@ async fn final_files_follow_call_order_and_require_sensitive_complete_artifacts(
     for sensitivity in [Sensitivity::SecretBearing, Sensitivity::Ordinary] {
         let fixture = Fixture::new("final-files")?;
         let mut owner = DurableAttemptOwner::elect_owned(
-            grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+            fixture.inbox()?.clone(),
             open_artifacts(&fixture.artifact_root)?,
             Arc::new(FixedClock),
             Arc::new(CountingIds::default()),
@@ -82,41 +82,39 @@ async fn final_files_follow_call_order_and_require_sensitive_complete_artifacts(
                 .await
                 .map_err(|error| error.to_string())?;
         }
-        let inbox = lock(fixture.inbox()?);
-        let collected = files::collect(
-            inbox.store(),
-            fixture.artifacts()?,
-            &fixture.session,
-            &parent,
-        );
-        if sensitivity == Sensitivity::Ordinary {
-            assert!(collected.is_err());
-            continue;
-        }
-        let files = collected?;
-        assert_eq!(files.len(), 2);
-        for (file, reference) in files.iter().zip(&references) {
-            assert_eq!(&file.reference, reference);
-            let content = files::content(file, fixture.artifacts()?)?;
-            assert!(content.starts_with("{\"type\":\"file\""));
-            assert!(!content.contains("hidden"));
-        }
-        let missing = files::FinalFile {
-            reference: grapt_types::ArtifactRef::new(
-                grapt_types::ArtifactId::new("art_missing").ok_or("missing id")?,
-                references[0].length(),
-                references[0].digest().clone(),
-            ),
-            mime: "image/png".to_owned(),
-        };
-        assert!(files::content(&missing, fixture.artifacts()?).is_err());
-        assert!(files::collect(
-            inbox.store(),
-            fixture.artifacts()?,
-            &fixture.session,
-            &ToolCallId::new("other-parent").ok_or("other")?
-        )?
-        .is_empty());
+        let (artifacts, session) = (Arc::clone(fixture.artifacts()?), fixture.session.clone());
+        fixture.on_writer(move |inbox| -> Result<(), String> {
+            let collected = files::collect(inbox.store(), &artifacts, &session, &parent);
+            if sensitivity == Sensitivity::Ordinary {
+                assert!(collected.is_err());
+                return Ok(());
+            }
+            let files = collected?;
+            assert_eq!(files.len(), 2);
+            for (file, reference) in files.iter().zip(&references) {
+                assert_eq!(&file.reference, reference);
+                let content = files::content(file, &artifacts)?;
+                assert!(content.starts_with("{\"type\":\"file\""));
+                assert!(!content.contains("hidden"));
+            }
+            let missing = files::FinalFile {
+                reference: grapt_types::ArtifactRef::new(
+                    grapt_types::ArtifactId::new("art_missing").ok_or("missing id")?,
+                    references[0].length(),
+                    references[0].digest().clone(),
+                ),
+                mime: "image/png".to_owned(),
+            };
+            assert!(files::content(&missing, &artifacts).is_err());
+            assert!(files::collect(
+                inbox.store(),
+                &artifacts,
+                &session,
+                &ToolCallId::new("other-parent").ok_or("other")?
+            )?
+            .is_empty());
+            Ok(())
+        })??;
     }
     Ok(())
 }
@@ -132,7 +130,7 @@ async fn missing_nested_results_quarantine_continuation_but_unknown_ones_admit_i
             "nested-recorded"
         })?;
         let mut owner = DurableAttemptOwner::elect_owned(
-            grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+            fixture.inbox()?.clone(),
             open_artifacts(&fixture.artifact_root)?,
             Arc::new(FixedClock),
             Arc::new(CountingIds::default()),
@@ -163,22 +161,21 @@ async fn missing_nested_results_quarantine_continuation_but_unknown_ones_admit_i
             .await
             .map_err(|error| error.to_string())?;
         {
-            let inbox = lock(fixture.inbox()?);
-            assert!(require_resolved_effects(inbox.store(), &fixture.session).is_err());
-            let progress = progress::snapshot(inbox.store(), &fixture.session, &parent, true)?
-                .ok_or("committed child progress absent")?;
-            assert_eq!(
-                progress.calls()[0].status(),
-                grapt_api::u3a::ToolProgressStatus::Running
-            );
-            assert!(stored_outputs(
-                inbox.store(),
-                &fixture.session,
-                fixture.artifacts()?,
-                None,
-                None,
-            )?
-            .is_empty());
+            let (artifacts, session) = (Arc::clone(fixture.artifacts()?), fixture.session.clone());
+            let parent = parent.clone();
+            fixture.on_writer(move |inbox| -> Result<(), String> {
+                assert!(require_resolved_effects(inbox.store(), &session).is_err());
+                let progress = progress::snapshot(inbox.store(), &session, &parent, true)?
+                    .ok_or("committed child progress absent")?;
+                assert_eq!(
+                    progress.calls()[0].status(),
+                    grapt_api::u3a::ToolProgressStatus::Running
+                );
+                assert!(
+                    stored_outputs(inbox.store(), &session, &artifacts, None, None,)?.is_empty()
+                );
+                Ok(())
+            })??;
         }
         owner
             .commit(DurableFact::ToolTerminal {
@@ -195,17 +192,20 @@ async fn missing_nested_results_quarantine_continuation_but_unknown_ones_admit_i
             .await
             .map_err(|error| error.to_string())?;
         {
-            let inbox = lock(fixture.inbox()?);
-            let progress = progress::snapshot(inbox.store(), &fixture.session, &parent, true)?
-                .ok_or("committed terminal progress absent")?;
-            assert_eq!(
-                progress.calls()[0].status(),
-                if unknown {
-                    grapt_api::u3a::ToolProgressStatus::Error
-                } else {
-                    grapt_api::u3a::ToolProgressStatus::Completed
-                }
-            );
+            let (session, parent) = (fixture.session.clone(), parent.clone());
+            fixture.on_writer(move |inbox| -> Result<(), String> {
+                let progress = progress::snapshot(inbox.store(), &session, &parent, true)?
+                    .ok_or("committed terminal progress absent")?;
+                assert_eq!(
+                    progress.calls()[0].status(),
+                    if unknown {
+                        grapt_api::u3a::ToolProgressStatus::Error
+                    } else {
+                        grapt_api::u3a::ToolProgressStatus::Completed
+                    }
+                );
+                Ok(())
+            })??;
         }
         owner
             .commit(DurableFact::ToolTerminal {
@@ -215,36 +215,33 @@ async fn missing_nested_results_quarantine_continuation_but_unknown_ones_admit_i
             .await
             .map_err(|error| error.to_string())?;
         drop(owner);
-        let inbox = lock(fixture.inbox()?);
-        assert!(progress::snapshot(inbox.store(), &fixture.session, &parent, true)?.is_none());
-        assert!(progress::snapshot(inbox.store(), &fixture.session, &parent, false)?.is_some());
-        // Both now carry a terminal; an unknown one is warned, not quarantined.
-        require_resolved_effects(inbox.store(), &fixture.session)?;
-        let notices = super::super::unknown_effects::notices(
-            inbox.store(),
-            &fixture.session,
-            u64::MAX,
-            &std::collections::BTreeSet::new(),
-        )?;
-        assert_eq!(notices.len(), usize::from(unknown));
-        if let Some((_, CodexInputItem::Message(message))) = notices.first() {
-            assert!(message
-                .content
-                .starts_with("[Harness notice: Tool effect (call quarantine-child, run inside execute-parent) ended with an unknown effect."));
-        }
-        let outputs = stored_outputs(
-            inbox.store(),
-            &fixture.session,
-            fixture.artifacts()?,
-            None,
-            None,
-        )?;
-        assert_eq!(outputs[0].call, parent);
-        assert_eq!(
-            outputs.len(),
-            1,
-            "only the settled parent reaches model history"
-        );
+        let (artifacts, session) = (Arc::clone(fixture.artifacts()?), fixture.session.clone());
+        fixture.on_writer(move |inbox| -> Result<(), String> {
+            assert!(progress::snapshot(inbox.store(), &session, &parent, true)?.is_none());
+            assert!(progress::snapshot(inbox.store(), &session, &parent, false)?.is_some());
+            // Both now carry a terminal; an unknown one is warned, not quarantined.
+            require_resolved_effects(inbox.store(), &session)?;
+            let notices = super::super::unknown_effects::notices(
+                inbox.store(),
+                &session,
+                u64::MAX,
+                &std::collections::BTreeSet::new(),
+            )?;
+            assert_eq!(notices.len(), usize::from(unknown));
+            if let Some((_, CodexInputItem::Message(message))) = notices.first() {
+                assert!(message
+                    .content
+                    .starts_with("[Harness notice: Tool effect (call quarantine-child, run inside execute-parent) ended with an unknown effect."));
+            }
+            let outputs = stored_outputs(inbox.store(), &session, &artifacts, None, None)?;
+            assert_eq!(outputs[0].call, parent);
+            assert_eq!(
+                outputs.len(),
+                1,
+                "only the settled parent reaches model history"
+            );
+            Ok(())
+        })??;
     }
     Ok(())
 }
@@ -258,7 +255,7 @@ async fn nested_binary_result_never_enters_model_text_fetch() -> Result<(), Stri
             "direct-binary"
         })?;
         let mut owner = DurableAttemptOwner::elect_owned(
-            grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+            fixture.inbox()?.clone(),
             open_artifacts(&fixture.artifact_root)?,
             Arc::new(FixedClock),
             Arc::new(CountingIds::default()),
@@ -313,14 +310,10 @@ async fn nested_binary_result_never_enters_model_text_fetch() -> Result<(), Stri
             })
             .await
             .map_err(|error| error.to_string())?;
-        let inbox = lock(fixture.inbox()?);
-        let result = stored_outputs(
-            inbox.store(),
-            &fixture.session,
-            fixture.artifacts()?,
-            None,
-            None,
-        );
+        let (artifacts, session) = (Arc::clone(fixture.artifacts()?), fixture.session.clone());
+        let result = fixture.on_writer(move |inbox| {
+            stored_outputs(inbox.store(), &session, &artifacts, None, None)
+        })?;
         if is_nested {
             assert!(result?.is_empty());
         } else {
@@ -346,7 +339,7 @@ async fn nested_binary_result_never_enters_model_text_fetch() -> Result<(), Stri
 async fn shown_unknown_effects_never_crowd_out_an_older_unshown_notice() -> Result<(), String> {
     let fixture = Fixture::new("nested-unknown-bound")?;
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds::default()),
@@ -389,51 +382,51 @@ async fn shown_unknown_effects_never_crowd_out_an_older_unshown_notice() -> Resu
             .map_err(|error| error.to_string())?;
     }
     drop(owner);
-    let inbox = lock(fixture.inbox()?);
-    let mut statement = inbox
-        .store()
-        .connection()
-        .prepare(
-            "SELECT seq FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
+    let session = fixture.session.clone();
+    fixture.on_writer(move |inbox| -> Result<(), String> {
+        let mut statement = inbox
+            .store()
+            .connection()
+            .prepare(
+                "SELECT seq FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
              AND type = 'session.tool.terminal.1' ORDER BY seq",
-        )
-        .map_err(|error| error.to_string())?;
-    let seqs = statement
-        .query_map([fixture.session.as_str()], |row| row.get::<_, i64>(0))
-        .map_err(|error| error.to_string())?
-        .map(|seq| {
-            seq.map_err(|error| error.to_string())
-                .and_then(|seq| u64::try_from(seq).map_err(|error| error.to_string()))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(seqs.len(), 18);
-    let texts = |shown: &[u64]| -> Result<Vec<String>, String> {
-        let shown = shown.iter().copied().collect();
-        Ok(super::super::unknown_effects::notices(
-            inbox.store(),
-            &fixture.session,
-            u64::MAX,
-            &shown,
-        )?
-        .into_iter()
-        .filter_map(|(_, item)| match item {
-            CodexInputItem::Message(message) => Some(message.content),
-            _ => None,
-        })
-        .collect())
-    };
-    let marker = "Earlier unknown effects exist and are not listed.";
-    // The newest 16 are shown; the two oldest still warn, with no marker.
-    let notices = texts(&seqs[2..])?;
-    assert_eq!(notices.len(), 2, "{notices:?}");
-    assert!(notices[0].contains("call bound-child-1,"), "{notices:?}");
-    assert!(notices[1].contains("call bound-child-0,"), "{notices:?}");
-    assert!(!notices.iter().any(|notice| notice.contains(marker)));
-    // Nothing shown: the 16 newest warn, and the oldest listed says more exist.
-    let notices = texts(&[])?;
-    assert_eq!(notices.len(), 16, "{notices:?}");
-    assert!(notices[15].contains("call bound-child-2,") && notices[15].contains(marker));
-    assert!(!notices[..15].iter().any(|notice| notice.contains(marker)));
+            )
+            .map_err(|error| error.to_string())?;
+        let seqs = statement
+            .query_map([session.as_str()], |row| row.get::<_, i64>(0))
+            .map_err(|error| error.to_string())?
+            .map(|seq| {
+                seq.map_err(|error| error.to_string())
+                    .and_then(|seq| u64::try_from(seq).map_err(|error| error.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(seqs.len(), 18);
+        let texts = |shown: &[u64]| -> Result<Vec<String>, String> {
+            let shown = shown.iter().copied().collect();
+            Ok(
+                super::super::unknown_effects::notices(inbox.store(), &session, u64::MAX, &shown)?
+                    .into_iter()
+                    .filter_map(|(_, item)| match item {
+                        CodexInputItem::Message(message) => Some(message.content),
+                        _ => None,
+                    })
+                    .collect(),
+            )
+        };
+        let marker = "Earlier unknown effects exist and are not listed.";
+        // The newest 16 are shown; the two oldest still warn, with no marker.
+        let notices = texts(&seqs[2..])?;
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        assert!(notices[0].contains("call bound-child-1,"), "{notices:?}");
+        assert!(notices[1].contains("call bound-child-0,"), "{notices:?}");
+        assert!(!notices.iter().any(|notice| notice.contains(marker)));
+        // Nothing shown: the 16 newest warn, and the oldest listed says more exist.
+        let notices = texts(&[])?;
+        assert_eq!(notices.len(), 16, "{notices:?}");
+        assert!(notices[15].contains("call bound-child-2,") && notices[15].contains(marker));
+        assert!(!notices[..15].iter().any(|notice| notice.contains(marker)));
+        Ok(())
+    })??;
     Ok(())
 }
 
@@ -456,6 +449,25 @@ impl grapt_runtime::application::Clock for ReconcileClock {
     }
 }
 
+/// Each readable tool terminal's call and outcome kind, in order.
+fn terminal_kinds(
+    store: &EventStore,
+    session: &SessionId,
+) -> Result<Vec<(String, String)>, String> {
+    let mut statement = store
+        .connection()
+        .prepare(
+            "SELECT json_extract(data, '$.call'), json_extract(data, '$.outcome.kind')
+             FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
+             AND type = 'session.tool.terminal.1' AND json_valid(data) ORDER BY seq",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map([session.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<_, _>>()
+        .map_err(|error| error.to_string())
+}
 /// SC-REL-01b: reconciliation settles exactly the orphaned nested starts with
 /// an unknown effect, never touches a recorded terminal, and is idempotent.
 /// An unreadable terminal settles nothing: its call gets one readable unknown
@@ -464,7 +476,7 @@ impl grapt_runtime::application::Clock for ReconcileClock {
 async fn reconcile_settles_only_orphans_once_and_never_replaces_a_terminal() -> Result<(), String> {
     let fixture = Fixture::new("nested-reconcile")?;
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds::default()),
@@ -513,54 +525,40 @@ async fn reconcile_settles_only_orphans_once_and_never_replaces_a_terminal() -> 
             [],
         )
         .map_err(|error| error.to_string())?;
-    let mut inbox = lock(fixture.inbox()?);
-    assert_eq!(
-        require_resolved_effects(inbox.store(), &fixture.session),
-        Err(crate::dogfood::orphaned_effects::ORPHANED_REFUSAL.to_owned())
-    );
-    let terminals = |store: &EventStore| -> Result<Vec<(String, String)>, String> {
-        let mut statement = store
-            .connection()
-            .prepare(
-                "SELECT json_extract(data, '$.call'), json_extract(data, '$.outcome.kind')
-                 FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
-                 AND type = 'session.tool.terminal.1' AND json_valid(data) ORDER BY seq",
-            )
-            .map_err(|error| error.to_string())?;
-        let rows = statement
-            .query_map([fixture.session.as_str()], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
-            .map_err(|error| error.to_string())?;
-        rows.collect::<Result<_, _>>()
-            .map_err(|error| error.to_string())
-    };
-    for _ in 0..2 {
-        let orphans = orphaned_nested(inbox.store(), &fixture.session)?;
-        grapt_runtime::reconcile_orphaned_nested(
-            inbox.store_mut(),
-            &fixture.session,
-            &orphans,
-            &ReconcileIds::default(),
-            &ReconcileClock,
+    let session = fixture.session.clone();
+    fixture.on_writer(move |inbox| -> Result<(), String> {
+        assert_eq!(
+            require_resolved_effects(inbox.store(), &session),
+            Err(crate::dogfood::orphaned_effects::ORPHANED_REFUSAL.to_owned())
+        );
+        for _ in 0..2 {
+            let orphans = orphaned_nested(inbox.store(), &session)?;
+            grapt_runtime::reconcile_orphaned_nested(
+                inbox.store_mut(),
+                &session,
+                &orphans,
+                &ReconcileIds::default(),
+                &ReconcileClock,
+            )?;
+        }
+        require_resolved_effects(inbox.store(), &session)?;
+        assert_eq!(
+            terminal_kinds(inbox.store(), &session)?,
+            [
+                ("settled-child".to_owned(), "completed".to_owned()),
+                ("lost-child".to_owned(), "failed".to_owned()),
+                ("unreadable-child".to_owned(), "failed".to_owned()),
+            ]
+        );
+        let notices = super::super::unknown_effects::notices(
+            inbox.store(),
+            &session,
+            u64::MAX,
+            &std::collections::BTreeSet::new(),
         )?;
-    }
-    require_resolved_effects(inbox.store(), &fixture.session)?;
-    assert_eq!(
-        terminals(inbox.store())?,
-        [
-            ("settled-child".to_owned(), "completed".to_owned()),
-            ("lost-child".to_owned(), "failed".to_owned()),
-            ("unreadable-child".to_owned(), "failed".to_owned()),
-        ]
-    );
-    let notices = super::super::unknown_effects::notices(
-        inbox.store(),
-        &fixture.session,
-        u64::MAX,
-        &std::collections::BTreeSet::new(),
-    )?;
-    assert_eq!(notices.len(), 3);
+        assert_eq!(notices.len(), 3);
+        Ok(())
+    })??;
     Ok(())
 }
 
@@ -570,7 +568,7 @@ async fn reconcile_settles_only_orphans_once_and_never_replaces_a_terminal() -> 
 async fn a_long_completed_nested_history_stays_within_the_orphan_bound() -> Result<(), String> {
     let fixture = Fixture::new("nested-long-history")?;
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds::default()),
@@ -614,12 +612,15 @@ async fn a_long_completed_nested_history_stays_within_the_orphan_bound() -> Resu
         }
     }
     drop(owner);
-    let inbox = lock(fixture.inbox()?);
-    let orphans = orphaned_nested(inbox.store(), &fixture.session)?;
-    assert_eq!(orphans.len(), 1);
-    assert_eq!(
-        orphans[0].1.as_str(),
-        format!("long-child-{}", completed / 2)
-    );
+    let session = fixture.session.clone();
+    fixture.on_writer(move |inbox| -> Result<(), String> {
+        let orphans = orphaned_nested(inbox.store(), &session)?;
+        assert_eq!(orphans.len(), 1);
+        assert_eq!(
+            orphans[0].1.as_str(),
+            format!("long-child-{}", completed / 2)
+        );
+        Ok(())
+    })??;
     Ok(())
 }

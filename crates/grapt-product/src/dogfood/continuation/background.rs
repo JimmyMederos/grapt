@@ -43,12 +43,12 @@ pub(in crate::dogfood) async fn notice_snapshot(
 
 #[cfg(test)]
 pub(in crate::dogfood) fn notice(
-    inbox: &Arc<Mutex<Inbox>>,
+    store: &EventStore,
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     live: &TerminalRegistry,
 ) -> Result<Option<String>, String> {
-    notice_on(lock(inbox).store(), artifacts, session, live)
+    notice_on(store, artifacts, session, live)
 }
 
 fn notice_on(

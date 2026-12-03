@@ -8,23 +8,25 @@ fn oversized_calibration(
     fixture: &Fixture,
 ) -> Result<(), String> {
     let session = &fixture.session;
-    let mut inbox = lock(&app.inbox);
-    let ids = CountingIds(AtomicU64::new(0x7e00_0000));
-    let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &ids);
     let calibration = grapt_session::notice::TokenCalibration {
         target: grapt_session::notice::CalibrationTarget::new("a".repeat(64)).ok_or("target")?,
         confirmed: 1200,
         estimated: 1000,
     };
-    grapt_session::notice::record_token_calibration(
-        inbox.store_mut(),
-        &authorities,
-        session,
-        &calibration,
-    )?;
+    let recorded = session.clone();
+    app.on_writer(move |inbox| {
+        let ids = CountingIds(AtomicU64::new(0x7e00_0000));
+        let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &ids);
+        grapt_session::notice::record_token_calibration(
+            inbox.store_mut(),
+            &authorities,
+            &recorded,
+            &calibration,
+        )
+        .map(drop)
+    })??;
     let padding = i64::try_from(grapt_session::notice::MAX_NOTICE_DATA_BYTES + 1)
         .map_err(|error| error.to_string())?;
-    drop(inbox);
     // Another writer's damage, so through a connection of its own.
     let raw = rusqlite::Connection::open(&fixture.database).map_err(|error| error.to_string())?;
     let grown = raw

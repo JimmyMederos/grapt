@@ -47,6 +47,18 @@ pub enum SessionActiveApplicationError {
     InvalidRequest(InvalidRequestErrorDto),
 }
 
+/// Session creation's typed outcomes.
+///
+/// A full writer queue is a transient capacity wait, never a bad request, so a
+/// caller can retry it without matching a message.
+#[derive(Debug)]
+pub enum SessionCreateApplicationError {
+    /// The writer could not take the create; nothing was committed. Retry.
+    Unavailable,
+    /// The request itself was unacceptable, or its outcome is named in the message.
+    InvalidRequest(InvalidRequestErrorDto),
+}
+
 pub(crate) fn sandbox_worktree_config_unsupported() -> SessionLookupApplicationError {
     SessionLookupApplicationError::InvalidRequest(InvalidRequestErrorDto::new(
         grapt_schema::Required::new(InvalidRequestErrorDtoTag::InvalidRequestError),

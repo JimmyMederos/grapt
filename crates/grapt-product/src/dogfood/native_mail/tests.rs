@@ -12,6 +12,22 @@ impl IdAuthority for Ids {
     }
 }
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+/// The error a writer closure answers with: it crosses to the writer thread.
+pub(in crate::dogfood::native_mail) type WriterError = Box<dyn std::error::Error + Send + Sync>;
+/// Run `work` on the fixture gateway's writer and wait for it.
+pub(in crate::dogfood::native_mail) fn on_writer<R: Send + 'static>(
+    gateway: &InboxGateway,
+    work: impl FnOnce(&mut LentInbox<'_>) -> Result<R, WriterError> + Send + 'static,
+) -> Result<R, Box<dyn std::error::Error>> {
+    let gateway = gateway.clone();
+    let answer =
+        crate::dogfood::read_projection::blocking(move || gateway.exclusive_blocking(work))
+            .map_err(|error| error.to_string())?;
+    answer.map_err(|error| {
+        let error: Box<dyn std::error::Error> = error;
+        error
+    })
+}
 pub(in crate::dogfood::native_mail) fn context(
     binding: Option<&str>,
     capability: bool,
@@ -42,7 +58,8 @@ pub(in crate::dogfood::native_mail) fn context_at(
             1,
         )?;
     }
-    let inbox = Arc::new(Mutex::new(Inbox::new(store)?));
+    // The context's handle keeps the writer serving after the owner drops.
+    let gateway = crate::dogfood::test_gateway::TestGateway::start(store)?.gateway();
     let custody = Arc::new(Mutex::new(SessionCapabilities::default()));
     if capability {
         custody
@@ -52,13 +69,12 @@ pub(in crate::dogfood::native_mail) fn context_at(
     }
     Ok(NativeMailContext::new(
         session,
-        grapt_inbox::InboxGateway::shared(inbox.clone()),
+        gateway,
         custody,
         Arc::new(Ids),
         Arc::new(super::custody::tests::Clock),
     )
-    .map_err(|e| e.to_string())?
-    .with_test_inbox(inbox))
+    .map_err(|e| e.to_string())?)
 }
 #[tokio::test]
 async fn a_refused_preparation_never_cancels_a_queued_close() -> TestResult {
@@ -158,15 +174,17 @@ fn durable_binding_change_cannot_reuse_old_native_mail_scope() -> TestResult {
     let mut context = context(Some(r#"{"project_id":"secode","agent_id":"coder"}"#), true)?;
     context.binding = context.current_binding().map_err(|e| e.to_string())?;
     context.prepared = true;
-    let mut inbox = context.test_inbox()?.lock().map_err(|_| "inbox")?;
-    InstructionService::put_entry(
-        inbox.store_mut(),
-        &context.session,
-        &InstructionKey::new("stateengine-identity").ok_or("key")?,
-        r#"{"project_id":"secode","agent_id":"foreign"}"#,
-        2,
-    )?;
-    drop(inbox);
+    let session = context.session.clone();
+    on_writer(context.test_gateway(), move |inbox| {
+        InstructionService::put_entry(
+            inbox.store_mut(),
+            &session,
+            &InstructionKey::new("stateengine-identity").ok_or("key")?,
+            r#"{"project_id":"secode","agent_id":"foreign"}"#,
+            2,
+        )?;
+        Ok(())
+    })?;
     assert!(matches!(context.take_batch(), Err(E::Rebound)));
     Ok(())
 }
@@ -176,15 +194,17 @@ fn changing_only_binding_metadata_revokes_the_prepared_batch() -> TestResult {
     let mut context = context(Some(r#"{"project_id":"secode","agent_id":"coder"}"#), true)?;
     context.binding = context.current_binding().map_err(|e| e.to_string())?;
     context.prepared = true;
-    let mut inbox = context.test_inbox()?.lock().map_err(|_| "inbox")?;
-    InstructionService::put_entry(
-        inbox.store_mut(),
-        &context.session,
-        &InstructionKey::new("stateengine-identity").ok_or("key")?,
-        r#"{"project_id":"secode","agent_id":"coder","scope":"project"}"#,
-        2,
-    )?;
-    drop(inbox);
+    let session = context.session.clone();
+    on_writer(context.test_gateway(), move |inbox| {
+        InstructionService::put_entry(
+            inbox.store_mut(),
+            &session,
+            &InstructionKey::new("stateengine-identity").ok_or("key")?,
+            r#"{"project_id":"secode","agent_id":"coder","scope":"project"}"#,
+            2,
+        )?;
+        Ok(())
+    })?;
     assert!(matches!(context.take_batch(), Err(E::Rebound)));
     Ok(())
 }
@@ -192,13 +212,13 @@ fn changing_only_binding_metadata_revokes_the_prepared_batch() -> TestResult {
 #[test]
 fn unreadable_instruction_owner_is_not_an_absent_binding() -> TestResult {
     let context = context(None, false)?;
-    context
-        .test_inbox()?
-        .lock()
-        .map_err(|_| "inbox")?
-        .store()
-        .connection()
-        .execute("DROP TABLE instruction_entry", [])?;
+    on_writer(context.test_gateway(), |inbox| {
+        inbox
+            .store()
+            .connection()
+            .execute("DROP TABLE instruction_entry", [])?;
+        Ok(())
+    })?;
     assert!(matches!(context.current_binding(), Err(E::Binding)));
     Ok(())
 }

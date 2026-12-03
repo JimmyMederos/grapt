@@ -25,32 +25,35 @@ impl Fixture {
                 .ok_or_else(|| "reply nonce was refused".to_owned())?,
         };
         let mut state = PermissionHttpState::default();
-        let mut inbox = lock(self.inbox()?);
-        let effect = state
-            .reply(
-                inbox.store_mut(),
-                PermissionReplyCommand {
-                    owner: PermissionOwner {
-                        subject: "human-d2a-continuation",
-                        client: &client,
+        let session = self.session.clone();
+        self.on_writer(move |inbox| -> Result<(), String> {
+            let effect = state
+                .reply(
+                    inbox.store_mut(),
+                    PermissionReplyCommand {
+                        owner: PermissionOwner {
+                            subject: "human-d2a-continuation",
+                            client: &client,
+                        },
+                        session: &session,
+                        id: &permission,
+                        reply,
+                        project: Some(&project),
+                        created_ms: 1_788_220_800_003,
+                        decision,
                     },
-                    session: &self.session,
-                    id: &permission,
-                    reply,
-                    project: Some(&project),
-                    created_ms: 1_788_220_800_003,
-                    decision,
-                },
-                || {
-                    Err(grapt_permission::PermissionHttpError::Identity(
-                        "the fixture has one ask, so no sibling cascades".to_owned(),
-                    ))
-                },
-            )
-            .map_err(|error| error.to_string())?;
-        if effect.outcome() != CasOutcome::Applied {
-            return Err("permission fixture reply was not applied".to_owned());
-        }
+                    || {
+                        Err(grapt_permission::PermissionHttpError::Identity(
+                            "the fixture has one ask, so no sibling cascades".to_owned(),
+                        ))
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+            if effect.outcome() != CasOutcome::Applied {
+                return Err("permission fixture reply was not applied".to_owned());
+            }
+            Ok(())
+        })??;
         Ok(())
     }
 
@@ -68,7 +71,7 @@ impl Fixture {
             .ok_or_else(|| "attempt identity was refused".to_owned())?;
         let step = StepNumber::new(1).ok_or_else(|| "step was refused".to_owned())?;
         let mut owner = DurableAttemptOwner::elect_owned(
-            grapt_inbox::InboxGateway::shared(Arc::clone(self.inbox()?)),
+            self.inbox()?.clone(),
             open_artifacts(&self.artifact_root)?,
             Arc::new(FixedClock),
             Arc::new(CountingIds::default()),
@@ -131,7 +134,7 @@ async fn an_unsettled_call_says_whether_its_effect_can_have_happened() -> Result
     for (index, (asked, reply, never_ran)) in cases.into_iter().enumerate() {
         let fixture = Fixture::new(&format!("lost-call-{index}"))?;
         let call = fixture.record_lost_call(asked, reply).await?;
-        let projection = tool_projection(
+        let projection = writer_tool_projection(
             fixture.inbox()?,
             fixture.artifacts()?,
             &fixture.session,

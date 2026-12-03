@@ -11,11 +11,14 @@ impl super::ServerApplication {
         &self,
         session_id: WireId<SessionId>,
     ) -> Result<SessionPendingListResponseDto, SessionLookupApplicationError> {
-        ApplicationRead::live(self).pending_list(session_id)
+        self.read_on_writer_blocking(
+            move |read| read.pending_list(session_id),
+            |_| SessionLookupApplicationError::Unavailable,
+        )
     }
 }
 
-impl ApplicationRead<'_> {
+impl ApplicationRead<'_, '_> {
     /// Reads whatever inbox `self` holds; the route runs it in a read
     /// projection, so the session's admissions come from one pooled snapshot.
     pub(crate) fn pending_list(
@@ -26,7 +29,7 @@ impl ApplicationRead<'_> {
         context::projected_record(self, session)?;
         self.verify_carry(session, super::carry::Depth::Digest)
             .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
-        let held = self.lock_inbox();
+        let held = self.inbox();
         let pending = held
             .pending_inputs(session)
             .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;

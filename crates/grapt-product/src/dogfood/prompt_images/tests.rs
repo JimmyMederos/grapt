@@ -2,9 +2,7 @@
 use std::sync::Arc;
 
 use base64::Engine as _;
-use grapt_runtime::SessionPorts;
 use grapt_store::EventStore;
-use grapt_types::DeterministicAuthorities;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -97,18 +95,12 @@ async fn inline_images_cross_authenticated_ingress_without_widening_ordinary_req
         crate::dogfood::event_hub()?,
         crate::dogfood::plugins::PluginRuntime::empty(),
     )?;
-    let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
     let seed = grapt_session::SessionSeed::new(
         grapt_types::ProjectId::new("prj_image_ingress").ok_or("project")?,
         root.0.to_str().ok_or("directory")?,
         "image ingress",
     )?;
-    let session = SessionPorts::new(
-        &mut crate::dogfood::hold_inbox(&application.inbox),
-        &authorities,
-    )
-    .create(&seed)?
-    .session;
+    let session = application.create_session_record(&seed)?;
     // Deterministic, poorly compressible pixels make a real PNG larger than the ordinary limit.
     let mut state = 1_u32;
     let pixels = ::image::RgbImage::from_fn(192, 192, |_, _| {
@@ -138,8 +130,11 @@ async fn inline_images_cross_authenticated_ingress_without_widening_ordinary_req
         String::from_utf8_lossy(&response)
     );
     {
-        let inbox = application.lock_inbox();
-        let pending = inbox.pending_inputs(&session)?;
+        let owner = session.clone();
+        let pending = application
+            .inbox_gateway()
+            .exclusive(move |inbox| inbox.pending_inputs(&owner))
+            .await??;
         assert_eq!(pending.len(), 1);
         let refs = grapt_inbox::user_image_references(pending[0].metadata.as_ref())?;
         assert_eq!(refs.len(), 1, "HTTP admission lost pixels");
@@ -160,6 +155,11 @@ async fn inline_images_cross_authenticated_ingress_without_widening_ordinary_req
         response.starts_with(b"HTTP/1.1 413"),
         "ordinary ingress limit changed"
     );
-    assert_eq!(application.lock_inbox().pending_inputs(&session)?.len(), 1);
+    let owner = session.clone();
+    let pending = application
+        .inbox_gateway()
+        .exclusive(move |inbox| inbox.pending_inputs(&owner))
+        .await??;
+    assert_eq!(pending.len(), 1);
     Ok(())
 }

@@ -228,7 +228,7 @@ fn select_page_rows(
     Ok((ascending, rows, visited))
 }
 
-impl History<'_> {
+impl History<'_, '_> {
     /// The rows one page carries, and the unreadable owned rows inside the
     /// same span. The span is the page's own cursor range, not the returned
     /// rows': an unreadable row usually has no rendered peer, so a span taken
@@ -239,7 +239,7 @@ impl History<'_> {
         page: &MessagePage,
     ) -> Result<(Vec<IndexedRow>, Vec<grapt_session::HistoryOmission>), PageRefusal> {
         let selected = {
-            let held = self.application.lock_inbox();
+            let held = self.application.inbox();
             let connection = held.store().connection();
             let sql = sources(connection, session)?;
             let anchor = page
@@ -347,7 +347,7 @@ impl History<'_> {
         id: &MessageId,
     ) -> Result<Option<IndexedRow>, String> {
         let row = {
-            let held = self.application.lock_inbox();
+            let held = self.application.inbox();
             let connection = held.store().connection();
             lookup(
                 connection,
@@ -378,7 +378,7 @@ impl History<'_> {
             .collect::<Result<Vec<_>, _>>()?;
         let coordinates = self
             .application
-            .lock_inbox()
+            .inbox()
             .admission_coordinate_page(&inputs)
             .map_err(|error| error.to_string())?;
         Ok(inputs.into_iter().zip(coordinates).collect())
@@ -403,7 +403,7 @@ impl History<'_> {
                     .ok_or("selected input has no admission coordinates")?,
             )?,
             IndexSource::Assistant => {
-                let held = self.application.lock_inbox();
+                let held = self.application.inbox();
                 let selected = grapt_session::SessionHistoryStore::over(held.store())
                     .message_at(session, grapt_types::EventSeq::new(row.seq));
                 match selected {
@@ -438,7 +438,7 @@ impl History<'_> {
                 }
             }
             IndexSource::Failure => {
-                let held = self.application.lock_inbox();
+                let held = self.application.inbox();
                 let failure = grapt_session::execution::failure_at(
                     held.store().connection(),
                     session,
@@ -456,7 +456,7 @@ impl History<'_> {
                 IndexedRow::rendered(failure.position.seq, row.id.clone(), raw)
             }
             IndexSource::Notice => {
-                let held = self.application.lock_inbox();
+                let held = self.application.inbox();
                 let notices = grapt_session::notice::read_notice_at(
                     held.store().connection(),
                     session,
@@ -483,8 +483,8 @@ impl History<'_> {
 }
 
 /// A bounded identity probe into visible durable history, without reading payloads.
-pub(crate) fn recovery_point(
-    inbox: &grapt_inbox::Inbox,
+pub(crate) fn recovery_point<S: grapt_inbox::ExposedStore>(
+    inbox: &grapt_inbox::Inbox<S>,
     session: &SessionId,
     before: grapt_types::EventSeq,
 ) -> Result<(Option<MessageId>, Option<u64>), String> {

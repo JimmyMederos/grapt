@@ -21,27 +21,30 @@ async fn original_secondary_repair_survives_rescan_and_settles_through_http() ->
                 .map_err(|error| error.to_string())?
                 .ok_or("binding")?
                 .scope;
-            let mut inbox = application.lock_inbox();
-            let page = inbox.store().read_remote_mailbox_for_binding(
-                &scope,
-                grapt_types::MailboxCursor::START,
-                64,
-                1_048_576,
-            )?;
-            let original = page
-                .records
-                .iter()
-                .find(|row| row.ack().source_message().as_str() == "mail-b")
-                .ok_or("original row")?
-                .ack()
-                .clone();
-            // Model a previously measured durable secondary refusal through the
-            // owning typed store API. The actual HTTP consumer performs repair.
-            inbox.store_mut().settle_remote_mailbox_delivery(
-                &scope,
-                &original,
-                Some(grapt_types::remote_mail::SecondaryProjectionState::Refused),
-            )?;
+            let write = scope.clone();
+            let original = on_app_writer(&application, move |inbox| {
+                let page = inbox.store().read_remote_mailbox_for_binding(
+                    &write,
+                    grapt_types::MailboxCursor::START,
+                    64,
+                    1_048_576,
+                )?;
+                let original = page
+                    .records
+                    .iter()
+                    .find(|row| row.ack().source_message().as_str() == "mail-b")
+                    .ok_or("original row")?
+                    .ack()
+                    .clone();
+                // Model a previously measured durable secondary refusal through the
+                // owning typed store API. The actual HTTP consumer performs repair.
+                inbox.store_mut().settle_remote_mailbox_delivery(
+                    &write,
+                    &original,
+                    Some(grapt_types::remote_mail::SecondaryProjectionState::Refused),
+                )?;
+                Ok(original)
+            })?;
             (scope, original)
         };
         owner.cancel_wait()?;
@@ -52,10 +55,10 @@ async fn original_secondary_repair_survives_rescan_and_settles_through_http() ->
                 .as_mut()
                 .ok_or("live runtime")?
                 .request_snapshot();
-            let inbox = application.lock_inbox();
-            let debt = inbox
-                .store()
-                .remote_mailbox_message(&scope, original.local_message())?;
+            let (read, message) = (scope.clone(), original.local_message().clone());
+            let debt = on_app_writer(&application, move |inbox| {
+                Ok(inbox.store().remote_mailbox_message(&read, &message)?)
+            })?;
             assert!(
                 !debt.delivery_pending() && debt.repair_pending(),
                 "measured secondary debt disappeared before rescan"
@@ -64,10 +67,10 @@ async fn original_secondary_repair_survives_rescan_and_settles_through_http() ->
         let mut settled = false;
         for _ in 0..32 {
             native.drive_one(session.clone(), owner.clone()).await;
-            let inbox = application.lock_inbox();
-            let row = inbox
-                .store()
-                .remote_mailbox_message(&scope, original.local_message())?;
+            let (read, message) = (scope.clone(), original.local_message().clone());
+            let row = on_app_writer(&application, move |inbox| {
+                Ok(inbox.store().remote_mailbox_message(&read, &message)?)
+            })?;
             assert!(
                 row.ack().is_exact_repeat_of(&original),
                 "repair changed original delivery coordinates"

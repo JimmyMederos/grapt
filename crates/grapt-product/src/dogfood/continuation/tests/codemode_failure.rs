@@ -15,7 +15,7 @@ async fn failed(
         "run tool",
     )?;
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds::default()),
@@ -83,7 +83,7 @@ async fn failed(
 }
 
 fn public(fixture: &Fixture) -> Result<serde_json::Value, String> {
-    let projection = tool_projection(
+    let projection = writer_tool_projection(
         fixture.inbox()?,
         fixture.artifacts()?,
         &fixture.session,
@@ -172,51 +172,49 @@ async fn codemode_failure_budget_charges_exact_framing_with_and_without_artifact
         ("codemode-budget-absent", None),
     ] {
         let fixture = failed(label, "execute", ToolExecution::Local, detail).await?;
-        let inbox = lock(fixture.inbox()?);
-        let window = BoundedWindow {
-            from: None,
-            until: None,
-            max_rows: MAX_CONTINUATION_ROWS,
-        };
-        let calls = stored_calls_for(
-            inbox.store(),
-            &fixture.session,
-            fixture.artifacts()?,
-            window,
-            None,
-            None,
-        )?;
-        let cause = crate::dogfood::tools::codemode_failure::public(
-            grapt_types::ToolFailureReason::EffectFailed,
-            detail.unwrap_or(""),
-        )
-        .ok_or("cause missing")?;
-        let expected = format!("Tool failed: EffectFailed\n{cause}");
-        let exact = super::super::recent::TOOL_ERROR_LABEL.len() + expected.len() + 1;
-        let mut fitting = exact;
-        let outputs = stored_outputs_for(
-            inbox.store(),
-            &fixture.session,
-            fixture.artifacts()?,
-            window,
-            None,
-            Some((&mut fitting, &calls)),
-        )?;
-        assert_eq!(outputs.len(), 1);
-        assert_eq!(outputs[0].output.as_str(), expected);
-        assert_eq!(fitting, 0, "materialized framing was not fully charged");
-        let mut short = exact - 1;
-        assert!(matches!(
-            stored_outputs_for(
+        let session = fixture.session.clone();
+        let artifacts = Arc::clone(fixture.artifacts()?);
+        let detail = detail.map(str::to_owned);
+        fixture.on_writer(move |inbox| -> Result<(), String> {
+            let window = BoundedWindow {
+                from: None,
+                until: None,
+                max_rows: MAX_CONTINUATION_ROWS,
+            };
+            let calls = stored_calls_for(inbox.store(), &session, &artifacts, window, None, None)?;
+            let cause = crate::dogfood::tools::codemode_failure::public(
+                grapt_types::ToolFailureReason::EffectFailed,
+                detail.as_deref().unwrap_or(""),
+            )
+            .ok_or("cause missing")?;
+            let expected = format!("Tool failed: EffectFailed\n{cause}");
+            let exact = super::super::recent::TOOL_ERROR_LABEL.len() + expected.len() + 1;
+            let mut fitting = exact;
+            let outputs = stored_outputs_for(
                 inbox.store(),
-                &fixture.session,
-                fixture.artifacts()?,
+                &session,
+                &artifacts,
                 window,
                 None,
-                Some((&mut short, &calls))
-            ),
-            Err(super::super::recent::WindowError::Capacity(_))
-        ));
+                Some((&mut fitting, &calls)),
+            )?;
+            assert_eq!(outputs.len(), 1);
+            assert_eq!(outputs[0].output.as_str(), expected);
+            assert_eq!(fitting, 0, "materialized framing was not fully charged");
+            let mut short = exact - 1;
+            assert!(matches!(
+                stored_outputs_for(
+                    inbox.store(),
+                    &session,
+                    &artifacts,
+                    window,
+                    None,
+                    Some((&mut short, &calls))
+                ),
+                Err(super::super::recent::WindowError::Capacity(_))
+            ));
+            Ok(())
+        })??;
     }
     Ok(())
 }

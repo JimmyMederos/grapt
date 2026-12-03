@@ -24,10 +24,14 @@ async fn waiting_tools_read_committed_state_while_wal_readers_are_held(
     )?)?;
     let execution = app.mint_execution()?;
     {
-        let authorities = DeterministicAuthorities::new(&*app.clock, &*app.ids);
-        let mut inbox = app.lock_inbox();
-        Change::Start.record(inbox.store_mut(), &authorities, &child, &execution)?;
-        Change::Succeeded.record(inbox.store_mut(), &authorities, &child, &execution)?;
+        let (clock, ids) = (Arc::clone(&app.clock), Arc::clone(&app.ids));
+        let (child, execution) = (child.clone(), execution.clone());
+        app.on_writer(move |inbox| {
+            let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+            Change::Start.record(inbox.store_mut(), &authorities, &child, &execution)?;
+            Change::Succeeded.record(inbox.store_mut(), &authorities, &child, &execution)?;
+            Ok::<_, String>(())
+        })??;
     }
     let seam = ChildSeam::default();
     seam.set(Arc::downgrade(&app))
@@ -76,11 +80,10 @@ async fn foreground_observation_stops_under_writer_pressure(
     let holder = tokio::task::spawn_blocking({
         let app = Arc::clone(&app);
         move || {
-            let held = app.lock_inbox();
-            let _ = ready.send(());
-            let result = released.blocking_recv();
-            drop(held);
-            result
+            app.on_writer(move |_held| {
+                let _ = ready.send(());
+                released.blocking_recv()
+            })
         }
     });
     acquired.await?;
@@ -113,6 +116,6 @@ async fn foreground_observation_stops_under_writer_pressure(
         Observation::Stopped(Stop::Cancelled(Some(grapt_types::InterruptionSource::User)))
     ));
     release.send(()).map_err(|()| "release writer")?;
-    holder.await??;
+    holder.await???;
     Ok(())
 }

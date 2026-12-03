@@ -37,17 +37,19 @@ async fn seat03_deletion_between_planning_and_claim_commit_preserves_source_work
             InstructionKey::new("stateengine-identity").ok_or("key")?,
             binding.raw.clone(),
         )?;
-        let claim = application
-            .lock_inbox()
-            .store()
-            .prepare_remote_mail_wake(
-                &session,
-                &binding.scope,
-                expectation,
-                grapt_types::MailboxCursor::START,
-            )?
-            .claim
-            .ok_or("verified wake claim")?;
+        let (read, scope) = (session.clone(), binding.scope.clone());
+        let claim = on_app_writer(&application, move |inbox| {
+            Ok(inbox
+                .store()
+                .prepare_remote_mail_wake(
+                    &read,
+                    &scope,
+                    expectation,
+                    grapt_types::MailboxCursor::START,
+                )?
+                .claim)
+        })?
+        .ok_or("verified wake claim")?;
         let input = PendingInput {
             input: "msg_deleted_native_wake".parse()?,
             kind: grapt_inbox::PromotedInputKind::Synthetic,
@@ -60,12 +62,13 @@ async fn seat03_deletion_between_planning_and_claim_commit_preserves_source_work
         };
         application.get_record(&session)?; // The earlier planning read succeeds.
         {
-            let authorities = DeterministicAuthorities::new(&*application.clock, &*application.ids);
-            grapt_session::delete_session(
-                application.lock_inbox().store_mut(),
-                &authorities,
-                &session,
-            )?;
+            let (clock, ids) = (application.clock.clone(), application.ids.clone());
+            let doomed = session.clone();
+            on_app_writer(&application, move |inbox| {
+                let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+                grapt_session::delete_session(inbox.store_mut(), &authorities, &doomed)?;
+                Ok(())
+            })?;
         }
         assert!(
             application.get_record(&session).is_err(),
@@ -77,18 +80,18 @@ async fn seat03_deletion_between_planning_and_claim_commit_preserves_source_work
             "deleted Session accepted a new native input"
         );
         assert!(
-            application
-                .lock_inbox()
-                .pending_inputs(&session)?
-                .is_empty(),
+            pending_inputs(&application, &session)?.is_empty(),
             "wake admission resurrected deleted Session input"
         );
-        let remaining = application.lock_inbox().store().read_remote_mailbox(
-            &binding.scope,
-            grapt_types::MailboxCursor::START,
-            64,
-            262144,
-        )?;
+        let scope = binding.scope.clone();
+        let remaining = on_app_writer(&application, move |inbox| {
+            Ok(inbox.store().read_remote_mailbox(
+                &scope,
+                grapt_types::MailboxCursor::START,
+                64,
+                262144,
+            )?)
+        })?;
         assert_eq!(
             remaining
                 .records

@@ -1,11 +1,10 @@
 use super::history_snapshot;
 use grapt_artifact::FilesystemArtifactStore;
-use grapt_inbox::{Inbox, InboxGateway};
 use grapt_store::gateway::GatewayError;
 use grapt_store::read_pool::{READ_CAPACITY, READ_WAIT};
 use grapt_store::{EventStore, SystemClock};
 use std::future::{poll_fn, Future};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc};
 use std::task::Poll;
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -24,8 +23,9 @@ async fn history_tool_reports_busy_without_waiting_for_the_shared_writer(
         b"history-test".to_vec(),
         Box::new(SystemClock),
     )?;
-    let shared = Arc::new(Mutex::new(Inbox::new(store)?));
-    let gateway = InboxGateway::shared(shared.clone());
+    let fixture = crate::dogfood::test_gateway::TestGateway::start(store)?;
+    let gateway = fixture.gateway();
+    let holder = gateway.clone();
     let (lock_writer, lock_request) = mpsc::channel();
     let (started, writer_locked) = oneshot::channel();
     let (release, writer_release) = mpsc::channel();
@@ -35,11 +35,15 @@ async fn history_tool_reports_busy_without_waiting_for_the_shared_writer(
         lock_request
             .recv_timeout(watchdog)
             .map_err(|e| e.to_string())?;
-        let _inbox = shared.lock().map_err(|e| e.to_string())?;
-        started.send(()).map_err(|_| "history caller left")?;
-        writer_release
-            .recv_timeout(watchdog)
-            .map_err(|e| e.to_string())
+        // The writer thread itself is held until released.
+        holder
+            .exclusive_blocking(move |_inbox| -> Result<(), String> {
+                started.send(()).map_err(|_| "history caller left")?;
+                writer_release
+                    .recv_timeout(watchdog)
+                    .map_err(|e| e.to_string())
+            })
+            .map_err(|e| e.to_string())?
     });
     let mut history = std::pin::pin!(history_snapshot(
         &gateway,

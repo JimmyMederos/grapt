@@ -31,12 +31,17 @@ async fn keyed_host_acceptance_is_readable_while_every_wal_reader_is_held(
     )?)?;
     let input: MessageId = "msg_host_readback".parse()?;
     crate::dogfood::continuation::promote_test_input(
-        &app.inbox,
+        &app.inbox_gateway(),
         &session,
         &input,
         "original input",
     )?;
-    let expected = app.lock_inbox().admission_coordinates(&input)?.seq;
+    let admitted = input.clone();
+    let expected = app
+        .inbox_gateway()
+        .exclusive(move |inbox| inbox.admission_coordinates(&admitted))
+        .await??
+        .seq;
     let session_id = WireId::parse(session.as_str().to_owned()).ok_or("session")?;
     let binding = bind(&app, &principal, &session)?;
     let held = crate::dogfood::test_readers::HeldReaders::new(pool)?;

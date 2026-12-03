@@ -83,9 +83,6 @@ fn render_positions(positions: &[grapt_mail_transport::identity::ExclusiveSource
 #[expect(clippy::struct_excessive_bools, reason = "legacy")]
 pub(super) struct NativeMailContext {
     gateway: InboxGateway,
-    /// The shared inbox behind `gateway`, so fixtures can seed it directly.
-    #[cfg(test)]
-    test_inbox: Option<Arc<Mutex<Inbox>>>,
     custody: Arc<Mutex<SessionCapabilities>>,
     session: SessionId,
     ids: Arc<dyn IdAuthority + Send + Sync>,
@@ -156,17 +153,10 @@ impl NativeMailContext {
         }
     }
 
+    /// The gateway fixtures seed the inbox through.
     #[cfg(test)]
-    fn with_test_inbox(mut self, inbox: Arc<Mutex<Inbox>>) -> Self {
-        self.test_inbox = Some(inbox);
-        self
-    }
-
-    #[cfg(test)]
-    fn test_inbox(&self) -> Result<&Arc<Mutex<Inbox>>, String> {
-        self.test_inbox
-            .as_ref()
-            .ok_or_else(|| "missing native mail test inbox".to_owned())
+    fn test_gateway(&self) -> &InboxGateway {
+        &self.gateway
     }
 
     #[cfg(test)]
@@ -185,8 +175,6 @@ impl NativeMailContext {
         let location = placement(&gateway, &session)?;
         Ok(Self {
             gateway,
-            #[cfg(test)]
-            test_inbox: None,
             custody,
             session,
             ids,

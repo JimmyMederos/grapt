@@ -23,35 +23,41 @@ fn user_pixels_survive_admission_promotion_and_restart_and_missing_pixels_refuse
         .map_err(|e| e.to_string())?;
     let images = [captured.reference().clone()];
     {
-        let mut inbox = lock(fixture.inbox()?);
         let event: EventId = "evt_user_image"
             .parse()
             .map_err(|e: grapt_types::IdError| e.to_string())?;
-        inbox
-            .admit_with_images(
-                AdmitRequest {
-                    event_id: &event,
-                    session: &fixture.session,
-                    input: &fixture.input,
-                    text: "describe image",
-                    delivery: grapt_types::DeliveryMode::Queue,
-                    resume: false,
-                    created_ms: 1,
-                },
-                &images,
-            )
-            .map_err(|e| e.to_string())?;
         let promoted: EventId = "evt_user_image_promoted"
             .parse()
             .map_err(|e: grapt_types::IdError| e.to_string())?;
-        inbox
-            .promote_next(
-                &fixture.session,
-                PromoteScope::InputAtIdle,
-                &mut || promoted.clone(),
-                2,
-            )
-            .map_err(|e| e.to_string())?;
+        let (session, input, images) = (
+            fixture.session.clone(),
+            fixture.input.clone(),
+            images.clone(),
+        );
+        fixture.on_writer(move |inbox| {
+            inbox
+                .admit_with_images(
+                    AdmitRequest {
+                        event_id: &event,
+                        session: &session,
+                        input: &input,
+                        text: "describe image",
+                        delivery: grapt_types::DeliveryMode::Queue,
+                        resume: false,
+                        created_ms: 1,
+                    },
+                    &images,
+                )
+                .map_err(|e| e.to_string())?;
+            inbox
+                .promote_next(
+                    &session,
+                    PromoteScope::InputAtIdle,
+                    &mut || promoted.clone(),
+                    2,
+                )
+                .map_err(|e| e.to_string())
+        })??;
     }
     fn pixels(input: &[CodexInputItem]) -> Result<Vec<u8>, String> {
         let image = input
@@ -78,14 +84,23 @@ fn user_pixels_survive_admission_promotion_and_restart_and_missing_pixels_refuse
         .any(|item| matches!(item, CodexInputItem::AssistantResponseStart)));
     let original = pixels(&before)?;
     let later: MessageId = "msg_image_retention_next".parse().map_err(|_| "later")?;
-    let retained = super::super::retained_users::prefix(
-        &lock(fixture.inbox()?),
-        fixture.artifacts()?,
-        &fixture.session,
-        &later,
-        grapt_types::EventSeq::new(1_000_000),
-        true,
-    )?;
+    let retained = {
+        let (artifacts, session, later) = (
+            Arc::clone(fixture.artifacts()?),
+            fixture.session.clone(),
+            later.clone(),
+        );
+        fixture.on_writer(move |inbox| {
+            super::super::retained_users::prefix(
+                inbox,
+                &artifacts,
+                &session,
+                &later,
+                grapt_types::EventSeq::new(1_000_000),
+                true,
+            )
+        })??
+    };
     assert_eq!(
         retained, before,
         "retention changed original text or pixels"
@@ -108,15 +123,18 @@ fn user_pixels_survive_admission_promotion_and_restart_and_missing_pixels_refuse
     )
     .map_err(|e| e.to_string())?;
     assert!(reopened.request_input("describe image", false).is_err());
+    let (artifacts, session) = (Arc::clone(&reopened.artifacts), fixture.session.clone());
     assert!(
-        super::super::retained_users::prefix(
-            &lock(reopened.test_inbox()?),
-            &reopened.artifacts,
-            &fixture.session,
-            &later,
-            grapt_types::EventSeq::new(1_000_000),
-            true,
-        )
+        super::super::test_support::on_test_writer(reopened.test_gateway(), move |inbox| {
+            super::super::retained_users::prefix(
+                inbox,
+                &artifacts,
+                &session,
+                &later,
+                grapt_types::EventSeq::new(1_000_000),
+                true,
+            )
+        })?
         .is_err(),
         "retention silently downgraded missing pixels to text"
     );

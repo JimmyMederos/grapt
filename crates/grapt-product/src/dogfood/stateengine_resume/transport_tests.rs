@@ -15,7 +15,7 @@ impl IdAuthority for Ids {
 }
 
 pub(super) fn commit_window(
-    inbox: &Mutex<Inbox>,
+    gateway: &InboxGateway,
     session: &SessionId,
     generation: u64,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -48,24 +48,28 @@ pub(super) fn commit_window(
         next_request: NextRequestRef::new(StepNumber::new(1).ok_or("step")?, artifact),
     })
     .map_err(|e| format!("{e:?}"))?;
-    let mut inbox = inbox.lock().map_err(|_| "inbox")?;
-    inbox
-        .store_mut()
-        .elect_writer(&grapt_store::AggregateId::Session(session.clone()))?;
-    let writer = inbox
-        .store()
-        .fencing_token(&grapt_store::AggregateId::Session(session.clone()))?;
-    let tx = inbox.store_mut().governed_transaction()?;
-    grapt_store::compaction::record(
-        &tx,
-        &format!("evt_scc_resume_window_{generation}").parse()?,
-        writer,
-        2,
-        grapt_store::compaction::CompactionAttempt::Settled(&descriptor),
-        &mut [],
-    )?;
-    tx.commit()?.discard();
-    Ok(())
+    let event: grapt_types::EventId = format!("evt_scc_resume_window_{generation}").parse()?;
+    let aggregate = grapt_store::AggregateId::Session(session.clone());
+    crate::dogfood::read_projection::blocking(|| {
+        gateway.exclusive_blocking(
+            move |inbox| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+                inbox.store_mut().elect_writer(&aggregate)?;
+                let writer = inbox.store().fencing_token(&aggregate)?;
+                let tx = inbox.store_mut().governed_transaction()?;
+                grapt_store::compaction::record(
+                    &tx,
+                    &event,
+                    writer,
+                    2,
+                    grapt_store::compaction::CompactionAttempt::Settled(&descriptor),
+                    &mut [],
+                )?;
+                tx.commit()?.discard();
+                Ok(())
+            },
+        )
+    })?
+    .map_err(|error| error as Box<dyn std::error::Error>)
 }
 
 #[expect(clippy::cognitive_complexity, reason = "legacy")]
@@ -324,7 +328,8 @@ async fn exercise(modes: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
             },
             1,
         )?;
-        let inbox = Arc::new(Mutex::new(Inbox::new(store)?));
+        let gateway_fixture = crate::dogfood::test_gateway::TestGateway::start(store)?;
+        let inbox = gateway_fixture.gateway();
         let custody = Arc::new(Mutex::new(SessionCapabilities::default()));
         custody
             .lock()
@@ -400,11 +405,7 @@ async fn exercise(modes: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
                 AgentId::new("fixture").ok_or("agent")?,
                 directory.into(),
             ),
-            (
-                InboxGateway::shared(Arc::clone(&inbox)),
-                Arc::clone(&custody),
-                Arc::clone(&registry),
-            ),
+            (inbox.clone(), Arc::clone(&custody), Arc::clone(&registry)),
             published,
             Arc::new(Ids::default()),
         );
@@ -569,7 +570,10 @@ async fn seat05_real_door_shouts_survive_the_ordinary_resume_path(
     .await
 }
 
-#[tokio::test(start_paused = true)]
+/// Time runs until the stalled call has started: the store read before it is
+/// answered by the writer thread, which a paused clock would skip past. Then
+/// the clock pauses and advances through the stall.
+#[tokio::test]
 async fn a_stalled_resume_returns_before_the_step_watchdog(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut store = grapt_store::EventStore::open_in_memory()?;
@@ -581,7 +585,7 @@ async fn a_stalled_resume_returns_before_the_step_watchdog(
         r#"{"scope":"project","project_id":"fixture","agent_id":"agt_fixture"}"#,
         1,
     )?;
-    let inbox = Arc::new(Mutex::new(Inbox::new(store)?));
+    let fixture = crate::dogfood::test_gateway::TestGateway::start(store)?;
     let custody = Arc::new(Mutex::new(SessionCapabilities::default()));
     custody
         .lock()
@@ -630,14 +634,26 @@ async fn a_stalled_resume_returns_before_the_step_watchdog(
             AgentId::new("fixture").ok_or("agent")?,
             directory.into(),
         ),
-        (InboxGateway::shared(inbox), custody, registry.clone()),
+        (fixture.gateway(), custody, registry.clone()),
         published,
         Arc::new(Ids::default()),
     );
     let watchdog = grapt_runtime::StepPolicy::ruled_default()?.no_progress_timeout();
     let before = tokio::time::Instant::now();
-    let result = tokio::time::timeout(watchdog - Duration::from_secs(1), resume.refresh()).await;
-    let elapsed = before.elapsed();
+    let refresh = tokio::spawn(async move {
+        let result =
+            tokio::time::timeout(watchdog - Duration::from_secs(1), resume.refresh()).await;
+        (result, before.elapsed(), resume)
+    });
+    let started = tokio::time::timeout(Duration::from_secs(10), async {
+        while calls.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    tokio::time::pause();
+    let (result, elapsed, resume) = refresh.await?;
+    assert!(started.is_ok(), "the real MCP call never started");
     drop(resume);
     drop(registry);
     peer.abort();

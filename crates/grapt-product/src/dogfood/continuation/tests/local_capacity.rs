@@ -22,9 +22,8 @@ fn local_capacity_after_planning_is_typed_and_admission_recovers_with_one_free_r
         1,
         grapt_runtime::HistoryGeneration::new(1),
     )?;
-    let pool = lock(fixture.inbox()?)
-        .store()
-        .read_pool()?
+    let pool = fixture
+        .on_writer(|inbox| inbox.store().read_pool().map_err(|error| error.to_string()))??
         .ok_or("file reader pool absent")?;
     let mut held = Vec::new();
     for _ in 0..READ_CAPACITY {
@@ -58,45 +57,43 @@ fn local_capacity_product_plan_reconciles_background_results_through_the_writer(
     )?;
     let operation = SubagentOperationId::new("background_capacity_result").ok_or("operation")?;
     {
-        let mut inbox = lock(fixture.inbox()?);
-        let store = inbox.store_mut();
-        SubagentService::ensure_schema_on(store)?;
-        SubagentService::open_on(
-            store,
-            &SubagentAdmission {
-                operation: OperationId::new("op_capacity_result").ok_or("operation family")?,
-                subagent: operation.clone(),
-                child: "ses_capacity_result".parse()?,
-                parent: fixture.session.clone(),
-                agent: grapt_types::AgentId::new("worker").ok_or("agent")?,
-                model: None,
-                description: "background inspection".into(),
-                mode: SubagentMode::Background,
-                tool_call: None,
-                effective_graph: EffectiveGraphId::new("efg_capacity_result").ok_or("graph")?,
-            },
-            10,
-        )?;
-        assert_eq!(
-            SubagentService::start_on(store, &operation, RuntimeGeneration::new(1), 11)?,
-            CasOutcome::Applied
-        );
-        assert_eq!(
-            SubagentService::settle_on(
+        let admission = SubagentAdmission {
+            operation: OperationId::new("op_capacity_result").ok_or("operation family")?,
+            subagent: operation.clone(),
+            child: "ses_capacity_result".parse()?,
+            parent: fixture.session.clone(),
+            agent: grapt_types::AgentId::new("worker").ok_or("agent")?,
+            model: None,
+            description: "background inspection".into(),
+            mode: SubagentMode::Background,
+            tool_call: None,
+            effective_graph: EffectiveGraphId::new("efg_capacity_result").ok_or("graph")?,
+        };
+        let operation = operation.clone();
+        let (started, settled) = fixture.on_writer(move |inbox| {
+            let store = inbox.store_mut();
+            SubagentService::ensure_schema_on(store).map_err(|error| error.to_string())?;
+            SubagentService::open_on(store, &admission, 10).map_err(|error| error.to_string())?;
+            let started =
+                SubagentService::start_on(store, &operation, RuntimeGeneration::new(1), 11)
+                    .map_err(|error| error.to_string())?;
+            let settled = SubagentService::settle_on(
                 store,
                 &operation,
                 &SubagentTerminal::Failed {
-                    error: "retained background result".into()
+                    error: "retained background result".into(),
                 },
-                12
-            )?,
-            CasOutcome::Applied
-        );
+                12,
+            )
+            .map_err(|error| error.to_string())?;
+            Ok::<_, String>((started, settled))
+        })??;
+        assert_eq!(started, CasOutcome::Applied);
+        assert_eq!(settled, CasOutcome::Applied);
     }
     let mut plan = product_plan(&fixture, fixture.input.clone(), "inspect")?;
-    let pool = lock(fixture.inbox()?)
-        .store()
-        .read_pool()?
+    let pool = fixture
+        .on_writer(|inbox| inbox.store().read_pool().map_err(|error| error.to_string()))??
         .ok_or("file reader pool absent")?;
     let mut held = Vec::new();
     for _ in 0..READ_CAPACITY - 1 {
@@ -139,10 +136,8 @@ fn local_capacity_product_plan_keeps_busy_typed_and_reuses_its_input_after_relea
         "inspect",
     )?;
     let mut plan = product_plan(&fixture, fixture.input.clone(), "inspect")?;
-    let pool = lock(fixture.inbox()?)
-        .store()
-        .read_pool()
-        .map_err(|error| error.to_string())?
+    let pool = fixture
+        .on_writer(|inbox| inbox.store().read_pool().map_err(|error| error.to_string()))??
         .ok_or("file reader pool absent")?;
     let mut held = Vec::new();
     for _ in 0..READ_CAPACITY {

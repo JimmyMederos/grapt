@@ -1,6 +1,7 @@
 //! A selection whose gateway reply is lost is answered from the writer.
 use super::*;
 use crate::dogfood::native_mail::custody::target::TargetFailure;
+use crate::dogfood::native_mail::tests::on_writer;
 use driving::DriveState;
 use grapt_store::gateway::GatewayError;
 
@@ -17,16 +18,15 @@ impl IdAuthority for Fixed {
 /// Another Session in the fixture's store, holding a capability.
 fn peer(context: &NativeMailContext, id: &str) -> Result<SessionId, Box<dyn std::error::Error>> {
     let ids = Fixed(grapt_types::IdToken::new(id).ok_or("id")?);
-    let authorities = grapt_types::DeterministicAuthorities::new(&Clock, &ids);
     let seed = grapt_session::SessionSeed::new(
         grapt_types::ProjectId::new("prj_native_fixture").ok_or("project")?,
         "/fixture",
         "superseded native session",
     )?;
-    let mut inbox = context.test_inbox()?.lock().map_err(|_| "inbox")?;
-    let session =
-        grapt_session::create_session(inbox.store_mut(), &authorities, &seed, &mut [])?.session;
-    drop(inbox);
+    let session = on_writer(context.test_gateway(), move |inbox| {
+        let authorities = grapt_types::DeterministicAuthorities::new(&Clock, &ids);
+        Ok(grapt_session::create_session(inbox.store_mut(), &authorities, &seed, &mut [])?.session)
+    })?;
     context
         .custody
         .lock()
@@ -54,14 +54,23 @@ fn a_lost_reply_revokes_only_what_nothing_reprovisioned() -> TestResult {
     )?
     .fingerprint();
     {
-        let mut inbox = context.test_inbox()?.lock().map_err(|_| "inbox")?;
-        inbox.select_native_mail_target(&context.session, &superseded, &fingerprint, &event, 1)?;
-        // A later revision must not make the committed transition look refused.
-        inbox.revoke_native_mail_target(&context.session, &"evt_fixture_later".parse()?, 2)?;
-        // A reprovision after the commit appends its own state first.
-        inbox.revoke_native_mail_target(&reprovisioned, &"evt_fixture_reprovision".parse()?, 3)?;
-        // A stop keeps the revoked generation it holds.
-        inbox.hold_native_mail_wakes(&revoked, 4)?;
+        let (session, superseded, event) =
+            (context.session.clone(), superseded.clone(), event.clone());
+        let (revoked, reprovisioned) = (revoked.clone(), reprovisioned.clone());
+        on_writer(context.test_gateway(), move |inbox| {
+            inbox.select_native_mail_target(&session, &superseded, &fingerprint, &event, 1)?;
+            // A later revision must not make the committed transition look refused.
+            inbox.revoke_native_mail_target(&session, &"evt_fixture_later".parse()?, 2)?;
+            // A reprovision after the commit appends its own state first.
+            inbox.revoke_native_mail_target(
+                &reprovisioned,
+                &"evt_fixture_reprovision".parse()?,
+                3,
+            )?;
+            // A stop keeps the revoked generation it holds.
+            inbox.hold_native_mail_wakes(&revoked, 4)?;
+            Ok(())
+        })?;
     }
     assert!(matches!(
         owners.reconcile_selection(&unknown, &context.session, &event, superseded),

@@ -7,8 +7,8 @@ use super::*;
 /// input that fits instead: the published half is the same as long as its
 /// split falls after that start, and otherwise the latest exchange alone
 /// overflows, which is refused rather than truncated.
-pub(super) fn window_recent(
-    inbox: &Inbox,
+pub(super) fn window_recent<S: grapt_inbox::ExposedStore>(
+    inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     from: u64,

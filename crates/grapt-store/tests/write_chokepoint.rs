@@ -118,7 +118,7 @@ const AUTOCOMMIT_SITES: &[(&str, usize)] = &[
     // The shared gateway backend's cleanup witness leaves two raw BEGINs open
     // in an in-memory store to prove the next job gets autocommit back.
     // Its in-memory projection witness also attempts one raw BEGIN.
-    ("grapt-inbox", 21),
+    ("grapt-inbox", 23),
     // REL-15 fork_sequence_restart fixtures delete a projection to prove rebuild,
     // seed the exact legacy fork cache, and corrupt its through-sequence to prove
     // refusal. These three test-only projection writes add no production writer.
@@ -810,6 +810,14 @@ fn autocommit_writes_through_the_read_accessor_are_exactly_inventoried() {
     assert_eq!(autocommit_hits(projection), 1);
     assert!(projection.contains("EventStore::open_in_memory()?"));
     assert!(projection.contains(".execute_batch(\"BEGIN\")"));
+    let writer = named_test_body(
+        &fixture,
+        "fn a_memory_store_projection_runs_on_the_writer_and_cannot_write()",
+    );
+    assert_eq!(autocommit_hits(writer), 2);
+    assert!(writer.contains("EventStore::open_in_memory()?"));
+    assert!(writer.contains("InboxGatewayOwner::start(store"));
+    assert!(writer.contains(".execute_batch(\"BEGIN\")"));
     let drift = inventory_drift(&crates, AUTOCOMMIT_SITES);
     assert!(
         drift.is_empty(),

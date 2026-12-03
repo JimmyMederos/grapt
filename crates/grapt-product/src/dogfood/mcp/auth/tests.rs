@@ -1,5 +1,4 @@
 use super::*;
-use grapt_inbox::Inbox;
 use grapt_types::Timestamp;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 #[derive(Debug)]
@@ -27,10 +26,9 @@ impl Drop for Profile {
 }
 fn fixture(profile: &Profile) -> Result<Arc<AuthManager>, Box<dyn std::error::Error>> {
     let store = grapt_store::EventStore::open_in_memory()?;
-    let inbox = Arc::new(Mutex::new(Inbox::new(store)?));
     Ok(AuthManager::new(
         &profile.0,
-        InboxGateway::shared(inbox),
+        crate::dogfood::test_gateway::TestGateway::start(store)?.gateway(),
         Arc::new(Clock),
     )?)
 }

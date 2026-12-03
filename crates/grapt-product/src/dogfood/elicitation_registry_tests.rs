@@ -2,11 +2,7 @@
 use super::{elicitation::FormProducer, mcp};
 use grapt_form::{catalog::FormState, global_catalog::pending_global_forms, FormService};
 use serde_json::{json, Value};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -69,7 +65,7 @@ async fn server(stream: tokio::io::DuplexStream) -> Result<Option<Value>, String
 }
 
 struct CallFixture {
-    inbox: Arc<Mutex<grapt_inbox::Inbox>>,
+    inbox: crate::dogfood::test_gateway::TestGateway,
     registry: Arc<mcp::McpRegistry>,
     server: tokio::task::JoinHandle<Result<Option<Value>, String>>,
     call: tokio::task::JoinHandle<Result<grapt_mcp::ToolCallOutcome, mcp::McpCallRefusal>>,
@@ -82,10 +78,10 @@ async fn start_call(
     call_timeout: Duration,
 ) -> Result<CallFixture, Box<dyn std::error::Error>> {
     FormService::initialize(&mut store)?;
-    let inbox = Arc::new(Mutex::new(grapt_inbox::Inbox::new(store)?));
+    let inbox = crate::dogfood::test_gateway::TestGateway::start(store)?;
     let producer = FormProducer {
         hooks: None,
-        gateway: grapt_inbox::InboxGateway::shared(Arc::clone(&inbox)),
+        gateway: inbox.gateway(),
         ids: Arc::new(grapt_store::OsRandomIds::seed()?),
         clock: Arc::new(grapt_store::SystemClock),
         hub: super::event_hub()?,
@@ -139,14 +135,17 @@ async fn start_call(
 }
 
 async fn pending_form(
-    inbox: &Mutex<grapt_inbox::Inbox>,
+    inbox: &crate::dogfood::test_gateway::TestGateway,
 ) -> Result<grapt_form::global_catalog::GlobalFormRecord, Box<dyn std::error::Error>> {
     Ok(tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            let rows = {
-                let inbox = inbox.lock().map_err(|_| "inbox poisoned")?;
-                pending_global_forms(inbox.store()).map_err(|error| error.to_string())?
-            };
+            let rows = inbox
+                .gateway()
+                .exclusive(|inbox| {
+                    pending_global_forms(inbox.store()).map_err(|error| error.to_string())
+                })
+                .await
+                .map_err(|error| error.to_string())??;
             if let Some(row) = rows.into_iter().next() {
                 return Ok::<_, String>(row);
             }
@@ -181,36 +180,47 @@ async fn registry_call_consumes_the_form_reply_once_and_retirement_cannot_resume
                 tokio::time::timeout(Duration::from_secs(1), call).await??,
                 Err(mcp::McpCallRefusal::ConnectionReplaced { .. })
             ));
-            {
-                let mut inbox = inbox.lock().map_err(|_| "inbox poisoned")?;
-                assert_eq!(
-                    pending_global_forms(inbox.store())?[0].state,
-                    FormState::Suspended(grapt_types::FormSuspensionReason::Shutdown)
-                );
+            let event: grapt_types::EventId = "evt_late_answer".parse()?;
+            let (id, binding) = (row.id.clone(), row.binding.clone());
+            let state = inbox.on_writer(move |inbox| {
+                let state = pending_global_forms(inbox.store())
+                    .map_err(|error| error.to_string())?
+                    .first()
+                    .map(|form| form.state.clone());
                 FormService::answer_global_on(
                     inbox.store_mut(),
-                    &"evt_late_answer".parse()?,
-                    &row.id,
-                    &row.binding,
+                    &event,
+                    &id,
+                    &binding,
                     &json!({"name":"late"}),
                     2,
-                )?;
-            }
+                )
+                .map_err(|error| error.to_string())?;
+                Ok::<_, String>(state)
+            })??;
+            assert_eq!(
+                state,
+                Some(FormState::Suspended(
+                    grapt_types::FormSuspensionReason::Shutdown
+                ))
+            );
             assert!(tokio::time::timeout(Duration::from_secs(1), server)
                 .await???
                 .is_none());
         } else {
-            {
-                let mut inbox = inbox.lock().map_err(|_| "inbox poisoned")?;
+            let event: grapt_types::EventId = "evt_live_answer".parse()?;
+            let (id, binding) = (row.id.clone(), row.binding.clone());
+            inbox.on_writer(move |inbox| {
                 FormService::answer_global_on(
                     inbox.store_mut(),
-                    &"evt_live_answer".parse()?,
-                    &row.id,
-                    &row.binding,
+                    &event,
+                    &id,
+                    &binding,
                     &json!({"name":"fixture-name"}),
                     2,
-                )?;
-            }
+                )
+                .map_err(|error| error.to_string())
+            })??;
             let outcome = call.await?.map_err(|error| format!("{error:?}"))?;
             assert_eq!(outcome.text(), "greeted");
             let response = server.await??.ok_or("server received no answer")?;
@@ -239,15 +249,20 @@ async fn committed_elicitation_answer_reaches_the_caller_while_all_readers_are_h
         call,
     } = start_call(store, Duration::from_secs(2)).await?;
     let row = pending_form(&inbox).await?;
+    let event: grapt_types::EventId = "evt_reader_pressure_answer".parse()?;
+    let (id, binding) = (row.id.clone(), row.binding.clone());
     assert_eq!(
-        FormService::answer_global_on(
-            inbox.lock().map_err(|_| "inbox poisoned")?.store_mut(),
-            &"evt_reader_pressure_answer".parse()?,
-            &row.id,
-            &row.binding,
-            &json!({"name":"fixture-name"}),
-            2,
-        )?,
+        inbox.on_writer(move |inbox| {
+            FormService::answer_global_on(
+                inbox.store_mut(),
+                &event,
+                &id,
+                &binding,
+                &json!({"name":"fixture-name"}),
+                2,
+            )
+            .map_err(|error| error.to_string())
+        })??,
         grapt_types::CasOutcome::Applied
     );
     let outcome = tokio::time::timeout(READ_WAIT + Duration::from_secs(2), call)

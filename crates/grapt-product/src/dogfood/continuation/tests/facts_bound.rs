@@ -20,14 +20,15 @@ fn facts_after(label: &str, first: &str, later: &[String]) -> Result<String, Str
             .map_err(|error: grapt_types::IdError| error.to_string())?;
         promote_test_input(fixture.inbox()?, &fixture.session, &current, text)?;
     }
-    let inbox = lock(fixture.inbox()?);
-    retained_facts(
-        &inbox,
-        fixture.artifacts()?,
-        &fixture.session,
-        &current,
-        grapt_types::EventSeq::new(1_000_000),
-    )?
+    super::recent::on_fixture(&fixture, move |inbox, artifacts, session| {
+        retained_facts(
+            inbox,
+            artifacts,
+            session,
+            &current,
+            grapt_types::EventSeq::new(1_000_000),
+        )
+    })??
     .ok_or_else(|| "no facts were retained".to_owned())
 }
 

@@ -114,11 +114,12 @@ impl Drop for LoginTask {
 async fn setup_race(replacement: bool) -> TestResult {
     let profile = Profile::new()?;
     let database = profile.0.join("credentials.sqlite");
-    let inbox = Arc::new(Mutex::new(Inbox::new(grapt_store::EventStore::open(
+    let gateway = crate::dogfood::test_gateway::TestGateway::start(grapt_store::EventStore::open(
         &database,
         env!("CARGO_PKG_VERSION"),
-    )?)?));
-    let manager = AuthManager::new(&profile.0, InboxGateway::shared(inbox), Arc::new(Clock))?;
+    )?)?
+    .gateway();
+    let manager = AuthManager::new(&profile.0, gateway, Arc::new(Clock))?;
     manager
         .http
         .set(Ok(client()?))

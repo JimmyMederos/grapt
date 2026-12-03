@@ -32,9 +32,11 @@ async fn seed(
     assert!(count <= 45 && parts <= 45);
     let mut messages = Vec::new();
     let session: SessionId = session.parse()?;
-    let gateway = grapt_inbox::InboxGateway::shared(Arc::new(Mutex::new(grapt_inbox::Inbox::new(
+    let store_owner = grapt_inbox::InboxGatewayOwner::start(
         EventStore::open(&root.join("database.sqlite3"), "live-headless1")?,
-    )?)));
+        grapt_store::gateway::GatewayConfig::default(),
+    )?;
+    let gateway = store_owner.handle();
     let artifacts = FilesystemArtifactStore::open(
         root.join("dogfood-artifacts"),
         b"secode-live-headless1-artifacts-v1".to_vec(),
@@ -113,5 +115,8 @@ async fn seed(
             .await
             .map_err(|error| error.reason)?;
     }
+    // Close the store before the service opens it.
+    drop(gateway);
+    drop(store_owner.close().await?);
     Ok(messages)
 }

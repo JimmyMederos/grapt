@@ -7,6 +7,7 @@
 use super::super::recent::{
     prepare_recent, select_recent, serialize_assistant, ConversationEntry, Part,
 };
+use super::recent::on_fixture;
 use super::*;
 use grapt_api::u3a::Utf16Text;
 
@@ -59,25 +60,28 @@ fn a_discarded_head_past_the_dto_bound_still_selects() -> Result<(), String> {
 fn a_window_whose_head_is_past_the_dto_bound_projects() -> Result<(), String> {
     let fixture = Fixture::new("srp-head-past-dto")?;
     {
-        let inbox = lock(fixture.inbox()?);
-        let seed = inbox
-            .store()
-            .fixture_rows()
-            .map_err(|error| error.to_string())?;
-        for seq in 0..13i64 {
-            seed.user_session_message(
-                &format!("msg_srp_head_{seq}"),
-                fixture.session.as_str(),
-                &format!("{seq:02}{}", "a".repeat(25_000)),
-                seq,
-            )
-            .map_err(|error| error.to_string())?;
-        }
-        seed.commit().map_err(|error| error.to_string())?;
+        on_fixture(&fixture, move |inbox, _, session| -> Result<(), String> {
+            let seed = inbox
+                .store()
+                .fixture_rows()
+                .map_err(|error| error.to_string())?;
+            for seq in 0..13i64 {
+                seed.user_session_message(
+                    &format!("msg_srp_head_{seq}"),
+                    session.as_str(),
+                    &format!("{seq:02}{}", "a".repeat(25_000)),
+                    seq,
+                )
+                .map_err(|error| error.to_string())?;
+            }
+            seed.commit().map_err(|error| error.to_string())?;
+            Ok(())
+        })??;
     }
-    let inbox = lock(fixture.inbox()?);
-    let recent = prepare_recent(&inbox, fixture.artifacts()?, &fixture.session, 12)
-        .map_err(|error| format!("a head past the DTO bound refused: {error}"))?;
+    let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, 12)
+    })?
+    .map_err(|error| format!("a head past the DTO bound refused: {error}"))?;
     assert_eq!(
         recent.as_str().as_deref(),
         Some(format!("[User]: 12{}", "a".repeat(25_000)).as_str()),
@@ -117,30 +121,33 @@ fn assistant_parts_past_the_dto_bound_serialize() {
 fn a_synthetic_entry_past_the_dto_bound_projects() -> Result<(), String> {
     let fixture = Fixture::new("srp-synthetic-past-dto")?;
     {
-        let inbox = lock(fixture.inbox()?);
-        let seed = inbox
-            .store()
-            .fixture_rows()
-            .map_err(|error| error.to_string())?;
-        for (seq, kind, text) in [
-            (0i64, "synthetic", "s".repeat(262_144)),
-            (1, "user", "latest".to_owned()),
-        ] {
-            seed.session_message_row(
-                &format!("msg_srp_synthetic_{seq}"),
-                fixture.session.as_str(),
-                kind,
-                &text,
-                "queue",
-                seq,
-            )
-            .map_err(|error| error.to_string())?;
-        }
-        seed.commit().map_err(|error| error.to_string())?;
+        on_fixture(&fixture, move |inbox, _, session| -> Result<(), String> {
+            let seed = inbox
+                .store()
+                .fixture_rows()
+                .map_err(|error| error.to_string())?;
+            for (seq, kind, text) in [
+                (0i64, "synthetic", "s".repeat(262_144)),
+                (1, "user", "latest".to_owned()),
+            ] {
+                seed.session_message_row(
+                    &format!("msg_srp_synthetic_{seq}"),
+                    session.as_str(),
+                    kind,
+                    &text,
+                    "queue",
+                    seq,
+                )
+                .map_err(|error| error.to_string())?;
+            }
+            seed.commit().map_err(|error| error.to_string())?;
+            Ok(())
+        })??;
     }
-    let inbox = lock(fixture.inbox()?);
-    let recent = prepare_recent(&inbox, fixture.artifacts()?, &fixture.session, 1)
-        .map_err(|error| format!("a synthetic entry past the DTO bound refused: {error}"))?;
+    let recent = on_fixture(&fixture, move |inbox, artifacts, session| {
+        prepare_recent(inbox, artifacts, session, 1)
+    })?
+    .map_err(|error| format!("a synthetic entry past the DTO bound refused: {error}"))?;
     assert_eq!(recent.as_str().as_deref(), Some("[User]: latest"));
     Ok(())
 }

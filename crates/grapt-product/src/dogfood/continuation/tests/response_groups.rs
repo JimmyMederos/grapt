@@ -14,7 +14,7 @@ type Owner = DurableAttemptOwner<'static, FilesystemArtifactStore, NoLiveSubscri
 
 async fn owner(fixture: &Fixture, step: u32) -> Result<Owner, String> {
     let mut owner = DurableAttemptOwner::elect_owned(
-        grapt_inbox::InboxGateway::shared(Arc::clone(fixture.inbox()?)),
+        fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
         Arc::new(FixedClock),
         Arc::new(CountingIds(AtomicU64::new(u64::from(step) * 10_000))),
@@ -333,21 +333,25 @@ async fn instruction_update_committed_between_call_and_result_follows_the_comple
     )?;
     let source = grapt_types::InstructionKey::new("project/agents").ok_or("instruction key")?;
     let refresh = |id: &str, value: &str| -> Result<(), String> {
-        let mut inbox = lock(fixture.inbox()?);
-        grapt_instruction::InstructionService::refresh(
-            inbox.store_mut(),
-            grapt_instruction::RefreshInput {
-                event: id.parse().map_err(|error| format!("{error}"))?,
-                session: fixture.session.clone(),
-                created_ms: FixedClock.now().as_millis(),
-                required: vec![source.clone()],
-                observations: vec![grapt_instruction::SourceObservation::Available {
-                    key: source.clone(),
-                    value: grapt_instruction::InstructionValue::Text(value.to_owned()),
-                }],
-            },
-        )
-        .map_err(|error| error.to_string())?;
+        let (session, source) = (fixture.session.clone(), source.clone());
+        let (id, value) = (id.to_owned(), value.to_owned());
+        fixture.on_writer(move |inbox| -> Result<(), String> {
+            grapt_instruction::InstructionService::refresh(
+                inbox.store_mut(),
+                grapt_instruction::RefreshInput {
+                    event: id.parse().map_err(|error| format!("{error}"))?,
+                    session: session.clone(),
+                    created_ms: FixedClock.now().as_millis(),
+                    required: vec![source.clone()],
+                    observations: vec![grapt_instruction::SourceObservation::Available {
+                        key: source.clone(),
+                        value: grapt_instruction::InstructionValue::Text(value),
+                    }],
+                },
+            )
+            .map_err(|error| error.to_string())?;
+            Ok(())
+        })??;
         Ok(())
     };
     refresh("evt_epoch_before", "first rule")?;
@@ -363,10 +367,12 @@ async fn instruction_update_committed_between_call_and_result_follows_the_comple
         .map_err(|error| error.to_string())?;
     drop(active);
     let history = {
-        let inbox = lock(fixture.inbox()?);
-        grapt_instruction::InstructionService::request_history(inbox.store(), &fixture.session)
-            .map_err(|error| error.to_string())?
-            .ok_or("instruction history missing")?
+        let session = fixture.session.clone();
+        fixture.on_writer(move |inbox| -> Result<_, String> {
+            grapt_instruction::InstructionService::request_history(inbox.store(), &session)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "instruction history missing".to_owned())
+        })??
     };
     let continuation = fixture.continuation(fixture.input.clone())?;
     let (items, _, _) =

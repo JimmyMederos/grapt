@@ -6,8 +6,8 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use grapt_artifact::{CarryDigestBudget, CarryWorkers, FilesystemArtifactStore};
-use grapt_inbox::Inbox;
-use grapt_store::{session_content_refs, CarryEnumerationBounds};
+use grapt_store::CarryEnumerationBounds;
+use grapt_types::ArtifactRef;
 use grapt_types::SessionId;
 
 const MAX_VERIFIED_SESSIONS: usize = 64;
@@ -84,13 +84,15 @@ impl VerifiedSessions {
         Ok(())
     }
 
-    pub(super) fn check<G: std::ops::Deref<Target = Inbox>>(
+    /// `references` enumerates the Session's carried objects within the
+    /// bounds it is given, on whichever store the caller holds.
+    pub(super) fn check<E: CarryFailure>(
         &self,
-        lock_inbox: impl FnOnce() -> G,
+        references: impl FnOnce(CarryEnumerationBounds) -> Result<Vec<ArtifactRef>, E>,
         artifacts: &FilesystemArtifactStore,
         session: &SessionId,
         depth: Depth,
-    ) -> Result<(), String> {
+    ) -> Result<(), E> {
         // The cache never holds its lock while waiting for a database or disk:
         // a writer verifying its carry must not stall independent readers.
         if self.admitted(session, depth)? {
@@ -99,8 +101,7 @@ impl VerifiedSessions {
         let bounds =
             CarryEnumerationBounds::new(MAX_ROWS, MAX_PAYLOAD_BYTES, MAX_TOTAL_BYTES, MAX_ITEMS)
                 .ok_or_else(|| "session carry enumeration bound is zero".to_owned())?;
-        let references = session_content_refs(lock_inbox().store().connection(), session, &bounds)
-            .map_err(|error| format!("session {} carry unreadable: {error}", session.as_str()))?;
+        let references = references(bounds).map_err(|error| error.unreadable(session))?;
         let failure = match depth {
             Depth::Structure => {
                 artifacts.first_structural_carry_failure(&references, &self.workers)
@@ -113,8 +114,30 @@ impl VerifiedSessions {
                 "session {} carry refused: artifact {} is {observation}",
                 session.as_str(),
                 reference.id().as_str(),
-            ));
+            )
+            .into());
         }
-        self.record(session, depth)
+        Ok(self.record(session, depth)?)
+    }
+}
+
+/// A carry refusal that can say whose enumeration failed, keeping its own type.
+pub(super) trait CarryFailure: From<String> {
+    fn unreadable(self, session: &SessionId) -> Self;
+}
+
+fn unreadable(session: &SessionId, error: String) -> String {
+    format!("session {} carry unreadable: {error}", session.as_str())
+}
+
+impl CarryFailure for String {
+    fn unreadable(self, session: &SessionId) -> Self {
+        unreadable(session, self)
+    }
+}
+
+impl CarryFailure for super::writer_refusal::WriterRefusal {
+    fn unreadable(self, session: &SessionId) -> Self {
+        self.context(|error| unreadable(session, error))
     }
 }

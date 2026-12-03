@@ -6,8 +6,8 @@ use super::*;
 
 /// The same deterministic reference is charged before publication and rebuilt
 /// after it from verified committed selection metadata. Nothing is model-authored.
-pub(super) fn item(
-    inbox: &Inbox,
+pub(super) fn item<S: grapt_inbox::ExposedStore>(
+    inbox: &Inbox<S>,
     session: &SessionId,
     compaction: &grapt_types::CompactionId,
     from: grapt_types::EventSeq,

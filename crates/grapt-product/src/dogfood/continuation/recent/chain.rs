@@ -23,8 +23,8 @@ pub(in crate::dogfood) struct ChainStep {
 }
 
 /// The runtime needs the latest state, never an accumulated lifetime vector.
-pub(in crate::dogfood) fn recent_chain(
-    inbox: &Inbox,
+pub(in crate::dogfood) fn recent_chain<S: grapt_inbox::ExposedStore>(
+    inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
 ) -> Result<Vec<ChainStep>, String> {
@@ -57,9 +57,9 @@ impl ChainCursor {
         }
     }
 
-    pub(in crate::dogfood) fn selected_through(
+    pub(in crate::dogfood) fn selected_through<S: grapt_inbox::ExposedStore>(
         &mut self,
-        inbox: &Inbox,
+        inbox: &Inbox<S>,
         artifacts: &FilesystemArtifactStore,
         session: &SessionId,
         selected: &[u64],
@@ -80,9 +80,9 @@ impl ChainCursor {
         Ok(steps)
     }
 
-    fn visit(
+    fn visit<S: grapt_inbox::ExposedStore>(
         &mut self,
-        (inbox, artifacts, session): (&Inbox, &FilesystemArtifactStore, &SessionId),
+        (inbox, artifacts, session): (&Inbox<S>, &FilesystemArtifactStore, &SessionId),
         through: i64,
         batch: usize,
         mut take: impl FnMut(ChainStep),
@@ -139,8 +139,8 @@ impl ChainCursor {
 }
 
 /// One committed compaction's lineage step, after the steps before it.
-fn chain_step(
-    (inbox, artifacts, session): (&Inbox, &FilesystemArtifactStore, &SessionId),
+fn chain_step<S: grapt_inbox::ExposedStore>(
+    (inbox, artifacts, session): (&Inbox<S>, &FilesystemArtifactStore, &SessionId),
     event: &str,
     (seq, data): (i64, Option<String>),
     window_from: u64,
