@@ -2,7 +2,6 @@
 //! pending read. No thread, runtime, or unbounded request queue is introduced.
 
 use super::*;
-use crate::contract::Operation;
 
 #[derive(Debug)]
 pub(super) struct SubscriptionAttempt {
@@ -11,56 +10,9 @@ pub(super) struct SubscriptionAttempt {
 }
 
 impl HttpConnection {
-    /// The subscribe request, naming the watched Session when one is known.
-    ///
-    /// Every path that opens `/api/event` must carry the Session: a
-    /// subscription with no `session` parameter registers no lease, so the
-    /// service sees no window and a grace expiring later stops a turn nobody
-    /// has stopped. The first subscribe, a resubscribe and incremental recovery
-    /// all build their request here so none of them can drift.
-    ///
-    /// Every subscribe opts into stream positions. A service that predates
-    /// them refuses the unknown parameter with exactly 400, which
-    /// [`subscribe_refusal`] names; retained Sessions ride with positions.
+    /// The subscribe request for the Sessions this window watches now.
     pub(super) fn subscribe_request(&self) -> Result<WireRequest, TransportError> {
-        let request = WireRequest::new(Operation::EventSubscribe, None, None)?;
-        let request = match self.watched_session() {
-            Some(session) => request.with_query("session", session.as_str()),
-            // No Session selected yet is a real state: the window names nothing
-            // and the service decides from its own registry.
-            None => request,
-        };
-        let request = request.with_query("positions", "1");
-        // Newest first, as many as keep the whole query within the service's
-        // bound: past it the service would refuse the subscribe with 400.
-        let mut retain = String::new();
-        let mut bytes = Self::encoded_query_bytes(request.query()) + "&retain=".len();
-        for kept in self.retained_sessions() {
-            let separator = if retain.is_empty() { 0 } else { ",".len() * 3 };
-            let added = separator + Self::encode_query_value(kept.as_str()).len();
-            if bytes + added > grapt_api::u3a::MAX_QUERY_BYTES {
-                break;
-            }
-            bytes += added;
-            if !retain.is_empty() {
-                retain.push(',');
-            }
-            retain.push_str(kept.as_str());
-        }
-        if retain.is_empty() {
-            return Ok(request);
-        }
-        Ok(request.with_query("retain", &retain))
-    }
-
-    /// A reader for a positioned stream: a frame may carry its `id:` line and
-    /// offset past the unpositioned frame bound.
-    pub(super) fn stream_reader(&self) -> SseReader {
-        let mut bounds = self.bounds;
-        bounds.max_frame_bytes = bounds
-            .max_frame_bytes
-            .max(grapt_api::u3a::MAX_POSITIONED_FRAME_BYTES);
-        SseReader::new(bounds)
+        crate::subscription::request(&self.watched)
     }
 
     pub(super) fn start_pending(
@@ -77,7 +29,10 @@ impl HttpConnection {
             self.bounds.max_response_bytes,
             subscription,
         )?;
-        Ok(pending.with_timeout(request_timeout(request.operation())))
+        Ok(pending.with_allowance(crate::allowance::Allowance::of(
+            crate::allowance::read(request.operation()),
+            self.startup_active_allowance,
+        )))
     }
 
     fn start_pending_parts(
@@ -170,24 +125,12 @@ impl HttpConnection {
             return Ok(None);
         }
         if !response.is_success() {
-            return Err(subscribe_refusal(response.status));
+            return Err(crate::subscription::refusal(response.status));
         }
-        self.reader = self.stream_reader();
+        self.reader = crate::subscription::reader(self.bounds);
         self.stream_binding = Some(self.binding_for());
         self.push_stream_bytes(&response.body)?;
         self.stream = Some(attempt.request.stream);
         Ok(Some(true))
-    }
-}
-
-/// Why a subscribe was refused. Every subscribe asks for positions, so the
-/// 400 a service answers to that unknown parameter means it predates them.
-pub(super) fn subscribe_refusal(status: u16) -> TransportError {
-    if status == 400 {
-        TransportError::ServerTooOld {
-            missing: "stream positions",
-        }
-    } else {
-        TransportError::Status { status }
     }
 }

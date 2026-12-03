@@ -1,0 +1,104 @@
+//! What a request carries, whatever carries it: its target, its headers and
+//! its time allowance. Every connection builds its requests here, so a socket
+//! and an in-process host are sent the same thing.
+use std::time::Duration;
+
+use crate::contract::{Method, Operation};
+
+/// Total allowance for acquiring one ordinary response.
+pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long one request may take to answer.
+pub(crate) fn allowance(operation: Operation) -> Duration {
+    match operation {
+        // History may wait for durable state and render stored tool results.
+        // Keep the same bounded allowance as the CLI rather than the shorter
+        // control/health window, including incremental recovery and tool reads.
+        Operation::MessageList | Operation::SessionSnapshot => Duration::from_secs(30),
+        // Covers interrupt drain, cleanup, and pending-input resume.
+        Operation::SessionInterrupt => Duration::from_secs(60),
+        // Key setup performs bounded provider checks before confirmation.
+        Operation::IntegrationKeyConnect => grapt_api::u3a::INTEGRATION_KEY_CONNECT_WAIT,
+        _ => READ_TIMEOUT,
+    }
+}
+
+/// Percent-encode one query value.
+///
+/// Everything outside the unreserved set of RFC 3986 is escaped, which is
+/// wider than strictly necessary and deliberately so: a cursor is an opaque
+/// server token and a location is a Windows path with backslashes, colons
+/// and spaces in it. Encoding only what "looks dangerous" is how a `&` in a
+/// directory name becomes a second query parameter.
+pub(crate) fn encode_query_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(char::from(*byte))
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// The bytes `query` takes after the `?`, exactly as [`target`] writes it.
+pub(crate) fn encoded_query_bytes(query: &[(String, String)]) -> usize {
+    let pairs: usize = query
+        .iter()
+        .map(|(key, value)| key.len() + 1 + encode_query_value(value).len())
+        .sum();
+    pairs + query.len().saturating_sub(1)
+}
+
+/// The path with its encoded query, as a request line names it.
+///
+/// The KEY is written as given rather than encoded. Keys here are literals
+/// this crate spells — `order`, `cursor`, `location[directory]` — and
+/// encoding the brackets would produce a parameter name the server's own
+/// query reader does not recognise.
+pub(crate) fn target(path: &str, query: &[(String, String)]) -> String {
+    let mut target = path.to_owned();
+    for (index, (key, value)) in query.iter().enumerate() {
+        target.push(if index == 0 { '?' } else { '&' });
+        target.push_str(key);
+        target.push('=');
+        target.push_str(&encode_query_value(value));
+    }
+    target
+}
+
+/// The headers one request carries, in order. Framing headers such as a
+/// socket's `Host` and `Content-Length` belong to the connection that frames.
+pub(crate) fn headers(
+    method: Method,
+    path: &str,
+    authorization: &str,
+    resume: Option<&str>,
+    has_body: bool,
+) -> Vec<(&'static str, String)> {
+    let mut headers = vec![
+        ("Authorization", authorization.to_owned()),
+        ("Accept", "application/json".to_owned()),
+    ];
+    if method == Method::Get && path == "/api/event" {
+        headers.push(("X-Grapt-Approver", "*".to_owned()));
+        if let Some(id) = resume {
+            headers.push(("Last-Event-ID", id.to_owned()));
+        }
+    }
+    // This client is the one an operator drives: it always runs a window, so
+    // every Session it creates is an interactive launch. Stating that at
+    // creation is what stops a window that later closes from being treated
+    // as the launch that may run unwatched. The server records it as a
+    // durable fact; without it the Session would rely on the fallback that
+    // infers a mode from window presence at the first prompt.
+    if method == Method::Post && path == "/api/session" {
+        headers.push(("X-Grapt-Launch", "interactive".to_owned()));
+    }
+    if has_body {
+        headers.push(("Content-Type", "application/json".to_owned()));
+    }
+    headers
+}

@@ -65,7 +65,8 @@ use thiserror::Error;
 
 use crate::bounds::Bounds;
 use crate::connection::Connection;
-use crate::contract::{Method, Operation};
+use crate::contract::Method;
+use crate::outgoing::{self, READ_TIMEOUT};
 use crate::transport::{
     FramePoll, SseReader, Transport, TransportError, WireRequest, WireResponse,
 };
@@ -86,9 +87,8 @@ const MAX_READS: usize = 4_096;
 
 mod cancellation;
 mod connection;
+pub use crate::watched::WatchedSessions;
 pub use cancellation::StreamCancellation;
-mod watched;
-pub use watched::WatchedSessions;
 #[cfg(test)]
 mod first_run_tests;
 #[cfg(test)]
@@ -105,25 +105,9 @@ mod window;
 #[cfg(test)]
 mod window_lease_tests;
 
-/// Total allowance for acquiring one HTTP response.
-const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long one observed startup form may spend in ACTIVE acquisition before
 /// it is refused. The human allowance beside it is separate and much longer.
 pub const STARTUP_ACTIVE_ALLOWANCE: Duration = Duration::from_secs(30);
-
-fn request_timeout(operation: Operation) -> Duration {
-    match operation {
-        // History may wait for durable state and render stored tool results.
-        // Keep the same bounded allowance as the CLI rather than the shorter
-        // control/health window, including incremental recovery and tool reads.
-        Operation::MessageList | Operation::SessionSnapshot => Duration::from_secs(30),
-        // Covers interrupt drain, cleanup, and pending-input resume.
-        Operation::SessionInterrupt => Duration::from_secs(60),
-        // Key setup performs bounded provider checks before confirmation.
-        Operation::IntegrationKeyConnect => grapt_api::u3a::INTEGRATION_KEY_CONNECT_WAIT,
-        _ => READ_TIMEOUT,
-    }
-}
 
 /// Initial connection allowance for the advisory event subscription.
 const STREAM_CONNECT_TIMEOUT: Duration = Duration::from_millis(50);
@@ -143,10 +127,11 @@ pub enum HttpError {
     InvalidStartupAllowance,
 }
 
-impl From<HttpError> for TransportError {
-    fn from(error: HttpError) -> Self {
+impl HttpError {
+    /// The transport failure this is, as an I/O failure naming it.
+    pub(crate) fn into_transport(self) -> TransportError {
         TransportError::Io {
-            reason: error.to_string(),
+            reason: self.to_string(),
         }
     }
 }
@@ -191,7 +176,7 @@ impl BasicCredential {
         })
     }
 
-    fn header_value(&self) -> &str {
+    pub(crate) fn header_value(&self) -> &str {
         &self.header
     }
 }
@@ -451,11 +436,6 @@ impl HttpConnection {
         self.watched.current()
     }
 
-    /// The Sessions a subscription names besides the one shown.
-    pub(super) fn retained_sessions(&self) -> &[grapt_types::SessionId] {
-        self.watched.retained()
-    }
-
     /// Name the Session this window is watching.
     ///
     /// The next subscription carries it, and so does every resubscribe after
@@ -511,36 +491,6 @@ impl HttpConnection {
     }
 
     /// Write one request head and its body, verbatim.
-    /// Percent-encode one query value.
-    ///
-    /// Everything outside the unreserved set of RFC 3986 is escaped, which is
-    /// wider than strictly necessary and deliberately so: a cursor is an opaque
-    /// server token and a location is a Windows path with backslashes, colons
-    /// and spaces in it. Encoding only what "looks dangerous" is how a `&` in a
-    /// directory name becomes a second query parameter.
-    fn encode_query_value(value: &str) -> String {
-        let mut out = String::with_capacity(value.len());
-        for byte in value.as_bytes() {
-            match byte {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                    out.push(char::from(*byte))
-                }
-                other => out.push_str(&format!("%{other:02X}")),
-            }
-        }
-        out
-    }
-
-    /// The bytes `query` takes on the request line, after the `?`, exactly as
-    /// [`Self::write_request`] writes it.
-    fn encoded_query_bytes(query: &[(String, String)]) -> usize {
-        let pairs: usize = query
-            .iter()
-            .map(|(key, value)| key.len() + 1 + Self::encode_query_value(value).len())
-            .sum();
-        pairs + query.len().saturating_sub(1)
-    }
-
     fn write_request(
         &self,
         stream: &mut impl Write,
@@ -552,7 +502,6 @@ impl HttpConnection {
         let mut head = String::new();
         head.push_str(method.as_str());
         head.push(' ');
-        head.push_str(path);
         // THE QUERY, which this transport used to drop on the floor.
         //
         // `WireRequest` has carried query parameters since the catalog routes
@@ -562,43 +511,30 @@ impl HttpConnection {
         // were never scoped to a location, the message list was never asked for
         // reading order, and a continuation never carried its cursor: the
         // client asked for page two and was handed page one, forever.
-        //
-        // The KEY is written as given rather than encoded. Keys here are
-        // literals this crate spells — `order`, `cursor`, `location[directory]`
-        // — and encoding the brackets would produce a parameter name the
-        // server's own query reader does not recognise.
-        for (index, (key, value)) in query.iter().enumerate() {
-            head.push(if index == 0 { '?' } else { '&' });
-            head.push_str(key);
-            head.push('=');
-            head.push_str(&Self::encode_query_value(value));
-        }
+        head.push_str(&outgoing::target(path, query));
         head.push_str(" HTTP/1.1\r\nHost: ");
         head.push_str(&self.address.to_string());
-        head.push_str("\r\nAuthorization: ");
-        head.push_str(self.credential.header_value());
+        head.push_str("\r\n");
+        let headers = outgoing::headers(
+            method,
+            path,
+            self.credential.header_value(),
+            self.resume_header(),
+            body.is_some(),
+        );
+        for (name, value) in headers {
+            head.push_str(name);
+            head.push_str(": ");
+            head.push_str(&value);
+            head.push_str("\r\n");
+        }
         // `Connection: close` on every request. This client is not pooling, and
         // a kept-alive socket would silently spend the host's declared
         // per-connection request budget, whose exhaustion is a 503 that looks
         // exactly like overload.
-        head.push_str("\r\nAccept: application/json\r\nConnection: close\r\n");
-        if method == Method::Get && path == "/api/event" {
-            head.push_str("X-Grapt-Approver: *\r\n");
-            if let Some(id) = self.resume_header() {
-                head.push_str(&format!("Last-Event-ID: {id}\r\n"));
-            }
-        }
-        // This client is the one an operator drives: it always runs a window, so
-        // every Session it creates is an interactive launch. Stating that at
-        // creation is what stops a window that later closes from being treated
-        // as the launch that may run unwatched. The server records it as a
-        // durable fact; without it the Session would rely on the fallback that
-        // infers a mode from window presence at the first prompt.
-        if method == Method::Post && path == "/api/session" {
-            head.push_str("X-Grapt-Launch: interactive\r\n");
-        }
+        head.push_str("Connection: close\r\n");
         if let Some(body) = body {
-            head.push_str("Content-Type: application/json\r\nContent-Length: ");
+            head.push_str("Content-Length: ");
             head.push_str(&body.len().to_string());
             head.push_str("\r\n");
         }
@@ -632,7 +568,7 @@ impl HttpConnection {
                 return parse_head(&buffer, at);
             }
             if buffer.len() > MAX_HEAD_BYTES {
-                return Err(HttpError::HeadTooLarge.into());
+                return Err(HttpError::HeadTooLarge.into_transport());
             }
             let count = stream
                 .read(&mut chunk)
@@ -649,7 +585,7 @@ impl HttpConnection {
             None => Err(HttpError::HeadMalformed {
                 reason: "stream ended before the head terminator".to_owned(),
             }
-            .into()),
+            .into_transport()),
         }
     }
 }
@@ -673,8 +609,11 @@ fn parse_head(buffer: &[u8], at: usize) -> Result<HeadRead, TransportError> {
         .split_whitespace()
         .nth(1)
         .and_then(|raw| raw.parse::<u16>().ok())
-        .ok_or_else(|| HttpError::HeadMalformed {
-            reason: format!("no numeric status in {status_line:?}"),
+        .ok_or_else(|| {
+            HttpError::HeadMalformed {
+                reason: format!("no numeric status in {status_line:?}"),
+            }
+            .into_transport()
         })?;
     let mut content_length = None;
     for line in lines {
@@ -780,7 +719,7 @@ impl Transport for HttpConnection {
             request.query(),
             request.body(),
             self.bounds.max_response_bytes,
-            request_timeout(request.operation()),
+            outgoing::allowance(request.operation()),
         )
     }
 }
@@ -865,19 +804,16 @@ Content-Type: text/event-stream
         // becomes a second query parameter, and how a `+` in a base64 cursor
         // reaches the server as a space.
         assert_eq!(
-            HttpConnection::encode_query_value("C:\\work\\project a&b"),
+            outgoing::encode_query_value("C:\\work\\project a&b"),
             "C%3A%5Cwork%5Cproject%20a%26b"
         );
         assert_eq!(
-            HttpConnection::encode_query_value("eyJpZCI6Im1zZ18x+/=="),
+            outgoing::encode_query_value("eyJpZCI6Im1zZ18x+/=="),
             "eyJpZCI6Im1zZ18x%2B%2F%3D%3D"
         );
         // The unreserved set survives untouched, so an ordinary value is not
         // mangled into something the server must decode twice.
-        assert_eq!(
-            HttpConnection::encode_query_value("asc-1.0_x~y"),
-            "asc-1.0_x~y"
-        );
+        assert_eq!(outgoing::encode_query_value("asc-1.0_x~y"), "asc-1.0_x~y");
     }
 
     #[test]

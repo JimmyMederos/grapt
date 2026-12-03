@@ -6,9 +6,7 @@
  "cycles": {
   "grapt-client-transport": [
    [
-    "grapt_client_transport::connection",
     "grapt_client_transport::contract",
-    "grapt_client_transport::http",
     "grapt_client_transport::preset",
     "grapt_client_transport::transport",
     "grapt_client_transport::wire"
@@ -18,24 +16,8 @@
  "edges": {
   "grapt-client-transport": [
    [
-    "grapt_client_transport::connection",
-    "grapt_client_transport::transport"
-   ],
-   [
     "grapt_client_transport::contract",
     "grapt_client_transport::wire"
-   ],
-   [
-    "grapt_client_transport::http",
-    "grapt_client_transport::connection"
-   ],
-   [
-    "grapt_client_transport::http",
-    "grapt_client_transport::contract"
-   ],
-   [
-    "grapt_client_transport::http",
-    "grapt_client_transport::transport"
    ],
    [
     "grapt_client_transport::preset",
@@ -44,10 +26,6 @@
    [
     "grapt_client_transport::transport",
     "grapt_client_transport::contract"
-   ],
-   [
-    "grapt_client_transport::transport",
-    "grapt_client_transport::http"
    ],
    [
     "grapt_client_transport::transport",

@@ -48,7 +48,9 @@
 pub mod cells;
 // The transport, contract and wire layer lives below this crate; its public
 // paths stay here unchanged.
-pub use grapt_client_transport::{bounds, cache, contract, format, http, preset, transport, wire};
+pub use grapt_client_transport::{
+    bounds, cache, contract, format, http, local, preset, transport, wire,
+};
 pub mod client;
 pub mod composer_commands;
 pub mod composer_history;
@@ -84,6 +86,7 @@ pub use cursor::{Admission, DurableCursor, GapReason, StreamState};
 pub use double::{ContractDouble, Fault, PendingPermission};
 pub use http::{BasicCredential, HttpConnection, HttpError, StreamCancellation, WatchedSessions};
 pub use keymap::Key;
+pub use local::LocalConnection;
 pub use projection::{
     Applied, ExecutionState, Outcome, ProjectionError, SessionView, Slice, SliceKind, Usage,
 };

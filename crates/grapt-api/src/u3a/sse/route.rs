@@ -38,7 +38,11 @@ pub fn register_dogfood_event_route(
                     resume,
                 ) {
                     Ok(body) => sse_response(body),
-                    Err(_) => invalid_request_response("event subscription refused"),
+                    // The query and headers were already read, so every
+                    // refusal here is the service's: a full or unreadable
+                    // registry is an outage to retry, never a request the
+                    // client got wrong.
+                    Err(_) => unavailable_response(ApplicationUnavailable::try_new("event stream")),
                 }
             }
         },

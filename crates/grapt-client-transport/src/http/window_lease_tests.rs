@@ -106,7 +106,7 @@ fn long_retained_ids_drop_the_oldest_to_fit_the_query_bound() -> TestResult {
     }
     let request = connection.subscribe_request()?;
     assert!(
-        HttpConnection::encoded_query_bytes(request.query()) <= grapt_api::u3a::MAX_QUERY_BYTES
+        crate::outgoing::encoded_query_bytes(request.query()) <= grapt_api::u3a::MAX_QUERY_BYTES
     );
     let value = |key: &str| {
         request

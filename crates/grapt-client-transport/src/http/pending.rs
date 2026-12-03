@@ -5,33 +5,6 @@ use super::*;
 
 const IO_PER_POLL: usize = 8;
 
-/// One MCP acquisition owns both allowances across every observed form.
-struct McpAcquisition {
-    observed_at: tokio::time::Instant,
-    active_left: Duration,
-    human_left: Duration,
-    human_wait: bool,
-}
-
-impl McpAcquisition {
-    fn account(&mut self) {
-        let now = tokio::time::Instant::now();
-        let elapsed = now.saturating_duration_since(self.observed_at);
-        self.observed_at = now;
-        let remaining = if self.human_wait {
-            &mut self.human_left
-        } else {
-            &mut self.active_left
-        };
-        *remaining = remaining.saturating_sub(elapsed);
-    }
-
-    fn expired(&mut self) -> bool {
-        self.account();
-        self.active_left.is_zero() || self.human_left.is_zero()
-    }
-}
-
 pub(super) struct PendingHttp {
     pub(super) stream: TcpStream,
     request: Vec<u8>,
@@ -42,8 +15,7 @@ pub(super) struct PendingHttp {
     bound: usize,
     subscription: bool,
     reads: usize,
-    deadline: tokio::time::Instant,
-    mcp_acquisition: Option<McpAcquisition>,
+    pub(super) allowance: crate::allowance::Allowance,
 }
 
 impl std::fmt::Debug for PendingHttp {
@@ -78,44 +50,23 @@ impl PendingHttp {
             bound,
             subscription,
             reads: 0,
-            deadline: tokio::time::Instant::now() + READ_TIMEOUT,
-            mcp_acquisition: None,
+            allowance: crate::allowance::Allowance::within(READ_TIMEOUT),
         })
     }
 
-    pub(super) fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.deadline = tokio::time::Instant::now() + timeout;
-        self
-    }
-
-    pub(super) fn with_mcp_startup(mut self, active_allowance: Duration) -> Self {
-        self.mcp_acquisition = Some(McpAcquisition {
-            observed_at: tokio::time::Instant::now(),
-            active_left: active_allowance,
-            human_left: Duration::from_secs(600),
-            human_wait: false,
-        });
+    /// Spend `allowance` on this request instead of the default.
+    pub(super) fn with_allowance(mut self, allowance: crate::allowance::Allowance) -> Self {
+        self.allowance = allowance;
         self
     }
 
     pub(super) fn human_wait(&mut self, waiting: bool) {
-        if let Some(acquisition) = &mut self.mcp_acquisition {
-            // Charge the previous observation first; toggling or repeated
-            // forms never renew either allowance, even after it expires.
-            acquisition.account();
-            acquisition.human_wait = waiting;
-        }
+        self.allowance.human_wait(waiting);
     }
 
     pub(super) fn poll(&mut self) -> Result<Option<WireResponse>, TransportError> {
-        let expired = match &mut self.mcp_acquisition {
-            Some(acquisition) => acquisition.expired(),
-            None => tokio::time::Instant::now() >= self.deadline,
-        };
-        if expired {
-            return Err(TransportError::Unavailable {
-                reason: "response acquisition allowance elapsed".into(),
-            });
+        if self.allowance.expired() {
+            return Err(crate::allowance::elapsed());
         }
         for _ in 0..IO_PER_POLL {
             if self.written < self.request.len() {
@@ -172,12 +123,12 @@ impl PendingHttp {
                 response.body.extend_from_slice(&chunk[..count]);
             } else {
                 if self.head.len().saturating_add(count) > MAX_HEAD_BYTES + chunk.len() {
-                    return Err(HttpError::HeadTooLarge.into());
+                    return Err(HttpError::HeadTooLarge.into_transport());
                 }
                 self.head.extend_from_slice(&chunk[..count]);
                 if let Some(at) = find_terminator(&self.head) {
                     if at > MAX_HEAD_BYTES {
-                        return Err(HttpError::HeadTooLarge.into());
+                        return Err(HttpError::HeadTooLarge.into_transport());
                     }
                     let head = parse_head(&self.head, at)?;
                     if (!self.subscription
@@ -195,7 +146,7 @@ impl PendingHttp {
                     });
                     self.head.clear();
                 } else if self.head.len() > MAX_HEAD_BYTES {
-                    return Err(HttpError::HeadTooLarge.into());
+                    return Err(HttpError::HeadTooLarge.into_transport());
                 }
             }
         }

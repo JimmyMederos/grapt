@@ -16,10 +16,11 @@ use tokio::sync::mpsc;
 
 use crate::{ApiRefusal, ApiRouterBuilder, RouteMethod, RoutePath, SealedPrincipal};
 
+use super::application::ApplicationUnavailable;
 use super::capture::{CaptureLiveState, CaptureStreamTerminal};
 use super::capture_wire::{capture_interested, frame_analysis};
 use super::events::{DogfoodEvent, ServerConnectedEvent};
-use super::routes::{invalid_request_response, unauthorized_response};
+use super::routes::{invalid_request_response, unauthorized_response, unavailable_response};
 use super::{encode_page, query, U3aLimitValues, U3aLimits, U3A_PRODUCTION_LIMITS};
 use grapt_types::CaptureInterest;
 

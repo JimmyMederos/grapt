@@ -1,6 +1,5 @@
 //! Streaming and independent incremental request lanes for the real transport.
 use super::*;
-use crate::contract::Operation;
 
 impl Connection for HttpConnection {
     fn subscribed(&self) -> bool {
@@ -51,12 +50,12 @@ impl Connection for HttpConnection {
         &mut self,
         request: &WireRequest,
     ) -> Result<Option<WireResponse>, TransportError> {
+        let limit = crate::allowance::catalog(request.operation());
         let pending = self.start_pending(request, false)?;
-        self.pending_catalog = Some(if request.operation() == Operation::CommandInspect {
-            pending.with_mcp_startup(self.startup_active_allowance)
-        } else {
-            pending
-        });
+        self.pending_catalog = Some(pending.with_allowance(crate::allowance::Allowance::of(
+            limit,
+            self.startup_active_allowance,
+        )));
         Ok(None)
     }
     fn poll_catalog(&mut self) -> Result<Option<WireResponse>, TransportError> {
@@ -82,21 +81,12 @@ impl Connection for HttpConnection {
         &mut self,
         request: &WireRequest,
     ) -> Result<Option<WireResponse>, TransportError> {
+        let limit = crate::allowance::operator(request.operation());
         let pending = self.start_pending(request, false)?;
-        self.pending_operator = Some(
-            if matches!(
-                request.operation(),
-                Operation::McpList | Operation::McpInspect
-            ) {
-                // Only observed startup forms spend the shared human allowance;
-                // ordinary acquisition still has thirty seconds of active time.
-                pending.with_mcp_startup(self.startup_active_allowance)
-            } else if request.operation() == Operation::ClaudePlugin {
-                pending.with_timeout(grapt_api::u3a::CLAUDE_PLUGIN_ALLOWANCE)
-            } else {
-                pending.with_timeout(Duration::from_secs(80))
-            },
-        );
+        self.pending_operator = Some(pending.with_allowance(crate::allowance::Allowance::of(
+            limit,
+            self.startup_active_allowance,
+        )));
         Ok(None)
     }
     fn operator_human_wait(&mut self, waiting: bool) {
@@ -251,9 +241,9 @@ impl HttpConnection {
         // has not yet answered is not idle — it is still being established.
         let head = Self::read_head(&mut stream)?;
         if !(200..300).contains(&head.status) {
-            return Err(super::recovery::subscribe_refusal(head.status));
+            return Err(crate::subscription::refusal(head.status));
         }
-        self.reader = self.stream_reader();
+        self.reader = crate::subscription::reader(self.bounds);
         self.stream_binding = Some(self.binding_for());
         // Whatever arrived with the head is already stream content.
         self.push_stream_bytes(&head.body_prefix)?;

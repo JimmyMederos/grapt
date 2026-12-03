@@ -224,3 +224,133 @@ async fn the_local_event_stream_positions_and_resumes_like_the_wire() {
         "the resume replayed the event it resumed after: {replayed:?}"
     );
 }
+
+fn stalling_service() -> AuthenticatedApiService {
+    let mut builder = ApiRouterBuilder::new(admitted(MaxRouterModules::try_new(4), "modules"));
+    for (path, failing) in [("/stall", false), ("/fail", true)] {
+        admitted(
+            builder.register(
+                RouteMethod::Get,
+                admitted(RoutePath::try_new(path), "route path"),
+                move || async move {
+                    if !failing {
+                        std::future::pending::<()>().await;
+                    }
+                    (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "failed")
+                },
+            ),
+            "route registration",
+        );
+    }
+    AuthenticatedApiService::new(builder.seal(), Arc::new(boundary()), body_bound())
+}
+
+fn local(target: &str) -> grapt_api::LocalRequest {
+    grapt_api::LocalRequest::new("GET", target).header("authorization", VALID)
+}
+
+#[test]
+fn a_blocking_caller_gets_every_status_and_a_stalled_call_is_abandoned() {
+    let host = admitted(
+        grapt_api::LocalHost::start(stalling_service()),
+        "local host",
+    );
+    let stalled = host.exchange(local("/stall"), 1_024, Duration::from_millis(50));
+    assert_eq!(stalled, Err(grapt_api::LocalError::TimedOut));
+    // The abandoned call holds nothing: the next one is answered in full.
+    let failed = admitted(
+        host.exchange(local("/fail"), 1_024, Duration::from_secs(5)),
+        "failing route",
+    );
+    assert_eq!((failed.status, failed.body), (500, b"failed".to_vec()));
+    let bounded = host.exchange(local("/fail"), 3, Duration::from_secs(5));
+    assert_eq!(bounded, Err(grapt_api::LocalError::TooLarge { bound: 3 }));
+}
+
+#[tokio::test]
+async fn a_blocking_call_from_inside_a_runtime_is_refused() {
+    let host = grapt_api::LocalHost::on(stalling_service(), tokio::runtime::Handle::current());
+    let refused = host.exchange(local("/fail"), 1_024, Duration::from_secs(5));
+    assert_eq!(refused, Err(grapt_api::LocalError::InsideRuntime));
+}
+
+#[test]
+fn a_local_request_never_renders_a_header_value_query_or_body() {
+    let request = local("/fail?code=FIXTURE_CODE")
+        .header("cookie", "session=FIXTURE_COOKIE")
+        .header("x-api-key", "FIXTURE_KEY")
+        .header(
+            "content-type",
+            "application/json; profile=FIXTURE_PARAMETER",
+        )
+        .body(b"FIXTURE_BODY".to_vec());
+    let rendered = format!("{request:?}");
+    for secret in [
+        "YWxwaGE6emVwaHly",
+        "FIXTURE_COOKIE",
+        "FIXTURE_KEY",
+        "FIXTURE_CODE",
+        "FIXTURE_PARAMETER",
+        "FIXTURE_BODY",
+    ] {
+        assert!(!rendered.contains(secret), "{rendered}");
+    }
+    assert!(rendered.contains("/fail?<redacted>"), "{rendered}");
+    assert!(rendered.contains("content-type"), "{rendered}");
+}
+
+#[test]
+fn dropping_a_host_returns_while_a_route_blocks_its_thread() {
+    let (entered, entry) = std::sync::mpsc::sync_channel(1);
+    let mut builder = ApiRouterBuilder::new(admitted(MaxRouterModules::try_new(4), "modules"));
+    admitted(
+        builder.register(
+            RouteMethod::Get,
+            admitted(RoutePath::try_new("/block"), "route path"),
+            move || {
+                let entered = entered.clone();
+                async move {
+                    let _ = entered.try_send(());
+                    std::thread::sleep(Duration::from_secs(6));
+                    "late"
+                }
+            },
+        ),
+        "route registration",
+    );
+    let service = AuthenticatedApiService::new(builder.seal(), Arc::new(boundary()), body_bound());
+    let host = admitted(grapt_api::LocalHost::start(service), "local host");
+    let pending = admitted(host.start_exchange(local("/block"), 1_024), "blocking call");
+    admitted(entry.recv_timeout(Duration::from_secs(5)), "route entry");
+    let began = tokio::time::Instant::now();
+    drop(pending);
+    drop(host);
+    assert!(
+        began.elapsed() < Duration::from_secs(4),
+        "dropping the host waited for the blocked route"
+    );
+}
+
+#[test]
+fn a_stream_is_refused_an_unbounded_capacity_and_takes_an_unbounded_allowance() {
+    let (service, _hub) = event_service();
+    let host = admitted(grapt_api::LocalHost::start(service), "local host");
+    let refused = host.open_stream(
+        local("/api/event?positions=1"),
+        Duration::from_secs(5),
+        core::num::NonZeroUsize::MAX,
+    );
+    assert!(
+        matches!(refused, Err(grapt_api::LocalError::Invalid(_))),
+        "{refused:?}"
+    );
+    // An allowance too long to add to the clock is unbounded, not a panic.
+    let capacity = core::num::NonZeroUsize::MIN;
+    let opened = host.open_stream(local("/api/event?positions=1"), Duration::MAX, capacity);
+    match admitted(opened, "event stream") {
+        grapt_api::LocalOpen::Stream(stream) => {
+            assert!(stream.close(Duration::MAX), "the stream outlived close");
+        }
+        grapt_api::LocalOpen::Refused(status) => panic!("the stream was refused with {status}"),
+    }
+}
