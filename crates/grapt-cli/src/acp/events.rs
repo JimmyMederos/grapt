@@ -10,8 +10,11 @@ use super::prompt_rows::PromptRows;
 use super::session::session_id;
 use super::session_state::AttachedSession;
 use super::{AcpService, RpcFault};
+use crate::client::route;
 use crate::client::AdvisoryStream;
 use crate::ApiClientError;
+use grapt_client_transport::contract::Operation;
+use grapt_client_transport::wire::{PermissionWireId, Spelled};
 
 mod terminals;
 
@@ -41,7 +44,7 @@ struct PromptEvents {
     started: bool,
     assistant: Option<String>,
     tools: BTreeMap<String, ToolState>,
-    asked: BTreeSet<String>,
+    asked: BTreeSet<PermissionWireId>,
     usage: Option<Value>,
     quiet_rebinds: u8,
     delivery: Delivery,
@@ -208,7 +211,13 @@ impl AcpService {
         }
         let admitted = self
             .client()
-            .post_value(&format!("api/session/{session}/prompt"), &body)
+            .send_wire::<Value>(
+                &route::json(
+                    route::to(Operation::SessionPrompt, Some(&session)).map_err(remote)?,
+                    &body,
+                )
+                .map_err(remote)?,
+            )
             .await
             .map_err(remote)?;
         let input = admitted
@@ -272,8 +281,10 @@ impl AcpService {
             prompt.quiet_rebinds = 0;
             match event.kind() {
                 "permission.asked" => {
-                    if prompt.asked.insert(field(event.data(), "id")?.to_owned()) {
-                        self.permission(state, event.data(), &prompt.tools).await?;
+                    let request = permission_id(event.data())?;
+                    if prompt.asked.insert(request.clone()) {
+                        self.permission(state, &request, event.data(), &prompt.tools)
+                            .await?;
                     }
                     continue;
                 }
@@ -443,11 +454,13 @@ impl AcpService {
         &self,
         state: &AttachedSession,
         tools: &BTreeMap<String, ToolState>,
-        asked: &mut BTreeSet<String>,
+        asked: &mut BTreeSet<PermissionWireId>,
     ) -> Result<(), RpcFault> {
         let response = self
             .client()
-            .get_value(&format!("api/session/{}/permission", state.id))
+            .send_wire::<Value>(
+                &route::to(Operation::SessionPermissionList, Some(&state.id)).map_err(remote)?,
+            )
             .await
             .map_err(remote)?;
         let requests = response
@@ -462,8 +475,9 @@ impl AcpService {
                 .as_object()
                 .map(|object| object.clone().into_iter().collect::<BTreeMap<_, _>>())
                 .ok_or_else(|| RpcFault::internal("permission request is malformed"))?;
-            if asked.insert(field(&data, "id")?.to_owned()) {
-                self.permission(state, &data, tools).await?;
+            let id = permission_id(&data)?;
+            if asked.insert(id.clone()) {
+                self.permission(state, &id, &data, tools).await?;
             }
         }
         Ok(())
@@ -527,7 +541,13 @@ impl AcpService {
             body["instructions"] = json!(instructions);
         }
         self.client()
-            .post_value(&format!("api/session/{}/compact", state.id), &body)
+            .send_wire::<Value>(
+                &route::json(
+                    route::to(Operation::SessionCompact, Some(&state.id)).map_err(remote)?,
+                    &body,
+                )
+                .map_err(remote)?,
+            )
             .await
             .map_err(remote)?;
         self.update(
@@ -560,15 +580,15 @@ impl AcpService {
     async fn permission(
         &self,
         state: &AttachedSession,
+        request: &PermissionWireId,
         data: &BTreeMap<String, Value>,
         tools: &BTreeMap<String, ToolState>,
     ) -> Result<(), RpcFault> {
-        let request = field(data, "id")?;
         let call = data
             .get("source")
             .and_then(|value| value.get("callID"))
             .and_then(Value::as_str)
-            .unwrap_or(request);
+            .unwrap_or(request.spelled());
         let action = data.get("action").and_then(Value::as_str).unwrap_or("tool");
         let tool = tools.get(call);
         let name = tool.map(|value| value.name.as_str()).unwrap_or(action);
@@ -604,11 +624,13 @@ impl AcpService {
             .filter(|value| matches!(*value, "once" | "always"))
             .unwrap_or("reject")
             .to_owned();
+        let request = route::json(
+            route::permission_reply(&state.id, request).map_err(remote)?,
+            &json!({"reply": reply}),
+        )
+        .map_err(remote)?;
         self.client()
-            .post_empty(
-                &format!("api/session/{}/permission/{request}/reply", state.id),
-                &json!({"reply": reply}),
-            )
+            .send_wire_empty(&request)
             .await
             .map_err(remote)
     }
@@ -619,13 +641,13 @@ impl AcpService {
             .and_then(|value| value.get("id"))
             .and_then(Value::as_str);
         if let Some(form) = form {
-            let result = self
-                .client()
-                .post_empty(
-                    &format!("api/session/{}/form/{form}/cancel", state.id),
-                    &json!({}),
-                )
-                .await;
+            let result = match route::form(form)
+                .and_then(|form| route::form_cancel(&state.id, &form))
+                .and_then(|request| route::json(request, &json!({})))
+            {
+                Ok(request) => self.client().send_wire_empty(&request).await,
+                Err(error) => Err(error),
+            };
             if result.is_err() {
                 let _interrupt = self.client().interrupt(&state.id).await;
             }
@@ -695,6 +717,12 @@ impl AcpService {
         }
         Ok(())
     }
+}
+
+/// The pending permission `data` names, parsed before it is deduplicated or
+/// shown to the editor, so a malformed id never reaches a prompt.
+fn permission_id(data: &BTreeMap<String, Value>) -> Result<PermissionWireId, RpcFault> {
+    route::permission(field(data, "id")?).map_err(|error| RpcFault::internal(error.to_string()))
 }
 
 fn field<'a>(data: &'a BTreeMap<String, Value>, key: &'static str) -> Result<&'a str, RpcFault> {

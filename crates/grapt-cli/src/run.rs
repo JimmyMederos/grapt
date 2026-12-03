@@ -594,6 +594,7 @@ impl Runner {
             if row["status"] != "pending" {
                 continue;
             }
+            let permission = crate::client::route::permission(id)?;
             if auto_reply_for(action, self.auto, row.get("metadata")) == "reject" {
                 let resources: Vec<&str> = row["resources"]
                     .as_array()
@@ -608,11 +609,11 @@ impl Runner {
                 );
                 output.diagnostic(&refusal)?;
                 self.client
-                    .reply_permission(session, id, "reject", Some(&refusal))
+                    .reply_permission(session, &permission, "reject", Some(&refusal))
                     .await?;
             } else {
                 self.client
-                    .reply_permission(session, id, "once", None)
+                    .reply_permission(session, &permission, "once", None)
                     .await?;
             }
         }

@@ -32,7 +32,11 @@ pub async fn report(
         .map_err(|error| error.to_string())?;
     let client = ApiClient::from_discovered(&service, limits).map_err(|error| error.to_string())?;
     let roster = client
-        .get_value_query("api/agent", &[("location[directory]", directory)])
+        .send_wire::<serde_json::Value>(
+            &crate::client::route::to(grapt_client_transport::contract::Operation::AgentList, None)
+                .map_err(|error| error.to_string())?
+                .with_query("location[directory]", directory),
+        )
         .await
         .map_err(|error| error.to_string())?;
     let rows = roster

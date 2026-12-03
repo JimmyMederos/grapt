@@ -9,6 +9,8 @@ use super::catalog::{Catalog, ModelRef};
 use super::session_state::{AttachedSession, McpRegistration};
 use super::window::Lease;
 use super::{AcpService, RpcFault};
+use crate::client::route;
+use grapt_client_transport::contract::Operation;
 
 impl AcpService {
     pub(crate) async fn new_session(&self, params: Value) -> Result<Value, RpcFault> {
@@ -17,13 +19,16 @@ impl AcpService {
         let catalog = Catalog::load(self.client(), &cwd).await?;
         let response = self
             .client()
-            .post_value(
-                "api/session",
-                &json!({
-                    "location": {"directory": cwd},
-                    "agent": catalog.default_mode,
-                    "model": catalog.default_model.api_value(),
-                }),
+            .send_wire::<Value>(
+                &route::json(
+                    route::to(Operation::SessionCreate, None).map_err(remote)?,
+                    &json!({
+                        "location": {"directory": cwd},
+                        "agent": catalog.default_mode,
+                        "model": catalog.default_model.api_value(),
+                    }),
+                )
+                .map_err(remote)?,
             )
             .await
             .map_err(remote)?;
@@ -44,7 +49,7 @@ impl AcpService {
         let mcp = mcp_servers(&params, true)?;
         let response = self
             .client()
-            .get_value(&format!("api/session/{session}"))
+            .send_wire::<Value>(&route::to(Operation::SessionGet, Some(&session)).map_err(remote)?)
             .await
             .map_err(remote)?;
         let record = record(&response)?;
@@ -69,7 +74,7 @@ impl AcpService {
         let mcp = mcp_servers(&params, false)?;
         let response = self
             .client()
-            .get_value(&format!("api/session/{session}"))
+            .send_wire::<Value>(&route::to(Operation::SessionGet, Some(&session)).map_err(remote)?)
             .await
             .map_err(remote)?;
         let record = record(&response)?;
@@ -101,9 +106,13 @@ impl AcpService {
         if let Some(cursor) = cursor.as_deref() {
             pairs.push(("cursor", cursor));
         }
+        let request = pairs.iter().fold(
+            route::to(Operation::SessionList, None).map_err(remote)?,
+            |request, (key, value)| request.with_query(key, value),
+        );
         let response = self
             .client()
-            .get_value_query("api/session", &pairs)
+            .send_wire::<Value>(&request)
             .await
             .map_err(remote)?;
         let rows = response
@@ -134,7 +143,7 @@ impl AcpService {
     pub(crate) async fn delete_session(&self, params: Value) -> Result<Value, RpcFault> {
         let session = session_id(&params)?;
         self.client()
-            .delete_empty(&format!("api/session/{session}"))
+            .send_wire_empty(&route::to(Operation::SessionDelete, Some(&session)).map_err(remote)?)
             .await
             .map_err(remote)?;
         self.detach(&session).await;
@@ -190,9 +199,12 @@ impl AcpService {
             return Err(RpcFault::invalid_params("unknown session mode"));
         }
         self.client()
-            .post_empty(
-                &format!("api/session/{session}/agent"),
-                &json!({"agent": mode}),
+            .send_wire_empty(
+                &route::json(
+                    route::to(Operation::SessionAgentSelect, Some(&session)).map_err(remote)?,
+                    &json!({"agent": mode}),
+                )
+                .map_err(remote)?,
             )
             .await
             .map_err(remote)?;
@@ -226,9 +238,12 @@ impl AcpService {
             }
         }
         self.client()
-            .post_empty(
-                &format!("api/session/{session}/model"),
-                &json!({"model": current.model.api_value()}),
+            .send_wire_empty(
+                &route::json(
+                    route::to(Operation::SessionModelSelect, Some(&session)).map_err(remote)?,
+                    &json!({"model": current.model.api_value()}),
+                )
+                .map_err(remote)?,
             )
             .await
             .map_err(remote)?;

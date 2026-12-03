@@ -55,6 +55,11 @@ async fn binary_acp_completed_file_sync_is_not_repeated_after_a_gap() -> TestRes
     recover(GapScenario::CompletedFile).await
 }
 
+#[tokio::test]
+async fn binary_acp_gap_refuses_an_invalid_permission_id_before_asking_the_editor() -> TestResult {
+    recover(GapScenario::InvalidPermission).await
+}
+
 async fn recover(scenario: GapScenario) -> TestResult {
     let root = Scratch::new("acp-gap-host")?;
     let cwd = root.path().to_string_lossy().replace('\\', "/");
@@ -88,11 +93,16 @@ async fn recover(scenario: GapScenario) -> TestResult {
             json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
         )
         .await?;
-        let (response, _, _) = read_host(&mut output, &mut input, id, None).await?;
+        let response = read_host(&mut output, &mut input, id, None).await?.response;
         assert!(response.get("error").is_none(), "{response}");
     }
     write_rpc(&mut input,json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"ses_1","prompt":[{"type":"text","text":"hello"}]}})).await?;
-    let (response, updates, writes) = read_host(
+    let HostRead {
+        response,
+        updates,
+        writes,
+        prompts,
+    } = read_host(
         &mut output,
         &mut input,
         3,
@@ -116,6 +126,10 @@ async fn recover(scenario: GapScenario) -> TestResult {
             .count(),
         1
     );
+    if scenario == GapScenario::InvalidPermission {
+        assert_refused_before_prompt(&response, &prompts, &requests);
+        return Ok(());
+    }
     if scenario == GapScenario::CorruptHistory {
         assert!(
             response["error"]["message"]
@@ -140,6 +154,24 @@ async fn recover(scenario: GapScenario) -> TestResult {
         usize::from(scenario == GapScenario::DoubleDrop)
     );
     Ok(())
+}
+
+/// A malformed pending id fails the prompt by name, before the editor is
+/// asked and before any reply reaches the service.
+fn assert_refused_before_prompt(response: &Value, prompts: &[Value], requests: &[String]) {
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("not a valid permission id")),
+        "{response}"
+    );
+    assert!(prompts.is_empty(), "the editor was asked about {prompts:?}");
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.contains("/permission/")),
+        "{requests:?}"
+    );
 }
 
 fn verify_updates(
@@ -203,6 +235,7 @@ enum GapScenario {
     CorruptHistory,
     Overflow,
     CompletedFile,
+    InvalidPermission,
 }
 
 fn gap_script(
@@ -240,7 +273,70 @@ fn gap_script(
     } else {
         Script::sse("GET", "/api/event", &first)
     };
-    let mut scripts = vec![
+    let mut scripts = catalog_scripts(&query, &health);
+    scripts.extend([
+        Script::json("POST", "/api/session", 200, &session.to_string()),
+        first_stream,
+        Script::json(
+            "POST",
+            "/api/session/ses_1/prompt",
+            200,
+            r#"{"data":{"id":"inp_1"}}"#,
+        ),
+        Script::json(
+            "GET",
+            "/api/session/ses_1/message?order=desc&limit=50",
+            200,
+            r#"{"data":[]}"#,
+        ),
+        Script::sse("GET", "/api/event", &second),
+        Script::json(
+            "GET",
+            "/api/session/ses_1/permission",
+            200,
+            if scenario == GapScenario::InvalidPermission {
+                r#"{"data":[{"id":"bogus_1","status":"pending","action":"edit","source":{"callID":"call_2"},"resources":["target.txt"]}]}"#
+            } else {
+                r#"{"data":[]}"#
+            },
+        ),
+    ]);
+    // The refused id ends the prompt before anything else is read.
+    if scenario == GapScenario::InvalidPermission {
+        return Ok(scripts);
+    }
+    scripts.push(Script::json(
+        "GET",
+        "/api/session/active",
+        200,
+        if double {
+            r#"{"data":{"ses_1":{"type":"running"}}}"#
+        } else {
+            r#"{"data":{}}"#
+        },
+    ));
+    if double {
+        scripts.extend([
+        Script::status("POST","/api/session/ses_1/permission/per_1/reply",204).expect_json(json!({"reply":"reject"})),
+        Script::status("POST","/api/session/ses_1/form/frm_1/cancel",204),
+        Script::sse("GET","/api/event",&sse(vec![connected_event()])),
+        // Seeing the same permission again must not ask or grant again.
+        Script::json("GET","/api/session/ses_1/permission",200,r#"{"data":[{"id":"per_1","status":"pending","action":"edit","source":{"callID":"call_2"},"resources":["target.txt"]}]}"#),
+        Script::json("GET","/api/session/active",200,r#"{"data":{}}"#),
+    ]);
+    }
+    scripts.push(Script::json(
+        "GET",
+        "/api/session/ses_1/message?order=desc&limit=50",
+        200,
+        &history.to_string(),
+    ));
+    Ok(scripts)
+}
+
+/// The service probes and catalogs an ACP session reads before it prompts.
+fn catalog_scripts(query: &str, health: &Value) -> Vec<Script> {
+    vec![
         Script::json("GET", "/api/health", 200, &health.to_string()),
         Script::json(
             "GET",
@@ -262,55 +358,7 @@ fn gap_script(
         ),
         Script::json("GET", format!("/api/command{query}"), 200, r#"{"data":[]}"#),
         Script::json("GET", format!("/api/skill{query}"), 200, r#"{"data":[]}"#),
-        Script::json("POST", "/api/session", 200, &session.to_string()),
-        first_stream,
-        Script::json(
-            "POST",
-            "/api/session/ses_1/prompt",
-            200,
-            r#"{"data":{"id":"inp_1"}}"#,
-        ),
-        Script::json(
-            "GET",
-            "/api/session/ses_1/message?order=desc&limit=50",
-            200,
-            r#"{"data":[]}"#,
-        ),
-        Script::sse("GET", "/api/event", &second),
-        Script::json(
-            "GET",
-            "/api/session/ses_1/permission",
-            200,
-            r#"{"data":[]}"#,
-        ),
-        Script::json(
-            "GET",
-            "/api/session/active",
-            200,
-            if double {
-                r#"{"data":{"ses_1":{"type":"running"}}}"#
-            } else {
-                r#"{"data":{}}"#
-            },
-        ),
-    ];
-    if double {
-        scripts.extend([
-        Script::status("POST","/api/session/ses_1/permission/per_1/reply",204).expect_json(json!({"reply":"reject"})),
-        Script::status("POST","/api/session/ses_1/form/form_1/cancel",204),
-        Script::sse("GET","/api/event",&sse(vec![connected_event()])),
-        // Seeing the same permission again must not ask or grant again.
-        Script::json("GET","/api/session/ses_1/permission",200,r#"{"data":[{"id":"per_1","status":"pending","action":"edit","source":{"callID":"call_2"},"resources":["target.txt"]}]}"#),
-        Script::json("GET","/api/session/active",200,r#"{"data":{}}"#),
-    ]);
-    }
-    scripts.push(Script::json(
-        "GET",
-        "/api/session/ses_1/message?order=desc&limit=50",
-        200,
-        &history.to_string(),
-    ));
-    Ok(scripts)
+    ]
 }
 
 fn connected_event() -> Value {
@@ -385,7 +433,7 @@ fn gap_streams(double: bool, completed_file: bool) -> (String, String) {
                 "form.created",
                 6,
                 2,
-                json!({"form":{"id":"form_1","sessionID":"ses_1"}}),
+                json!({"form":{"id":"frm_1","sessionID":"ses_1"}}),
             ),
         ])
     } else {
@@ -412,20 +460,29 @@ fn gap_history(corrupt: bool, completed_file: bool) -> Value {
     history
 }
 
+/// What the host sent the editor up to one response.
+struct HostRead {
+    response: Value,
+    updates: Vec<Value>,
+    writes: Vec<Value>,
+    prompts: Vec<Value>,
+}
+
 async fn read_host(
     output: &mut BufReader<tokio::process::ChildStdout>,
     input: &mut tokio::process::ChildStdin,
     id: i64,
     flood_ready: Option<&tokio::sync::Notify>,
-) -> TestResult<(Value, Vec<Value>, Vec<Value>)> {
+) -> TestResult<HostRead> {
     tokio::time::timeout(std::time::Duration::from_secs(15),async {
         let mut updates = Vec::new();
         let mut writes = Vec::new();
+        let mut prompts = Vec::new();
         for _ in 0..64 {
             let mut line = String::new();
             if output.read_line(&mut line).await? == 0 { return Err("ACP stdout closed".into()); }
             let row: Value = serde_json::from_str(&line)?;
-            if row["id"].as_i64() == Some(id) { return Ok((row,updates,writes)); }
+            if row["id"].as_i64() == Some(id) { return Ok(HostRead { response: row, updates, writes, prompts }); }
             if row["method"] == "session/update" {
                 let update = &row["params"]["update"];
                 if update["sessionUpdate"] == "tool_call" && update["toolCallId"] == "call_1" {
@@ -438,6 +495,7 @@ async fn read_host(
                 write_rpc(input,json!({"jsonrpc":"2.0","id":row["id"],"result":{}})).await?;
             }
             if row["method"] == "session/request_permission" {
+                prompts.push(row["params"].clone());
                 write_rpc(input,json!({"jsonrpc":"2.0","id":row["id"],"result":{"outcome":{"outcome":"selected","optionId":"reject"}}})).await?;
             }
         }

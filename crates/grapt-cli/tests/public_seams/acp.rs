@@ -631,7 +631,7 @@ async fn acp_prompt_projects_duplex_events_permissions_files_usage_and_terminal_
         2,
         "cancel and close did not independently reach interrupt authority"
     );
-    assert!(requests.contains(&"POST /api/session/ses_1/form/form_1/cancel".to_owned()));
+    assert!(requests.contains(&"POST /api/session/ses_1/form/frm_1/cancel".to_owned()));
     Ok(())
 }
 
@@ -811,7 +811,7 @@ fn duplex_script(cwd: &str, first: &std::path::Path, second: &std::path::Path) -
             .expect_json(serde_json::json!({"reply":"always"})),
         Script::status("POST", "/api/session/ses_1/interrupt", 204),
         Script::status("POST", "/api/session/ses_1/interrupt", 204),
-        Script::status("POST", "/api/session/ses_1/form/form_1/cancel", 204)
+        Script::status("POST", "/api/session/ses_1/form/frm_1/cancel", 204)
             .expect_json(serde_json::json!({})),
         Script::json(
             "GET",
@@ -866,7 +866,7 @@ fn duplex_events(first: &std::path::Path, second: &std::path::Path) -> String {
             "ses_1",
             7,
             2,
-            serde_json::json!({"form":{"id":"form_1","sessionID":"ses_1"}}),
+            serde_json::json!({"form":{"id":"frm_1","sessionID":"ses_1"}}),
         ),
         live(
             "session.reasoning.delta",

@@ -25,6 +25,7 @@
   "grapt-cli": {
    "deps": [
     "grapt-api",
+    "grapt-client-transport",
     "grapt-connections",
     "grapt-image",
     "grapt-login",

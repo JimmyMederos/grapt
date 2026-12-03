@@ -1,18 +1,18 @@
-use super::{bounded_body, json_response, ApiClient, ApiClientError, Method};
+use super::{bounded_body, json_response, route, ApiClient, ApiClientError};
 use grapt_api::u3a::{ClaudePluginRequestDto, ClaudePluginResponseDto};
+use grapt_client_transport::contract::Operation;
 impl ApiClient {
     pub async fn claude_plugin(
         &self,
         directory: &str,
         request: &ClaudePluginRequestDto,
     ) -> Result<ClaudePluginResponseDto, ApiClientError> {
-        let mut url = self.endpoint.route("api/plugin/claude")?;
-        url.query_pairs_mut()
-            .append_pair("location[directory]", directory);
+        let request = route::json(
+            route::to(Operation::ClaudePlugin, None)?.with_query("location[directory]", directory),
+            request,
+        )?;
         let response = self
-            .request(Method::POST, url.as_str())?
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(serde_json::to_vec(request).map_err(|_| ApiClientError::Encode)?)
+            .wire_builder(&request)?
             .timeout(grapt_api::u3a::CLAUDE_PLUGIN_ALLOWANCE)
             .send()
             .await

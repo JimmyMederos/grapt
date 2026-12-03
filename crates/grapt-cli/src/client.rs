@@ -9,6 +9,7 @@ mod hook_import;
 mod mcp;
 mod prompt;
 mod reasoning;
+pub(crate) mod route;
 mod seat;
 mod selection;
 pub mod stall;
@@ -25,6 +26,9 @@ use grapt_api::{
     InterruptRequestDto, SessionActiveResponseDto, SessionMessagesResponseDto, SessionResponseDto,
     SessionsResponseDto, WireId,
 };
+use grapt_client_transport::contract::Operation;
+use grapt_client_transport::transport::WireRequest;
+use grapt_client_transport::wire::PermissionWireId;
 use grapt_schema::{Optional, OptionalNullable};
 use grapt_types::SessionId;
 use reqwest::{Method, StatusCode, Url};
@@ -302,19 +306,17 @@ impl ApiClient {
     }
 
     pub async fn sessions(&self) -> Result<SessionsResponseDto, ApiClientError> {
-        self.send_json::<(), SessionsResponseDto>(Method::GET, "api/session", None)
+        self.send_wire(&route::to(Operation::SessionList, None)?)
             .await
     }
 
     /// Newest-first user Sessions: subagent children are excluded, matching
     /// the oracle's continue selection (`parentID: null`, `order: desc`).
     pub async fn top_level_sessions(&self) -> Result<SessionsResponseDto, ApiClientError> {
-        self.send_json::<(), SessionsResponseDto>(
-            Method::GET,
-            "api/session?parentID=null&order=desc",
-            None,
-        )
-        .await
+        let request = route::to(Operation::SessionList, None)?
+            .with_query("parentID", "null")
+            .with_query("order", "desc");
+        self.send_wire(&request).await
     }
 
     /// Continue the effective root-session query carried by the opaque cursor.
@@ -322,8 +324,8 @@ impl ApiClient {
         &self,
         cursor: &str,
     ) -> Result<SessionsResponseDto, ApiClientError> {
-        self.get_json_query("api/session", &[("cursor", cursor)])
-            .await
+        let request = route::to(Operation::SessionList, None)?.with_query("cursor", cursor);
+        self.send_wire(&request).await
     }
 
     pub async fn session_active(&self, session: &SessionId) -> Result<bool, ApiClientError> {
@@ -346,21 +348,13 @@ impl ApiClient {
         &self,
         session: &SessionId,
     ) -> Result<grapt_api::PermissionListResponseDto, ApiClientError> {
-        self.send_json_resilient::<(), grapt_api::PermissionListResponseDto>(
-            Method::GET,
-            &format!("api/session/{session}/permission"),
-            None,
-        )
-        .await
+        self.send_wire_resilient(&route::to(Operation::SessionPermissionList, Some(session))?)
+            .await
     }
 
     pub async fn session(&self, session: &SessionId) -> Result<SessionResponseDto, ApiClientError> {
-        self.send_json::<(), SessionResponseDto>(
-            Method::GET,
-            &format!("api/session/{session}"),
-            None,
-        )
-        .await
+        self.send_wire(&route::to(Operation::SessionGet, Some(session))?)
+            .await
     }
 
     pub async fn messages(
@@ -397,7 +391,7 @@ impl ApiClient {
 
     /// The projects the server knows, each with its worktree.
     pub async fn projects(&self) -> Result<ProjectListResponseDto, ApiClientError> {
-        self.send_json::<(), ProjectListResponseDto>(Method::GET, "api/project", None)
+        self.send_wire(&route::to(Operation::ProjectList, None)?)
             .await
     }
 
@@ -406,12 +400,11 @@ impl ApiClient {
         &self,
         session: &SessionId,
     ) -> Result<SessionResponseDto, ApiClientError> {
-        self.send_json(
-            Method::POST,
-            &format!("api/session/{session}/fork"),
-            Some(&serde_json::json!({})),
-        )
-        .await
+        let request = route::json(
+            route::to(Operation::SessionFork, Some(session))?,
+            &serde_json::json!({}),
+        )?;
+        self.send_wire(&request).await
     }
 
     pub async fn interrupt(&self, session: &SessionId) -> Result<(), ApiClientError> {
@@ -420,11 +413,10 @@ impl ApiClient {
             Optional::absent(),
             Optional::absent(),
         );
-        self.send_no_content(
-            Method::POST,
-            &format!("api/session/{session}/interrupt"),
+        self.send_wire_empty(&route::json(
+            route::to(Operation::SessionInterrupt, Some(session))?,
             &body,
-        )
+        )?)
         .await
     }
 
@@ -435,11 +427,10 @@ impl ApiClient {
         session: &SessionId,
         title: &str,
     ) -> Result<(), ApiClientError> {
-        self.send_no_content(
-            Method::POST,
-            &format!("api/session/{session}/rename"),
+        self.send_wire_empty(&route::json(
+            route::to(Operation::SessionRename, Some(session))?,
             &serde_json::json!({"title": title}),
-        )
+        )?)
         .await
     }
 
@@ -449,11 +440,10 @@ impl ApiClient {
         session: &SessionId,
         preset: &str,
     ) -> Result<(), ApiClientError> {
-        self.send_no_content(
-            Method::POST,
-            &format!("api/session/{session}/preset"),
+        self.send_wire_empty(&route::json(
+            route::to(Operation::SessionPresetSelect, Some(session))?,
             &serde_json::json!({"preset": preset}),
-        )
+        )?)
         .await
     }
 
@@ -461,7 +451,7 @@ impl ApiClient {
     pub async fn reply_permission(
         &self,
         session: &SessionId,
-        request: &str,
+        request: &PermissionWireId,
         reply: &str,
         message: Option<&str>,
     ) -> Result<(), ApiClientError> {
@@ -469,11 +459,10 @@ impl ApiClient {
         if let Some(message) = message {
             body["message"] = Value::String(message.to_owned());
         }
-        self.send_no_content(
-            Method::POST,
-            &format!("api/session/{session}/permission/{request}/reply"),
+        self.send_wire_empty(&route::json(
+            route::permission_reply(session, request)?,
             &body,
-        )
+        )?)
         .await
     }
 
@@ -506,19 +495,6 @@ impl ApiClient {
         let response = json_response(response).await?;
         let body = bounded_body(response, MAX_RESPONSE_BODY_BYTES).await?;
         serde_json::from_slice(&body).map_err(|_| ApiClientError::Decode)
-    }
-
-    /// Sends an already validated JSON body through the ordinary API client.
-    pub(crate) async fn post_value(
-        &self,
-        path: &str,
-        body: &Value,
-    ) -> Result<Value, ApiClientError> {
-        self.send_json(Method::POST, path, Some(body)).await
-    }
-
-    pub(crate) async fn post_empty(&self, path: &str, body: &Value) -> Result<(), ApiClientError> {
-        self.send_no_content(Method::POST, path, body).await
     }
 
     pub(crate) async fn put_empty_query(
@@ -556,20 +532,8 @@ impl ApiClient {
     }
 
     pub(crate) async fn delete_empty(&self, path: &str) -> Result<(), ApiClientError> {
-        let response = self
-            .request(Method::DELETE, path)?
-            .send()
+        self.exchange_empty(Method::DELETE, self.endpoint.route(path)?, None)
             .await
-            .map_err(ApiClientError::Transport)?;
-        if !response.status().is_success() {
-            return Err(ApiClientError::Status(response.status()));
-        }
-        let body = bounded_body(response, 1).await?;
-        if body.is_empty() {
-            Ok(())
-        } else {
-            Err(ApiClientError::Decode)
-        }
     }
 
     pub fn wire_session(session: SessionId) -> Result<WireId<SessionId>, ApiClientError> {
@@ -586,9 +550,67 @@ impl ApiClient {
         B: Serialize + ?Sized,
         R: DeserializeOwned,
     {
-        let mut request = self.request(method, path)?;
-        if let Some(body) = body {
-            let bytes = serde_json::to_vec(body).map_err(|_| ApiClientError::Encode)?;
+        let body = body
+            .map(|body| serde_json::to_vec(body).map_err(|_| ApiClientError::Encode))
+            .transpose()?;
+        self.exchange_json(method, self.endpoint.route(path)?, body)
+            .await
+    }
+
+    /// The authorized request for `request`, its JSON body attached, for a
+    /// call that sets its own allowance or response bound.
+    pub(crate) fn wire_builder(
+        &self,
+        request: &WireRequest,
+    ) -> Result<reqwest::RequestBuilder, ApiClientError> {
+        let (method, url) = self.endpoint.address(request)?;
+        let builder = self.authorized(self.client.request(method, url));
+        Ok(match request.body() {
+            Some(body) => builder
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body.to_vec()),
+            None => builder,
+        })
+    }
+
+    /// Send a contract-addressed request and decode its JSON answer.
+    pub(crate) async fn send_wire<R: DeserializeOwned>(
+        &self,
+        request: &WireRequest,
+    ) -> Result<R, ApiClientError> {
+        let (method, url) = self.endpoint.address(request)?;
+        self.exchange_json(method, url, request.body().map(<[u8]>::to_vec))
+            .await
+    }
+
+    /// Send a contract-addressed request whose success carries no body.
+    pub(crate) async fn send_wire_empty(
+        &self,
+        request: &WireRequest,
+    ) -> Result<(), ApiClientError> {
+        let (method, url) = self.endpoint.address(request)?;
+        self.exchange_empty(method, url, request.body().map(<[u8]>::to_vec))
+            .await
+    }
+
+    /// A contract-addressed durable re-read; see [`Self::send_json_resilient`].
+    pub(crate) async fn send_wire_resilient<R: DeserializeOwned>(
+        &self,
+        request: &WireRequest,
+    ) -> Result<R, ApiClientError> {
+        let (method, url) = self.endpoint.address(request)?;
+        self.exchange_resilient(method, url, request.body().map(<[u8]>::to_vec))
+            .await
+    }
+
+    async fn exchange_json<R: DeserializeOwned>(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<Vec<u8>>,
+    ) -> Result<R, ApiClientError> {
+        let mut request = self.authorized(self.client.request(method, url));
+        if let Some(bytes) = body {
             if bytes.len() > self.limits.values().stdin_bytes {
                 return Err(ApiClientError::ResponseTooLarge {
                     maximum: self.limits.values().stdin_bytes,
@@ -619,6 +641,19 @@ impl ApiClient {
         B: Serialize + ?Sized,
         R: DeserializeOwned,
     {
+        let body = body
+            .map(|body| serde_json::to_vec(body).map_err(|_| ApiClientError::Encode))
+            .transpose()?;
+        self.exchange_resilient(method, self.endpoint.route(path)?, body)
+            .await
+    }
+
+    async fn exchange_resilient<R: DeserializeOwned>(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<Vec<u8>>,
+    ) -> Result<R, ApiClientError> {
         loop {
             // The budget is checked before every attempt: a re-read whose
             // full request allowance would cross it is never started, no
@@ -636,7 +671,10 @@ impl ApiClient {
                 });
             }
             let start = tokio::time::Instant::now();
-            match self.send_json(method.clone(), path, body).await {
+            match self
+                .exchange_json(method.clone(), url.clone(), body.clone())
+                .await
+            {
                 Ok(response) => {
                     self.streak().reset();
                     return Ok(response);
@@ -719,13 +757,23 @@ impl ApiClient {
         body: &B,
     ) -> Result<(), ApiClientError> {
         let bytes = serde_json::to_vec(body).map_err(|_| ApiClientError::Encode)?;
-        let response = self
-            .request(method, path)?
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(bytes)
-            .send()
+        self.exchange_empty(method, self.endpoint.route(path)?, Some(bytes))
             .await
-            .map_err(ApiClientError::Transport)?;
+    }
+
+    async fn exchange_empty(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<Vec<u8>>,
+    ) -> Result<(), ApiClientError> {
+        let mut request = self.authorized(self.client.request(method, url));
+        if let Some(bytes) = body {
+            request = request
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(bytes);
+        }
+        let response = request.send().await.map_err(ApiClientError::Transport)?;
         if !response.status().is_success() {
             return Err(ApiClientError::Status(response.status()));
         }

@@ -79,11 +79,12 @@ async fn binary_acp_live_tool_final_fits_and_cannot_regress() -> TestResult {
             json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
         )
         .await?;
-        let (response, _, _) = read_host(&mut output, &mut input, id, None).await?;
+        let response = read_host(&mut output, &mut input, id, None).await?.response;
         assert!(response.get("error").is_none(), "{response}");
     }
     write_rpc(&mut input,json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"ses_1","prompt":[{"type":"text","text":"hello"}]}})).await?;
-    let (response, updates, _) = read_host(&mut output, &mut input, 3, None).await?;
+    let read = read_host(&mut output, &mut input, 3, None).await?;
+    let (response, updates) = (read.response, read.updates);
     assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
     assert_bounded_terminal(&updates)?;
     drop(input);

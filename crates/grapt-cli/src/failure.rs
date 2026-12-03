@@ -90,6 +90,8 @@ pub enum ApiClientError {
     PromptBound,
     #[error("typed session identity could not be represented on the wire")]
     SessionWire,
+    #[error("the service sent `{value}`, which is not a valid {what}; nothing was sent back")]
+    InvalidIdentity { what: &'static str, value: String },
     #[error("event stream did not return text/event-stream")]
     EventContentType,
     #[error("event stream ended before terminal durable truth")]
@@ -139,6 +141,7 @@ impl ApiClientError {
             | ApiClientError::ResponseTooLarge { .. }
             | ApiClientError::Decode
             | ApiClientError::SessionWire
+            | ApiClientError::InvalidIdentity { .. }
             | ApiClientError::EventContentType
             | ApiClientError::EventFrameTooLarge { .. }
             | ApiClientError::EventFrame(_)
