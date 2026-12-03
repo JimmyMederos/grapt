@@ -173,6 +173,7 @@
   "grapt-stateengine-ipc",
   "grapt-store",
   "grapt-subagent",
+  "grapt-tui",
   "grapt-tui-driver",
   "grapt-tui-driver:grapt-tui-driver",
   "grapt-tui:grapt-tui",
