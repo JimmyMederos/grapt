@@ -1,7 +1,8 @@
 //! Candidate R: an isolated frontend; never an alternate engine or authority.
 //!
 //! The `grapt-tui` executable and any host binary start the interface through
-//! [`run_with_arguments`], so both parse, refuse and run exactly alike.
+//! [`run_with_arguments`], so both parse, refuse and run exactly alike. A
+//! host that serves the API itself starts it with [`run_with_service`].
 mod action_spec;
 mod actions;
 mod activity;
@@ -49,6 +50,7 @@ mod selection;
 #[cfg(test)]
 mod selection_tests;
 mod sending;
+pub mod service;
 mod sessions;
 mod settings;
 mod slash;
@@ -102,6 +104,29 @@ pub fn run_with_arguments<I>(arguments: I) -> std::process::ExitCode
 where
     I: IntoIterator<Item = std::ffi::OsString>,
 {
+    launch(arguments, None)
+}
+
+/// As [`run_with_arguments`], with every attachment opened through `service`
+/// rather than the profile's published endpoint. The profile still holds the
+/// interface's own settings, keybindings and pins.
+pub fn run_with_service<I>(
+    arguments: I,
+    service: std::sync::Arc<dyn service::Service>,
+) -> std::process::ExitCode
+where
+    I: IntoIterator<Item = std::ffi::OsString>,
+{
+    launch(arguments, Some(service))
+}
+
+fn launch<I>(
+    arguments: I,
+    service: Option<std::sync::Arc<dyn service::Service>>,
+) -> std::process::ExitCode
+where
+    I: IntoIterator<Item = std::ffi::OsString>,
+{
     let arguments: Vec<String> = match arguments
         .into_iter()
         .map(std::ffi::OsString::into_string)
@@ -137,7 +162,8 @@ where
         }
     }
     let console = crate::console::Access::default();
-    match Config::parse_args(arguments).and_then(|config| run(config, &console)) {
+    let parsed = Config::parse_args(arguments).map(|config| Config { service, ..config });
+    match parsed.and_then(|config| run(config, &console)) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(reason) => {
             // A startup refusal must reach the user synchronously, before the

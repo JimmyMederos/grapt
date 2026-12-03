@@ -45,6 +45,7 @@ impl Profile {
             notifications: true,
             preset: None,
             prompt: None,
+            service: None,
         })
     }
     pub(crate) fn publish(&self, peer: &Peer, foreign: bool) -> Result {

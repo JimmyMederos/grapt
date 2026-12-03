@@ -7,9 +7,9 @@ use super::*;
 /// The two connections are deliberately named: `rpc` carries commands and
 /// `stream` carries events, and a swap of the two would still compile.
 struct Built {
-    rpc: HttpConnection,
-    stream: HttpConnection,
-    cancel: Option<StreamCancellation>,
+    rpc: Box<dyn Commands>,
+    stream: Box<dyn Events>,
+    cancel: Option<Cancel>,
 }
 
 /// Open one replacement subscription, naming the Session watched right now.
@@ -27,17 +27,21 @@ fn build_replacement(
     offer: Option<grapt_client::client::ResumeToken>,
 ) -> Result<Option<Built>, TransportError> {
     let unavailable = |reason: String| TransportError::Unavailable { reason };
-    let (rpc, mut next) = config.connect(bounds).map_err(unavailable)?;
+    let crate::service::Attached {
+        commands: rpc,
+        events: mut next,
+        ..
+    } = config.attach(bounds).map_err(unavailable)?;
     // Every replacement adopts the Sessions this window watches, so a
     // reconnect inside the grace keeps every claim instead of starting fresh.
     next.adopt_watched(current_watched(session));
     // The subscribe carries the client's offer only under the token's binding.
     next.resume_from(offer);
-    next.resubscribe();
+    next.subscribe();
     if !next.subscribed() {
         // The subscribe's own refusal (a 401, say), never a vague failure; a
         // service too old for this client keeps its typed refusal.
-        return Err(match next.poll_frame().err() {
+        return Err(match next.refusal() {
             Some(refusal @ TransportError::ServerTooOld { .. }) => refusal,
             Some(refusal) => unavailable(refusal.to_string()),
             None => unavailable("service event subscription unavailable".into()),
@@ -47,7 +51,7 @@ fn build_replacement(
         return Ok(None);
     }
     let cancel = next
-        .stream_cancellation()
+        .cancellation()
         .map_err(|e| unavailable(e.to_string()))?;
     Ok(Some(Built {
         rpc,
@@ -72,7 +76,9 @@ pub(super) struct Reader {
     pub(super) bounds: Bounds,
     pub(super) session: Arc<std::sync::Mutex<WatchedSessions>>,
     pub(super) generation: Arc<AtomicU64>,
-    pub(super) stream: HttpConnection,
+    /// The stream being read; `None` once it ended, so its subscription is
+    /// released before a replacement asks for another.
+    pub(super) stream: Option<Box<dyn Events>>,
     pub(super) valid: Arc<AtomicBool>,
     pub(super) handoff: SyncSender<Delivery>,
     pub(super) wake: SyncSender<()>,
@@ -100,6 +106,9 @@ fn hand_off(reader: &Reader, frame: FramePoll) -> bool {
 /// Open one replacement and hand its barrier to the backend.
 fn deliver_replacement(reader: &mut Reader) -> Replacement {
     let built = reader.generation.load(Ordering::Acquire);
+    // The ended stream goes first: a service with one subscription slot
+    // would refuse the replacement while it is held.
+    reader.stream = None;
     let (offer, suffix) = resume::offer(&reader.custody);
     let result = build_replacement(
         &reader.config,
@@ -115,15 +124,15 @@ fn deliver_replacement(reader: &mut Reader) -> Replacement {
             stream,
             cancel,
         })) => {
-            reader.stream = stream;
             reader.valid = Arc::new(AtomicBool::new(true));
             reader.suppress = resume::record(
                 &reader.custody,
                 &reader.valid,
-                &reader.stream,
+                stream.as_ref(),
                 offer,
                 suffix,
             );
+            reader.stream = Some(stream);
             (
                 Ok(Box::new(Attachment {
                     rpc,
@@ -161,7 +170,7 @@ fn deliver_replacement(reader: &mut Reader) -> Replacement {
 pub(super) fn read_events(mut reader: Reader) {
     // Read fresh at each reconnect: a window that switched Sessions
     // must not reopen the previous one's attachment.
-    let mut reconnect_needed = !reader.stream.subscribed();
+    let mut reconnect_needed = !reader.stream.as_ref().is_some_and(|s| s.subscribed());
     loop {
         if reconnect_needed {
             if reader.retry.recv().is_err() {
@@ -177,9 +186,9 @@ pub(super) fn read_events(mut reader: Reader) {
         // next pass waits for the backend to ask for a replacement.
         reconnect_needed = true;
         loop {
-            let frame = match reader.stream.wait_frame() {
-                Ok(frame) => frame,
-                Err(_) => FramePoll::Closed,
+            let frame = match reader.stream.as_mut().map(|stream| stream.wait_frame()) {
+                Some(Ok(frame)) => frame,
+                Some(Err(_)) | None => FramePoll::Closed,
             };
             // A gap loses live events, not the service: the RPC
             // attachment stays valid so input and stop keep working

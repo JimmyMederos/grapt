@@ -10,6 +10,7 @@ Notifications are enabled by default; --no-notifications disables them.
 Defaults: Ctrl+A connect · F7 agents · F3 model/effort · Ctrl+P commands · F1 help · F4 usage · F6 questions
 Enter sends · Shift+Enter newline · Ctrl+R recall · Esc interrupts · Ctrl+C interrupts/clears; press twice to exit · /quit exits";
 
+use crate::service::{Attached, Limits};
 use grapt_api::ProductHealth;
 use grapt_client::{wire::SessionWireId, BasicCredential, Bounds, HttpConnection};
 use std::{
@@ -29,6 +30,9 @@ pub struct Config {
     pub notifications: bool,
     pub prompt: Option<String>,
     pub preset: Option<grapt_client::preset::Preset>,
+    /// A service injected by the host binary. `None` attaches to the
+    /// profile's published endpoint.
+    pub service: Option<std::sync::Arc<dyn crate::service::Service>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -150,10 +154,47 @@ impl Config {
             notifications,
             prompt,
             preset,
+            service: None,
         })
     }
 
-    pub fn connect(&self, bounds: Bounds) -> Result<(HttpConnection, HttpConnection), String> {
+    /// Open one attachment: through the injected service when there is one,
+    /// otherwise to the profile's published endpoint. Either way, a launch
+    /// that named its product refuses any other.
+    pub fn attach(&self, bounds: Bounds) -> Result<Attached, String> {
+        let limits = Limits::new(bounds);
+        let attached = match &self.service {
+            Some(service) => service.attach(limits)?,
+            None => {
+                let (commands, events, health) = self.connect(limits)?;
+                Attached {
+                    commands: Box::new(commands),
+                    events: Box::new(events),
+                    health,
+                }
+            }
+        };
+        self.refuse_other(&attached.health)?;
+        Ok(attached)
+    }
+
+    fn refuse_other(&self, health: &ProductHealth) -> Result<(), String> {
+        if self
+            .expected
+            .as_ref()
+            .is_some_and(|expected| expected != health)
+        {
+            return Err("ready service differs from the launcher-selected product".into());
+        }
+        Ok(())
+    }
+
+    /// Attach to the profile's published endpoint, checking a named product
+    /// before any request is sent.
+    pub fn connect(
+        &self,
+        limits: Limits,
+    ) -> Result<(HttpConnection, HttpConnection, ProductHealth), String> {
         // Same readiness/identity checks as the existing TUI startup adapter.
         let path = self.root.join("serve-ready.json");
         let receipt = read(&path, 8192)?;
@@ -171,13 +212,7 @@ impl Config {
             ready.service_instance,
         )
         .map_err(|_| "invalid product identity")?;
-        if self
-            .expected
-            .as_ref()
-            .is_some_and(|expected| expected != &health)
-        {
-            return Err("ready service differs from the launcher-selected product".into());
-        }
+        self.refuse_other(&health)?;
         let raw = read(&self.root.join("basic.credential"), 512)?;
         if raw.contains('\r') || raw.lines().count() != 1 {
             return Err("invalid profile credential".into());
@@ -191,14 +226,11 @@ impl Config {
         let mut stream = HttpConnection::attach_endpoint(
             &ready.observed_endpoint,
             credential.clone(),
-            Bounds {
-                max_pending_events: 1024,
-                ..bounds
-            },
+            limits.events,
         )
         .map_err(|e| e.to_string())?;
         let mut peer =
-            HttpConnection::attach_endpoint(&ready.observed_endpoint, credential, bounds)
+            HttpConnection::attach_endpoint(&ready.observed_endpoint, credential, limits.commands)
                 .map_err(|e| e.to_string())?;
         if !peer.address().ip().is_loopback() {
             return Err("profile endpoint must be loopback".into());
@@ -208,8 +240,8 @@ impl Config {
             return Err("readiness changed during attachment".into());
         }
         stream.pin_product(health.clone());
-        peer.pin_product(health);
-        Ok((peer, stream))
+        peer.pin_product(health.clone());
+        Ok((peer, stream, health))
     }
 }
 

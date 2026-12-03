@@ -250,6 +250,7 @@ mod tests {
             notifications: false,
             prompt: None,
             preset: None,
+            service: None,
         };
         let (wake, _ready) = mpsc::sync_channel(1);
         let mut imports = Import::default();

@@ -1,10 +1,11 @@
 //! Event delivery blocks on the socket; RPC work never owns terminal input.
 use crate::catalog_gate::{CatalogGate, Gate};
 use crate::config::Config;
+use crate::service::{Cancel, Commands, Events};
 use grapt_client::supervise::{self, ConnectionView, Event};
 use grapt_client::{
-    Bounds, Connection, FramePoll, HttpConnection, StreamCancellation, Transport, TransportError,
-    WatchedSessions, WireRequest, WireResponse,
+    Bounds, Connection, FramePoll, Transport, TransportError, WatchedSessions, WireRequest,
+    WireResponse,
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -27,8 +28,8 @@ const HANDOFF_FRAMES: usize = 512;
 
 #[derive(Debug)]
 struct Attachment {
-    rpc: HttpConnection,
-    cancel: Option<StreamCancellation>,
+    rpc: Box<dyn Commands>,
+    cancel: Option<Cancel>,
     valid: Arc<AtomicBool>,
 }
 
@@ -45,7 +46,7 @@ enum Delivery {
 
 #[derive(Debug)]
 pub struct Bridge {
-    rpc: HttpConnection,
+    rpc: Box<dyn Commands>,
     frames: Receiver<Delivery>,
     gaps: Receiver<()>,
     reconnect: SyncSender<()>,
@@ -73,7 +74,7 @@ pub struct Bridge {
     /// reader records the generation it started building under and the backend
     /// rejects a barrier from any other generation.
     generation: Arc<AtomicU64>,
-    stream_cancel: Option<StreamCancellation>,
+    stream_cancel: Option<Cancel>,
     /// The attachment's one state, written only here on the backend thread,
     /// in the order its frames, gaps and replacements are drained.
     state: supervise::Connection,
@@ -107,15 +108,15 @@ pub struct Bridge {
 /// Independent command ownership, fenced to the original attachment.
 #[derive(Debug)]
 pub(super) struct StopPeer {
-    rpc: HttpConnection,
+    rpc: Box<dyn Commands>,
     valid: Arc<AtomicBool>,
 }
 
 impl StopPeer {
     /// Blocking preflight: invoke only inside the stop worker, before sending.
-    pub(super) fn verify(self) -> Result<HttpConnection, TransportError> {
+    pub(super) fn verify(self) -> Result<Box<dyn Commands>, TransportError> {
         self.require_live()?;
-        let identity = self.rpc.verify_pinned_product();
+        let identity = self.rpc.verify_pinned();
         self.require_live()?;
         identity.map_err(|error| TransportError::Unavailable {
             reason: format!("stop product verification failed: {error}; reconnect and retry stop"),
@@ -140,7 +141,7 @@ impl StopPeer {
 /// from: an answer that crosses a reconnect is refused, never applied.
 #[derive(Debug)]
 pub(crate) struct ReadPeer {
-    rpc: HttpConnection,
+    rpc: Box<dyn Commands>,
     valid: Arc<AtomicBool>,
 }
 
@@ -192,19 +193,21 @@ fn current_watched(shared: &Arc<std::sync::Mutex<WatchedSessions>>) -> WatchedSe
 /// The first subscription, naming the watched Session; a refusal is returned
 /// so the bridge reports its cause rather than a quiet reconnect.
 fn first_subscribe(
-    stream: &mut HttpConnection,
+    stream: &mut dyn Events,
     session: &Arc<std::sync::Mutex<WatchedSessions>>,
 ) -> Option<TransportError> {
     stream.adopt_watched(current_watched(session));
-    stream.resubscribe();
-    (!stream.subscribed())
-        .then(|| stream.poll_frame().err())
-        .flatten()
+    stream.subscribe();
+    (!stream.subscribed()).then(|| stream.refusal()).flatten()
 }
 
 impl Bridge {
     pub fn open(mut config: Config, bounds: Bounds, wake: SyncSender<()>) -> Result<Self, String> {
-        let (rpc, mut stream) = config.connect(bounds)?;
+        let crate::service::Attached {
+            commands: rpc,
+            events: mut stream,
+            ..
+        } = config.attach(bounds)?;
         // The launcher pins the initial attachment. Later recovery reads the
         // current original profile and verifies its newly published Product.
         config.expected = None;
@@ -212,11 +215,11 @@ impl Bridge {
         // and the reader re-names it on every replacement it opens, so a
         // reconnect inside the grace keeps its attachment.
         let session = watched_session(&config);
-        let refusal = first_subscribe(&mut stream, &session);
+        let refusal = first_subscribe(stream.as_mut(), &session);
         let reader_session = Arc::clone(&session);
         let selection = Arc::new(AtomicU64::new(0));
         let reader_generation = Arc::clone(&selection);
-        let stream_cancel = stream.stream_cancellation().map_err(|e| e.to_string())?;
+        let stream_cancel = stream.cancellation().map_err(|e| e.to_string())?;
         let (tx, frames) = mpsc::sync_channel(HANDOFF_FRAMES);
         let (gap, gaps) = mpsc::sync_channel(1);
         let (reconnect, retry) = mpsc::sync_channel(1);
@@ -234,7 +237,7 @@ impl Bridge {
             bounds,
             session: reader_session,
             generation: reader_generation,
-            stream,
+            stream: Some(stream),
             valid: reader_valid,
             handoff: tx,
             wake,
@@ -271,7 +274,7 @@ impl Bridge {
     /// A live, attached bridge over `rpc`, fed by `frames`. Opening sets the
     /// reader's shared flags; tests adjust the fields they exercise.
     fn assembled(
-        rpc: HttpConnection,
+        rpc: Box<dyn Commands>,
         frames: Receiver<Delivery>,
         reconnect: SyncSender<()>,
     ) -> Self {
@@ -356,7 +359,7 @@ impl Bridge {
     pub(crate) fn read_peer(&self) -> Result<ReadPeer, TransportError> {
         self.require_rpc()?;
         Ok(ReadPeer {
-            rpc: self.rpc.command_peer()?,
+            rpc: self.rpc.peer()?,
             valid: self.fence.clone(),
         })
     }
@@ -364,7 +367,7 @@ impl Bridge {
     pub(super) fn stop_peer(&self) -> Result<StopPeer, TransportError> {
         self.require_rpc()?;
         Ok(StopPeer {
-            rpc: self.rpc.command_peer()?,
+            rpc: self.rpc.peer()?,
             valid: self.fence.clone(),
         })
     }
@@ -808,3 +811,6 @@ mod replacement_tests;
 
 #[cfg(test)]
 mod read_peer_tests;
+
+#[cfg(test)]
+mod service_tests;

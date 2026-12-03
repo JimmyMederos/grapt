@@ -1,6 +1,6 @@
 //! A periodic read sends nothing on an attachment already revoked.
 use super::*;
-use grapt_client::BasicCredential;
+use grapt_client::{BasicCredential, HttpConnection};
 use std::net::TcpListener;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
