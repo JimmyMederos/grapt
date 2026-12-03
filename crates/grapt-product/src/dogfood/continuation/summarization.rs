@@ -250,7 +250,6 @@ impl ContinuationRead<'_, '_> {
 }
 
 impl DurableContinuation {
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn prepare_at(
         &self,
         reader: &ContinuationRead<'_, '_>,
@@ -272,24 +271,7 @@ impl DurableContinuation {
         // history is neither read back nor summarized again. SE's own summary
         // needs text and rebuilds it from the durable rows.
         let provider_summaries = coverage == Coverage::Provider;
-        let mut until = reader.summary_boundary()?;
-        let mut shrink_attempts = 0usize;
-        let context = loop {
-            match reader.request_context(prompt, false, until, provider_summaries) {
-                Ok(context) => break context,
-                Err(error @ super::ContextError::Capacity(_)) if shrink_attempts < 16 => {
-                    let Some(previous) = reader.preceding_summary_cut(until)? else {
-                        return Err(error.into());
-                    };
-                    if Some(previous) == until {
-                        return Err("summary window did not advance to a preceding cut".into());
-                    }
-                    until = Some(previous);
-                    shrink_attempts += 1;
-                }
-                Err(error) => return Err(error.into()),
-            }
-        };
+        let (context, until) = Self::bounded_context(reader, prompt, provider_summaries)?;
         let promoted_boundary = until
             .map(|until| reader.is_promoted_boundary(until))
             .transpose()?
@@ -306,15 +288,7 @@ impl DurableContinuation {
         // summary floor when the history since the cut is past the read bounds.
         let window_from = self.read_from(loaded.as_ref());
         let prior_from = window_from.map(grapt_types::EventSeq::value);
-        let history = SessionHistoryStore::over(inbox.store());
-        let history = match (window_from, until) {
-            (Some(from), Some(until)) => history.fold_window_from(&self.session, from, until),
-            (Some(from), None) => history.fold_from(&self.session, from),
-            (None, Some(until)) => history.fold_window(&self.session, until),
-            (None, None) => history.fold(&self.session),
-        }
-        .map_err(|error| error.to_string())?;
-        let messages = history.messages().map_err(|error| error.to_string())?;
+        let messages = self.summary_messages(inbox, window_from, until)?;
         let source_head =
             grapt_store::session_event_queries::bounds::head(inbox.store(), &self.session)?
                 .ok_or("summary source head is invalid")?;
@@ -327,6 +301,138 @@ impl DurableContinuation {
         if messages.len() > MAX_CONTEXT_ITEMS {
             return Err("summary candidate count exceeds context bound".into());
         }
+        let bounds = CutBounds {
+            until,
+            promoted_boundary,
+            current_seq: current.seq,
+            head,
+            prior_from,
+            coverage,
+            history_bytes,
+        };
+        let (cuts, exact_tail) = self.candidate_cuts(inbox, &context, &messages, &bounds)?;
+        let bound = self.coverage_bound(inbox)?;
+        let choice = CutChoice {
+            context: &context,
+            session: &self.session,
+            prompt,
+            budget,
+            current_seq: current.seq,
+            prior_from,
+            coverage,
+            cuts,
+            exact_tail,
+        };
+        // The quoted history itself stops at the next input's ceiling, so no
+        // cut ever passes it, whatever request the summary extends.
+        let scope = (context.ceiling != u64::MAX).then_some(context.ceiling);
+        let mut selected = choice.select(bound.into_iter().chain(scope).min())?;
+        if selected.is_none() && bound.is_some() && coverage == Coverage::Text {
+            // Nothing the request carried can be summarized on its own: SE's
+            // summary quotes durable history instead and extends no request.
+            if let Some(slot) = &self.coverage {
+                slot.discard_request();
+            }
+            selected = choice.select(scope)?;
+        }
+        let (from, text, removed_bytes, quote) = selected.ok_or_else(|| match coverage {
+            Coverage::Text => PreparationError::no_prefix(),
+            Coverage::Provider => {
+                PreparationError::from("no history past the prior compaction's cut to compact")
+            }
+        })?;
+        let (retained, retained_bytes) = retained_rows(&context, from, current.seq)?;
+        let prefix = self.summary_prefix(inbox, compaction, from, head)?;
+        let (previous_generation, source_epoch) = previous.map_or(
+            (None, grapt_types::ContextEpoch::FIRST),
+            |(generation, _, descriptor)| (Some(generation), descriptor.target_epoch()),
+        );
+        Ok(SummaryPreparation {
+            text,
+            selection: Selection {
+                session: self.session.clone(),
+                input: self.input.clone(),
+                compaction: compaction.clone(),
+                from,
+                source_head: head,
+                admission: None,
+                server: None,
+                summary_plan: None,
+            },
+            prefix,
+            retained,
+            recent,
+            previous_generation,
+            source_epoch,
+            removed_bytes,
+            retained_bytes,
+            quote,
+        })
+    }
+
+    /// The request context up to the summary boundary, moved back one
+    /// preceding cut at a time while it is past capacity.
+    fn bounded_context(
+        reader: &ContinuationRead<'_, '_>,
+        prompt: &str,
+        provider_summaries: bool,
+    ) -> Result<(RequestContext, Option<grapt_types::EventSeq>), PreparationError> {
+        let mut until = reader.summary_boundary()?;
+        let mut shrink_attempts = 0usize;
+        loop {
+            match reader.request_context(prompt, false, until, provider_summaries) {
+                Ok(context) => return Ok((context, until)),
+                Err(error @ super::ContextError::Capacity(_)) if shrink_attempts < 16 => {
+                    let Some(previous) = reader.preceding_summary_cut(until)? else {
+                        return Err(error.into());
+                    };
+                    if Some(previous) == until {
+                        return Err("summary window did not advance to a preceding cut".into());
+                    }
+                    until = Some(previous);
+                    shrink_attempts += 1;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    /// The assistant messages of the quoted window.
+    fn summary_messages<S: grapt_inbox::ExposedStore>(
+        &self,
+        inbox: &Inbox<S>,
+        window_from: Option<grapt_types::EventSeq>,
+        until: Option<grapt_types::EventSeq>,
+    ) -> Result<Vec<grapt_session::AssistantMessage>, String> {
+        let history = SessionHistoryStore::over(inbox.store());
+        let history = match (window_from, until) {
+            (Some(from), Some(until)) => history.fold_window_from(&self.session, from, until),
+            (Some(from), None) => history.fold_from(&self.session, from),
+            (None, Some(until)) => history.fold_window(&self.session, until),
+            (None, None) => history.fold(&self.session),
+        }
+        .map_err(|error| error.to_string())?;
+        history.messages().map_err(|error| error.to_string())
+    }
+
+    /// The safe cuts, ascending, and the opening of the exact tail SE's own
+    /// summary keeps verbatim.
+    fn candidate_cuts<S: grapt_inbox::ExposedStore>(
+        &self,
+        inbox: &Inbox<S>,
+        context: &RequestContext,
+        messages: &[grapt_session::AssistantMessage],
+        bounds: &CutBounds,
+    ) -> Result<(Vec<u64>, Option<u64>), PreparationError> {
+        let CutBounds {
+            until,
+            promoted_boundary,
+            current_seq,
+            head,
+            prior_from,
+            coverage,
+            history_bytes,
+        } = *bounds;
         let mut cuts: Vec<_> = messages
             .iter()
             .map(|message| message.opened_at_seq)
@@ -352,8 +458,8 @@ impl DurableContinuation {
             .min(history_bytes / 4);
         let exact_tail = working_set::cut(
             (inbox, &self.session),
-            &context,
-            (current.seq, head),
+            context,
+            (current_seq, head),
             messages
                 .iter()
                 // Leave at least one assistant exchange for the summary.
@@ -383,85 +489,42 @@ impl DurableContinuation {
         }
         cuts.sort_unstable();
         cuts.dedup();
-        // A summary that stands for the coding request (a provider's item, or
-        // the cache-warm summary extending it) covers no row the request
-        // could not carry: its cut stops at the first content after the head
-        // the request was planned at, or at the next input its own context
-        // stopped before, and later rows stay exact.
-        let bound = match self
-            .coverage
-            .as_ref()
-            .and_then(admission::DiagnosisSlot::covered)
-        {
-            Some(covered) => {
-                let after = first_content_after(inbox, &self.session, covered.head)?;
-                after.into_iter().chain(covered.ceiling).min()
-            }
-            None => None,
-        };
-        let select = |bound: Option<u64>| -> Result<Option<Selected>, String> {
-            let mut selected = None;
-            for &cut in cuts.iter().rev() {
-                if coverage == Coverage::Text && exact_tail.is_some_and(|tail| cut > tail) {
-                    continue;
+        Ok((cuts, exact_tail))
+    }
+
+    /// A summary that stands for the coding request (a provider's item, or
+    /// the cache-warm summary extending it) covers no row the request could
+    /// not carry: its cut stops at the first content after the head the
+    /// request was planned at, or at the next input its own context stopped
+    /// before, and later rows stay exact.
+    fn coverage_bound<S: grapt_inbox::ExposedStore>(
+        &self,
+        inbox: &Inbox<S>,
+    ) -> Result<Option<u64>, String> {
+        Ok(
+            match self
+                .coverage
+                .as_ref()
+                .and_then(admission::DiagnosisSlot::covered)
+            {
+                Some(covered) => {
+                    let after = first_content_after(inbox, &self.session, covered.head)?;
+                    after.into_iter().chain(covered.ceiling).min()
                 }
-                if bound.is_some_and(|bound| cut > bound) {
-                    continue;
-                }
-                if prior_from.is_some_and(|from| cut <= from) {
-                    continue;
-                }
-                if coverage == Coverage::Provider {
-                    // Never at or before the prior cut, even where the newest
-                    // safe cut is an opening the prior compaction already passed.
-                    if prior_from.is_none_or(|from| cut > from) {
-                        let removed_bytes = removed_bytes(&context, current.seq, cut)?;
-                        selected = Some((cut, String::new(), removed_bytes, None));
-                    }
-                    break;
-                }
-                if let Some((text, removed_bytes, quote)) =
-                    summary_payload(&context, &self.session, current.seq, prompt, cut, budget)?
-                {
-                    selected = Some((cut, text, removed_bytes, Some(quote)));
-                    break;
-                }
-            }
-            Ok(selected)
-        };
-        // The quoted history itself stops at the next input's ceiling, so no
-        // cut ever passes it, whatever request the summary extends.
-        let scope = (context.ceiling != u64::MAX).then_some(context.ceiling);
-        let mut selected = select(bound.into_iter().chain(scope).min())?;
-        if selected.is_none() && bound.is_some() && coverage == Coverage::Text {
-            // Nothing the request carried can be summarized on its own: SE's
-            // summary quotes durable history instead and extends no request.
-            if let Some(slot) = &self.coverage {
-                slot.discard_request();
-            }
-            selected = select(scope)?;
-        }
-        let (from, text, removed_bytes, quote) = selected.ok_or_else(|| match coverage {
-            Coverage::Text => PreparationError::no_prefix(),
-            Coverage::Provider => {
-                PreparationError::from("no history past the prior compaction's cut to compact")
-            }
-        })?;
-        let retained_bytes = context
-            .rows
-            .iter()
-            .filter(|(seq, _)| *seq >= from || *seq == current.seq)
-            .try_fold(0usize, |bytes, (_, item)| {
-                bytes
-                    .checked_add(context_item_bytes(item))
-                    .ok_or("retained byte count overflowed")
-            })?;
-        let retained = context
-            .rows
-            .iter()
-            .filter(|(seq, _)| *seq >= from || *seq == current.seq)
-            .map(|(_, item)| item.clone())
-            .collect();
+                None => None,
+            },
+        )
+    }
+
+    /// The original users and recovery reference the rebuilt request carries
+    /// before the summary of [from, head].
+    fn summary_prefix<S: grapt_inbox::ExposedStore>(
+        &self,
+        inbox: &Inbox<S>,
+        compaction: &grapt_types::CompactionId,
+        from: u64,
+        head: u64,
+    ) -> Result<Vec<CodexInputItem>, String> {
         let mut prefix = super::retained_users::prefix(
             inbox,
             &self.artifacts,
@@ -477,32 +540,97 @@ impl DurableContinuation {
             grapt_types::EventSeq::new(from),
             grapt_types::EventSeq::new(head),
         )?);
-        let (previous_generation, source_epoch) = previous.map_or(
-            (None, grapt_types::ContextEpoch::FIRST),
-            |(generation, _, descriptor)| (Some(generation), descriptor.target_epoch()),
-        );
-        Ok(SummaryPreparation {
-            text,
-            selection: Selection {
-                session: self.session.clone(),
-                input: self.input.clone(),
-                compaction: compaction.clone(),
-                from,
-                source_head: head,
-                admission: None,
-                server: None,
-                summary_plan: None,
-            },
-            prefix,
-            retained,
-            recent,
-            previous_generation,
-            source_epoch,
-            removed_bytes,
-            retained_bytes,
-            quote,
-        })
+        Ok(prefix)
     }
+}
+
+/// The positions and policy a summary's candidate cuts are drawn under.
+#[derive(Clone, Copy)]
+struct CutBounds {
+    until: Option<grapt_types::EventSeq>,
+    promoted_boundary: bool,
+    current_seq: u64,
+    head: u64,
+    prior_from: Option<u64>,
+    coverage: Coverage,
+    history_bytes: u64,
+}
+
+/// The candidate cuts of one preparation and what choosing among them reads.
+struct CutChoice<'a> {
+    context: &'a RequestContext,
+    session: &'a SessionId,
+    prompt: &'a str,
+    budget: usize,
+    current_seq: u64,
+    prior_from: Option<u64>,
+    coverage: Coverage,
+    cuts: Vec<u64>,
+    exact_tail: Option<u64>,
+}
+
+impl CutChoice<'_> {
+    /// The newest admissible cut at or below `bound`.
+    fn select(&self, bound: Option<u64>) -> Result<Option<Selected>, String> {
+        let mut selected = None;
+        for &cut in self.cuts.iter().rev() {
+            if self.coverage == Coverage::Text && self.exact_tail.is_some_and(|tail| cut > tail) {
+                continue;
+            }
+            if bound.is_some_and(|bound| cut > bound) {
+                continue;
+            }
+            if self.prior_from.is_some_and(|from| cut <= from) {
+                continue;
+            }
+            if self.coverage == Coverage::Provider {
+                // Never at or before the prior cut, even where the newest
+                // safe cut is an opening the prior compaction already passed.
+                if self.prior_from.is_none_or(|from| cut > from) {
+                    let removed_bytes = removed_bytes(self.context, self.current_seq, cut)?;
+                    selected = Some((cut, String::new(), removed_bytes, None));
+                }
+                break;
+            }
+            if let Some((text, removed_bytes, quote)) = summary_payload(
+                self.context,
+                self.session,
+                self.current_seq,
+                self.prompt,
+                cut,
+                self.budget,
+            )? {
+                selected = Some((cut, text, removed_bytes, Some(quote)));
+                break;
+            }
+        }
+        Ok(selected)
+    }
+}
+
+/// The rows at or after the cut, and the current input, kept exact; with
+/// the bytes they charge.
+fn retained_rows(
+    context: &RequestContext,
+    from: u64,
+    current_seq: u64,
+) -> Result<(Vec<CodexInputItem>, usize), String> {
+    let retained_bytes = context
+        .rows
+        .iter()
+        .filter(|(seq, _)| *seq >= from || *seq == current_seq)
+        .try_fold(0usize, |bytes, (_, item)| {
+            bytes
+                .checked_add(context_item_bytes(item))
+                .ok_or("retained byte count overflowed")
+        })?;
+    let retained = context
+        .rows
+        .iter()
+        .filter(|(seq, _)| *seq >= from || *seq == current_seq)
+        .map(|(_, item)| item.clone())
+        .collect();
+    Ok((retained, retained_bytes))
 }
 
 impl SummaryPreparation {

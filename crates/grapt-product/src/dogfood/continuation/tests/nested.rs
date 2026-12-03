@@ -1,80 +1,149 @@
 use super::*;
 
+type FixtureOwner = DurableAttemptOwner<'static, FilesystemArtifactStore, NoLiveSubscribers>;
+
+/// Elects the fixture session's writer for step one and starts `attempt`.
+async fn start_first_attempt(fixture: &Fixture, attempt: &str) -> Result<FixtureOwner, String> {
+    let mut owner = DurableAttemptOwner::elect_owned(
+        fixture.inbox()?.clone(),
+        open_artifacts(&fixture.artifact_root)?,
+        Arc::new(FixedClock),
+        Arc::new(CountingIds::default()),
+        NoLiveSubscribers,
+        fixture.session.clone(),
+        StepNumber::new(1).ok_or("step")?,
+        None,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    owner
+        .commit(DurableFact::AttemptStarted {
+            attempt: PhysicalAttemptId::new(attempt).ok_or("attempt")?,
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(owner)
+}
+
+async fn call_nested_tool(
+    owner: &mut FixtureOwner,
+    parent: &ToolCallId,
+    call: &ToolCallId,
+    tool: &str,
+) -> Result<(), String> {
+    owner
+        .commit(DurableFact::NestedToolCalled {
+            parent: parent.clone(),
+            call: call.clone(),
+            tool: grapt_types::ToolDefinitionId::new(tool).ok_or("tool")?,
+            catalog: grapt_types::ToolSchemaVersion::new("catalog-1").ok_or("catalog")?,
+            input: grapt_runtime::BoundedToolInput::new(b"{}".to_vec())
+                .map_err(|error| error.to_string())?,
+        })
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Captures a two-byte binary at `sensitivity` and a completed terminal for
+/// `call` whose envelope names it; returns the terminal and the binary.
+fn image_terminal(
+    fixture: &Fixture,
+    call: ToolCallId,
+    index: u8,
+    sensitivity: Sensitivity,
+) -> Result<(DurableFact, grapt_types::ArtifactRef), String> {
+    let binary = fixture
+        .artifacts()?
+        .capture(
+            Cursor::new([0xff, index]),
+            CaptureBound::new(1024, 1024).ok_or("bound")?,
+            ArtifactKind::CapturedOutput,
+            sensitivity,
+        )
+        .map_err(|error| error.to_string())?;
+    let reference = binary.reference();
+    let envelope = serde_json::json!({"value":{"private":"hidden"},"artifacts":[{
+        "id":reference.id().as_str(),"digest":reference.digest().as_str(),"length":reference.length(),
+        "mimeType":"image/png","sensitivity":"secret-bearing"}]});
+    let captured = fixture
+        .artifacts()?
+        .capture(
+            Cursor::new(envelope.to_string().into_bytes()),
+            CaptureBound::new(4096, 4096).ok_or("bound")?,
+            ArtifactKind::CapturedOutput,
+            Sensitivity::SecretBearing,
+        )
+        .map_err(|error| error.to_string())?;
+    let terminal = DurableFact::ToolTerminal {
+        call,
+        outcome: ToolTerminalOutcome::Completed {
+            output: Some(
+                ToolTerminalArtifact::new(captured.reference().clone(), captured.disposition())
+                    .ok_or("output")?,
+            ),
+        },
+    };
+    Ok((terminal, reference.clone()))
+}
+
+/// Ordinary binaries are refused; secret-bearing ones are collected in call
+/// order, never expose the envelope's value, and only under their parent.
+fn assert_final_files(
+    fixture: &Fixture,
+    parent: ToolCallId,
+    references: Vec<grapt_types::ArtifactRef>,
+    sensitivity: Sensitivity,
+) -> Result<(), String> {
+    let (artifacts, session) = (Arc::clone(fixture.artifacts()?), fixture.session.clone());
+    fixture.on_writer(move |inbox| -> Result<(), String> {
+        let collected = files::collect(inbox.store(), &artifacts, &session, &parent);
+        if sensitivity == Sensitivity::Ordinary {
+            assert!(collected.is_err());
+            return Ok(());
+        }
+        let files = collected?;
+        assert_eq!(files.len(), 2);
+        for (file, reference) in files.iter().zip(&references) {
+            assert_eq!(&file.reference, reference);
+            let content = files::content(file, &artifacts)?;
+            assert!(content.starts_with("{\"type\":\"file\""));
+            assert!(!content.contains("hidden"));
+        }
+        let missing = files::FinalFile {
+            reference: grapt_types::ArtifactRef::new(
+                grapt_types::ArtifactId::new("art_missing").ok_or("missing id")?,
+                references[0].length(),
+                references[0].digest().clone(),
+            ),
+            mime: "image/png".to_owned(),
+        };
+        assert!(files::content(&missing, &artifacts).is_err());
+        assert!(files::collect(
+            inbox.store(),
+            &artifacts,
+            &session,
+            &ToolCallId::new("other-parent").ok_or("other")?
+        )?
+        .is_empty());
+        Ok(())
+    })?
+}
+
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn final_files_follow_call_order_and_require_sensitive_complete_artifacts(
 ) -> Result<(), String> {
     for sensitivity in [Sensitivity::SecretBearing, Sensitivity::Ordinary] {
         let fixture = Fixture::new("final-files")?;
-        let mut owner = DurableAttemptOwner::elect_owned(
-            fixture.inbox()?.clone(),
-            open_artifacts(&fixture.artifact_root)?,
-            Arc::new(FixedClock),
-            Arc::new(CountingIds::default()),
-            NoLiveSubscribers,
-            fixture.session.clone(),
-            StepNumber::new(1).ok_or("step")?,
-            None,
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-        owner
-            .commit(DurableFact::AttemptStarted {
-                attempt: PhysicalAttemptId::new("files-attempt").ok_or("attempt")?,
-            })
-            .await
-            .map_err(|error| error.to_string())?;
+        let mut owner = start_first_attempt(&fixture, "files-attempt").await?;
         let parent = ToolCallId::new("files-parent").ok_or("parent")?;
         let mut outcomes = Vec::new();
         let mut references = Vec::new();
         for index in 0..2 {
             let call = ToolCallId::new(format!("files-child-{index}")).ok_or("call")?;
-            owner
-                .commit(DurableFact::NestedToolCalled {
-                    parent: parent.clone(),
-                    call: call.clone(),
-                    tool: grapt_types::ToolDefinitionId::new("image").ok_or("tool")?,
-                    catalog: grapt_types::ToolSchemaVersion::new("catalog-1").ok_or("catalog")?,
-                    input: grapt_runtime::BoundedToolInput::new(b"{}".to_vec())
-                        .map_err(|error| error.to_string())?,
-                })
-                .await
-                .map_err(|error| error.to_string())?;
-            let binary = fixture
-                .artifacts()?
-                .capture(
-                    Cursor::new([0xff, index]),
-                    CaptureBound::new(1024, 1024).ok_or("bound")?,
-                    ArtifactKind::CapturedOutput,
-                    sensitivity,
-                )
-                .map_err(|error| error.to_string())?;
-            let reference = binary.reference();
-            let envelope = serde_json::json!({"value":{"private":"hidden"},"artifacts":[{
-                "id":reference.id().as_str(),"digest":reference.digest().as_str(),"length":reference.length(),
-                "mimeType":"image/png","sensitivity":"secret-bearing"}]});
-            references.push(reference.clone());
-            let captured = fixture
-                .artifacts()?
-                .capture(
-                    Cursor::new(envelope.to_string().into_bytes()),
-                    CaptureBound::new(4096, 4096).ok_or("bound")?,
-                    ArtifactKind::CapturedOutput,
-                    Sensitivity::SecretBearing,
-                )
-                .map_err(|error| error.to_string())?;
-            outcomes.push(DurableFact::ToolTerminal {
-                call,
-                outcome: ToolTerminalOutcome::Completed {
-                    output: Some(
-                        ToolTerminalArtifact::new(
-                            captured.reference().clone(),
-                            captured.disposition(),
-                        )
-                        .ok_or("output")?,
-                    ),
-                },
-            });
+            call_nested_tool(&mut owner, &parent, &call, "image").await?;
+            let (terminal, reference) = image_terminal(&fixture, call, index, sensitivity)?;
+            references.push(reference);
+            outcomes.push(terminal);
         }
         for outcome in outcomes.into_iter().rev() {
             owner
@@ -82,45 +151,98 @@ async fn final_files_follow_call_order_and_require_sensitive_complete_artifacts(
                 .await
                 .map_err(|error| error.to_string())?;
         }
-        let (artifacts, session) = (Arc::clone(fixture.artifacts()?), fixture.session.clone());
-        fixture.on_writer(move |inbox| -> Result<(), String> {
-            let collected = files::collect(inbox.store(), &artifacts, &session, &parent);
-            if sensitivity == Sensitivity::Ordinary {
-                assert!(collected.is_err());
-                return Ok(());
-            }
-            let files = collected?;
-            assert_eq!(files.len(), 2);
-            for (file, reference) in files.iter().zip(&references) {
-                assert_eq!(&file.reference, reference);
-                let content = files::content(file, &artifacts)?;
-                assert!(content.starts_with("{\"type\":\"file\""));
-                assert!(!content.contains("hidden"));
-            }
-            let missing = files::FinalFile {
-                reference: grapt_types::ArtifactRef::new(
-                    grapt_types::ArtifactId::new("art_missing").ok_or("missing id")?,
-                    references[0].length(),
-                    references[0].digest().clone(),
-                ),
-                mime: "image/png".to_owned(),
-            };
-            assert!(files::content(&missing, &artifacts).is_err());
-            assert!(files::collect(
-                inbox.store(),
-                &artifacts,
-                &session,
-                &ToolCallId::new("other-parent").ok_or("other")?
-            )?
-            .is_empty());
-            Ok(())
-        })??;
+        assert_final_files(&fixture, parent, references, sensitivity)?;
     }
     Ok(())
 }
 
+/// Before its terminal, the nested child quarantines continuation, shows as
+/// running and reaches no stored output.
+fn assert_open_child_quarantines(fixture: &Fixture, parent: &ToolCallId) -> Result<(), String> {
+    let (artifacts, session) = (Arc::clone(fixture.artifacts()?), fixture.session.clone());
+    let parent = parent.clone();
+    fixture.on_writer(move |inbox| -> Result<(), String> {
+        assert!(require_resolved_effects(inbox.store(), &session).is_err());
+        let progress = progress::snapshot(inbox.store(), &session, &parent, true)?
+            .ok_or("committed child progress absent")?;
+        assert_eq!(
+            progress.calls()[0].status(),
+            grapt_api::u3a::ToolProgressStatus::Running
+        );
+        assert!(stored_outputs(inbox.store(), &session, &artifacts, None, None,)?.is_empty());
+        Ok(())
+    })?
+}
+
+fn child_terminal(unknown: bool) -> ToolTerminalOutcome {
+    if unknown {
+        ToolTerminalOutcome::Failed {
+            reason: grapt_types::ToolFailureReason::EffectUnknown,
+            detail: None,
+        }
+    } else {
+        ToolTerminalOutcome::Completed { output: None }
+    }
+}
+
+fn assert_child_progress_settled(
+    fixture: &Fixture,
+    parent: &ToolCallId,
+    unknown: bool,
+) -> Result<(), String> {
+    let (session, parent) = (fixture.session.clone(), parent.clone());
+    fixture.on_writer(move |inbox| -> Result<(), String> {
+        let progress = progress::snapshot(inbox.store(), &session, &parent, true)?
+            .ok_or("committed terminal progress absent")?;
+        assert_eq!(
+            progress.calls()[0].status(),
+            if unknown {
+                grapt_api::u3a::ToolProgressStatus::Error
+            } else {
+                grapt_api::u3a::ToolProgressStatus::Completed
+            }
+        );
+        Ok(())
+    })?
+}
+
+/// Once the parent settles, continuation is admitted, an unknown child is
+/// warned rather than quarantined, and only the parent reaches history.
+fn assert_settled_parent_admits(
+    fixture: &Fixture,
+    parent: ToolCallId,
+    unknown: bool,
+) -> Result<(), String> {
+    let (artifacts, session) = (Arc::clone(fixture.artifacts()?), fixture.session.clone());
+    fixture.on_writer(move |inbox| -> Result<(), String> {
+        assert!(progress::snapshot(inbox.store(), &session, &parent, true)?.is_none());
+        assert!(progress::snapshot(inbox.store(), &session, &parent, false)?.is_some());
+        // Both now carry a terminal; an unknown one is warned, not quarantined.
+        require_resolved_effects(inbox.store(), &session)?;
+        let notices = super::super::unknown_effects::notices(
+            inbox.store(),
+            &session,
+            u64::MAX,
+            &std::collections::BTreeSet::new(),
+        )?;
+        assert_eq!(notices.len(), usize::from(unknown));
+        if let Some((_, CodexInputItem::Message(message))) = notices.first() {
+            assert!(message
+                .content
+                .starts_with("[Harness notice: Tool effect (call quarantine-child, run inside execute-parent) ended with an unknown effect."));
+        }
+        let outputs = stored_outputs(inbox.store(), &session, &artifacts, None, None)?;
+        assert_eq!(outputs[0].call, parent);
+        assert_eq!(
+            outputs.len(),
+            1,
+            "only the settled parent reaches model history"
+        );
+        Ok(())
+    })?
+}
+
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn missing_nested_results_quarantine_continuation_but_unknown_ones_admit_it(
 ) -> Result<(), String> {
     for unknown in [false, true] {
@@ -129,84 +251,19 @@ async fn missing_nested_results_quarantine_continuation_but_unknown_ones_admit_i
         } else {
             "nested-recorded"
         })?;
-        let mut owner = DurableAttemptOwner::elect_owned(
-            fixture.inbox()?.clone(),
-            open_artifacts(&fixture.artifact_root)?,
-            Arc::new(FixedClock),
-            Arc::new(CountingIds::default()),
-            NoLiveSubscribers,
-            fixture.session.clone(),
-            StepNumber::new(1).ok_or("step")?,
-            None,
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-        owner
-            .commit(DurableFact::AttemptStarted {
-                attempt: PhysicalAttemptId::new("quarantine-attempt").ok_or("attempt")?,
-            })
-            .await
-            .map_err(|error| error.to_string())?;
+        let mut owner = start_first_attempt(&fixture, "quarantine-attempt").await?;
         let call = ToolCallId::new("quarantine-child").ok_or("call")?;
         let parent = ToolCallId::new("execute-parent").ok_or("parent")?;
-        owner
-            .commit(DurableFact::NestedToolCalled {
-                parent: parent.clone(),
-                call: call.clone(),
-                tool: grapt_types::ToolDefinitionId::new("effect").ok_or("tool")?,
-                catalog: grapt_types::ToolSchemaVersion::new("catalog-1").ok_or("catalog")?,
-                input: grapt_runtime::BoundedToolInput::new(b"{}".to_vec())
-                    .map_err(|error| error.to_string())?,
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-        {
-            let (artifacts, session) = (Arc::clone(fixture.artifacts()?), fixture.session.clone());
-            let parent = parent.clone();
-            fixture.on_writer(move |inbox| -> Result<(), String> {
-                assert!(require_resolved_effects(inbox.store(), &session).is_err());
-                let progress = progress::snapshot(inbox.store(), &session, &parent, true)?
-                    .ok_or("committed child progress absent")?;
-                assert_eq!(
-                    progress.calls()[0].status(),
-                    grapt_api::u3a::ToolProgressStatus::Running
-                );
-                assert!(
-                    stored_outputs(inbox.store(), &session, &artifacts, None, None,)?.is_empty()
-                );
-                Ok(())
-            })??;
-        }
+        call_nested_tool(&mut owner, &parent, &call, "effect").await?;
+        assert_open_child_quarantines(&fixture, &parent)?;
         owner
             .commit(DurableFact::ToolTerminal {
                 call,
-                outcome: if unknown {
-                    ToolTerminalOutcome::Failed {
-                        reason: grapt_types::ToolFailureReason::EffectUnknown,
-                        detail: None,
-                    }
-                } else {
-                    ToolTerminalOutcome::Completed { output: None }
-                },
+                outcome: child_terminal(unknown),
             })
             .await
             .map_err(|error| error.to_string())?;
-        {
-            let (session, parent) = (fixture.session.clone(), parent.clone());
-            fixture.on_writer(move |inbox| -> Result<(), String> {
-                let progress = progress::snapshot(inbox.store(), &session, &parent, true)?
-                    .ok_or("committed terminal progress absent")?;
-                assert_eq!(
-                    progress.calls()[0].status(),
-                    if unknown {
-                        grapt_api::u3a::ToolProgressStatus::Error
-                    } else {
-                        grapt_api::u3a::ToolProgressStatus::Completed
-                    }
-                );
-                Ok(())
-            })??;
-        }
+        assert_child_progress_settled(&fixture, &parent, unknown)?;
         owner
             .commit(DurableFact::ToolTerminal {
                 call: parent.clone(),
@@ -215,33 +272,7 @@ async fn missing_nested_results_quarantine_continuation_but_unknown_ones_admit_i
             .await
             .map_err(|error| error.to_string())?;
         drop(owner);
-        let (artifacts, session) = (Arc::clone(fixture.artifacts()?), fixture.session.clone());
-        fixture.on_writer(move |inbox| -> Result<(), String> {
-            assert!(progress::snapshot(inbox.store(), &session, &parent, true)?.is_none());
-            assert!(progress::snapshot(inbox.store(), &session, &parent, false)?.is_some());
-            // Both now carry a terminal; an unknown one is warned, not quarantined.
-            require_resolved_effects(inbox.store(), &session)?;
-            let notices = super::super::unknown_effects::notices(
-                inbox.store(),
-                &session,
-                u64::MAX,
-                &std::collections::BTreeSet::new(),
-            )?;
-            assert_eq!(notices.len(), usize::from(unknown));
-            if let Some((_, CodexInputItem::Message(message))) = notices.first() {
-                assert!(message
-                    .content
-                    .starts_with("[Harness notice: Tool effect (call quarantine-child, run inside execute-parent) ended with an unknown effect."));
-            }
-            let outputs = stored_outputs(inbox.store(), &session, &artifacts, None, None)?;
-            assert_eq!(outputs[0].call, parent);
-            assert_eq!(
-                outputs.len(),
-                1,
-                "only the settled parent reaches model history"
-            );
-            Ok(())
-        })??;
+        assert_settled_parent_admits(&fixture, parent, unknown)?;
     }
     Ok(())
 }

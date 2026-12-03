@@ -79,8 +79,68 @@ fn traverse(
     Ok(rows)
 }
 
+/// Settle one failed execution for `ordinal` and record its repeated-context notice.
+fn record_failed_execution_with_notice(
+    app: &crate::dogfood::ServerApplication,
+    session: &SessionId,
+    ordinal: u32,
+) -> Result<(), String> {
+    let execution =
+        grapt_types::ExecutionId::new(format!("exe_history_long_{ordinal}")).ok_or("execution")?;
+    let (clock, minting, session) = (
+        Arc::clone(&app.clock),
+        Arc::clone(&app.ids),
+        session.clone(),
+    );
+    app.on_writer(move |held| -> Result<(), String> {
+        let authorities = grapt_types::DeterministicAuthorities::new(&*clock, &*minting);
+        grapt_session::execution::begin(held.store_mut(), &authorities, &session, &execution)?;
+        grapt_session::execution::settle_failed(
+            held.store_mut(),
+            &authorities,
+            &session,
+            &execution,
+            grapt_session::execution::Failure::Generic,
+        )?;
+        grapt_session::notice::record_context_repeated(
+            held.store_mut(),
+            &authorities,
+            &session,
+            &execution,
+        )?;
+        Ok(())
+    })??;
+    Ok(())
+}
+
+/// Rewind the session to just before `before`, hiding it and everything after.
+fn rewind_before(
+    app: &crate::dogfood::ServerApplication,
+    session: &SessionId,
+    before: MessageId,
+) -> Result<(), String> {
+    let (clock, minting, session) = (
+        Arc::clone(&app.clock),
+        Arc::clone(&app.ids),
+        session.clone(),
+    );
+    app.on_writer(move |held| -> Result<(), String> {
+        let authorities = grapt_types::DeterministicAuthorities::new(&*clock, &*minting);
+        let selected = grapt_session::rewind::select(held.store(), &session, &before)
+            .map_err(|error| error.to_string())?;
+        grapt_session::rewind::commit(
+            held.store_mut(),
+            &authorities,
+            &selected,
+            &mut [&mut grapt_inbox::InboxProjector],
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(())
+    })??;
+    Ok(())
+}
+
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn more_than_128_inputs_failures_and_notices_page_end_to_end_with_compactions(
 ) -> Result<(), String> {
     let (mut fixture, app, _driver) = long_session("history-lifetime-pages").await?;
@@ -97,31 +157,7 @@ async fn more_than_128_inputs_failures_and_notices_page_end_to_end_with_compacti
         )?;
         fixture.input = input;
         text_step(&app, &fixture, STEPS + ordinal).await?;
-        let execution = grapt_types::ExecutionId::new(format!("exe_history_long_{ordinal}"))
-            .ok_or("execution")?;
-        let (clock, minting, session) = (
-            Arc::clone(&app.clock),
-            Arc::clone(&app.ids),
-            fixture.session.clone(),
-        );
-        app.on_writer(move |held| -> Result<(), String> {
-            let authorities = grapt_types::DeterministicAuthorities::new(&*clock, &*minting);
-            grapt_session::execution::begin(held.store_mut(), &authorities, &session, &execution)?;
-            grapt_session::execution::settle_failed(
-                held.store_mut(),
-                &authorities,
-                &session,
-                &execution,
-                grapt_session::execution::Failure::Generic,
-            )?;
-            grapt_session::notice::record_context_repeated(
-                held.store_mut(),
-                &authorities,
-                &session,
-                &execution,
-            )?;
-            Ok(())
-        })??;
+        record_failed_execution_with_notice(&app, &fixture.session, ordinal)?;
         if ordinal % 30 == 0 {
             compact(&fixture, ordinal)?;
         }
@@ -164,24 +200,7 @@ async fn more_than_128_inputs_failures_and_notices_page_end_to_end_with_compacti
     let before: MessageId = "msg_history_long_140"
         .parse()
         .map_err(|error: grapt_types::IdError| error.to_string())?;
-    let (clock, minting, session) = (
-        Arc::clone(&app.clock),
-        Arc::clone(&app.ids),
-        fixture.session.clone(),
-    );
-    app.on_writer(move |held| -> Result<(), String> {
-        let authorities = grapt_types::DeterministicAuthorities::new(&*clock, &*minting);
-        let selected = grapt_session::rewind::select(held.store(), &session, &before)
-            .map_err(|error| error.to_string())?;
-        grapt_session::rewind::commit(
-            held.store_mut(),
-            &authorities,
-            &selected,
-            &mut [&mut grapt_inbox::InboxProjector],
-        )
-        .map_err(|error| error.to_string())?;
-        Ok(())
-    })??;
+    rewind_before(&app, &fixture.session, before)?;
     let visible = traverse(&app, &fixture.session, "asc")?;
     assert_eq!(
         visible.iter().filter(|row| row["type"] == "user").count(),

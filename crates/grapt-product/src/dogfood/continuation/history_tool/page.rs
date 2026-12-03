@@ -55,7 +55,6 @@ impl ToolProjection {
         Self::read_batches_from(store, artifacts, session, &targets)
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     fn read_group(
         store: &EventStore,
         artifacts: &FilesystemArtifactStore,
@@ -65,116 +64,185 @@ impl ToolProjection {
         if targets.is_empty() {
             return HashMap::new();
         }
-        let mut fault = None;
-        let mut pages =
-            match SessionHistoryStore::over(store).tool_call_pages_for(session, &targets) {
-                Ok(Some(pages)) => pages
-                    .into_iter()
-                    .map(|page| {
-                        page.map_err(|error| {
-                            format!("tool continuation history is unreadable: {error}")
-                        })
-                    })
-                    .collect::<Vec<_>>(),
-                Ok(None) => return HashMap::new(),
-                Err(error) => {
-                    let error = format!("tool continuation history is unreadable: {error}");
-                    fault = Some(error.clone());
-                    targets.iter().map(|_| Err(error.clone())).collect()
-                }
-            }
-            .into_iter();
-        let mut selected = |kind, selection| {
-            if let Some(error) = &fault {
-                return Some(
-                    targets
-                        .iter()
-                        .map(|_| Err(error.clone()))
-                        .collect::<Vec<_>>(),
-                );
-            }
-            match batch::read(
-                store,
-                session,
-                kind,
-                &targets,
-                selection,
-                MAX_CONTINUATION_ROWS,
-            ) {
-                Ok(Some(pages)) => Some(pages.rows.into_iter().map(Ok).collect()),
-                Ok(None) => None,
-                Err(error) => {
-                    fault = Some(error.clone());
-                    Some(targets.iter().map(|_| Err(error.clone())).collect())
-                }
-            }
-        };
-        let Some(permissions) = selected(
-            "permission.asked.2",
-            batch::Selection::Call("$.source.callID"),
-        ) else {
+        let Some((pages, fault)) = read_pages(store, session, &targets) else {
             return HashMap::new();
         };
-        let Some(identities) = selected(
-            "session.tool.input.started.1",
-            batch::Selection::Call("$.callID"),
-        ) else {
+        let mut selector = GroupSelector {
+            store,
+            session,
+            targets: &targets,
+            fault,
+        };
+        let Some(reads) = selector.read_all() else {
             return HashMap::new();
         };
-        let Some(hosted_identities) = selected(
-            "session.tool.input.started.2",
-            batch::Selection::Call("$.callID"),
-        ) else {
-            return HashMap::new();
-        };
-        let Some(outputs) = selected("session.tool.terminal.1", batch::Selection::Model) else {
-            return HashMap::new();
-        };
-        let mut permissions = permissions.into_iter();
-        let mut identities = identities.into_iter();
-        let mut hosted_identities = hosted_identities.into_iter();
-        let mut outputs = outputs.into_iter();
+        let mut pages = pages.into_iter();
+        let mut permissions = reads.permissions.into_iter();
+        let mut identities = reads.identities.into_iter();
+        let mut hosted_identities = reads.hosted_identities.into_iter();
+        let mut outputs = reads.outputs.into_iter();
         let mut projections = HashMap::new();
         for target in targets {
-            let page = pages.next();
-            let permission = permissions.next();
-            let identity = identities.next();
-            let hosted_identity = hosted_identities.next();
-            let output = outputs.next();
-            let projection = (|| {
-                let page = page.ok_or("selected tool-call page is absent")??;
-                let permissions = decode_permission_calls(
-                    permission.ok_or("selected permission page is absent")??,
-                )?;
-                let identities = merge_identities(
-                    decode_tool_identities(
-                        session,
-                        identity.ok_or("selected identity page is absent")??,
-                        1,
-                    )?,
-                    decode_tool_identities(
-                        session,
-                        hosted_identity.ok_or("selected hosted identity page is absent")??,
-                        2,
-                    )?,
-                    MAX_CONTINUATION_ROWS,
-                )?;
-                let calls = assemble_calls(page, permissions, identities, artifacts, None)?;
-                let outputs = assemble_raw_outputs(
-                    output
-                        .ok_or("selected output page is absent")??
-                        .into_iter()
-                        .map(|(seq, data)| (seq, StoredTerminal::read(data.as_bytes())))
-                        .collect(),
-                    artifacts,
-                    None,
-                    None,
-                    false,
-                )?;
-                finish_projection(store, artifacts, session, &target, calls, outputs)
-            })();
+            let reads = TargetReads {
+                page: pages.next(),
+                permission: permissions.next(),
+                identity: identities.next(),
+                hosted_identity: hosted_identities.next(),
+                output: outputs.next(),
+            };
+            let projection = project_target(store, artifacts, session, &target, reads);
             projections.insert(target, projection);
         }
         projections
     }
+}
+
+/// One shared kind read: each target's rows, or the error it consumes.
+type Selected = Vec<Result<batch::Rows, String>>;
+/// The group's tool-call pages, one per target.
+type Pages = Vec<Result<grapt_session::SessionToolCallPage, String>>;
+
+/// The group's tool-call pages, plus the fault every later shared read
+/// reports instead of reading. `None` requests the individual path.
+fn read_pages(
+    store: &EventStore,
+    session: &SessionId,
+    targets: &[ToolCallId],
+) -> Option<(Pages, Option<String>)> {
+    match SessionHistoryStore::over(store).tool_call_pages_for(session, targets) {
+        Ok(Some(pages)) => Some((
+            pages
+                .into_iter()
+                .map(|page| {
+                    page.map_err(|error| {
+                        format!("tool continuation history is unreadable: {error}")
+                    })
+                })
+                .collect(),
+            None,
+        )),
+        Ok(None) => None,
+        Err(error) => {
+            let error = format!("tool continuation history is unreadable: {error}");
+            let pages = targets.iter().map(|_| Err(error.clone())).collect();
+            Some((pages, Some(error)))
+        }
+    }
+}
+
+/// The shared kind reads of one group. The first fault is reported to every
+/// target of each later read instead of reading again.
+struct GroupSelector<'a> {
+    store: &'a EventStore,
+    session: &'a SessionId,
+    targets: &'a [ToolCallId],
+    fault: Option<String>,
+}
+
+/// The four shared kind reads one group's projections decode.
+struct GroupReads {
+    permissions: Selected,
+    identities: Selected,
+    hosted_identities: Selected,
+    outputs: Selected,
+}
+
+impl GroupSelector<'_> {
+    /// Each kind in order; `None` from any requests the individual path.
+    fn read_all(&mut self) -> Option<GroupReads> {
+        let permissions = self.select(
+            "permission.asked.2",
+            batch::Selection::Call("$.source.callID"),
+        )?;
+        let identities = self.select(
+            "session.tool.input.started.1",
+            batch::Selection::Call("$.callID"),
+        )?;
+        let hosted_identities = self.select(
+            "session.tool.input.started.2",
+            batch::Selection::Call("$.callID"),
+        )?;
+        let outputs = self.select("session.tool.terminal.1", batch::Selection::Model)?;
+        Some(GroupReads {
+            permissions,
+            identities,
+            hosted_identities,
+            outputs,
+        })
+    }
+
+    fn select(&mut self, kind: &str, selection: batch::Selection) -> Option<Selected> {
+        if let Some(error) = &self.fault {
+            return Some(self.targets.iter().map(|_| Err(error.clone())).collect());
+        }
+        match batch::read(
+            self.store,
+            self.session,
+            kind,
+            self.targets,
+            selection,
+            MAX_CONTINUATION_ROWS,
+        ) {
+            Ok(Some(pages)) => Some(pages.rows.into_iter().map(Ok).collect()),
+            Ok(None) => None,
+            Err(error) => {
+                self.fault = Some(error.clone());
+                Some(self.targets.iter().map(|_| Err(error.clone())).collect())
+            }
+        }
+    }
+}
+
+/// One target's share of its group's reads.
+struct TargetReads {
+    page: Option<Result<grapt_session::SessionToolCallPage, String>>,
+    permission: Option<Result<batch::Rows, String>>,
+    identity: Option<Result<batch::Rows, String>>,
+    hosted_identity: Option<Result<batch::Rows, String>>,
+    output: Option<Result<batch::Rows, String>>,
+}
+
+/// Decode one target's projection from its reads with the per-call owners.
+fn project_target(
+    store: &EventStore,
+    artifacts: &FilesystemArtifactStore,
+    session: &SessionId,
+    target: &ToolCallId,
+    reads: TargetReads,
+) -> Result<ToolProjection, String> {
+    let page = reads.page.ok_or("selected tool-call page is absent")??;
+    let permissions = decode_permission_calls(
+        reads
+            .permission
+            .ok_or("selected permission page is absent")??,
+    )?;
+    let identities = merge_identities(
+        decode_tool_identities(
+            session,
+            reads.identity.ok_or("selected identity page is absent")??,
+            1,
+        )?,
+        decode_tool_identities(
+            session,
+            reads
+                .hosted_identity
+                .ok_or("selected hosted identity page is absent")??,
+            2,
+        )?,
+        MAX_CONTINUATION_ROWS,
+    )?;
+    let calls = assemble_calls(page, permissions, identities, artifacts, None)?;
+    let outputs = assemble_raw_outputs(
+        reads
+            .output
+            .ok_or("selected output page is absent")??
+            .into_iter()
+            .map(|(seq, data)| (seq, StoredTerminal::read(data.as_bytes())))
+            .collect(),
+        artifacts,
+        None,
+        None,
+        false,
+    )?;
+    finish_projection(store, artifacts, session, target, calls, outputs)
 }

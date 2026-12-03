@@ -199,8 +199,77 @@ async fn unrelated_reads_keep_recovery_and_a_later_final_poll_removes_it() -> Re
     Ok(())
 }
 
+/// Record a silent `execute` parent whose nested `tool` child settles with a
+/// still-running terminal report.
+async fn record_silent_parent_with_nested_report(
+    fixture: &Fixture,
+    tool: &str,
+    parent: &ToolCallId,
+    call: &ToolCallId,
+) -> Result<(), String> {
+    let mut owner = super::sustained_defects::step_owner(fixture, 1).await?;
+    owner
+        .commit(DurableFact::Fragment {
+            fragment: Box::new(AttemptFragment::ToolCalled {
+                call: parent.clone(),
+                tool: "execute".into(),
+                input: "{}".into(),
+                execution: ToolExecution::Local,
+                state: AdapterState::none(),
+            }),
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    owner
+        .commit(DurableFact::NestedToolCalled {
+            parent: parent.clone(),
+            call: call.clone(),
+            tool: grapt_types::ToolDefinitionId::new(tool).ok_or("tool")?,
+            catalog: grapt_types::ToolSchemaVersion::new("catalog-recovery").ok_or("catalog")?,
+            input: grapt_runtime::BoundedToolInput::new(b"{}".to_vec())
+                .map_err(|error| error.to_string())?,
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    let captured = fixture
+        .artifacts()?
+        .capture(
+            Cursor::new(report(false)),
+            CaptureBound::new(MAX_BLOCK_CAPTURE_BYTES, 64 * 1024).ok_or("bound")?,
+            ArtifactKind::CapturedOutput,
+            Sensitivity::SecretBearing,
+        )
+        .map_err(|error| error.to_string())?;
+    owner
+        .commit(DurableFact::ToolTerminal {
+            call: call.clone(),
+            outcome: ToolTerminalOutcome::Completed {
+                output: Some(
+                    ToolTerminalArtifact::new(captured.reference().clone(), captured.disposition())
+                        .ok_or("output")?,
+                ),
+            },
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    owner
+        .commit(DurableFact::ToolTerminal {
+            call: parent.clone(),
+            outcome: ToolTerminalOutcome::Completed { output: None },
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    owner
+        .commit(DurableFact::StepEnded {
+            finish: FinishReason::ToolCalls,
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    drop(owner);
+    Ok(())
+}
+
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
 async fn background_nested_terminal_results_survive_a_silent_execute_parent_and_remain_owner_only(
 ) -> Result<(), String> {
     for tool in ["exec_command", "mcp.remote_exec"] {
@@ -211,71 +280,9 @@ async fn background_nested_terminal_results_survive_a_silent_execute_parent_and_
             &fixture.input,
             "use the tool",
         )?;
-        let mut owner = super::sustained_defects::step_owner(&fixture, 1).await?;
         let parent = ToolCallId::new("execute-parent").ok_or("parent")?;
         let call = ToolCallId::new("terminal-child").ok_or("call")?;
-        owner
-            .commit(DurableFact::Fragment {
-                fragment: Box::new(AttemptFragment::ToolCalled {
-                    call: parent.clone(),
-                    tool: "execute".into(),
-                    input: "{}".into(),
-                    execution: ToolExecution::Local,
-                    state: AdapterState::none(),
-                }),
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-        owner
-            .commit(DurableFact::NestedToolCalled {
-                parent: parent.clone(),
-                call: call.clone(),
-                tool: grapt_types::ToolDefinitionId::new(tool).ok_or("tool")?,
-                catalog: grapt_types::ToolSchemaVersion::new("catalog-recovery")
-                    .ok_or("catalog")?,
-                input: grapt_runtime::BoundedToolInput::new(b"{}".to_vec())
-                    .map_err(|error| error.to_string())?,
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-        let captured = fixture
-            .artifacts()?
-            .capture(
-                Cursor::new(report(false)),
-                CaptureBound::new(MAX_BLOCK_CAPTURE_BYTES, 64 * 1024).ok_or("bound")?,
-                ArtifactKind::CapturedOutput,
-                Sensitivity::SecretBearing,
-            )
-            .map_err(|error| error.to_string())?;
-        owner
-            .commit(DurableFact::ToolTerminal {
-                call: call.clone(),
-                outcome: ToolTerminalOutcome::Completed {
-                    output: Some(
-                        ToolTerminalArtifact::new(
-                            captured.reference().clone(),
-                            captured.disposition(),
-                        )
-                        .ok_or("output")?,
-                    ),
-                },
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-        owner
-            .commit(DurableFact::ToolTerminal {
-                call: parent,
-                outcome: ToolTerminalOutcome::Completed { output: None },
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-        owner
-            .commit(DurableFact::StepEnded {
-                finish: FinishReason::ToolCalls,
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-        drop(owner);
+        record_silent_parent_with_nested_report(&fixture, tool, &parent, &call).await?;
         let input = fixture.input.clone();
         fixture.close();
         let reopened = fixture.reopen(input)?;

@@ -657,29 +657,30 @@ async fn swr_t2_legacy_non_utf8_tool_output_has_an_explicit_projection_marker() 
     Ok(())
 }
 
-#[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-async fn swr_d1_history_lists_with_a_cursor_and_refuses_foreign_calls() -> Result<(), String> {
-    let fixture = Fixture::new("swr-history-list")?;
-    fixture.record_exchange().await?;
-    settled_step(&fixture, 2, 32, "history-list").await?;
-    let other_session = {
-        let seed = grapt_session::SessionSeed::new(
-            grapt_types::ProjectId::new("prj_swr_history_other").ok_or("project")?,
-            "/work/swr-history-other",
-            "swr-history-other",
-        )
-        .map_err(|error| error.to_string())?;
-        fixture.on_writer(move |inbox| {
-            let ids = CountingIds(AtomicU64::new(0x7200_0000));
-            let clock = FixedClock;
-            let authorities = DeterministicAuthorities::new(&clock, &ids);
-            grapt_session::create_session(inbox.store_mut(), &authorities, &seed, &mut [])
-                .map(|created| created.session)
-                .map_err(|error| format!("other session creation: {error}"))
-        })??
-    };
-    let foreign = ToolCallId::new("call_from_another_session").ok_or("call")?;
+/// Create a second session in the same store, sharing the fixture's writer.
+fn create_other_session(fixture: &Fixture) -> Result<SessionId, String> {
+    let seed = grapt_session::SessionSeed::new(
+        grapt_types::ProjectId::new("prj_swr_history_other").ok_or("project")?,
+        "/work/swr-history-other",
+        "swr-history-other",
+    )
+    .map_err(|error| error.to_string())?;
+    fixture.on_writer(move |inbox| {
+        let ids = CountingIds(AtomicU64::new(0x7200_0000));
+        let clock = FixedClock;
+        let authorities = DeterministicAuthorities::new(&clock, &ids);
+        grapt_session::create_session(inbox.store_mut(), &authorities, &seed, &mut [])
+            .map(|created| created.session)
+            .map_err(|error| format!("other session creation: {error}"))
+    })?
+}
+
+/// Record one settled read call, `foreign`, as a step of `other_session`.
+async fn record_foreign_settled_call(
+    fixture: &Fixture,
+    other_session: &SessionId,
+    foreign: &ToolCallId,
+) -> Result<(), String> {
     let mut other = DurableAttemptOwner::elect_owned(
         fixture.inbox()?.clone(),
         open_artifacts(&fixture.artifact_root)?,
@@ -724,6 +725,17 @@ async fn swr_d1_history_lists_with_a_cursor_and_refuses_foreign_calls() -> Resul
         .await
         .map_err(|error| format!("other step terminal: {error}"))?;
     drop(other);
+    Ok(())
+}
+
+#[tokio::test]
+async fn swr_d1_history_lists_with_a_cursor_and_refuses_foreign_calls() -> Result<(), String> {
+    let fixture = Fixture::new("swr-history-list")?;
+    fixture.record_exchange().await?;
+    settled_step(&fixture, 2, 32, "history-list").await?;
+    let other_session = create_other_session(&fixture)?;
+    let foreign = ToolCallId::new("call_from_another_session").ok_or("call")?;
+    record_foreign_settled_call(&fixture, &other_session, &foreign).await?;
     let first: serde_json::Value = serde_json::from_slice(&writer_history(
         fixture.inbox()?,
         fixture.artifacts()?,

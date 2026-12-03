@@ -6,6 +6,69 @@ async fn signed_exchange(fixture: &Fixture, replay: &str) -> Result<(), String> 
     signed_exchange_at(fixture, replay, 1).await
 }
 
+type FixtureOwner = DurableAttemptOwner<'static, FilesystemArtifactStore, NoLiveSubscribers>;
+
+/// Elects the fixture session's writer for `step`, with an assistant
+/// selection naming `agent`.
+async fn elect_selected(
+    fixture: &Fixture,
+    agent: &str,
+    ids: CountingIds,
+    step: u32,
+) -> Result<FixtureOwner, String> {
+    let selection = AssistantSelection::new(
+        AgentId::new(agent).ok_or("agent")?,
+        grapt_types::ProviderId::new("pc-anthropic").ok_or("provider")?,
+        grapt_types::ModelId::new("pc-model").ok_or("model")?,
+        None,
+    );
+    DurableAttemptOwner::elect_owned(
+        fixture.inbox()?.clone(),
+        open_artifacts(&fixture.artifact_root)?,
+        Arc::new(FixedClock),
+        Arc::new(ids),
+        NoLiveSubscribers,
+        fixture.session.clone(),
+        StepNumber::new(step).ok_or("step")?,
+        None,
+    )
+    .await
+    .map_err(|error| error.to_string())?
+    .with_selection(selection)
+    .map_err(|error| error.to_string())
+}
+
+async fn start_attempt(owner: &mut FixtureOwner, attempt: &str) -> Result<(), String> {
+    owner
+        .commit(DurableFact::AttemptStarted {
+            attempt: PhysicalAttemptId::new(attempt).ok_or("attempt")?,
+        })
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn commit_fragments(
+    owner: &mut FixtureOwner,
+    fragments: impl IntoIterator<Item = AttemptFragment>,
+) -> Result<(), String> {
+    for fragment in fragments {
+        owner
+            .commit(DurableFact::Fragment {
+                fragment: Box::new(fragment),
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+async fn end_step(owner: &mut FixtureOwner, finish: FinishReason) -> Result<(), String> {
+    owner
+        .commit(DurableFact::StepEnded { finish })
+        .await
+        .map_err(|error| error.to_string())
+}
+
 async fn signed_exchange_at(fixture: &Fixture, replay: &str, step: u32) -> Result<(), String> {
     if step == 1 {
         promote_test_input(
@@ -15,35 +78,12 @@ async fn signed_exchange_at(fixture: &Fixture, replay: &str, step: u32) -> Resul
             "use the tool",
         )?;
     }
-    let selection = AssistantSelection::new(
-        AgentId::new("pc-agent").ok_or("agent")?,
-        grapt_types::ProviderId::new("pc-anthropic").ok_or("provider")?,
-        grapt_types::ModelId::new("pc-model").ok_or("model")?,
-        None,
-    );
-    let mut owner = DurableAttemptOwner::elect_owned(
-        fixture.inbox()?.clone(),
-        open_artifacts(&fixture.artifact_root)?,
-        Arc::new(FixedClock),
-        Arc::new(CountingIds(AtomicU64::new(u64::from(step - 1) * 100))),
-        NoLiveSubscribers,
-        fixture.session.clone(),
-        StepNumber::new(step).ok_or("step")?,
-        None,
-    )
-    .await
-    .map_err(|error| error.to_string())?
-    .with_selection(selection)
-    .map_err(|error| error.to_string())?;
-    owner
-        .commit(DurableFact::AttemptStarted {
-            attempt: PhysicalAttemptId::new(format!("pat_pc_signed_{step}")).ok_or("attempt")?,
-        })
-        .await
-        .map_err(|error| error.to_string())?;
+    let ids = CountingIds(AtomicU64::new(u64::from(step - 1) * 100));
+    let mut owner = elect_selected(fixture, "pc-agent", ids, step).await?;
+    start_attempt(&mut owner, &format!("pat_pc_signed_{step}")).await?;
     let block = BlockOrdinal::new(0);
     let call = ToolCallId::new(format!("call_pc_signed_{step}")).ok_or("call")?;
-    for fragment in [
+    let fragments = [
         AttemptFragment::ReasoningOpened {
             block,
             state: AdapterState::none(),
@@ -64,14 +104,8 @@ async fn signed_exchange_at(fixture: &Fixture, replay: &str, step: u32) -> Resul
             execution: ToolExecution::Local,
             state: AdapterState::none(),
         },
-    ] {
-        owner
-            .commit(DurableFact::Fragment {
-                fragment: Box::new(fragment),
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-    }
+    ];
+    commit_fragments(&mut owner, fragments).await?;
     fixture.ask_permission(
         &format!("evt_pc_signed_{step}"),
         &format!("per_pc_signed_{step}"),
@@ -87,153 +121,130 @@ async fn signed_exchange_at(fixture: &Fixture, replay: &str, step: u32) -> Resul
         })
         .await
         .map_err(|error| error.to_string())?;
-    owner
-        .commit(DurableFact::StepEnded {
-            finish: FinishReason::ToolCalls,
-        })
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(())
+    end_step(&mut owner, FinishReason::ToolCalls).await
 }
 
 fn replay() -> String {
     serde_json::json!({"kind":"anthropic-thinking-v1","thinking":"inspect the file","signature":"PC_SIGNATURE_NEVER_PROSE","binding":vec![0u8;32]}).to_string()
 }
 
-#[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-async fn native_text_replaces_only_its_exact_adjacent_rendering_after_restart() -> Result<(), String>
-{
-    const RENDERED: &str = "answer [fixture](https://example.com)";
-    for (label, visible) in [("exact", RENDERED), ("different", "other visible text")] {
-        let mut fixture = Fixture::new(&format!("native-text-{label}"))?;
-        promote_test_input(
-            fixture.inbox()?,
-            &fixture.session,
-            &fixture.input,
-            "use the tool",
-        )?;
-        let selection = AssistantSelection::new(
-            AgentId::new("native-agent").ok_or("agent")?,
-            grapt_types::ProviderId::new("pc-anthropic").ok_or("provider")?,
-            grapt_types::ModelId::new("pc-model").ok_or("model")?,
-            None,
-        );
-        let mut owner = DurableAttemptOwner::elect_owned(
-            fixture.inbox()?.clone(),
-            open_artifacts(&fixture.artifact_root)?,
-            Arc::new(FixedClock),
-            Arc::new(CountingIds::default()),
-            NoLiveSubscribers,
-            fixture.session.clone(),
-            StepNumber::new(1).ok_or("step")?,
-            None,
-        )
-        .await
-        .map_err(|error| error.to_string())?
-        .with_selection(selection)
-        .map_err(|error| error.to_string())?;
-        owner
-            .commit(DurableFact::AttemptStarted {
-                attempt: PhysicalAttemptId::new("pat_native_text").ok_or("attempt")?,
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-        let replay = serde_json::json!({"kind":"anthropic-text-v1","binding":vec![0u8;32],
-            "rendered":RENDERED,"item":{"type":"text","text":"answer","citations":[{
-                "type":"web_search_result_location","url":"https://example.com","title":"fixture",
-                "cited_text":"source","encrypted_index":"PRIVATE_INDEX"}]}})
-        .to_string();
-        for (ordinal, text, state) in [
-            (0, RENDERED, AdapterState::none()),
-            (
-                1,
-                visible,
-                AdapterState::retain(replay).map_err(|error| error.to_string())?,
-            ),
-        ] {
-            let block = BlockOrdinal::new(ordinal);
-            for fragment in [
-                AttemptFragment::TextOpened {
-                    block,
-                    state: AdapterState::none(),
-                },
-                AttemptFragment::TextDelta {
-                    block,
-                    text: text.into(),
-                    state: AdapterState::none(),
-                },
-                AttemptFragment::TextClosed { block, state },
-            ] {
-                owner
-                    .commit(DurableFact::Fragment {
-                        fragment: Box::new(fragment),
-                    })
-                    .await
-                    .map_err(|error| error.to_string())?;
+const RENDERED: &str = "answer [fixture](https://example.com)";
+
+/// The three fragments of one complete text block.
+fn text_block(ordinal: u32, text: &str, closing: AdapterState) -> [AttemptFragment; 3] {
+    let block = BlockOrdinal::new(ordinal);
+    [
+        AttemptFragment::TextOpened {
+            block,
+            state: AdapterState::none(),
+        },
+        AttemptFragment::TextDelta {
+            block,
+            text: text.into(),
+            state: AdapterState::none(),
+        },
+        AttemptFragment::TextClosed {
+            block,
+            state: closing,
+        },
+    ]
+}
+
+/// Commits an independent earlier `RENDERED` text, then a native text block
+/// showing `visible` whose replay renders as `RENDERED`.
+async fn commit_native_text_step(fixture: &Fixture, visible: &str) -> Result<(), String> {
+    promote_test_input(
+        fixture.inbox()?,
+        &fixture.session,
+        &fixture.input,
+        "use the tool",
+    )?;
+    let mut owner = elect_selected(fixture, "native-agent", CountingIds::default(), 1).await?;
+    start_attempt(&mut owner, "pat_native_text").await?;
+    let replay = serde_json::json!({"kind":"anthropic-text-v1","binding":vec![0u8;32],
+        "rendered":RENDERED,"item":{"type":"text","text":"answer","citations":[{
+            "type":"web_search_result_location","url":"https://example.com","title":"fixture",
+            "cited_text":"source","encrypted_index":"PRIVATE_INDEX"}]}})
+    .to_string();
+    let native = AdapterState::retain(replay).map_err(|error| error.to_string())?;
+    commit_fragments(&mut owner, text_block(0, RENDERED, AdapterState::none())).await?;
+    commit_fragments(&mut owner, text_block(1, visible, native)).await?;
+    end_step(&mut owner, FinishReason::Stop).await
+}
+
+fn assistant_texts(context: &[CodexInputItem]) -> Vec<&str> {
+    context
+        .iter()
+        .filter_map(|item| match item {
+            CodexInputItem::Message(message) if message.role == MessageRole::Assistant => {
+                Some(message.content.as_str())
             }
-        }
-        owner
-            .commit(DurableFact::StepEnded {
-                finish: FinishReason::Stop,
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-        drop(owner);
-        fixture.close();
-        let context = fixture
-            .reopen(fixture.input.clone())?
-            .request_input("use the tool", false)?;
-        let text: Vec<_> = context
-            .iter()
-            .filter_map(|item| match item {
-                CodexInputItem::Message(message) if message.role == MessageRole::Assistant => {
-                    Some(message.content.as_str())
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            text.iter().filter(|text| **text == RENDERED).count(),
-            1,
-            "the independent earlier text must survive while the native rendering is suppressed"
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_native_rendering(context: &[CodexInputItem], visible: &str) -> Result<(), String> {
+    let text = assistant_texts(context);
+    assert_eq!(
+        text.iter().filter(|text| **text == RENDERED).count(),
+        1,
+        "the independent earlier text must survive while the native rendering is suppressed"
+    );
+    assert!(text.contains(&visible));
+    if visible != RENDERED {
+        assert!(
+            text.contains(&"other visible text"),
+            "nonmatching text must not be suppressed"
         );
-        assert!(text.contains(&visible));
-        if visible != RENDERED {
-            assert!(
-                text.contains(&"other visible text"),
-                "nonmatching text must not be suppressed"
-            );
-        }
-        let native = context
-            .iter()
-            .find_map(|item| match item {
-                CodexInputItem::ProviderReplay(replay) if replay.is_anthropic_text() => {
-                    Some(replay)
-                }
-                _ => None,
-            })
-            .ok_or("native text replay missing")?;
-        assert_eq!(native.anthropic_rendered_text(), Some(RENDERED));
-        assert!(!format!("{context:?}").contains("PRIVATE_INDEX"));
     }
+    let native = context
+        .iter()
+        .find_map(|item| match item {
+            CodexInputItem::ProviderReplay(replay) if replay.is_anthropic_text() => Some(replay),
+            _ => None,
+        })
+        .ok_or("native text replay missing")?;
+    assert_eq!(native.anthropic_rendered_text(), Some(RENDERED));
+    assert!(!format!("{context:?}").contains("PRIVATE_INDEX"));
     Ok(())
 }
 
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-async fn fork_omits_inherited_thinking_but_keeps_its_own_across_restart() -> Result<(), String> {
-    let mut fixture = Fixture::new("fork-signed")?;
-    // One identity sequence across every writer step.
-    let ids = Arc::new(CountingIds(AtomicU64::new(1_000_000)));
+async fn native_text_replaces_only_its_exact_adjacent_rendering_after_restart() -> Result<(), String>
+{
+    for (label, visible) in [("exact", RENDERED), ("different", "other visible text")] {
+        let mut fixture = Fixture::new(&format!("native-text-{label}"))?;
+        commit_native_text_step(&fixture, visible).await?;
+        fixture.close();
+        let context = fixture
+            .reopen(fixture.input.clone())?
+            .request_input("use the tool", false)?;
+        assert_native_rendering(&context, visible)?;
+    }
+    Ok(())
+}
+
+fn count_replays(input: &[CodexInputItem]) -> usize {
+    input
+        .iter()
+        .filter(|item| matches!(item, CodexInputItem::ProviderReplay(_)))
+        .count()
+}
+
+/// Creates a fresh parent session with identities from `ids`.
+fn create_parent_session(
+    fixture: &Fixture,
+    ids: &Arc<CountingIds>,
+) -> Result<grapt_types::SessionId, String> {
     let seed = grapt_session::SessionSeed::new(
         ProjectId::new("prj_signed_fork").ok_or("project")?,
         fixture.artifact_root.to_string_lossy(),
         "signed fork",
     )
     .map_err(|error| error.to_string())?;
-    let minting = Arc::clone(&ids);
-    let parent = fixture.on_writer(move |inbox| {
+    let minting = Arc::clone(ids);
+    fixture.on_writer(move |inbox| {
         let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*minting);
         let mut projector = grapt_session::SessionListProjector;
         grapt_session::create_session(
@@ -244,17 +255,17 @@ async fn fork_omits_inherited_thinking_but_keeps_its_own_across_restart() -> Res
         )
         .map(|created| created.session)
         .map_err(|error| error.to_string())
-    })??;
-    fixture.session = parent.clone();
-    signed_exchange(&fixture, &replay()).await?;
-    let parent_input = fixture
-        .continuation(fixture.input.clone())?
-        .request_input("use the tool", true)?;
-    assert!(parent_input
-        .iter()
-        .any(|item| matches!(item, CodexInputItem::ProviderReplay(_))));
-    let (minting, forked) = (Arc::clone(&ids), parent.clone());
-    let child = fixture.on_writer(move |inbox| {
+    })?
+}
+
+/// Forks `parent` with identities from `ids`.
+fn fork_child_session(
+    fixture: &Fixture,
+    ids: &Arc<CountingIds>,
+    parent: &grapt_types::SessionId,
+) -> Result<grapt_types::SessionId, String> {
+    let (minting, forked) = (Arc::clone(ids), parent.clone());
+    fixture.on_writer(move |inbox| {
         let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*minting);
         let mut projector = grapt_inbox::InboxProjector;
         grapt_session::fork_session(
@@ -265,8 +276,51 @@ async fn fork_omits_inherited_thinking_but_keeps_its_own_across_restart() -> Res
         )
         .map(|forked| forked.session)
         .map_err(|error| error.to_string())
+    })?
+}
+
+/// Begins an execution on the child, then commits its own signed thinking
+/// as step two.
+async fn commit_child_thinking(fixture: &Fixture, ids: &Arc<CountingIds>) -> Result<(), String> {
+    let execution = grapt_types::ExecutionId::new("exe_child_signed").ok_or("execution")?;
+    let (minting, session) = (Arc::clone(ids), fixture.session.clone());
+    fixture.on_writer(move |inbox| {
+        let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*minting);
+        grapt_session::execution::begin(inbox.store_mut(), &authorities, &session, &execution)
+            .map(drop)
     })??;
-    fixture.session = child;
+    let ids = CountingIds(AtomicU64::new(2_000_000));
+    let mut owner = elect_selected(fixture, "pc-agent", ids, 2).await?;
+    start_attempt(&mut owner, "pat_child_signed").await?;
+    let fragments = [
+        AttemptFragment::ReasoningOpened {
+            block: BlockOrdinal::new(0),
+            state: AdapterState::none(),
+        },
+        AttemptFragment::ReasoningClosed {
+            block: BlockOrdinal::new(0),
+            state: AdapterState::retain(replay()).map_err(|error| error.to_string())?,
+        },
+    ];
+    commit_fragments(&mut owner, fragments).await?;
+    end_step(&mut owner, FinishReason::Stop).await
+}
+
+#[tokio::test]
+async fn fork_omits_inherited_thinking_but_keeps_its_own_across_restart() -> Result<(), String> {
+    let mut fixture = Fixture::new("fork-signed")?;
+    // One identity sequence across every writer step.
+    let ids = Arc::new(CountingIds(AtomicU64::new(1_000_000)));
+    let parent = create_parent_session(&fixture, &ids)?;
+    fixture.session = parent.clone();
+    signed_exchange(&fixture, &replay()).await?;
+    let parent_input = fixture
+        .continuation(fixture.input.clone())?
+        .request_input("use the tool", true)?;
+    assert!(parent_input
+        .iter()
+        .any(|item| matches!(item, CodexInputItem::ProviderReplay(_))));
+    fixture.session = fork_child_session(&fixture, &ids, &parent)?;
     fixture.input = "msg_child_signed"
         .parse::<MessageId>()
         .map_err(|error| error.to_string())?;
@@ -288,73 +342,11 @@ async fn fork_omits_inherited_thinking_but_keeps_its_own_across_restart() -> Res
     assert!(inherited
         .iter()
         .any(|item| matches!(item, CodexInputItem::ToolOutput { .. })));
-    let execution = grapt_types::ExecutionId::new("exe_child_signed").ok_or("execution")?;
-    let (minting, session) = (Arc::clone(&ids), fixture.session.clone());
-    fixture.on_writer(move |inbox| {
-        let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*minting);
-        grapt_session::execution::begin(inbox.store_mut(), &authorities, &session, &execution)
-            .map(drop)
-    })??;
-    let selection = AssistantSelection::new(
-        AgentId::new("pc-agent").ok_or("agent")?,
-        grapt_types::ProviderId::new("pc-anthropic").ok_or("provider")?,
-        grapt_types::ModelId::new("pc-model").ok_or("model")?,
-        None,
-    );
-    let mut owner = DurableAttemptOwner::elect_owned(
-        fixture.inbox()?.clone(),
-        open_artifacts(&fixture.artifact_root)?,
-        Arc::new(FixedClock),
-        Arc::new(CountingIds(AtomicU64::new(2_000_000))),
-        NoLiveSubscribers,
-        fixture.session.clone(),
-        StepNumber::new(2).ok_or("step")?,
-        None,
-    )
-    .await
-    .map_err(|error| error.to_string())?
-    .with_selection(selection)
-    .map_err(|error| error.to_string())?;
-    owner
-        .commit(DurableFact::AttemptStarted {
-            attempt: PhysicalAttemptId::new("pat_child_signed").ok_or("attempt")?,
-        })
-        .await
-        .map_err(|error| error.to_string())?;
-    for fragment in [
-        AttemptFragment::ReasoningOpened {
-            block: BlockOrdinal::new(0),
-            state: AdapterState::none(),
-        },
-        AttemptFragment::ReasoningClosed {
-            block: BlockOrdinal::new(0),
-            state: AdapterState::retain(replay()).map_err(|error| error.to_string())?,
-        },
-    ] {
-        owner
-            .commit(DurableFact::Fragment {
-                fragment: Box::new(fragment),
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-    }
-    owner
-        .commit(DurableFact::StepEnded {
-            finish: FinishReason::Stop,
-        })
-        .await
-        .map_err(|error| error.to_string())?;
-    drop(owner);
+    commit_child_thinking(&fixture, &ids).await?;
     let input = fixture
         .continuation(fixture.input.clone())?
         .request_input("child task", false)?;
-    assert_eq!(
-        input
-            .iter()
-            .filter(|item| matches!(item, CodexInputItem::ProviderReplay(_)))
-            .count(),
-        1
-    );
+    assert_eq!(count_replays(&input), 1);
     fixture.close();
     let reopened = fixture.reopen(fixture.input.clone())?;
     assert_eq!(reopened.request_input("child task", false)?, input);
