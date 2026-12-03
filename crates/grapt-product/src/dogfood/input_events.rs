@@ -1,7 +1,9 @@
 //! Advisory input and selection events project exact committed aggregate rows, never request
 //! bytes or invented sequence anchors. A failed projection invalidates streams;
 //! it cannot turn a successful durable admission into a retryable write failure.
-use grapt_api::u3a::{AggregateIdDto, DogfoodEvent, DurableEvent, DurableEventRef, FiniteF64};
+use grapt_api::u3a::{
+    AggregateIdDto, DogfoodEvent, DurableEvent, DurableEventRef, FiniteF64, WireId,
+};
 use grapt_api::DogfoodEventHub;
 use grapt_inbox::{ExposedStore, Inbox};
 use grapt_types::SessionId;
@@ -68,7 +70,6 @@ pub(super) fn publish<S: ExposedStore>(
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "legacy")]
 pub(super) fn project<S: ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
@@ -90,68 +91,23 @@ pub(super) fn project<S: ExposedStore>(
     let id = super::decode(serde_json::json!(id))?;
     let created = FiniteF64::try_new(created as f64)?;
     let aggregate = AggregateIdDto::try_new(session.as_str())?;
-    let reference = match kind.as_str() {
-        "permission.asked.2" | "permission.replied.2" => {
-            DurableEventRef::version_two(aggregate, seq.into())
-        }
-        _ => DurableEventRef::new(aggregate, seq.into()),
+    let envelope = Envelope {
+        id,
+        created,
+        reference: match kind.as_str() {
+            "permission.asked.2" | "permission.replied.2" => {
+                DurableEventRef::version_two(aggregate, seq.into())
+            }
+            _ => DurableEventRef::new(aggregate, seq.into()),
+        },
     };
     match kind.as_str() {
-        "permission.asked.2" => {
-            let Some(grapt_permission::PermissionEvent::Asked {
-                id: permission,
-                session: owner,
-                action,
-                coordinates: Some(coordinates),
-            }) = grapt_permission::PermissionEvent::decode("permission.asked", 2, &value)
-                .map_err(|error| error.to_string())?
-            else {
-                return Err("permission ask has no replay coordinates".into());
-            };
-            let mut data = serde_json::json!({"id":permission.as_str(),"sessionID":owner.as_str(),"action":action,"resources":coordinates.resources});
-            if let Some(save) = coordinates.save {
-                data["save"] = serde_json::json!(save);
-            }
-            if let Some(metadata) = coordinates.metadata {
-                data["metadata"] = metadata;
-            }
-            if let Some(source) = coordinates.source {
-                data["source"] = source;
-            }
-            super::permission::include_preview(&mut data);
-            Ok(DogfoodEvent::PermissionAsked(DurableEvent::new(
-                id,
-                created,
-                reference,
-                super::decode(data)?,
-            )))
-        }
-        "permission.replied.2" => {
-            let Some(grapt_permission::PermissionEvent::Replied {
-                request,
-                session: owner,
-                reply,
-                ..
-            }) = grapt_permission::PermissionEvent::decode("permission.replied", 2, &value)
-                .map_err(|error| error.to_string())?
-            else {
-                return Err("permission reply has no replay coordinates".into());
-            };
-            let reply = match reply {
-                grapt_types::PermissionReply::Once => "once",
-                grapt_types::PermissionReply::Always => "always",
-                grapt_types::PermissionReply::Session => "session",
-                grapt_types::PermissionReply::Reject => "reject",
-            };
-            Ok(DogfoodEvent::PermissionReplied(DurableEvent::new(
-                id,
-                created,
-                reference,
-                super::decode(
-                    serde_json::json!({"sessionID":owner.as_str(),"requestID":request.as_str(),"reply":reply}),
-                )?,
-            )))
-        }
+        "permission.asked.2" => Ok(DogfoodEvent::PermissionAsked(
+            envelope.decode(permission_asked_data(&value)?)?,
+        )),
+        "permission.replied.2" => Ok(DogfoodEvent::PermissionReplied(
+            envelope.decode(permission_replied_data(&value)?)?,
+        )),
         "permission.cancelled.1" => {
             if !matches!(
                 grapt_permission::PermissionEvent::decode("permission.cancelled", 1, &value)
@@ -160,69 +116,96 @@ pub(super) fn project<S: ExposedStore>(
             ) {
                 return Err("permission cancellation could not be decoded".into());
             }
-            Ok(DogfoodEvent::PermissionCancelled(DurableEvent::new(
-                id,
-                created,
-                reference,
-                super::decode(value)?,
-            )))
+            Ok(DogfoodEvent::PermissionCancelled(envelope.decode(value)?))
         }
-        "form.created.1" => Ok(DogfoodEvent::FormCreated(DurableEvent::new(
-            id,
-            created,
-            reference,
-            super::decode(value)?,
-        ))),
-        "form.replied.1" => Ok(DogfoodEvent::FormReplied(DurableEvent::new(
-            id,
-            created,
-            reference,
-            super::decode(value)?,
-        ))),
-        "form.cancelled.1" => Ok(DogfoodEvent::FormCancelled(DurableEvent::new(
-            id,
-            created,
-            reference,
-            super::decode(value)?,
-        ))),
-        "form.suspended.1" => Ok(DogfoodEvent::FormSuspended(DurableEvent::new(
-            id,
-            created,
-            reference,
-            super::decode(value)?,
-        ))),
-        "session.input.admitted.1" => Ok(DogfoodEvent::InputAdmitted(DurableEvent::new(
-            id,
-            created,
-            reference,
-            admitted_data(value)?,
-        ))),
-        "session.input.promoted.1" => Ok(DogfoodEvent::InputPromoted(DurableEvent::new(
-            id,
-            created,
-            reference,
-            super::decode(value)?,
-        ))),
-        "session.subagent-model.selected.1" => Ok(DogfoodEvent::SubagentModelSelected(
-            DurableEvent::new(id, created, reference, super::decode(value)?),
+        "form.created.1" => Ok(DogfoodEvent::FormCreated(envelope.decode(value)?)),
+        "form.replied.1" => Ok(DogfoodEvent::FormReplied(envelope.decode(value)?)),
+        "form.cancelled.1" => Ok(DogfoodEvent::FormCancelled(envelope.decode(value)?)),
+        "form.suspended.1" => Ok(DogfoodEvent::FormSuspended(envelope.decode(value)?)),
+        "session.input.admitted.1" => Ok(DogfoodEvent::InputAdmitted(
+            envelope.carrying(admitted_data(value)?),
         )),
-        "session.model.selected.1" => Ok(DogfoodEvent::ModelSelected(DurableEvent::new(
-            id,
-            created,
-            reference,
-            super::decode(value)?,
-        ))),
-        "session.agent.selected.1" => Ok(DogfoodEvent::AgentSelected(DurableEvent::new(
-            id,
-            created,
-            reference,
-            super::decode(value)?,
-        ))),
-        "session.subagent-model.cleared.1" => Ok(DogfoodEvent::SubagentModelCleared(
-            DurableEvent::new(id, created, reference, super::decode(value)?),
-        )),
+        "session.input.promoted.1" => Ok(DogfoodEvent::InputPromoted(envelope.decode(value)?)),
+        "session.subagent-model.selected.1" => {
+            Ok(DogfoodEvent::SubagentModelSelected(envelope.decode(value)?))
+        }
+        "session.model.selected.1" => Ok(DogfoodEvent::ModelSelected(envelope.decode(value)?)),
+        "session.agent.selected.1" => Ok(DogfoodEvent::AgentSelected(envelope.decode(value)?)),
+        "session.subagent-model.cleared.1" => {
+            Ok(DogfoodEvent::SubagentModelCleared(envelope.decode(value)?))
+        }
         _ => Err("committed notification cursor names another event kind".into()),
     }
+}
+
+/// The committed row's identity, time and cursor every projected event carries.
+struct Envelope {
+    id: WireId<grapt_types::EventId>,
+    created: FiniteF64,
+    reference: DurableEventRef,
+}
+
+impl Envelope {
+    /// The event carrying `data` as already-typed payload.
+    fn carrying<D>(self, data: D) -> DurableEvent<D> {
+        DurableEvent::new(self.id, self.created, self.reference, data)
+    }
+
+    /// The event carrying `value` decoded into its wire payload.
+    fn decode<D: serde::de::DeserializeOwned>(
+        self,
+        value: serde_json::Value,
+    ) -> Result<DurableEvent<D>, String> {
+        Ok(self.carrying(super::decode(value)?))
+    }
+}
+
+/// A committed permission ask as its public payload, with its replay
+/// coordinates and preview.
+fn permission_asked_data(value: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let Some(grapt_permission::PermissionEvent::Asked {
+        id: permission,
+        session: owner,
+        action,
+        coordinates: Some(coordinates),
+    }) = grapt_permission::PermissionEvent::decode("permission.asked", 2, value)
+        .map_err(|error| error.to_string())?
+    else {
+        return Err("permission ask has no replay coordinates".into());
+    };
+    let mut data = serde_json::json!({"id":permission.as_str(),"sessionID":owner.as_str(),"action":action,"resources":coordinates.resources});
+    if let Some(save) = coordinates.save {
+        data["save"] = serde_json::json!(save);
+    }
+    if let Some(metadata) = coordinates.metadata {
+        data["metadata"] = metadata;
+    }
+    if let Some(source) = coordinates.source {
+        data["source"] = source;
+    }
+    super::permission::include_preview(&mut data);
+    Ok(data)
+}
+
+/// A committed permission reply as its public payload.
+fn permission_replied_data(value: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let Some(grapt_permission::PermissionEvent::Replied {
+        request,
+        session: owner,
+        reply,
+        ..
+    }) = grapt_permission::PermissionEvent::decode("permission.replied", 2, value)
+        .map_err(|error| error.to_string())?
+    else {
+        return Err("permission reply has no replay coordinates".into());
+    };
+    let reply = match reply {
+        grapt_types::PermissionReply::Once => "once",
+        grapt_types::PermissionReply::Always => "always",
+        grapt_types::PermissionReply::Session => "session",
+        grapt_types::PermissionReply::Reject => "reject",
+    };
+    Ok(serde_json::json!({"sessionID":owner.as_str(),"requestID":request.as_str(),"reply":reply}))
 }
 
 pub(super) fn admitted_data(
