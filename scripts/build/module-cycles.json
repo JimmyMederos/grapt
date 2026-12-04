@@ -7,6 +7,7 @@
  "edges": {},
  "configs": [
   "grapt-api",
+  "grapt-app:grapt-app",
   "grapt-artifact",
   "grapt-cli",
   "grapt-cli:grapt",

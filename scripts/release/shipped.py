@@ -74,6 +74,7 @@ SHIPPED: dict[str, dict[str, str]] = {
 #: one look identical in a list that only carries what is included.
 EXCLUDED: dict[str, str] = {
     "cache-usage-benchmark": "a measurement tool, not a product artifact",
+    "grapt-app": "the single-process executable, shipped once it replaces the standalone binaries",
     "grapt-tui-driver": "a PTY acceptance driver, not a product artifact",
 }
 

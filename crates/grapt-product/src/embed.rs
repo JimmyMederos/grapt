@@ -18,7 +18,7 @@
 //! Every request through [`EmbeddedHost::service`] or a clone of it is refused
 //! once the host stops: its in-process ingress closes before the profile is
 //! released.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use grapt_api::AuthenticatedApiService;
@@ -140,6 +140,13 @@ pub fn start(mode: EmbedMode, ready_allowance: Duration) -> Result<EmbeddedHost,
         endpoint: ready.endpoint,
         owner: Some(owner),
     })
+}
+
+/// Install the profile trust decision `approval` encodes, which the user
+/// just made for the profile at `root`, before a host serves it. Serve the
+/// returned root: the canonical one the decision covers.
+pub fn approve(root: &Path, approval: &str) -> Result<PathBuf, EmbedError> {
+    crate::server::install_approval(root, approval).map_err(EmbedError::Refused)
 }
 
 impl EmbeddedHost {

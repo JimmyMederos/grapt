@@ -29,7 +29,7 @@ mod render;
 pub mod run;
 pub mod seat;
 mod selection;
-mod server_log;
+pub mod server_log;
 mod startup_stderr;
 mod terminal_command;
 #[cfg(test)]
@@ -58,7 +58,10 @@ pub use executor::{
     run_with_cancellation,
 };
 pub use failure::CommandFailure;
-pub use host::{CliHost, Host, HostFailure, HostFuture, ServiceStart, StartPurpose};
+pub use host::{
+    CliHost, Host, HostFailure, HostFuture, HostedTerminal, ServiceStart, StartPurpose,
+    TerminalStart,
+};
 pub use output::{BoundedOutput, OutputError, OutputReceipt};
 pub use run::{
     CancellationCause, CancellationOutcome, ExitClass, RetryGate, RunError, RunReceipt, Runner,

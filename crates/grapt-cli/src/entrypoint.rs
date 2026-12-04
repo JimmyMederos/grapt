@@ -222,9 +222,6 @@ async fn terminal(arguments: &[String], host: &Host) -> u8 {
         println!("{HELP}");
         return 0;
     }
-    if let Some(code) = host.terminal(arguments).await {
-        return code;
-    }
     let current = match std::env::current_dir() {
         Ok(current) => current,
         Err(error) => {
@@ -237,7 +234,7 @@ async fn terminal(arguments: &[String], host: &Host) -> u8 {
     };
     let user_profile = crate::command::terminal::user_profile(|name| std::env::var_os(name));
     let result = match TerminalCommand::parse(arguments, current, user_profile) {
-        Ok(command) => crate::client::terminal::run(command).await,
+        Ok(command) => crate::client::terminal::run(command, host).await,
         Err(error) => Err(error.into()),
     };
     match result {

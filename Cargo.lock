@@ -1959,6 +1959,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "grapt-app"
+version = "0.1.0"
+dependencies = [
+ "grapt-api",
+ "grapt-cli",
+ "grapt-client-transport",
+ "grapt-product",
+ "grapt-service",
+ "grapt-tui",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "grapt-artifact"
 version = "0.1.0"
 dependencies = [

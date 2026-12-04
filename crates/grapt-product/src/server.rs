@@ -50,6 +50,10 @@ pub fn run() {
 }
 
 fn dispatch_profile_independent(args: &[String]) -> Option<i32> {
+    if args.len() == 2 && args[0] == "serve" && matches!(args[1].as_str(), "--help" | "-h") {
+        println!("{}", crate::command::USAGE);
+        return Some(0);
+    }
     if args.first().is_some_and(|verb| verb == "sandbox-policy") {
         let code = match dogfood::tool_entry::sandbox_policy_preflight(&args[1..]) {
             Ok(report) => {
@@ -336,13 +340,24 @@ fn approved_terminal(
     approval: Option<&str>,
     notify_ready: bool,
 ) -> Result<LaunchReceipt, compose::ProductRefusal> {
-    use grapt_platform::profile_configuration::{install, ProfileApproval};
     if let Some(encoded) = approval {
-        let decision = ProfileApproval::decode(encoded).map_err(compose::ProductRefusal::Input)?;
-        install(service_root, &decision).map_err(compose::ProductRefusal::Input)?;
-        // All consumers use exactly the canonical root covered by the decision.
-        compose::run_terminal(decision.canonical(), notify_ready)
+        let root =
+            install_approval(service_root, encoded).map_err(compose::ProductRefusal::Input)?;
+        compose::run_terminal(&root, notify_ready)
     } else {
         compose::run_terminal(service_root, notify_ready)
     }
+}
+
+/// Install the profile trust decision `encoded` for `service_root`. Every
+/// consumer then uses exactly the canonical root the decision covers, which
+/// this returns.
+pub(crate) fn install_approval(
+    service_root: &std::path::Path,
+    encoded: &str,
+) -> Result<std::path::PathBuf, String> {
+    use grapt_platform::profile_configuration::{install, ProfileApproval};
+    let decision = ProfileApproval::decode(encoded)?;
+    install(service_root, &decision)?;
+    Ok(decision.canonical().to_path_buf())
 }

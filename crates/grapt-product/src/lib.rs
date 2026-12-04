@@ -44,4 +44,4 @@ mod tools_local;
 
 pub use helper::dispatch_helper;
 pub use server::run;
-pub use server_log::install_log_file;
+pub use server_log::{install_log_file, log_error};

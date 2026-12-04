@@ -1,0 +1,26 @@
+[package]
+name = "grapt-app"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "One Grapt executable: the command line, terminal interface and service in one process"
+
+# Until the standalone binaries retire, `grapt` stays the CLI's own binary.
+[[bin]]
+name = "grapt-app"
+path = "src/main.rs"
+
+[dependencies]
+grapt-api = { path = "../grapt-api" }
+grapt-cli = { path = "../grapt-cli" }
+grapt-client-transport = { path = "../grapt-client-transport" }
+grapt-product = { path = "../grapt-product" }
+grapt-service = { path = "../grapt-service" }
+grapt-tui = { path = "../grapt-tui" }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
