@@ -1,7 +1,9 @@
 """Run headless and native-TUI seat journeys in a private network namespace.
 
 Only StateEngine and the model are synthetic. The service, provision command,
-clients, packet acknowledgement and native v2 mailbox path are the real ones.
+clients and packet acknowledgement are the real ones. Seat mail wakes through
+the StateEngine MailNotice path, which needs a live StateEngine host; this walk
+does not exercise it.
 """
 import argparse
 import base64
@@ -19,7 +21,6 @@ import urllib.request
 
 sys.dont_write_bytecode = True
 from walk import checked, poll, service_helper, serve_helper
-from seat_mail_fixture import MailPeer
 from seat_assertions import run_joined
 
 HERE = Path(__file__).resolve().parent
@@ -31,7 +32,7 @@ class Journey:
     def __init__(self, evidence, binaries, client):
         self.evidence, self.binaries, self.client = evidence, binaries, client
         self.root = evidence / "service"
-        self.provider = self.owned = self.owned_record = self.tui = self.peer = None
+        self.provider = self.owned = self.owned_record = self.tui = None
         self.logs = []
         self.clients = []
 
@@ -115,7 +116,6 @@ class Journey:
             "provider endpoint")
         service_helper.prepare(self.root, inputs, self.binaries / "grapt-server", 300000)
         (self.root / "seed.txt").write_text("synthetic seed\n" * 600)
-        self.peer = MailPeer(HERE.parents[1] / "fixtures/stateengine-native/stateengine-mail-profile.json")
         pidfile = self.evidence / "serve-owner.json"
         self.owned = serve_helper.start(SimpleNamespace(binary=self.binaries / "grapt-server",
             service=self.root, log=self.evidence / "service.log", pidfile=pidfile, owner=os.getpid()))
@@ -158,8 +158,6 @@ class Journey:
         calls = (self.evidence / "mcp-calls.txt").read_text().splitlines()
         assert calls == ["stateengine_resume", "stateengine_msg_list", "stateengine_resume"], calls
         (self.evidence / "packet.md").unlink()
-        self.peer.publish("msg_seat_idle")
-        poll(lambda: self.done("msg_seat_idle"), "idle mail execution")
         child = self.run_input("SEAT_BUSY", wait=False)
         try:
             poll(lambda: any(row["label"] == "SEAT_BUSY" for row in self.observations()) or None,
@@ -167,18 +165,14 @@ class Journey:
             poll(lambda: True if (self.evidence / "busy-held").exists() else None,
                  "held busy response")
             self.held_after = time.monotonic_ns()
-            self.peer.publish("msg_seat_busy")
-            # Keep a real interval, recorded by every provider, MCP and mail
-            # attempt; final validation checks the entire interval after join.
+            # Keep a real interval, recorded by every provider and MCP attempt;
+            # final validation checks the entire interval after join.
             for _ in range(20):
                 time.sleep(0.05)
             assert self.done("SEAT_BUSY") is None, "busy execution escaped its fixture barrier"
         finally:
             (self.evidence / "release-busy").touch()
-        poll(lambda: self.done("msg_seat_busy"), "queued mail execution")
-        poll(lambda: self.peer.mailbox.acknowledged == {"msg_seat_idle", "msg_seat_busy"} or None,
-             "both mail delivery acknowledgements")
-        assert self.peer.mailbox.fetched == {"msg_seat_idle", "msg_seat_busy"}
+        poll(lambda: self.done("SEAT_BUSY"), "released busy execution")
         if child and child.wait(timeout=5) != 0:
             raise RuntimeError("busy headless input failed")
         self.api("POST", f"/api/session/{SESSION}/compact", {})
@@ -197,7 +191,7 @@ class Journey:
             self.driver("stop")
             self.tui = None
         return {"client": self.client, "packet_reused_after_removal": True,
-                "idle_wake": True, "busy_mail_queued": True, "compaction_refresh": True}
+                "busy_barrier_held": True, "compaction_refresh": True}
 
     def close(self):
         try:
@@ -217,27 +211,15 @@ class Journey:
                     serve_helper.stop(self.owned_record)
                     self.owned.wait(timeout=5)
             finally:
-                try:
-                    if self.peer:
-                        self.peer.close()
-                        mailbox = self.peer.mailbox
-                        (self.evidence / "mailbox.json").write_text(json.dumps({
-                            "calls": mailbox.calls, "error": mailbox.error,
-                            "requests": mailbox.requests,
-                            "acknowledged": sorted(mailbox.acknowledged),
-                            "fetched": sorted(mailbox.fetched),
-                            "snapshots": {key: [row["source_message"] for row in rows]
-                                for key, rows in mailbox.snapshots.items()}}, indent=2) + "\n")
-                finally:
-                    if self.provider:
-                        self.provider.terminate()
-                        try:
-                            self.provider.wait(timeout=5)
-                        except subprocess.TimeoutExpired:
-                            self.provider.kill()
-                            self.provider.wait(timeout=5)
-                    for log in self.logs:
-                        log.close()
+                if self.provider:
+                    self.provider.terminate()
+                    try:
+                        self.provider.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        self.provider.kill()
+                        self.provider.wait(timeout=5)
+                for log in self.logs:
+                    log.close()
 
 
 def main():

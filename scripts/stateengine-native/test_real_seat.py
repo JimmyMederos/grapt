@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 from real_seat_control import Commands, private_environment
 from real_seat_report import ASSERTIONS, Journal
 from real_seat_model import CONTINUITY, READ_TOOL, SeatModel, object_result, job_receipt
-from real_seat_windows import matching_readiness, observe_mcp, observe_subscription
+from real_seat_windows import matching_readiness, observe_mcp
 
 
 class ReportTests(unittest.TestCase):
@@ -251,18 +251,6 @@ class ObserverTests(unittest.TestCase):
             observe_mcp('http://127.0.0.1:1', self.root, self.journal, checks)
         self.assertFalse(checks['generated_mcp_config_trusted'][0])
         self.assertIn('untrusted source', self.journal.path.read_text())
-
-    def test_subscription_cites_the_original_product_line_after_a_retry(self):
-        lines = ['native mail unavailable session=ses_fixture stage=open cause=Deadline',
-                 'native mail subscription opened session=ses_fixture']
-        (self.root / 'product.stderr').write_text('\n'.join(lines) + '\n')
-        checks = {}
-        observe_subscription(self.root, 'ses_fixture', self.journal, checks)
-        passed, index = checks['native_mail_subscribed']
-        self.assertTrue(passed)
-        row = self.journal.rows[index - 1][0]
-        self.assertEqual(row['source_line'], 2)
-        self.assertEqual(row['exact_line'], lines[1])
 
     def test_wait_cannot_escape_the_overall_deadline(self):
         control = Commands(self.root, self.root, self.root / 'node', self.journal, 0)

@@ -3,16 +3,6 @@
   "prefix": "NMO",
   "rows": [
     {
-      "id": "NMO01",
-      "path": "crates/grapt-runtime/src/mailbox/remote/snapshot.rs",
-      "before": "scope: expected.for_origin(message.projects().source().clone()),",
-      "after": "scope: expected.clone(),",
-      "witness": "mailbox::remote::tests::origin::mixed_origin_equal_ids_admit_ack_and_present_once",
-      "crate": "grapt-runtime",
-      "target": "lib",
-      "law": "J5/J8 preserve original source in durable identity and exact ACK"
-    },
-    {
       "id": "NMO02",
       "path": "crates/grapt-store/src/mailbox/remote.rs",
       "before": "Self::Binding => expected.same_recipient_binding(actual),",
@@ -53,46 +43,6 @@
       "law": "Mixed origin does not weaken exact recipient"
     },
     {
-      "id": "NMO06",
-      "path": "crates/grapt-runtime/src/mailbox/remote/snapshot.rs",
-      "before": "|| message.projects().target() != self.expected.projects.target()",
-      "after": "|| false",
-      "witness": "mailbox::remote::tests::origin::foreign_page_coordinates_refuse_the_whole_page_before_admission",
-      "crate": "grapt-runtime",
-      "target": "lib",
-      "law": "Every page target validates before its first local admission"
-    },
-    {
-      "id": "NMO07",
-      "path": "crates/grapt-runtime/src/mailbox/remote/snapshot.rs",
-      "before": "&self.expected.for_origin(ack.projects().source().clone()),",
-      "after": "&self.expected,",
-      "witness": "mailbox::remote::tests::origin::mixed_origin_equal_ids_admit_ack_and_present_once",
-      "crate": "grapt-runtime",
-      "target": "lib",
-      "law": "Settlement retains original row provenance rather than binding source"
-    },
-    {
-      "id": "NMO08",
-      "path": "crates/grapt-runtime/src/mailbox/remote/snapshot.rs",
-      "before": ".read_remote_mailbox_for_binding(",
-      "after": ".read_remote_mailbox(",
-      "witness": "mailbox::remote::tests::origin::cross_origin_reconnect_repairs_original_debt_before_new_snapshot",
-      "crate": "grapt-runtime",
-      "target": "lib",
-      "law": "Recovery replays every original-origin debt before fresh enumeration"
-    },
-    {
-      "id": "NMO09",
-      "path": "crates/grapt-runtime/src/mailbox/remote/snapshot.rs",
-      "before": ".remote_mailbox_checkpoint_page_for_binding(",
-      "after": ".remote_mailbox_checkpoint_page(",
-      "witness": "mailbox::remote::tests::origin::cross_origin_reconnect_repairs_original_debt_before_new_snapshot",
-      "crate": "grapt-runtime",
-      "target": "lib",
-      "law": "Checkpoint covers all settled origins in the authenticated receiving binding"
-    },
-    {
       "id": "NMO10",
       "path": "crates/grapt-store/src/mailbox/remote.rs",
       "before": "UPDATE mailbox_message SET record_bytes = ?1 WHERE message_id = ?2",
@@ -111,16 +61,6 @@
       "crate": "grapt-store",
       "target": "remote_mailbox",
       "law": "History replays canonical bodies from every origin in the same captured binding"
-    },
-    {
-      "id": "NMO12",
-      "path": "crates/grapt-runtime/src/mailbox/remote/presentation.rs",
-      "before": "record.scope().projects.source().as_str()",
-      "after": "\"source\"",
-      "witness": "mailbox::remote::tests::origin::mixed_origin_equal_ids_admit_ack_and_present_once",
-      "crate": "grapt-runtime",
-      "target": "lib",
-      "law": "Native notification displays actual origin without rewriting it to receiving floor"
     },
     {
       "id": "NMO13",
@@ -151,16 +91,6 @@
       "crate": "grapt-event",
       "target": "lib",
       "law": "Capture admission order remains strictly ascending, never equal"
-    },
-    {
-      "id": "NMO16",
-      "path": "crates/grapt-runtime/examples/native_mail_probe.rs",
-      "before": ".read_remote_mailbox_for_binding(",
-      "after": ".read_remote_mailbox(",
-      "witness": "tests::selected_readout_counts_all_origins_without_unbounded_output_or_missing_evidence",
-      "crate": "grapt-runtime",
-      "target": "example:native_mail_probe",
-      "law": "Bounded witness counts every admitted origin and fails if required selected evidence is missing"
     }
   ]
 }

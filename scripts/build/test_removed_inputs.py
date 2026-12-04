@@ -68,6 +68,24 @@ class RemovedInputTests(unittest.TestCase):
                 assert_retired_module_baseline_allowlist(self, root, retained)
             self.assertEqual(retained, {})
 
+    def test_a_drive_path_is_not_the_fixtures_tree_but_a_repository_reference_is(self):
+        # Built at run time so this file names no fixture path itself.
+        tree = '{}{}.'.format('fixtures', '/')
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = 'fixtures/retired/rows.json'
+
+            def found(source):
+                return {str(Path(path).relative_to(root)) if Path(path).is_absolute() else str(path)
+                        for path in removed_inputs.references(source, root, {target})}
+
+            drive = root / 'scan.py'
+            drive.write_text('pattern = r"C:\\\\{}"\n'.format(tree.replace('/', '\\\\')))
+            self.assertNotIn(target, found(drive))
+            listing = root / 'walk.rs'
+            listing.write_text('let rows = std::fs::read_dir("{}")?;\n'.format(tree))
+            self.assertIn(target, found(listing))
+
     def test_large_data_keeps_tail_references_and_separate_source_and_data_bounds(self):
         import json
         with tempfile.TemporaryDirectory() as temporary:

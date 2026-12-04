@@ -131,42 +131,19 @@ input; send a follow-up prompt after restoring the connection. A changed binding
 capability, packet delivery or server declaration requires fresh bootstrap.
 
 New `session provision` identities require `remote-seat-mail-transport/v2`.
-Retained identity entries without a protocol selector use the v1 compatibility
-consumer; an explicit selector chooses v1 or v2, rather than inferring it from
-an endpoint or message. Finding mail requires v2 negotiation.
+Retained identity entries without a protocol selector keep their recorded v1
+history; an explicit selector chooses v1 or v2, rather than inferring it from
+a message. Finding mail requires v2 negotiation.
 
-The capability-bound mail consumer connects to the user-owned configuration's
-`stateengine.native_mail_endpoint`, an explicit `http://127.0.0.1:<port>` URL.
-A missing, unreadable or invalid endpoint refuses subscription. An explicitly
-selected config cannot borrow another file's endpoint. StateEngine owns the
-consumer-bound witness and launch timeout;
-Grapt writes no separate arm receipt. A provisioned Session still needs the
-StateEngine launcher's witness before the seat is considered armed.
-
-The service keeps this subscription while the governed Session is idle. New
-actionable mail starts one input listing the pending message IDs; a burst is
-coalesced, and reconnecting does not repeat an admitted input. If the Session
-is busy, the input waits for its execution boundary. Later or overflow mail
-stays pending for the next input. Ordinary sessions without a StateEngine
-project binding, and incognito sessions, do not start automatically.
-An explicit stop keeps the input pending but disables automatic recovery of
-that input, including after restart. A new prompt can resume it; a duplicate
-mail advisory or reconnect alone cannot.
-
-The service log records `native mail subscription opened` and
-`native mail subscription dropped`, with the Session ID. Use these alongside
-StateEngine's subscriber status when diagnosing a silent bell. Missing or
-revoked capability custody requires an explicit rebind.
-
-Temporary transport losses show the inbox as offline and retrying. After three
-fast retries, the same Session keeps reconnecting in the background with a
-staggered backoff capped at 60 seconds. Mail resumes when the door returns;
-authentication and contract refusals stay unavailable until repaired.
-
-The inbox accepts native Finding mail when negotiated on v2. A future unknown
-mail kind skips that row and shows an inbox warning while valid mail continues.
-The warning contains no message body and grants no mail action or ACK.
-Malformed pages and foreign bindings still refuse the page.
+Seat mail wakes the Session through the StateEngine MailNotice IPC path: the
+seat's verified connection to the StateEngine host carries the notice, and the
+service starts an ordinary input for the Session. The product no longer reads
+mail from a loopback HTTP door. An old `stateengine.native_mail_endpoint` key in
+a config is ignored; remove it at your convenience. StateEngine owns the
+launch witness and timeout; Grapt writes no separate arm receipt. A provisioned
+Session still needs the StateEngine launcher's witness before the seat is
+considered armed. Missing or revoked capability custody requires an explicit
+rebind.
 
 ## Retained legacy launch fixture
 
@@ -183,9 +160,10 @@ python3 scripts/stateengine-native/seat_walk.py \
 The binary directory must contain `grapt`, `grapt-server`, `grapt-tui` and
 `grapt-tui-driver`; build the server with `loopback-provider-testkit`. The walk
 requires Bubblewrap and tmux. It puts all processes in private network and PID
-namespaces, so its mailbox uses port 4877 without touching the live listener.
-It checks required inbox reads, packet reuse, idle and busy mail delivery, and
-compaction. It does not qualify a live StateEngine launch or a full seat-day.
+namespaces. It checks required inbox reads, packet reuse, a held busy request
+and compaction. Seat mail wakes through the StateEngine MailNotice path, which
+needs a live StateEngine host, so the walk does not exercise it. It does not
+qualify a live StateEngine launch or a full seat-day.
 
 For a qualified ordinary Linux package, exercise one continued producer task:
 
@@ -302,7 +280,7 @@ remain shared with the Linux journey. The plain-HTTP loopback model needs no
 system trust changes; it does not qualify TLS, an ordinary release binary or
 a release package. Session creation uses the authenticated Product API and
 does not bind a native seat or start a mail peer on the live engine's port.
-Native mail, seat binding and the actual producer seat-day remain separate
+Seat mail, seat binding and the actual producer seat-day remain separate
 row A acceptance work.
 
 If a crash loses a nested tool's result while a turn runs, the restart records

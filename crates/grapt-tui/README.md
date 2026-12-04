@@ -52,9 +52,9 @@ The service profile uses the same readiness receipt and credential as
   automatically. Esc interrupts a retry or active run when no overlay is open.
   Terminal failure and interruption notices keep the edited draft. Review the
   retained history and send a follow-up to continue with completed tool results.
-- Native inbox failures keep `mail: offline` in the status line independently of
-  the service connection. Recoverable failures retry automatically with backoff;
-  authentication or takeover refusals still require the StateEngine binding path.
+- The status line shows `mail: offline` only when a service reports a native
+  inbox failure. The current service reports none: seat mail wakes through the
+  StateEngine MailNotice path, so the label stays absent.
 - Alt+R checks an uncertain submission using its original prompt identity. It does
   not replace an edited draft or automatically repeat completed tools.
 - Built-ins keep their meaning: colliding custom commands are named

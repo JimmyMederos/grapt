@@ -2,8 +2,10 @@
 
 This companion to [headless seat acceptance](HEADLESS-SEAT-ACCEPTANCE.md) operates
 the real native client under a bounded tmux PTY. It uses synthetic packets and
-local model, MCP and native-mail peers, with no real StateEngine principal or
-paid provider. The scratch directory must be new and port 4877 must be free.
+local model and MCP peers, with no real StateEngine principal or paid provider.
+Seat mail wakes through the StateEngine MailNotice IPC path, which needs a live
+StateEngine host; this journey does not exercise it. The scratch directory must
+be new.
 
 ```sh
 python3 scripts/stateengine-native/tui_acceptance.py \
@@ -20,19 +22,18 @@ with a matching-source testkit product when repeating this journey after a
 package refresh. This checks those clients with fixture transport; it does not
 establish acceptance of the release service or a live producer seat.
 
-The journey checks verified initial packet context, idle-mail full read/reply,
-mail published during a held provider request, an unsent composer draft,
-`/compact` followed by a coding request carrying the actual summary, and mail
-published while the service is stopped. After restart, the client must show the
+The journey checks verified initial packet context, an unsent composer draft
+kept across a held provider request, and `/compact` followed by a coding request
+carrying the actual summary. After restart, the client must show the
 missing-capability refusal; explicit capability rebinding and packet redelivery
-then permit exactly the new mail. Final model and MCP counts are checked after
-the TUI and product have exited cleanly, including late completions.
+then permit exactly one new coding request. Final model and MCP counts are
+checked after the TUI and product have exited cleanly, including late
+completions.
 
 Text enters through the terminal's bracketed-paste protocol and a separate
 submit key. Captures wait for visible text; an immediate snapshot is not proof
 that queued input has been painted. The busy fixture records whether any MCP
-mail effect crossed the held provider step. The final check requires all three
-messages to have exactly one full read and one reply in order.
+effect crossed the held provider step; none may.
 
 Startup waits for the catalog refresh to finish with the saved agent and model
 visible. The editable composer appears earlier; its footer alone does not mean

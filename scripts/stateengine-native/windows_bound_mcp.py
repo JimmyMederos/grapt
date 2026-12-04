@@ -100,7 +100,6 @@ def run(args):
                 config = json.loads(config_path.read_text())
                 config.pop('mcp')
                 config['permission']['execute'] = 'allow'
-                config['stateengine'] = {'native_mail_endpoint': fixture.mail_endpoint}
                 headless.write(config_path, config)
                 journey.packet.unlink()  # Only the canonical producer's actual delivered packet is used.
                 journey.start(0)

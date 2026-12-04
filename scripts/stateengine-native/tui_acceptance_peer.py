@@ -72,6 +72,8 @@ class TuiModel(Model):
             return text_frames("ROW_A_BUSY_DONE")
         elif action == "initial":
             return text_frames("ROW_A_INITIAL_DONE")
+        elif action == "after-rebind":
+            return text_frames("ROW_A_REBIND_DONE")
         else:
             raise ValueError("unknown TUI model action")
         frames = transport.tool_call_frames(arguments, 0, name)

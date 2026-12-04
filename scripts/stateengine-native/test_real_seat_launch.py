@@ -86,8 +86,7 @@ class LaunchTests(unittest.TestCase):
             replacements = dict(fresh_root=lambda _p: root, Commands=lambda *_a: control,
                 declared_inputs=lambda *_a: ('a' * 40, root / 'product.exe'), SeatModel=model,
                 prepare_profile=lambda *_a: profile, find_session=lambda *_a: 'ses_fixture',
-                api=lambda *_a: {'data': {}}, observe_mcp=Mock(), observe_subscription=Mock(),
-                observe_stability=Mock(),
+                api=lambda *_a: {'data': {}}, observe_mcp=Mock(),
                 matching_readiness=lambda *_a: {'pid': 1, 'observed_endpoint': 'http://127.0.0.1:1'})
             for name, value in replacements.items():
                 stack.enter_context(patch('real_seat_windows.' + name, value))
@@ -150,8 +149,7 @@ class FaultTests(unittest.TestCase):
         self.control = Commands(self.root, self.root / 'candidate', self.root / 'node',
                                 self.journal, time.monotonic() + 30)
         self.generated = self.root / 'generated.json'
-        self.value = {'stateengine': {'native_mail_endpoint': 'http://127.0.0.1:49321'},
-                      'mcp': {'stateengine': {'command': ['real-peer'], 'enabled': True}}}
+        self.value = {'mcp': {'stateengine': {'command': ['real-peer'], 'enabled': True}}}
         self.generated.write_text(json.dumps(self.value))
 
     def proxy(self, fault):
@@ -159,15 +157,6 @@ class FaultTests(unittest.TestCase):
         proxy = LaunchProxy('http://127.0.0.1:1', self.control, self.generated, selected, fault)
         self.addCleanup(proxy.server_close)
         return proxy, selected
-
-    def test_endpoint_control_removes_only_one_field_before_session_creation(self):
-        proxy, _ = self.proxy('mail-endpoint-missing')
-        proxy.faults('GET', '/api/session')
-        self.assertFalse(proxy.applied)
-        self.assertEqual(json.loads(self.generated.read_text()), self.value)
-        self.assertEqual(proxy.faults('POST', '/api/session'), (False, False))
-        self.assertTrue(proxy.applied)
-        self.assertEqual(json.loads(self.generated.read_text()), {'stateengine': {}, 'mcp': self.value['mcp']})
 
     def test_trust_control_changes_only_the_config_location(self):
         proxy, selected = self.proxy('config-trust')
@@ -187,14 +176,13 @@ class FaultTests(unittest.TestCase):
 
     def test_metadata_then_creation_cannot_bypass_the_fault_barrier(self):
         observed = []
-        generated = self.generated
+        selected = selected_config(self.control, self.generated, 'config-trust')
         class Product(BaseHTTPRequestHandler):
             protocol_version = 'HTTP/1.1'
             def log_message(self, *_args):
                 pass
             def do_GET(self):
-                observed.append((self.command, self.headers.get('Connection'),
-                                 'native_mail_endpoint' in json.loads(generated.read_text())['stateengine']))
+                observed.append((self.command, self.headers.get('Connection'), selected.exists()))
                 self.send_response(200)
                 self.send_header('Content-Length', '2')
                 self.send_header('Connection', 'close')
@@ -207,7 +195,7 @@ class FaultTests(unittest.TestCase):
         thread.start()
         try:
             with LaunchProxy(f'http://127.0.0.1:{product.server_port}', self.control,
-                             self.generated, self.generated, 'mail-endpoint-missing') as proxy:
+                             self.generated, selected, 'config-trust') as proxy:
                 client = http.client.HTTPConnection(*proxy.server_address, timeout=3)
                 try:
                     client.request('GET', '/api/session')
@@ -218,7 +206,7 @@ class FaultTests(unittest.TestCase):
                     client.close()
                 self.assertTrue(proxy.applied)
                 self.assertFalse(proxy.errors)
-            self.assertEqual(observed, [('GET', 'close', True), ('POST', 'close', False)])
+            self.assertEqual(observed, [('GET', 'close', False), ('POST', 'close', True)])
         finally:
             product.shutdown()
             product.server_close()

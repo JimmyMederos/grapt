@@ -6,7 +6,7 @@ import threading
 ASSERTIONS = (
     'generated_mcp_config_trusted', 'resume_packet_on_first_turn',
     'stateengine_tools_listed', 'stateengine_tool_callable',
-    'native_mail_subscribed', 'native_mail_subscription_stable', 'mail_wakes_idle_seat',
+    'mail_wakes_idle_seat',
     'seat_read_acknowledged', 'background_job_wakes_idle_seat',
 )
 

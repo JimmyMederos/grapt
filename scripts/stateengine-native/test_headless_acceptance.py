@@ -90,69 +90,6 @@ class AcceptanceDriver(unittest.TestCase):
             error.exception.close()
             self.assertEqual(owned.errors, ["request byte bound"])
 
-    def test_duplicate_completing_during_joined_drain_cannot_pass(self):
-        # Drive the complete assertion path, with an extra provider dispatch or
-        # MCP completion becoming visible only when stop has joined the product.
-        # The control proves this simulated journey otherwise satisfies the bar.
-        for late in (None, "model", "stateengine_msg_read", "stateengine_msg_send"):
-            with self.subTest(late=late), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                model = Model()
-                packet = {"input": [{"content": "SEAT_PACKET_TASK FULL_BODY_END msg_native_reply"}]}
-
-                class Peer:
-                    errors = []
-                    endpoint = "http://127.0.0.1:1"
-                    def __init__(self, *_args, **_kwargs): pass
-                    def __enter__(self): return self
-                    def __exit__(self, *_args): pass
-
-                class Mail:
-                    operations = []
-                    acks = ["msg_native_long", "quiet_fixture"]
-                    polls, fetches, closes, signals = 1, 1, 0, 0
-                    def dispatch(self, *_args): pass
-                    def count(self, name):
-                        return {"next_change": self.polls, "fetch_snapshot_page": self.fetches,
-                                "close": self.closes}[name]
-                    def signal(self):
-                        self.signals += 1
-                        self.polls += 1
-                        self.fetches += 1
-                        if self.signals == 1:
-                            model.bodies.extend([packet] * 3)
-
-                mail = Mail()
-
-                class Journey:
-                    mode = "mail"
-                    def __init__(self, *_args):
-                        self.root = root
-                        (root / "mcp-calls.txt").write_text("stateengine_msg_read\nstateengine_msg_send\n")
-                    def start(self, _index): pass
-                    def provision(self): return SimpleNamespace(returncode=0)
-                    def run(self, _name):
-                        model.bodies.append(packet)
-                        return SimpleNamespace(returncode=0)
-                    def history(self): return {"data": "ROW_A_MAIL_DONE"}
-                    def stop(self):
-                        mail.closes += 1
-                        if late == "model":
-                            model.bodies.append(packet)
-                        elif late:
-                            with (root / "mcp-calls.txt").open("a") as calls:
-                                calls.write(late + "\n")
-                    def cleanup(self): pass
-
-                with patch.object(driver, "Server", Peer), patch.object(driver, "Journey", Journey), \
-                     patch.object(driver, "Model", return_value=model), patch.object(driver, "Mail", return_value=mail):
-                    if late is None:
-                        self.assertTrue(driver.mail_case(SimpleNamespace())["passed"])
-                    else:
-                        with self.assertRaisesRegex(RuntimeError, "joined drain revealed duplicate"):
-                            driver.mail_case(SimpleNamespace())
-                        self.assertFalse((root / "result.json").exists())
-
 
 if __name__ == "__main__":
     unittest.main()

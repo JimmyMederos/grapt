@@ -1,7 +1,8 @@
 """Bounded, disposable model/mail peers for the headless seat acceptance driver.
 
 Only dummy capabilities are accepted. This is not a StateEngine implementation.
-The mail shapes follow the existing product native_mail HTTP fixtures.
+The mail peer serves the remote seat mail HTTP shapes; the product no longer
+connects to it, so it only answers fixtures that still start it.
 """
 import importlib.util
 import json

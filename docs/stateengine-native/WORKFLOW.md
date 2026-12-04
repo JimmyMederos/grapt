@@ -21,12 +21,12 @@ nor the private resume cursor.
 
 The StateEngine launcher issues the Session capability, and `grapt session
 provision` receives it on stdin and binds it privately to the prepared Session.
-New provisioning requires `remote-seat-mail-transport/v2`; retained bindings
-without a protocol selector use the v1 compatibility consumer. The configured
-`stateengine.native_mail_endpoint` names the loopback mail door; missing or
-invalid configuration refuses subscription. See [launching a StateEngine
+New provisioning requires `remote-seat-mail-transport/v2`. Seat mail wakes the
+Session through the StateEngine MailNotice IPC path; the product no longer
+reads mail over a loopback HTTP door, and an old `stateengine.native_mail_endpoint`
+key in a config is ignored. See [launching a StateEngine
 seat](../daily-driver/STATEENGINE-SEAT.md) for the current R client and launch
-contract. Codex courier scripts do not replace the native consumer.
+contract.
 
 ## Retained legacy workflow witness
 
@@ -62,7 +62,7 @@ before retiring its retained tmux pane; every run cleans up its owned services.
 
 A successful full walk proves the packaged native client workflow with
 disposable sources. It does not prove real StateEngine issuance, provider
-acceptance or native mail delivery. No live credentials, profile or paid model is used.
+acceptance or seat mail delivery. No live credentials, profile or paid model is used.
 
 ## Real Windows seat launch witness
 
@@ -109,9 +109,7 @@ Preparation uses StateEngine's exported `prepareSecodeMcpConfigPath` path-only
 API to start the private service with its future generated config path. This
 API creates no Session or config bytes; the one real `se seat launch` writes
 the config. The run therefore requires that API as well as the public CLI.
-The checkout must support the declared private `remote-seat-mail` organ, and
-both sides must support `stateengine.native_mail_endpoint`. Do not run an older
-consumer that hardcodes the shared mail port against a private engine.
+The checkout must support the declared private `remote-seat-mail` organ.
 
 The fixture model verifies the first packet and its exact-principal recorded
 acknowledgement, discovers the live MCP tool through the default CodeMode
@@ -120,21 +118,16 @@ sends a message. The seat reads and explicitly acknowledges it through MCP,
 starts `se job start --` for a short job
 that exits 3, and becomes idle again. A new automatic input must contain that
 job's exact ID, exit code and log path; polling output cannot satisfy it.
-Afterward, the product must keep its subscription open for two idle minutes,
-without a reconnect, drop, unavailable notice or process exit. The witness
-records the original product log lines when this fails. This checks idle
-subscription stability; it does not inject a failure before the provider starts
-or qualify repeat-wake behavior after that failure.
 
-`assertions.txt` and `assertions.json` give nine PASS/FAIL results and their
+`assertions.txt` and `assertions.json` give seven PASS/FAIL results and their
 exact lines in `observations.jsonl`. Missing observations fail. `result.json`
 also requires completion and successful cleanup of the owned seat, service and
 private engine. The execution deadline is 120–600 seconds; cleanup has a
 separate bounded timeouts. Retain this private directory for diagnosis;
 do not commit its generated configs, credentials or logs.
 
-Run the same current pair with `--fault config-trust`,
-`--fault mail-endpoint-missing` and `--fault job-project-missing`, using a fresh
+Run the same current pair with `--fault config-trust` and
+`--fault job-project-missing`, using a fresh
 scratch directory each time, then repeat `--fault none`. Each fault run must
 exit unsuccessfully and its `control.json` must report `detected: true`; the
 clean run must pass again. An unconfigured connection cannot satisfy the
@@ -142,9 +135,8 @@ blocked-source control.
 
 All runs use the same forwarding proxy to observe real Session creation. Before
 forwarding that first write, the trust control copies the generated config
-unchanged into a throwaway git repository and the endpoint control removes only
-`stateengine.native_mail_endpoint` from the actual generated config. This
-barrier prevents native mail from subscribing before a fault takes effect.
+unchanged into a throwaway git repository. This barrier makes each fault take
+effect before the Session exists.
 The job shell invokes the supplied Node and `bin/se.mjs` paths, with the
 supported explicit workspace, private-registry and CLI-project environment
 bindings. The job control removes only the owner-project variable

@@ -172,36 +172,6 @@
       "target": "remote_mailbox"
     },
     {
-      "id": "NMC18",
-      "path": "crates/grapt-runtime/src/mailbox/remote/presentation.rs",
-      "before": "if content.len().saturating_add(needed) > byte_room {",
-      "after": "if content.len().saturating_add(needed) > byte_room && false {",
-      "witness": "mailbox::remote::tests::notification_byte_overflow_remains_unconsumed_pending",
-      "law": "Overflow remains pending inside the per-Step byte budget",
-      "crate": "grapt-runtime",
-      "target": "lib"
-    },
-    {
-      "id": "NMC19",
-      "path": "crates/grapt-runtime/src/mailbox/remote/presentation.rs",
-      "before": "if references.len() == room {",
-      "after": "if references.len() > room {",
-      "witness": "mailbox::remote::tests::notification_batch_is_stable_unconsumed_and_bounded_with_overflow_pending",
-      "law": "A notification batch contains at most eight current admissions",
-      "crate": "grapt-runtime",
-      "target": "lib"
-    },
-    {
-      "id": "NMC20",
-      "path": "crates/grapt-runtime/src/mailbox/remote/presentation.rs",
-      "before": "if self.step != step {",
-      "after": "if self.step != step && false {",
-      "witness": "mailbox::remote::tests::notification_batch_is_stable_unconsumed_and_bounded_with_overflow_pending",
-      "law": "A sealed batch cannot be captured under another Step",
-      "crate": "grapt-runtime",
-      "target": "lib"
-    },
-    {
       "id": "NMC21",
       "path": "crates/grapt-product/src/dogfood/continuation/mail.rs",
       "before": "AND seq<?6",
