@@ -55,6 +55,8 @@ pub mod client;
 pub mod composer_commands;
 pub mod composer_history;
 pub mod cursor;
+/// A scripted contract double, for tests only: never in a product build.
+#[cfg(any(test, feature = "test-double"))]
 pub mod double;
 pub mod file_finder;
 pub mod input_ids;
@@ -83,6 +85,7 @@ pub use contract::{
     ContractError, DurableRef, EventEnvelope, EventMember, Method, Operation, DURABLE_VERSION,
 };
 pub use cursor::{Admission, DurableCursor, GapReason, StreamState};
+#[cfg(any(test, feature = "test-double"))]
 pub use double::{ContractDouble, Fault, PendingPermission};
 pub use http::{BasicCredential, HttpConnection, HttpError, StreamCancellation, WatchedSessions};
 pub use keymap::Key;

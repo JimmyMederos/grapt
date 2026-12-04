@@ -2019,6 +2019,7 @@ name = "grapt-client"
 version = "0.1.0"
 dependencies = [
  "grapt-api",
+ "grapt-client",
  "grapt-client-transport",
  "grapt-schema",
  "grapt-types",

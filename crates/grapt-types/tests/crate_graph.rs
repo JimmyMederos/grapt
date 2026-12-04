@@ -354,6 +354,82 @@ fn only_the_assembly_joins_clients_and_the_engine() -> Result<(), Box<dyn Error>
     Err(problems.join("\n").into())
 }
 
+/// Features that build test doubles into a crate: `(crate, feature)`. Only a
+/// dev-dependency may enable one, so no product build ever contains it.
+const TEST_ONLY_FEATURES: &[(&str, &str)] = &[("grapt-client", "test-double")];
+
+/// Every way a product build could enable a test-only feature: a normal or
+/// build dependency naming it, a feature forwarding it, or its own crate's
+/// default set.
+fn test_only_feature_leaks(metadata: &Value) -> Result<Vec<String>, String> {
+    let mut leaks = Vec::new();
+    for package in packages(metadata)? {
+        let name = text(&package["name"], "package name")?;
+        for (owner, feature) in TEST_ONLY_FEATURES {
+            let forwarded = [format!("{owner}/{feature}"), format!("{owner}?/{feature}")];
+            for dependency in package["dependencies"].as_array().into_iter().flatten() {
+                let dev = dependency["kind"].as_str() == Some("dev");
+                let named = text(&dependency["name"], "dependency name")? == *owner;
+                let enables = dependency["features"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|enabled| enabled.as_str() == Some(feature));
+                if named && enables && !dev {
+                    leaks.push(format!(
+                        "{name}: a product dependency enables {owner}/{feature}"
+                    ));
+                }
+            }
+            let features = package["features"].as_object().into_iter().flatten();
+            for (declared, enables) in features {
+                let enables = enables.as_array().into_iter().flatten();
+                let leaked = enables.filter_map(Value::as_str).any(|enabled| {
+                    forwarded.iter().any(|forward| forward == enabled)
+                        || (name == *owner && declared == "default" && enabled == *feature)
+                });
+                if leaked {
+                    leaks.push(format!(
+                        "{name}: feature {declared} enables {owner}/{feature}"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(leaks)
+}
+
+#[test]
+fn test_only_features_stay_out_of_product_builds() -> Result<(), Box<dyn Error>> {
+    let leaks = test_only_feature_leaks(&metadata(&workspace_root(), true)?)?;
+    if leaks.is_empty() {
+        return Ok(());
+    }
+    Err(leaks.join("\n").into())
+}
+
+#[test]
+fn a_product_edge_or_feature_enabling_a_test_double_fails_closed() -> Result<(), String> {
+    let dependency = |kind: Value| serde_json::json!({"name": "grapt-client", "kind": kind, "features": ["test-double"]});
+    let metadata = serde_json::json!({"packages": [
+        {"name": "dev-only", "dependencies": [dependency(Value::from("dev"))], "features": {}},
+        {"name": "product", "dependencies": [dependency(Value::Null)], "features": {}},
+        {"name": "forwarding", "dependencies": [],
+         "features": {"doubles": ["grapt-client/test-double"]}},
+        {"name": "grapt-client", "dependencies": [],
+         "features": {"default": ["test-double"], "test-double": []}},
+    ]});
+    assert_eq!(
+        test_only_feature_leaks(&metadata)?,
+        [
+            "product: a product dependency enables grapt-client/test-double",
+            "forwarding: feature doubles enables grapt-client/test-double",
+            "grapt-client: feature default enables grapt-client/test-double",
+        ]
+    );
+    Ok(())
+}
+
 #[test]
 fn every_member_inherits_the_workspace_lints() -> Result<(), Box<dyn Error>> {
     let metadata = metadata(&workspace_root(), true)?;
