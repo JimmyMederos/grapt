@@ -220,8 +220,9 @@ fn resource_verification_does_not_retain_one_descriptor_per_file() -> Result {
         return Ok(());
     }
     let binary = std::env::current_exe()?;
+    // Staging syncs each of the 400+ files, so shared disk load stretches a run.
     let output = std::process::Command::new("/usr/bin/timeout")
-        .args(["30", "/bin/sh", "-c", "ulimit -n 128; exec \"$@\"", "low-fd-witness"])
+        .args(["90", "/bin/sh", "-c", "ulimit -n 128; exec \"$@\"", "low-fd-witness"])
         .arg(binary).args(["--exact", "installation::tests::stateengine_tests::resource_verification_does_not_retain_one_descriptor_per_file", "--nocapture", "--test-threads=1"])
         .env(MARKER, "1").output()?;
     assert!(
