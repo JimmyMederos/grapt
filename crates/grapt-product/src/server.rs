@@ -10,17 +10,13 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Runs the server's command line and exits the process with the command's status.
 pub fn run() {
-    // A terminal's pseudoconsole root runs before anything else: it owns no
-    // product state and must exit with its shell's status unchanged.
-    #[cfg(windows)]
-    {
-        let shim: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-        if let Some(code) = dogfood::tool_entry::terminal_shim_main(&shim) {
-            std::process::exit(code);
-        }
+    // Helpers run before anything else: no runtime, guard or profile read.
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if let Some(code) = crate::helper::dispatch_helper(&raw) {
+        std::process::exit(code);
     }
-    let args: Vec<String> = match std::env::args_os()
-        .skip(1)
+    let args: Vec<String> = match raw
+        .into_iter()
         .map(std::ffi::OsString::into_string)
         .collect::<Result<_, _>>()
     {
@@ -29,21 +25,6 @@ pub fn run() {
             "command arguments must be valid Unicode; replace the non-Unicode argument and retry",
         )),
     };
-    if let Some(code) = compose::external_host::probe(&args) {
-        std::process::exit(code);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(result) = grapt_sandbox::Bwrap::inner_main(&args) {
-            if let Err(reason) = result {
-                eprintln!("{reason}");
-            }
-            std::process::exit(1);
-        }
-        if let Some(code) = dogfood::tool_entry::sandbox_helper_main(&args) {
-            std::process::exit(code);
-        }
-    }
     if let Some(code) = dispatch_profile_independent(&args) {
         std::process::exit(code);
     }
@@ -201,16 +182,6 @@ fn dispatch_command(command: Command) -> i32 {
             }
             Err(error) => refuse(&error),
         },
-        Command::CodeModeWorker => {
-            // Private pipes only: no service/config/credential startup occurs.
-            match grapt_codemode::run_worker(&mut io::stdin().lock(), &mut io::stdout().lock()) {
-                Ok(()) => 0,
-                Err(_) => {
-                    crate::server_log::error("CodeMode worker protocol failed");
-                    2
-                }
-            }
-        }
         Command::Version => {
             #[cfg(feature = "loopback-provider-testkit")]
             println!("{VERSION} (testkit/fixture: loopback-provider-testkit)");

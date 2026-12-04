@@ -1,5 +1,7 @@
 //! Bounded lossy output; the sole detached writer never holds product custody.
 use std::io::{self, Write};
+
+use crate::destination::Destination;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     mpsc::{sync_channel, SyncSender},
@@ -22,13 +24,20 @@ impl LossyOutput {
         Self { sender: None, lost }
     }
 
-    pub fn stderr(lost: Arc<AtomicU64>, loss_field: &'static str) -> Self {
-        // Duplicate the OS handle: a stopped reader cannot acquire and retain
-        // Rust's global stderr lock used by unrelated existing diagnostics.
-        match stderr_file().and_then(|file| Self::start(file, Arc::clone(&lost), loss_field)) {
-            Ok(output) => output,
-            Err(_) => Self { sender: None, lost },
-        }
+    /// Write to the process's log: its installed file, or else stderr.
+    /// Choosing stderr here fixes that destination for the whole process.
+    pub fn process_log(lost: Arc<AtomicU64>, loss_field: &'static str) -> Self {
+        let started = match crate::destination::chosen() {
+            Destination::File(records) => {
+                Self::start(records.clone(), Arc::clone(&lost), loss_field)
+            }
+            // Duplicate the OS handle: a stopped reader cannot acquire and
+            // retain Rust's global stderr lock used by unrelated diagnostics.
+            Destination::Stderr => {
+                stderr_file().and_then(|file| Self::start(file, Arc::clone(&lost), loss_field))
+            }
+        };
+        started.unwrap_or(Self { sender: None, lost })
     }
     pub fn start(
         mut sink: impl Write + Send + 'static,
@@ -53,7 +62,9 @@ impl LossyOutput {
                     }
                     let count = worker_loss.load(Ordering::Relaxed);
                     if count != reported {
-                        if writeln!(sink, "{loss_field}={count}").is_err() {
+                        // One buffer, so a shared sink keeps the notice whole.
+                        let notice = format!("{loss_field}={count}\n");
+                        if sink.write_all(notice.as_bytes()).is_err() {
                             increment(&worker_loss);
                         } else {
                             // A failed notice remains owed on the next

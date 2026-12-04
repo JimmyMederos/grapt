@@ -9,4 +9,5 @@ description = "Bounded best-effort diagnostics that cannot retain service or exe
 workspace = true
 
 [dev-dependencies]
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["sync", "rt", "macros", "time"] }

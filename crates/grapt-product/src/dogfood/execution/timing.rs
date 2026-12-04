@@ -49,7 +49,7 @@ impl TailObserver {
                 output: if ephemeral {
                     LossyOutput::disabled(Arc::clone(&lost))
                 } else {
-                    LossyOutput::stderr(Arc::clone(&lost), LOSS_FIELD)
+                    LossyOutput::process_log(Arc::clone(&lost), LOSS_FIELD)
                 },
                 lost,
             },

@@ -108,7 +108,7 @@ impl<H: SeatHost> Publisher<H> {
         match outcome {
             Ok(()) if self.degraded => {
                 self.degraded = false;
-                eprintln!("stateengine seat recovered");
+                crate::server_log::info("stateengine seat recovered");
             }
             Ok(()) => {}
             Err(reason) if !self.degraded => {
