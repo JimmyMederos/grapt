@@ -56,6 +56,7 @@ impl HttpConnection {
             bounds,
             startup_active_allowance,
             stream: None,
+            stream_cancelled: cancellation::CancelSignal::default(),
             watched: WatchedSessions::default(),
             reader: SseReader::new(bounds),
             expected_product: None,

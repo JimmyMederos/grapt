@@ -59,6 +59,7 @@
 use std::fmt;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::sync::Arc;
 use std::time::Duration;
 
 use thiserror::Error;
@@ -111,6 +112,13 @@ pub const STARTUP_ACTIVE_ALLOWANCE: Duration = Duration::from_secs(30);
 
 /// Initial connection allowance for the advisory event subscription.
 const STREAM_CONNECT_TIMEOUT: Duration = Duration::from_millis(50);
+
+/// The first and longest idle waits of a dedicated reader whose socket stays
+/// nonblocking. Arriving bytes reset the wait; cancellation ends any wait at
+/// once. Steady idle wakes at most 40 times per second, adding up to 25 ms to
+/// the first event after a quiet spell.
+const IDLE_WAIT_FIRST: Duration = Duration::from_millis(2);
+const IDLE_WAIT_MAX: Duration = Duration::from_millis(25);
 
 /// Why the real transport failed.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -259,6 +267,8 @@ pub struct HttpConnection {
     /// delivery advisory, so a client with no subscription is merely a client
     /// that will reconcile — which is the same path a dropped socket takes.
     stream: Option<TcpStream>,
+    /// Raised when a [`StreamCancellation`] for the open stream is dropped.
+    stream_cancelled: cancellation::CancelSignal,
     /// The Session this window is watching, named on every event subscription.
     ///
     /// The service decides "the last window is gone" from what its registry
@@ -307,20 +317,36 @@ impl HttpConnection {
         let Some(stream) = self.stream.as_ref() else {
             return Ok(FramePoll::Closed);
         };
+        // Winsock does not wake a `recv` already blocked when another handle
+        // shuts the socket down, and a timed-out blocking receive leaves its
+        // socket indeterminate. So Windows keeps the socket nonblocking and
+        // waits on the cancel signal between reads; a POSIX shutdown wakes a
+        // blocked read directly, so there the read itself waits.
+        #[cfg(windows)]
+        let mode = stream.set_nonblocking(true);
         // resubscribe and incremental recovery both install nonblocking
         // sockets. Clearing their timeout alone cannot make a read wait.
-        if stream
+        #[cfg(not(windows))]
+        let mode = stream
             .set_nonblocking(false)
-            .and_then(|()| stream.set_read_timeout(None))
-            .is_err()
-        {
+            .and_then(|()| stream.set_read_timeout(None));
+        if mode.is_err() {
             self.closed()?;
             return Err(TransportError::NotConnected);
         }
+        let mut idle_wait = IDLE_WAIT_FIRST;
         let result = loop {
-            match self.poll_frame() {
-                Ok(FramePoll::Idle) => continue,
-                result => break result,
+            if self.stream_cancelled.is_cancelled() {
+                break self.closed();
+            }
+            match self.read_stream() {
+                Ok(connection::StreamRead::Ready(frame)) => break Ok(frame),
+                Ok(connection::StreamRead::Partial) => idle_wait = IDLE_WAIT_FIRST,
+                Ok(connection::StreamRead::Quiet) => {
+                    self.stream_cancelled.wait(idle_wait);
+                    idle_wait = (idle_wait * 2).min(IDLE_WAIT_MAX);
+                }
+                Err(error) => break Err(error),
             }
         };
         if self
@@ -364,6 +390,13 @@ impl HttpConnection {
     /// product this local terminal actually attached to.
     pub fn pin_product(&mut self, health: grapt_api::ProductHealth) {
         self.expected_product = Some(health);
+    }
+
+    /// Make `stream` the open subscription, cancellable only by handles
+    /// taken from now on.
+    fn install_stream(&mut self, stream: TcpStream) {
+        self.stream = Some(stream);
+        self.stream_cancelled = cancellation::CancelSignal::default();
     }
 
     fn closed(&mut self) -> Result<FramePoll, TransportError> {
