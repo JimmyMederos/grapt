@@ -3,6 +3,38 @@ use super::*;
 
 mod endpoint_fields;
 
+/// A profile's `model-catalog.json`; an absent catalog is `None`.
+fn public_catalog(root: &Path) -> Result<Option<Value>, String> {
+    match std::fs::symlink_metadata(root.join("model-catalog.json")) {
+        Ok(metadata) if metadata.is_file() => read(root, "model-catalog.json").map(Some),
+        Ok(_) => Err("model-catalog.json is not a regular file".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("model-catalog.json is unreadable: {error}")),
+    }
+}
+
+/// One model's record in a profile's `model-catalog.json`, read as the
+/// provider-listing inventory reads it: an absent catalog or model has no record.
+pub fn catalog_model(root: &Path, provider: &str, model: &str) -> Result<Option<Value>, String> {
+    let Some(mut catalog) = public_catalog(root)? else {
+        return Ok(None);
+    };
+    let pointer = format!(
+        "/{}/models/{}",
+        provider.replace('~', "~0").replace('/', "~1"),
+        model.replace('~', "~0").replace('/', "~1")
+    );
+    let Some(record) = catalog.pointer_mut(&pointer).map(Value::take) else {
+        return Ok(None);
+    };
+    if record.get("id").and_then(Value::as_str) != Some(model) {
+        return Err(format!(
+            "model catalog identity for {provider}/{model} disagrees with its listing key"
+        ));
+    }
+    Ok(Some(record))
+}
+
 impl ModelInventory {
     /// A generic OpenAI-compatible account needs no composed public catalog.
     /// Its bounded discovery snapshot still defines its own available models.
@@ -14,12 +46,7 @@ impl ModelInventory {
         window: Option<u64>,
     ) -> Result<Self, String> {
         check_account_count(accounts.len())?;
-        let mut public = match std::fs::symlink_metadata(root.join("model-catalog.json")) {
-            Ok(metadata) if metadata.is_file() => read(root, "model-catalog.json")?,
-            Ok(_) => return Err("model-catalog.json is not a regular file".into()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
-            Err(error) => return Err(format!("model-catalog.json is unreadable: {error}")),
-        };
+        let mut public = public_catalog(root)?.unwrap_or_else(|| serde_json::json!({}));
         let providers = public
             .as_object_mut()
             .ok_or("model catalog must be an object")?;

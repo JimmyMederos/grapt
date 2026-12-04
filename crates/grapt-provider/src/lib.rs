@@ -85,6 +85,7 @@ mod error_mask;
 pub use error_mask::{MaskedErrorText, ERROR_TEXT_BYTES};
 pub mod fragment;
 mod gemini;
+pub use gemini::gemini_accepts_thinking_level;
 mod image_input;
 mod watsonx;
 pub use image_input::{
