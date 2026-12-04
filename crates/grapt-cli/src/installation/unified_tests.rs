@@ -77,6 +77,7 @@ async fn unified_aliases_are_verified_copies_of_grapt_and_a_tampered_one_refuses
     for aliases in [
         Value::Null,
         json!({"secode":"grapt", "secode-server":"grapt-server"}),
+        json!({"grapt-server":"grapt", "secode-server":"grapt"}),
         json!({"grapt-server":"grapt-migrate", "secode-server":"grapt", "secode":"grapt"}),
     ] {
         let root = Scratch::new()?;
@@ -130,6 +131,16 @@ fn a_unified_alias_starts_the_active_build_under_its_own_name() -> Result {
         start::redirect(Inventory::Unified, &bin, &retained.join("secode")),
         Some(bin.join("grapt"))
     );
+    // After a revert, a retained unified server alias starts the active server.
+    for (inventory, server) in [
+        (Inventory::Current, "grapt-server"),
+        (Inventory::Legacy, "secode-server"),
+    ] {
+        assert_eq!(
+            start::redirect(inventory, &bin, &retained.join(server)),
+            Some(bin.join(server))
+        );
+    }
     Ok(())
 }
 

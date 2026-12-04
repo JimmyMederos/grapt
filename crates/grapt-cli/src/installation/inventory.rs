@@ -156,6 +156,14 @@ impl Inventory {
     }
 }
 
+/// Whether `name` starts a server under any inventory. The unified server
+/// aliases reuse the four-binary and pre-rename server names.
+pub(super) fn is_server_name(name: &str) -> bool {
+    [Inventory::Current, Inventory::Legacy]
+        .iter()
+        .any(|inventory| same_file_name(inventory.server(), name))
+}
+
 #[cfg(windows)]
 fn same_file_name(left: &str, right: &str) -> bool {
     left.eq_ignore_ascii_case(right)
