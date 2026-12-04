@@ -40,6 +40,33 @@ fn base_origin(raw: &str) -> Result<String, VaultError> {
     origin(raw)
 }
 
+/// An entered `http://localhost` base names this machine (RFC 6761). Give
+/// the IPv4 loopback literal in its place, so the stored destination never
+/// depends on name resolution; any other input comes back unchanged for
+/// [`ApiDestination::parse`] to judge.
+pub fn localhost_as_loopback(raw: &str) -> String {
+    let Ok(mut url) = reqwest::Url::parse(raw) else {
+        return raw.to_owned();
+    };
+    let named = url
+        .host_str()
+        .is_some_and(|host| matches!(host, "localhost" | "localhost."));
+    if url.scheme() != "http"
+        || !named
+        || url
+            .set_ip_host(std::net::Ipv4Addr::LOCALHOST.into())
+            .is_err()
+    {
+        return raw.to_owned();
+    }
+    let mut literal = String::from(url);
+    // The parser adds a root path the user did not type; keep the base as entered.
+    if !raw.ends_with('/') && literal.ends_with('/') {
+        literal.pop();
+    }
+    literal
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiDestination(String);
 impl ApiDestination {
@@ -109,5 +136,35 @@ impl DestinationBinding {
     }
     pub(super) fn has_refresh(&self) -> bool {
         self.refresh.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{localhost_as_loopback, ApiDestination};
+
+    #[test]
+    fn localhost_becomes_the_loopback_literal_and_nothing_else_is_admitted() {
+        for (entered, literal) in [
+            ("http://localhost:11434/v1", "http://127.0.0.1:11434/v1"),
+            ("http://LocalHost:1234/v1/", "http://127.0.0.1:1234/v1/"),
+            ("http://localhost.:8080", "http://127.0.0.1:8080"),
+        ] {
+            assert_eq!(localhost_as_loopback(entered), literal);
+            assert!(ApiDestination::parse(&localhost_as_loopback(entered)).is_ok());
+        }
+        for remote in [
+            "http://localhost.example.com/v1",
+            "http://example.com/v1",
+            "http://localhost@example.com/v1",
+            "http://mylocalhost/v1",
+        ] {
+            assert_eq!(localhost_as_loopback(remote), remote);
+            assert!(ApiDestination::parse(&localhost_as_loopback(remote)).is_err());
+        }
+        assert_eq!(
+            localhost_as_loopback("https://localhost/v1"),
+            "https://localhost/v1"
+        );
     }
 }

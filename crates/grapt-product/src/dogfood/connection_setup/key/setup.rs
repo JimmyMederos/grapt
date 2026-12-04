@@ -24,7 +24,7 @@ impl ModelSetup {
                 Self {
                     permits_empty_key: provider.permits_empty_local_key()
                         && custom.endpoint.as_str().starts_with("http://"),
-                    endpoint: custom.endpoint.into_string(),
+                    endpoint: grapt_login::vault::localhost_as_loopback(custom.endpoint.as_str()),
                     model: custom.model.into_present(),
                     context_window: custom.context_window.into_present(),
                 }
@@ -70,8 +70,9 @@ impl ModelSetup {
                 "enter a model ID and a context window between 512 and 16777216 tokens",
             ));
         }
-        grapt_login::vault::ApiDestination::parse(&setup.endpoint)
-            .map_err(|_| invalid("use an HTTPS endpoint or a literal loopback HTTP address"))?;
+        grapt_login::vault::ApiDestination::parse(&setup.endpoint).map_err(|_| {
+            invalid("use an HTTPS endpoint, or HTTP on this machine (localhost or 127.0.0.1)")
+        })?;
         Ok(Some(setup))
     }
 }
