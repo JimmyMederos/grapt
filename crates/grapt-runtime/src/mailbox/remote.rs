@@ -8,8 +8,7 @@ mod presentation;
 mod progress;
 mod snapshot;
 pub use presentation::{
-    render_notification, MailNotificationScan, NativeMailBatch, NotificationRead,
-    PendingNotificationScan,
+    MailNotificationScan, NativeMailBatch, NotificationRead, PendingNotificationScan,
 };
 
 use grapt_inbox::InboxGateway;

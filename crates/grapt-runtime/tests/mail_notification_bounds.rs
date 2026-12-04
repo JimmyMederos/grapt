@@ -1,13 +1,11 @@
 //! An admitted kind must still fit the notification consumer's bounded projection.
-use grapt_mail_transport::{
+use grapt_runtime::mailbox::presentation::{render_notification, MAX_MAIL_NOTIFICATION_BYTES};
+use grapt_store::{EventStore, RemoteMailboxInput, RemoteMailboxRecord, RemoteMailboxScope};
+use grapt_types::remote_mail::{
     ExclusiveSourceCursor, MailAttention, ProjectPair, RemoteMailboxMessageId,
     SourceArchiveDisposition, SourceBindingId, SourcePrincipalId, SourceProjectId, SourceTimestamp,
     TargetProjectId,
 };
-use grapt_runtime::mailbox::{
-    presentation::MAX_MAIL_NOTIFICATION_BYTES, remote::render_notification,
-};
-use grapt_store::{EventStore, RemoteMailboxInput, RemoteMailboxRecord, RemoteMailboxScope};
 use grapt_types::{MailboxBody, ProtocolVersion, SeatMessageKind, SeatRecipientId};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;

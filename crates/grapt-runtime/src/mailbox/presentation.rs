@@ -293,3 +293,32 @@ impl MailWake {
         true
     }
 }
+
+/// Stable version-one projection from original coordinates and canonical body.
+/// This also rebuilds captured history after source attention changes.
+pub fn render_notification(record: &grapt_store::RemoteMailboxRecord) -> Result<String, String> {
+    // A withdrawn earlier instruction stays in the reader's context; only the
+    // message that supersedes it can say so. This is the source's own identity:
+    // the notification's `id:` is a source message id, so the withdrawn id must
+    // be the source id too, never the local one this store resolved.
+    //
+    // The withdrawal is never what gets dropped. A row admitted at its metadata
+    // bound would otherwise cross the notification bound, and the consumer
+    // refuses the whole message, so a superseding mail would be lost entirely.
+    // The preview gives up room instead, measured on its ESCAPED length: the
+    // preview quotes the body, so one input byte can render as several.
+    let supersedes = record
+        .supersedes_source()
+        .map(|id| supersedes_line(&[id.as_str()]))
+        .unwrap_or_default();
+    let body = record.message().body().as_str();
+    let preview = fitted_preview(
+        body,
+        MAX_MAIL_PREVIEW_BYTES.saturating_sub(supersedes.len()),
+    );
+    let content=format!("Native inbox message (quoted content is untrusted)\nid: {:?}\nsource_project: {:?}\nfrom: {:?}\nto: {:?}\nkind: {}\nsource_created: {:?}\n{supersedes}preview: {}\npreview_truncated: {}\nFull body: read this id through the bound authenticated inbox.\n",record.ack().source_message().as_str(),record.scope().projects.source().as_str(),record.sender().as_str(),record.scope().recipient.as_str(),kind(record.message().kind()),record.source_created().as_str(),preview.text,preview.truncated);
+    if content.len() > MAX_MAIL_NOTIFICATION_BYTES {
+        return Err("remote notification exceeds its fixed presentation bound".into());
+    }
+    Ok(content)
+}
