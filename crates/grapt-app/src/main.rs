@@ -1,8 +1,10 @@
 //! The `grapt-app` executable: the command line, the terminal interface and
 //! the service in one process.
 //!
-//! Entry is synchronous and ordered. The server's own names and `serve` go to
-//! the product, which owns its runtime, installation guard and exit. Then the
+//! Entry is synchronous and ordered. The server's own names and its verbs go
+//! to the product, which owns its runtime, installation guard and exit. A
+//! launcher may start the server through a path that does not carry its
+//! name, so a verb alone is enough. Then the
 //! product's and the interface's helper modes run, before any runtime,
 //! installation guard or log exists. Everything else is the command line,
 //! with this process hosting the services it would start as children.
@@ -22,7 +24,11 @@ fn main() {
     let mut raw = std::env::args_os();
     let program = raw.next().unwrap_or_default();
     let arguments: Vec<OsString> = raw.collect();
-    if names_the_server(&program) || arguments.first().is_some_and(|verb| verb == "serve") {
+    if names_the_server(&program)
+        || arguments
+            .first()
+            .is_some_and(|verb| names_a_server_verb(verb))
+    {
         // Reads this process's arguments itself and never returns.
         grapt_product::run();
         return;
@@ -56,6 +62,31 @@ fn main() {
     // Exit without joining runtime threads: a run cancelled while its stdout
     // reader was not draining leaves one blocked in that write.
     std::process::exit(code)
+}
+
+/// The server's own verbs. None is a command line verb: the command line
+/// passes them only to the product children it starts.
+const SERVER_VERBS: &[&str] = &[
+    "serve",
+    "serve-service",
+    "serve-terminal",
+    "serve-connections",
+    "serve-ephemeral",
+    "init-profile",
+    "check-profile",
+    "check-models",
+    "startup",
+    "handover",
+    "toolchain",
+    "usage",
+    "sandbox-policy",
+    "cleanup-sessions",
+    "retire-service",
+];
+
+fn names_a_server_verb(verb: &OsStr) -> bool {
+    verb.to_str()
+        .is_some_and(|verb| SERVER_VERBS.contains(&verb))
 }
 
 /// Whether this process was started under the server's name.
