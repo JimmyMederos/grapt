@@ -62,22 +62,6 @@
       "fn serve_cycles :: clippy::cognitive_complexity": 1,
       "fn serve_cycles :: clippy::too_many_lines": 1
     },
-    "crates/grapt-product/src/dogfood/stateengine_resume.rs": {
-      "impl ResumeContext::fn refresh_inner :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/stateengine_resume/packet_transport_tests.rs": {
-      "fn packet_resume_requires_ack_and_reuses_verified_bytes_after_compaction :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/stateengine_resume/reconnect_tests.rs": {
-      "fn peer :: clippy::cognitive_complexity": 1,
-      "fn peer :: clippy::too_many_lines": 1
-    },
-    "crates/grapt-product/src/dogfood/stateengine_resume/transport_tests.rs": {
-      "fn exercise :: clippy::cognitive_complexity": 1,
-      "fn exercise :: clippy::too_many_lines": 1,
-      "fn server :: clippy::cognitive_complexity": 1,
-      "fn server :: clippy::too_many_lines": 1
-    },
     "crates/grapt-product/tests/support/native_mail_peer.rs": {
       "fn serve_controlled :: clippy::cognitive_complexity": 1,
       "fn serve_controlled :: clippy::too_many_lines": 1
