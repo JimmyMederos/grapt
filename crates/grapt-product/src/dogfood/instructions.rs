@@ -332,7 +332,9 @@ pub(in crate::dogfood) fn snapshot<S: ExposedStore>(
 /// Name each journal row the instruction fold left out; the turn goes on.
 pub(in crate::dogfood) fn warn_skipped(skipped: &[grapt_instruction::SkippedInstructionEvent]) {
     for row in skipped {
-        eprintln!("instruction warning reason=undecodable-journal-row detail={row}");
+        crate::server_log::warn(format!(
+            "instruction warning reason=undecodable-journal-row detail={row}"
+        ));
     }
 }
 

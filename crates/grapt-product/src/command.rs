@@ -14,7 +14,6 @@ pub(crate) enum Command {
         service_root: PathBuf,
         source: PathBuf,
     },
-    CodeModeWorker,
     Version,
     Startup {
         service_root: PathBuf,
@@ -100,9 +99,6 @@ pub(crate) fn parse(args: &[String]) -> Result<Command, String> {
         return Err(grapt_platform::ConfigPublicationError::LocalModeRemoved.to_string());
     }
 
-    if args == [grapt_codemode::WORKER_ARGUMENT] {
-        return Ok(Command::CodeModeWorker);
-    }
     if args == ["--version"] {
         return Ok(Command::Version);
     }

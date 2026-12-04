@@ -1,10 +1,12 @@
-//! Structured UTC timestamp and severity formatting for `grapt-server` stderr (`server.log`).
+//! Structured UTC timestamp and severity formatting for `grapt-server`'s
+//! log (`server.log`), written to stderr unless a log file is installed.
 //!
 //! Wall-clock time comes from `grapt_store::SystemClock` so no ambient clock
 //! call leaks outside the named clock adapter.
 
 use std::fmt::Display;
-use std::io::{self, Write};
+use std::fs::File;
+use std::io;
 
 use grapt_store::SystemClock;
 use grapt_types::ClockAuthority;
@@ -27,8 +29,16 @@ pub(crate) fn error(message: impl Display) {
 
 fn emit(level: &str, message: impl Display) {
     let unix_ms = SystemClock.now().as_millis();
-    let line = format_line(unix_ms, level, message);
-    let _result = writeln!(io::stderr(), "{line}");
+    let record = format!("{}\n", format_line(unix_ms, level, message));
+    let _result = grapt_diagnostics::write_record(record.as_bytes());
+}
+
+/// Send this process's server log and diagnostics to `file` instead of
+/// stderr, as a host sharing its terminal with an interface must. Refused,
+/// with nothing changed, once any record is written or a process log writer
+/// is opened.
+pub fn install_log_file(file: File) -> io::Result<()> {
+    grapt_diagnostics::install_file(file)
 }
 
 /// Format a single structured `server.log` line with RFC 3339 UTC millisecond timestamp and level.

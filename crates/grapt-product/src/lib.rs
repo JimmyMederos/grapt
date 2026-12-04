@@ -31,6 +31,7 @@ mod dogfood_application_port;
 mod dogfood_composition;
 mod fixture_seam;
 mod handover;
+mod helper;
 mod input;
 mod installation;
 mod product_refusal;
@@ -44,4 +45,6 @@ mod server_log;
 mod startup;
 mod tools_local;
 
+pub use helper::dispatch_helper;
 pub use server::run;
+pub use server_log::install_log_file;

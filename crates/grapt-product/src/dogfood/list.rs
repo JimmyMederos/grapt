@@ -302,11 +302,11 @@ pub(crate) fn response(
         }
     };
     if !degraded.is_empty() {
-        eprintln!(
+        crate::server_log::warn(format!(
             "session list warning reason=degraded-rows count={} detail={}",
             degraded.len(),
             degraded.join("; ")
-        );
+        ));
     }
     // Every row to the end of the list was unreadable: an empty page would
     // pass for a store with no Sessions, so the list is unavailable instead.

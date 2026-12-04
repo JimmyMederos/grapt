@@ -407,7 +407,9 @@ fn observe(hub: &DogfoodEventHub, stop: &Stop, desired: &Desired, commands: &Syn
 }
 
 fn warn(reason: &str, detail: &str) {
-    eprintln!("stateengine seat warning reason={reason} detail={detail}");
+    crate::server_log::warn(format!(
+        "stateengine seat warning reason={reason} detail={detail}"
+    ));
 }
 
 #[cfg(test)]
