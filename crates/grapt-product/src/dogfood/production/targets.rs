@@ -40,6 +40,8 @@ fn effort_policy(
             | ProtocolFamily::VertexAnthropic
             | ProtocolFamily::ChatGptCodex
             | ProtocolFamily::WatsonxChat
+            | ProtocolFamily::GoogleGemini
+            | ProtocolFamily::VertexGemini
     ) && row
         .variants()
         .iter()

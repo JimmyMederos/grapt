@@ -25,9 +25,11 @@ pub(crate) fn stream_url(base: &str, model: &str) -> Result<String, &'static str
 }
 
 pub(crate) fn body(request: &GoogleGeminiRequest) -> Result<Value, &'static str> {
-    if request.model.variant().is_some() {
-        return Err("Gemini generation variants are not configured");
-    }
+    let thinking = request
+        .model
+        .variant()
+        .map(|variant| thinking_level(variant.as_str()))
+        .transpose()?;
     let (mut contents, system) = input::project(&request.messages, request.model.model().as_str())?;
     let mut body = json!({"contents":contents});
     if !system.is_empty() {
@@ -39,7 +41,10 @@ pub(crate) fn body(request: &GoogleGeminiRequest) -> Result<Value, &'static str>
         }
     }
     if let Some(bound) = request.max_tokens {
-        body["generationConfig"] = json!({"maxOutputTokens":bound.value()});
+        body["generationConfig"]["maxOutputTokens"] = json!(bound.value());
+    }
+    if let Some(level) = thinking {
+        body["generationConfig"]["thinkingConfig"] = json!({"thinkingLevel":level});
     }
     if !request.tools.is_empty() {
         let mut names = std::collections::BTreeSet::new();
@@ -75,6 +80,16 @@ pub(crate) fn body(request: &GoogleGeminiRequest) -> Result<Value, &'static str>
         body["toolConfig"] = json!({"functionCallingConfig":config});
     }
     Ok(body)
+}
+
+/// The `thinkingLevel` a selected reasoning variant sends.
+fn thinking_level(variant: &str) -> Result<&'static str, &'static str> {
+    match variant {
+        "low" => Ok("LOW"),
+        "medium" => Ok("MEDIUM"),
+        "high" => Ok("HIGH"),
+        _ => Err("choose low, medium or high thinking for Gemini"),
+    }
 }
 
 /// Native function names are bounded; durable tool names remain unchanged.

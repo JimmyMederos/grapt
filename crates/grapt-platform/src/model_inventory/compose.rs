@@ -3,12 +3,15 @@ use super::*;
 
 impl ModelInventory {
     pub(super) fn compose_with_aliases(
-        public: Value,
+        mut public: Value,
         mut accounts: Vec<(ProviderId, Value, Metadata, DiscoveryShape)>,
         window: Option<u64>,
         aliases: &BTreeMap<ProviderId, CatalogAlias>,
     ) -> Result<Self, String> {
         check_account_count(accounts.len())?;
+        // A profile's catalog is written once; newer public records still
+        // describe models its providers have started listing since.
+        grapt_connections::catalog::merge_supplement(&mut public)?;
         use grapt_types::ClockAuthority;
         let now = grapt_store::SystemClock.now().as_millis();
         for (provider, listing, metadata, shape) in &mut accounts {

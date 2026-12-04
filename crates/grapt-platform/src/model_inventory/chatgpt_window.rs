@@ -8,7 +8,9 @@ fn bundled(model: &str) -> Option<(u64, u64)> {
         "gpt-6.1-terra" => (500_000, 872_000),
         "gpt-daybreak-red-latest" => (372_000, 372_000),
         "gpt-5.5" => (272_000, 272_000),
-        "gpt-6-astra"
+        "gpt-6.2-sol"
+        | "gpt-6.2-astra"
+        | "gpt-6-astra"
         | "gpt-6.1-sol"
         | "gpt-6-sol"
         | "gpt-6-luna"
