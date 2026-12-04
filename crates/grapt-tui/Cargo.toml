@@ -50,4 +50,6 @@ syntect = { workspace = true, features = ["dump-create", "default-themes", "pars
 two-face = { workspace = true, features = ["syntect-onig"] }
 
 [dev-dependencies]
+# Unit tests drive the contract double; the product build never has it.
+grapt-client = { path = "../grapt-client", features = ["test-double"] }
 two-face = { workspace = true, features = ["syntect-onig"] }
