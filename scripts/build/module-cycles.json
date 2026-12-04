@@ -15,6 +15,7 @@
   "grapt-cli[all-features]",
   "grapt-client",
   "grapt-client-transport",
+  "grapt-client[all-features]",
   "grapt-codemode",
   "grapt-config",
   "grapt-connections",
