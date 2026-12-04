@@ -339,7 +339,9 @@ async fn an_awaited_refusal_keeps_its_status_whatever_its_body_does() {
     let allowance = Duration::from_millis(300);
     // Refused at the error bound, long before the success bound or the
     // allowance: an endless body past it is never buffered.
-    let oversized = host.send(local("/oversized"), bounds, Duration::from_secs(5)).await;
+    let oversized = host
+        .send(local("/oversized"), bounds, Duration::from_secs(5))
+        .await;
     assert_eq!(
         oversized,
         Err(grapt_api::LocalError::TooLarge {
