@@ -34,7 +34,7 @@ const NODE: &str = "plugin-runtime/node";
 const NODE: &str = "plugin-runtime/node.exe";
 
 /// The single known inventory this manifest declares in `binaries`,
-/// `entry_points` and `signing` alike. Retained packages of either spelling
+/// `entry_points` and `signing` alike. Retained packages of every inventory
 /// remain verifiable for upgrade, revert and prune; a mix is refused.
 fn binary_inventory(manifest: &Manifest) -> Result<Inventory, String> {
     inventory::complete(

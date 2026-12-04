@@ -2,6 +2,8 @@
 
 #[path = "rename_tests.rs"]
 mod rename_tests;
+#[path = "unified_tests.rs"]
+mod unified_tests;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

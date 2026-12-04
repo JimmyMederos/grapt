@@ -112,14 +112,18 @@ The migration campaign explicitly made no claim on `grapt-tui`; that one is
 required because the preceding campaign accepted it as the product's client.
 
 **Inventories across the rename.** The schema id stays
-`secode.release.package.v1`, so a verifier recognises exactly two complete
-inventories: the five `grapt*` binaries, or the five pre-rename `secode*` <!-- grapt-rename: keep -->
+`secode.release.package.v1`, so a verifier recognises exactly three complete
+inventories: the four `grapt*` binaries, the unified `grapt` and `grapt-migrate`,
+or the five pre-rename `secode*` <!-- grapt-rename: keep -->
 binaries (with the retired `secode-tui-r` in place of `secode-tui` where a <!-- grapt-rename: keep -->
 pre-rename package carried it). `binaries`, `entry_points` and `signing` must
 all name the same one; a mix is refused. A current package may also carry
 `compat_aliases` (exactly `secode` -> `grapt` and `secode-server` -> <!-- grapt-rename: keep -->
-`grapt-server`, `.exe` on Windows) and its `compat_aliases_removal` note. They
-are installation copies of signed binaries, not entry points. Upgrade across the
+`grapt-server`, `.exe` on Windows) and its `compat_aliases_removal` note. A
+unified package must carry exactly `grapt-server`, `secode-server` and `secode` <!-- grapt-rename: keep -->
+-> `grapt`: its server exists only as those copies, and `grapt` serves when
+started under a server name. Aliases are installation copies of signed
+binaries, not entry points. Upgrade across the
 rename with the new package's own binary.
 
 ### 5. Per-target signing state

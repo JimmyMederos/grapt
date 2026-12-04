@@ -1,7 +1,7 @@
 //! Active-version selection while shared exclusion is held.
 
 use grapt_service::installation::{prefix_of_binary, PrefixGuard};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::{inventory, io, transition};
 
@@ -25,16 +25,31 @@ pub fn prepare() -> Result<Start, String> {
     // The active version's own inventory names its CLI, so a retained
     // pre-rename version stays startable after a revert.
     let bin = prefix.join("versions").join(current).join("bin");
-    let cli = inventory::installed(&bin)?.cli();
-    let active = bin.join(cli);
-    io::regular(&active)?;
-    // A compatibility alias is a verified copy of the active CLI in the same
-    // version. Running it is running the active build: no second process, so
-    // arguments, streams, exit status and signals stay its own.
-    let alias = inventory::alias_of(cli).map(|alias| bin.join(alias));
-    let redirect = (binary != active && alias.as_ref() != Some(&binary)).then_some(active);
+    let inventory = inventory::installed(&bin)?;
+    io::regular(&bin.join(inventory.cli()))?;
     Ok(Start {
         guard: Some(guard),
-        redirect,
+        redirect: redirect(inventory, &bin, &binary),
     })
+}
+
+/// The active build to run in place of `binary`, or `None` when `binary` is
+/// already it. A compatibility alias is a verified copy of the active CLI,
+/// so running it is running the active build: no second process. An alias
+/// keeps the name it was started under, from the active version when that
+/// version has it, because a unified build serves under a server name.
+pub(super) fn redirect(
+    inventory: inventory::Inventory,
+    bin: &Path,
+    binary: &Path,
+) -> Option<PathBuf> {
+    let cli = inventory.cli();
+    let alias = binary
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| inventory.alias_of(name, cli))
+        .map(|alias| bin.join(alias))
+        .filter(|alias| alias.is_file());
+    let target = alias.unwrap_or_else(|| bin.join(cli));
+    (binary != target).then_some(target)
 }

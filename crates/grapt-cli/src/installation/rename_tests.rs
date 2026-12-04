@@ -5,10 +5,10 @@ use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-const TEMPLATE_ID: &str = "1111111111111111111111111111111111111111";
+pub(super) const TEMPLATE_ID: &str = "1111111111111111111111111111111111111111";
 const BINARY: &[u8] = include_bytes!("rename_fixtures/binary.sh");
 
-fn fixture(root: &Path, identity: &str, legacy: bool) -> Result<PathBuf> {
+pub(super) fn fixture(root: &Path, identity: &str, legacy: bool) -> Result<PathBuf> {
     let (manifest, receipt) = if legacy {
         (
             include_str!("rename_fixtures/secode-manifest.json"),
