@@ -142,7 +142,7 @@ fn sendable(provider: &str, id: &str, effort: &str) -> bool {
         ),
         "anthropic" => matches!(effort, "low" | "medium" | "high" | "xhigh" | "max"),
         "google" | "google-vertex" if id.starts_with("gemini-") => {
-            matches!(effort, "minimal" | "low" | "medium" | "high" | "xhigh")
+            grapt_provider::gemini_accepts_thinking_level(id, effort)
         }
         _ => false,
     }

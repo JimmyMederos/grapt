@@ -85,6 +85,11 @@ pub(crate) fn body(request: &GoogleGeminiRequest) -> Result<Value, &'static str>
     Ok(body)
 }
 
+/// Whether a Gemini model accepts a reasoning variant as its `thinkingLevel`.
+pub fn gemini_accepts_thinking_level(model: &str, variant: &str) -> bool {
+    thinking_level(model, variant).is_ok()
+}
+
 /// The `thinkingLevel` a selected reasoning variant sends. The catalog decides
 /// which levels a model offers; this refuses only what Google documents as
 /// rejected: `MINIMAL` on Gemini 4, and `XHIGH` on Gemini 3 and on Gemini 4

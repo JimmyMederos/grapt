@@ -457,10 +457,9 @@ impl KeyProvider {
                 .as_array_mut()
                 .ok_or("provider model list is invalid")?
                 .retain(|row| {
-                    row["id"]
-                        .as_str()
-                        .is_some_and(|id| self.messages_model(id) == messages)
-                        && capable(models, row)
+                    row["id"].as_str().is_some_and(|id| {
+                        self.id == "custom" || self.messages_model(id) == messages
+                    }) && capable(models, row)
                 });
             return serde_json::to_vec(&listing)
                 .map_err(|_| "provider model list cannot be encoded".into());

@@ -27,25 +27,6 @@ pub fn offered_variants(
     reasoning::offered(provider, model, row, catalog)
 }
 
-/// One model's record in a profile's `model-catalog.json`, read as the
-/// provider-listing inventory reads it: an absent catalog has no records.
-pub fn catalog_model(root: &Path, provider: &str, model: &str) -> Result<Option<Value>, String> {
-    match std::fs::symlink_metadata(root.join("model-catalog.json")) {
-        Ok(metadata) if metadata.is_file() => {}
-        Ok(_) => return Err("model-catalog.json is not a regular file".into()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("model-catalog.json is unreadable: {error}")),
-    }
-    let mut catalog = read(root, "model-catalog.json")?;
-    Ok(catalog
-        .pointer_mut(&format!(
-            "/{}/models/{}",
-            provider.replace('~', "~0").replace('/', "~1"),
-            model.replace('~', "~0").replace('/', "~1")
-        ))
-        .map(Value::take)
-        .filter(|record| record.get("id").and_then(Value::as_str) == Some(model)))
-}
 mod thinking;
 pub use thinking::AnthropicThinkingMode;
 mod chatgpt_window;
@@ -53,6 +34,7 @@ mod chatgpt_window;
 mod chatgpt_window_tests;
 mod image_capabilities;
 mod provider_listing;
+pub use provider_listing::catalog_model;
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PROVIDERS: usize = 256;
