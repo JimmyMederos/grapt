@@ -125,7 +125,7 @@ impl HttpConnection {
         self.reader = crate::subscription::reader(self.bounds);
         self.stream_binding = Some(self.binding_for());
         self.push_stream_bytes(&response.body)?;
-        self.stream = Some(attempt.request.stream);
+        self.install_stream(attempt.request.stream);
         Ok(Some(true))
     }
 }

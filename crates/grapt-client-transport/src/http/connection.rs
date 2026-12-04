@@ -131,60 +131,10 @@ impl Connection for HttpConnection {
         self.pending_tools = None;
     }
     fn poll_frame(&mut self) -> Result<FramePoll, TransportError> {
-        if let Some(refusal) = self.refusal.take() {
-            return Err(refusal);
-        }
-        // A ready frame first. Draining what the reader already parsed before
-        // touching the socket keeps one slow read from stalling frames that
-        // have already arrived.
-        if let Some(frame) = self.buffered_frame()? {
-            return Ok(frame);
-        }
-        let Some(stream) = self.stream.as_mut() else {
-            return Ok(FramePoll::Closed);
-        };
-        let mut chunk = [0u8; 8_192];
-        match stream.read(&mut chunk) {
-            Ok(0) => {
-                // The subscription ended. ORDINARY, per the contract: live
-                // delivery is advisory, and the client reconciles.
-                self.closed()
-            }
-            Ok(count) => {
-                self.push_stream_bytes(&chunk[..count])?;
-                Ok(self.buffered_frame()?.unwrap_or(FramePoll::Idle))
-            }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                // No frame is ready. Keep the subscription open and let the
-                // terminal own the idle wait, so queued input is not delayed.
-                Ok(FramePoll::Idle)
-            }
-            Err(_) => {
-                // An ABRUPT end is still an end, and this client's recovery for
-                // it is identical to a graceful one: drop the subscription and
-                // reconcile from durable truth.
-                //
-                // This used to return an error, which `pump` propagated with
-                // `?` and the app treated as fatal — so a connection reset KILLED
-                // THE CLIENT. Measured: with a relay between client and product,
-                // the native client exited to its banner mid-journey, while the
-                // retained client carried on. The contract makes this ordinary
-                // rather than exceptional: `/api/event` is volatile, a slow
-                // consumer overflows and fails the stream, and events during a
-                // disconnection are missed. A client that dies when the thing
-                // it was promised may happen, happens, is the defect.
-                //
-                // A read error that is NOT the subscription — a request socket —
-                // still surfaces as an error, because those are call failures
-                // the caller must see.
-                self.closed()
-            }
-        }
+        Ok(match self.read_stream()? {
+            StreamRead::Ready(frame) => frame,
+            StreamRead::Partial | StreamRead::Quiet => FramePoll::Idle,
+        })
     }
 
     fn resubscribe(&mut self) {
@@ -220,7 +170,78 @@ impl Connection for HttpConnection {
     }
 }
 
+/// What one read of the open subscription produced.
+pub(super) enum StreamRead {
+    /// A frame, a loss, or the end of the stream.
+    Ready(FramePoll),
+    /// Bytes arrived, but not yet a whole frame.
+    Partial,
+    /// Nothing was available.
+    Quiet,
+}
+
 impl HttpConnection {
+    /// One step of the subscription: a frame or end, bytes short of a
+    /// frame, or nothing available.
+    pub(super) fn read_stream(&mut self) -> Result<StreamRead, TransportError> {
+        if let Some(refusal) = self.refusal.take() {
+            return Err(refusal);
+        }
+        // A ready frame first. Draining what the reader already parsed before
+        // touching the socket keeps one slow read from stalling frames that
+        // have already arrived.
+        if let Some(frame) = self.buffered_frame()? {
+            return Ok(StreamRead::Ready(frame));
+        }
+        let Some(stream) = self.stream.as_mut() else {
+            return Ok(StreamRead::Ready(FramePoll::Closed));
+        };
+        let mut chunk = [0u8; 8_192];
+        match stream.read(&mut chunk) {
+            Ok(0) => {
+                // The subscription ended. ORDINARY, per the contract: live
+                // delivery is advisory, and the client reconciles.
+                self.closed().map(StreamRead::Ready)
+            }
+            Ok(count) => {
+                self.push_stream_bytes(&chunk[..count])?;
+                Ok(self
+                    .buffered_frame()?
+                    .map_or(StreamRead::Partial, StreamRead::Ready))
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                // No frame is ready. Keep the subscription open and let the
+                // terminal own the idle wait, so queued input is not delayed.
+                Ok(StreamRead::Quiet)
+            }
+            Err(_) => {
+                // An ABRUPT end is still an end, and this client's recovery for
+                // it is identical to a graceful one: drop the subscription and
+                // reconcile from durable truth.
+                //
+                // This used to return an error, which `pump` propagated with
+                // `?` and the app treated as fatal — so a connection reset KILLED
+                // THE CLIENT. Measured: with a relay between client and product,
+                // the native client exited to its banner mid-journey, while the
+                // retained client carried on. The contract makes this ordinary
+                // rather than exceptional: `/api/event` is volatile, a slow
+                // consumer overflows and fails the stream, and events during a
+                // disconnection are missed. A client that dies when the thing
+                // it was promised may happen, happens, is the defect.
+                //
+                // A read error that is NOT the subscription — a request socket —
+                // still surfaces as an error, because those are call failures
+                // the caller must see.
+                self.closed().map(StreamRead::Ready)
+            }
+        }
+    }
+
     /// One subscribe attempt: a stream, or why there is none.
     fn open_stream(&mut self) -> Result<(), TransportError> {
         let deadline = tokio::time::Instant::now() + READ_TIMEOUT;
@@ -256,7 +277,7 @@ impl HttpConnection {
             .map_err(|error| TransportError::Io {
                 reason: error.to_string(),
             })?;
-        self.stream = Some(stream);
+        self.install_stream(stream);
         Ok(())
     }
 }

@@ -237,3 +237,105 @@ fn dedicated_reader_sleeps_then_yields_to_public_poll_and_wakes_on_close() -> Te
     );
     Ok(())
 }
+
+#[test]
+fn dropping_cancellation_wakes_a_reader_blocked_on_a_quiet_stream() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let (finish, finished) = sync_channel(1);
+    let server = std::thread::spawn(move || -> TestResult {
+        let (mut stream, _) = listener.accept()?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut request = Vec::new();
+        for _ in 0..8_192 {
+            let mut byte = [0];
+            stream.read_exact(&mut byte)?;
+            request.push(byte[0]);
+            if request.ends_with(b"\r\n\r\n") {
+                break;
+            }
+        }
+        assert!(request.ends_with(b"\r\n\r\n"));
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")?;
+        // The peer stays open and silent: only the cancellation may wake it.
+        let _ = finished.recv_timeout(Duration::from_secs(10));
+        Ok(())
+    });
+    let mut connection = HttpConnection::attach(
+        address,
+        BasicCredential::new("test", "test")?,
+        Bounds::PRODUCTION,
+    );
+    connection.resubscribe();
+    let cancel = connection
+        .stream_cancellation()?
+        .ok_or("subscription absent")?;
+    let (outcome, observed) = sync_channel(1);
+    let reader = std::thread::spawn(move || -> TestResult {
+        outcome.send(connection.wait_frame()?)?;
+        Ok(())
+    });
+    let early = observed.recv_timeout(Duration::from_millis(200));
+    drop(cancel);
+    let woke = observed.recv_timeout(Duration::from_secs(2));
+    // Release the peer before joining, so a reader that never woke is still
+    // freed by the close and no worker outlives a red test.
+    let _ = finish.send(());
+    let server_result = server.join();
+    let reader_result = reader.join();
+    server_result.map_err(|_| "server panicked")??;
+    reader_result.map_err(|_| "reader panicked")??;
+    assert!(
+        matches!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout)),
+        "reader returned before it was cancelled: {early:?}"
+    );
+    assert_eq!(
+        woke?,
+        FramePoll::Closed,
+        "cancellation did not wake the reader"
+    );
+    Ok(())
+}
+
+#[test]
+fn dedicated_reader_keeps_every_byte_across_long_quiet_periods() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let server = std::thread::spawn(move || -> TestResult {
+        let (mut stream, _) = listener.accept()?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut request = Vec::new();
+        for _ in 0..8_192 {
+            let mut byte = [0];
+            stream.read_exact(&mut byte)?;
+            request.push(byte[0]);
+            if request.ends_with(b"\r\n\r\n") {
+                break;
+            }
+        }
+        assert!(request.ends_with(b"\r\n\r\n"));
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")?;
+        // Each silence outlasts several of the reader's longest idle waits,
+        // and the second one splits a frame.
+        std::thread::sleep(Duration::from_millis(150));
+        stream.write_all(b"data: la")?;
+        std::thread::sleep(Duration::from_millis(150));
+        stream.write_all(b"ter\n\ndata: next\n\n")?;
+        let mut rest = Vec::new();
+        stream.read_to_end(&mut rest)?;
+        Ok(())
+    });
+    let mut connection = HttpConnection::attach(
+        address,
+        BasicCredential::new("test", "test")?,
+        Bounds::PRODUCTION,
+    );
+    connection.resubscribe();
+    let first = connection.wait_frame();
+    let second = connection.wait_frame();
+    drop(connection);
+    server.join().map_err(|_| "server panicked")??;
+    assert_eq!(first?, FramePoll::Frame("later".into()));
+    assert_eq!(second?, FramePoll::Frame("next".into()));
+    Ok(())
+}
