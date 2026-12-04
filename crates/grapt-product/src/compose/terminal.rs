@@ -1,4 +1,5 @@
-//! Seats end on their owner's EOF or signal; explicit fixture serves use a timer.
+//! Seats end on their owner's EOF or signal; explicit fixture serves use a timer;
+//! an embedded host ends when its in-process owner asks.
 //! The prompt driver drains work before the service releases listener custody.
 
 use std::io::{Read, Write};
@@ -14,14 +15,27 @@ pub(super) enum Lifetime {
         control: tokio::sync::oneshot::Receiver<Result<(), String>>,
         notify_ready: bool,
     },
+    Embedded(super::embedded::Control),
 }
 
 impl Lifetime {
     pub(super) fn platform(&self, error: grapt_platform::PlatformRefusal) -> super::ProductRefusal {
         match self {
             Self::Window | Self::Service => crate::installation::platform_refusal(error),
-            Self::Terminal { .. } => feedback::platform(error),
+            Self::Terminal { .. } | Self::Embedded(_) => feedback::platform(error),
         }
+    }
+
+    /// Hold an embedded owner's service until readiness; other owners attach
+    /// through the published endpoint instead.
+    pub(super) fn stage(&mut self, ready: impl FnOnce() -> super::embedded::Ready) {
+        if let Self::Embedded(control) = self {
+            control.stage(ready());
+        }
+    }
+
+    pub(super) fn is_embedded(&self) -> bool {
+        matches!(self, Self::Embedded(_))
     }
 
     pub(super) fn terminal(notify_ready: bool) -> Result<Self, super::ProductRefusal> {
@@ -80,6 +94,10 @@ impl Lifetime {
             } => receiver
                 .await
                 .map_err(|_| "terminal control owner disappeared".to_owned())?,
+            Self::Embedded(control) => {
+                control.stopped().await;
+                Ok(())
+            }
         }
     }
 }
@@ -113,6 +131,12 @@ pub(super) async fn until(
     window_ms: u64,
     driver: Option<&mut crate::server_composition::ServiceDriver>,
 ) -> Option<String> {
+    // An embedded owner shares the process's terminal: it gets readiness over
+    // its channel, and stdout is never touched.
+    let lifetime = match lifetime {
+        Lifetime::Embedded(control) => return control.serve(driver).await,
+        lifetime => lifetime,
+    };
     if let Err(refusal) = lifetime.notify_ready(&mut std::io::stdout().lock()) {
         // The caller still drains and retires its published registration.
         return Some(refusal);
@@ -122,13 +146,16 @@ pub(super) async fn until(
         match &lifetime {
             Lifetime::Window => "bounded-fixture",
             Lifetime::Service => "service-unlimited",
-            Lifetime::Terminal { .. } => "terminal-owned-unlimited",
+            // `Control::serve` labels an embedded lifetime.
+            Lifetime::Terminal { .. } | Lifetime::Embedded(_) => "terminal-owned-unlimited",
         }
     ));
     let reason = match &lifetime {
         Lifetime::Window => crate::dogfood::lifecycle::StopReason::ServeWindowExpired,
         Lifetime::Service => crate::dogfood::lifecycle::StopReason::ServiceStopped,
-        Lifetime::Terminal { .. } => crate::dogfood::lifecycle::StopReason::TerminalClosed,
+        Lifetime::Terminal { .. } | Lifetime::Embedded(_) => {
+            crate::dogfood::lifecycle::StopReason::TerminalClosed
+        }
     };
     let mut control_refusal = None;
     let stop = async {

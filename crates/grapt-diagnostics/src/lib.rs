@@ -3,7 +3,7 @@ use std::sync::{atomic::AtomicU64, Arc, OnceLock};
 
 mod destination;
 mod output;
-pub use destination::{install_file, write_record};
+pub use destination::{file_installed, install_file, write_record};
 pub use output::{LossyOutput, Offer};
 
 const LOSS_FIELD: &str = "GRAPT_DIAGNOSTIC_LOSS count_at_least";

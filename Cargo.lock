@@ -2284,6 +2284,7 @@ name = "grapt-product"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "bytes",
  "conpty-oxide",
  "crc32fast",
  "filedescriptor",
@@ -2323,6 +2324,7 @@ dependencies = [
  "grapt-types",
  "grapt-web",
  "grapt-worktree",
+ "http",
  "ignore",
  "image",
  "interprocess",

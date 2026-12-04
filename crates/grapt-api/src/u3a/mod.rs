@@ -1,6 +1,6 @@
 //! Handwritten bounded Dogfood-0 API contract.
 
-pub(crate) use routes::unauthorized_response;
+pub(crate) use routes::{host_stopped_response, unauthorized_response};
 
 mod application;
 mod capture;

@@ -32,6 +32,12 @@ pub fn install_file(file: File) -> io::Result<()> {
         })
 }
 
+/// Whether an installed file already receives this process's records. Asking
+/// chooses nothing: a process that has written no record can still install.
+pub fn file_installed() -> bool {
+    matches!(DESTINATION.get(), Some(Destination::File(_)))
+}
+
 /// Write one complete, newline-terminated record, synchronously.
 pub fn write_record(record: &[u8]) -> io::Result<()> {
     match chosen() {

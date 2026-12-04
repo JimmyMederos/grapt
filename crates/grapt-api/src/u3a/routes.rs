@@ -331,6 +331,22 @@ pub(crate) fn unauthorized_response() -> Response {
     json(StatusCode::UNAUTHORIZED, &body)
 }
 
+/// The answer to an in-process request after its host closed local ingress.
+pub(crate) fn host_stopped_response() -> Response {
+    let (Some(message), Some(service)) = (
+        bounded_literal("host stopped"),
+        bounded_literal("embedded host"),
+    ) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let body = ServiceUnavailableErrorDto::new(
+        Required::new(ServiceUnavailableErrorDtoTag::ServiceUnavailableError),
+        Required::new(message),
+        OptionalNullable::value(service),
+    );
+    json(StatusCode::SERVICE_UNAVAILABLE, &body)
+}
+
 pub(super) fn unavailable_response(
     unavailable: Result<ApplicationUnavailable, super::ApplicationUnavailableError>,
 ) -> Response {

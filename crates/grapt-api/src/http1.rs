@@ -142,6 +142,7 @@ struct Inner {
     image_prompts: Option<TowerToHyperService<RequestBodyLimit<Router<()>>>>,
     boundary: Arc<SeatTrustBoundary>,
     ingress: Ingress,
+    local: Arc<local::LocalGate>,
 }
 
 /// An A-sealed route set behind this boundary's own credential ingress.
@@ -234,6 +235,7 @@ impl AuthenticatedApiService {
                 image_prompts,
                 boundary,
                 ingress,
+                local: Arc::default(),
             }),
         }
     }

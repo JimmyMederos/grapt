@@ -50,8 +50,12 @@ impl Admission {
 pub(crate) fn acquire(root: &Path) -> Result<ElectedControllerAuthority, ProductRefusal> {
     let policy =
         LockAttemptPolicy::new(3).ok_or_else(|| refused("registration lock bound was zero"))?;
-    ElectedControllerAuthority::acquire(root.join("registration"), policy)
-        .map_err(|error| refused(error.to_string()))
+    ElectedControllerAuthority::acquire(root.join("registration"), policy).map_err(|error| {
+        match error {
+            StoreError::LockBudgetExhausted { .. } => ProductRefusal::Contended(error.to_string()),
+            error => refused(error.to_string()),
+        }
+    })
 }
 
 pub(crate) struct StartupSnapshot {

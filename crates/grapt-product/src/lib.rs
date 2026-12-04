@@ -5,6 +5,7 @@ pub mod cache_accounting;
 pub mod checkpoint;
 #[cfg(feature = "checkpoint-fixture")]
 pub mod checkpoint_fixture;
+pub mod embed;
 pub mod session_cleanup;
 pub mod toolchain;
 pub mod usage_accounting;

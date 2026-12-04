@@ -182,7 +182,7 @@ pub(in crate::compose) fn redact(error: ProductRefusal) -> ProductRefusal {
         ProductRefusal::Probe(_) => {
             "product authentication failed; repair the profile authentication file".to_owned()
         }
-        ProductRefusal::Registration(_) => {
+        ProductRefusal::Registration(_) | ProductRefusal::Contended(_) => {
             "profile ownership could not be acquired; close its other owner or repair \
              registration access"
                 .to_owned()
