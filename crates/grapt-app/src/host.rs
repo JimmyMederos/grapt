@@ -112,11 +112,19 @@ impl CliHost for AppHost {
 pub(crate) struct Started(Mutex<Vec<EmbeddedHost>>);
 
 impl Started {
-    /// Hold `host` until the command line returns. Should a panic have
-    /// poisoned the list, `host` is dropped here instead, which stops it.
+    /// Hold `host` until the command line returns. Its caller may be a
+    /// runtime worker, so should a panic have poisoned the list, `host` stops
+    /// on a thread of its own instead, as it is dropped there.
     pub(crate) fn keep(&self, host: EmbeddedHost) {
-        if let Ok(mut hosts) = self.0.lock() {
-            hosts.push(host);
+        match self.0.lock() {
+            Ok(mut hosts) => hosts.push(host),
+            Err(_) => {
+                // A thread that cannot start drops `host` here: the stop then
+                // blocks this caller, but still happens.
+                let _stopping = std::thread::Builder::new()
+                    .name("embedded host stop".to_owned())
+                    .spawn(move || drop(host));
+            }
         }
     }
 

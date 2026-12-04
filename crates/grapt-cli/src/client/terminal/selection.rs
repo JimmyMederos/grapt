@@ -70,3 +70,35 @@ pub(super) async fn choose<'a>(
         effort: None,
     })
 }
+
+/// The interface's options. A service this process hosts needs no health
+/// pin: the interface reaches it in process, never through a published
+/// endpoint another product could hold.
+pub(super) fn interface_arguments(
+    profile: &Path,
+    directory: &str,
+    health: Option<&str>,
+    preset: Option<&str>,
+    effort: Option<&str>,
+    session: Option<&grapt_types::SessionId>,
+) -> Vec<std::ffi::OsString> {
+    let mut arguments = vec!["--service".into(), profile.as_os_str().to_owned()];
+    match session {
+        Some(session) => arguments.extend(["--session".into(), session.as_str().into()]),
+        None => arguments.extend(["--directory".into(), directory.into()]),
+    }
+    if let Some(health) = health {
+        arguments.extend(["--expect-health".into(), health.into()]);
+    }
+    arguments.extend(preset.into_iter().map(|name| {
+        if name == "bypass" {
+            "--dangerously-bypass-permissions".into()
+        } else {
+            format!("--{name}").into()
+        }
+    }));
+    if let Some(effort) = effort {
+        arguments.extend(["--reasoning-effort".into(), effort.into()]);
+    }
+    arguments
+}

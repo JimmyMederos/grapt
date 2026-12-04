@@ -133,6 +133,11 @@ fn helpers_and_serve_run_before_the_command_line() -> TestResult {
     // would refuse an unknown option instead.
     assert!(matches!(status.code(), Some(0 | 1)), "{status}: {stderr}");
     assert!(!stderr.contains("grapt:"), "{stderr}");
+    // A server verb reaches the product under this executable's own name:
+    // its refusal is the product's launch receipt, not a command line usage.
+    let (status, stdout, stderr) = scratch.run(&["serve-service"])?;
+    assert!(!status.success());
+    assert!(stdout.contains("grapt.product.launch.v1"), "{stdout}{stderr}");
     let (status, stdout, stderr) = scratch.run(&["serve", "--help"])?;
     assert!(status.success(), "{stderr}");
     assert!(
