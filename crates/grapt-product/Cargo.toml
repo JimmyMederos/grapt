@@ -61,6 +61,11 @@ path = "tests/handover_ordering.rs"
 name = "product_root"
 path = "tests/product_root.rs"
 
+# Each embedded scenario installs its process's log destination.
+[[test]]
+name = "embed"
+path = "tests/embed.rs"
+
 [[example]]
 name = "checkpoint_compatibility"
 path = "examples/checkpoint_compatibility.rs"
@@ -159,6 +164,8 @@ rustls-platform-verifier = { workspace = true }
 grapt-store = { path = "../grapt-store" }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+bytes = { workspace = true }
+http = "1"
 
 [lints]
 workspace = true

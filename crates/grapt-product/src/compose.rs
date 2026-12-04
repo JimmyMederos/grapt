@@ -24,6 +24,7 @@ pub(crate) use crate::server_composition::ServerComposition;
 use crate::server_composition::ServiceDriver;
 use crate::startup::{Admission, StartupSnapshot};
 
+pub(crate) mod embedded;
 mod endpoint;
 pub(crate) mod ephemeral;
 pub(crate) mod external_host;
@@ -53,6 +54,32 @@ pub fn run_terminal(
         HostMode::Standalone,
     )
     .map_err(terminal::redact)
+}
+
+/// Serve `composition` on its own host thread for an in-process owner.
+pub(crate) fn spawn_embedded(
+    composition: embedded::Composition,
+) -> std::io::Result<embedded::Owner> {
+    embedded::launch(move |control| {
+        match composition {
+            embedded::Composition::Profile(root) => {
+                run_lifetime(&root, Lifetime::Embedded(control), HostMode::Standalone).map(drop)
+            }
+            embedded::Composition::Ephemeral(root) => {
+                ephemeral::run_with(&root, || Ok(Lifetime::Embedded(control)))
+            }
+        }
+        .map_err(embedded_refusal)
+    })
+}
+
+/// The full reason goes to the host's log; the owner shows the repair.
+fn embedded_refusal(error: ProductRefusal) -> embedded::Refusal {
+    crate::server_log::error(format_args!("embedded host refused: {error}"));
+    embedded::Refusal {
+        contended: matches!(error, ProductRefusal::Contended(_)),
+        reason: terminal::redact(error).to_string(),
+    }
 }
 
 pub(crate) fn run_connections(service_root: &Path) -> Result<LaunchReceipt, ProductRefusal> {
@@ -188,7 +215,7 @@ async fn run_ready_on_listener_inner(
     probe_secret: String,
     listener: grapt_api::location::BoundListener,
     mut dogfood: Option<ServerComposition>,
-    (handover, lifetime): (Admission, Lifetime),
+    (handover, mut lifetime): (Admission, Lifetime),
 ) -> Result<LaunchReceipt, ProductRefusal> {
     let pid = ProcessId::new(std::process::id())
         .ok_or_else(|| ProductRefusal::Compose("process id was zero".to_owned()))?;
@@ -216,17 +243,9 @@ async fn run_ready_on_listener_inner(
         .map(|composition| Arc::clone(&composition.hub));
     let service = product_service(&limits, &credential, pid, &config, dogfood)?;
     if let Some(driver) = prompt_driver.as_mut() {
-        use base64::Engine as _;
-        let encoded = base64::engine::general_purpose::STANDARD
-            .encode(format!("{}:{}", credential.username, probe_secret));
-        let presented = grapt_api::PresentedCredential::new(format!("Basic {encoded}"));
-        match service.authenticate_credential(&presented) {
-            Ok(principal) => driver.attach_auto_resume_principal(principal),
-            Err(error) => crate::server_log::warn(format_args!(
-                "startup warning reason=auto-resume-principal-refused detail={error:?}"
-            )),
-        }
+        attach_auto_resume(driver, &service, &credential.username, &probe_secret);
     }
+    let local = lifetime.is_embedded().then(|| service.clone());
     let host = PreparedApiHost::new(
         listener,
         service,
@@ -245,6 +264,14 @@ async fn run_ready_on_listener_inner(
             .await;
         }
     };
+    if let Some(service) = local {
+        lifetime.stage(|| embedded::Ready {
+            service,
+            username: credential.username.clone(),
+            secret: probe_secret.clone(),
+            endpoint: endpoint.as_str().to_owned(),
+        });
+    }
     let declared = OwnerReceipt::new(
         slot,
         instance,
@@ -288,6 +315,24 @@ async fn run_ready_on_listener_inner(
         shutdown_hub,
     )
     .await
+}
+
+/// Resumed work runs as the service's own principal, sealed at its ingress.
+fn attach_auto_resume(
+    driver: &mut ServiceDriver,
+    service: &grapt_api::AuthenticatedApiService,
+    username: &str,
+    secret: &str,
+) {
+    use base64::Engine as _;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{secret}"));
+    let presented = grapt_api::PresentedCredential::new(format!("Basic {encoded}"));
+    match service.authenticate_credential(&presented) {
+        Ok(principal) => driver.attach_auto_resume_principal(principal),
+        Err(error) => crate::server_log::warn(format_args!(
+            "startup warning reason=auto-resume-principal-refused detail={error:?}"
+        )),
+    }
 }
 
 struct ReadyRegistration {

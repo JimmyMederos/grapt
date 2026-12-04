@@ -21,6 +21,9 @@ pub enum ProductRefusal {
     Probe(String),
     #[error("registration refused: {0}")]
     Registration(String),
+    /// Another owner holds this profile's election.
+    #[error("registration refused: {0}")]
+    Contended(String),
     #[error("ready receipt custody refused: {0}")]
     Custody(String),
     #[error("host drain or registration release refused: {0}")]

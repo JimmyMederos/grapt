@@ -17,6 +17,14 @@ use crate::product_refusal::ProductRefusal;
 use crate::server_composition::{ServerComposition, ServiceDriver};
 
 pub(crate) fn run(root: &Path) -> Result<(), ProductRefusal> {
+    run_with(root, || super::terminal::Lifetime::terminal(false))
+}
+
+/// Serve until `lifetime` ends; it is made once composition succeeds.
+pub(super) fn run_with(
+    root: &Path,
+    lifetime: impl FnOnce() -> Result<super::terminal::Lifetime, ProductRefusal>,
+) -> Result<(), ProductRefusal> {
     #[cfg(feature = "loopback-provider-testkit")]
     if std::env::var_os("GRAPT_NT_PATCH_INTERRUPTION") == Some("1".into()) {
         return Err(ProductRefusal::Input(
@@ -74,7 +82,7 @@ pub(crate) fn run(root: &Path) -> Result<(), ProductRefusal> {
     };
     let pid = ProcessId::new(std::process::id())
         .ok_or_else(|| ProductRefusal::Compose("process id is zero".into()))?;
-    let control = super::terminal::Lifetime::terminal(false)?;
+    let mut control = lifetime()?;
     protection
         .finish()
         .map_err(|error| ProductRefusal::Platform(error.to_string()))?;
@@ -82,6 +90,7 @@ pub(crate) fn run(root: &Path) -> Result<(), ProductRefusal> {
         let listener = bind_loopback().await?;
         let host_limits = crate::compose_host::configured_host_limits(&config)?;
         let service = ephemeral_service(&host_limits, &credential, pid, &config, dogfood)?;
+        let local = control.is_embedded().then(|| service.clone());
         let host = PreparedApiHost::new(
             listener,
             service,
@@ -90,7 +99,21 @@ pub(crate) fn run(root: &Path) -> Result<(), ProductRefusal> {
         )
         .map_err(|error| ProductRefusal::Compose(error.to_string()))?
         .start();
-        if let Err(error) = publish_ready(&host, &credential, pid) {
+        // An embedded owner receives the service in-process; only a terminal
+        // owner reads the private readiness line.
+        let published = match local {
+            Some(service) => {
+                control.stage(|| super::embedded::Ready {
+                    service,
+                    username: credential.username.clone(),
+                    secret: credential.secret.clone(),
+                    endpoint: format!("http://{}", host.ready().observed_address()),
+                });
+                Ok(())
+            }
+            None => publish_ready(&host, &credential, pid),
+        };
+        if let Err(error) = published {
             hub.shutdown();
             let _exit = host.stop().await;
             return Err(ProductRefusal::Compose(error));
