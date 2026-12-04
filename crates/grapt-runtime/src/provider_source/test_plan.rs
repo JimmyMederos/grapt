@@ -33,7 +33,6 @@ impl AttemptPlan for RegistryPlan {
         let request = request_for(&authority);
         Ok(PlannedAttempt {
             operation_mail: None,
-            mail: None,
             context: None,
             authority,
             request: ProviderRequest::ChatGptCodex(request),
@@ -99,7 +98,6 @@ impl AttemptPlan for StalePlan {
         let request = request_for(&authority);
         Ok(PlannedAttempt {
             operation_mail: None,
-            mail: None,
             context: None,
             authority,
             request: ProviderRequest::ChatGptCodex(request),

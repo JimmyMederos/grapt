@@ -6,52 +6,22 @@ use std::time::Duration;
 mod provider_profile;
 #[path = "../../tests/support/scripted_provider.rs"]
 mod scripted_provider;
+/// Keeps the scripted provider transport serving for the application's life.
 pub(super) struct Server {
     _transport: scripted_provider::Server,
-    observed: Arc<std::sync::Mutex<Option<serde_json::Value>>>,
-    hold: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Server {
     fn start() -> Result<(Self, std::net::SocketAddr), String> {
-        let observed = Arc::new(std::sync::Mutex::new(None));
-        let hold = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let calls = observed.clone();
-        let held = hold.clone();
-        let transport = scripted_provider::Server::start(Vec::new(), move |body| {
-            match calls.lock() {
-                Ok(mut last) => *last = Some(body.clone()),
-                Err(_) => panic!("provider observation mutex poisoned"),
-            }
-            held.load(std::sync::atomic::Ordering::Acquire)
-        })?;
+        let transport = scripted_provider::Server::start(Vec::new(), |_| false)?;
         let address = transport.address;
         Ok((
             Self {
                 _transport: transport,
-                observed,
-                hold,
             },
             address,
         ))
     }
-
-    pub(super) fn request(&self) -> Result<Option<serde_json::Value>, String> {
-        self.observed
-            .lock()
-            .map(|last| last.clone())
-            .map_err(|_| "provider observation mutex poisoned".into())
-    }
-
-    pub(super) fn hold_response(&self) {
-        self.hold.store(true, std::sync::atomic::Ordering::Release);
-    }
-}
-
-pub(super) fn server(app: &ServerApplication) -> Result<&Server, String> {
-    app._test_provider
-        .get()
-        .ok_or_else(|| "application fixture provider absent".into())
 }
 
 pub(super) fn open(

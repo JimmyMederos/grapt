@@ -197,7 +197,6 @@ struct LiveLocation {
     mcp: Arc<super::mcp::McpRegistry>,
     plugins: Arc<super::plugins::PluginRuntime>,
     session_capabilities: Arc<Mutex<super::session_capabilities::SessionCapabilities>>,
-    native_mail: Arc<super::native_mail::custody::NativeMailOwners>,
     /// The route the subagent tool uses to run its child through the one
     /// execution owner.
     child_seam: super::subagent::ChildSeam,
@@ -299,7 +298,6 @@ pub(super) struct LiveDependencies {
     pub(super) mcp: Arc<super::mcp::McpRegistry>,
     pub(super) plugins: Arc<super::plugins::PluginRuntime>,
     pub(super) session_capabilities: Arc<Mutex<super::session_capabilities::SessionCapabilities>>,
-    pub(super) native_mail: Arc<super::native_mail::custody::NativeMailOwners>,
     /// The late-bound route back to the application, for the subagent tool.
     pub(super) child_seam: super::subagent::ChildSeam,
 }

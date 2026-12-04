@@ -225,7 +225,6 @@ impl Owners<'_> {
             permissions,
             tool_permissions,
             session_capabilities,
-            native_mail,
             mcp,
             plugins,
             child_seam,
@@ -288,7 +287,6 @@ impl Owners<'_> {
             mcp,
             plugins,
             session_capabilities,
-            native_mail,
         });
         Ok(Composed {
             location,
@@ -455,12 +453,7 @@ impl Owners<'_> {
         if self.ephemeral {
             install_volatile_hydration(active, status, &location.hub);
         } else {
-            install_hydration(
-                active,
-                status,
-                (Arc::clone(&location.native_mail), continuity),
-                &location.hub,
-            );
+            install_hydration(active, status, continuity, &location.hub);
         }
     }
 }

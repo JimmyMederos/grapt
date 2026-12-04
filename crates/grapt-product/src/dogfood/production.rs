@@ -141,7 +141,6 @@ pub(super) struct ProductPlan {
     instructions: Option<super::instructions::EffectiveInstructions>,
     continuity_resume: Option<super::stateengine_resume::ResumeContext>,
     preparation_progress: tokio::sync::watch::Sender<grapt_runtime::step::ContextPreparationStage>,
-    native_mail: Option<super::native_mail::custody::NativeMailPlan>,
     accounting: super::continuation::admission::Accounting,
     admission_diagnosis: super::continuation::admission::DiagnosisSlot,
     trim_feedback: Option<super::context_trim_notice::TrimFeedback>,
@@ -330,7 +329,6 @@ impl ProductPlan {
                 grapt_runtime::step::ContextPreparationStage::Context,
             )
             .0,
-            native_mail: None,
             accounting: super::continuation::admission::Accounting::default(),
             codex_turn: grapt_provider::CodexTurn::default(),
             admission_diagnosis: super::continuation::admission::DiagnosisSlot::default(),
@@ -380,7 +378,6 @@ impl ProductPlan {
                 grapt_runtime::step::ContextPreparationStage::Context,
             )
             .0,
-            native_mail: None,
             accounting: super::continuation::admission::Accounting::default(),
             codex_turn: grapt_provider::CodexTurn::default(),
             admission_diagnosis: super::continuation::admission::DiagnosisSlot::default(),
@@ -405,14 +402,6 @@ impl ProductPlan {
 
     pub(super) fn with_web_search(mut self, search: Option<grapt_provider::WebSearchSpec>) -> Self {
         self.web_search = search;
-        self
-    }
-
-    pub(super) fn with_mail_owner(
-        mut self,
-        mail: super::native_mail::custody::NativeMailPlan,
-    ) -> Self {
-        self.native_mail = Some(mail);
         self
     }
 
@@ -459,12 +448,6 @@ impl ProductPlan {
     ) -> Self {
         self.continuity_resume =
             Some(resume.with_preparation_progress(self.preparation_progress.clone()));
-        self
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_native_mail(mut self, mail: super::native_mail::NativeMailContext) -> Self {
-        self.native_mail = Some(super::native_mail::custody::NativeMailPlan::private(mail));
         self
     }
 
@@ -694,7 +677,7 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
 
     fn refresh_context(
         &mut self,
-        step: StepNumber,
+        _step: StepNumber,
         _generation: HistoryGeneration,
     ) -> grapt_runtime::BoxFuture<
         '_,
@@ -724,58 +707,16 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
                     }
                 }
             }
-            if let Some(mail) = &mut self.native_mail {
-                self.preparation_progress.send_replace(Stage::NativeMail);
-                let budget = super::stateengine_resume::INBOX_PREPARATION_BUDGET;
-                let refreshed = tokio::time::timeout(budget, mail.refresh(step))
-                    .await
-                    .unwrap_or(Err(
-                        super::stateengine_resume::ContinuityUnavailable::TimedOut {
-                            seconds: budget.as_secs(),
-                        },
-                    ));
-                match refreshed {
-                    Ok(()) => {}
-                    Err(failure) if failure.degrades_mail() => mail.degrade(failure),
-                    Err(failure) => {
-                        crate::diagnostics::report(format!(
-                            "stateengine-continuity stage=inbox failure={failure:?}"
-                        ));
-                        return Err(
-                            grapt_runtime::provider_source::ContextPreparationFailure::Continuity(
-                                failure,
-                            ),
-                        );
-                    }
-                }
-            }
-            Ok(())
-        })
-    }
-
-    fn finish_context(
-        &mut self,
-        cancelled: bool,
-    ) -> grapt_runtime::BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move {
-            if let Some(mail) = &mut self.native_mail {
-                mail.finish(cancelled).await?;
-            }
             Ok(())
         })
     }
 
     fn shutdown(&mut self) -> grapt_runtime::BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            let hooks = match &self.lifecycle {
+            match &self.lifecycle {
                 Some(hooks) => hooks.stop().await,
                 None => Ok(()),
-            };
-            let mail = match &mut self.native_mail {
-                Some(mail) => mail.shutdown().await,
-                None => Ok(()),
-            };
-            mail.and(hooks)
+            }
         })
     }
 

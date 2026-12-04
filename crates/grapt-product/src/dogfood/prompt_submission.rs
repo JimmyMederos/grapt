@@ -398,7 +398,7 @@ impl ServerApplication {
         reservation: prompt_driver::Reservation,
         wake: Option<super::wake_custody::WakeReservation>,
         child_execution: Option<ExecutionId>,
-        native_wake: Option<super::native_mail::custody::NativeWakeFence>,
+        native_wake: Option<super::native_notice_fence::ExternalNoticeFence>,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<Option<String>, String>>, String> {
         let owned = (reservation, wake, child_execution, native_wake);
         self.schedule_admitted_with(principal, session, input, seq, agent, owned, None)
@@ -421,7 +421,7 @@ impl ServerApplication {
             prompt_driver::Reservation,
             Option<super::wake_custody::WakeReservation>,
             Option<ExecutionId>,
-            Option<super::native_mail::custody::NativeWakeFence>,
+            Option<super::native_notice_fence::ExternalNoticeFence>,
         ),
         ended: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<Option<String>, String>>, String> {
@@ -483,9 +483,7 @@ impl ServerApplication {
                             ExecutionRequest {
                                 started,
                                 wake,
-                                external_notice: native_wake
-                                    .as_ref()
-                                    .and_then(|fence| fence.external_notice()),
+                                external_notice: native_wake,
                                 session,
                                 admission_seq: seq,
                                 input,
@@ -497,9 +495,6 @@ impl ServerApplication {
                             background,
                         )
                         .await;
-                    if let Some(fence) = &native_wake {
-                        fence.settle(None).await;
-                    }
                 }
             }),
             cancel,
@@ -535,7 +530,7 @@ impl ServerApplication {
 
     async fn acquire_wake_custody(
         &self,
-        native_wake: &Option<super::native_mail::custody::NativeWakeFence>,
+        native_wake: &Option<super::native_notice_fence::ExternalNoticeFence>,
         wake: Option<super::wake_custody::WakeReservation>,
         started: &super::execution_started::Started,
         receiver: watch::Receiver<bool>,
@@ -545,25 +540,21 @@ impl ServerApplication {
         };
         let Some(reservation) = wake else {
             started.settle_queued("Native inbox execution custody is unavailable.".into());
-            fence.settle(None).await;
             return None;
         };
         let acquired = match reservation.enter(started, receiver).await {
             Ok(Some(guard)) => guard,
             Ok(None) => {
                 started.settle(Ok(()));
-                fence.settle(None).await;
                 return None;
             }
             Err(reason) => {
                 started.settle_queued(reason);
-                fence.settle(None).await;
                 return None;
             }
         };
         if let Err(refusal) = fence.validate_after_wait().await {
             started.settle_queued(refusal.to_string());
-            fence.settle(Some(refusal)).await;
             return None;
         }
         Some(Some(super::wake_custody::WakeCustody::Acquired(acquired)))

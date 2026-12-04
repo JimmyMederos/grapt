@@ -29,7 +29,6 @@ members = [
     "crates/grapt-provider",
     "crates/grapt-runtime",
     "crates/grapt-instruction",
-    "crates/grapt-mail-transport",
     "crates/grapt-worktree",
     "crates/grapt-api",
     "crates/grapt-service",

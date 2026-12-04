@@ -427,7 +427,6 @@ impl LiveLocation {
                 self.published.get(session),
                 Arc::clone(&self.ids) as Arc<dyn IdAuthority + Send + Sync>,
             ))
-            .with_mail_owner(self.native_mail.plan(session).map_err(refusal)?)
             .with_lifecycle(Arc::clone(&opening.hooks), session.clone());
         if let Some(generation) = self.plugins.generation() {
             plan = plan.with_context_hook(

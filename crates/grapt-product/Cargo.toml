@@ -94,7 +94,6 @@ grapt-event = { path = "../grapt-event" }
 grapt-form = { path = "../grapt-form" }
 grapt-inbox = { path = "../grapt-inbox" }
 grapt-instruction = { path = "../grapt-instruction" }
-grapt-mail-transport = { path = "../grapt-mail-transport" }
 grapt-mcp = { path = "../grapt-mcp" }
 grapt-web = { path = "../grapt-web" }
 grapt-platform = { path = "../grapt-platform" }

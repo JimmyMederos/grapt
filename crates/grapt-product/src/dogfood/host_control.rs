@@ -14,7 +14,6 @@ use serde_json::json;
 
 use super::{
     host_registration::{refusal, service_identity},
-    native_mail,
     native_notice_fence::{AdmittedNotice, PreparedNotice},
     wire_dto::{decode, ready},
     ServerApplication,
@@ -228,7 +227,6 @@ impl ServerApplication {
         }
         self.agent_activity.send_replace(());
         if let Some(fence) = fence {
-            let fence = native_mail::custody::NativeWakeFence::External(fence);
             let accepted = self
                 .schedule_admitted(
                     principal,

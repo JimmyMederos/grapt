@@ -354,11 +354,7 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             step,
             receipt_ordinal,
             (terminal, writer),
-            (
-                planned.context.as_ref(),
-                planned.mail.as_ref(),
-                planned.operation_mail.as_ref(),
-            ),
+            (planned.context.as_ref(), planned.operation_mail.as_ref()),
             opened.cache_fingerprint(),
         ) {
             Ok(reservation) => reservation,
@@ -492,9 +488,8 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         step: StepNumber,
         ordinal: u32,
         (terminal, writer): (TerminalCoordinates, FencedWriter),
-        (context, native_mail, operation_mail): (
+        (context, operation_mail): (
             Option<&grapt_types::RequestContextIdentity>,
-            Option<&crate::mailbox::remote::NativeMailBatch>,
             Option<&grapt_inbox::operation_mail::OperationMailBatch>,
         ),
         fingerprint: Option<grapt_types::request_cache::RequestCacheFingerprint>,
@@ -526,7 +521,6 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             ceiling: self.ceiling,
             context: context.cloned(),
             fingerprint,
-            native_mail: native_mail.cloned(),
             operation_mail: operation_mail.cloned(),
             ids: Arc::clone(&self.ids),
             clock: Arc::clone(&self.clock),

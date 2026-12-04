@@ -16,8 +16,6 @@ use super::session_capabilities::SessionCapabilities;
 pub(in crate::dogfood) enum NativeWakeRefusal {
     #[error("Native inbox binding or capability changed; rebind before resuming its input.")]
     Binding,
-    #[error("Native inbox connection is unavailable; its input remains queued.")]
-    Connection,
 }
 
 /// A notice can wait for execution custody, but cannot outlive its authorization.

@@ -15,7 +15,6 @@
 //! safe boundary without changing this durable drain or its acknowledgements.
 
 pub mod presentation;
-pub mod remote;
 
 use grapt_store::{EventStore, MailboxPageEntry, WriteError, MAX_MAILBOX_PAGE_MESSAGES};
 use grapt_types::{MailboxCursor, MailboxMessageId, SeatMailboxMessage, SeatRecipientId};

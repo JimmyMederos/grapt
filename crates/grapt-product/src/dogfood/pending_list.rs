@@ -5,19 +5,6 @@ use grapt_api::u3a::{SessionLookupApplicationError, SessionPendingListResponseDt
 use grapt_types::{DeliveryMode, SessionId};
 use serde_json::json;
 
-#[cfg(test)]
-impl super::ServerApplication {
-    pub(crate) fn pending_list(
-        &self,
-        session_id: WireId<SessionId>,
-    ) -> Result<SessionPendingListResponseDto, SessionLookupApplicationError> {
-        self.read_on_writer_blocking(
-            move |read| read.pending_list(session_id),
-            |_| SessionLookupApplicationError::Unavailable,
-        )
-    }
-}
-
 impl ApplicationRead<'_, '_> {
     /// Reads whatever inbox `self` holds; the route runs it in a read
     /// projection, so the session's admissions come from one pooled snapshot.

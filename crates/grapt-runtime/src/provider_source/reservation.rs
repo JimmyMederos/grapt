@@ -33,7 +33,6 @@ pub(super) struct Reservation {
     pub(super) ceiling: AttemptRecordCeiling,
     pub(super) context: Option<grapt_types::RequestContextIdentity>,
     pub(super) fingerprint: Option<grapt_types::request_cache::RequestCacheFingerprint>,
-    pub(super) native_mail: Option<crate::mailbox::remote::NativeMailBatch>,
     pub(super) operation_mail: Option<grapt_inbox::operation_mail::OperationMailBatch>,
     pub(super) ids: Arc<dyn IdAuthority + Send + Sync>,
     pub(super) clock: Arc<dyn Clock>,
@@ -101,9 +100,6 @@ impl Reservation {
         let permit = RequestSentMarker::new(Timestamp::from_millis(self.clock.now_ms()));
         EventStore::permit_attempt_send_within(tx, &self.attempt, writer, self.ceiling, permit)
             .map_err(|error| format!("send permit refused: {error}"))?;
-        if let Some(mail) = &self.native_mail {
-            self.capture_mail(tx, aggregate, mail)?;
-        }
         if let Some(mail) = &self.operation_mail {
             mail.capture_within(
                 tx,
@@ -151,36 +147,6 @@ impl Reservation {
             &mut [],
         )
         .map_err(|error| error.to_string())?;
-        Ok(())
-    }
-
-    fn capture_mail(
-        &self,
-        tx: &GovernedTransaction<'_>,
-        aggregate: AggregateId,
-        mail: &crate::mailbox::remote::NativeMailBatch,
-    ) -> Result<(), String> {
-        let event = format!("evt_{}", self.ids.mint().as_str())
-            .parse::<grapt_types::EventId>()
-            .map_err(|_| "mail presentation event identity invalid")?;
-        let data = mail
-            .presentation(&self.attempt, self.step)
-            .map_err(|error| error.to_string())?
-            .encode();
-        mail.capture_within(
-            tx,
-            grapt_store::AppendInput {
-                id: &event,
-                aggregate,
-                writer: self.writer,
-                kind_name: "session.mail.presented",
-                version: grapt_types::EventVersion::new(1).ok_or("event version")?,
-                created_ms: self.clock.now_ms(),
-                data: &data,
-            },
-            self.ceiling,
-        )
-        .map_err(|error| format!("mail capture refused: {error}"))?;
         Ok(())
     }
 }

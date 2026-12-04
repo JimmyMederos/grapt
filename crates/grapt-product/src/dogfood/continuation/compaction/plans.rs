@@ -176,7 +176,6 @@ impl ProductCompactor {
         }
         Ok(Ok(PlannedAttempt {
             operation_mail: None,
-            mail: None,
             authority,
             request,
             context: None,
@@ -201,7 +200,6 @@ impl ProductCompactor {
         let request = self.cold_request(authority.model().model_ref().clone(), input)?;
         Ok(PlannedAttempt {
             operation_mail: None,
-            mail: None,
             authority,
             request,
             context: None,

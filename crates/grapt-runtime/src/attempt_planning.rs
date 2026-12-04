@@ -12,7 +12,6 @@ use grapt_types::{PhysicalAttemptId, StepNumber};
 )]
 pub struct PlannedAttempt {
     pub context: Option<grapt_types::RequestContextIdentity>,
-    pub mail: Option<crate::mailbox::remote::NativeMailBatch>,
     pub operation_mail: Option<grapt_inbox::operation_mail::OperationMailBatch>,
     pub authority: PhysicalAttemptAuthoritySnapshot,
     /// The closed provider dispatch, not one route's request type.

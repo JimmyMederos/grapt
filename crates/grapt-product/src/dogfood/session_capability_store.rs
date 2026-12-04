@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 use grapt_api::u3a::{ContinuityAttentionInfo, ContinuityDegradedReason};
 
 use grapt_instruction::InstructionService;
-use grapt_runtime::mailbox::remote::credential::ProvisionGeneration;
 use grapt_types::{LocationRef, Secret, SessionId};
 use serde_json::{json, Value};
 
@@ -21,10 +20,6 @@ pub(in crate::dogfood) struct SessionCapabilityStore<ResumeProof> {
     pub(in crate::dogfood) native_principals: BTreeMap<SessionId, grapt_api::SealedPrincipal>,
     pub(in crate::dogfood) resumes: BTreeMap<SessionId, Arc<ResumeProof>>,
     pub(in crate::dogfood) packets: super::continuity_packet::Cache,
-    /// The authenticated provision each held capability came from, bounded by
-    /// the same Sessions; minted process-wide, so a generation never repeats.
-    pub(in crate::dogfood) generations: BTreeMap<SessionId, ProvisionGeneration>,
-    minted: Option<ProvisionGeneration>,
     /// Where each Session's continuity level is published.
     pub(in crate::dogfood) attention: Option<Arc<super::continuity_attention::ContinuityAttention>>,
     bytes: usize,
@@ -38,8 +33,6 @@ impl<ResumeProof> Default for SessionCapabilityStore<ResumeProof> {
             native_principals: BTreeMap::new(),
             resumes: BTreeMap::new(),
             packets: Default::default(),
-            generations: BTreeMap::new(),
-            minted: None,
             attention: None,
             bytes: 0,
         }
@@ -67,13 +60,6 @@ impl<ResumeProof> SessionCapabilityStore<ResumeProof> {
         capability: &str,
     ) -> Result<(), String> {
         let bytes = self.check_put(&session, capability)?;
-        // Checked before any custody changes: an exhausted counter refuses.
-        let generation = match self.minted {
-            None => ProvisionGeneration::FIRST,
-            Some(minted) => minted
-                .next()
-                .ok_or_else(|| "StateEngine capability generation is exhausted".to_owned())?,
-        };
         if let Some(previous) = self.producer_bindings.insert(
             session.clone(),
             Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -84,8 +70,6 @@ impl<ResumeProof> SessionCapabilityStore<ResumeProof> {
             session.clone(),
             Arc::new(Secret::new(capability.to_owned())),
         );
-        self.generations.insert(session.clone(), generation);
-        self.minted = Some(generation);
         self.native_principals.remove(&session);
         self.bytes = bytes;
         self.resumes.remove(&session);
@@ -102,7 +86,6 @@ impl<ResumeProof> SessionCapabilityStore<ResumeProof> {
         if let Some(capability) = self.values.remove(session) {
             self.bytes -= capability.expose().len();
         }
-        self.generations.remove(session);
         self.native_principals.remove(session);
         self.resumes.remove(session);
         self.packets.remove(session);

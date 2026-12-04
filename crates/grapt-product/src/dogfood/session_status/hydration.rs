@@ -5,13 +5,10 @@ use std::sync::Arc;
 pub(crate) fn install_hydration(
     active: Arc<LiveActiveExecutions>,
     status: Arc<super::SessionStatusEmitter>,
-    (mail, continuity): (
-        Arc<crate::dogfood::native_mail::custody::NativeMailOwners>,
-        Arc<crate::dogfood::continuity_attention::ContinuityAttention>,
-    ),
+    continuity: Arc<crate::dogfood::continuity_attention::ContinuityAttention>,
     hub: &DogfoodEventHub,
 ) {
-    install_status_hydration(active, status, Some((mail, continuity)), hub);
+    install_status_hydration(active, status, Some(continuity), hub);
 }
 
 pub(crate) fn install_volatile_hydration(
@@ -25,10 +22,7 @@ pub(crate) fn install_volatile_hydration(
 fn install_status_hydration(
     active: Arc<LiveActiveExecutions>,
     status: Arc<super::SessionStatusEmitter>,
-    sidecars: Option<(
-        Arc<crate::dogfood::native_mail::custody::NativeMailOwners>,
-        Arc<crate::dogfood::continuity_attention::ContinuityAttention>,
-    )>,
+    continuity: Option<Arc<crate::dogfood::continuity_attention::ContinuityAttention>>,
     hub: &DogfoodEventHub,
 ) {
     hub.install_status_hydrator(Box::new(move || {
@@ -37,11 +31,8 @@ fn install_status_hydration(
         let mut frames = Vec::new();
         let listed = active.offer_status_hydration(&status, &mut frames);
         status.finish_hydration(&listed, &mut frames);
-        // Degraded continuity goes ahead of mail, so the bounded offer
-        // cannot crowd it out.
-        if let Some((mail, continuity)) = &sidecars {
+        if let Some(continuity) = &continuity {
             frames.extend(continuity.hydrate());
-            frames.extend(mail.hydrate());
         }
         frames
     }));

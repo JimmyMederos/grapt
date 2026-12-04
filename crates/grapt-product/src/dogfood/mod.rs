@@ -69,7 +69,6 @@ pub(crate) mod mcp_config;
 pub(crate) mod mcp_content;
 mod metadata_bound;
 mod model_inventory;
-mod native_mail;
 mod native_notice_fence;
 mod orphaned_effects;
 mod path_display;
@@ -241,7 +240,6 @@ pub struct ServerApplication {
     permission_view: Arc<permission_view::PermissionView>,
     tool_permissions: Arc<ToolPermissionAuthority>,
     session_capabilities: Arc<Mutex<session_capabilities::SessionCapabilities>>,
-    native_mail: Option<Arc<native_mail::custody::NativeMailOwners>>,
     /// Configured MCP servers, started at most once and then HELD. It is on
     /// the application rather than on a request so a status poll reports a
     /// live session instead of forking a process per call.
