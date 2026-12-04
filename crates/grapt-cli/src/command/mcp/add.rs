@@ -84,7 +84,7 @@ pub(super) fn parse(arguments: &[String]) -> Result<Registration, CommandError> 
     }
     let config = match (url, command.is_empty()) {
         (Some(url), true) if environment.is_empty() => {
-            let parsed = reqwest::Url::parse(&url).map_err(|_| fail())?;
+            let parsed = url::Url::parse(&url).map_err(|_| fail())?;
             let loopback = parsed
                 .host_str()
                 .and_then(|host| {

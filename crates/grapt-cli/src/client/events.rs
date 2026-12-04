@@ -34,37 +34,32 @@ impl ApiClient {
         request: &WireRequest,
         approver: Option<&SessionId>,
     ) -> Result<AdvisoryStream, ApiClientError> {
+        let headers: Vec<(&'static str, String)> = approver
+            .map(|session| ("x-grapt-approver", session.as_str().to_owned()))
+            .into_iter()
+            .collect();
+        // A refusing status is refused before a byte is read, and a stream
+        // of any other media type is dropped, released, unread.
         let body = match &self.backend {
-            Backend::Http(http) => {
-                let (_, url) = self.endpoint.address(request)?;
-                let request = http.authorized(http.event_client.get(url));
-                let request = match approver {
-                    Some(session) => request.header("x-grapt-approver", session.as_str()),
-                    None => request,
-                };
-                let response = request
-                    .header(reqwest::header::ACCEPT, "text/event-stream")
-                    .send()
-                    .await
-                    .map_err(ApiClientError::Transport)?;
-                if !response.status().is_success() {
-                    return Err(ApiClientError::Status(response.status()));
+            Backend::Loopback(loopback) => {
+                let (head, events) = loopback.subscribe(request, &headers).await?;
+                let status = super::exchange::status(head.status)?;
+                if !status.is_success() {
+                    return Err(ApiClientError::Status(status));
                 }
-                event_media(
-                    response
-                        .headers()
-                        .get(reqwest::header::CONTENT_TYPE)
-                        .and_then(|value| value.to_str().ok()),
-                )?;
-                EventBody::Http(response)
+                event_media(head.content_type.as_deref())?;
+                EventBody::Loopback(events)
             }
-            // A refusing status is refused before a byte is read, and a stream
-            // of any other media type is dropped, released, unread.
+            Backend::Remote(remote) => {
+                let (status, content_type, body) =
+                    remote.subscribe(&self.endpoint, request, &headers).await?;
+                if !status.is_success() {
+                    return Err(ApiClientError::Status(status));
+                }
+                event_media(content_type.as_deref())?;
+                EventBody::Remote(body)
+            }
             Backend::InProcess(local) => {
-                let headers: Vec<(&'static str, String)> = approver
-                    .map(|session| ("x-grapt-approver", session.as_str().to_owned()))
-                    .into_iter()
-                    .collect();
                 let request = local.request(request, &headers, "text/event-stream");
                 let events = local.subscribe(request, local.request_allowance()).await?;
                 event_media(events.content_type())?;

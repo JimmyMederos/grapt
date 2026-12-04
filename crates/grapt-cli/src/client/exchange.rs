@@ -1,10 +1,11 @@
-//! One request's execution: over HTTP to the endpoint, or to a service in
-//! this process. Either way the request is the contract's, its credential and
-//! headers are the same, and its answer is read under the same bounds.
+//! One request's execution: to a loopback endpoint, to a remote service, or
+//! to a service in this process. Whichever carries it, the request is the
+//! contract's, its credential and headers are the same, and its answer is
+//! read under the same bounds.
 use std::time::Duration;
 
 use grapt_client_transport::transport::WireRequest;
-use reqwest::StatusCode;
+use http::StatusCode;
 use serde::de::DeserializeOwned;
 
 use super::{ApiClient, ApiClientError, Backend, MAX_ERROR_BODY_BYTES, MAX_RESPONSE_BODY_BYTES};
@@ -21,13 +22,16 @@ pub(crate) struct Exchange<'a> {
 }
 
 /// An answer's status and its body, still to be read under a bound.
-pub(crate) enum Reply {
-    Http(reqwest::Response),
+pub(crate) struct Reply {
+    status: StatusCode,
+    body: Body,
+}
+
+enum Body {
+    Loopback(super::loopback::Body),
+    Remote(super::remote::Body),
     /// Read whole by the host under the call's own bounds.
-    Local {
-        status: StatusCode,
-        body: Option<Vec<u8>>,
-    },
+    Local(Option<Vec<u8>>),
 }
 
 impl ApiClient {
@@ -84,7 +88,7 @@ impl Exchange<'_> {
 
     /// Read at most `limit` bytes of the answer. A service in this process
     /// stops reading there, so an answer is never held past what its call
-    /// reads; HTTP reads stream, bounded where the body is read.
+    /// reads; a socket's answer streams, bounded where the body is read.
     pub(crate) fn limit(mut self, limit: usize) -> Self {
         self.limit = limit;
         self
@@ -98,34 +102,37 @@ impl Exchange<'_> {
 
     pub(crate) async fn send(self) -> Result<Reply, ApiClientError> {
         match &self.client.backend {
-            Backend::Http(http) => {
-                let (method, url) = self.client.endpoint.address(&self.request)?;
-                let mut builder = http.authorized(http.client.request(method, url));
-                if let Some(body) = self.request.body() {
-                    builder = builder
-                        .header(reqwest::header::CONTENT_TYPE, "application/json")
-                        .body(body.to_vec());
-                }
-                for (name, value) in &self.headers {
-                    builder = builder.header(*name, value);
-                }
-                if let Some(allowance) = self.timeout {
-                    builder = builder.timeout(allowance);
-                }
-                builder
-                    .send()
-                    .await
-                    .map(Reply::Http)
-                    .map_err(ApiClientError::Transport)
+            Backend::Loopback(loopback) => {
+                let allowance = self.timeout.unwrap_or(loopback.request_allowance());
+                let (head, body) = loopback
+                    .send(&self.request, &self.headers, allowance)
+                    .await?;
+                Ok(Reply {
+                    status: status(head.status)?,
+                    body: Body::Loopback(body),
+                })
+            }
+            Backend::Remote(remote) => {
+                let (status, body) = remote
+                    .send(
+                        &self.client.endpoint,
+                        &self.request,
+                        &self.headers,
+                        self.timeout,
+                    )
+                    .await?;
+                Ok(Reply {
+                    status,
+                    body: Body::Remote(body),
+                })
             }
             Backend::InProcess(local) => {
                 let request = local.request(&self.request, &self.headers, "application/json");
                 let allowance = self.timeout.unwrap_or(local.request_allowance());
                 let reply = local.exchange(request, self.limit, allowance).await?;
-                Ok(Reply::Local {
-                    status: StatusCode::from_u16(reply.status)
-                        .map_err(|_| ApiClientError::Decode)?,
-                    body: Some(reply.body),
+                Ok(Reply {
+                    status: status(reply.status)?,
+                    body: Body::Local(Some(reply.body)),
                 })
             }
         }
@@ -134,22 +141,21 @@ impl Exchange<'_> {
 
 impl Reply {
     pub(crate) fn status(&self) -> StatusCode {
-        match self {
-            Self::Http(response) => response.status(),
-            Self::Local { status, .. } => *status,
-        }
+        self.status
     }
 
     async fn chunk(&mut self) -> Result<Option<Vec<u8>>, ApiClientError> {
-        match self {
-            Self::Http(response) => Ok(response
-                .chunk()
-                .await
-                .map_err(ApiClientError::Transport)?
-                .map(|chunk| chunk.to_vec())),
-            Self::Local { body, .. } => Ok(body.take()),
+        match &mut self.body {
+            Body::Loopback(body) => body.chunk().await,
+            Body::Remote(body) => body.chunk().await,
+            Body::Local(body) => Ok(body.take()),
         }
     }
+}
+
+/// A status as received; one outside the HTTP range is not an answer.
+pub(super) fn status(code: u16) -> Result<StatusCode, ApiClientError> {
+    StatusCode::from_u16(code).map_err(|_| ApiClientError::Decode)
 }
 
 pub(super) async fn bounded_body(

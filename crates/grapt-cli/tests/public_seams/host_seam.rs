@@ -17,7 +17,7 @@ use grapt_cli::{
 };
 use grapt_client_transport::http::BasicCredential;
 use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
-use reqwest::StatusCode;
+use http::StatusCode;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 type TestResult = Result<(), Failure>;

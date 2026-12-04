@@ -3,10 +3,9 @@
 //! A command names a contract [`Operation`] and its typed identities; the
 //! path and method come from the table every client reads, never from a
 //! hand-typed string here. The request stays bytes, so whichever transport
-//! carries it, the remote HTTP client below or an in-process one, sends the
-//! same request.
+//! carries it, a socket or an in-process host, sends the same request.
 use grapt_api::u3a::{CredentialIdDto, IntegrationAttemptIdDto, IntegrationIdDto};
-use grapt_client_transport::contract::{Method, Operation};
+use grapt_client_transport::contract::Operation;
 use grapt_client_transport::transport::WireRequest;
 use grapt_client_transport::wire::{
     self, FormWireId, PermissionWireId, SessionWireId, Spelled, WireError,
@@ -14,7 +13,7 @@ use grapt_client_transport::wire::{
 use grapt_types::SessionId;
 use serde::Serialize;
 
-use super::{ApiClient, ApiClientError, ClientEndpoint};
+use super::{ApiClient, ApiClientError};
 
 /// Address `operation`, optionally scoped to `session`.
 pub(crate) fn to(
@@ -128,34 +127,6 @@ pub(crate) fn json(
 ) -> Result<WireRequest, ApiClientError> {
     let bytes = serde_json::to_vec(body).map_err(|_| ApiClientError::Encode)?;
     Ok(request.with_body(bytes))
-}
-
-impl ClientEndpoint {
-    /// The method and URL `request` resolves to under this endpoint's root.
-    /// Contract paths are absolute; they are joined below the root so an
-    /// endpoint mounted under a path prefix keeps it.
-    pub(super) fn address(
-        &self,
-        request: &WireRequest,
-    ) -> Result<(reqwest::Method, reqwest::Url), ApiClientError> {
-        let mut url = self.route(request.path().trim_start_matches('/'))?;
-        if !request.query().is_empty() {
-            url.query_pairs_mut().extend_pairs(
-                request
-                    .query()
-                    .iter()
-                    .map(|(key, value)| (key.as_str(), value.as_str())),
-            );
-        }
-        let method = match request.operation().method() {
-            Method::Get => reqwest::Method::GET,
-            Method::Post => reqwest::Method::POST,
-            Method::Put => reqwest::Method::PUT,
-            Method::Patch => reqwest::Method::PATCH,
-            Method::Delete => reqwest::Method::DELETE,
-        };
-        Ok((method, url))
-    }
 }
 
 #[cfg(test)]

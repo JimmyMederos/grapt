@@ -59,7 +59,7 @@ impl ApiClient {
             .send()
             .await?;
         let response = json_response(response).await?;
-        if response.status() != reqwest::StatusCode::NO_CONTENT {
+        if response.status() != http::StatusCode::NO_CONTENT {
             return Err(ApiClientError::Status(response.status()));
         }
         if bounded_body(response, 1).await?.is_empty() {

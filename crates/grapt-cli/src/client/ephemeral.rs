@@ -1,8 +1,8 @@
 //! Process-only endpoint and credential construction; no service discovery.
 
 use super::{
-    ApiClient, ApiClientError, Backend, ClientEndpoint, ClientMode, Credential, EmbeddedChild,
-    Http, EVENT_IDLE_ALLOWANCE, REQUEST_ALLOWANCE,
+    ApiClient, ApiClientError, ClientEndpoint, ClientMode, EmbeddedChild, EVENT_IDLE_ALLOWANCE,
+    REQUEST_ALLOWANCE,
 };
 use crate::CliLimits;
 use std::sync::Arc;
@@ -36,20 +36,13 @@ impl ApiClient {
             }
             let mut endpoint = ClientEndpoint::attributed_loopback(endpoint)?;
             endpoint.mode = ClientMode::Embedded;
-            Ok(Self {
+            Self::loopback_within(
                 endpoint,
-                backend: Backend::Http(Http::new(
-                    false,
-                    REQUEST_ALLOWANCE,
-                    EVENT_IDLE_ALLOWANCE,
-                    Some(Credential { username, secret }),
-                )?),
+                Some((&username, &secret)),
                 limits,
-                embedded: None,
-                streak: Arc::new(std::sync::Mutex::new(
-                    super::stall::TransportStreak::default(),
-                )),
-            })
+                REQUEST_ALLOWANCE,
+                EVENT_IDLE_ALLOWANCE,
+            )
         };
         match build() {
             Ok(mut client) => {

@@ -496,7 +496,7 @@ fn mcp_server(value: &Value) -> Result<McpRegistration, RpcFault> {
         Some(Value::String(kind)) if kind == "http" => {
             exact_keys(fields, &["type", "name", "url", "headers"])?;
             let url = bounded_string(fields, "url", 4_096)?;
-            let parsed = reqwest::Url::parse(url)
+            let parsed = url::Url::parse(url)
                 .map_err(|_| RpcFault::invalid_params("MCP HTTP URL is invalid"))?;
             if !matches!(parsed.scheme(), "http" | "https") {
                 return Err(RpcFault::invalid_params(

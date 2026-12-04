@@ -1,5 +1,6 @@
 //! Typed command and API failures with stable process status codes.
-use reqwest::StatusCode;
+use grapt_client_transport::transport::TransportError;
+use http::StatusCode;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -49,8 +50,8 @@ pub enum ApiClientError {
     Build(String),
     #[error("request body encoding failed")]
     Encode,
-    #[error("request transport failed before a complete response: {0:?}")]
-    Transport(reqwest::Error),
+    #[error("request transport failed before a complete response: {0}")]
+    Transport(TransportFailure),
     /// The service in this process gave no complete answer.
     #[error("the in-process service gave no complete answer: {0}")]
     Local(grapt_api::LocalError),
@@ -153,6 +154,50 @@ impl ApiClientError {
             | ApiClientError::MissingChildPid
             | ApiClientError::EmbeddedOwnerMismatch { .. } => ExitClass::Protocol,
         }
+    }
+}
+
+/// How far a request got before its transport failed, as the bounded
+/// re-read streak needs to know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TransportStage {
+    /// No connection was made, so nothing was sent.
+    Connect,
+    /// The request's allowance elapsed first.
+    TimedOut,
+    Other,
+}
+
+/// A request that failed before a complete response, naming the request.
+#[derive(Debug, Error)]
+#[error("{request}: {error}")]
+pub struct TransportFailure {
+    request: String,
+    stage: TransportStage,
+    error: TransportError,
+}
+
+impl TransportFailure {
+    pub(crate) fn new(request: String, stage: TransportStage, error: TransportError) -> Self {
+        Self {
+            request,
+            stage,
+            error,
+        }
+    }
+
+    /// Whether the request's allowance elapsed before its answer.
+    pub fn is_timeout(&self) -> bool {
+        self.stage == TransportStage::TimedOut
+    }
+
+    /// Whether no connection was made.
+    pub fn is_connect(&self) -> bool {
+        self.stage == TransportStage::Connect
+    }
+
+    pub fn error(&self) -> &TransportError {
+        &self.error
     }
 }
 

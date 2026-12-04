@@ -10,7 +10,7 @@ use grapt_api::{AuthenticatedApiService, LocalHost, MaxRequestBodyBytes, SeatTru
 use grapt_client_transport::contract::Operation;
 use grapt_client_transport::http::BasicCredential;
 use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
-use reqwest::StatusCode;
+use http::StatusCode;
 
 use crate::client::{route, ApiClient, ApiClientError};
 use crate::CliLimits;

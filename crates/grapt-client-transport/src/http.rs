@@ -87,9 +87,12 @@ const MAX_HEAD_BYTES: usize = 16 * 1024;
 const MAX_READS: usize = 4_096;
 
 mod cancellation;
+mod chunked;
 mod connection;
+mod exchange;
 pub use crate::watched::WatchedSessions;
 pub use cancellation::StreamCancellation;
+pub use exchange::{Endpoint, ReplyHead, ReplyReader};
 #[cfg(test)]
 mod first_run_tests;
 #[cfg(test)]
@@ -519,22 +522,6 @@ impl HttpConnection {
         query: &[(String, String)],
         body: Option<&[u8]>,
     ) -> Result<(), TransportError> {
-        let mut head = String::new();
-        head.push_str(method.as_str());
-        head.push(' ');
-        // THE QUERY, which this transport used to drop on the floor.
-        //
-        // `WireRequest` has carried query parameters since the catalog routes
-        // arrived, and the contract double reads them straight off the request
-        // object — so every in-crate witness passed while the real transport
-        // sent none of them. Against the product that meant the catalog reads
-        // were never scoped to a location, the message list was never asked for
-        // reading order, and a continuation never carried its cursor: the
-        // client asked for page two and was handed page one, forever.
-        head.push_str(&outgoing::target(path, query));
-        head.push_str(" HTTP/1.1\r\nHost: ");
-        head.push_str(&self.address.to_string());
-        head.push_str("\r\n");
         let headers = outgoing::headers(
             method,
             path,
@@ -542,23 +529,13 @@ impl HttpConnection {
             self.resume_header(),
             body.is_some(),
         );
-        for (name, value) in headers {
-            head.push_str(name);
-            head.push_str(": ");
-            head.push_str(&value);
-            head.push_str("\r\n");
-        }
-        // `Connection: close` on every request. This client is not pooling, and
-        // a kept-alive socket would silently spend the host's declared
-        // per-connection request budget, whose exhaustion is a 503 that looks
-        // exactly like overload.
-        head.push_str("Connection: close\r\n");
-        if let Some(body) = body {
-            head.push_str("Content-Length: ");
-            head.push_str(&body.len().to_string());
-            head.push_str("\r\n");
-        }
-        head.push_str("\r\n");
+        let head = frame_head(
+            self.address,
+            method,
+            &outgoing::target(path, query),
+            &headers,
+            body.map(<[u8]>::len),
+        );
         stream
             .write_all(head.as_bytes())
             .map_err(|error| TransportError::Io {
@@ -610,10 +587,59 @@ impl HttpConnection {
     }
 }
 
+/// One request head, framed for `address`: the request line, `Host`, the
+/// caller's headers in order, `Connection: close` and any body's length.
+fn frame_head(
+    address: SocketAddr,
+    method: Method,
+    target: &str,
+    headers: &[(&str, String)],
+    body_length: Option<usize>,
+) -> String {
+    let mut head = String::new();
+    head.push_str(method.as_str());
+    head.push(' ');
+    // THE QUERY, which this transport used to drop on the floor.
+    //
+    // `WireRequest` has carried query parameters since the catalog routes
+    // arrived, and the contract double reads them straight off the request
+    // object — so every in-crate witness passed while the real transport
+    // sent none of them. Against the product that meant the catalog reads
+    // were never scoped to a location, the message list was never asked for
+    // reading order, and a continuation never carried its cursor: the
+    // client asked for page two and was handed page one, forever.
+    head.push_str(target);
+    head.push_str(" HTTP/1.1\r\nHost: ");
+    head.push_str(&address.to_string());
+    head.push_str("\r\n");
+    for (name, value) in headers {
+        head.push_str(name);
+        head.push_str(": ");
+        head.push_str(value);
+        head.push_str("\r\n");
+    }
+    // `Connection: close` on every request. This client is not pooling, and
+    // a kept-alive socket would silently spend the host's declared
+    // per-connection request budget, whose exhaustion is a 503 that looks
+    // exactly like overload.
+    head.push_str("Connection: close\r\n");
+    if let Some(length) = body_length {
+        head.push_str("Content-Length: ");
+        head.push_str(&length.to_string());
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
+    head
+}
+
 /// A parsed response head plus the body bytes that arrived with it.
 struct HeadRead {
     status: u16,
     content_length: Option<usize>,
+    /// The declared media type, as sent.
+    content_type: Option<String>,
+    /// Whether the body arrives in `Transfer-Encoding: chunked` framing.
+    chunked: bool,
     body_prefix: Vec<u8>,
 }
 
@@ -636,17 +662,28 @@ fn parse_head(buffer: &[u8], at: usize) -> Result<HeadRead, TransportError> {
             .into_transport()
         })?;
     let mut content_length = None;
+    let mut content_type = None;
+    let mut chunked = false;
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
-        if name.trim().eq_ignore_ascii_case("content-length") {
+        let name = name.trim();
+        if name.eq_ignore_ascii_case("content-length") {
             content_length = value.trim().parse::<usize>().ok();
+        } else if name.eq_ignore_ascii_case("content-type") {
+            content_type = Some(value.trim().to_owned());
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            chunked = value
+                .split(',')
+                .any(|coding| coding.trim().eq_ignore_ascii_case("chunked"));
         }
     }
     Ok(HeadRead {
         status,
         content_length,
+        content_type,
+        chunked,
         body_prefix: buffer[at + 4..].to_vec(),
     })
 }

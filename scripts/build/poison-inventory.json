@@ -488,7 +488,7 @@
   },
   {
    "file": "crates/grapt-cli/src/client.rs",
-   "line": 339,
+   "line": 329,
    "function": "keep_stderr",
    "guard": "embedded.stderr",
    "kind": "std-lock",
@@ -505,7 +505,7 @@
   },
   {
    "file": "crates/grapt-cli/src/client.rs",
-   "line": 350,
+   "line": 340,
    "function": "take_stderr",
    "guard": "embedded.stderr",
    "kind": "std-lock",
@@ -522,7 +522,7 @@
   },
   {
    "file": "crates/grapt-cli/src/client.rs",
-   "line": 675,
+   "line": 665,
    "function": "streak",
    "guard": "self.streak",
    "kind": "std-lock",

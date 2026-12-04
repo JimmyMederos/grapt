@@ -56,7 +56,7 @@ impl ApiClient {
             .await?;
         if !response.status().is_success() {
             let status = response.status();
-            if status == reqwest::StatusCode::BAD_REQUEST {
+            if status == http::StatusCode::BAD_REQUEST {
                 let bytes = super::bounded_body(response, super::MAX_ERROR_BODY_BYTES)
                     .await
                     .map_err(|error| ApiClientError::StatusDetail {

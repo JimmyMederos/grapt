@@ -728,7 +728,7 @@ fn login_url(url: &str) -> Result<(), Failure> {
     }
     #[cfg(feature = "loopback-testkit")]
     if url.len() <= 32768 && !url.chars().any(char::is_control) {
-        if let Ok(parsed) = reqwest::Url::parse(url) {
+        if let Ok(parsed) = url::Url::parse(url) {
             if parsed.scheme() == "http"
                 && parsed.username().is_empty()
                 && parsed.password().is_none()
