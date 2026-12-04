@@ -4,7 +4,8 @@
 //!
 //! A host still publishes its endpoint and credential, so a second process
 //! attaches to it as to a product child. A command's host lives until the
-//! command ends; the terminal's ends with its interface.
+//! command ends; the terminal's ends with its interface. A connection
+//! command's service is still a product child.
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,27 +14,27 @@ use grapt_cli::{
     ApiClient, CliHost, ExitClass, HostFailure, HostFuture, HostedTerminal, ServiceStart,
     StartPurpose, TerminalStart,
 };
-use grapt_product::embed::{self, EmbedError, EmbedMode};
+use grapt_product::embed::{self, EmbedMode};
 
-use crate::client::{client, credential};
+use crate::client::client;
+use crate::hosts::Hosts;
 use crate::interface::Interface;
 use crate::process_log::{Destination, ProcessLog};
-use crate::started::Started;
 
 /// How long a host may take to become ready, as for a product child.
 const READY_ALLOWANCE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Default)]
 pub(crate) struct AppHost {
-    started: Arc<Started>,
+    hosts: Arc<Hosts>,
     log: ProcessLog,
 }
 
 impl AppHost {
-    /// Stop every host still running for a command. Call it off the runtime,
-    /// once the command has ended.
-    pub(crate) fn stop_started(&self) -> Result<(), String> {
-        self.started.stop_all()
+    /// Stop whatever is still running once the command line has returned.
+    /// Its `finish` normally left nothing. Call it off the runtime.
+    pub(crate) fn drain(&self) -> Result<usize, String> {
+        self.hosts.drain()
     }
 }
 
@@ -47,17 +48,34 @@ impl CliHost for AppHost {
             self.log.install(Destination::Profile(&start.profile))?;
             let root = start.profile.clone();
             let approval = start.approval.clone();
-            let host = crate::own_thread::run("embedded host start", move || {
-                let root = match approval {
-                    Some(approval) => embed::approve(&root, &approval)?,
-                    None => root,
-                };
-                embed::start(EmbedMode::Profile { root }, READY_ALLOWANCE)
-            })
-            .await?
-            .map_err(refused)?;
-            let interface = Interface::new(host, Arc::clone(&self.started))?;
+            let ticket = self
+                .hosts
+                .start(move || {
+                    let root = match approval {
+                        Some(approval) => embed::approve(&root, &approval)?,
+                        None => root,
+                    };
+                    embed::start(EmbedMode::Profile { root }, READY_ALLOWANCE)
+                })
+                .await?;
+            let interface = Interface::new(ticket, Arc::clone(&self.hosts));
             Ok(Box::new(interface) as Box<dyn HostedTerminal>)
+        }))
+    }
+
+    fn finish(&self) -> Option<HostFuture<'_, Result<(), HostFailure>>> {
+        Some(Box::pin(async move {
+            let hosts = Arc::clone(&self.hosts);
+            // Unregistered: the drain joins every registered thread.
+            let (_thread, answer) =
+                crate::hosts::spawn("embedded host stop", move || hosts.drain())?;
+            let drained = answer
+                .await
+                .map_err(|_| crate::hosts::panicked("embedded host stop"))?;
+            drained.map(drop).map_err(|message| HostFailure {
+                class: ExitClass::Child,
+                message,
+            })
         }))
     }
 
@@ -73,7 +91,7 @@ impl CliHost for AppHost {
             return None;
         }
         let (mode, destination) = match start.purpose {
-            StartPurpose::Command | StartPurpose::Connections { exists: true } => (
+            StartPurpose::Command => (
                 EmbedMode::Profile {
                     root: start.root.clone(),
                 },
@@ -85,21 +103,18 @@ impl CliHost for AppHost {
                 },
                 Destination::Stderr,
             ),
-            // The product creates a missing profile before its log can be
-            // opened there, so a product child starts this one.
+            // A connection command's product child serves connections
+            // alone, creating no Session store; a full host here would.
             _ => return None,
         };
         Some(Box::pin(async move {
             unbound()?;
             self.log.install(destination)?;
-            let host = crate::own_thread::run("embedded host start", move || {
-                embed::start(mode, READY_ALLOWANCE)
-            })
-            .await?
-            .map_err(refused)?;
-            let client = credential(&host).and_then(|credential| client(&host, credential));
-            self.started.keep(host);
-            client
+            let ticket = self
+                .hosts
+                .start(move || embed::start(mode, READY_ALLOWANCE))
+                .await?;
+            client(&ticket.service, ticket.credential)
         }))
     }
 }
@@ -121,15 +136,4 @@ fn unbound() -> Result<(), HostFailure> {
         class: ExitClass::Refused,
         message: "embedded service refused: this process inherited a StateEngine identity or session capability; remove the launcher identity variables, or start a separate service with `grapt service start` and attach to it".to_owned(),
     })
-}
-
-fn refused(error: EmbedError) -> HostFailure {
-    let class = match error {
-        EmbedError::Contended(_) => ExitClass::Discovery,
-        _ => ExitClass::Child,
-    };
-    HostFailure {
-        class,
-        message: error.to_string(),
-    }
 }

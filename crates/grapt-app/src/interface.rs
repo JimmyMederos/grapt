@@ -19,7 +19,7 @@ use grapt_client_transport::http::BasicCredential;
 use grapt_product::embed::{EmbedError, EmbeddedHost};
 use grapt_tui::service::LocalService;
 
-use crate::started::{Started, STOP_ALLOWANCE};
+use crate::hosts::{Hosts, Ticket, STOP_ALLOWANCE};
 
 /// Threads serving the interface's connections: one for its commands, one
 /// for its events.
@@ -28,64 +28,42 @@ const CONNECTION_WORKERS: usize = 2;
 /// How often the watcher asks whether the host's prompt driver ended.
 const WATCH_INTERVAL: Duration = Duration::from_millis(250);
 
-/// A started terminal host waiting for its interface.
+/// A started terminal host waiting for its interface. The host stays in the
+/// registry until the interface's own thread takes it, so dropping this
+/// anywhere leaves it to the drain.
 pub(crate) struct Interface {
-    host: Kept,
-    credential: BasicCredential,
+    ticket: Ticket,
+    hosts: Arc<Hosts>,
 }
 
 impl Interface {
-    pub(crate) fn new(host: EmbeddedHost, started: Arc<Started>) -> Result<Self, HostFailure> {
-        let credential = crate::client::credential(&host);
-        let host = Kept {
-            host: Some(host),
-            started,
-        };
-        Ok(Self {
-            credential: credential?,
-            host,
-        })
-    }
-}
-
-/// A host whose owner may be dropped anywhere, a runtime worker included:
-/// dropped still holding it, it leaves the host to be stopped with the
-/// command's, never here.
-struct Kept {
-    host: Option<EmbeddedHost>,
-    started: Arc<Started>,
-}
-
-impl Drop for Kept {
-    fn drop(&mut self) {
-        if let Some(host) = self.host.take() {
-            self.started.keep(host);
-        }
+    pub(crate) fn new(ticket: Ticket, hosts: Arc<Hosts>) -> Self {
+        Self { ticket, hosts }
     }
 }
 
 impl HostedTerminal for Interface {
     fn client(&self) -> Result<ApiClient, HostFailure> {
-        let host = self
-            .host
-            .host
-            .as_ref()
-            .ok_or_else(|| ended("its interface already ran"))?;
-        crate::client::client(host, self.credential.clone())
+        crate::client::client(&self.ticket.service, self.ticket.credential.clone())
     }
 
     fn run(
         self: Box<Self>,
         arguments: Vec<OsString>,
     ) -> HostFuture<'static, Result<u8, HostFailure>> {
-        let Self { host, credential } = *self;
+        let Self { ticket, hosts } = *self;
         Box::pin(async move {
-            // Should the thread not start, `host` is dropped here unrun and
-            // stops with the command's hosts.
-            crate::own_thread::run("terminal interface", move || {
-                interface(host, credential, arguments)
-            })
-            .await?
+            let id = ticket.id;
+            let credential = ticket.credential;
+            let registry = Arc::clone(&hosts);
+            hosts
+                .on_own_thread("terminal interface", move || {
+                    let host = registry
+                        .take(id)
+                        .ok_or_else(|| ended("its host is no longer kept"))?;
+                    interface(host, credential, arguments)
+                })
+                .await?
         })
     }
 }
@@ -93,14 +71,10 @@ impl HostedTerminal for Interface {
 /// Run the interface over `host`, then stop the host. The interface's
 /// status, or every reason the service failed under it.
 fn interface(
-    mut kept: Kept,
+    host: EmbeddedHost,
     credential: BasicCredential,
     arguments: Vec<OsString>,
 ) -> Result<u8, HostFailure> {
-    let host = kept
-        .host
-        .take()
-        .ok_or_else(|| ended("its interface already ran"))?;
     let service = host.service().clone();
     let (interface_done, done) = sync_channel::<()>(1);
     // A watcher that cannot start drops `host` on this thread, which stops it.
@@ -189,7 +163,9 @@ fn serve_interface(
         })?;
     let local = LocalHost::on(service, runtime.handle().clone());
     let service = Arc::new(LocalService::new(local, credential));
+    let terminal = crate::process_log::TerminalOwned::claim();
     let status = grapt_tui::run_with_service(arguments, service);
+    drop(terminal);
     // A route that never returns must not hold the host's stop.
     runtime.shutdown_timeout(STOP_ALLOWANCE);
     Ok(status)

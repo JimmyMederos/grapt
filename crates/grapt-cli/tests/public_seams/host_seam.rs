@@ -44,16 +44,21 @@ impl IdAuthority for FixedIds {
     }
 }
 
+/// Each terminal the test host started, with its interface's options.
+type Terminals = Arc<Mutex<Vec<(TerminalStart, Vec<std::ffi::OsString>)>>>;
+
 /// A host in this process whose service refuses every new Session as a
 /// provider not yet set up, and counts the refusals. With a `refusal`, it
 /// refuses every service start instead.
 struct TestHost {
-    terminals: Arc<Mutex<Vec<(TerminalStart, Vec<std::ffi::OsString>)>>>,
+    terminals: Terminals,
     serves: Mutex<Vec<Vec<String>>>,
     starts: Mutex<Vec<ServiceStart>>,
     service: LocalHost,
     creates: Arc<AtomicUsize>,
     refusal: Option<HostFailure>,
+    /// The Sessions created by the time each `finish` ran.
+    finishes: Mutex<Vec<usize>>,
 }
 
 impl CliHost for TestHost {
@@ -75,6 +80,13 @@ impl CliHost for TestHost {
             serves.push(arguments.to_vec());
         }
         Some(Box::pin(async { HOSTED }))
+    }
+
+    fn finish(&self) -> Option<HostFuture<'_, Result<(), HostFailure>>> {
+        if let Ok(mut finishes) = self.finishes.lock() {
+            finishes.push(self.creates.load(Ordering::Acquire));
+        }
+        Some(Box::pin(async { Ok(()) }))
     }
 
     fn start_service<'a>(
@@ -99,7 +111,7 @@ impl CliHost for TestHost {
 /// interface.
 struct TestTerminal {
     start: TerminalStart,
-    terminals: Arc<Mutex<Vec<(TerminalStart, Vec<std::ffi::OsString>)>>>,
+    terminals: Terminals,
 }
 
 impl HostedTerminal for TestTerminal {
@@ -168,6 +180,7 @@ fn test_host_with(refusal: Option<HostFailure>) -> Result<Arc<TestHost>, Failure
         service: LocalHost::start(service)?,
         creates,
         refusal,
+        finishes: Mutex::default(),
     }))
 }
 
@@ -255,6 +268,9 @@ async fn a_cold_run_is_served_by_the_host_with_no_child() -> TestResult {
         })
         .collect();
     assert_eq!(purposes, [StartPurpose::Command, StartPurpose::Ephemeral]);
+    // Each run's services were stopped after its command, before the entry
+    // point returned and released the installation guard.
+    assert_eq!(*host.finishes.lock().map_err(|_| "finishes")?, [1, 2]);
     Ok(())
 }
 

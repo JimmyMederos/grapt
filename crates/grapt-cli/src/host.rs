@@ -65,6 +65,14 @@ pub trait CliHost: Send + Sync {
         None
     }
 
+    /// Stop every service the host started for this invocation, once its
+    /// command has ended. The CLI awaits it while it still holds the
+    /// installation's shared guard, so no update replaces the installation
+    /// under a service still draining.
+    fn finish(&self) -> Option<HostFuture<'_, Result<(), HostFailure>>> {
+        None
+    }
+
     /// A client for `start`, served without a child process.
     fn start_service<'a>(
         &'a self,
@@ -98,6 +106,25 @@ impl Host {
     /// `host`'s hooks first, the standalone behaviour where it declines.
     pub fn embedded(host: Arc<dyn CliHost>) -> Self {
         Self(Some(host))
+    }
+
+    /// `code`, or a failure status when the host's services did not stop
+    /// cleanly, reported here.
+    pub(crate) async fn finish(&self, code: i32) -> i32 {
+        let Some(finished) = self.0.as_ref().and_then(|host| host.finish()) else {
+            return code;
+        };
+        match finished.await {
+            Ok(()) => code,
+            Err(failure) => {
+                eprintln!("grapt: {}", failure.message);
+                if code == 0 {
+                    i32::from(failure.class.code())
+                } else {
+                    code
+                }
+            }
+        }
     }
 
     pub(crate) async fn serve(&self, arguments: &[String]) -> Option<u8> {

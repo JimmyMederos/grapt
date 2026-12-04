@@ -17,20 +17,15 @@ use grapt_cli::Host;
 
 mod client;
 mod host;
+mod hosts;
 mod interface;
-mod own_thread;
 mod process_log;
-mod started;
 
 fn main() {
     let mut raw = std::env::args_os();
     let program = raw.next().unwrap_or_default();
     let arguments: Vec<OsString> = raw.collect();
-    if names_the_server(&program)
-        || arguments
-            .first()
-            .is_some_and(|verb| names_a_server_verb(verb))
-    {
+    if routes_to_the_server(&program, arguments.first().map(OsString::as_os_str)) {
         // Reads this process's arguments itself and never returns.
         grapt_product::run();
         return;
@@ -55,7 +50,8 @@ fn main() {
     let invocation = Invocation::new(program, arguments);
     let mut code = runtime.block_on(entrypoint::run(invocation, Host::embedded(host.clone())));
     // Off the runtime: a host's stop blocks until its service has drained.
-    if let Err(error) = host.stop_started() {
+    // The command line's own finish normally stopped every host already.
+    if let Err(error) = host.drain() {
         eprintln!("grapt: {error}");
         if code == 0 {
             code = 1;
@@ -86,24 +82,32 @@ const SERVER_VERBS: &[&str] = &[
     "retire-service",
 ];
 
-fn names_a_server_verb(verb: &OsStr) -> bool {
-    verb.to_str()
-        .is_some_and(|verb| SERVER_VERBS.contains(&verb))
+/// Whether `program`, started with `first` as its first argument, is the
+/// server. The bundled StateEngine's name is never the server's, whatever
+/// its arguments: the command line hands it over.
+fn routes_to_the_server(program: &OsStr, first: Option<&OsStr>) -> bool {
+    let name = executable_name(program);
+    if name.as_deref() == Some("se") {
+        return false;
+    }
+    matches!(name.as_deref(), Some("grapt-server" | "secode-server"))
+        || first
+            .and_then(OsStr::to_str)
+            .is_some_and(|verb| SERVER_VERBS.contains(&verb))
 }
 
-/// Whether this process was started under the server's name.
-fn names_the_server(program: &OsStr) -> bool {
-    let Some(name) = Path::new(program).file_name().and_then(OsStr::to_str) else {
-        return false;
-    };
-    let name = if cfg!(windows) {
-        name.to_ascii_lowercase()
-    } else {
-        name.to_owned()
-    };
-    let name = match name.strip_suffix(".exe") {
-        Some(stem) if cfg!(windows) => stem,
-        _ => &name,
-    };
-    matches!(name, "grapt-server" | "secode-server")
+/// `program`'s file name, without `.exe` and case-folded on Windows.
+fn executable_name(program: &OsStr) -> Option<String> {
+    let name = Path::new(program).file_name()?.to_str()?;
+    if !cfg!(windows) {
+        return Some(name.to_owned());
+    }
+    let name = name.to_ascii_lowercase();
+    Some(
+        name.strip_suffix(".exe")
+            .map_or_else(|| name.clone(), str::to_owned),
+    )
 }
+
+#[cfg(test)]
+mod tests;

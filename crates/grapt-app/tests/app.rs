@@ -75,16 +75,20 @@ impl Scratch {
         ))
     }
 
+    /// This executable under `name` in the scratch directory.
+    fn link(&self, name: &str) -> TestResult<PathBuf> {
+        let link = self
+            .0
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        if !link.exists() && std::fs::hard_link(APP, &link).is_err() {
+            std::fs::copy(APP, &link)?;
+        }
+        Ok(link)
+    }
+
     /// A durable profile, created by this executable under the server's name.
     fn profile(&self) -> TestResult<PathBuf> {
-        let alias = self.0.join(if cfg!(windows) {
-            "grapt-server.exe"
-        } else {
-            "grapt-server"
-        });
-        if std::fs::hard_link(APP, &alias).is_err() {
-            std::fs::copy(APP, &alias)?;
-        }
+        let alias = self.link("grapt-server")?;
         let profile = self.0.join("profile");
         let mut init = self.command(&alias);
         init.arg("init-profile").arg("--service").arg(&profile);
@@ -229,6 +233,31 @@ fn a_second_client_attaches_over_loopback_while_a_command_hosts_the_service() ->
     let acp_stderr = std::fs::read_to_string(scratch.0.join("acp-stderr"))?;
     assert!(status.success(), "{status}: {acp_stderr}");
     assert!(!ready.exists(), "the host kept its ready receipt");
+    Ok(())
+}
+
+#[test]
+fn a_connection_command_leaves_its_service_to_a_product_child() -> TestResult {
+    let scratch = Scratch::new()?;
+    let profile = scratch.profile()?;
+    std::fs::remove_file(profile.join("database.sqlite3"))?;
+    // Run beside the server's name, where the product child is found.
+    let mut status = scratch.command(&scratch.link("grapt-app")?);
+    status.args(["auth", "status", "--profile", text(&profile)?]);
+    let (_, stdout, stderr) = scratch.finish(status)?;
+    assert!(
+        stdout.contains("No providers connected"),
+        "{stdout}{stderr}"
+    );
+    let log = std::fs::read_to_string(profile.join("logs").join("server.log"))?;
+    assert!(
+        !log.contains(HOSTED),
+        "a connection command hosted a full service: {log}"
+    );
+    assert!(
+        !profile.join("database.sqlite3").exists(),
+        "a connection command created a Session store"
+    );
     Ok(())
 }
 

@@ -9,8 +9,8 @@
 //!
 //! [`main`] creates the runtime itself, so a binary with its own synchronous
 //! `fn main` can dispatch process helpers first and enter here after. The
-//! installation's shared guard is held until [`run`] returns, and released
-//! then, just before the process exits.
+//! installation's shared guard is held until the host has stopped what it
+//! started, and released as [`run`] returns, just before the process exits.
 use std::ffi::OsString;
 
 use crate::host::Host;
@@ -80,10 +80,11 @@ pub async fn run(invocation: Invocation, host: Host) -> i32 {
     // Ephemeral policy is chosen before even installation preparation: that
     // normal path can write profiles, logs and registration/installation state.
     if let Some(command) = crate::command::ephemeral::parse_early(&arguments) {
-        return i32::from(match command {
+        let code = i32::from(match command {
             Ok(command) => execute_with(command, &host).await,
             Err(error) => command_error_exit(&error),
         });
+        return host.finish(code).await;
     }
     #[cfg(any(target_os = "linux", windows))]
     if let Some(code) = bundled(program.as_deref(), &raw).await {
@@ -120,11 +121,16 @@ pub async fn run(invocation: Invocation, host: Host) -> i32 {
         };
     }
     #[cfg(any(target_os = "linux", windows))]
-    let _prefix_guard = match prepare(&raw).await {
+    let prefix_guard = match prepare(&raw).await {
         Ok(guard) => guard,
         Err(code) => return code,
     };
-    i32::from(dispatch(arguments, &host).await)
+    let code = i32::from(dispatch(arguments, &host).await);
+    // The host's services stop while the guard is held.
+    let code = host.finish(code).await;
+    #[cfg(any(target_os = "linux", windows))]
+    drop(prefix_guard);
+    code
 }
 
 /// The terminal, `serve`, or the parsed command.
