@@ -92,9 +92,9 @@ impl ApiClient {
             });
         }
         let request = self
-            .wire_builder(&route::to(Operation::SessionCreate, None)?.with_body(bytes))?
+            .exchange(&route::to(Operation::SessionCreate, None)?.with_body(bytes))
             .header("x-grapt-launch", launch.as_str());
-        let response = request.send().await.map_err(ApiClientError::Transport)?;
+        let response = request.send().await?;
         let response = json_response(response).await?;
         let body = bounded_body(response, MAX_RESPONSE_BODY_BYTES).await?;
         serde_json::from_slice(&body).map_err(|_| ApiClientError::Decode)

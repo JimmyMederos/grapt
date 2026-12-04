@@ -179,6 +179,12 @@ impl BasicCredential {
     pub(crate) fn header_value(&self) -> &str {
         &self.header
     }
+
+    /// `request`, carrying this credential. The value itself never leaves
+    /// this crate.
+    pub fn authorize(&self, request: grapt_api::LocalRequest) -> grapt_api::LocalRequest {
+        request.header("Authorization", self.header.clone())
+    }
 }
 
 impl fmt::Debug for BasicCredential {

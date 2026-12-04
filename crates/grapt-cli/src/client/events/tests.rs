@@ -1,5 +1,5 @@
 use super::ApiClient;
-use crate::client::{production_client, Allowance, ClientEndpoint, Credential};
+use crate::client::{Backend, ClientEndpoint, Credential, Http};
 use crate::CliLimits;
 use grapt_types::SessionId;
 use std::sync::Arc;
@@ -13,15 +13,17 @@ async fn seat01_event_observation_is_not_approval_and_opt_in_is_session_scoped(
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let endpoint =
             ClientEndpoint::attributed_loopback(&format!("http://{}/", listener.local_addr()?))?;
-        let http = production_client(false, Allowance::Request(Duration::from_secs(2)))?;
         let client = ApiClient {
             endpoint,
-            client: http.clone(),
-            event_client: http,
-            basic: Some(Arc::new(Credential {
-                username: "test".into(),
-                secret: "test".into(),
-            })),
+            backend: Backend::Http(Http::new(
+                false,
+                Duration::from_secs(2),
+                Duration::from_secs(2),
+                Some(Credential {
+                    username: "test".into(),
+                    secret: "test".into(),
+                }),
+            )?),
             limits: CliLimits::production(),
             embedded: None,
             streak: Arc::new(std::sync::Mutex::new(Default::default())),

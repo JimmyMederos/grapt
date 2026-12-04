@@ -23,6 +23,8 @@ mod compatibility;
 mod event_stream;
 #[path = "public_seams/images.rs"]
 mod images;
+#[path = "public_seams/in_process.rs"]
+mod in_process;
 #[path = "public_seams/logout.rs"]
 mod logout;
 #[path = "public_seams/long_turn.rs"]

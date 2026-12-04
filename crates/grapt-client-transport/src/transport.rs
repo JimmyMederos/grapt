@@ -150,6 +150,11 @@ impl WireRequest {
     pub fn body(&self) -> Option<&[u8]> {
         self.body.as_deref()
     }
+
+    /// The path with its encoded query, exactly as a request line names it.
+    pub fn target(&self) -> String {
+        crate::outgoing::target(&self.path, &self.query)
+    }
 }
 
 /// One response, as bytes and a status.

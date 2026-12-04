@@ -1,5 +1,5 @@
 use super::*;
-use crate::client::{production_client, Allowance, ClientEndpoint, Credential};
+use crate::client::{Backend, ClientEndpoint, Credential, Http};
 use crate::CliLimits;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -15,15 +15,17 @@ async fn exchange(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let endpoint =
         ClientEndpoint::attributed_loopback(&format!("http://{}/", listener.local_addr()?))?;
-    let http = production_client(false, Allowance::Request(Duration::from_secs(2)))?;
     let client = ApiClient {
         endpoint,
-        client: http.clone(),
-        event_client: http,
-        basic: Some(Arc::new(Credential {
-            username: "test".to_owned(),
-            secret: "test".to_owned(),
-        })),
+        backend: Backend::Http(Http::new(
+            false,
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+            Some(Credential {
+                username: "test".to_owned(),
+                secret: "test".to_owned(),
+            }),
+        )?),
         limits: CliLimits::production(),
         embedded: None,
         streak: Arc::new(std::sync::Mutex::new(Default::default())),

@@ -1,8 +1,8 @@
 //! Process-only endpoint and credential construction; no service discovery.
 
 use super::{
-    production_client, Allowance, ApiClient, ApiClientError, ClientEndpoint, ClientMode,
-    Credential, EmbeddedChild, EVENT_IDLE_ALLOWANCE, REQUEST_ALLOWANCE,
+    ApiClient, ApiClientError, Backend, ClientEndpoint, ClientMode, Credential, EmbeddedChild,
+    Http, EVENT_IDLE_ALLOWANCE, REQUEST_ALLOWANCE,
 };
 use crate::CliLimits;
 use std::sync::Arc;
@@ -38,12 +38,12 @@ impl ApiClient {
             endpoint.mode = ClientMode::Embedded;
             Ok(Self {
                 endpoint,
-                client: production_client(false, Allowance::Request(REQUEST_ALLOWANCE))?,
-                event_client: production_client(
+                backend: Backend::Http(Http::new(
                     false,
-                    Allowance::EventStream(EVENT_IDLE_ALLOWANCE),
-                )?,
-                basic: Some(Arc::new(Credential { username, secret })),
+                    REQUEST_ALLOWANCE,
+                    EVENT_IDLE_ALLOWANCE,
+                    Some(Credential { username, secret }),
+                )?),
                 limits,
                 embedded: None,
                 streak: Arc::new(std::sync::Mutex::new(

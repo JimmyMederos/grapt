@@ -26,7 +26,7 @@ impl ApiClient {
         request: WireRequest,
         connection: Option<&str>,
         body: &B,
-    ) -> Result<reqwest::RequestBuilder, ApiClientError> {
+    ) -> Result<super::exchange::Exchange<'_>, ApiClientError> {
         let request = route::json(self.loopback(request)?, body)?;
         if request.body().map_or(0, <[u8]>::len) > self.limits.values().stdin_bytes {
             return Err(ApiClientError::ResponseTooLarge {
@@ -36,7 +36,7 @@ impl ApiClient {
         // A connect checks a completion on the provider before it answers,
         // and a server on this machine may load the model first: the
         // ordinary request allowance would cut that answer off.
-        let mut request = self.wire_builder(&request)?.timeout(CONNECT_ALLOWANCE);
+        let mut request = self.exchange(&request).timeout(CONNECT_ALLOWANCE);
         if let Some(connection) = connection {
             request = request.header("x-grapt-connection-id", connection);
         }
@@ -51,9 +51,9 @@ impl ApiClient {
     ) -> Result<(), ApiClientError> {
         let response = self
             .connection_request(request, connection, body)?
+            .limit(super::MAX_ERROR_BODY_BYTES)
             .send()
-            .await
-            .map_err(ApiClientError::Transport)?;
+            .await?;
         if !response.status().is_success() {
             let status = response.status();
             if status == reqwest::StatusCode::BAD_REQUEST {
@@ -191,8 +191,7 @@ impl ApiClient {
         let response = self
             .connection_request(request, connection, body)?
             .send()
-            .await
-            .map_err(ApiClientError::Transport)?;
+            .await?;
         let response = super::json_response(response).await?;
         let bytes = super::bounded_body(response, super::MAX_RESPONSE_BODY_BYTES).await?;
         serde_json::from_slice(&bytes).map_err(|_| ApiClientError::Decode)

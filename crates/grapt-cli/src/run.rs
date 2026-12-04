@@ -782,8 +782,9 @@ impl Runner {
                     attempts = attempts.saturating_add(1);
                     match newest_for_project(&self.client, project.as_ref()).await {
                         Ok(session) => return Ok((session, attempts)),
-                        Err(RunError::Api(ApiClientError::Transport(_)))
-                            if self.retry_gate().allows(output.visible, attempts, true) => {}
+                        Err(RunError::Api(
+                            ApiClientError::Transport(_) | ApiClientError::Local(_),
+                        )) if self.retry_gate().allows(output.visible, attempts, true) => {}
                         Err(error) => return Err(error),
                     }
                 }

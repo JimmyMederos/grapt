@@ -51,6 +51,9 @@ pub enum ApiClientError {
     Encode,
     #[error("request transport failed before a complete response: {0:?}")]
     Transport(reqwest::Error),
+    /// The service in this process gave no complete answer.
+    #[error("the in-process service gave no complete answer: {0}")]
+    Local(grapt_api::LocalError),
     #[error(
         "transport to {service} stalled after {failures} consecutive transport failures; last: {last}"
     )]
@@ -129,6 +132,7 @@ impl ApiClientError {
             ApiClientError::ProviderVerificationFailed
             | ApiClientError::EndpointRefused(_)
             | ApiClientError::Transport(_)
+            | ApiClientError::Local(_)
             | ApiClientError::TransportStalled { .. }
             | ApiClientError::EmbeddedServiceExited { .. }
             | ApiClientError::EventClosed => ExitClass::Remote,

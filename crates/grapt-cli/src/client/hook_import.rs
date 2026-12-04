@@ -13,11 +13,11 @@ impl ApiClient {
             request,
         )?;
         let response = self
-            .wire_builder(&request)?
+            .exchange(&request)
+            .limit(65_536)
             .timeout(std::time::Duration::from_secs(30))
             .send()
-            .await
-            .map_err(ApiClientError::Transport)?;
+            .await?;
         let body = bounded_body(json_response(response).await?, 65_536).await?;
         serde_json::from_slice(&body).map_err(|_| ApiClientError::Decode)
     }

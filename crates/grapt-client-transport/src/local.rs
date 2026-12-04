@@ -395,7 +395,8 @@ fn failure(error: LocalError) -> TransportError {
                 reason: error.to_string(),
             }
         }
-        LocalError::TooLarge { bound } => TransportError::ResponseTooLarge { bound },
+        LocalError::TooLarge { bound, .. } => TransportError::ResponseTooLarge { bound },
+        LocalError::RefusalUnread { status, .. } => TransportError::Status { status },
         LocalError::Releasing => releasing(),
         LocalError::InsideRuntime | LocalError::Invalid(_) | LocalError::Start(_) => {
             TransportError::Io {
