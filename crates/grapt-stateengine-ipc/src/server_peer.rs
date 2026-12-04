@@ -3,8 +3,15 @@
 //! kernel's view of the connected server (user, process, start time and
 //! executable) must match the endpoint, and its executable the pinned image.
 use crate::Endpoint;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use crate::{IpcError, Principal, Sha256Hex};
+
+/// The stream a verified connection runs over on this platform.
+#[cfg(target_os = "linux")]
+pub type NativeStream = tokio::net::UnixStream;
+/// The stream a verified connection runs over on this platform.
+#[cfg(windows)]
+pub type NativeStream = tokio::net::windows::named_pipe::NamedPipeClient;
 
 /// A connected stream whose server process was checked against its endpoint
 /// and the pinned host image, carrying that same endpoint and its owner
@@ -27,15 +34,15 @@ impl<S> std::fmt::Debug for VerifiedPeer<S> {
 /// executable path, and an executable (hashed up to `max_image_bytes`) that
 /// is `pinned_image`, which the endpoint must name too. The user, start time
 /// and path are read again after hashing, so the image hashed is the one the
-/// same process still runs. Other platforms have no verified connection yet
-/// and so cannot reach a host.
+/// same process still runs. Windows checks the same over a named pipe; other
+/// platforms have no verified connection yet and so cannot reach a host.
 #[cfg(target_os = "linux")]
 pub async fn connect(
     endpoint: &Endpoint,
     principal: &Principal,
     pinned_image: &Sha256Hex,
     max_image_bytes: u64,
-) -> Result<VerifiedPeer<tokio::net::UnixStream>, IpcError> {
+) -> Result<VerifiedPeer<NativeStream>, IpcError> {
     use crate::wire::{NativePath, StartIdentity};
     use std::os::unix::ffi::OsStrExt;
     let Principal::Unix(uid) = principal else {
@@ -93,6 +100,56 @@ pub async fn connect(
     }
     // Held open until now, so its device and inode could not be reused.
     drop(open_image);
+    if !crate::binary::same_digest(&image, pinned_image) {
+        return Err(IpcError::BinaryMismatch);
+    }
+    Ok(VerifiedPeer {
+        stream,
+        endpoint: endpoint.clone(),
+    })
+}
+
+/// Connect to the host's named pipe and verify the server behind it: a pipe
+/// whose protected access list grants `principal` alone, served by the
+/// endpoint's process of the same user, start time and exact executable
+/// path, whose image (hashed up to `max_image_bytes` while the process is
+/// pinned) is `pinned_image`, which the endpoint must name too.
+#[cfg(windows)]
+pub async fn connect(
+    endpoint: &Endpoint,
+    principal: &Principal,
+    pinned_image: &Sha256Hex,
+    max_image_bytes: u64,
+) -> Result<VerifiedPeer<NativeStream>, IpcError> {
+    use crate::wire::{NativePath, StartIdentity};
+    let Principal::Windows(sid) = principal else {
+        return Err(IpcError::PeerMismatch(
+            "a Windows host needs a Windows principal".into(),
+        ));
+    };
+    let file = endpoint.file();
+    if !crate::binary::same_digest(&file.image_sha256, pinned_image) {
+        return Err(IpcError::BinaryMismatch);
+    }
+    let owner = &file.epoch.owner;
+    let (StartIdentity::Windows { creation_filetime }, NativePath::WindowsUtf16(executable)) =
+        (owner.started, &owner.executable)
+    else {
+        return Err(IpcError::PeerMismatch(
+            "the host did not start on Windows".into(),
+        ));
+    };
+    let pipe = endpoint
+        .windows_pipe()
+        .ok_or_else(|| IpcError::Endpoint("the host does not listen on a named pipe".into()))?;
+    let stream = crate::windows_proc::open(pipe).await?;
+    let expected = crate::windows_proc::Instance {
+        sid: sid.clone(),
+        pid: owner.pid,
+        creation_filetime,
+        executable: executable.clone(),
+    };
+    let (stream, image) = crate::windows_proc::verify(stream, expected, max_image_bytes).await?;
     if !crate::binary::same_digest(&image, pinned_image) {
         return Err(IpcError::BinaryMismatch);
     }

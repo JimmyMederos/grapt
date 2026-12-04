@@ -3,8 +3,9 @@
 //! handle: a file replaced by a link, a FIFO or another user's file is
 //! refused on the opened descriptor itself, never followed or waited on.
 //!
-//! Windows owner-only access lists cannot be checked here yet, so on Windows
-//! the directory refuses rather than trusting any regular file.
+//! On Windows the directory and each file must be the current user's, under
+//! a protected access list granting no one else but the local system
+//! account; a file must have a single link. Other platforms refuse.
 use crate::peer::Principal;
 use std::path::Path;
 use zeroize::Zeroizing;
@@ -20,6 +21,8 @@ pub(crate) struct StateDir {
     directory: std::os::fd::OwnedFd,
     #[cfg(unix)]
     uid: u32,
+    #[cfg(windows)]
+    directory: se_windows_ipc_client::PrivateStateDir,
 }
 
 #[cfg(unix)]
@@ -113,7 +116,39 @@ fn owned(
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+impl StateDir {
+    /// `path`, which must be the current user's, and `principal` must name
+    /// that same account: a directory is never trusted for another user.
+    pub(crate) fn open(path: &Path, principal: &Principal) -> Result<Self, String> {
+        let Principal::Windows(sid) = principal else {
+            return Err("a Windows state directory needs a Windows principal".into());
+        };
+        let current = se_windows_ipc_client::observe_self_process()
+            .map_err(|error| format!("this process's account: {error}"))?;
+        if current.owner_sid() != sid {
+            return Err(format!(
+                "{}: the principal {sid} is not this process's account {}",
+                path.display(),
+                current.owner_sid()
+            ));
+        }
+        let directory = se_windows_ipc_client::PrivateStateDir::open(path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(Self { directory })
+    }
+
+    /// The private file `name`, at most `max_bytes`. Absent, unreadable,
+    /// oversized and refused files each say which they are.
+    pub(crate) fn read(&self, name: &str, max_bytes: u64) -> Result<Zeroizing<Vec<u8>>, String> {
+        let bound = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+        self.directory
+            .read_leaf_bounded(name, bound)
+            .map_err(|error| format!("{name}: {error}"))
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 impl StateDir {
     pub(crate) fn open(path: &Path, _principal: &Principal) -> Result<Self, String> {
         Err(format!(

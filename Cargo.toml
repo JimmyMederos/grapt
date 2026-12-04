@@ -65,6 +65,7 @@ exclude = [
     "third-party/windows-spawn-0.1.0",
     "third-party/conpty-oxide-0.1.2",
     "third-party/notify-8.2.0",
+    "third-party/se-windows-ipc-client-0.1.4",
 ]
 
 [workspace.package]

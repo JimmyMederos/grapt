@@ -5,8 +5,9 @@
 //!
 //! The crate links no StateEngine code; it speaks the published wire format.
 //! No owner proof leaves the process before the connected server is checked
-//! against the endpoint: on Linux by its kernel-reported user, process, start
-//! time and executable. Other platforms refuse until they can check as much.
+//! against the endpoint: on Linux and Windows by its kernel-reported user,
+//! process, start time and executable. Other platforms refuse until they can
+//! check as much.
 //! It draws no randomness and reads no clock beyond Tokio's timeout: callers
 //! supply the client nonce from their own named entropy adapter.
 #![forbid(unsafe_code)]
@@ -31,6 +32,8 @@ mod server_peer;
 mod state_dir;
 mod strict;
 mod turn;
+#[cfg(windows)]
+mod windows_proc;
 pub mod wire;
 
 pub use activity::{
@@ -52,13 +55,15 @@ pub use ids::{AgentId, EventId, IdempotencyKey, ProjectId, SessionId};
 #[cfg(target_os = "linux")]
 pub use linux_proc::observe_self;
 pub use peer::{PeerBinding, Principal};
-#[cfg(target_os = "linux")]
-pub use server_peer::connect;
 pub use server_peer::VerifiedPeer;
+#[cfg(any(target_os = "linux", windows))]
+pub use server_peer::{connect, NativeStream};
 pub use turn::{
     CommitState, NestedAgentLabel, PublishTurn, PublishTurnReceipt, TurnCommit, TurnDecision,
     TurnDiff, TurnModel, TurnNesting, TurnRole, TurnUsage, PUBLISH_TURN_CAPABILITY,
 };
+#[cfg(windows)]
+pub use windows_proc::observe_self;
 
 use std::time::Duration;
 

@@ -36,7 +36,7 @@ pub(crate) fn sha256_opened(
 ) -> Result<(Sha256Hex, std::fs::File), IpcError> {
     let unreadable =
         |error: std::io::Error| IpcError::Binary(format!("{}: {error}", path.display()));
-    let mut file = std::fs::File::open(path).map_err(unreadable)?;
+    let file = std::fs::File::open(path).map_err(unreadable)?;
     let metadata = file.metadata().map_err(unreadable)?;
     if !metadata.is_file() {
         return Err(IpcError::Binary(format!(
@@ -44,19 +44,30 @@ pub(crate) fn sha256_opened(
             path.display()
         )));
     }
+    let digest = sha256_read(&file, &path.display().to_string(), max_bytes)?;
+    Ok((digest, file))
+}
+
+/// The SHA-256 of what `reader` yields, refused past `max_bytes`; `label`
+/// names it in a refusal.
+pub(crate) fn sha256_read(
+    mut reader: impl Read,
+    label: &str,
+    max_bytes: u64,
+) -> Result<Sha256Hex, IpcError> {
+    let unreadable = |error: std::io::Error| IpcError::Binary(format!("{label}: {error}"));
     let mut context = ring::digest::Context::new(&ring::digest::SHA256);
     let mut buffer = vec![0; CHUNK_BYTES];
     let mut total: u64 = 0;
     loop {
-        let read = file.read(&mut buffer).map_err(unreadable)?;
+        let read = reader.read(&mut buffer).map_err(unreadable)?;
         if read == 0 {
             break;
         }
         total = total.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
         if total > max_bytes {
             return Err(IpcError::Binary(format!(
-                "{} is larger than its {max_bytes}-byte bound",
-                path.display()
+                "{label} is larger than its {max_bytes}-byte bound"
             )));
         }
         context.update(buffer.get(..read).unwrap_or_default());
@@ -66,7 +77,7 @@ pub(crate) fn sha256_opened(
         .as_ref()
         .try_into()
         .map_err(|_| IpcError::Binary("SHA-256 did not produce 32 bytes".into()))?;
-    Ok((Sha256Hex(bytes), file))
+    Ok(Sha256Hex(bytes))
 }
 
 #[cfg(test)]
