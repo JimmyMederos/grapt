@@ -83,12 +83,20 @@ impl Chunked {
     fn after_line(&self, line: &[u8]) -> Result<State, String> {
         match self.state {
             State::Size => {
+                // Hex digits only, then optional whitespace before any
+                // extension: no sign, no leading or interior space.
                 let digits = line.split(|byte| *byte == b';').next().unwrap_or_default();
-                let digits = core::str::from_utf8(digits)
-                    .map_err(|_| malformed("a chunk size was not text"))?
-                    .trim();
-                let size = usize::from_str_radix(digits, 16)
-                    .map_err(|_| malformed("a chunk size was not hexadecimal"))?;
+                let digits = digits
+                    .iter()
+                    .rposition(|byte| !matches!(byte, b' ' | b'\t'))
+                    .map_or(&digits[..0], |last| &digits[..=last]);
+                if digits.is_empty() || !digits.iter().all(u8::is_ascii_hexdigit) {
+                    return Err(malformed("a chunk size was not hexadecimal"));
+                }
+                let size = core::str::from_utf8(digits)
+                    .ok()
+                    .and_then(|digits| usize::from_str_radix(digits, 16).ok())
+                    .ok_or_else(|| malformed("a chunk size exceeded this platform's range"))?;
                 Ok(if size == 0 {
                     State::Trailer
                 } else {
@@ -144,5 +152,27 @@ mod tests {
         assert!(decode(&[b"zz\r\n"]).is_err());
         assert!(decode(&[b"2\r\nabc\r\n"]).is_err());
         assert!(decode(&[&[b'1'; MAX_LINE_BYTES + 1]]).is_err());
+    }
+
+    #[test]
+    fn a_chunk_size_is_bare_hex_digits() -> Result<(), String> {
+        for line in [
+            &b"+5\r\n"[..],
+            b" 5\r\n",
+            b"5 5\r\n",
+            b"0x5\r\n",
+            b";ext\r\n",
+        ] {
+            assert!(
+                decode(&[line]).is_err(),
+                "{}",
+                String::from_utf8_lossy(line)
+            );
+        }
+        assert_eq!(
+            decode(&[b"5 ;ext\r\nhello\r\n"])?,
+            (b"hello".to_vec(), false)
+        );
+        Ok(())
     }
 }

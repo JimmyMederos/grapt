@@ -670,7 +670,7 @@ fn parse_head(buffer: &[u8], at: usize) -> Result<HeadRead, TransportError> {
         };
         let name = name.trim();
         if name.eq_ignore_ascii_case("content-length") {
-            content_length = value.trim().parse::<usize>().ok();
+            content_length = Some(declared_length(value, content_length)?);
         } else if name.eq_ignore_ascii_case("content-type") {
             content_type = Some(value.trim().to_owned());
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
@@ -685,6 +685,35 @@ fn parse_head(buffer: &[u8], at: usize) -> Result<HeadRead, TransportError> {
         content_type,
         chunked,
         body_prefix: buffer[at + 4..].to_vec(),
+    })
+}
+
+/// One `Content-Length` field, against any length an earlier one declared.
+/// A value that is not digits, or that disagrees with another, leaves the
+/// body's end unknowable, so the reply is refused rather than read to close.
+fn declared_length(value: &str, earlier: Option<usize>) -> Result<usize, TransportError> {
+    let mut length = earlier;
+    for item in value.split(',') {
+        let item = item.trim_matches([' ', '\t']);
+        let parsed = (!item.is_empty() && item.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| item.parse::<usize>().ok())
+            .flatten();
+        length = match (parsed, length) {
+            (Some(parsed), None) => Some(parsed),
+            (Some(parsed), Some(known)) if parsed == known => Some(known),
+            _ => {
+                return Err(HttpError::HeadMalformed {
+                    reason: format!("an invalid or conflicting Content-Length: {value:?}"),
+                }
+                .into_transport())
+            }
+        };
+    }
+    length.ok_or_else(|| {
+        HttpError::HeadMalformed {
+            reason: "an empty Content-Length".to_owned(),
+        }
+        .into_transport()
     })
 }
 
@@ -983,5 +1012,27 @@ Content-Type: text/event-stream
             panic!("head must parse");
         };
         assert_eq!(head.content_length, Some(5));
+    }
+
+    #[test]
+    fn a_malformed_or_conflicting_length_is_refused_not_read_to_close() {
+        let refused: [&[u8]; 4] = [
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5x\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: +5\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5, 6\r\n\r\n",
+        ];
+        for raw in refused {
+            let at = find_terminator(raw);
+            let parsed = at.map(|at| parse_head(raw, at));
+            assert!(
+                matches!(parsed, Some(Err(_))),
+                "{}",
+                String::from_utf8_lossy(raw)
+            );
+        }
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5, 5\r\n\r\n";
+        let length = find_terminator(raw).and_then(|at| parse_head(raw, at).ok());
+        assert_eq!(length.and_then(|head| head.content_length), Some(5));
     }
 }
