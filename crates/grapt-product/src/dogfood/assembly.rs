@@ -18,7 +18,7 @@ use super::{
     carry,
     execution::{LiveDependencies, LiveExecutor},
     execution_types::ATTEMPT_RECEIPT_BYTES,
-    hooks, launch_mode, lifecycle, mcp, native_mail, permission_view, plugins, prompt_driver,
+    hooks, launch_mode, lifecycle, mcp, permission_view, plugins, prompt_driver,
     provider_catalog::CatalogProjection,
     provider_endpoint::LiveEndpoint,
     provider_limits::ProductionProviderLimits,
@@ -123,37 +123,6 @@ fn initialize_production_inbox(
     })
 }
 
-fn build_native_mail_owners(
-    gateway: &InboxGateway,
-    session_capabilities: &Arc<Mutex<session_capabilities::SessionCapabilities>>,
-    ids: &Arc<OsRandomIds>,
-    clock: &Arc<SystemClock>,
-    hub: &Arc<DogfoodEventHub>,
-    service_root: &Path,
-    external_host: bool,
-) -> Arc<native_mail::custody::NativeMailOwners> {
-    if external_host {
-        native_mail::custody::NativeMailOwners::with_external_host(
-            gateway.clone(),
-            session_capabilities.clone(),
-            ids.clone(),
-            clock.clone(),
-            hub.clone(),
-            service_root,
-            true,
-        )
-    } else {
-        native_mail::custody::NativeMailOwners::new(
-            gateway.clone(),
-            session_capabilities.clone(),
-            ids.clone(),
-            clock.clone(),
-            hub.clone(),
-            service_root,
-        )
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn open(
     service_root: &Path,
@@ -189,15 +158,6 @@ pub(crate) fn open(
     let session_capabilities = Arc::new(Mutex::new(
         session_capabilities::SessionCapabilities::default(),
     ));
-    let native_mail = build_native_mail_owners(
-        &gateway,
-        &session_capabilities,
-        &ids,
-        &clock,
-        &hub,
-        service_root,
-        external_host,
-    );
     let child_seam: subagent::ChildSeam = Arc::new(std::sync::OnceLock::new());
     let wake_slots = Arc::new(wake_custody::WakeSlots::default());
     let executor = open_live_executor(
@@ -216,7 +176,6 @@ pub(crate) fn open(
             mcp: Arc::clone(&mcp),
             plugins: Arc::clone(&plugins),
             session_capabilities: Arc::clone(&session_capabilities),
-            native_mail: Arc::clone(&native_mail),
             child_seam: Arc::clone(&child_seam),
         },
         targets,
@@ -252,7 +211,6 @@ pub(crate) fn open(
         permission_view,
         tool_permissions,
         session_capabilities,
-        native_mail: (!ephemeral).then_some(native_mail),
         mcp,
         plugins,
         runtime_generation,
@@ -329,11 +287,6 @@ fn attach_live_hooks(
     // that were somehow left empty refuses the child loudly rather than
     // skipping it.
     let _bound = child_seam.set(Arc::downgrade(application));
-    if let Some(native) = &application.native_mail {
-        driver.attach_native_mail(native.clone());
-        native.attach_wake_application(Arc::downgrade(application));
-        native.restore_selected();
-    }
     lifecycle::attach_notice(driver, application);
     skills_watch::attach(driver, application);
     lifecycle::attach_close_grace(driver, application);

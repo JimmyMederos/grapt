@@ -10,10 +10,6 @@ pub mod toolchain;
 pub mod usage_accounting;
 
 #[cfg(test)]
-#[path = "../tests/support/native_mail_peer.rs"]
-pub(crate) mod native_mail_test_peer;
-
-#[cfg(test)]
 use grapt_store::EventStore;
 #[cfg(test)]
 #[path = "../../../test-support/commit_fault.rs"]

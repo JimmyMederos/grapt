@@ -28,7 +28,6 @@
   "grapt-instruction[all-features]",
   "grapt-login",
   "grapt-login[all-features]",
-  "grapt-mail-transport",
   "grapt-mcp",
   "grapt-mcp[all-features]",
   "grapt-permission",

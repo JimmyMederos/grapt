@@ -101,7 +101,7 @@ const AUTOCOMMIT_SITES: &[(&str, usize)] = &[
     // RW adds one in-memory projected-kind corruption witness.
     // Session-form restart recovery: one named disposable projection-corruption witness.
     // Two named reader-isolation fixtures hold and roll back the synthetic writer.
-    ("grapt-product", 10),
+    ("grapt-product", 9),
     // R6 serving attestation: physical-byte perturbation and domain corruption.
     // The named witness below prevents moving these exceptions into production.
     // The shell owner keeps its tables available for stores an earlier build
@@ -123,7 +123,7 @@ const AUTOCOMMIT_SITES: &[(&str, usize)] = &[
     // One in-memory denial fixture drops approval storage before admission.
     ("grapt-permission", 7),
     // Fault fixtures use commit/progress hooks; only owned query-only and read-projection setup remains.
-    ("grapt-runtime", 2),
+    ("grapt-runtime", 1),
     // Three session-list fixtures tamper a projection digest to prove bad rows
     // degrade instead of failing the page, the next page or the store open.
     // Test-only corrupt-row witnesses in tests/session_list_degraded.rs and tests/session_list_support/mod.rs.
@@ -607,20 +607,8 @@ fn permission_denial_fixture_owns_its_one_in_memory_schema_write() {
 }
 
 #[test]
-fn product_autocommit_addition_is_bound_to_unreadable_native_identity_fixture() {
+fn product_autocommit_additions_are_bound_to_their_named_fixtures() {
     let root = workspace_crates().join("grapt-product");
-    let fixture = root.join("src/dogfood/native_mail/tests.rs");
-    let source = read(&fixture);
-    let witness = named_test_body(
-        &source,
-        "fn unreadable_instruction_owner_is_not_an_absent_binding()",
-    );
-    assert_eq!(autocommit_hits(witness), 1);
-    assert!(witness.contains("let context = context(None, false)?"));
-    assert!(witness.contains("DROP TABLE instruction_entry"));
-    assert!(witness.contains("context.current_binding(), Err(E::Binding)"));
-    let seed = named_test_body(&source, "fn context(");
-    assert!(seed.contains("EventStore::open_in_memory()?"));
     let existing = root.join("src/dogfood/shells.rs");
     let rewind = root.join("src/dogfood/rewind_selection_tests.rs");
     let rewind_source = read(&rewind);
@@ -655,16 +643,15 @@ fn product_autocommit_addition_is_bound_to_unreadable_native_identity_fixture() 
     let session_form = root.join("src/dogfood/form_tests.rs");
     let readers = root.join("src/dogfood/continuation/tests/history_read_isolation.rs");
     for path in rust_sources(&root) {
-        let expected =
-            if path == fixture || path == rewind || path == observer || path == session_form {
-                1
-            } else if path == existing || path == checkpoint {
-                2
-            } else if path == readers {
-                4
-            } else {
-                0
-            };
+        let expected = if path == rewind || path == observer || path == session_form {
+            1
+        } else if path == existing || path == checkpoint {
+            2
+        } else if path == readers {
+            4
+        } else {
+            0
+        };
         assert_eq!(
             autocommit_hits(&read(&path)),
             expected,
@@ -756,9 +743,8 @@ fn rollback_journal_overrides_belong_only_to_schema_atomicity_fixtures() {
 fn runtime_autocommit_is_limited_to_read_only_and_projection_fixtures() {
     let root = workspace_crates().join("grapt-runtime");
     let existing = root.join("src/attempt_admission/tests/session_application/runtime_and_harness/steer_interrupt_and_store_failures.rs");
-    let wake = root.join("src/mailbox/remote/tests/v2/wake.rs");
     for path in rust_sources(&root) {
-        let expected = usize::from(path == existing || path == wake);
+        let expected = usize::from(path == existing);
         assert_eq!(
             autocommit_hits(&read(&path)),
             expected,

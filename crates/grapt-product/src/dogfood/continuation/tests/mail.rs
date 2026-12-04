@@ -218,3 +218,131 @@ async fn corrupt_captured_body_refuses_continuation_without_silent_omission() ->
     assert!(result.is_err());
     Ok(())
 }
+
+/// The kinds only the retired native mail consumer wrote. Each must still
+/// decode, or a store that consumer wrote stops opening.
+const RETIRED_CONSUMER_KINDS: [&str; 4] = [
+    "session.native-mail-state.1",
+    "session.input.native-wake-held.1",
+    "mail.page.recorded.1",
+    "session.mail.presented.1",
+];
+
+/// The rest of what the retired consumer left behind: a recorded source page
+/// whose mail woke the Session, and that wake held by a stop.
+fn retired_wake_and_page(
+    inbox: &mut grapt_inbox::LentInbox<'_>,
+    session: &SessionId,
+) -> TestResult {
+    use grapt_store::mailbox::remote::progress::RecordMailPage;
+    use grapt_types::remote_mail::progress::MailTransportVersion;
+    let scope = RemoteMailboxScope {
+        projects: ProjectPair::new(
+            SourceProjectId::try_new("source")?,
+            TargetProjectId::try_new("secode")?,
+        ),
+        principal: SourcePrincipalId::try_new("coder")?,
+        recipient: SeatRecipientId::try_new("paged")?,
+    };
+    let cursor = ExclusiveSourceCursor::try_new("cursor-paged-wake")?;
+    let wake = RemoteMailboxInput {
+        scope: scope.clone(),
+        protocol: ProtocolVersion::new("remote-seat-mail-transport/v1").ok_or("protocol")?,
+        source_message: RemoteMailboxMessageId::try_new("paged-wake")?,
+        source_binding: SourceBindingId::try_new("original")?,
+        source_cursor: cursor.clone(),
+        sender: SourcePrincipalId::try_new("pilot")?,
+        kind: SeatMessageKind::Handoff,
+        body: MailboxBody::new("Mail that woke the Session.")?,
+        source_created: SourceTimestamp::try_new("2026-10-13T00:00:00.000Z")?,
+        refs: Vec::new(),
+        supersedes: None,
+        superseded_by: None,
+        archive: SourceArchiveDisposition::Active,
+        attention: MailAttention::Wake,
+    };
+    let store = inbox.store_mut();
+    store.prepare_remote_mail_progress(&scope, MailTransportVersion::V2)?;
+    let acks = store.record_remote_mail_page(RecordMailPage {
+        scope: &scope,
+        protocol: MailTransportVersion::V2,
+        previous: None,
+        checkpoint: &cursor,
+        messages: std::slice::from_ref(&wake),
+        gaps: &[],
+        decode_failures: &[],
+        created_ms: 4,
+    })?;
+    for ack in &acks {
+        store.settle_remote_mailbox_delivery(&scope, ack, None)?;
+    }
+    let binding = MailBindingExpectation::new(
+        InstructionKey::new("stateengine-identity").ok_or("key")?,
+        "bound-coder".into(),
+    )?;
+    let claim = store
+        .prepare_remote_mail_wake(session, &scope, binding, grapt_types::MailboxCursor::START)?
+        .claim
+        .ok_or("the paged mail offered no wake")?;
+    let metadata = claim.metadata();
+    let event: EventId = "evt_retired_wake".parse()?;
+    let input: MessageId = "msg_retired_wake".parse()?;
+    inbox.admit_native_mail_wake(
+        &claim,
+        grapt_inbox::SyntheticAdmitRequest {
+            event_id: &event,
+            session,
+            input: &input,
+            text: "paged-wake",
+            description: Some("Native inbox wake"),
+            metadata: Some(&metadata),
+            delivery: grapt_types::DeliveryMode::Queue,
+            resume: true,
+            created_ms: 5,
+        },
+    )?;
+    inbox.hold_native_mail_wakes(session, 6)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_store_the_retired_mail_consumer_wrote_still_decodes_and_continues() -> TestResult {
+    let mut fixture = Fixture::new("retired-mail-consumer")?;
+    fixture.record_exchange().await?;
+    capture(&fixture, "retired-capture", 2)?;
+    let session = fixture.session.clone();
+    fixture.on_writer(move |inbox| {
+        retired_wake_and_page(inbox, &session).map_err(|error| error.to_string())
+    })??;
+    let before = fixture
+        .continuation(fixture.input.clone())?
+        .request_input("use the tool", true)?;
+    fixture.close();
+    // Every stored row still names a kind the strict decoder accepts.
+    let store = EventStore::open(&fixture.database, "retired-mail-consumer")?;
+    let kinds: Vec<String> = store
+        .connection()
+        .prepare("SELECT type FROM event")?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    for kind in &kinds {
+        grapt_event::EventKind::parse(kind)?;
+    }
+    for kind in RETIRED_CONSUMER_KINDS {
+        assert!(
+            kinds.iter().any(|stored| stored == kind),
+            "{kind} was not seeded"
+        );
+    }
+    // The inbox folds the held wake on open, and seat mail still reads it.
+    let inbox = grapt_inbox::Inbox::new(store)?;
+    assert!(inbox.native_mail_hold(&fixture.session)?.is_some());
+    drop(inbox);
+    assert_eq!(
+        fixture
+            .reopen(fixture.input.clone())?
+            .request_input("use the tool", true)?,
+        before
+    );
+    Ok(())
+}

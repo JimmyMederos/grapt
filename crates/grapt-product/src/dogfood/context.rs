@@ -66,9 +66,6 @@ fn remove_session(application: &ServerApplication, session: &SessionId) {
         Ok(mut custody) => custody.remove(session),
         Err(poisoned) => poisoned.into_inner().remove(session),
     }
-    if let Some(native) = &application.native_mail {
-        native.retire(session);
-    }
 }
 
 pub(crate) fn retire_producer(application: &ServerApplication, session: &SessionId) {
@@ -170,7 +167,6 @@ pub(crate) fn capability(
     if let Some(attention) = attention {
         attention.clear(&session);
     }
-    native_binding_changed(application, &session);
     Ok(NoContent)
 }
 
@@ -351,9 +347,6 @@ pub(crate) fn put(
             Ok::<_, SessionLookupApplicationError>(())
         })
         .map_err(lookup_refusal)??;
-    if rebind {
-        native_binding_changed(application, &session);
-    }
     Ok(NoContent)
 }
 
@@ -383,9 +376,6 @@ pub(crate) fn remove(
             Ok::<_, SessionLookupApplicationError>(())
         })
         .map_err(lookup_refusal)??;
-    if rebind {
-        native_binding_changed(application, &session);
-    }
     Ok(NoContent)
 }
 
@@ -394,7 +384,7 @@ fn revoke_native_target(
     inbox: &mut grapt_inbox::LentInbox<'_>,
     session: &SessionId,
 ) -> Result<(), SessionLookupApplicationError> {
-    if application.native_mail.is_some() || application.external_host {
+    if application.external_host {
         let event = format!("evt_{}", application.ids.mint().as_str())
             .parse()
             .map_err(refused)?;
@@ -404,14 +394,4 @@ fn revoke_native_target(
             .map_err(refused)?;
     }
     Ok(())
-}
-
-fn native_binding_changed(application: &ServerApplication, session: &SessionId) {
-    if let Some(native) = &application.native_mail {
-        native.invalidate(session);
-        // Registration never reverses the authenticated route's committed binding.
-        // Missing capability or capacity is explicit unavailable on preparation;
-        // no remote operation is performed by this synchronous route.
-        let _registered = native.plan(session);
-    }
 }

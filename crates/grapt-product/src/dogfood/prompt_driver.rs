@@ -38,7 +38,6 @@ pub(super) struct Reservation {
 }
 
 pub(crate) struct PromptDriver {
-    native_mail: Option<Arc<super::native_mail::custody::NativeMailOwners>>,
     shutdown_notice: Option<Shutdown>,
     skills: Option<Arc<super::skills_watch::Drive>>,
     session_ends: Option<Arc<super::hooks::session_end::SessionEnds>>,
@@ -92,7 +91,6 @@ impl PromptMailbox {
                 admission: Arc::clone(&admission),
             },
             PromptDriver {
-                native_mail: None,
                 shutdown_notice: None,
                 skills: None,
                 session_ends: None,
@@ -248,12 +246,6 @@ impl PromptDriver {
     ) {
         self.session_ends = Some(ends);
     }
-    pub(super) fn attach_native_mail(
-        &mut self,
-        owners: Arc<super::native_mail::custody::NativeMailOwners>,
-    ) {
-        self.native_mail = Some(owners);
-    }
 
     #[cfg(test)]
     pub(crate) async fn run_until(&mut self, stop: impl Future<Output = ()>) -> Result<(), String> {
@@ -270,10 +262,6 @@ impl PromptDriver {
         tokio::pin!(stop);
         let auto_resume_task = self.start_after_readiness();
         let mut stopping = super::lifecycle::StopReason::ServiceStopped;
-        let native = self.native_mail.clone();
-        let mut mail_drive = native
-            .as_deref()
-            .map(super::native_mail::custody::MailDrive::new);
         let skills = self.skills.clone();
         let skills_work = async {
             if let Some(skills) = skills {
@@ -286,13 +274,6 @@ impl PromptDriver {
         let close = self.close_grace.take();
         let mut close_changes = close.as_ref().map(CloseGraceDrive::changes);
         let mut result = loop {
-            if let Some(native) = &native {
-                // An actual close is a finite joined service action, not a
-                // cancellable poll. A busy prompt can defer its own close;
-                // unrelated held context leases are never awaited here.
-                native.close_pending().await;
-                native.enqueue_ready();
-            }
             tokio::select! {
                 biased;
                 reason = &mut stop => { stopping = reason; break Ok(()); },
@@ -314,14 +295,6 @@ impl PromptDriver {
                     let Some(job) = job else { break Ok(()); };
                     self.admit(job);
                 }
-                _ = async { if let Some(native) = &native { native.capacity_available(&self.capacity).await; } },
-                    if native.as_ref().is_some_and(|native| native.capacity_waiting()) => {},
-                result = async { match &mut mail_drive {
-                    Some(drive) => drive.advance().await,
-                    None => std::future::pending().await,
-                } }, if native.is_some() => {
-                    if let Err(reason) = result { break Err(reason); }
-                },
             }
         };
         // Stop the startup auto-resume driver before closing admission.
@@ -329,14 +302,12 @@ impl PromptDriver {
             task.abort();
             let _ = task.await;
         }
-        // Drop each session coordinator before joining native transport cleanup.
-        drop(mail_drive);
         self.close_admission(stopping);
         if let Err(reason) = self.drain_tasks().await {
             result = Err(reason);
         }
         self.cancellations.clear();
-        self.close_owners(native.as_deref(), stopping, result).await
+        self.close_owners(result).await
     }
 
     /// Start the post-readiness work: the detached scan index build and the
@@ -453,12 +424,7 @@ impl PromptDriver {
 
     /// Close the service-owned resources after every task is joined. A later
     /// close failure replaces an earlier result.
-    async fn close_owners(
-        &self,
-        native: Option<&super::native_mail::custody::NativeMailOwners>,
-        stopping: super::lifecycle::StopReason,
-        mut result: Result<(), String>,
-    ) -> Result<(), String> {
+    async fn close_owners(&self, mut result: Result<(), String>) -> Result<(), String> {
         if let Some(mcp) = &self.mcp {
             if let Err(reason) = mcp.close_resource_subscriptions().await {
                 result = Err(reason);
@@ -467,16 +433,6 @@ impl PromptDriver {
         if let Some(ends) = &self.session_ends {
             if let Err(reason) = ends.close().await {
                 result = Err(reason);
-            }
-        }
-        if let Some(native) = native {
-            if !matches!(
-                tokio::time::timeout(Duration::from_secs(6), native.close()).await,
-                Ok(Ok(()))
-            ) {
-                // Local executions were joined above. Keep the missing remote
-                // receipt visible without abandoning listener/registration cleanup.
-                crate::diagnostics::report(format!("service shutdown warning reason={} kind=native-inbox-close-unconfirmed local-executions-joined=true", stopping.as_str()));
             }
         }
         result

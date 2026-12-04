@@ -1,5 +1,3 @@
-#[path = "tests/mail_outage.rs"]
-mod mail_outage;
 #[path = "tests/patch_selection.rs"]
 mod patch_selection;
 
@@ -205,7 +203,6 @@ fn first_attempt_consumes_preissued_target_and_retry_issues_fresh() -> Result<()
             grapt_runtime::step::ContextPreparationStage::Context,
         )
         .0,
-        native_mail: None,
         accounting: super::super::continuation::admission::Accounting::default(),
         codex_turn: Default::default(),
         admission_diagnosis: super::super::continuation::admission::DiagnosisSlot::default(),
@@ -488,7 +485,6 @@ fn pc_anthropic_selection_builds_a_bounded_tool_request() -> Result<(), String> 
             grapt_runtime::step::ContextPreparationStage::Context,
         )
         .0,
-        native_mail: None,
         web_search: None,
         accounting: super::super::continuation::admission::Accounting::default(),
         codex_turn: Default::default(),

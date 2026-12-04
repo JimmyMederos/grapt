@@ -218,3 +218,109 @@ fn public_preview_accepts_process_loss_disconnection_before_successor_execution(
     );
     Ok(())
 }
+
+#[test]
+fn public_preview_reads_a_store_the_retired_mail_consumer_wrote() -> Result {
+    use grapt_store::mailbox::remote::progress::RecordMailPage;
+    use grapt_store::{MailBindingExpectation, RemoteMailboxInput, RemoteMailboxScope};
+    use grapt_types::remote_mail::progress::MailTransportVersion;
+    use grapt_types::remote_mail::*;
+    let mut store = store()?;
+    let session = seed(&mut store, &Ids::default(), "ses_retired_mail", None, 10)?;
+    let key = grapt_types::InstructionKey::new("stateengine-identity").ok_or("key")?;
+    let binding = r#"{"scope":"project","project_id":"prj_cleanup","agent_id":"coder"}"#;
+    grapt_instruction::InstructionService::put_entry(&mut store, &session, &key, binding, 11)?;
+    let scope = RemoteMailboxScope {
+        projects: ProjectPair::new(
+            SourceProjectId::try_new("source")?,
+            TargetProjectId::try_new("target")?,
+        ),
+        principal: SourcePrincipalId::try_new("coder")?,
+        recipient: grapt_types::SeatRecipientId::try_new("coder")?,
+    };
+    let cursor = ExclusiveSourceCursor::try_new("cursor-wake")?;
+    let wake = RemoteMailboxInput {
+        scope: scope.clone(),
+        protocol: grapt_types::ProtocolVersion::new("remote-seat-mail-transport/v1")
+            .ok_or("protocol")?,
+        source_message: RemoteMailboxMessageId::try_new("wake")?,
+        source_binding: SourceBindingId::try_new("binding")?,
+        source_cursor: cursor.clone(),
+        sender: SourcePrincipalId::try_new("pilot")?,
+        kind: grapt_types::SeatMessageKind::Handoff,
+        body: grapt_types::MailboxBody::new("Mail that woke the Session.")?,
+        source_created: SourceTimestamp::try_new("2026-10-13T00:00:00.000Z")?,
+        refs: Vec::new(),
+        supersedes: None,
+        superseded_by: None,
+        archive: SourceArchiveDisposition::Active,
+        attention: MailAttention::Wake,
+    };
+    // What the retired consumer left: a recorded page, its remote mailbox row,
+    // and the wake that row started, held by a stop.
+    store.prepare_remote_mail_progress(&scope, MailTransportVersion::V2)?;
+    let acks = store.record_remote_mail_page(RecordMailPage {
+        scope: &scope,
+        protocol: MailTransportVersion::V2,
+        previous: None,
+        checkpoint: &cursor,
+        messages: std::slice::from_ref(&wake),
+        gaps: &[],
+        decode_failures: &[],
+        created_ms: 12,
+    })?;
+    for ack in &acks {
+        store.settle_remote_mailbox_delivery(&scope, ack, None)?;
+    }
+    let claim = store
+        .prepare_remote_mail_wake(
+            &session,
+            &scope,
+            MailBindingExpectation::new(key, binding.into())?,
+            grapt_types::MailboxCursor::START,
+        )?
+        .claim
+        .ok_or("the recorded mail offered no wake")?;
+    let mut inbox = Inbox::new(store)?;
+    let metadata = claim.metadata();
+    inbox.admit_native_mail_wake(
+        &claim,
+        grapt_inbox::SyntheticAdmitRequest {
+            event_id: &"evt_retired_wake".parse()?,
+            session: &session,
+            input: &"msg_retired_wake".parse()?,
+            text: "wake",
+            description: Some("Native inbox wake"),
+            metadata: Some(&metadata),
+            delivery: DeliveryMode::Queue,
+            resume: true,
+            created_ms: 13,
+        },
+    )?;
+    inbox.hold_native_mail_wakes(&session, 14)?;
+    let connection = inbox.store().connection();
+    for kind in [
+        "session.native-mail-state.1",
+        "session.input.native-wake-held.1",
+        "mail.page.recorded.1",
+    ] {
+        let present: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM event WHERE type = ?1)",
+            [kind],
+            |row| row.get(0),
+        )?;
+        assert!(present, "{kind} was not seeded");
+    }
+    let report = command(&[])?.preview(connection)?;
+    let decision = report
+        .sessions
+        .iter()
+        .find(|row| row.session == session)
+        .ok_or("session missing from cleanup report")?;
+    // The held wake is still pending work, so cleanup keeps the Session.
+    assert!(
+        matches!(decision.disposition, CleanupDisposition::Retained(_)),
+        "{decision:?}"
+    );
+    Ok(())
+}

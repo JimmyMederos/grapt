@@ -7,7 +7,6 @@ struct PreparedRequest {
     authority: grapt_policy::SnapshotBuilder,
     request: ProviderRequest,
     context: Option<grapt_types::RequestContextIdentity>,
-    mail: Option<grapt_runtime::mailbox::remote::NativeMailBatch>,
     operation_mail: Option<grapt_inbox::operation_mail::OperationMailBatch>,
 }
 
@@ -23,7 +22,6 @@ impl PreparedRequest {
                 .map_err(|error| PlanRefusal::new(error.to_string(), None))?,
             request: self.request,
             context: self.context,
-            mail: self.mail,
             operation_mail: self.operation_mail,
         })
     }
@@ -152,7 +150,6 @@ impl ProductPlan {
                 .apply(&mut input)
                 .map_err(|detail| PlanRefusal::new(detail, None))?;
         }
-        let mail = self.native_mail_input(&mut input)?;
         let operation_mail = self.operation_mail(step, &mut input)?;
         image_input::normalise(
             &mut input,
@@ -173,7 +170,6 @@ impl ProductPlan {
         let context = self.finalize_context(&mut request, &mut boundary, context)?;
         Ok(PreparedRequest {
             operation_mail,
-            mail,
             authority,
             request,
             context,
@@ -497,53 +493,6 @@ impl ProductPlan {
                 .collect();
             record_tool_exclusions(instructions, excluded);
         }
-    }
-
-    /// Fresh mail joins the immutable conversation tail after tool results
-    /// and context hooks. Its sealed batch is captured by the existing attempt
-    /// reservation transaction; a failed plan leaves it pending in the mailbox.
-    fn native_mail_input(
-        &mut self,
-        input: &mut Vec<grapt_provider::CodexInputItem>,
-    ) -> Result<Option<grapt_runtime::mailbox::remote::NativeMailBatch>, PlanRefusal> {
-        let prepared_mail = self
-            .native_mail
-            .as_mut()
-            .map(|mail| {
-                let warning = mail.decode_warning()?;
-                Ok::<_, crate::dogfood::stateengine_resume::ContinuityUnavailable>((
-                    mail.take_batch()?,
-                    warning,
-                ))
-            })
-            .transpose();
-        // A mail outage leaves the batch pending and tells the model why; an
-        // authority or identity failure still refuses the plan.
-        let (mail, warning) = match prepared_mail {
-            Ok(prepared) => prepared.unwrap_or((None, None)),
-            Err(failure) if failure.degrades_mail() => (
-                None,
-                Some(format!(
-                    "StateEngine mail is unavailable this turn: {failure}"
-                )),
-            ),
-            Err(error) => {
-                return Err(PlanRefusal::new(
-                    format!("Native inbox preparation refused: {error}"),
-                    None,
-                ))
-            }
-        };
-        let contents = warning
-            .into_iter()
-            .chain(mail.iter().map(|batch| batch.content().to_owned()));
-        input.extend(contents.map(|content| {
-            grapt_provider::CodexInputItem::Message(grapt_provider::InputMessage {
-                role: grapt_provider::MessageRole::User,
-                content,
-            })
-        }));
-        Ok(mail)
     }
 }
 

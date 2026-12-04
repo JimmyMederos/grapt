@@ -112,13 +112,6 @@
    ],
    "dev": []
   },
-  "grapt-mail-transport": {
-   "deps": [
-    "grapt-diagnostics",
-    "grapt-types"
-   ],
-   "dev": []
-  },
   "grapt-mcp": {
    "deps": [
     "grapt-diagnostics",
@@ -183,7 +176,6 @@
     "grapt-inbox",
     "grapt-instruction",
     "grapt-login",
-    "grapt-mail-transport",
     "grapt-mcp",
     "grapt-permission",
     "grapt-platform",
@@ -232,7 +224,6 @@
     "grapt-diagnostics",
     "grapt-event",
     "grapt-inbox",
-    "grapt-mail-transport",
     "grapt-provider",
     "grapt-session",
     "grapt-store",

@@ -150,7 +150,6 @@ impl ProductCompactor {
         };
         let planned = PlannedAttempt {
             operation_mail: None,
-            mail: None,
             authority,
             request,
             context: None,

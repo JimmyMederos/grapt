@@ -33,8 +33,6 @@ TESTS = {
             'crates/grapt-product/tests/dogfood_headless/message_page_bytes.rs',
         'declared_crossing::promoted_inputs_past_the_byte_bound_compact_reopen_and_continue':
             'crates/grapt-product/tests/dogfood_headless/declared_crossing.rs',
-        'dogfood::native_mail::custody::wake::tests::service::interleaving::normal_provider_second_input_with_original_debt':
-            'crates/grapt-product/src/dogfood/native_mail/custody/wake/tests/interleaving.rs',
         # The measured test-class ruling, 2026-11-04.
         'cache_usage_benchmark::million_attempt_benchmark_executes_keyed_comparisons_for_exact_hit_and_miss_halves':
             'crates/grapt-product/tests/cache_usage_benchmark.rs',

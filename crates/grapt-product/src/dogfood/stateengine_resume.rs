@@ -32,8 +32,6 @@ const MAX_CALLS: usize = 8;
 // Below the Step's 60 s no-progress watchdog, so a hung call degrades the turn
 // as an outage rather than tripping the watchdog that refuses it.
 const CONTINUITY_CALL_BUDGET: Duration = Duration::from_secs(50);
-/// The bound on one Step's native inbox preparation, below the same watchdog.
-pub(super) const INBOX_PREPARATION_BUDGET: Duration = Duration::from_secs(50);
 
 /// Store only a completed, authenticated exchange. The resume path owns all
 /// fields and creates a checkpoint after it has rechecked the live binding.
@@ -680,16 +678,12 @@ mod tests {
     #[test]
     fn a_hung_call_degrades_before_the_preparation_watchdog_fails_the_turn(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // The Step's no-progress watchdog refuses the attempt; each sidecar
+        // The Step's no-progress watchdog refuses the attempt; the continuity
         // budget must run out first so the outage degrades instead.
         let watchdog = grapt_runtime::StepPolicy::ruled_default()?.no_progress_timeout();
         assert!(
             CONTINUITY_CALL_BUDGET < watchdog,
             "{CONTINUITY_CALL_BUDGET:?}"
-        );
-        assert!(
-            INBOX_PREPARATION_BUDGET < watchdog,
-            "{INBOX_PREPARATION_BUDGET:?}"
         );
         Ok(())
     }
