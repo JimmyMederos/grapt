@@ -2,11 +2,12 @@
 //! point `GRAPT_SE_LIVE_HOME` at an isolated host's state home and
 //! `GRAPT_SE_LIVE_BINARY` at the binary it runs and `GRAPT_SE_LIVE_PROJECT`
 //! at a project registered there, then run with `--ignored`.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 use grapt_stateengine_ipc::{
     connect, discover, observe_self, verify_binary, Activity, AgentId, AgentSelector, Capabilities,
-    Connection, EventKind, HandshakeOptions, IdempotencyKey, IpcError, ProjectId, PublishTurn,
-    SessionId, Sha256Hex, StreamFrame, SubscribeRequest, TurnModel, TurnRole, DEFAULT_REPLY_BYTES,
+    Connection, EventKind, HandshakeOptions, IdempotencyKey, IpcError, NativeStream, ProjectId,
+    PublishTurn, SessionId, Sha256Hex, StreamFrame, SubscribeRequest, TurnModel, TurnRole,
+    DEFAULT_REPLY_BYTES,
 };
 use std::path::PathBuf;
 use std::time::Duration;
@@ -26,7 +27,7 @@ fn required(name: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("set {name} to run this opt-in test"))
 }
 
-async fn open(nonce: u8) -> Result<Connection<tokio::net::UnixStream>, Box<dyn std::error::Error>> {
+async fn open(nonce: u8) -> Result<Connection<NativeStream>, Box<dyn std::error::Error>> {
     let (home, binary) = (
         required("GRAPT_SE_LIVE_HOME")?,
         required("GRAPT_SE_LIVE_BINARY")?,

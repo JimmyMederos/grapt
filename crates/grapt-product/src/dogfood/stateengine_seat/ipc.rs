@@ -3,11 +3,11 @@
 //! next command rediscovers the endpoint: that covers a host restart. The
 //! mail subscription has a connection of its own, since a subscription takes
 //! its connection over.
-//! Only Linux can check the connected server today; elsewhere every command
+//! Linux and Windows can check the connected server; elsewhere every command
 //! and subscription refuses with that reason.
 use super::config::SeatConfig;
 use super::mail;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use super::publisher::Body;
 use super::publisher::{SeatHost, SeatSession, SeatTurn};
 use grapt_stateengine_ipc::{Activity, AgentId};
@@ -17,10 +17,10 @@ pub(super) struct IpcSeatHost {
     config: SeatConfig,
     /// The seat's agent, as the first activity receipt named it.
     agent: Arc<OnceLock<AgentId>>,
-    #[cfg(target_os = "linux")]
-    connection: Option<grapt_stateengine_ipc::Connection<tokio::net::UnixStream>>,
+    #[cfg(any(target_os = "linux", windows))]
+    connection: Option<grapt_stateengine_ipc::Connection<grapt_stateengine_ipc::NativeStream>>,
     /// This process's own identity, hashed once: its image cannot change.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     binding: Option<grapt_stateengine_ipc::PeerBinding>,
 }
 
@@ -29,9 +29,9 @@ impl IpcSeatHost {
         Self {
             config,
             agent,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             connection: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             binding: None,
         }
     }
@@ -40,7 +40,7 @@ impl IpcSeatHost {
 /// The seat agent's mail notices over a connection of their own.
 pub(super) struct IpcMailSource {
     config: SeatConfig,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     binding: Option<grapt_stateengine_ipc::PeerBinding>,
 }
 
@@ -48,13 +48,13 @@ impl IpcMailSource {
     pub(super) fn new(config: SeatConfig) -> Self {
         Self {
             config,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             binding: None,
         }
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl mail::Source for IpcMailSource {
     type Feed = Unsupported;
 
@@ -69,17 +69,17 @@ impl mail::Source for IpcMailSource {
 }
 
 /// No subscription opens on this platform.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(super) enum Unsupported {}
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl mail::Feed for Unsupported {
     async fn next(&mut self) -> Result<grapt_stateengine_ipc::StreamFrame, String> {
         match *self {}
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl SeatHost for IpcSeatHost {
     async fn activity(&mut self, _state: Activity) -> Result<SeatSession, String> {
         Err(UNSUPPORTED.to_owned())
@@ -91,21 +91,20 @@ impl SeatHost for IpcSeatHost {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 const UNSUPPORTED: &str =
     "StateEngine seats need a verified host connection, which this platform cannot check yet";
 
-#[cfg(target_os = "linux")]
-mod linux {
+#[cfg(any(target_os = "linux", windows))]
+mod native {
     use super::*;
     use grapt_stateengine_ipc::{
         connect, discover, observe_self, verify_binary, Capabilities, Connection, Endpoint,
         EventCursor, EventKind, EventStream, HandshakeOptions, IdempotencyKey, IpcError,
-        PeerBinding, PublishTurn, StreamFrame, SubscribeRequest, TurnModel, TurnRole,
+        NativeStream, PeerBinding, PublishTurn, StreamFrame, SubscribeRequest, TurnModel, TurnRole,
         DEFAULT_REPLY_BYTES, EVENTS_CAPABILITY,
     };
     use std::time::Duration;
-    use tokio::net::UnixStream;
 
     const MAX_IMAGE_BYTES: u64 = 1 << 32;
     /// The bound on one connection or call, so a stalled host costs one report.
@@ -125,7 +124,7 @@ mod linux {
         config: &SeatConfig,
         binding: &mut Option<PeerBinding>,
         offered: &[&str],
-    ) -> Result<Connection<UnixStream>, String> {
+    ) -> Result<Connection<NativeStream>, String> {
         let (home, binary) = (config.home.clone(), config.binary.clone());
         let known = binding.clone();
         // Hashing images and reading the endpoint block, so they run off
@@ -162,7 +161,7 @@ mod linux {
     }
 
     impl mail::Source for IpcMailSource {
-        type Feed = EventStream<UnixStream>;
+        type Feed = EventStream<NativeStream>;
 
         /// Opening and subscribing share the call budget; the stream itself
         /// waits as long as the host is quiet, since it sends heartbeats.
@@ -170,7 +169,7 @@ mod linux {
             &mut self,
             agent: &AgentId,
             after: Option<EventCursor>,
-        ) -> Result<EventStream<UnixStream>, String> {
+        ) -> Result<EventStream<NativeStream>, String> {
             let attempt = async {
                 let connection = open(&self.config, &mut self.binding, &MAIL_OFFERED).await?;
                 connection
@@ -192,7 +191,7 @@ mod linux {
         }
     }
 
-    impl mail::Feed for EventStream<UnixStream> {
+    impl mail::Feed for EventStream<NativeStream> {
         async fn next(&mut self) -> Result<StreamFrame, String> {
             EventStream::next(self)
                 .await
@@ -205,7 +204,7 @@ mod linux {
         /// drops the connection.
         async fn with<T>(
             &mut self,
-            call: impl AsyncFnOnce(&mut Connection<UnixStream>) -> Result<T, String>,
+            call: impl AsyncFnOnce(&mut Connection<NativeStream>) -> Result<T, String>,
         ) -> Result<T, String> {
             let attempt = async {
                 if self.connection.is_none() {

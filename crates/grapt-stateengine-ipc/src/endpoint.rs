@@ -56,6 +56,15 @@ impl Endpoint {
             _ => None,
         }
     }
+
+    /// The pipe to connect to, when the host listens on a named pipe.
+    #[cfg(windows)]
+    pub fn windows_pipe(&self) -> Option<&str> {
+        match &self.0.file.address {
+            Address::WindowsPipe { name } => Some(name),
+            Address::UnixSocket { .. } => None,
+        }
+    }
 }
 
 /// Read and check `<state_home>/endpoint.json` and `<state_home>/credential`
@@ -63,8 +72,9 @@ impl Endpoint {
 /// `principal`'s alone (0700) and each file owner-only (0600), all checked on
 /// the opened handles. A Unix socket must be a socket of the principal's
 /// directly inside a directory that is the principal's alone: the state
-/// directory or the host's private runtime directory. Windows refuses until
-/// its access lists can be verified.
+/// directory or the host's private runtime directory. On Windows the
+/// directory and files must be the current user's under a protected access
+/// list that grants no one else but the local system account.
 pub fn discover(state_home: &Path, principal: &Principal) -> Result<Endpoint, IpcError> {
     let directory = StateDir::open(state_home, principal).map_err(IpcError::Endpoint)?;
     let bytes = directory
