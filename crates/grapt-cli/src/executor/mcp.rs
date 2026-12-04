@@ -33,7 +33,7 @@ pub(super) fn authorization_url(value: &str) -> Result<(), Failure> {
     if value.len() > 32768 || value.trim() != value || value.chars().any(char::is_control) {
         return Err(refused());
     }
-    let url = reqwest::Url::parse(value).map_err(|_| refused())?;
+    let url = url::Url::parse(value).map_err(|_| refused())?;
     if url.scheme() != "https"
         || !url.has_host()
         || !url.username().is_empty()

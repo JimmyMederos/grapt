@@ -1,4 +1,5 @@
-//! The only HTTP transport used by the CLI.
+//! The CLI's client of the versioned API: one request vocabulary over a
+//! loopback endpoint, a remote HTTPS service, or a service in this process.
 
 pub mod chatgpt;
 mod claude_plugin;
@@ -8,9 +9,11 @@ mod events;
 mod exchange;
 mod hook_import;
 mod in_process;
+mod loopback;
 mod mcp;
 mod prompt;
 mod reasoning;
+mod remote;
 pub(crate) mod route;
 mod seat;
 mod selection;
@@ -36,10 +39,10 @@ use grapt_client_transport::transport::WireRequest;
 use grapt_client_transport::wire::PermissionWireId;
 use grapt_schema::{Optional, OptionalNullable};
 use grapt_types::SessionId;
-use reqwest::{StatusCode, Url};
-use rustls_platform_verifier::BuilderVerifierExt;
+use http::StatusCode;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use url::Url;
 
 use crate::{AdvisoryError, AdvisoryEvent, CliLimits, ClientCredential, DiscoveredService};
 
@@ -103,10 +106,38 @@ impl ClientEndpoint {
         self.url.as_str()
     }
 
-    fn route(&self, path: &str) -> Result<Url, ApiClientError> {
-        self.url
-            .join(path)
-            .map_err(|_| ApiClientError::InvalidEndpoint)
+    /// The address a loopback endpoint names, its port explicit even where
+    /// the URL leaves the scheme's default implied.
+    fn socket(&self) -> Result<std::net::SocketAddr, ApiClientError> {
+        let address = self
+            .url
+            .host_str()
+            .map(|host| host.trim_start_matches('[').trim_end_matches(']'))
+            .and_then(|host| host.parse::<IpAddr>().ok());
+        match (address, self.url.port_or_known_default()) {
+            (Some(address), Some(port)) => Ok(std::net::SocketAddr::new(address, port)),
+            _ => Err(ApiClientError::InvalidEndpoint),
+        }
+    }
+
+    /// The URL `request` resolves to under this endpoint's root. Contract
+    /// paths are absolute; they are joined below the root so an endpoint
+    /// mounted under a path prefix keeps it. The query is form-encoded, the
+    /// spelling every socket backend sends.
+    fn locate(&self, request: &WireRequest) -> Result<Url, ApiClientError> {
+        let mut url = self
+            .url
+            .join(request.path().trim_start_matches('/'))
+            .map_err(|_| ApiClientError::InvalidEndpoint)?;
+        if !request.query().is_empty() {
+            url.query_pairs_mut().extend_pairs(
+                request
+                    .query()
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value.as_str())),
+            );
+        }
+        Ok(url)
     }
 }
 
@@ -124,37 +155,9 @@ pub struct ApiClient {
 /// What carries this client's requests.
 #[derive(Clone)]
 enum Backend {
-    Http(Http),
+    Loopback(loopback::Loopback),
+    Remote(remote::Remote),
     InProcess(InProcess),
-}
-
-#[derive(Clone)]
-struct Http {
-    client: reqwest::Client,
-    event_client: reqwest::Client,
-    basic: Option<Arc<Credential>>,
-}
-
-impl Http {
-    fn new(
-        https_only: bool,
-        request: Duration,
-        idle: Duration,
-        basic: Option<Credential>,
-    ) -> Result<Self, ApiClientError> {
-        Ok(Self {
-            client: production_client(https_only, Allowance::Request(request))?,
-            event_client: production_client(https_only, Allowance::EventStream(idle))?,
-            basic: basic.map(Arc::new),
-        })
-    }
-
-    fn authorized(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        match &self.basic {
-            Some(credential) => request.basic_auth(&credential.username, Some(&credential.secret)),
-            None => request,
-        }
-    }
 }
 
 struct EmbeddedChild {
@@ -171,19 +174,13 @@ impl core::fmt::Debug for ApiClient {
             .field(
                 "authenticated",
                 &match &self.backend {
-                    Backend::Http(http) => http.basic.is_some(),
-                    Backend::InProcess(_) => true,
+                    Backend::Loopback(loopback) => loopback.authenticated(),
+                    Backend::Remote(_) | Backend::InProcess(_) => true,
                 },
             )
             .field("embedded", &self.embedded.is_some())
             .finish_non_exhaustive()
     }
-}
-
-#[derive(Clone)]
-struct Credential {
-    username: String,
-    secret: String,
 }
 
 #[derive(Debug)]
@@ -209,11 +206,10 @@ impl ApiClient {
         }
         Ok(Self {
             endpoint,
-            backend: Backend::Http(Http::new(
-                true,
+            backend: Backend::Remote(remote::Remote::new(
                 REQUEST_ALLOWANCE,
                 EVENT_IDLE_ALLOWANCE,
-                Some(credential_from(credential)),
+                credential,
             )?),
             limits,
             embedded: None,
@@ -226,19 +222,13 @@ impl ApiClient {
         limits: CliLimits,
     ) -> Result<Self, ApiClientError> {
         let endpoint = ClientEndpoint::attributed_loopback(discovered.endpoint())?;
-        let credential = discovered.credential();
-        Ok(Self {
+        Self::loopback_within(
             endpoint,
-            backend: Backend::Http(Http::new(
-                false,
-                REQUEST_ALLOWANCE,
-                EVENT_IDLE_ALLOWANCE,
-                Some(credential_from(credential)),
-            )?),
+            Some(discovered.credential().parts()),
             limits,
-            embedded: None,
-            streak: Arc::new(std::sync::Mutex::new(stall::TransportStreak::default())),
-        })
+            REQUEST_ALLOWANCE,
+            EVENT_IDLE_ALLOWANCE,
+        )
     }
 
     /// Build the embedded client, handing the child back on every refusal so
@@ -357,21 +347,7 @@ impl ApiClient {
         endpoint: ClientEndpoint,
         limits: CliLimits,
     ) -> Result<Self, ApiClientError> {
-        if endpoint.mode != ClientMode::AttributedLoopback {
-            return Err(ApiClientError::InvalidEndpoint);
-        }
-        Ok(Self {
-            endpoint,
-            backend: Backend::Http(Http::new(
-                false,
-                REQUEST_ALLOWANCE,
-                EVENT_IDLE_ALLOWANCE,
-                None,
-            )?),
-            limits,
-            embedded: None,
-            streak: Arc::new(std::sync::Mutex::new(stall::TransportStreak::default())),
-        })
+        Self::loopback_testkit_allowance(endpoint, limits, REQUEST_ALLOWANCE, EVENT_IDLE_ALLOWANCE)
     }
 
     /// The loopback test seam with explicit allowances: the stall witnesses
@@ -386,9 +362,23 @@ impl ApiClient {
         if endpoint.mode != ClientMode::AttributedLoopback {
             return Err(ApiClientError::InvalidEndpoint);
         }
+        Self::loopback_within(endpoint, None, limits, request, idle)
+    }
+
+    /// A client of the loopback service at `endpoint`, under `credential`
+    /// and these allowances.
+    fn loopback_within(
+        endpoint: ClientEndpoint,
+        credential: Option<(&str, &str)>,
+        limits: CliLimits,
+        request: Duration,
+        idle: Duration,
+    ) -> Result<Self, ApiClientError> {
         Ok(Self {
+            backend: Backend::Loopback(loopback::Loopback::new(
+                &endpoint, credential, request, idle,
+            )?),
             endpoint,
-            backend: Backend::Http(Http::new(false, request, idle, None)?),
             limits,
             embedded: None,
             streak: Arc::new(std::sync::Mutex::new(stall::TransportStreak::default())),
@@ -694,7 +684,8 @@ impl ApiClient {
 /// Where an open event stream's bytes come from.
 #[derive(Debug)]
 enum EventBody {
-    Http(reqwest::Response),
+    Loopback(loopback::Events),
+    Remote(remote::Body),
     Local(LocalEvents),
 }
 
@@ -710,11 +701,8 @@ impl AdvisoryStream {
                 return Ok(event);
             }
             let chunk = match &mut self.body {
-                EventBody::Http(response) => response
-                    .chunk()
-                    .await
-                    .map_err(ApiClientError::Transport)?
-                    .map(|chunk| chunk.to_vec()),
+                EventBody::Loopback(events) => events.next().await?,
+                EventBody::Remote(body) => body.chunk().await?,
                 EventBody::Local(events) => events.next().await?,
             }
             .ok_or(ApiClientError::EventClosed)?;
@@ -772,22 +760,14 @@ impl AdvisoryStream {
     }
 }
 
-fn credential_from(credential: &ClientCredential) -> Credential {
-    let (username, secret) = credential.parts();
-    Credential {
-        username: username.to_owned(),
-        secret: secret.to_owned(),
-    }
-}
-
 /// A failure the same read may be reissued after, as its description and
 /// whether it was a timeout or a failure to connect.
 fn transport_failure(error: &ApiClientError) -> Option<(String, bool, bool)> {
     match error {
-        ApiClientError::Transport(transport) => Some((
-            transport.to_string(),
-            transport.is_timeout(),
-            transport.is_connect(),
+        ApiClientError::Transport(failure) => Some((
+            failure.to_string(),
+            failure.is_timeout(),
+            failure.is_connect(),
         )),
         ApiClientError::Local(
             local @ (grapt_api::LocalError::TimedOut
@@ -839,47 +819,4 @@ fn validate_endpoint(value: &str, mode: ClientMode) -> Result<ClientEndpoint, Ap
     }
     url.set_path("/");
     Ok(ClientEndpoint { url, mode })
-}
-
-/// How long one request may take. reqwest's total timeout covers the whole
-/// response body, so a streamed body needs its own client.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Allowance {
-    /// Connect and complete the response within the carried total.
-    Request(Duration),
-    /// Unbounded total; each read within the carried idle bound.
-    EventStream(Duration),
-}
-
-pub(crate) fn production_client(
-    https_only: bool,
-    allowance: Allowance,
-) -> Result<reqwest::Client, ApiClientError> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let builder = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|error| ApiClientError::Tls(error.to_string()))?;
-    let tls = builder
-        .with_platform_verifier()
-        .map_err(|error| ApiClientError::Tls(error.to_string()))?
-        .with_no_client_auth();
-    let builder = reqwest::Client::builder().connect_timeout(REQUEST_ALLOWANCE);
-    let builder = match allowance {
-        Allowance::Request(total) => builder.timeout(total),
-        Allowance::EventStream(idle) => builder.read_timeout(idle),
-    };
-    let builder = builder
-        .pool_max_idle_per_host(0)
-        .pool_idle_timeout(None)
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .use_preconfigured_tls(tls);
-    let builder = if https_only {
-        builder.https_only(true)
-    } else {
-        builder
-    };
-    builder
-        .build()
-        .map_err(|error| ApiClientError::Build(error.to_string()))
 }

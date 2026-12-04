@@ -58,7 +58,7 @@ pub use executor::{
     command_error_exit, connect, embedded_client, execute, execute_with, launch,
     run_with_cancellation,
 };
-pub use failure::{CommandFailure, HostFailure};
+pub use failure::{CommandFailure, HostFailure, TransportFailure};
 pub use host::{CliHost, Finished, Host, HostFuture, ServiceStart, StartPurpose};
 pub use output::{BoundedOutput, OutputError, OutputReceipt};
 pub use run::{

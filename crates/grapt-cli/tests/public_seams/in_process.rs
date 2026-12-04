@@ -17,8 +17,8 @@ use grapt_cli::{ApiClient, ApiClientError, CliLimits, RunError, Runner, SessionS
 use grapt_cli::{BoundedOutput, OutputMode};
 use grapt_client_transport::http::BasicCredential;
 use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
-use reqwest::header::HeaderMap;
-use reqwest::StatusCode;
+use http::header::HeaderMap;
+use http::StatusCode;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

@@ -18,7 +18,7 @@ use grapt_api::{
 };
 use grapt_client_transport::http::BasicCredential;
 use grapt_client_transport::transport::WireRequest;
-use reqwest::StatusCode;
+use http::StatusCode;
 use tokio::time::Instant;
 
 use super::{ApiClientError, MAX_ERROR_BODY_BYTES};

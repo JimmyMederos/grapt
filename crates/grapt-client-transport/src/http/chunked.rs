@@ -1,0 +1,148 @@
+//! `Transfer-Encoding: chunked` body framing, decoded incrementally.
+//!
+//! Bytes are pushed as the socket delivers them; what comes out is the body
+//! alone. A size line or trailer longer than its bound is refused rather than
+//! buffered, so a peer cannot grow the decoder without sending body bytes.
+
+/// The longest chunk-size line, extensions included, this decoder reads.
+const MAX_LINE_BYTES: usize = 1_024;
+
+#[derive(Debug)]
+enum State {
+    /// Reading a chunk-size line.
+    Size,
+    /// Inside a chunk, with this many data bytes still to come.
+    Data(usize),
+    /// After a chunk's data: its CRLF is still to come.
+    DataEnd,
+    /// After the last chunk: trailer lines until an empty one.
+    Trailer,
+    Done,
+}
+
+#[derive(Debug)]
+pub(super) struct Chunked {
+    state: State,
+    line: Vec<u8>,
+}
+
+impl Chunked {
+    pub(super) fn new() -> Self {
+        Self {
+            state: State::Size,
+            line: Vec::new(),
+        }
+    }
+
+    /// Whether the terminating chunk and its trailer have arrived.
+    pub(super) fn done(&self) -> bool {
+        matches!(self.state, State::Done)
+    }
+
+    /// Decode `input`, appending body bytes to `body`. Bytes after the end
+    /// of the body are ignored: the connection closes after one response.
+    pub(super) fn push(&mut self, input: &[u8], body: &mut Vec<u8>) -> Result<(), String> {
+        let mut rest = input;
+        while !rest.is_empty() {
+            match self.state {
+                State::Data(left) => {
+                    let take = left.min(rest.len());
+                    body.extend_from_slice(&rest[..take]);
+                    rest = &rest[take..];
+                    self.state = if take == left {
+                        State::DataEnd
+                    } else {
+                        State::Data(left - take)
+                    };
+                }
+                State::Done => return Ok(()),
+                State::Size | State::DataEnd | State::Trailer => {
+                    let Some(end) = rest.iter().position(|byte| *byte == b'\n') else {
+                        self.extend_line(rest)?;
+                        return Ok(());
+                    };
+                    self.extend_line(&rest[..end])?;
+                    rest = &rest[end + 1..];
+                    let line = core::mem::take(&mut self.line);
+                    let line = line.strip_suffix(b"\r").unwrap_or(&line);
+                    self.state = self.after_line(line)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn extend_line(&mut self, bytes: &[u8]) -> Result<(), String> {
+        if self.line.len().saturating_add(bytes.len()) > MAX_LINE_BYTES {
+            return Err(malformed("a chunk framing line exceeded its bound"));
+        }
+        self.line.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn after_line(&self, line: &[u8]) -> Result<State, String> {
+        match self.state {
+            State::Size => {
+                let digits = line.split(|byte| *byte == b';').next().unwrap_or_default();
+                let digits = core::str::from_utf8(digits)
+                    .map_err(|_| malformed("a chunk size was not text"))?
+                    .trim();
+                let size = usize::from_str_radix(digits, 16)
+                    .map_err(|_| malformed("a chunk size was not hexadecimal"))?;
+                Ok(if size == 0 {
+                    State::Trailer
+                } else {
+                    State::Data(size)
+                })
+            }
+            State::DataEnd if line.is_empty() => Ok(State::Size),
+            State::DataEnd => Err(malformed("a chunk ran past its declared size")),
+            State::Trailer if line.is_empty() => Ok(State::Done),
+            State::Trailer => Ok(State::Trailer),
+            State::Data(_) | State::Done => Err(malformed("chunk framing out of order")),
+        }
+    }
+}
+
+fn malformed(reason: &str) -> String {
+    format!("malformed chunked body: {reason}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode(parts: &[&[u8]]) -> Result<(Vec<u8>, bool), String> {
+        let mut decoder = Chunked::new();
+        let mut body = Vec::new();
+        for part in parts {
+            decoder.push(part, &mut body)?;
+        }
+        Ok((body, decoder.done()))
+    }
+
+    #[test]
+    fn a_body_split_anywhere_decodes_to_the_same_bytes() -> Result<(), String> {
+        let wire: &[u8] =
+            b"5;ext=1\r\nhello\r\n1\r\n \r\na\r\nworld, sse\r\n0\r\nX-Trailer: 1\r\n\r\n";
+        let whole = decode(&[wire])?;
+        assert_eq!(whole, (b"hello world, sse".to_vec(), true));
+        for at in 0..wire.len() {
+            assert_eq!(decode(&[&wire[..at], &wire[at..]])?, whole, "split at {at}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_open_stream_yields_each_chunk_before_the_end() -> Result<(), String> {
+        assert_eq!(decode(&[b"3\r\nabc\r\n"])?, (b"abc".to_vec(), false));
+        Ok(())
+    }
+
+    #[test]
+    fn framing_that_is_not_chunked_is_refused() {
+        assert!(decode(&[b"zz\r\n"]).is_err());
+        assert!(decode(&[b"2\r\nabc\r\n"]).is_err());
+        assert!(decode(&[&[b'1'; MAX_LINE_BYTES + 1]]).is_err());
+    }
+}

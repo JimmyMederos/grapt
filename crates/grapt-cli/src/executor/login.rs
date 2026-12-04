@@ -79,7 +79,7 @@ fn outcome(profile: &Path, resigned: &connection::Resigned) -> String {
 }
 
 async fn sign_in(
-    client: &reqwest::Client,
+    client: &chatgpt::SignInClient,
     issuer: &str,
     out: &mut impl Write,
 ) -> Result<Tokens, SignInError> {
@@ -94,24 +94,22 @@ async fn sign_in(
 
 /// The client, issuer and model backend. Production reaches ChatGPT over
 /// HTTPS; the loopback testkit may name loopback fixtures for both.
-fn route() -> Result<(reqwest::Client, String, String), Failure> {
-    let client = |https_only| {
-        crate::client::production_client(
-            https_only,
-            crate::client::Allowance::Request(crate::client::REQUEST_ALLOWANCE),
-        )
-        .map_err(|error| (ExitClass::Remote, error.to_string()))
-    };
+fn route() -> Result<(chatgpt::SignInClient, String, String), Failure> {
+    let refused = |error: SignInError| (ExitClass::Remote, error.to_string());
     #[cfg(feature = "loopback-testkit")]
     if let (Some(issuer), Some(backend)) = (
         std::env::var_os("GRAPT_TESTKIT_CHATGPT_ISSUER").and_then(|value| value.into_string().ok()),
         std::env::var_os("GRAPT_TESTKIT_CHATGPT_BACKEND")
             .and_then(|value| value.into_string().ok()),
     ) {
-        return Ok((client(false)?, issuer, backend));
+        return Ok((
+            chatgpt::loopback_client(&issuer).map_err(refused)?,
+            issuer,
+            backend,
+        ));
     }
     Ok((
-        client(true)?,
+        chatgpt::production_client().map_err(refused)?,
         chatgpt::ISSUER.to_owned(),
         chatgpt::CODEX_BACKEND.to_owned(),
     ))

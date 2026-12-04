@@ -234,7 +234,7 @@ pub(super) fn remote_entry(
         .get("url")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| "remote entry requires a url".to_owned())?;
-    let url = reqwest::Url::parse(raw).map_err(|_| "remote url is invalid".to_owned())?;
+    let url = url::Url::parse(raw).map_err(|_| "remote url is invalid".to_owned())?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err("remote url must use HTTP(S)".to_owned());
     }
@@ -425,7 +425,7 @@ fn codex_remote(
     if object.contains_key("cwd") {
         return Err("cwd is not supported on a remote entry".to_owned());
     }
-    let url = reqwest::Url::parse(raw).map_err(|_| "remote url is invalid".to_owned())?;
+    let url = url::Url::parse(raw).map_err(|_| "remote url is invalid".to_owned())?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err("remote url must use HTTP(S)".to_owned());
     }

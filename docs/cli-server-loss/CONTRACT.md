@@ -8,7 +8,7 @@ None of them is a tuned number. The evidence is in [RESULTS.md](RESULTS.md).
 
 | Constant | Value | Where | Meaning |
 | - | - | - | - |
-| `REQUEST_ALLOWANCE` | 30 s | `client.rs` | Connect timeout and total timeout for every request, the event stream (SSE) included. reqwest 0.13 applies a total timeout "from when the request starts connecting until the response body has finished". |
+| `REQUEST_ALLOWANCE` | 30 s | `client.rs` | Connect timeout and total timeout for every request, from when it starts connecting until its response body has finished. An open event stream (SSE) is bounded instead by `EVENT_IDLE_ALLOWANCE` (60 s) of silence. |
 | `TERMINAL_POLL_INTERVAL` | 1 s | `run.rs` | The run loop's idle tick. Each tick issues a permissions re-list and an active-Session read. |
 | `SERVER_LOSS_EXIT_BOUND` | 31 s | `run.rs` | `TERMINAL_POLL_INTERVAL + REQUEST_ALLOWANCE`. Time from the loss to the first counted transport failure. |
 | `MAX_CONSECUTIVE_TRANSPORT_FAILURES` | 5 | `client/stall.rs` | Consecutive transport failures a durable re-read tolerates before the run ends. |

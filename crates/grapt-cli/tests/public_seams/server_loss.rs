@@ -121,9 +121,8 @@ async fn a_run_whose_server_goes_silent_after_admission_exits_remote_within_the_
         service.contains(&endpoint.replace("http://", "")),
         "the stalled service must be named by endpoint: {service}"
     );
-    // reqwest's display of a timed out request is the generic
-    // "error sending request for url (...)"; what must survive is that it
-    // names the request that stopped answering.
+    // What must survive in the last failure is that it names the request
+    // that stopped answering.
     assert!(
         last.contains(endpoint.replace("http://", "").as_str()),
         "the last transport failure must name the service: {last}"
