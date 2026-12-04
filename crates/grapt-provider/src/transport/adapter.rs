@@ -55,32 +55,6 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// backend are verified to accept a new originator.
 const ORIGINATOR: &str = "secode"; // grapt-rename: keep
 
-/// A session-routed gateway: its compatible chat route routes and caches a
-/// conversation by its Session and refuses a request that names none.
-const SESSION_ROUTED_HOST: &str = "opencode.ai";
-const SESSION_ROUTING_HEADER: &str = "x-opencode-session";
-
-/// The Session to send as [`SESSION_ROUTING_HEADER`]: only on a compatible
-/// request to the session-routed gateway, so no other provider learns it.
-fn routing_session(input: &AttemptInput) -> Option<&str> {
-    let ProviderRequest::OpenAiCompatible(request) = &input.request else {
-        return None;
-    };
-    let session = request.routing_session.as_ref()?;
-    session_routed(input.endpoint.base()).then(|| session.session_header())
-}
-
-/// Same host rule as the key check's in `grapt-login`; neither crate depends
-/// on the other, so a new gateway host changes both.
-fn session_routed(base: &str) -> bool {
-    reqwest::Url::parse(base).ok().is_some_and(|url| {
-        url.host_str().is_some_and(|host| {
-            host.strip_suffix(SESSION_ROUTED_HOST)
-                .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
-        })
-    })
-}
-
 /// Everything one attempt needs, for any family.
 #[allow(
     missing_debug_implementations,
@@ -462,10 +436,7 @@ impl ProviderAdapter {
                     request
                 }
             }
-            ProtocolFamily::OpenAiCompatible => match routing_session(input) {
-                Some(session) => request.header(SESSION_ROUTING_HEADER, session),
-                None => request,
-            },
+            ProtocolFamily::OpenAiCompatible => super::gateway_headers::compatible(request, input),
             // The public Responses route and these families send no
             // vendor-specific extra header. Named rather than caught by a
             // wildcard so that adding a family is a compile error here.
@@ -984,6 +955,3 @@ fn request_url(input: &AttemptInput) -> Result<String, &'static str> {
         _ => input.endpoint.url_for(input.request.model()),
     }
 }
-
-#[cfg(test)]
-mod tests;

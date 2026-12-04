@@ -30,6 +30,7 @@ pub(crate) mod dispatch;
 pub(crate) mod error_text;
 #[cfg(test)]
 pub(crate) mod fixtures;
+mod gateway_headers;
 mod renewal;
 #[cfg(any(test, feature = "loopback-testkit"))]
 pub(crate) mod send_seam;
