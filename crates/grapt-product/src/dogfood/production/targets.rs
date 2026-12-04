@@ -89,7 +89,12 @@ impl ProductTargetAuthority for SelectedTargets {
     fn compatible_reasoning_replay(&self) -> grapt_provider::CompatibleReasoningReplay {
         self.platform
             .0
-            .compatible_reasoning_replay_for(&self.provider)
+            .compatible_reasoning_replay_for(&self.provider, &self.model)
+    }
+    fn compatible_output_is_server_bounded(&self) -> bool {
+        self.platform
+            .0
+            .compatible_output_is_server_bounded(&self.provider)
     }
     fn request_encoding(&self) -> grapt_provider::RequestEncoding {
         encoding(&self.platform.0, &self.provider)
@@ -259,7 +264,12 @@ impl PlatformTargets {
 
 impl ProductTargetAuthority for PlatformTargets {
     fn compatible_reasoning_replay(&self) -> grapt_provider::CompatibleReasoningReplay {
-        self.0.compatible_reasoning_replay_for(self.0.provider())
+        self.0
+            .compatible_reasoning_replay_for(self.0.provider(), self.0.model())
+    }
+    fn compatible_output_is_server_bounded(&self) -> bool {
+        self.0
+            .compatible_output_is_server_bounded(self.0.provider())
     }
     fn request_encoding(&self) -> grapt_provider::RequestEncoding {
         encoding(&self.0, self.0.provider())

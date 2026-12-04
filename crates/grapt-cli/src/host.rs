@@ -80,6 +80,12 @@ pub trait CliHost: Send + Sync {
     ) -> Option<HostFuture<'a, Result<ApiClient, HostFailure>>> {
         None
     }
+
+    /// The binary a declined start runs as its product child, when the host's
+    /// own executable serves the product verbs and no `grapt-server` is needed.
+    fn product_binary(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// How a host's services ended.
@@ -149,6 +155,11 @@ impl Host {
 
     pub(crate) async fn serve(&self, arguments: &[String]) -> Option<u8> {
         Some(self.0.as_ref()?.serve(arguments)?.await)
+    }
+
+    /// The host's own product binary, when it names one.
+    pub(crate) fn product_binary(&self) -> Option<PathBuf> {
+        self.0.as_ref()?.product_binary()
     }
 
     /// The host's client for `start`, when it takes the start on.

@@ -466,7 +466,7 @@ pub(crate) async fn command_service(
     }
     let product = match product {
         Some(product) => product,
-        None => connection_client::product_binary()?,
+        None => connection_client::product_binary(host)?,
     };
     embedded_client_inner(product, service_root.clone(), limits)
         .await

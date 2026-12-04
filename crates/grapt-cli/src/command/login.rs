@@ -138,7 +138,18 @@ pub(super) fn operator(
                     "--no-browser applies to ChatGPT sign-in",
                 ));
             }
-            if options.json && provider != "chatgpt" && options.key == KeyInput::Terminal {
+            // A local server reached over plain HTTP takes the empty key
+            // without a prompt, so it needs no key source for JSON output.
+            let keyless_local = grapt_connections::catalog::endpoint_provider(&provider)
+                .is_some_and(|row| row.local.is_some())
+                && setup
+                    .as_ref()
+                    .is_some_and(|setup| setup.base_url.starts_with("http://"));
+            if options.json
+                && provider != "chatgpt"
+                && options.key == KeyInput::Terminal
+                && !keyless_local
+            {
                 return Err(CommandError::Login(
                     "JSON login requires --key-stdin or --api-key-env",
                 ));
@@ -618,6 +629,23 @@ mod tests {
             })
         );
         assert!(parse(&words(&["ollama", "--context-window", "65536"])).is_err());
+        // JSON login to a local server over HTTP needs no key source; HTTPS still does.
+        assert!(setup(&["vllm", "--base-url", "http://127.0.0.1:18020/v1", "--json"]).is_some());
+        assert!(setup(&["llamacpp", "--json"]).is_some());
+        assert!(parse(&words(&[
+            "vllm",
+            "--base-url",
+            "https://gpu.example/v1",
+            "--json"
+        ]))
+        .is_err());
+        assert!(parse(&words(&[
+            "custom",
+            "--base-url",
+            "http://127.0.0.1:9/v1",
+            "--json"
+        ]))
+        .is_err());
         assert!(
             parse(&words(&["custom"])).is_err(),
             "custom has no usual address"

@@ -55,6 +55,24 @@ fn compatible_reasoning_contract_preserves_ordinary_body_bytes(
             body["messages"][1]["reasoning_content"],
             "retained reasoning"
         );
+        // A later turn without reasoning, or with empty reasoning, carries no field.
+        with_metadata.messages.extend([
+            user("next").into(),
+            CodexInputItem::AssistantResponseStart,
+            CodexInputItem::CompatibleReasoning(CodexToolText::try_new(String::new())?),
+            InputMessage {
+                role: MessageRole::Assistant,
+                content: "second".into(),
+            }
+            .into(),
+        ]);
+        let body = super::super::compatible_body(&with_metadata, protocol)?;
+        assert_eq!(
+            body["messages"][1]["reasoning_content"],
+            "retained reasoning"
+        );
+        assert_eq!(body["messages"][3]["content"], "second");
+        assert!(body["messages"][3].get("reasoning_content").is_none());
         with_metadata.tools.clear();
         assert!(
             super::super::compatible_body(&with_metadata, protocol)?["messages"][1]

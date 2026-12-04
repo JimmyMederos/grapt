@@ -505,17 +505,36 @@ impl ProviderTargetAuthority {
     pub fn compatible_reasoning_replay_for(
         &self,
         provider: &ProviderId,
+        model: &ModelId,
     ) -> grapt_provider::CompatibleReasoningReplay {
+        let inventory = self.inventory();
+        let record = inventory.as_ref().and_then(|inventory| {
+            inventory
+                .available()
+                .iter()
+                .find(|row| row.provider() == provider && row.id() == model)
+                .map(crate::ConnectedModel::metadata)
+        });
         if self.catalog.account_for(provider).is_some_and(|account| {
             account.protocol_family == ProtocolFamily::OpenAiCompatible
-                && grapt_connections::catalog::requires_reasoning_content_replay(
+                && grapt_connections::catalog::replays_reasoning_content(
                     &account.catalog_provider,
+                    record,
                 )
         }) {
             grapt_provider::CompatibleReasoningReplay::ReasoningContent
         } else {
             grapt_provider::CompatibleReasoningReplay::None
         }
+    }
+
+    /// A self-hosted compatible server bounds output by the context it has
+    /// left, so a fixed `max_tokens` could only cut a long reasoning turn short.
+    pub fn compatible_output_is_server_bounded(&self, provider: &ProviderId) -> bool {
+        self.catalog.account_for(provider).is_some_and(|account| {
+            account.protocol_family == ProtocolFamily::OpenAiCompatible
+                && grapt_connections::catalog::self_hosted(&account.catalog_provider)
+        })
     }
 
     /// Catalogue identity survives credential aliases and endpoint overrides.
