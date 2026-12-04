@@ -9,15 +9,11 @@ fn request(family: crate::ProtocolFamily, effort: Option<&str>) -> Result<Provid
         crate::ProtocolFamily::BedrockConverse => {
             return Err("native Bedrock effort is not supported".into())
         }
-        crate::ProtocolFamily::GoogleGemini => {
-            return Err("Gemini does not advertise effort variants".into());
-        }
+        crate::ProtocolFamily::GoogleGemini => ProviderRequest::GoogleGemini(gemini(model)),
         crate::ProtocolFamily::CohereChat => {
             return Err("Cohere does not advertise effort variants".into())
         }
-        crate::ProtocolFamily::VertexGemini => {
-            return Err("Gemini does not advertise effort variants".into());
-        }
+        crate::ProtocolFamily::VertexGemini => ProviderRequest::VertexGemini(gemini(model)),
         crate::ProtocolFamily::OpenAiResponses => {
             ProviderRequest::OpenAiResponses(OpenAiResponsesRequest {
                 model,
@@ -102,6 +98,16 @@ fn request(family: crate::ProtocolFamily, effort: Option<&str>) -> Result<Provid
     })
 }
 
+fn gemini(model: grapt_types::ModelRef) -> crate::GoogleGeminiRequest {
+    crate::GoogleGeminiRequest {
+        model,
+        messages: Vec::new(),
+        max_tokens: None,
+        tools: Vec::new(),
+        tool_choice: None,
+    }
+}
+
 #[test]
 fn effort_uses_the_selected_familys_field_and_unsupported_values_refuse() -> Result<(), String> {
     use crate::ProtocolFamily::*;
@@ -111,6 +117,8 @@ fn effort_uses_the_selected_familys_field_and_unsupported_values_refuse() -> Res
         AnthropicMessages,
         OpenAiCompatible,
         WatsonxChat,
+        GoogleGemini,
+        VertexGemini,
     ] {
         let request = request(family, Some("high"))?;
         crate::routes::request_validation::validate(&request)?;
@@ -136,7 +144,11 @@ fn effort_uses_the_selected_familys_field_and_unsupported_values_refuse() -> Res
         match family {
             BedrockConverse => return Err("native Bedrock effort is not supported".into()),
             GoogleGemini | VertexGemini => {
-                return Err("Gemini does not advertise effort variants".into())
+                assert_eq!(
+                    body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+                    "HIGH"
+                );
+                assert!(body.get("reasoning").is_none());
             }
             CohereChat => return Err("Cohere does not advertise effort variants".into()),
             OpenAiResponses | ChatGptCodex => {
@@ -165,5 +177,31 @@ fn effort_uses_the_selected_familys_field_and_unsupported_values_refuse() -> Res
         Some("minimal")
     )?)
     .is_err());
+    Ok(())
+}
+
+#[test]
+fn gemini_thinking_keeps_the_output_bound_and_refuses_unmapped_levels() -> Result<(), String> {
+    let variant = |value| grapt_types::ModelVariantId::new(value).ok_or("variant");
+    let mut request = gemini(model_variant(
+        "google",
+        "gemini-4-neon",
+        Some(variant("low")?),
+    ));
+    request.max_tokens = Some(MaxOutputTokens::new(4096).ok_or("bound")?);
+    let body = crate::gemini::body(&request)?;
+    assert_eq!(body["generationConfig"]["maxOutputTokens"], 4096);
+    assert_eq!(
+        body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+        "LOW"
+    );
+    for unmapped in ["xhigh", "max", "minimal"] {
+        request.model = model_variant("google", "gemini-4-neon", Some(variant(unmapped)?));
+        assert!(crate::gemini::body(&request).is_err());
+    }
+    request.model = model_variant("google", "gemini-4-neon", None);
+    assert!(crate::gemini::body(&request)?["generationConfig"]
+        .get("thinkingConfig")
+        .is_none());
     Ok(())
 }

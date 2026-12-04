@@ -30,7 +30,9 @@ pub(super) fn offered(
         // Only exact API-supported aliases; Ultra is a UI delegation mode,
         // not a wire effort. Unknown models keep their provider defaults.
         names.extend(match id {
-            "gpt-6-astra"
+            "gpt-6.2-sol"
+            | "gpt-6.2-astra"
+            | "gpt-6-astra"
             | "gpt-6.1-sol"
             | "gpt-6-sol"
             | "gpt-6-luna"
@@ -73,14 +75,25 @@ pub(super) fn offered(
         } else {
             names.extend(match id {
                 "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5"
-                | "claude-fable-5-1" | "claude-mythos-5-1" | "claude-fable-5"
-                | "claude-mythos-5" | "claude-opus-5" | "claude-sonnet-5" | "claude-opus-4-8"
-                | "claude-opus-4-7" => &["low", "medium", "high", "xhigh", "max"][..],
+                | "claude-fable-5-2" | "claude-fable-5-1" | "claude-mythos-5-1"
+                | "claude-fable-5" | "claude-mythos-5" | "claude-opus-5" | "claude-sonnet-5"
+                | "claude-opus-4-8" | "claude-opus-4-7" => {
+                    &["low", "medium", "high", "xhigh", "max"][..]
+                }
                 "claude-opus-4-6" | "claude-sonnet-4-6" => &["low", "medium", "high", "max"][..],
                 "claude-opus-4-5" => &["low", "medium", "high"][..],
                 _ => &[],
             });
         }
+    } else if provider == "google" {
+        // Gemini's thinking levels; the catalog's further levels have no
+        // confirmed wire value yet, so they are not offered.
+        names.extend(match id {
+            "gemini-4-neon" | "gemini-4-argon" | "gemini-4-carbon" | "gemini-4-hydrogen" => {
+                &["low", "medium", "high"][..]
+            }
+            _ => &[],
+        });
     }
     let mut variants = Vec::new();
     for name in names {
@@ -126,9 +139,10 @@ pub(super) fn default_for(
     }
     let documented = match id {
         "claude-opus-5-5" | "claude-haiku-5-5" => "medium",
-        "claude-fable-5-1" | "claude-mythos-5-1" | "claude-fable-5" | "claude-mythos-5"
-        | "claude-opus-5" | "claude-sonnet-5-5" | "claude-sonnet-5" | "claude-opus-4-8"
-        | "claude-opus-4-7" | "claude-opus-4-6" | "claude-sonnet-4-6" | "claude-opus-4-5" => "high",
+        "claude-fable-5-2" | "claude-fable-5-1" | "claude-mythos-5-1" | "claude-fable-5"
+        | "claude-mythos-5" | "claude-opus-5" | "claude-sonnet-5-5" | "claude-sonnet-5"
+        | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6" | "claude-sonnet-4-6"
+        | "claude-opus-4-5" => "high",
         _ => return Ok(None),
     };
     Ok(variants
@@ -202,6 +216,19 @@ mod tests {
         assert!(offered("anthropic", "unknown", &Value::Null)?.is_empty());
         assert_eq!(offered("openai", "gpt-6.1-sol", &Value::Null)?.len(), 5);
         assert!(offered("openai", "gpt-6.1-sol-custom", &Value::Null)?.is_empty());
+        assert_eq!(offered("openai", "gpt-6.2-sol", &Value::Null)?.len(), 5);
+        assert_eq!(
+            offered("anthropic", "claude-fable-5-2", &Value::Null)?.len(),
+            5
+        );
+        assert_eq!(
+            offered("google", "gemini-4-neon", &Value::Null)?
+                .iter()
+                .map(ModelVariantId::as_str)
+                .collect::<Vec<_>>(),
+            ["low", "medium", "high"]
+        );
+        assert!(offered("google", "gemini-3.5-flash", &Value::Null)?.is_empty());
         assert_eq!(
             default_variant(&json!({"default_reasoning_level":"unsupported"}), &[])?,
             None

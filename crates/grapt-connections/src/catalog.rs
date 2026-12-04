@@ -5,8 +5,10 @@
 mod compatible;
 #[cfg(test)]
 mod listing_tests;
+mod supplement;
 pub use compatible::requires_reasoning_content_replay;
 pub use grapt_connections_catalog::{endpoint_provider, EndpointProvider};
+pub use supplement::merge_into as merge_supplement;
 
 use crate::store::Family;
 use serde_json::Value;
@@ -21,8 +23,9 @@ fn snapshot() -> Result<&'static Value, String> {
         if BUNDLED.len() > 16 * 1024 * 1024 {
             return Err("bundled model catalog exceeds its byte bound".into());
         }
-        let value: Value =
+        let mut value: Value =
             serde_json::from_slice(BUNDLED).map_err(|_| "bundled model catalog is invalid")?;
+        supplement::merge_into(&mut value)?;
         let providers = value
             .as_object()
             .ok_or("bundled provider catalog is invalid")?;

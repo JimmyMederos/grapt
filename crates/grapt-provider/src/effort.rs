@@ -94,7 +94,8 @@ pub fn supports_anthropic_effort_updates(
     provider.as_str() == "anthropic"
         && matches!(
             model.as_str(),
-            "claude-fable-5-1"
+            "claude-fable-5-2"
+                | "claude-fable-5-1"
                 | "claude-mythos-5-1"
                 | "claude-opus-5-5"
                 | "claude-opus-5"
