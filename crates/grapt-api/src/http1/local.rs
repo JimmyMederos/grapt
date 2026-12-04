@@ -28,7 +28,7 @@ use crate::admission::TransportPeer;
 mod host;
 pub use host::{
     LocalError, LocalHost, LocalOpen, LocalOpening, LocalPending, LocalReply, LocalRequest,
-    LocalStream, StreamRead, MAX_STREAM_CHUNKS,
+    LocalStream, LocalStreamCancel, StreamRead, MAX_STREAM_CHUNKS,
 };
 
 impl AuthenticatedApiService {

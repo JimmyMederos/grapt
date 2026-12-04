@@ -84,23 +84,54 @@ impl Releases {
     }
 }
 
-/// A route's task, released through its host when dropped.
+/// How a route's task ends: released through its host, then aborted.
 #[derive(Debug)]
-struct Life {
+struct Ending {
     task: AbortHandle,
-    /// Disconnects once the task is gone, with everything it held.
-    finished: Option<Receiver<()>>,
+    /// Disconnects once the task is gone, with everything it held. Taken by
+    /// the first end, so a task is registered once.
+    finished: Mutex<Option<Receiver<()>>>,
     releases: Arc<Releases>,
 }
 
-impl Drop for Life {
-    fn drop(&mut self) {
+impl Ending {
+    fn end(&self) {
+        let mut finished = self
+            .finished
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         // Held before the abort, so no opener sees the host released while
-        // this route still holds what it took.
-        if let Some(finished) = self.finished.take() {
+        // this route still holds what it took. Registered under the lock, so
+        // a concurrent end returns only once the route is held. The host's
+        // list is locked inside this one and never the other way round.
+        if let Some(finished) = finished.take() {
             self.releases.hold(finished);
         }
+        drop(finished);
         self.task.abort();
+    }
+}
+
+/// A route's task, ended when dropped.
+#[derive(Debug)]
+struct Life(Arc<Ending>);
+
+impl Drop for Life {
+    fn drop(&mut self) {
+        self.0.end();
+    }
+}
+
+/// Ends its stream when dropped, from any thread: the route's task is
+/// released and aborted, so a reader blocked in [`LocalStream::wait_next`]
+/// reads what had arrived and then the end. Dropping it after the stream
+/// ended does nothing.
+#[derive(Debug)]
+pub struct LocalStreamCancel(Arc<Ending>);
+
+impl Drop for LocalStreamCancel {
+    fn drop(&mut self) {
+        self.0.end();
     }
 }
 
@@ -116,7 +147,7 @@ impl LocalStream {
     /// End the route's stream and wait, up to `allowance`, until it and every
     /// stream its host ended before it are gone. Returns whether they were.
     pub fn close(self, allowance: Duration) -> bool {
-        let releases = Arc::clone(&self.life.releases);
+        let releases = Arc::clone(&self.life.0.releases);
         drop(self);
         releases.wait_until(tokio::time::Instant::now().checked_add(allowance))
     }
@@ -128,6 +159,23 @@ impl LocalStream {
             Err(mpsc::error::TryRecvError::Empty) => StreamRead::Idle,
             Err(mpsc::error::TryRecvError::Disconnected) => StreamRead::Ended,
         }
+    }
+
+    /// The next read, waiting until a chunk arrives or the stream ends; it is
+    /// never [`StreamRead::Idle`]. Refused inside a Tokio runtime, whose
+    /// thread may be the one that must produce the chunk.
+    pub fn wait_next(&mut self) -> Result<StreamRead, LocalError> {
+        super::refuse_inside_runtime()?;
+        Ok(match self.chunks.blocking_recv() {
+            Some(Ok(chunk)) => StreamRead::Chunk(chunk),
+            Some(Err(reason)) => StreamRead::Failed(reason),
+            None => StreamRead::Ended,
+        })
+    }
+
+    /// A guard that ends this stream when dropped, from any thread.
+    pub fn cancellation(&self) -> LocalStreamCancel {
+        LocalStreamCancel(Arc::clone(&self.life.0))
     }
 }
 
@@ -228,11 +276,11 @@ pub(super) fn open(
         status,
         stream: Some(LocalStream {
             chunks,
-            life: Life {
+            life: Life(Arc::new(Ending {
                 task: task.abort_handle(),
-                finished: Some(ended),
+                finished: Mutex::new(Some(ended)),
                 releases: Arc::clone(releases),
-            },
+            })),
         }),
     })
 }

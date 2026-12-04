@@ -5,7 +5,8 @@
 //! start and another for each replacement, and never names the transport
 //! that carries them. A profile's published endpoint over HTTP is the
 //! default; a host that serves the API in its own process injects a
-//! [`Service`] instead, and everything above the connections is unchanged.
+//! [`Service`] instead, such as [`LocalService`], and everything above the
+//! connections is unchanged.
 use std::fmt;
 
 use grapt_api::ProductHealth;
@@ -14,6 +15,9 @@ use grapt_client::{
     Bounds, Connection, FramePoll, HttpConnection, Transport, TransportError, WatchedSessions,
     WireRequest, WireResponse,
 };
+
+mod local;
+pub use local::LocalService;
 
 /// A guard whose drop interrupts a blocked [`Events::wait_frame`], from any
 /// thread. Holding it keeps the stream readable.

@@ -338,10 +338,10 @@ impl HttpConnection {
             grapt_api::PRODUCT_HEALTH_PATH,
             &[],
             None,
-            4_096,
+            crate::product::HEALTH_BYTES,
             READ_TIMEOUT,
         )?;
-        Self::validate_product(expected, response)
+        crate::product::verify(expected, response)
     }
 
     /// Recheck the pinned product through a bounded health RPC.
@@ -352,25 +352,6 @@ impl HttpConnection {
             Some(expected) => self.verify_product(expected),
             None => Ok(()),
         }
-    }
-
-    fn validate_product(
-        expected: &grapt_api::ProductHealth,
-        response: WireResponse,
-    ) -> Result<(), TransportError> {
-        if response.status != 200 {
-            return Err(TransportError::Io { reason: format!("product authentication/health returned {}; repair the profile or restart the product", response.status) });
-        }
-        let observed: grapt_api::ProductHealth =
-            serde_json::from_slice(&response.body).map_err(|_| TransportError::Io {
-                reason: "product health DTO is invalid".into(),
-            })?;
-        if &observed != expected {
-            return Err(TransportError::Io {
-                reason: "endpoint belongs to a different product; restart the terminal".into(),
-            });
-        }
-        Ok(())
     }
 
     /// Keep advisory stream recovery while refusing loss/replacement of the
