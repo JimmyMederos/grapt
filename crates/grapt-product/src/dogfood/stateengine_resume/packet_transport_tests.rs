@@ -116,10 +116,228 @@ async fn server(stream: tokio::io::DuplexStream, peer: Peer) -> Result<(), Strin
     Err("fixture call bound reached".into())
 }
 
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// The launch packet each mode delivers: an identity-only boot, or a legacy
+/// packet with its own id and task.
+fn packet_body(mode: &str) -> String {
+    if mode.starts_with("identity-") {
+        format!("agent_id: {}\nproject_id: {}\nidentity_fingerprint: {}\nCall stateengine_resume({{}}) before work.\n{}",
+            if mode == "identity-agent-mismatch" {"foreign-agent"} else {"agt_fixture"},
+            if mode == "identity-project-mismatch" {"foreign-project"} else {"fixture"},
+            if mode == "identity-malformed-fingerprint" {"A".repeat(64)} else {"a".repeat(64)},
+            if mode == "identity-duplicate-line" {"agent_id: agt_fixture\n"} else {""})
+    } else {
+        "packet_id: packet_transport\nAdmitted launch task. PACKET_CAPABILITY PACKET_CURSOR_0\n"
+            .to_owned()
+    }
+}
+
+/// One mode's Session, bound to its packet, resuming through a live registry
+/// whose StateEngine server is the fixture peer.
+struct Wired {
+    resume: ResumeContext,
+    custody: Arc<Mutex<SessionCapabilities>>,
+    inbox: InboxGateway,
+    session: SessionId,
+    calls: Arc<AtomicUsize>,
+    fixture: packet::tests::Fixture,
+    registry: Arc<crate::dogfood::mcp::McpRegistry>,
+    peer: tokio::task::JoinHandle<Result<(), String>>,
+    _gateway: crate::dogfood::test_gateway::TestGateway,
+}
+
+async fn wire(mode: &'static str) -> TestResult<Wired> {
+    let body = packet_body(mode);
+    let bytes = body.as_bytes();
+    let fixture = packet::tests::Fixture::new(bytes)?;
+    let pointer = fixture.pointer(bytes).to_string();
+    if matches!(mode, "corrupt" | "identity-hash-mismatch") {
+        let mut corrupt = bytes.to_vec();
+        corrupt[bytes.len() - 2] = b'!';
+        std::fs::write(&fixture.path, corrupt)?;
+    }
+    let mut store = grapt_store::EventStore::open_in_memory()?;
+    let session: SessionId = "ses_packet_transport".parse()?;
+    for (key, value) in [
+        (
+            "stateengine-identity",
+            r#"{"scope":"project","project_id":"fixture","agent_id":"agt_fixture"}"#,
+        ),
+        ("stateengine-packet", pointer.as_str()),
+    ] {
+        InstructionService::put_entry(
+            &mut store,
+            &session,
+            &InstructionKey::new(key).ok_or("key")?,
+            value,
+            1,
+        )?;
+    }
+    let gateway_fixture = crate::dogfood::test_gateway::TestGateway::start(store)?;
+    let inbox = gateway_fixture.gateway();
+    let custody = Arc::new(Mutex::new(SessionCapabilities::default()));
+    custody
+        .lock()
+        .map_err(|_| "custody")?
+        .put(session.clone(), "PACKET_CAPABILITY")?;
+    let registry = Arc::new(crate::dogfood::mcp::registry(std::sync::Arc::new(
+        grapt_store::SystemClock,
+    ))?);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (client, stream) = tokio::io::duplex(8192);
+    let peer = tokio::spawn(server(
+        stream,
+        Peer {
+            calls: Arc::clone(&calls),
+            mode,
+            inbox: inbox.clone(),
+            session: session.clone(),
+        },
+    ));
+    let directory = "/packet-resume";
+    let declaration = crate::dogfood::mcp::Declaration::Local {
+        command: vec!["fixture".into()],
+        cwd: directory.into(),
+        environment: BTreeMap::new(),
+        timeouts: crate::dogfood::mcp::McpTimeouts::default(),
+    };
+    registry
+        .install_live_for_test(
+            directory,
+            "stateengine",
+            declaration.clone(),
+            client,
+            "fixture",
+        )
+        .await;
+    let declared = BTreeMap::from([("stateengine".to_owned(), declaration)]);
+    let published = Arc::new(
+        registry
+            .with_status(directory, &declared, |entries| {
+                crate::dogfood::mcp::tool_definitions(entries, &[])
+            })
+            .await,
+    );
+    let resume = ResumeContext::new(
+        (
+            session.clone(),
+            AgentId::new("fixture").ok_or("agent")?,
+            directory.into(),
+        ),
+        (inbox.clone(), Arc::clone(&custody), Arc::clone(&registry)),
+        published,
+        Arc::new(Ids::default()),
+    );
+    Ok(Wired {
+        resume,
+        custody,
+        inbox,
+        session,
+        calls,
+        fixture,
+        registry,
+        peer,
+        _gateway: gateway_fixture,
+    })
+}
+
+/// A delivered packet's context survives the packet file and each later
+/// compaction, redacted, and a rebind requires a newly delivered packet.
+async fn accepted(wired: &mut Wired, mode: &str) -> TestResult {
+    let resume = &mut wired.resume;
+    resume.refresh().await?;
+    let CodexInputItem::Message(first) = resume.take_input()?.ok_or("context")? else {
+        panic!("message");
+    };
+    if mode == "good" {
+        assert!(first.content.contains("Admitted launch task."));
+    } else {
+        assert!(first.content.contains("continue admitted packet task"));
+        assert!(!first.content.contains("launch_packet"));
+    }
+    assert!(first.content.contains("stale_door:"));
+    assert!(!first.content.contains("PACKET_CAPABILITY"));
+    assert!(!first.content.contains("PACKET_CURSOR"));
+    std::fs::remove_file(&wired.fixture.path)?;
+    resume.refresh().await?;
+    assert_eq!(wired.calls.load(Ordering::SeqCst), 1);
+    for (generation, expected_calls) in [(1_u64, 2_usize), (2, 3)] {
+        super::transport_tests::commit_window(&wired.inbox, &wired.session, generation)?;
+        resume.refresh().await?;
+        assert_eq!(wired.calls.load(Ordering::SeqCst), expected_calls);
+        let CodexInputItem::Message(delta) = resume.take_input()?.ok_or("context")? else {
+            panic!("message");
+        };
+        if mode == "good" {
+            assert!(delta.content.contains("Admitted launch task."));
+        } else {
+            assert!(!delta.content.contains("launch_packet"));
+        }
+        assert!(!delta.content.contains("PACKET_CAPABILITY"));
+        assert!(
+            !delta.content.contains("PACKET_CURSOR"),
+            "an older packet cursor must not resurrect after another compaction"
+        );
+    }
+    wired
+        .custody
+        .lock()
+        .map_err(|_| "custody")?
+        .put(wired.session.clone(), "PACKET_CAPABILITY")?;
+    assert_eq!(
+        resume.refresh().await,
+        Err(ContinuityUnavailable::PacketMissing),
+        "rebind must require a newly delivered packet"
+    );
+    Ok(())
+}
+
+/// A refused mode publishes nothing, and a packet refused before the
+/// handshake never reaches the server.
+async fn refused(wired: &mut Wired, mode: &str) -> TestResult {
+    let expected = match mode {
+        "wrong-principal" => ContinuityUnavailable::Principal,
+        "pointer-rebind" => ContinuityUnavailable::Rebound,
+        "corrupt"
+        | "identity-hash-mismatch"
+        | "identity-malformed-fingerprint"
+        | "identity-duplicate-line" => ContinuityUnavailable::PacketInvalid,
+        "identity-agent-mismatch"
+        | "identity-project-mismatch"
+        | "identity-principal-fingerprint" => ContinuityUnavailable::Principal,
+        "ambiguous" => ContinuityUnavailable::Contract,
+        _ => ContinuityUnavailable::PacketAcknowledgement,
+    };
+    assert_eq!(wired.resume.refresh().await, Err(expected));
+    assert_eq!(
+        wired.resume.take_input(),
+        Err(ContinuityUnavailable::Incomplete)
+    );
+    assert!(wired
+        .custody
+        .lock()
+        .map_err(|_| "custody")?
+        .resumes
+        .is_empty());
+    assert_eq!(
+        wired.calls.load(Ordering::SeqCst),
+        usize::from(!matches!(
+            mode,
+            "corrupt"
+                | "identity-hash-mismatch"
+                | "identity-malformed-fingerprint"
+                | "identity-duplicate-line"
+                | "identity-agent-mismatch"
+                | "identity-project-mismatch"
+        )),
+        "{mode}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "legacy")]
-async fn packet_resume_requires_ack_and_reuses_verified_bytes_after_compaction(
-) -> Result<(), Box<dyn std::error::Error>> {
+async fn packet_resume_requires_ack_and_reuses_verified_bytes_after_compaction() -> TestResult {
     for mode in [
         "good",
         "missing-ack",
@@ -136,171 +354,18 @@ async fn packet_resume_requires_ack_and_reuses_verified_bytes_after_compaction(
         "identity-duplicate-line",
         "identity-hash-mismatch",
     ] {
-        let body = if mode.starts_with("identity-") {
-            format!("agent_id: {}\nproject_id: {}\nidentity_fingerprint: {}\nCall stateengine_resume({{}}) before work.\n{}",
-                if mode == "identity-agent-mismatch" {"foreign-agent"} else {"agt_fixture"},
-                if mode == "identity-project-mismatch" {"foreign-project"} else {"fixture"},
-                if mode == "identity-malformed-fingerprint" {"A".repeat(64)} else {"a".repeat(64)},
-                if mode == "identity-duplicate-line" {"agent_id: agt_fixture\n"} else {""})
-        } else {
-            "packet_id: packet_transport\nAdmitted launch task. PACKET_CAPABILITY PACKET_CURSOR_0\n"
-                .to_owned()
-        };
-        let bytes = body.as_bytes();
-        let fixture = packet::tests::Fixture::new(bytes)?;
-        let pointer = fixture.pointer(bytes).to_string();
-        if matches!(mode, "corrupt" | "identity-hash-mismatch") {
-            let mut corrupt = bytes.to_vec();
-            corrupt[bytes.len() - 2] = b'!';
-            std::fs::write(&fixture.path, corrupt)?;
-        }
-        let mut store = grapt_store::EventStore::open_in_memory()?;
-        let session: SessionId = "ses_packet_transport".parse()?;
-        for (key, value) in [
-            (
-                "stateengine-identity",
-                r#"{"scope":"project","project_id":"fixture","agent_id":"agt_fixture"}"#,
-            ),
-            ("stateengine-packet", pointer.as_str()),
-        ] {
-            InstructionService::put_entry(
-                &mut store,
-                &session,
-                &InstructionKey::new(key).ok_or("key")?,
-                value,
-                1,
-            )?;
-        }
-        let gateway_fixture = crate::dogfood::test_gateway::TestGateway::start(store)?;
-        let inbox = gateway_fixture.gateway();
-        let custody = Arc::new(Mutex::new(SessionCapabilities::default()));
-        custody
-            .lock()
-            .map_err(|_| "custody")?
-            .put(session.clone(), "PACKET_CAPABILITY")?;
-        let registry = Arc::new(super::super::mcp::registry(std::sync::Arc::new(
-            grapt_store::SystemClock,
-        ))?);
-        let calls = Arc::new(AtomicUsize::new(0));
-        let (client, stream) = tokio::io::duplex(8192);
-        let peer = tokio::spawn(server(
-            stream,
-            Peer {
-                calls: Arc::clone(&calls),
-                mode,
-                inbox: inbox.clone(),
-                session: session.clone(),
-            },
-        ));
-        let directory = "/packet-resume";
-        let declaration = super::super::mcp::Declaration::Local {
-            command: vec!["fixture".into()],
-            cwd: directory.into(),
-            environment: BTreeMap::new(),
-            timeouts: super::super::mcp::McpTimeouts::default(),
-        };
-        registry
-            .install_live_for_test(
-                directory,
-                "stateengine",
-                declaration.clone(),
-                client,
-                "fixture",
-            )
-            .await;
-        let declared = BTreeMap::from([("stateengine".to_owned(), declaration)]);
-        let published = Arc::new(
-            registry
-                .with_status(directory, &declared, |entries| {
-                    super::super::mcp::tool_definitions(entries, &[])
-                })
-                .await,
-        );
-        let mut resume = ResumeContext::new(
-            (
-                session.clone(),
-                AgentId::new("fixture").ok_or("agent")?,
-                directory.into(),
-            ),
-            (inbox.clone(), Arc::clone(&custody), Arc::clone(&registry)),
-            published,
-            Arc::new(Ids::default()),
-        );
+        let mut wired = wire(mode).await?;
         if matches!(mode, "good" | "identity-good") {
-            resume.refresh().await?;
-            let CodexInputItem::Message(first) = resume.take_input()?.ok_or("context")? else {
-                panic!("message");
-            };
-            if mode == "good" {
-                assert!(first.content.contains("Admitted launch task."));
-            } else {
-                assert!(first.content.contains("continue admitted packet task"));
-                assert!(!first.content.contains("launch_packet"));
-            }
-            assert!(first.content.contains("stale_door:"));
-            assert!(!first.content.contains("PACKET_CAPABILITY"));
-            assert!(!first.content.contains("PACKET_CURSOR"));
-            std::fs::remove_file(&fixture.path)?;
-            resume.refresh().await?;
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
-            for (generation, expected_calls) in [(1_u64, 2_usize), (2, 3)] {
-                super::transport_tests::commit_window(&inbox, &session, generation)?;
-                resume.refresh().await?;
-                assert_eq!(calls.load(Ordering::SeqCst), expected_calls);
-                let CodexInputItem::Message(delta) = resume.take_input()?.ok_or("context")? else {
-                    panic!("message");
-                };
-                if mode == "good" {
-                    assert!(delta.content.contains("Admitted launch task."));
-                } else {
-                    assert!(!delta.content.contains("launch_packet"));
-                }
-                assert!(!delta.content.contains("PACKET_CAPABILITY"));
-                assert!(
-                    !delta.content.contains("PACKET_CURSOR"),
-                    "an older packet cursor must not resurrect after another compaction"
-                );
-            }
-            custody
-                .lock()
-                .map_err(|_| "custody")?
-                .put(session.clone(), "PACKET_CAPABILITY")?;
-            assert_eq!(
-                resume.refresh().await,
-                Err(ContinuityUnavailable::PacketMissing),
-                "rebind must require a newly delivered packet"
-            );
+            accepted(&mut wired, mode).await?;
         } else {
-            let expected = match mode {
-                "wrong-principal" => ContinuityUnavailable::Principal,
-                "pointer-rebind" => ContinuityUnavailable::Rebound,
-                "corrupt"
-                | "identity-hash-mismatch"
-                | "identity-malformed-fingerprint"
-                | "identity-duplicate-line" => ContinuityUnavailable::PacketInvalid,
-                "identity-agent-mismatch"
-                | "identity-project-mismatch"
-                | "identity-principal-fingerprint" => ContinuityUnavailable::Principal,
-                "ambiguous" => ContinuityUnavailable::Contract,
-                _ => ContinuityUnavailable::PacketAcknowledgement,
-            };
-            assert_eq!(resume.refresh().await, Err(expected));
-            assert_eq!(resume.take_input(), Err(ContinuityUnavailable::Incomplete));
-            assert!(custody.lock().map_err(|_| "custody")?.resumes.is_empty());
-            assert_eq!(
-                calls.load(Ordering::SeqCst),
-                usize::from(!matches!(
-                    mode,
-                    "corrupt"
-                        | "identity-hash-mismatch"
-                        | "identity-malformed-fingerprint"
-                        | "identity-duplicate-line"
-                        | "identity-agent-mismatch"
-                        | "identity-project-mismatch"
-                )),
-                "{mode}"
-            );
+            refused(&mut wired, mode).await?;
         }
+        let Wired {
+            resume,
+            registry,
+            peer,
+            ..
+        } = wired;
         drop(resume);
         drop(registry);
         tokio::time::timeout(Duration::from_secs(2), peer).await???;

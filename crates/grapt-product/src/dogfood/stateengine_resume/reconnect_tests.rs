@@ -37,8 +37,138 @@ enum Mode {
     PartialCold,
 }
 
-#[expect(clippy::cognitive_complexity, reason = "legacy")]
-#[expect(clippy::too_many_lines, reason = "legacy")]
+/// What the fixture server does with one request.
+enum Answer {
+    Reply(Value),
+    /// A notification: nothing is sent.
+    Silent,
+    /// The connection drops mid-handshake.
+    Close,
+}
+
+/// One connection's StateEngine server, scripted by `mode`.
+struct Server {
+    mode: Mode,
+    calls: Arc<Mutex<Vec<Value>>>,
+    read_completed: bool,
+}
+
+impl Server {
+    fn answer(&mut self, request: &Value) -> Result<Answer, String> {
+        Ok(Answer::Reply(match request["method"].as_str() {
+            Some("initialize") => json!({"protocolVersion":grapt_mcp::PROTOCOL_VERSION,
+                "capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}),
+            Some("notifications/initialized") => return Ok(Answer::Silent),
+            Some("tools/list") => json!({"tools":[
+                {"name":"stateengine_resume","inputSchema":{"type":"object","properties":{
+                    "since":{"type":"string"},"byte_budget":{"type":"integer"},"packet_id":{"type":"string"}}}},
+                {"name":"stateengine_msg_list","inputSchema":{"type":"object"}}
+            ]}),
+            Some("tools/call") => return self.call(&request["params"]),
+            _ => return Err("unexpected fixture method".into()),
+        }))
+    }
+
+    fn cold(&self) -> bool {
+        matches!(
+            self.mode,
+            Mode::ColdCursor | Mode::ColdForeignPrincipal | Mode::ColdAgain
+        )
+    }
+
+    fn call(&mut self, params: &Value) -> Result<Answer, String> {
+        assert_eq!(
+            params["_meta"]["stateengine.session-capability-v1"],
+            CAPABILITY
+        );
+        assert!(params["arguments"].get("agent_id").is_none());
+        self.calls
+            .lock()
+            .map_err(|_| "fixture calls")?
+            .push(params.clone());
+        if let Some(reason) = self.refusal(params) {
+            return Ok(Answer::Reply(
+                json!({"isError":true,"content":[{"type":"text","text":reason}]}),
+            ));
+        }
+        let body = match params["name"].as_str() {
+            Some("stateengine_msg_list") => {
+                if matches!(self.mode, Mode::DropRequiredRead) {
+                    return Ok(Answer::Close);
+                }
+                assert_eq!(
+                    params["arguments"],
+                    json!({"unread_only":true,"select":"newest","limit":20})
+                );
+                self.read_completed = true;
+                json!({"complete":true,"messages":[{"body":READ_MAIL}]})
+            }
+            Some("stateengine_resume") => self.resume(&params["arguments"]),
+            _ => return Err("unexpected fixture tool".into()),
+        };
+        Ok(Answer::Reply(
+            json!({"content":[{"type":"text","text":body.to_string()}]}),
+        ))
+    }
+
+    /// The reason a resume call is refused, if this mode refuses it.
+    fn refusal(&self, params: &Value) -> Option<&'static str> {
+        let has_cursor = params["arguments"].get("since").is_some();
+        let refuse = params["name"] == "stateengine_resume"
+            && ((self.cold() && has_cursor)
+                || matches!(self.mode, Mode::ColdAgain | Mode::OtherRefusal)
+                || matches!(self.mode, Mode::PartialCold) && self.read_completed);
+        if !refuse {
+            return None;
+        }
+        Some(if matches!(self.mode, Mode::OtherRefusal) {
+            "temporary refusal"
+        } else {
+            "continuity cursor handle is absent; call stateengine_resume({}) with no since"
+        })
+    }
+
+    fn resume(&self, args: &Value) -> Value {
+        let cold = self.cold();
+        let mode = self.mode;
+        let reconnect = matches!(mode, Mode::Reconnected | Mode::WrongFingerprint) || cold;
+        let pending = !reconnect && !self.read_completed;
+        if pending {
+            assert_eq!(args["packet_id"], "reconnect_packet");
+            assert!(args.get("since").is_none());
+        } else if cold {
+            assert!(args.get("since").is_none());
+            assert!(args.get("packet_id").is_none());
+        } else {
+            assert_eq!(
+                args["since"],
+                if reconnect {
+                    READY_CURSOR
+                } else {
+                    FIRST_CURSOR
+                }
+            );
+            assert!(
+                args.get("packet_id").is_none(),
+                "a reconnect must continue completed bootstrap"
+            );
+        }
+        let mut body = json!({"schema_version":2,"principal":{
+            "project_id":"fixture","agent_id":"agt_fixture","verified":true,
+            "identity_fingerprint":if matches!(mode,Mode::WrongFingerprint | Mode::ColdForeignPrincipal) {"foreign-fingerprint"} else {"fixture-fingerprint"}},
+            "resume_status":if pending {"needs_read"} else {"ready"},"complete":!pending,
+            "cursor":if pending {FIRST_CURSOR} else {READY_CURSOR},
+            "required_reads":if pending {vec![json!({"tool":"stateengine_msg_list","arguments":{
+                "unread_only":true,"select":"newest","limit":20}})]} else {vec![]},
+            "attention":{"task":if reconnect {"Restored current continuity"} else {"Initial continuity"}}});
+        if pending {
+            body["packet_acknowledgement"] = json!({"state":"acknowledged",
+                "packet_id":"reconnect_packet","recorded":true});
+        }
+        body
+    }
+}
+
 async fn peer(
     stream: tokio::io::DuplexStream,
     mode: Mode,
@@ -46,7 +176,11 @@ async fn peer(
 ) -> Result<(), String> {
     let (read, mut write) = tokio::io::split(stream);
     let mut read = BufReader::new(read);
-    let mut read_completed = false;
+    let mut server = Server {
+        mode,
+        calls,
+        read_completed: false,
+    };
     for _ in 0..12 {
         let mut line = String::new();
         if tokio::io::AsyncReadExt::take(&mut read, 8192)
@@ -58,109 +192,10 @@ async fn peer(
             return Ok(());
         }
         let request: Value = serde_json::from_str(&line).map_err(|error| error.to_string())?;
-        let result = match request["method"].as_str() {
-            Some("initialize") => json!({"protocolVersion":grapt_mcp::PROTOCOL_VERSION,
-                "capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}),
-            Some("notifications/initialized") => continue,
-            Some("tools/list") => json!({"tools":[
-                {"name":"stateengine_resume","inputSchema":{"type":"object","properties":{
-                    "since":{"type":"string"},"byte_budget":{"type":"integer"},"packet_id":{"type":"string"}}}},
-                {"name":"stateengine_msg_list","inputSchema":{"type":"object"}}
-            ]}),
-            Some("tools/call") => {
-                let params = &request["params"];
-                assert_eq!(
-                    params["_meta"]["stateengine.session-capability-v1"],
-                    CAPABILITY
-                );
-                assert!(params["arguments"].get("agent_id").is_none());
-                calls
-                    .lock()
-                    .map_err(|_| "fixture calls")?
-                    .push(params.clone());
-                let cold = matches!(
-                    mode,
-                    Mode::ColdCursor | Mode::ColdForeignPrincipal | Mode::ColdAgain
-                );
-                let has_cursor = params["arguments"].get("since").is_some();
-                let refuse = params["name"] == "stateengine_resume"
-                    && ((cold && has_cursor)
-                        || matches!(mode, Mode::ColdAgain | Mode::OtherRefusal)
-                        || matches!(mode, Mode::PartialCold) && read_completed);
-                if refuse {
-                    let reason = if matches!(mode, Mode::OtherRefusal) {
-                        "temporary refusal"
-                    } else {
-                        "continuity cursor handle is absent; call stateengine_resume({}) with no since"
-                    };
-                    let result = json!({"isError":true,"content":[{"type":"text","text":reason}]});
-                    write
-                        .write_all(
-                            (json!({"jsonrpc":"2.0","id":request["id"],"result":result})
-                                .to_string()
-                                + "\n")
-                                .as_bytes(),
-                        )
-                        .await
-                        .map_err(|error| error.to_string())?;
-                    continue;
-                }
-                let body = match params["name"].as_str() {
-                    Some("stateengine_msg_list") => {
-                        if matches!(mode, Mode::DropRequiredRead) {
-                            return Ok(());
-                        }
-                        assert_eq!(
-                            params["arguments"],
-                            json!({"unread_only":true,"select":"newest","limit":20})
-                        );
-                        read_completed = true;
-                        json!({"complete":true,"messages":[{"body":READ_MAIL}]})
-                    }
-                    Some("stateengine_resume") => {
-                        let reconnect =
-                            matches!(mode, Mode::Reconnected | Mode::WrongFingerprint) || cold;
-                        let pending = !reconnect && !read_completed;
-                        let args = &params["arguments"];
-                        if pending {
-                            assert_eq!(args["packet_id"], "reconnect_packet");
-                            assert!(args.get("since").is_none());
-                        } else if cold {
-                            assert!(args.get("since").is_none());
-                            assert!(args.get("packet_id").is_none());
-                        } else {
-                            assert_eq!(
-                                args["since"],
-                                if reconnect {
-                                    READY_CURSOR
-                                } else {
-                                    FIRST_CURSOR
-                                }
-                            );
-                            assert!(
-                                args.get("packet_id").is_none(),
-                                "a reconnect must continue completed bootstrap"
-                            );
-                        }
-                        let mut body = json!({"schema_version":2,"principal":{
-                            "project_id":"fixture","agent_id":"agt_fixture","verified":true,
-                            "identity_fingerprint":if matches!(mode,Mode::WrongFingerprint | Mode::ColdForeignPrincipal) {"foreign-fingerprint"} else {"fixture-fingerprint"}},
-                            "resume_status":if pending {"needs_read"} else {"ready"},"complete":!pending,
-                            "cursor":if pending {FIRST_CURSOR} else {READY_CURSOR},
-                            "required_reads":if pending {vec![json!({"tool":"stateengine_msg_list","arguments":{
-                                "unread_only":true,"select":"newest","limit":20}})]} else {vec![]},
-                            "attention":{"task":if reconnect {"Restored current continuity"} else {"Initial continuity"}}});
-                        if pending {
-                            body["packet_acknowledgement"] = json!({"state":"acknowledged",
-                                "packet_id":"reconnect_packet","recorded":true});
-                        }
-                        body
-                    }
-                    _ => return Err("unexpected fixture tool".into()),
-                };
-                json!({"content":[{"type":"text","text":body.to_string()}]})
-            }
-            _ => return Err("unexpected fixture method".into()),
+        let result = match server.answer(&request)? {
+            Answer::Reply(result) => result,
+            Answer::Silent => continue,
+            Answer::Close => return Ok(()),
         };
         write
             .write_all(

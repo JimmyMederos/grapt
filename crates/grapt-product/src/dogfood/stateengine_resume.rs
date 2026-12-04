@@ -16,9 +16,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 mod diagnostic;
+mod handshake;
 mod protocol;
 mod reply;
 mod required_reads;
+mod route;
 
 pub(in crate::dogfood) const BOUND_RESUME_GUIDANCE: &str =
     "Resume this Session's bound StateEngine continuity with stateengine_resume({}). Identity is supplied by the Session; omit agent_id and project_id even when the schema lists them.";
@@ -206,7 +208,6 @@ impl ResumeContext {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "legacy")]
     async fn refresh_inner(&mut self) -> Result<(), ContinuityUnavailable> {
         use ContinuityUnavailable as E;
         self.input = None;
@@ -239,81 +240,8 @@ impl ResumeContext {
                 })
             })
         });
-        let route = self.published.routes.iter().find(|(_, route)| {
-            route.server == "stateengine" && route.tool.as_str() == "stateengine_resume"
-        });
-        let (name, route) = match route {
-            Some(route) => route,
-            None => {
-                if self
-                    .published
-                    .blocked_servers
-                    .iter()
-                    .any(|name| name == "stateengine")
-                {
-                    let reason =
-                        grapt_session::execution::StateEngineServerFailure::ConfigurationBlocked;
-                    diagnostic::report(
-                        &self.session,
-                        "stateengine_resume",
-                        "configuration-blocked",
-                        reason.reason(),
-                        &[],
-                    );
-                    return Err(E::ServerUnavailable(reason));
-                }
-                if let Some((reason, detail)) = self
-                    .mcp
-                    .server_unavailable(&self.location, "stateengine")
-                    .await
-                {
-                    diagnostic::report(
-                        &self.session,
-                        "stateengine_resume",
-                        "server-unavailable",
-                        &detail,
-                        &[],
-                    );
-                    return Err(E::ServerUnavailable(reason));
-                }
-                return Err(E::Contract);
-            }
-        };
-        let definition = self
-            .published
-            .definitions
-            .iter()
-            .find(|definition| &definition.name == name)
-            .ok_or(E::Contract)?;
-        let schema: Value =
-            serde_json::from_str(&definition.input_schema).map_err(|_| E::Contract)?;
-        if !protocol::accepts_since(&schema)
-            || schema
-                .pointer("/properties/byte_budget/type")
-                .and_then(Value::as_str)
-                != Some("integer")
-        {
-            return Err(E::Contract);
-        }
-        let (capability, prior, packet) = {
-            let mut held = self.custody.lock().map_err(|_| E::Capability)?;
-            let capability = held
-                .values
-                .get(&self.session)
-                .cloned()
-                .ok_or(E::Capability)?;
-            let prior = held.resumes.get(&self.session).cloned().filter(|old| {
-                old.binding == binding
-                    && old.agent == self.agent
-                    && old.launch.matches_approval(&route.launch)
-                    && old.packet.as_ref().map(|packet| &packet.pointer) == pointer.as_ref()
-            });
-            let packet = pointer
-                .as_ref()
-                .map(|pointer| held.packets.load(&self.session, &binding, pointer))
-                .transpose()?;
-            (capability, prior, packet)
-        };
+        let (launch, schema) = self.resume_route().await?;
+        let (capability, prior, packet) = self.held(&binding, &launch, pointer.as_ref())?;
         if packet.as_ref().and_then(|packet| packet.id()).is_some()
             && schema
                 .pointer("/properties/packet_id/type")
@@ -337,185 +265,80 @@ impl ResumeContext {
         if let Some(prior) = &prior {
             // A new connection keeps the verified principal and packet
             // redactions, but must refresh continuity before reusing context.
-            if prior.window == window && prior.launch == route.launch {
+            if prior.window == window && prior.launch == launch {
                 self.input = Some(context_item(prior.context.expose().clone()));
                 return Ok(());
             }
         }
-        let mut arguments = json!({"byte_budget": MAX_REPLY});
-        if let Some(prior) = &prior {
-            arguments["since"] = json!(prior.cursor.expose());
-        } else if let Some(id) = packet.as_ref().and_then(|packet| packet.id()) {
-            arguments["packet_id"] = json!(id);
-        }
-        let mut cursor: Option<Secret<String>>;
-        let mut private_cursors: Vec<Secret<String>> = prior
-            .iter()
-            .map(|old| Secret::new(old.cursor.expose().clone()))
-            .collect();
-        let mut principal = prior
-            .as_ref()
-            .map(|prior| prior.principal.clone())
-            .or_else(|| boot_fingerprint.map(Principal::from_fingerprint));
-        let mut context = String::new();
-        let mut calls = 0;
-        let mut resumed_cold = false;
-        loop {
-            let requested_packet = arguments.get("packet_id").is_some();
-            if requested_packet
-                && arguments.get("packet_id").and_then(Value::as_str)
-                    != packet.as_ref().and_then(|packet| packet.id())
-            {
-                return Err(E::PacketAcknowledgement);
-            }
-            let sent_cursor = arguments.get("since").is_some();
-            let outcome = self
-                .call_outcome("stateengine_resume", arguments, &capability, &mut calls)
-                .await?;
-            // A restarted server may no longer hold this cursor. Take the
-            // recovery it names once, before any context has been accepted.
-            if sent_cursor
-                && !resumed_cold
-                && context.is_empty()
-                && reply::names_cold_resume(&outcome)
-            {
-                self.completed_preparation_call();
-                resumed_cold = true;
-                arguments = json!({"byte_budget": MAX_REPLY});
-                continue;
-            }
-            let reply = reply::decode(&outcome)?;
-            let current = Principal::read(&reply, &project, &external_agent)?;
-            if principal.as_ref().is_some_and(|prior| prior != &current) {
-                return Err(E::Principal);
-            }
-            principal = Some(current);
-            self.completed_preparation_call();
-            if requested_packet {
-                packet
-                    .as_ref()
-                    .ok_or(E::PacketAcknowledgement)?
-                    .require_acknowledgement(&reply, &project, &external_agent, &self.session)?;
-            }
-            cursor = Some(Secret::new(
-                bounded_string(
-                    &reply,
-                    "cursor",
-                    if principal.as_ref().is_some_and(Principal::is_rust) {
-                        4096
-                    } else {
-                        1024
-                    },
-                )?
-                .to_owned(),
-            ));
-            if let Some(current) = &cursor {
-                private_cursors.push(Secret::new(current.expose().clone()));
-            }
-            if principal.as_ref().is_some_and(Principal::is_rust) {
-                protocol::admit_rust(&reply)?;
-                context.push_str(protocol::READ_GUIDANCE);
-                // Rust recovery commands carry opaque read positions. Keep
-                // those usable while still redacting the Session credential.
-                append_context(&mut context, reply, capability.expose(), &[])?;
-                break;
-            }
-            let status = reply
-                .get("resume_status")
-                .and_then(Value::as_str)
-                .ok_or(E::Incomplete)?;
-            let reads = reply_reads(&reply)?;
-            if status == "ready" {
-                ready_admitted(&reply, reads)?;
-                append_context(
-                    &mut context,
-                    reply.clone(),
-                    capability.expose(),
-                    &private_cursors,
-                )?;
-                break;
-            }
-            needs_read_admitted(status, reads)?;
-            let Some(reads) = reads else {
-                return Err(E::Incomplete);
-            };
-            let mut continuation = None;
-            for read in reads {
-                let tool = bounded_string(read, "tool", 128)?;
-                let args = read
-                    .get("arguments")
-                    .filter(|v| v.is_object())
-                    .ok_or(E::Contract)?
-                    .clone();
-                if tool == "stateengine_resume" {
-                    if args.get("since").and_then(Value::as_str)
-                        != cursor.as_ref().map(|v| v.expose().as_str())
-                    {
-                        return Err(E::Principal);
-                    }
-                    continuation = Some(args);
-                } else if tool == "stateengine_msg_list" {
-                    required_reads::inbox_arguments(&args)?;
-                    let read_reply = self.call(tool, args, &capability, &mut calls).await?;
-                    append_context(
-                        &mut context,
-                        read_reply,
-                        capability.expose(),
-                        &private_cursors,
-                    )?;
-                } else {
-                    return Err(E::Contract);
-                }
-            }
-            arguments = continuation.unwrap_or_else(
-                || json!({"since":cursor.as_ref().map(|v| v.expose()), "byte_budget":MAX_REPLY}),
-            );
-        }
-        // Legacy packet context waits for the handshake's cursor redactions.
-        // Identity-only boots bind that handshake; context comes from resume.
-        let mut packet_prefix_bytes = 0;
-        if let Some(packet) = packet.as_ref().filter(|packet| packet.id().is_some()) {
-            // Keep earlier redactions across windows: raw verified bytes may
-            // still contain a private cursor from an older handshake.
-            let packet_context = if let Some(prior) = &prior {
-                let prefix = prior
-                    .context
-                    .expose()
-                    .get(..prior.packet_prefix_bytes)
-                    .ok_or(E::Incomplete)?;
-                serde_json::from_str(prefix).map_err(|_| E::Incomplete)?
-            } else {
-                json!({"launch_packet": packet.text()})
-            };
-            let mut prefix = String::new();
-            append_context(
-                &mut prefix,
-                packet_context,
-                capability.expose(),
-                &private_cursors,
-            )?;
-            if prefix.len() + context.len() > MAX_CONTEXT {
-                return Err(E::Bounds);
-            }
-            packet_prefix_bytes = prefix.len();
-            prefix.push_str(&context);
-            context = prefix;
-        }
-        let principal = principal.ok_or(E::Principal)?;
-        let cursor = cursor.ok_or(E::Incomplete)?;
-        // Rebind during I/O invalidates this answer. Re-read the durable tuple,
-        // then compare the process capability before publishing any context.
+        let peer = handshake::Peer {
+            capability: &capability,
+            packet: packet.as_deref(),
+            project: &project,
+            external_agent: &external_agent,
+        };
+        let start =
+            handshake::Handshake::new(prior.as_deref(), packet.as_deref(), boot_fingerprint);
+        let done = self.handshake(&peer, start).await?;
+        let (context, packet_prefix_bytes) = packet_prefixed(
+            done.context,
+            packet.as_deref(),
+            prior.as_deref(),
+            capability.expose(),
+            &done.private_cursors,
+        )?;
         let checkpoint = Checkpoint {
             binding,
             agent: self.agent.clone(),
             window,
-            launch: route.launch.clone(),
-            principal,
-            cursor,
+            launch,
+            principal: done.principal.ok_or(E::Principal)?,
+            cursor: done.cursor.ok_or(E::Incomplete)?,
             context: Secret::new(context.clone()),
             packet_prefix_bytes,
             packet,
         };
+        self.publish(checkpoint, capability, packet_source).await?;
+        self.input = Some(context_item(context));
+        Ok(())
+    }
+
+    /// This Session's capability, the prior checkpoint still valid for this
+    /// binding, launch and packet, and the packet's verified bytes.
+    fn held(
+        &self,
+        binding: &str,
+        launch: &LaunchIdentity,
+        pointer: Option<&packet::Pointer>,
+    ) -> Result<HeldResume, ContinuityUnavailable> {
+        use ContinuityUnavailable as E;
+        let mut held = self.custody.lock().map_err(|_| E::Capability)?;
+        let capability = held
+            .values
+            .get(&self.session)
+            .cloned()
+            .ok_or(E::Capability)?;
+        let prior = held.resumes.get(&self.session).cloned().filter(|old| {
+            old.binding == binding
+                && old.agent == self.agent
+                && old.launch.matches_approval(launch)
+                && old.packet.as_ref().map(|packet| &packet.pointer) == pointer
+        });
+        let packet = pointer
+            .map(|pointer| held.packets.load(&self.session, binding, pointer))
+            .transpose()?;
+        Ok((capability, prior, packet))
+    }
+
+    /// Store `checkpoint` only while the durable binding and the process
+    /// capability are still the ones it was earned under: a rebind during
+    /// I/O invalidates the answer.
+    async fn publish(
+        &self,
+        checkpoint: Checkpoint,
+        capability: Arc<Secret<String>>,
+        packet_source: Option<String>,
+    ) -> Result<(), ContinuityUnavailable> {
+        use ContinuityUnavailable as E;
         let session = self.session.clone();
         let custody = Arc::clone(&self.custody);
         self.gateway
@@ -547,9 +370,7 @@ impl ResumeContext {
                 Ok(())
             })
             .await
-            .map_err(|_| E::Binding)??;
-        self.input = Some(context_item(context));
-        Ok(())
+            .map_err(|_| E::Binding)?
     }
 
     fn require_current_binding(
@@ -662,6 +483,49 @@ impl ResumeContext {
         }
         Ok(outcome)
     }
+}
+
+/// A Session's capability, its still-valid prior checkpoint, and its
+/// launch packet's verified bytes.
+type HeldResume = (
+    Arc<Secret<String>>,
+    Option<Arc<Checkpoint>>,
+    Option<Arc<packet::Verified>>,
+);
+
+/// `context` behind a legacy launch packet's context, with its length. The
+/// packet's context waits for the handshake's cursor redactions, and keeps a
+/// prior window's redactions: raw verified bytes may still contain a private
+/// cursor from an older handshake. Identity-only boots add nothing.
+fn packet_prefixed(
+    context: String,
+    packet: Option<&packet::Verified>,
+    prior: Option<&Checkpoint>,
+    capability: &str,
+    cursors: &[Secret<String>],
+) -> Result<(String, usize), ContinuityUnavailable> {
+    use ContinuityUnavailable as E;
+    let Some(packet) = packet.filter(|packet| packet.id().is_some()) else {
+        return Ok((context, 0));
+    };
+    let packet_context = if let Some(prior) = prior {
+        let prefix = prior
+            .context
+            .expose()
+            .get(..prior.packet_prefix_bytes)
+            .ok_or(E::Incomplete)?;
+        serde_json::from_str(prefix).map_err(|_| E::Incomplete)?
+    } else {
+        json!({"launch_packet": packet.text()})
+    };
+    let mut prefix = String::new();
+    append_context(&mut prefix, packet_context, capability, cursors)?;
+    if prefix.len() + context.len() > MAX_CONTEXT {
+        return Err(E::Bounds);
+    }
+    let prefix_bytes = prefix.len();
+    prefix.push_str(&context);
+    Ok((prefix, prefix_bytes))
 }
 
 struct Binding {
