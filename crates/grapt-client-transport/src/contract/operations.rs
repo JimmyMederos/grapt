@@ -644,7 +644,7 @@ impl Operation {
                     .ok_or(ContractError::RequestRequired {
                         operation: self.operation_id(),
                     })?;
-                path = path.replace(placeholder, &crate::percent::encode(name));
+                path = path.replace(placeholder, &crate::percent::segment(name));
             }
         }
         if self.needs_session() {

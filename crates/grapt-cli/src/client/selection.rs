@@ -75,7 +75,7 @@ impl ApiClient {
 impl ApiClient {
     /// `POST api/session` carrying the launch mode the creating client states.
     ///
-    /// Separate from the shared `send_json` so those callers need not name a
+    /// Separate from the shared `send_wire` so those callers need not name a
     /// mode they have none of; here the header is the whole point of the call.
     async fn post_create<B>(
         &self,
