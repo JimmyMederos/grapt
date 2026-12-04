@@ -84,3 +84,16 @@ fn scenario(test: &str, body: fn(&Path) -> TestResult) -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn only_a_stop_past_its_allowance_marks_a_host_detached() {
+    let hosts = Hosts::default();
+    assert!(hosts.stopped(Ok(())).is_ok());
+    assert!(!hosts.detached(), "a clean stop marked a host detached");
+    let timed_out = hosts.stopped(Err(embed::EmbedError::StopTimeout(STOP_ALLOWANCE)));
+    assert!(timed_out.is_err());
+    assert!(
+        hosts.detached(),
+        "a stop past its allowance went unrecorded"
+    );
+}
