@@ -8,6 +8,16 @@ use super::outcome::{BackgroundReceipt, RunError};
 use super::Runner;
 use crate::{AutoReply, BoundedOutput, OutputMode, SessionSelector};
 
+impl RunError {
+    /// A background run reached only a service that ends with its command.
+    pub(crate) fn background_needs_persistent_service() -> Self {
+        Self::Execution(
+            "background runs need a persistent service and an attached client for permission replies"
+                .into(),
+        )
+    }
+}
+
 impl Runner {
     /// Returns after durable admission. The service owns execution and permissions;
     /// a later client can open the Session while this client is gone.
@@ -18,10 +28,7 @@ impl Runner {
         output: &mut BoundedOutput<O, E>,
     ) -> Result<BackgroundReceipt, RunError> {
         if self.client.owns_service() || self.auto != AutoReply::Off {
-            return Err(RunError::Execution(
-                "background runs need a persistent service and an attached client for permission replies"
-                    .into(),
-            ));
+            return Err(RunError::background_needs_persistent_service());
         }
         let (session, _) = self.select_for_run(selector, output.receipt()).await?;
         let accepted = self.admit_prompt(&session, prompt).await?;

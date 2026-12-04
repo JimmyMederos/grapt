@@ -21,6 +21,8 @@ mod command_failures;
 mod compatibility;
 #[path = "public_seams/event_stream.rs"]
 mod event_stream;
+#[path = "public_seams/host_seam.rs"]
+mod host_seam;
 #[path = "public_seams/images.rs"]
 mod images;
 #[path = "public_seams/in_process.rs"]

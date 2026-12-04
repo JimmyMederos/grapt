@@ -5,9 +5,10 @@ use std::io::{self, IsTerminal};
 use crate::command::ConnectionChoice;
 use crate::{serve_acp, CliLimits, ExitClass, OutputMode};
 
-use super::{bound_reap, connect, diagnostic_exit, output_sink, residue_message};
+use super::{bound_reap, connect_with, diagnostic_exit, output_sink, residue_message};
+use crate::host::Host;
 
-pub(super) async fn execute(connection: ConnectionChoice, limits: CliLimits) -> u8 {
+pub(super) async fn execute(connection: ConnectionChoice, limits: CliLimits, host: &Host) -> u8 {
     let mut sink = output_sink(OutputMode::Jsonl, limits);
     if io::stdin().is_terminal() {
         return diagnostic_exit(
@@ -16,7 +17,7 @@ pub(super) async fn execute(connection: ConnectionChoice, limits: CliLimits) -> 
             &"acp requires non-terminal JSONL stdin",
         );
     }
-    let owner = match connect(connection, limits).await {
+    let owner = match connect_with(connection, limits, host).await {
         Ok(client) => client,
         Err((class, message)) => return diagnostic_exit(&mut sink, class, &message),
     };

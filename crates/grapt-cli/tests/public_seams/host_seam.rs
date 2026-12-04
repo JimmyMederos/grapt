@@ -1,0 +1,334 @@
+//! An embedding host serves the terminal, `serve` and a command's cold start
+//! through the CLI's own entry point, with no child process; the standalone
+//! host and explicitly named services keep their behaviour.
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use grapt_api::auth::{AuthenticationPolicyVersion, SubjectId};
+use grapt_api::auth_basic::BasicAuthVerifier;
+use grapt_api::directory::{MaxPrincipalMappings, SeatDirectoryEntry, SeatPrincipalDirectory};
+use grapt_api::router::{ApiRouterBuilder, MaxRouterModules, RouteMethod, RoutePath};
+use grapt_api::{AuthenticatedApiService, LocalHost, MaxRequestBodyBytes, SeatTrustBoundary};
+use grapt_cli::entrypoint::{self, Invocation};
+use grapt_cli::{
+    ApiClient, CliHost, CliLimits, Host, HostFailure, HostFuture, ServiceStart, StartPurpose,
+};
+use grapt_client_transport::http::BasicCredential;
+use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
+use reqwest::StatusCode;
+
+type Failure = Box<dyn std::error::Error + Send + Sync>;
+type TestResult = Result<(), Failure>;
+
+const PROVIDER_SETUP: &str = r#"{"_tag":"ServiceUnavailableError","service":"provider-setup"}"#;
+/// The status the test host's terminal and server answer with.
+const HOSTED: u8 = 42;
+
+#[derive(Debug)]
+struct FixedClock;
+
+impl ClockAuthority for FixedClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_millis(1_700_000_000_000)
+    }
+}
+
+#[derive(Debug)]
+struct FixedIds(IdToken);
+
+impl IdAuthority for FixedIds {
+    fn mint(&self) -> IdToken {
+        self.0.clone()
+    }
+}
+
+/// A host in this process whose service refuses every new Session as a
+/// provider not yet set up, and counts the refusals. With a `refusal`, it
+/// refuses every service start instead.
+struct TestHost {
+    terminals: Mutex<Vec<Vec<String>>>,
+    serves: Mutex<Vec<Vec<String>>>,
+    starts: Mutex<Vec<ServiceStart>>,
+    service: LocalHost,
+    creates: Arc<AtomicUsize>,
+    refusal: Option<HostFailure>,
+}
+
+impl CliHost for TestHost {
+    fn terminal<'a>(&'a self, arguments: &'a [String]) -> Option<HostFuture<'a, u8>> {
+        if let Ok(mut terminals) = self.terminals.lock() {
+            terminals.push(arguments.to_vec());
+        }
+        Some(Box::pin(async { HOSTED }))
+    }
+
+    fn serve<'a>(&'a self, arguments: &'a [String]) -> Option<HostFuture<'a, u8>> {
+        if let Ok(mut serves) = self.serves.lock() {
+            serves.push(arguments.to_vec());
+        }
+        Some(Box::pin(async { HOSTED }))
+    }
+
+    fn start_service<'a>(
+        &'a self,
+        start: &'a ServiceStart,
+    ) -> Option<HostFuture<'a, Result<ApiClient, HostFailure>>> {
+        if let Ok(mut starts) = self.starts.lock() {
+            starts.push(start.clone());
+        }
+        if let Some(refusal) = &self.refusal {
+            return Some(Box::pin(async move { Err(refusal.clone()) }));
+        }
+        Some(Box::pin(async move {
+            let credential = BasicCredential::new("alpha", "zephyr").map_err(failure)?;
+            ApiClient::in_process(self.service.clone(), credential, CliLimits::production())
+                .map_err(failure)
+        }))
+    }
+}
+
+fn failure(error: impl std::fmt::Display) -> HostFailure {
+    HostFailure {
+        class: grapt_cli::ExitClass::Child,
+        message: error.to_string(),
+    }
+}
+
+fn test_host() -> Result<Arc<TestHost>, Failure> {
+    test_host_with(None)
+}
+
+fn test_host_with(refusal: Option<HostFailure>) -> Result<Arc<TestHost>, Failure> {
+    let ids = FixedIds(IdToken::new("host-seam-fixed-id").ok_or("fixture id")?);
+    let authorities = DeterministicAuthorities::new(&FixedClock, &ids);
+    let directory = SeatPrincipalDirectory::configure(
+        vec![SeatDirectoryEntry::new(
+            SubjectId::try_new("alpha")?,
+            grapt_types::SeatRecipientId::try_new("seat-alpha")?,
+        )],
+        MaxPrincipalMappings::try_new(4)?,
+        &authorities,
+    )?;
+    let boundary = SeatTrustBoundary::with_injected_basic_verifier(
+        AuthenticationPolicyVersion::try_new("basic-auth-policy-v1")?,
+        directory,
+        BasicAuthVerifier::new("alpha", "zephyr").map_err(|e| format!("{e:?}"))?,
+    );
+    let creates = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&creates);
+    let mut builder = ApiRouterBuilder::new(MaxRouterModules::try_new(4)?);
+    builder.register(
+        RouteMethod::Post,
+        RoutePath::try_new("/api/session")?,
+        move || {
+            counted.fetch_add(1, Ordering::AcqRel);
+            async { (StatusCode::SERVICE_UNAVAILABLE, PROVIDER_SETUP) }
+        },
+    )?;
+    let service = AuthenticatedApiService::new(
+        builder.seal(),
+        Arc::new(boundary),
+        MaxRequestBodyBytes::try_new(4_096)?,
+    );
+    Ok(Arc::new(TestHost {
+        terminals: Mutex::default(),
+        serves: Mutex::default(),
+        starts: Mutex::default(),
+        service: LocalHost::start(service)?,
+        creates,
+        refusal,
+    }))
+}
+
+fn invocation(arguments: &[&str]) -> Invocation {
+    Invocation::new("grapt", arguments.iter().copied())
+}
+
+/// `run --embedded` on `service`, naming a product binary that does not
+/// exist, so only a host can serve it: a child would fail to launch.
+fn embedded_run<'a>(service: &'a str, product: &'a str, more: &[&'a str]) -> Invocation {
+    let mut arguments = vec![
+        "run",
+        "--embedded",
+        "--service",
+        service,
+        "--product",
+        product,
+    ];
+    arguments.extend_from_slice(more);
+    arguments.push("hello");
+    invocation(&arguments)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_serves_the_terminal_and_serve_with_no_child() -> TestResult {
+    let host = test_host()?;
+    let embedded = Host::embedded(host.clone());
+    let hosted = i32::from(HOSTED);
+    assert_eq!(
+        entrypoint::run(invocation(&[]), embedded.clone()).await,
+        hosted
+    );
+    let code = invocation(&["code", "--continue"]);
+    assert_eq!(entrypoint::run(code, embedded.clone()).await, hosted);
+    let serve = invocation(&["serve", "--port", "0"]);
+    assert_eq!(entrypoint::run(serve, embedded).await, hosted);
+    let terminals = host.terminals.lock().map_err(|_| "terminals")?.clone();
+    assert_eq!(terminals, [vec![], vec!["--continue".to_owned()]]);
+    let serves = host.serves.lock().map_err(|_| "serves")?.clone();
+    assert_eq!(serves, [vec!["--port".to_owned(), "0".to_owned()]]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cold_run_is_served_by_the_host_with_no_child() -> TestResult {
+    let host = test_host()?;
+    let root = super::Scratch::new("host-seam")?;
+    let service = root.path().to_str().ok_or("profile path")?;
+    // The named product does not exist: only the host can serve this run.
+    let product = root.path().join("absent-product");
+    let product = product.to_str().ok_or("product path")?;
+    let embedded = Host::embedded(host.clone());
+    for more in [&[][..], &["--ephemeral"][..]] {
+        let code = entrypoint::run(embedded_run(service, product, more), embedded.clone()).await;
+        assert_ne!(code, 0, "the stub service refuses every Session");
+        assert_ne!(code, i32::from(grapt_cli::ExitClass::Child.code()));
+    }
+    assert_eq!(host.creates.load(Ordering::Acquire), 2);
+    let purposes: Vec<StartPurpose> = host
+        .starts
+        .lock()
+        .map_err(|_| "starts")?
+        .iter()
+        .map(|start| {
+            assert_eq!(start.root, root.path());
+            assert_eq!(
+                start.product.as_deref(),
+                Some(std::path::Path::new(product))
+            );
+            start.purpose
+        })
+        .collect();
+    assert_eq!(purposes, [StartPurpose::Command, StartPurpose::Ephemeral]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn named_and_discovered_services_never_reach_the_host() -> TestResult {
+    let host = test_host()?;
+    let root = super::Scratch::new("host-seam")?;
+    let service = root.path().to_str().ok_or("profile path")?;
+    let credential = root.path().join("absent.credential");
+    let credential = credential.to_str().ok_or("credential path")?;
+    let embedded = Host::embedded(host.clone());
+    let discovered = invocation(&["run", "--service", service, "hello"]);
+    assert_eq!(
+        entrypoint::run(discovered, embedded.clone()).await,
+        i32::from(grapt_cli::ExitClass::Discovery.code())
+    );
+    let remote = [
+        "run",
+        "--remote",
+        "https://example.invalid/",
+        "--credential",
+        credential,
+        "hello",
+    ];
+    let remote = entrypoint::run(invocation(&remote), embedded).await;
+    assert_ne!(remote, 0);
+    assert!(host.starts.lock().map_err(|_| "starts")?.is_empty());
+    assert_eq!(host.creates.load(Ordering::Acquire), 0);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_standalone_host_still_refuses_serve() -> TestResult {
+    let code = entrypoint::run(invocation(&["serve"]), Host::standalone()).await;
+    assert_ne!(code, 0);
+    assert_ne!(code, i32::from(HOSTED));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_refusal_keeps_its_class_and_reason() -> TestResult {
+    let refusal = HostFailure {
+        class: grapt_cli::ExitClass::Authentication,
+        message: "the host refused".to_owned(),
+    };
+    let host = test_host_with(Some(refusal))?;
+    let root = super::Scratch::new("host-seam")?;
+    let service = root.path().to_str().ok_or("profile path")?;
+    let product = root.path().join("absent-product");
+    let product = product.to_str().ok_or("product path")?;
+    let code = entrypoint::run(
+        embedded_run(service, product, &[]),
+        Host::embedded(host.clone()),
+    )
+    .await;
+    assert_eq!(code, i32::from(grapt_cli::ExitClass::Authentication.code()));
+    assert_eq!(host.starts.lock().map_err(|_| "starts")?.len(), 1);
+    assert_eq!(host.creates.load(Ordering::Acquire), 0);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connection_commands_offer_existing_and_new_profiles() -> TestResult {
+    let host = test_host()?;
+    let root = super::Scratch::new("host-seam")?;
+    let existing = root.path().to_str().ok_or("profile path")?;
+    let created = root.path().join("new-profile");
+    let embedded = Host::embedded(host.clone());
+    let status = invocation(&["auth", "status", "--profile", existing]);
+    entrypoint::run(status, embedded.clone()).await;
+    let install = invocation(&[
+        "plugin",
+        "install",
+        "review@local",
+        "--service",
+        created.to_str().ok_or("new profile path")?,
+        "--directory",
+        existing,
+    ]);
+    entrypoint::run(install, embedded).await;
+    let starts = host.starts.lock().map_err(|_| "starts")?.clone();
+    let offered: Vec<_> = starts
+        .iter()
+        .map(|start| (start.root.clone(), start.product.clone(), start.purpose))
+        .collect();
+    assert_eq!(
+        offered,
+        [
+            (
+                root.path().to_path_buf(),
+                None,
+                StartPurpose::Connections { exists: true }
+            ),
+            (created, None, StartPurpose::Connections { exists: false }),
+        ]
+    );
+    Ok(())
+}
+
+/// A background run reaches only a service that outlives it. On a default
+/// profile with none running, it is refused before anything starts: no
+/// service writes the profile's log.
+#[test]
+fn a_background_run_on_a_cold_default_profile_starts_nothing() -> TestResult {
+    let config = super::Scratch::new("host-seam-config")?;
+    let profile = config.path().join("grapt").join("default");
+    std::fs::create_dir_all(&profile)?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+        .args(["run", "--background", "hello"])
+        .env("HOME", config.path())
+        .env("XDG_CONFIG_HOME", config.path())
+        .env("APPDATA", config.path())
+        .output()?;
+    let refused = grapt_cli::RunError::Execution(String::new()).exit_class();
+    assert_eq!(output.status.code(), Some(i32::from(refused.code())));
+    assert!(String::from_utf8(output.stderr)?.contains("background runs need a persistent service"));
+    assert!(
+        !profile.join("logs").exists(),
+        "a background run started a service"
+    );
+    Ok(())
+}

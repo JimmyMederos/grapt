@@ -1,9 +1,10 @@
 use crate::command::plugin::{PluginAction, PluginCommand};
+use crate::host::Host;
 use crate::{CliLimits, ExitClass};
 use grapt_api::u3a::{BoundedString, ClaudePluginRequestDto};
 
-pub(super) async fn execute(command: PluginCommand, limits: CliLimits) -> u8 {
-    let result = run(command, limits).await;
+pub(super) async fn execute(command: PluginCommand, limits: CliLimits, host: &Host) -> u8 {
+    let result = run(command, limits, host).await;
     let (class, message) = match result {
         Ok(message) => (ExitClass::Success, message),
         Err((class, message)) => (class, format!("grapt: {message}")),
@@ -16,7 +17,11 @@ pub(super) async fn execute(command: PluginCommand, limits: CliLimits) -> u8 {
     }
     class.code()
 }
-async fn run(command: PluginCommand, limits: CliLimits) -> Result<String, (ExitClass, String)> {
+async fn run(
+    command: PluginCommand,
+    limits: CliLimits,
+    host: &Host,
+) -> Result<String, (ExitClass, String)> {
     let usage = |reason: &str| (ExitClass::Usage, reason.to_owned());
     let directory = command
         .directory
@@ -47,7 +52,7 @@ async fn run(command: PluginCommand, limits: CliLimits) -> Result<String, (ExitC
             .map_err(|_| usage("plugin profile path is unavailable"))?
             .join(root)
     };
-    let client = super::connection_client::open(&root, true, limits)
+    let client = super::connection_client::open(&root, true, limits, host)
         .await?
         .ok_or_else(|| usage("plugin profile is unavailable"))?;
     let directory = directory.to_string_lossy().into_owned();

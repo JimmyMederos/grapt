@@ -7,6 +7,7 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
 use crate::command::{ConnectionChoice, PromptSource, ServiceAction};
+use crate::host::{Host, StartPurpose};
 use crate::{
     ApiClient, BoundedOutput, CancellationCause, ChildLiveness, CliCommand, CliLimits,
     ClientCredential, ClientEndpoint, DiscoveryError, ExitClass, LaunchWindowObservation,
@@ -31,10 +32,16 @@ mod signals;
 use signals::termination_signal;
 
 pub async fn execute(command: CliCommand) -> u8 {
+    execute_with(command, &Host::standalone()).await
+}
+
+/// As [`execute`], with `host` serving what the standalone CLI would start
+/// as a child process.
+pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
     let limits = CliLimits::production();
     match command {
         CliCommand::Mcp(command) => mcp::execute(command, limits).await,
-        CliCommand::Plugin(command) => plugin::execute(command, limits).await,
+        CliCommand::Plugin(command) => plugin::execute(command, limits, host).await,
         CliCommand::Import(command) => import::execute(command, limits).await,
         CliCommand::FocusedHelp(topic) => print_text(topic.text(), limits),
         CliCommand::Help => print_text(USAGE, limits),
@@ -48,12 +55,12 @@ pub async fn execute(command: CliCommand) -> u8 {
             print_text(&version, limits)
         }
         CliCommand::SessionProvision(command) => crate::seat::execute(command).await,
-        CliCommand::Connections(command) => connections::execute(command, limits).await,
+        CliCommand::Connections(command) => connections::execute(command, limits, host).await,
         CliCommand::SessionRename {
             connection,
             session,
             title,
-        } => session::rename(connection, session, title, limits).await,
+        } => session::rename(connection, session, title, limits, host).await,
         CliCommand::Service {
             action,
             service_root,
@@ -74,7 +81,7 @@ pub async fn execute(command: CliCommand) -> u8 {
             output,
         } => {
             let mut sink = output_sink(output, limits);
-            match connect(connection, limits).await {
+            match connect_with(connection, limits, host).await {
                 Ok(client) => match Runner::new(client).attach(selector, &mut sink).await {
                     Ok(receipt) => receipt_exit(&mut sink, &receipt),
                     Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
@@ -124,10 +131,10 @@ pub async fn execute(command: CliCommand) -> u8 {
                     resident,
                 },
             }
-            .execute(limits)
+            .execute(limits, host)
             .await
         }
-        CliCommand::Acp { connection } => acp::execute(connection, limits).await,
+        CliCommand::Acp { connection } => acp::execute(connection, limits, host).await,
     }
 }
 
@@ -183,7 +190,7 @@ struct PromptRun {
 }
 
 impl PromptRun {
-    async fn execute(self, limits: CliLimits) -> u8 {
+    async fn execute(self, limits: CliLimits, host: &Host) -> u8 {
         let Self {
             connection,
             selector,
@@ -234,9 +241,11 @@ impl PromptRun {
             Err(error) => return diagnostic_exit(&mut sink, ExitClass::Usage, &error),
         };
         let connected = if ephemeral {
-            ephemeral::connect_ephemeral(connection, limits).await
+            ephemeral::connect_ephemeral(connection, limits, host).await
+        } else if background {
+            connect_running(connection, limits, host).await
         } else {
-            connect(connection, limits).await
+            connect_with(connection, limits, host).await
         };
         match connected {
             Ok(client) => {
@@ -264,6 +273,27 @@ impl PromptRun {
             }
             Err((class, message)) => diagnostic_exit(&mut sink, class, &message),
         }
+    }
+}
+
+/// A background run's connection: only a service that outlives this
+/// command. One this command would start, as a child or in its host, is
+/// refused before anything starts.
+async fn connect_running(
+    connection: ConnectionChoice,
+    limits: CliLimits,
+    host: &Host,
+) -> Result<ApiClient, (ExitClass, String)> {
+    let refused = || {
+        let error = RunError::background_needs_persistent_service();
+        (error.exit_class(), error.to_string())
+    };
+    match connection {
+        ConnectionChoice::Embedded { .. } => Err(refused()),
+        ConnectionChoice::DefaultProfile => connection_client::running_default_profile(limits)
+            .await?
+            .ok_or_else(refused),
+        connection => connect_with(connection, limits, host).await,
     }
 }
 
@@ -361,6 +391,16 @@ pub async fn connect(
     connection: ConnectionChoice,
     limits: CliLimits,
 ) -> Result<ApiClient, (ExitClass, String)> {
+    connect_with(connection, limits, &Host::standalone()).await
+}
+
+/// As [`connect`]; a service this command would start is offered to `host`
+/// first. Remote and discovered services are reached as they always are.
+pub(crate) async fn connect_with(
+    connection: ConnectionChoice,
+    limits: CliLimits,
+    host: &Host,
+) -> Result<ApiClient, (ExitClass, String)> {
     match connection {
         ConnectionChoice::Discover { service_root } => {
             let discovery = ServiceDiscovery::try_new(service_root, env!("CARGO_PKG_VERSION"))
@@ -386,8 +426,8 @@ pub async fn connect(
         ConnectionChoice::Embedded {
             product_binary,
             service_root,
-        } => embedded_client(product_binary, service_root, limits).await,
-        ConnectionChoice::DefaultProfile => connection_client::default_profile(limits).await,
+        } => command_service(Some(product_binary), service_root, limits, host).await,
+        ConnectionChoice::DefaultProfile => connection_client::default_profile(limits, host).await,
     }
 }
 
@@ -396,10 +436,39 @@ pub async fn embedded_client(
     service_root: std::path::PathBuf,
     limits: CliLimits,
 ) -> Result<ApiClient, (ExitClass, String)> {
+    command_service(
+        Some(product_binary),
+        service_root,
+        limits,
+        &Host::standalone(),
+    )
+    .await
+}
+
+/// A command's own service for `service_root`, after its ChatGPT sign-in is
+/// renewed: the host's, or else a child of `product`, the installed product
+/// when the command named none.
+pub(crate) async fn command_service(
+    product: Option<std::path::PathBuf>,
+    service_root: std::path::PathBuf,
+    limits: CliLimits,
+    host: &Host,
+) -> Result<ApiClient, (ExitClass, String)> {
     crate::client::chatgpt::renew_before_start(&service_root)
         .await
         .map_err(|error| (ExitClass::Discovery, error))?;
-    embedded_client_inner(product_binary, service_root.clone(), limits)
+    let purpose = StartPurpose::Command;
+    let hosted = host
+        .start_service(service_root.clone(), product.clone(), purpose)
+        .await;
+    if let Some(hosted) = hosted {
+        return hosted;
+    }
+    let product = match product {
+        Some(product) => product,
+        None => connection_client::product_binary()?,
+    };
+    embedded_client_inner(product, service_root.clone(), limits)
         .await
         .map_err(|(class, message)| (class, crate::server_log::failure(&service_root, message)))
 }
