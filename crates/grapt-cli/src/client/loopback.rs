@@ -88,6 +88,7 @@ impl Loopback {
             Events {
                 reply,
                 idle: self.idle,
+                deadline: Instant::now() + self.idle,
             },
         ))
     }
@@ -170,12 +171,9 @@ impl Reply {
         decoded.map_err(|error| failed(self.name.clone(), TransportStage::Other, error))
     }
 
-    /// The next body bytes, or `None` once the body ended. Each read must
-    /// finish before the instant `deadline` names when it starts.
-    async fn chunk(
-        &mut self,
-        deadline: impl Fn() -> Instant,
-    ) -> Result<Option<Vec<u8>>, ApiClientError> {
+    /// The next body bytes, or `None` once the body ended, all before
+    /// `deadline`.
+    async fn chunk(&mut self, deadline: Instant) -> Result<Option<Vec<u8>>, ApiClientError> {
         loop {
             let bytes = self.reader.take_body();
             if !bytes.is_empty() {
@@ -184,7 +182,7 @@ impl Reply {
             if self.reader.ended() {
                 return Ok(None);
             }
-            self.read(deadline()).await?;
+            self.read(deadline).await?;
         }
     }
 }
@@ -198,8 +196,7 @@ pub(super) struct Body {
 
 impl Body {
     pub(super) async fn chunk(&mut self) -> Result<Option<Vec<u8>>, ApiClientError> {
-        let deadline = self.deadline;
-        self.reply.chunk(move || deadline).await
+        self.reply.chunk(self.deadline).await
     }
 }
 
@@ -208,13 +205,19 @@ impl Body {
 pub(crate) struct Events {
     reply: Reply,
     idle: Duration,
+    /// When the stream counts as silent. Only arriving bytes move it, so a
+    /// caller that abandons and reissues reads still sees the silence end.
+    deadline: Instant,
 }
 
 impl Events {
-    /// The next bytes, each read allowed the idle allowance.
+    /// The next bytes, within the idle allowance of the last that arrived.
     pub(super) async fn next(&mut self) -> Result<Option<Vec<u8>>, ApiClientError> {
-        let idle = self.idle;
-        self.reply.chunk(move || Instant::now() + idle).await
+        let bytes = self.reply.chunk(self.deadline).await?;
+        if bytes.is_some() {
+            self.deadline = Instant::now() + self.idle;
+        }
+        Ok(bytes)
     }
 }
 
@@ -233,3 +236,6 @@ fn timed_out(name: String, sent: bool) -> ApiClientError {
 fn failed(name: String, stage: TransportStage, error: TransportError) -> ApiClientError {
     ApiClientError::Transport(TransportFailure::new(name, stage, error))
 }
+
+#[cfg(test)]
+mod tests;
