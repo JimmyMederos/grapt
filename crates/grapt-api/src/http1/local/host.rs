@@ -13,8 +13,9 @@
 //! Streams are released through their host; see [`stream`].
 //!
 //! Blocking for an answer inside an async task could stall the very runtime
-//! that must produce it, so a call made from inside any Tokio runtime is
-//! refused with [`LocalError::InsideRuntime`] rather than risked.
+//! that must produce it, so a blocking call made from inside any Tokio runtime
+//! is refused with [`LocalError::InsideRuntime`] rather than risked. A caller
+//! inside a runtime awaits [`LocalHost::send`] and [`LocalHost::open`].
 use core::num::NonZeroUsize;
 use core::pin::Pin;
 use std::future::poll_fn;
@@ -138,6 +139,32 @@ pub struct LocalReply {
     pub body: Vec<u8>,
 }
 
+/// How much of an answer an awaited call reads: a success up to `success`
+/// bytes, any other status up to `refusal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplyBounds {
+    pub success: usize,
+    pub refusal: usize,
+}
+
+impl ReplyBounds {
+    /// One bound for every status.
+    pub fn same(bound: usize) -> Self {
+        Self {
+            success: bound,
+            refusal: bound,
+        }
+    }
+
+    fn for_status(self, status: u16) -> usize {
+        if (200..300).contains(&status) {
+            self.success
+        } else {
+            self.refusal
+        }
+    }
+}
+
 /// A request served in the background; [`Self::try_take`] never waits.
 /// Dropping it abandons the request.
 #[derive(Debug)]
@@ -173,6 +200,15 @@ impl Drop for LocalPending {
     }
 }
 
+/// Aborts an awaited call's task when the awaiting future is dropped.
+struct AbortOnDrop(AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Why a local call has no answer.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LocalError {
@@ -188,8 +224,14 @@ pub enum LocalError {
     /// The request was handed to the service, so it may have acted on it.
     #[error("the local call had no answer within its allowance")]
     TimedOut,
-    #[error("the local response exceeded its {bound}-byte bound")]
-    TooLarge { bound: usize },
+    /// The answer's status is kept: a refusal stays legible even when its
+    /// body is too large to read.
+    #[error("the local response with status {status} exceeded its {bound}-byte bound")]
+    TooLarge { bound: usize, status: u16 },
+    /// A refusal arrived, but its body failed or outlived the allowance. The
+    /// status is still the answer.
+    #[error("the local response with status {status} could not be read: {reason}")]
+    RefusalUnread { status: u16, reason: String },
     #[error("the local request could not be built: {0}")]
     Invalid(String),
     #[error("the local response body failed: {0}")]
@@ -269,22 +311,77 @@ impl LocalHost {
         request: LocalRequest,
         bound: usize,
     ) -> Result<LocalPending, LocalError> {
+        let (answer, answered) = sync_channel(1);
+        // The only send on a one-slot channel never waits.
+        let task = self.spawn_exchange(request, ReplyBounds::same(bound), None, move |reply| {
+            let _ = answer.send(reply);
+        })?;
+        Ok(LocalPending { answered, task })
+    }
+
+    /// As [`Self::exchange`], awaited, for a caller inside a Tokio runtime.
+    /// The request is handed to the service when the future is first polled,
+    /// and dropping the future aborts the route's task. A refusal whose body
+    /// fails, outgrows its bound or outlives `allowance` keeps its status.
+    pub async fn send(
+        &self,
+        request: LocalRequest,
+        bounds: ReplyBounds,
+        allowance: Duration,
+    ) -> Result<LocalReply, LocalError> {
+        // An allowance too long to add is unbounded.
+        let deadline = tokio::time::Instant::now().checked_add(allowance);
+        let (head, headed) = tokio::sync::oneshot::channel();
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        let task = self.spawn_exchange(request, bounds, Some(head), move |reply| {
+            let _ = answer.send(reply);
+        })?;
+        let _abort = AbortOnDrop(task);
+        let status = match within(deadline, headed).await {
+            Some(Ok(status)) => status,
+            Some(Err(_)) => return Err(LocalError::Dropped),
+            None => return Err(LocalError::TimedOut),
+        };
+        let answer = match within(deadline, answered).await {
+            Some(answer) => answer.unwrap_or(Err(LocalError::Dropped)),
+            None => Err(LocalError::TimedOut),
+        };
+        if (200..300).contains(&status) {
+            return answer;
+        }
+        answer.map_err(|error| match error {
+            LocalError::TooLarge { .. } => error,
+            LocalError::Failed(reason) => LocalError::RefusalUnread { status, reason },
+            other => LocalError::RefusalUnread {
+                status,
+                reason: other.to_string(),
+            },
+        })
+    }
+
+    /// Serve `request` on the runtime: its status goes to `head` once known,
+    /// and its answer, read under the bound for that status, to `answer`.
+    fn spawn_exchange(
+        &self,
+        request: LocalRequest,
+        bounds: ReplyBounds,
+        head: Option<tokio::sync::oneshot::Sender<u16>>,
+        answer: impl FnOnce(Result<LocalReply, LocalError>) + Send + 'static,
+    ) -> Result<AbortHandle, LocalError> {
         let request = request.build()?;
         let service = self.service.clone();
-        let (answer, answered) = sync_channel(1);
         let task = self.runtime.handle().spawn(async move {
             let response = service.call_local(request).await;
             let status = response.status().as_u16();
-            let reply = read_bounded(response, bound)
+            if let Some(head) = head {
+                let _ = head.send(status);
+            }
+            let reply = read_bounded(response, bounds.for_status(status))
                 .await
                 .map(|body| LocalReply { status, body });
-            // The only send on a one-slot channel never waits.
-            let _ = answer.send(reply);
+            answer(reply);
         });
-        Ok(LocalPending {
-            answered,
-            task: task.abort_handle(),
-        })
+        Ok(task.abort_handle())
     }
 
     /// Open a streaming request. Streams this host ended are released and
@@ -318,6 +415,31 @@ impl LocalHost {
         }
     }
 
+    /// As [`Self::open_stream`], awaited, for a caller inside a Tokio
+    /// runtime; the caller bounds it by dropping the future. Dropped while it
+    /// waits for releases, it never asks the route; dropped later, the route
+    /// it started is released through this host like any ended stream, so no
+    /// later opener competes with it.
+    pub async fn open(
+        &self,
+        request: LocalRequest,
+        capacity: NonZeroUsize,
+    ) -> Result<LocalOpen, LocalError> {
+        stream::bounded(capacity)?;
+        loop {
+            self.releases.released_soon().await;
+            // An opener that found a stream ended meanwhile waits again.
+            let answer = match self.start_stream(request.clone(), capacity) {
+                Ok(opening) => opening.opened().await,
+                Err(error) => Err(error),
+            };
+            match answer {
+                Err(LocalError::Releasing) => {}
+                answer => return answer,
+            }
+        }
+    }
+
     /// As [`Self::open_stream`], in the background: refused at once while a
     /// stream this host ended is held, and otherwise polled for its status.
     /// It never blocks.
@@ -333,6 +455,17 @@ impl LocalHost {
             capacity,
             &self.releases,
         )
+    }
+}
+
+/// `future`'s output, unless `deadline` passes first; `None` never passes.
+async fn within<F: core::future::Future>(
+    deadline: Option<tokio::time::Instant>,
+    future: F,
+) -> Option<F::Output> {
+    match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline, future).await.ok(),
+        None => Some(future.await),
     }
 }
 
@@ -358,16 +491,17 @@ async fn next_chunk(body: &mut LocalBody) -> Option<Result<Bytes, LocalError>> {
 }
 
 async fn read_bounded(response: Response<LocalBody>, bound: usize) -> Result<Vec<u8>, LocalError> {
+    let status = response.status().as_u16();
     let mut body = response.into_body();
     // A declared size past the bound is refused before anything is read.
     if body.size_hint().lower() > bound as u64 {
-        return Err(LocalError::TooLarge { bound });
+        return Err(LocalError::TooLarge { bound, status });
     }
     let mut read = Vec::new();
     while let Some(chunk) = next_chunk(&mut body).await {
         let chunk = chunk?;
         if chunk.len() > bound.saturating_sub(read.len()) {
-            return Err(LocalError::TooLarge { bound });
+            return Err(LocalError::TooLarge { bound, status });
         }
         read.extend_from_slice(&chunk);
     }

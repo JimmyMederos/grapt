@@ -17,9 +17,7 @@ impl Runner {
         prompt: String,
         output: &mut BoundedOutput<O, E>,
     ) -> Result<BackgroundReceipt, RunError> {
-        if self.client.endpoint().mode() == crate::client::ClientMode::Embedded
-            || self.auto != AutoReply::Off
-        {
+        if self.client.owns_service() || self.auto != AutoReply::Off {
             return Err(RunError::Execution(
                 "background runs need a persistent service and an attached client for permission replies"
                     .into(),

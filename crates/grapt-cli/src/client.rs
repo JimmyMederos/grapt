@@ -5,7 +5,9 @@ mod claude_plugin;
 mod connections;
 mod ephemeral;
 mod events;
+mod exchange;
 mod hook_import;
+mod in_process;
 mod mcp;
 mod prompt;
 mod reasoning;
@@ -14,6 +16,9 @@ mod seat;
 mod selection;
 pub mod stall;
 pub mod terminal;
+
+use exchange::{bounded_body, json_response};
+use in_process::{InProcess, LocalEvents};
 
 use std::collections::VecDeque;
 use std::net::IpAddr;
@@ -31,7 +36,7 @@ use grapt_client_transport::transport::WireRequest;
 use grapt_client_transport::wire::PermissionWireId;
 use grapt_schema::{Optional, OptionalNullable};
 use grapt_types::SessionId;
-use reqwest::{Method, StatusCode, Url};
+use reqwest::{StatusCode, Url};
 use rustls_platform_verifier::BuilderVerifierExt;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -56,6 +61,8 @@ pub enum ClientMode {
     RemoteTls,
     AttributedLoopback,
     Embedded,
+    /// A service in this process, reached with no socket.
+    InProcess,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +85,16 @@ impl ClientEndpoint {
         validate_endpoint(value, ClientMode::AttributedLoopback)
     }
 
+    /// The endpoint of a service in this process. Its URL names no host:
+    /// nothing is ever connected to it.
+    fn in_process() -> Result<Self, ApiClientError> {
+        Ok(Self {
+            url: Url::parse("http://in-process.invalid/")
+                .map_err(|_| ApiClientError::InvalidEndpoint)?,
+            mode: ClientMode::InProcess,
+        })
+    }
+
     pub fn mode(&self) -> ClientMode {
         self.mode
     }
@@ -96,14 +113,48 @@ impl ClientEndpoint {
 #[derive(Clone)]
 pub struct ApiClient {
     endpoint: ClientEndpoint,
-    client: reqwest::Client,
-    event_client: reqwest::Client,
-    basic: Option<Arc<Credential>>,
+    backend: Backend,
     limits: CliLimits,
     embedded: Option<Arc<EmbeddedChild>>,
     /// Consecutive transport failures on this endpoint, shared by the
     /// durable re-reads that poll it and by every clone of the client.
     streak: Arc<std::sync::Mutex<stall::TransportStreak>>,
+}
+
+/// What carries this client's requests.
+#[derive(Clone)]
+enum Backend {
+    Http(Http),
+    InProcess(InProcess),
+}
+
+#[derive(Clone)]
+struct Http {
+    client: reqwest::Client,
+    event_client: reqwest::Client,
+    basic: Option<Arc<Credential>>,
+}
+
+impl Http {
+    fn new(
+        https_only: bool,
+        request: Duration,
+        idle: Duration,
+        basic: Option<Credential>,
+    ) -> Result<Self, ApiClientError> {
+        Ok(Self {
+            client: production_client(https_only, Allowance::Request(request))?,
+            event_client: production_client(https_only, Allowance::EventStream(idle))?,
+            basic: basic.map(Arc::new),
+        })
+    }
+
+    fn authorized(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.basic {
+            Some(credential) => request.basic_auth(&credential.username, Some(&credential.secret)),
+            None => request,
+        }
+    }
 }
 
 struct EmbeddedChild {
@@ -117,7 +168,13 @@ impl core::fmt::Debug for ApiClient {
         formatter
             .debug_struct("ApiClient")
             .field("endpoint", &self.endpoint)
-            .field("authenticated", &self.basic.is_some())
+            .field(
+                "authenticated",
+                &match &self.backend {
+                    Backend::Http(http) => http.basic.is_some(),
+                    Backend::InProcess(_) => true,
+                },
+            )
             .field("embedded", &self.embedded.is_some())
             .finish_non_exhaustive()
     }
@@ -131,7 +188,7 @@ struct Credential {
 
 #[derive(Debug)]
 pub struct AdvisoryStream {
-    response: reqwest::Response,
+    body: EventBody,
     buffered: Vec<u8>,
     pending: VecDeque<AdvisoryEvent>,
     limits: CliLimits,
@@ -152,9 +209,12 @@ impl ApiClient {
         }
         Ok(Self {
             endpoint,
-            client: production_client(true, Allowance::Request(REQUEST_ALLOWANCE))?,
-            event_client: production_client(true, Allowance::EventStream(EVENT_IDLE_ALLOWANCE))?,
-            basic: Some(Arc::new(credential_from(credential))),
+            backend: Backend::Http(Http::new(
+                true,
+                REQUEST_ALLOWANCE,
+                EVENT_IDLE_ALLOWANCE,
+                Some(credential_from(credential)),
+            )?),
             limits,
             embedded: None,
             streak: Arc::new(std::sync::Mutex::new(stall::TransportStreak::default())),
@@ -169,9 +229,12 @@ impl ApiClient {
         let credential = discovered.credential();
         Ok(Self {
             endpoint,
-            client: production_client(false, Allowance::Request(REQUEST_ALLOWANCE))?,
-            event_client: production_client(false, Allowance::EventStream(EVENT_IDLE_ALLOWANCE))?,
-            basic: Some(Arc::new(credential_from(credential))),
+            backend: Backend::Http(Http::new(
+                false,
+                REQUEST_ALLOWANCE,
+                EVENT_IDLE_ALLOWANCE,
+                Some(credential_from(credential)),
+            )?),
             limits,
             embedded: None,
             streak: Arc::new(std::sync::Mutex::new(stall::TransportStreak::default())),
@@ -209,14 +272,59 @@ impl ApiClient {
         Ok(client)
     }
 
-    /// Transfer the one owned child for explicit shutdown. Its stdin pipe
-    /// stays open until shutdown starts, including across client clones.
-    /// Whether this client owns the service it talks to: a child this
-    /// command started, which inherited this command's environment.
-    pub(crate) fn owns_service(&self) -> bool {
-        self.embedded.is_some()
+    /// A client of a service this process serves itself: every request and
+    /// event stream reaches `host` with no socket, under `credential`.
+    pub fn in_process(
+        host: grapt_api::LocalHost,
+        credential: grapt_client_transport::http::BasicCredential,
+        limits: CliLimits,
+    ) -> Result<Self, ApiClientError> {
+        Self::in_process_within(
+            host,
+            credential,
+            limits,
+            REQUEST_ALLOWANCE,
+            EVENT_IDLE_ALLOWANCE,
+        )
     }
 
+    fn in_process_within(
+        host: grapt_api::LocalHost,
+        credential: grapt_client_transport::http::BasicCredential,
+        limits: CliLimits,
+        request: Duration,
+        idle: Duration,
+    ) -> Result<Self, ApiClientError> {
+        Ok(Self {
+            endpoint: ClientEndpoint::in_process()?,
+            backend: Backend::InProcess(InProcess::new(host, credential, request, idle)),
+            limits,
+            embedded: None,
+            streak: Arc::new(std::sync::Mutex::new(stall::TransportStreak::default())),
+        })
+    }
+
+    /// The in-process client with explicit allowances, for witnesses that
+    /// drive an idle stream for well under a minute.
+    #[cfg(feature = "loopback-testkit")]
+    pub fn in_process_allowance(
+        host: grapt_api::LocalHost,
+        credential: grapt_client_transport::http::BasicCredential,
+        limits: CliLimits,
+        request: Duration,
+        idle: Duration,
+    ) -> Result<Self, ApiClientError> {
+        Self::in_process_within(host, credential, limits, request, idle)
+    }
+
+    /// Whether the service this client talks to ends with this command: an
+    /// embedded child it started, or a host in this very process.
+    pub(crate) fn owns_service(&self) -> bool {
+        self.embedded.is_some() || self.endpoint.mode == ClientMode::InProcess
+    }
+
+    /// Transfer the one owned child for explicit shutdown. Its stdin pipe
+    /// stays open until shutdown starts, including across client clones.
     pub(crate) async fn take_embedded_child(&self) -> Option<tokio::process::Child> {
         let embedded = self.embedded.as_ref()?;
         embedded.child.lock().await.take()
@@ -254,9 +362,12 @@ impl ApiClient {
         }
         Ok(Self {
             endpoint,
-            client: production_client(false, Allowance::Request(REQUEST_ALLOWANCE))?,
-            event_client: production_client(false, Allowance::EventStream(EVENT_IDLE_ALLOWANCE))?,
-            basic: None,
+            backend: Backend::Http(Http::new(
+                false,
+                REQUEST_ALLOWANCE,
+                EVENT_IDLE_ALLOWANCE,
+                None,
+            )?),
             limits,
             embedded: None,
             streak: Arc::new(std::sync::Mutex::new(stall::TransportStreak::default())),
@@ -277,9 +388,7 @@ impl ApiClient {
         }
         Ok(Self {
             endpoint,
-            client: production_client(false, Allowance::Request(request))?,
-            event_client: production_client(false, Allowance::EventStream(idle))?,
-            basic: None,
+            backend: Backend::Http(Http::new(false, request, idle, None)?),
             limits,
             embedded: None,
             streak: Arc::new(std::sync::Mutex::new(stall::TransportStreak::default())),
@@ -462,30 +571,12 @@ impl ApiClient {
         WireId::parse(session.to_string()).ok_or(ApiClientError::SessionWire)
     }
 
-    /// The authorized request for `request`, its JSON body attached, for a
-    /// call that sets its own allowance or response bound.
-    pub(crate) fn wire_builder(
-        &self,
-        request: &WireRequest,
-    ) -> Result<reqwest::RequestBuilder, ApiClientError> {
-        let (method, url) = self.endpoint.address(request)?;
-        let builder = self.authorized(self.client.request(method, url));
-        Ok(match request.body() {
-            Some(body) => builder
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(body.to_vec()),
-            None => builder,
-        })
-    }
-
     /// Send a contract-addressed request and decode its JSON answer.
     pub(crate) async fn send_wire<R: DeserializeOwned>(
         &self,
         request: &WireRequest,
     ) -> Result<R, ApiClientError> {
-        let (method, url) = self.endpoint.address(request)?;
-        self.exchange_json(method, url, request.body().map(<[u8]>::to_vec))
-            .await
+        self.exchange_json(request).await
     }
 
     /// Send a contract-addressed request whose success carries no body.
@@ -493,9 +584,7 @@ impl ApiClient {
         &self,
         request: &WireRequest,
     ) -> Result<(), ApiClientError> {
-        let (method, url) = self.endpoint.address(request)?;
-        self.exchange_empty(method, url, request.body().map(<[u8]>::to_vec))
-            .await
+        self.exchange_empty(request).await
     }
 
     /// The durable re-reads the run loop reissues after every advisory end
@@ -507,39 +596,12 @@ impl ApiClient {
         &self,
         request: &WireRequest,
     ) -> Result<R, ApiClientError> {
-        let (method, url) = self.endpoint.address(request)?;
-        self.exchange_resilient(method, url, request.body().map(<[u8]>::to_vec))
-            .await
-    }
-
-    async fn exchange_json<R: DeserializeOwned>(
-        &self,
-        method: Method,
-        url: Url,
-        body: Option<Vec<u8>>,
-    ) -> Result<R, ApiClientError> {
-        let mut request = self.authorized(self.client.request(method, url));
-        if let Some(bytes) = body {
-            if bytes.len() > self.limits.values().stdin_bytes {
-                return Err(ApiClientError::ResponseTooLarge {
-                    maximum: self.limits.values().stdin_bytes,
-                });
-            }
-            request = request
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(bytes);
-        }
-        let response = request.send().await.map_err(ApiClientError::Transport)?;
-        let response = json_response(response).await?;
-        let body = bounded_body(response, MAX_RESPONSE_BODY_BYTES).await?;
-        serde_json::from_slice(&body).map_err(|_| ApiClientError::Decode)
+        self.exchange_resilient(request).await
     }
 
     async fn exchange_resilient<R: DeserializeOwned>(
         &self,
-        method: Method,
-        url: Url,
-        body: Option<Vec<u8>>,
+        request: &WireRequest,
     ) -> Result<R, ApiClientError> {
         loop {
             // The budget is checked before every attempt: a re-read whose
@@ -558,36 +620,31 @@ impl ApiClient {
                 });
             }
             let start = tokio::time::Instant::now();
-            match self
-                .exchange_json(method.clone(), url.clone(), body.clone())
-                .await
-            {
+            match self.exchange_json(request).await {
                 Ok(response) => {
                     self.streak().reset();
                     return Ok(response);
                 }
-                Err(ApiClientError::Transport(transport)) => {
+                Err(error) => {
+                    let Some((last, is_timeout, is_connect)) = transport_failure(&error) else {
+                        self.streak().reset();
+                        return Err(error);
+                    };
                     let waited = start.elapsed();
-                    let last = transport.to_string();
-                    let is_timeout = transport.is_timeout();
                     // A connect-kind failure may be the service dying under
                     // the embedded product — the child is the only proof of
                     // that, and a proven exit ends the run at once — and it
                     // buys the budget-clipped backoff. A timeout or a late
                     // body failure buys no backoff.
-                    if transport.is_connect() && !is_timeout {
+                    if is_connect && !is_timeout {
                         if let Some(status) = self.probe_embedded_exit().await {
                             return Err(ApiClientError::EmbeddedServiceExited { status });
                         }
                     }
                     let (backoff, stalled, failures, diagnostic) = {
                         let mut streak = self.streak();
-                        let (backoff, stalled) = streak.record_failure(
-                            waited,
-                            is_timeout,
-                            transport.is_connect(),
-                            last.clone(),
-                        );
+                        let (backoff, stalled) =
+                            streak.record_failure(waited, is_timeout, is_connect, last.clone());
                         (backoff, stalled, streak.failures(), streak.diagnostic_due())
                     };
                     if stalled {
@@ -607,10 +664,6 @@ impl ApiClient {
                     if !backoff.is_zero() {
                         tokio::time::sleep(backoff).await;
                     }
-                }
-                Err(other) => {
-                    self.streak().reset();
-                    return Err(other);
                 }
             }
         }
@@ -636,42 +689,13 @@ impl ApiClient {
             }
         }
     }
+}
 
-    async fn exchange_empty(
-        &self,
-        method: Method,
-        url: Url,
-        body: Option<Vec<u8>>,
-    ) -> Result<(), ApiClientError> {
-        let mut request = self.authorized(self.client.request(method, url));
-        if let Some(bytes) = body {
-            if bytes.len() > self.limits.values().stdin_bytes {
-                return Err(ApiClientError::ResponseTooLarge {
-                    maximum: self.limits.values().stdin_bytes,
-                });
-            }
-            request = request
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(bytes);
-        }
-        let response = request.send().await.map_err(ApiClientError::Transport)?;
-        if !response.status().is_success() {
-            return Err(ApiClientError::Status(response.status()));
-        }
-        let body = bounded_body(response, 1).await?;
-        if body.is_empty() {
-            Ok(())
-        } else {
-            Err(ApiClientError::Decode)
-        }
-    }
-
-    fn authorized(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        match &self.basic {
-            Some(credential) => request.basic_auth(&credential.username, Some(&credential.secret)),
-            None => request,
-        }
-    }
+/// Where an open event stream's bytes come from.
+#[derive(Debug)]
+enum EventBody {
+    Http(reqwest::Response),
+    Local(LocalEvents),
 }
 
 impl AdvisoryStream {
@@ -685,12 +709,15 @@ impl AdvisoryStream {
             if let Some(event) = self.pending.pop_front() {
                 return Ok(event);
             }
-            let chunk = self
-                .response
-                .chunk()
-                .await
-                .map_err(ApiClientError::Transport)?
-                .ok_or(ApiClientError::EventClosed)?;
+            let chunk = match &mut self.body {
+                EventBody::Http(response) => response
+                    .chunk()
+                    .await
+                    .map_err(ApiClientError::Transport)?
+                    .map(|chunk| chunk.to_vec()),
+                EventBody::Local(events) => events.next().await?,
+            }
+            .ok_or(ApiClientError::EventClosed)?;
             self.ingest(&chunk)?;
         }
     }
@@ -753,36 +780,27 @@ fn credential_from(credential: &ClientCredential) -> Credential {
     }
 }
 
-async fn bounded_body(
-    mut response: reqwest::Response,
-    maximum: usize,
-) -> Result<Vec<u8>, ApiClientError> {
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(ApiClientError::Transport)? {
-        let next = bytes.len().saturating_add(chunk.len());
-        if next > maximum {
-            return Err(ApiClientError::ResponseTooLarge { maximum });
-        }
-        bytes.extend_from_slice(&chunk);
+/// A failure the same read may be reissued after, as its description and
+/// whether it was a timeout or a failure to connect.
+fn transport_failure(error: &ApiClientError) -> Option<(String, bool, bool)> {
+    match error {
+        ApiClientError::Transport(transport) => Some((
+            transport.to_string(),
+            transport.is_timeout(),
+            transport.is_connect(),
+        )),
+        ApiClientError::Local(
+            local @ (grapt_api::LocalError::TimedOut
+            | grapt_api::LocalError::Dropped
+            | grapt_api::LocalError::Failed(_)
+            | grapt_api::LocalError::Releasing),
+        ) => Some((
+            local.to_string(),
+            *local == grapt_api::LocalError::TimedOut,
+            false,
+        )),
+        _ => None,
     }
-    Ok(bytes)
-}
-
-async fn json_response(response: reqwest::Response) -> Result<reqwest::Response, ApiClientError> {
-    if response.status().is_success() {
-        return Ok(response);
-    }
-    let status = response.status();
-    let detail = bounded_body(response, MAX_ERROR_BODY_BYTES)
-        .await
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .filter(|value| !value.is_empty());
-    Err(match detail {
-        Some(detail) if provider_setup(status, &detail) => ApiClientError::ProviderSetup,
-        Some(detail) => ApiClientError::StatusDetail { status, detail },
-        None => ApiClientError::Status(status),
-    })
 }
 
 /// A service with no connected provider answers a run as unavailable for

@@ -84,10 +84,9 @@ impl ApiClient {
         let bytes = serde_json::to_vec(&body).map_err(|_| ApiClientError::Encode)?;
         grapt_api::u3a::decode_image_prompt(&bytes).map_err(|_| ApiClientError::PromptBound)?;
         let response = self
-            .wire_builder(&route::to(Operation::SessionPrompt, Some(session))?.with_body(bytes))?
+            .exchange(&route::to(Operation::SessionPrompt, Some(session))?.with_body(bytes))
             .send()
-            .await
-            .map_err(ApiClientError::Transport)?;
+            .await?;
         let response = json_response(response).await?;
         let bytes = bounded_body(response, MAX_RESPONSE_BODY_BYTES).await?;
         let accepted: PromptResponseDto =

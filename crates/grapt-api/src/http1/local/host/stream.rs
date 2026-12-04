@@ -69,6 +69,13 @@ impl Releases {
         self.held().is_empty()
     }
 
+    /// Await [`Self::released`], for as long as it takes.
+    pub(super) async fn released_soon(&self) {
+        while !self.released() {
+            tokio::time::sleep(RELEASE_POLL).await;
+        }
+    }
+
     /// Wait until [`Self::released`], or until `deadline`; `None` waits for
     /// as long as it takes.
     pub(super) fn wait_until(&self, deadline: Option<tokio::time::Instant>) -> bool {
@@ -141,6 +148,8 @@ impl Drop for LocalStreamCancel {
 pub struct LocalStream {
     chunks: mpsc::Receiver<Result<Vec<u8>, String>>,
     life: Life,
+    /// The media type the route answered with, if it named one.
+    content_type: Option<String>,
 }
 
 impl LocalStream {
@@ -173,6 +182,21 @@ impl LocalStream {
         })
     }
 
+    /// The next read, awaited until a chunk arrives or the stream ends; it is
+    /// never [`StreamRead::Idle`]. For a caller inside a Tokio runtime.
+    pub async fn next(&mut self) -> StreamRead {
+        match self.chunks.recv().await {
+            Some(Ok(chunk)) => StreamRead::Chunk(chunk),
+            Some(Err(reason)) => StreamRead::Failed(reason),
+            None => StreamRead::Ended,
+        }
+    }
+
+    /// The `Content-Type` the route answered with, if it named one.
+    pub fn content_type(&self) -> Option<&str> {
+        self.content_type.as_deref()
+    }
+
     /// A guard that ends this stream when dropped, from any thread.
     pub fn cancellation(&self) -> LocalStreamCancel {
         LocalStreamCancel(Arc::clone(&self.life.0))
@@ -183,9 +207,11 @@ impl LocalStream {
 /// waits. Dropping it abandons the request.
 #[derive(Debug)]
 pub struct LocalOpening {
-    /// The route's status, or the opener's own refusal while a stream this
-    /// host ended was still held when it ran.
-    status: Receiver<Result<u16, LocalError>>,
+    /// The route's status and media type, or the opener's own refusal while
+    /// a stream this host ended was still held when it ran.
+    status: Receiver<Result<Head, LocalError>>,
+    /// Resolves once the status is sent or the route's task is gone.
+    ready: tokio::sync::oneshot::Receiver<()>,
     stream: Option<LocalStream>,
 }
 
@@ -210,16 +236,31 @@ impl LocalOpening {
         self.answered(status)
     }
 
-    fn answered(&mut self, status: Result<u16, LocalError>) -> Result<LocalOpen, LocalError> {
-        let status = status?;
-        if !(200..300).contains(&status) {
-            return Ok(LocalOpen::Refused(status));
-        }
-        self.stream
-            .take()
-            .map(LocalOpen::Stream)
-            .ok_or(LocalError::Dropped)
+    /// The answer, awaited. Dropping the future drops this opening, which
+    /// releases its route through the host.
+    pub(super) async fn opened(mut self) -> Result<LocalOpen, LocalError> {
+        // Its sender goes only after the status is sent, or with the task.
+        let _ = (&mut self.ready).await;
+        let status = self.status.try_recv().unwrap_or(Err(LocalError::Dropped));
+        self.answered(status)
     }
+
+    fn answered(&mut self, head: Result<Head, LocalError>) -> Result<LocalOpen, LocalError> {
+        let head = head?;
+        if !(200..300).contains(&head.status) {
+            return Ok(LocalOpen::Refused(head.status));
+        }
+        let mut stream = self.stream.take().ok_or(LocalError::Dropped)?;
+        stream.content_type = head.content_type;
+        Ok(LocalOpen::Stream(stream))
+    }
+}
+
+/// What a stream's response said before its body.
+#[derive(Debug)]
+struct Head {
+    status: u16,
+    content_type: Option<String>,
 }
 
 /// Refuse a capacity no stream may have.
@@ -250,6 +291,7 @@ pub(super) fn open(
         return Err(LocalError::Releasing);
     }
     let (head, status) = sync_channel(1);
+    let (signal, ready) = tokio::sync::oneshot::channel();
     let (sender, chunks) = mpsc::channel(capacity.get());
     let (finished, ended) = sync_channel(0);
     let releases_seen = Arc::clone(releases);
@@ -262,11 +304,21 @@ pub(super) fn open(
         // after this. Asking the route now would compete with it.
         if !releases_seen.released() {
             let _ = head.send(Err(LocalError::Releasing));
+            let _ = signal.send(());
             return;
         }
         let response = service.call_local(request).await;
         let success = response.status().is_success();
-        let _ = head.send(Ok(response.status().as_u16()));
+        let content_type = response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let _ = head.send(Ok(Head {
+            status: response.status().as_u16(),
+            content_type,
+        }));
+        let _ = signal.send(());
         if success {
             pump(response.into_body(), sender).await;
         }
@@ -274,7 +326,9 @@ pub(super) fn open(
     drop(held);
     Ok(LocalOpening {
         status,
+        ready,
         stream: Some(LocalStream {
+            content_type: None,
             chunks,
             life: Life(Arc::new(Ending {
                 task: task.abort_handle(),

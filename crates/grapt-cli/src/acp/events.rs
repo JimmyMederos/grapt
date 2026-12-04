@@ -267,6 +267,7 @@ impl AcpService {
                 Err(
                     ApiClientError::EventClosed
                     | ApiClientError::Transport(_)
+                    | ApiClientError::Local(_)
                     | ApiClientError::EventPendingBound { .. },
                 ) => {
                     if let Some(result) = prompt.rebind(self, state, input, events).await? {

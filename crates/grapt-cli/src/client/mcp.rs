@@ -12,11 +12,11 @@ impl ApiClient {
     ) -> Result<grapt_api::u3a::McpConfigurationListResponseDto, ApiClientError> {
         let request = route::located(route::to(Operation::McpConfigurationList, None)?, directory);
         let response = self
-            .wire_builder(&request)?
+            .exchange(&request)
+            .limit(1024 * 1024)
             .timeout(Duration::from_secs(30))
             .send()
-            .await
-            .map_err(ApiClientError::Transport)?;
+            .await?;
         let body = bounded_body(json_response(response).await?, 1024 * 1024).await?;
         serde_json::from_slice(&body).map_err(|_| ApiClientError::Decode)
     }
@@ -30,11 +30,11 @@ impl ApiClient {
             request = request.with_query("location[directory]", directory);
         }
         let response = self
-            .wire_builder(&request)?
+            .exchange(&request)
+            .limit(1024 * 1024)
             .timeout(Duration::from_secs(30))
             .send()
-            .await
-            .map_err(ApiClientError::Transport)?;
+            .await?;
         let body = bounded_body(json_response(response).await?, 1024 * 1024).await?;
         serde_json::from_slice(&body).map_err(|_| ApiClientError::Decode)
     }
@@ -53,11 +53,11 @@ impl ApiClient {
             request,
         )?;
         let response = self
-            .wire_builder(&request)?
+            .exchange(&request)
+            .limit(super::MAX_ERROR_BODY_BYTES)
             .timeout(Duration::from_secs(30))
             .send()
-            .await
-            .map_err(ApiClientError::Transport)?;
+            .await?;
         let response = json_response(response).await?;
         if response.status() != reqwest::StatusCode::NO_CONTENT {
             return Err(ApiClientError::Status(response.status()));
@@ -81,11 +81,11 @@ impl ApiClient {
             return Err(ApiClientError::Encode);
         }
         let response = self
-            .wire_builder(&address)?
+            .exchange(&address)
+            .limit(64 * 1024)
             .timeout(Duration::from_secs(80))
             .send()
-            .await
-            .map_err(ApiClientError::Transport)?;
+            .await?;
         let body = bounded_body(json_response(response).await?, 64 * 1024).await?;
         let response: McpAuthResponseDto =
             serde_json::from_slice(&body).map_err(|_| ApiClientError::Decode)?;

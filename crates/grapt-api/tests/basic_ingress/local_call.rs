@@ -264,7 +264,103 @@ fn a_blocking_caller_gets_every_status_and_a_stalled_call_is_abandoned() {
     );
     assert_eq!((failed.status, failed.body), (500, b"failed".to_vec()));
     let bounded = host.exchange(local("/fail"), 3, Duration::from_secs(5));
-    assert_eq!(bounded, Err(grapt_api::LocalError::TooLarge { bound: 3 }));
+    assert_eq!(
+        bounded,
+        Err(grapt_api::LocalError::TooLarge {
+            bound: 3,
+            status: 500
+        })
+    );
+}
+
+/// A refusal body: `prefix`, then one that never ends or fails.
+struct RefusalBody {
+    prefix: Option<Bytes>,
+    fails: bool,
+}
+
+impl hyper::body::Body for RefusalBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, std::io::Error>>> {
+        if let Some(prefix) = self.prefix.take() {
+            return std::task::Poll::Ready(Some(Ok(hyper::body::Frame::data(prefix))));
+        }
+        if self.fails {
+            return std::task::Poll::Ready(Some(Err(std::io::Error::other("body failed"))));
+        }
+        std::task::Poll::Pending
+    }
+}
+
+/// Refusals past the error bound, cut short, or never ending, and a success
+/// that never ends.
+fn refusing_bodies_service() -> AuthenticatedApiService {
+    let mut builder = ApiRouterBuilder::new(admitted(MaxRouterModules::try_new(8), "modules"));
+    for (path, prefix, fails, status) in [
+        ("/oversized", 9_000, false, 502),
+        ("/cut", 10, true, 502),
+        ("/endless", 10, false, 502),
+        ("/endless-success", 10, false, 200),
+    ] {
+        admitted(
+            builder.register(
+                RouteMethod::Get,
+                admitted(RoutePath::try_new(path), "route path"),
+                move || async move {
+                    let body = RefusalBody {
+                        prefix: Some(Bytes::from(vec![b'x'; prefix])),
+                        fails,
+                    };
+                    let status = admitted(axum::http::StatusCode::from_u16(status), "status");
+                    (status, axum::body::Body::new(body))
+                },
+            ),
+            "route registration",
+        );
+    }
+    AuthenticatedApiService::new(builder.seal(), Arc::new(boundary()), body_bound())
+}
+
+#[tokio::test]
+async fn an_awaited_refusal_keeps_its_status_whatever_its_body_does() {
+    let host = admitted(
+        grapt_api::LocalHost::start(refusing_bodies_service()),
+        "local host",
+    );
+    let bounds = grapt_api::ReplyBounds {
+        success: 1 << 20,
+        refusal: 8_192,
+    };
+    let allowance = Duration::from_millis(300);
+    // Refused at the error bound, long before the success bound or the
+    // allowance: an endless body past it is never buffered.
+    let oversized = host.send(local("/oversized"), bounds, Duration::from_secs(5)).await;
+    assert_eq!(
+        oversized,
+        Err(grapt_api::LocalError::TooLarge {
+            bound: 8_192,
+            status: 502
+        })
+    );
+    for target in ["/cut", "/endless"] {
+        let unread = host.send(local(target), bounds, allowance).await;
+        assert!(
+            matches!(
+                unread,
+                Err(grapt_api::LocalError::RefusalUnread { status: 502, .. })
+            ),
+            "{target}: {unread:?}"
+        );
+    }
+    let stalled = host
+        .send(local("/endless-success"), bounds, allowance)
+        .await;
+    assert_eq!(stalled, Err(grapt_api::LocalError::TimedOut));
 }
 
 #[tokio::test]
