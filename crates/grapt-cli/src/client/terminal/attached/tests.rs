@@ -164,6 +164,7 @@ async fn prove_reuse(selected: bool) -> TestResult {
         command,
         &profile.0.join("must-not-launch-product"),
         &profile.terminal()?,
+        &crate::Host::standalone(),
     )
     .await;
     assert_eq!(outcome?, 1, "the existing service hid the UI failure");
@@ -211,6 +212,7 @@ async fn incomplete_or_malformed_service_is_refused_before_launching_any_process
             profile.command(),
             &profile.0.join("must-not-launch-product"),
             &profile.terminal()?,
+            &crate::Host::standalone(),
         )
         .await;
         let error = outcome.err().ok_or("incomplete service was accepted")?;

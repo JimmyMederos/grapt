@@ -292,6 +292,17 @@
    ],
    "dev": []
   },
+  "grapt-app": {
+   "deps": [
+    "grapt-api",
+    "grapt-cli",
+    "grapt-client-transport",
+    "grapt-product",
+    "grapt-service",
+    "grapt-tui"
+   ],
+   "dev": []
+  },
   "grapt-tui": {
    "deps": [
     "grapt-api",

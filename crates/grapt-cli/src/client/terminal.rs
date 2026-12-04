@@ -9,12 +9,14 @@ use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 
 use crate::command::terminal::TerminalCommand;
+use crate::host::{Host, TerminalStart};
 use crate::{CommandFailure, ServiceDiscovery};
 
 mod attached;
 mod control;
 mod feedback;
 mod first_run;
+mod hosted;
 mod profile_trust;
 mod ready;
 mod secret_input;
@@ -34,7 +36,7 @@ pub(crate) fn read_api_key(permits_empty: bool) -> Result<String, String> {
 const PRODUCT_DRAIN: Duration = Duration::from_secs(20);
 const REAP: Duration = Duration::from_secs(5);
 
-pub async fn run(command: TerminalCommand) -> Result<u8, CommandFailure> {
+pub async fn run(command: TerminalCommand, host: &Host) -> Result<u8, CommandFailure> {
     let binary = std::env::current_exe()
         .map_err(|_| "cannot locate the extracted installation".to_owned())?;
     let directory = binary
@@ -44,6 +46,7 @@ pub async fn run(command: TerminalCommand) -> Result<u8, CommandFailure> {
         command,
         &sibling(directory, "grapt-server"),
         &sibling(directory, "grapt-tui"),
+        host,
     )
     .await
 }
@@ -60,9 +63,10 @@ async fn run_with_binaries(
     command: TerminalCommand,
     product: &Path,
     terminal: &Path,
+    host: &Host,
 ) -> Result<u8, CommandFailure> {
     let profile = command.profile.clone();
-    run_with_binaries_inner(command, product, terminal)
+    run_with_binaries_inner(command, product, terminal, host)
         .await
         .map_err(|error| {
             CommandFailure::new(
@@ -76,6 +80,7 @@ async fn run_with_binaries_inner(
     command: TerminalCommand,
     product: &Path,
     terminal: &Path,
+    host: &Host,
 ) -> Result<u8, CommandFailure> {
     let repository = std::fs::canonicalize(&command.repository).map_err(|error| {
         format!(
@@ -103,7 +108,14 @@ async fn run_with_binaries_inner(
         Err(crate::DiscoveryError::Absent | crate::DiscoveryError::Stale(_)) => {}
         Err(error) => return Err(error.to_string().into()),
     }
-    let mut child = spawn_product(product, &command.profile, approval).await?;
+    let start = TerminalStart {
+        profile: command.profile.clone(),
+        approval,
+    };
+    if let Some(hosted) = host.terminal(&start) {
+        return hosted::run(&command, directory, hosted).await;
+    }
+    let mut child = spawn_product(product, &command.profile, start.approval).await?;
     let pid = match child.id() {
         Some(pid) => pid,
         None => {
@@ -444,26 +456,47 @@ fn terminal_command(
     session: Option<&grapt_types::SessionId>,
 ) -> Command {
     let mut command = Command::new(terminal);
-    command.arg("--service").arg(profile);
-    if let Some(session) = session {
-        command.arg("--session").arg(session.as_str());
-    } else {
-        command.args(["--directory", directory]);
-    }
+    command.args(interface_arguments(
+        profile,
+        directory,
+        Some(health),
+        preset,
+        effort,
+        session,
+    ));
     command
-        .arg("--expect-health")
-        .arg(health)
-        .args(preset.into_iter().map(|name| {
-            if name == "bypass" {
-                "--dangerously-bypass-permissions".to_owned()
-            } else {
-                format!("--{name}")
-            }
-        }));
+}
+
+/// The interface's options. A service this process hosts needs no health
+/// pin: the interface reaches it in process, never through a published
+/// endpoint another product could hold.
+fn interface_arguments(
+    profile: &Path,
+    directory: &str,
+    health: Option<&str>,
+    preset: Option<&str>,
+    effort: Option<&str>,
+    session: Option<&grapt_types::SessionId>,
+) -> Vec<std::ffi::OsString> {
+    let mut arguments = vec!["--service".into(), profile.as_os_str().to_owned()];
+    match session {
+        Some(session) => arguments.extend(["--session".into(), session.as_str().into()]),
+        None => arguments.extend(["--directory".into(), directory.into()]),
+    }
+    if let Some(health) = health {
+        arguments.extend(["--expect-health".into(), health.into()]);
+    }
+    arguments.extend(preset.into_iter().map(|name| {
+        if name == "bypass" {
+            "--dangerously-bypass-permissions".into()
+        } else {
+            format!("--{name}").into()
+        }
+    }));
     if let Some(effort) = effort {
-        command.args(["--reasoning-effort", effort]);
+        arguments.extend(["--reasoning-effort".into(), effort.into()]);
     }
-    command
+    arguments
 }
 
 async fn finish_terminal(child: &mut Child) -> Result<(), String> {
@@ -579,7 +612,13 @@ mod tests {
             reasoning_effort: None,
             selection: Default::default(),
         };
-        let outcome = super::run_with_binaries(command, &product, &root.join("unused-tui")).await;
+        let outcome = super::run_with_binaries(
+            command,
+            &product,
+            &root.join("unused-tui"),
+            &crate::Host::standalone(),
+        )
+        .await;
         let message = outcome.err().ok_or("stub server must refuse")?.to_string();
         if !message.contains("fixture startup refusal") {
             return Err(format!("stdout refusal receipt was lost: {message}"));

@@ -1,6 +1,7 @@
-//! File-backed stderr custody. Rotation happens before launch, never while
-//! the child is writing: an inherited file can exceed the threshold until
-//! the next launch. No pipe or writer thread is involved.
+//! A profile's server log: the file a product child's stderr, or an
+//! in-process host's records, go to. Rotation happens before a start, never
+//! while the service is writing: an open file can exceed the threshold until
+//! the next start. No pipe or writer thread is involved.
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -8,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 const ROTATE_BYTES: u64 = 5 * 1024 * 1024;
 
-pub(crate) fn path(profile: &Path) -> PathBuf {
+/// Where `profile`'s server log is.
+pub fn path(profile: &Path) -> PathBuf {
     profile.join("logs").join("server.log")
 }
 
@@ -33,9 +35,12 @@ fn failure_for_platform(profile: &Path, message: impl std::fmt::Display, windows
     format!("{message}; server log: {display}")
 }
 
+/// `profile`'s server log, rotated when large, opened for appending. The
+/// profile must exist; its `logs` directory is created when absent.
+///
 /// Serialize only preparation. The lock is released before this file is
-/// handed to the child; it is never held across a server stderr write.
-pub(crate) fn open(profile: &Path) -> io::Result<File> {
+/// handed to its writer; it is never held across a server write.
+pub fn open(profile: &Path) -> io::Result<File> {
     let directory = profile.join("logs");
     match std::fs::create_dir(&directory) {
         Ok(()) => {

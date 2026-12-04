@@ -236,18 +236,32 @@ const ENGINE: &[&str] = &[
     "grapt-sandbox",
 ];
 
+/// The one crate that assembles thin clients and the engine into a single
+/// process. Nothing builds against it, and no other crate builds both.
+const ASSEMBLY: &str = "grapt-app";
+
 /// Every engine crate `client` builds against, with the path that reaches it.
 /// The client's own normal, build and dev edges count; past the first hop only
 /// normal and build edges do, since a dependency's dev edges never build here.
 fn engine_paths(graph: &Graph, client: &str) -> Vec<String> {
-    let mut reached = BTreeMap::from([(client.to_owned(), client.to_owned())]);
-    let mut queue = std::collections::VecDeque::from([client.to_owned()]);
+    let reached = reached(graph, client, true);
+    ENGINE
+        .iter()
+        .filter_map(|engine| reached.get(*engine).cloned())
+        .collect()
+}
+
+/// Every crate `from` builds against, itself included, with the path that
+/// reaches it. Its own dev edges count only `with_dev`.
+fn reached(graph: &Graph, from: &str, with_dev: bool) -> BTreeMap<String, String> {
+    let mut reached = BTreeMap::from([(from.to_owned(), from.to_owned())]);
+    let mut queue = std::collections::VecDeque::from([from.to_owned()]);
     while let Some(name) = queue.pop_front() {
         let Some(edges) = graph.get(&name) else {
             continue;
         };
         let path = reached.get(&name).cloned().unwrap_or_default();
-        let dev = if name == client {
+        let dev = if with_dev && name == from {
             Some(&edges.dev)
         } else {
             None
@@ -264,10 +278,41 @@ fn engine_paths(graph: &Graph, client: &str) -> Vec<String> {
             }
         }
     }
-    ENGINE
-        .iter()
-        .filter_map(|engine| reached.get(*engine).cloned())
-        .collect()
+    reached
+}
+
+/// Breaches of the assembly's place: a crate building against it, or another
+/// crate whose product build joins a thin client with the engine. Tests may
+/// still drive the product through a client.
+fn assembly_violations(graph: &Graph) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !graph.contains_key(ASSEMBLY) {
+        problems.push(format!(
+            "{ASSEMBLY}: not a workspace member; update the assembly law"
+        ));
+    }
+    for (name, edges) in graph {
+        let targets = edges.deps.iter().chain(&edges.build).chain(&edges.dev);
+        if targets.into_iter().any(|target| target == ASSEMBLY) {
+            problems.push(format!("{name}: builds against the assembly {ASSEMBLY}"));
+        }
+        if name == ASSEMBLY {
+            continue;
+        }
+        let reached = reached(graph, name, false);
+        let client = THIN_CLIENTS
+            .iter()
+            .find_map(|crate_name| reached.get(*crate_name));
+        let engine = ENGINE
+            .iter()
+            .find_map(|crate_name| reached.get(*crate_name));
+        if let (Some(client), Some(engine)) = (client, engine) {
+            problems.push(format!(
+                "only {ASSEMBLY} joins a client with the engine: {client} and {engine}"
+            ));
+        }
+    }
+    problems
 }
 
 /// Boundary breaches across `clients`. A name missing from the graph is a
@@ -293,6 +338,16 @@ fn boundary_violations(graph: &Graph, clients: &[&str]) -> Vec<String> {
 fn thin_clients_never_reach_the_engine() -> Result<(), Box<dyn Error>> {
     let graph = resolved(&metadata(&workspace_root(), true)?)?;
     let problems = boundary_violations(&graph, THIN_CLIENTS);
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(problems.join("\n").into())
+}
+
+#[test]
+fn only_the_assembly_joins_clients_and_the_engine() -> Result<(), Box<dyn Error>> {
+    let graph = resolved(&metadata(&workspace_root(), true)?)?;
+    let problems = assembly_violations(&graph);
     if problems.is_empty() {
         return Ok(());
     }
@@ -423,6 +478,33 @@ fn direct_and_transitive_engine_edges_fail_closed() {
     assert_eq!(
         boundary_violations(&transitive, &["renamed"]),
         ["renamed: not a workspace member; update the embedded-boundary law"]
+    );
+}
+
+#[test]
+fn a_second_assembly_or_a_dependent_of_it_fails_closed() {
+    let set = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    let mut graph = engine_fixture(
+        Edges {
+            deps: set(&["grapt-cli", "middle"]),
+            ..Edges::default()
+        },
+        Edges {
+            deps: set(&["grapt-product"]),
+            dev: set(&[ASSEMBLY]),
+            ..Edges::default()
+        },
+    );
+    graph.insert("grapt-cli".to_owned(), Edges::default());
+    assert_eq!(
+        assembly_violations(&graph),
+        [
+            format!("{ASSEMBLY}: not a workspace member; update the assembly law"),
+            format!(
+                "only {ASSEMBLY} joins a client with the engine: client -> grapt-cli and client -> middle -> grapt-product"
+            ),
+            format!("middle: builds against the assembly {ASSEMBLY}"),
+        ]
     );
 }
 

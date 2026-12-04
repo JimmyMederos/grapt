@@ -5,7 +5,8 @@
 //! Every hook is optional. A hook that answers `None` leaves the standalone
 //! behaviour in place, so a host intercepts only what it can serve itself.
 //! Explicit remote and discovered services are never offered to a host. A
-//! profile's start is offered only once no running service was found; an
+//! profile's start, the terminal's included, is offered only once its trust
+//! and setup are settled and no running service was found; an
 //! explicit `--embedded` or `--ephemeral` start never looks for one, as the
 //! standalone CLI never does. A background run starts nothing, and `launch`
 //! and `service` keep starting detached product processes.
@@ -13,6 +14,7 @@
 //! A start that names a product binary is the user's choice of binary: a
 //! host serves it only when that binary is the one the host would run, and
 //! declines any other so the standalone CLI starts it.
+use std::ffi::OsString;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -54,11 +56,41 @@ pub enum StartPurpose {
     Ephemeral,
 }
 
+/// The terminal's own service, which the standalone CLI would start as a
+/// child for the interface it launches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TerminalStart {
+    /// The profile the service serves and the interface reads.
+    pub profile: PathBuf,
+    /// The encoded profile trust decision the service installs first, when
+    /// the user just made one.
+    pub approval: Option<String>,
+}
+
+/// A started terminal service, waiting for its interface.
+pub trait HostedTerminal: Send {
+    /// A client of the service, for what the CLI does before the interface
+    /// opens, such as creating the Session the user selected.
+    fn client(&self) -> Result<ApiClient, HostFailure>;
+
+    /// Run the interface with `arguments`, the options the standalone CLI
+    /// passes to its terminal process, then stop the service. The interface's
+    /// exit status.
+    fn run(
+        self: Box<Self>,
+        arguments: Vec<OsString>,
+    ) -> HostFuture<'static, Result<u8, HostFailure>>;
+}
+
 /// The hooks a process embedding this CLI may answer.
 pub trait CliHost: Send + Sync {
-    /// The interactive terminal for `arguments`: none, or what follows
-    /// `code`. Its exit status.
-    fn terminal<'a>(&'a self, _arguments: &'a [String]) -> Option<HostFuture<'a, u8>> {
+    /// The interactive terminal's service for `start`. Start nothing until
+    /// the answer is awaited: the CLI renews the profile's sign-in between.
+    fn terminal<'a>(
+        &'a self,
+        _start: &'a TerminalStart,
+    ) -> Option<HostFuture<'a, Result<Box<dyn HostedTerminal>, HostFailure>>> {
         None
     }
 
@@ -102,8 +134,12 @@ impl Host {
         Self(Some(host))
     }
 
-    pub(crate) async fn terminal(&self, arguments: &[String]) -> Option<u8> {
-        Some(self.0.as_ref()?.terminal(arguments)?.await)
+    /// The host's terminal service for `start`, started once awaited.
+    pub(crate) fn terminal<'a>(
+        &'a self,
+        start: &'a TerminalStart,
+    ) -> Option<HostFuture<'a, Result<Box<dyn HostedTerminal>, HostFailure>>> {
+        self.0.as_ref()?.terminal(start)
     }
 
     pub(crate) async fn serve(&self, arguments: &[String]) -> Option<u8> {

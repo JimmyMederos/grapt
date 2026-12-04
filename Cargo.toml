@@ -41,6 +41,7 @@ members = [
     "crates/grapt-client-transport",
     "crates/grapt-tui-driver",
     "crates/grapt-tui",
+    "crates/grapt-app",
 ]
 
 # Row-11 negative fixture. It deliberately fails `clippy::disallowed_methods`,

@@ -1,6 +1,7 @@
-//! An embedding host serves the terminal, `serve` and a command's cold start
-//! through the CLI's own entry point, with no child process; the standalone
-//! host and explicitly named services keep their behaviour.
+//! An embedding host serves the terminal's service and interface, `serve` and
+//! a command's cold start through the CLI's own entry point, with no child
+//! process; the standalone host and explicitly named services keep their
+//! behaviour.
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -11,7 +12,8 @@ use grapt_api::router::{ApiRouterBuilder, MaxRouterModules, RouteMethod, RoutePa
 use grapt_api::{AuthenticatedApiService, LocalHost, MaxRequestBodyBytes, SeatTrustBoundary};
 use grapt_cli::entrypoint::{self, Invocation};
 use grapt_cli::{
-    ApiClient, CliHost, CliLimits, Host, HostFailure, HostFuture, ServiceStart, StartPurpose,
+    ApiClient, CliHost, CliLimits, Host, HostFailure, HostFuture, HostedTerminal, ServiceStart,
+    StartPurpose, TerminalStart,
 };
 use grapt_client_transport::http::BasicCredential;
 use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
@@ -46,7 +48,7 @@ impl IdAuthority for FixedIds {
 /// provider not yet set up, and counts the refusals. With a `refusal`, it
 /// refuses every service start instead.
 struct TestHost {
-    terminals: Mutex<Vec<Vec<String>>>,
+    terminals: Arc<Mutex<Vec<(TerminalStart, Vec<std::ffi::OsString>)>>>,
     serves: Mutex<Vec<Vec<String>>>,
     starts: Mutex<Vec<ServiceStart>>,
     service: LocalHost,
@@ -55,11 +57,17 @@ struct TestHost {
 }
 
 impl CliHost for TestHost {
-    fn terminal<'a>(&'a self, arguments: &'a [String]) -> Option<HostFuture<'a, u8>> {
-        if let Ok(mut terminals) = self.terminals.lock() {
-            terminals.push(arguments.to_vec());
-        }
-        Some(Box::pin(async { HOSTED }))
+    fn terminal<'a>(
+        &'a self,
+        start: &'a TerminalStart,
+    ) -> Option<HostFuture<'a, Result<Box<dyn HostedTerminal>, HostFailure>>> {
+        let terminal = TestTerminal {
+            start: start.clone(),
+            terminals: Arc::clone(&self.terminals),
+        };
+        Some(Box::pin(async move {
+            Ok(Box::new(terminal) as Box<dyn HostedTerminal>)
+        }))
     }
 
     fn serve<'a>(&'a self, arguments: &'a [String]) -> Option<HostFuture<'a, u8>> {
@@ -84,6 +92,29 @@ impl CliHost for TestHost {
             ApiClient::in_process(self.service.clone(), credential, CliLimits::production())
                 .map_err(failure)
         }))
+    }
+}
+
+/// A terminal that records its start and interface options, and runs no
+/// interface.
+struct TestTerminal {
+    start: TerminalStart,
+    terminals: Arc<Mutex<Vec<(TerminalStart, Vec<std::ffi::OsString>)>>>,
+}
+
+impl HostedTerminal for TestTerminal {
+    fn client(&self) -> Result<ApiClient, HostFailure> {
+        Err(failure("no Session is selected in this test"))
+    }
+
+    fn run(
+        self: Box<Self>,
+        arguments: Vec<std::ffi::OsString>,
+    ) -> HostFuture<'static, Result<u8, HostFailure>> {
+        if let Ok(mut terminals) = self.terminals.lock() {
+            terminals.push((self.start.clone(), arguments));
+        }
+        Box::pin(async { Ok(HOSTED) })
     }
 }
 
@@ -131,7 +162,7 @@ fn test_host_with(refusal: Option<HostFailure>) -> Result<Arc<TestHost>, Failure
         MaxRequestBodyBytes::try_new(4_096)?,
     );
     Ok(Arc::new(TestHost {
-        terminals: Mutex::default(),
+        terminals: Arc::default(),
         serves: Mutex::default(),
         starts: Mutex::default(),
         service: LocalHost::start(service)?,
@@ -163,18 +194,32 @@ fn embedded_run<'a>(service: &'a str, product: &'a str, more: &[&'a str]) -> Inv
 #[tokio::test(flavor = "multi_thread")]
 async fn a_host_serves_the_terminal_and_serve_with_no_child() -> TestResult {
     let host = test_host()?;
+    let root = super::Scratch::new("host-seam")?;
+    let profile = root.path().join("profile");
+    std::fs::create_dir(&profile)?;
+    for file in ["service.conf", "basic.credential"] {
+        std::fs::write(profile.join(file), b"")?;
+    }
+    let profile_text = profile.to_str().ok_or("profile path")?;
+    let repository = root.path().to_str().ok_or("repository path")?;
     let embedded = Host::embedded(host.clone());
     let hosted = i32::from(HOSTED);
-    assert_eq!(
-        entrypoint::run(invocation(&[]), embedded.clone()).await,
-        hosted
-    );
-    let code = invocation(&["code", "--continue"]);
+    let code = invocation(&["code", "--profile", profile_text, "--inspect", repository]);
     assert_eq!(entrypoint::run(code, embedded.clone()).await, hosted);
     let serve = invocation(&["serve", "--port", "0"]);
     assert_eq!(entrypoint::run(serve, embedded).await, hosted);
     let terminals = host.terminals.lock().map_err(|_| "terminals")?.clone();
-    assert_eq!(terminals, [vec![], vec!["--continue".to_owned()]]);
+    let [(start, arguments)] = &terminals[..] else {
+        return Err(format!("one terminal start expected: {terminals:?}").into());
+    };
+    assert_eq!(start.profile, profile);
+    assert_eq!(start.approval, None);
+    // The interface reaches its host in process, so it pins no published
+    // product identity; the user's options still reach it.
+    let options: Vec<&std::ffi::OsStr> = arguments.iter().map(|value| value.as_os_str()).collect();
+    assert_eq!(options[..2], ["--service".as_ref(), profile.as_os_str()]);
+    assert!(options.contains(&"--inspect".as_ref()));
+    assert!(!options.contains(&"--expect-health".as_ref()));
     let serves = host.serves.lock().map_err(|_| "serves")?.clone();
     assert_eq!(serves, [vec!["--port".to_owned(), "0".to_owned()]]);
     Ok(())

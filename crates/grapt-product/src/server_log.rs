@@ -33,6 +33,12 @@ fn emit(level: &str, message: impl Display) {
     let _result = grapt_diagnostics::write_record(record.as_bytes());
 }
 
+/// Record `message` as an error in this process's server log, such as a
+/// panic its owner's hook caught.
+pub fn log_error(message: impl Display) {
+    error(message);
+}
+
 /// Send this process's server log and diagnostics to `file` instead of
 /// stderr, as a host sharing its terminal with an interface must. Refused,
 /// with nothing changed, once any record is written or a process log writer

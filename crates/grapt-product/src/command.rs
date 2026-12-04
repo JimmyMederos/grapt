@@ -60,6 +60,15 @@ pub(crate) enum Command {
     },
 }
 
+/// The product's launch forms, printed for `serve --help` and with a refusal.
+pub(crate) const USAGE: &str = "usage: grapt-server.exe --version \
+     | --external-host-capabilities \
+     | usage --service <root> --session <ses_id> [--prices <policy.json>] \
+     | serve --service <root> --port 0 \
+     | serve-service --service <root> --port 0 [--external-host] \
+     | handover --service <root> --run-root <dir> --run-id <id> --engine-version <commit> \
+     | toolchain activate --root <root> --target <triple> --pin <pin>";
+
 pub(crate) fn parse(args: &[String]) -> Result<Command, String> {
     if (args.len() == 5 || args.len() == 7)
         && args[0] == "usage"
@@ -140,14 +149,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Command, String> {
         return parse_toolchain_activation(&args[3], &args[5], &args[7]);
     }
     if args.len() != 5 || args[0] != "serve" || args[1] != "--service" || args[3] != "--port" {
-        return Err("usage: grapt-server.exe --version \
-             | --external-host-capabilities \
-             | usage --service <root> --session <ses_id> [--prices <policy.json>] \
-             | serve --service <root> --port 0 \
-             | serve-service --service <root> --port 0 [--external-host] \
-             | handover --service <root> --run-root <dir> --run-id <id> --engine-version <commit> \
-             | toolchain activate --root <root> --target <triple> --pin <pin>"
-            .to_owned());
+        return Err(USAGE.to_owned());
     }
     if args[4] != "0" {
         return Err("IA0-1R admits only --port 0".to_owned());
