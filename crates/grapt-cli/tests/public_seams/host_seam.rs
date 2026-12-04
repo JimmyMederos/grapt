@@ -12,8 +12,8 @@ use grapt_api::router::{ApiRouterBuilder, MaxRouterModules, RouteMethod, RoutePa
 use grapt_api::{AuthenticatedApiService, LocalHost, MaxRequestBodyBytes, SeatTrustBoundary};
 use grapt_cli::entrypoint::{self, Invocation};
 use grapt_cli::{
-    ApiClient, CliHost, CliLimits, Host, HostFailure, HostFuture, HostedTerminal, ServiceStart,
-    StartPurpose, TerminalStart,
+    ApiClient, CliHost, CliLimits, Finished, Host, HostFailure, HostFuture, HostedTerminal,
+    ServiceStart, StartPurpose, TerminalStart,
 };
 use grapt_client_transport::http::BasicCredential;
 use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
@@ -82,11 +82,11 @@ impl CliHost for TestHost {
         Some(Box::pin(async { HOSTED }))
     }
 
-    fn finish(&self) -> Option<HostFuture<'_, Result<(), HostFailure>>> {
+    fn finish(&self) -> Option<HostFuture<'_, Finished>> {
         if let Ok(mut finishes) = self.finishes.lock() {
             finishes.push(self.creates.load(Ordering::Acquire));
         }
-        Some(Box::pin(async { Ok(()) }))
+        Some(Box::pin(async { Finished::new(None, false) }))
     }
 
     fn start_service<'a>(

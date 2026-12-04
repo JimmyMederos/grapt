@@ -1,5 +1,7 @@
+use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use grapt_product::embed::{self, EmbedMode};
@@ -20,19 +22,22 @@ fn a_start_its_caller_abandoned_is_still_stopped_by_the_drain() -> TestResult {
             grapt_product::install_log_file(std::fs::File::create(base.join("server.log"))?)?;
             let profile = base.join("profile");
             let hosts = Arc::new(Hosts::default());
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()?;
+            let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+            let (release, gate) = std::sync::mpsc::channel::<()>();
             let root = profile.clone();
-            let start = hosts.start(move || embed::start(EmbedMode::Profile { root }, READY));
-            // Polled once, so its thread is running, then dropped unanswered.
-            let abandoned =
-                runtime.block_on(async { tokio::time::timeout(Duration::ZERO, start).await });
-            assert!(
-                abandoned.is_err(),
-                "the start answered before it was abandoned"
-            );
+            let mut start = Box::pin(hosts.start(move || {
+                // Held until the caller has abandoned this start.
+                let _released = gate.recv();
+                embed::start(EmbedMode::Profile { root }, READY)
+            }));
+            // Polled exactly once, so its thread runs, then dropped unanswered.
+            let polled = runtime.block_on(std::future::poll_fn(|context| {
+                Poll::Ready(start.as_mut().poll(context).is_pending())
+            }));
+            assert!(polled, "the start answered before it was abandoned");
+            drop(start);
             drop(runtime);
+            release.send(())?;
             assert_eq!(hosts.drain()?, 1, "the abandoned host was never stopped");
             // Its profile was released: another host takes it.
             embed::start(EmbedMode::Profile { root: profile }, READY)?.shutdown(STOP_ALLOWANCE)?;

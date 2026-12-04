@@ -7,6 +7,7 @@
 //! [`Ticket`], which holds none. The drain joins every thread first, so a
 //! start the command line stopped waiting for is still stopped before the
 //! process exits.
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -31,7 +32,12 @@ pub(crate) struct Ticket {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Hosts(Mutex<State>);
+pub(crate) struct Hosts {
+    state: Mutex<State>,
+    /// Set once a host may still run on a thread nothing waits for: its
+    /// start or stop outlived its allowance, or its thread panicked.
+    detached: AtomicBool,
+}
 
 #[derive(Debug, Default)]
 struct State {
@@ -48,7 +54,12 @@ impl Hosts {
     {
         let hosts = Arc::clone(self);
         self.on_own_thread("embedded host start", move || {
-            let host = start().map_err(refused)?;
+            let host = start().map_err(|error| {
+                if matches!(error, EmbedError::StartTimeout(_)) {
+                    hosts.detach();
+                }
+                refused(error)
+            })?;
             let service = host.service().clone();
             let credential = crate::client::credential(&host);
             let id = hosts.keep(host)?;
@@ -63,7 +74,7 @@ impl Hosts {
 
     /// The kept host `id`, now the caller's to stop. Call it off the runtime.
     pub(crate) fn take(&self, id: HostId) -> Option<EmbeddedHost> {
-        let mut state = self.0.lock().ok()?;
+        let mut state = self.state.lock().ok()?;
         let index = state.hosts.iter().position(|(kept, _)| *kept == id)?;
         Some(state.hosts.swap_remove(index).1)
     }
@@ -77,8 +88,10 @@ impl Hosts {
         let (thread, answer) = spawn(name, work)?;
         // Registered before any await, so even a caller dropped at once
         // leaves the thread to the drain.
-        if let Ok(mut state) = self.0.lock() {
+        if let Ok(mut state) = self.state.lock() {
             state.threads.push(thread);
+        } else {
+            self.detach();
         }
         answer.await.map_err(|_| panicked(name))
     }
@@ -87,27 +100,30 @@ impl Hosts {
     /// stopped. Call it off the runtime, once the command has ended.
     pub(crate) fn drain(&self) -> Result<usize, String> {
         let unstoppable = || {
+            self.detach();
             "a panic left the embedded hosts unstoppable; each releases its profile when this process exits, so check its server log before restarting".to_owned()
         };
         let mut failures = Vec::new();
         loop {
-            let threads = std::mem::take(&mut self.0.lock().map_err(|_| unstoppable())?.threads);
+            let threads =
+                std::mem::take(&mut self.state.lock().map_err(|_| unstoppable())?.threads);
             if threads.is_empty() {
                 break;
             }
             for thread in threads {
                 if thread.join().is_err() {
+                    self.detach();
                     failures
                         .push("an embedded host thread panicked; see the server log".to_owned());
                 }
             }
         }
-        let hosts = std::mem::take(&mut self.0.lock().map_err(|_| unstoppable())?.hosts);
+        let hosts = std::mem::take(&mut self.state.lock().map_err(|_| unstoppable())?.hosts);
         let stopped = hosts.len();
         failures.extend(
             hosts
                 .into_iter()
-                .filter_map(|(_, host)| host.shutdown(STOP_ALLOWANCE).err())
+                .filter_map(|(_, host)| self.stopped(host.shutdown(STOP_ALLOWANCE)).err())
                 .map(|error| error.to_string()),
         );
         if failures.is_empty() {
@@ -117,10 +133,27 @@ impl Hosts {
         }
     }
 
+    /// `stopped`, a host's stop, noting a stop that outlived its allowance.
+    pub(crate) fn stopped(&self, stopped: Result<(), EmbedError>) -> Result<(), EmbedError> {
+        if matches!(stopped, Err(EmbedError::StopTimeout(_))) {
+            self.detach();
+        }
+        stopped
+    }
+
+    /// Whether a host may still run on a thread nothing waits for.
+    pub(crate) fn detached(&self) -> bool {
+        self.detached.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn detach(&self) {
+        self.detached.store(true, Ordering::Release);
+    }
+
     /// Keep `host`. Called only on this registry's threads: should a panic
     /// have poisoned the registry, `host` is dropped here, which stops it.
     fn keep(&self, host: EmbeddedHost) -> Result<HostId, HostFailure> {
-        let mut state = self.0.lock().map_err(|_| HostFailure {
+        let mut state = self.state.lock().map_err(|_| HostFailure {
             class: ExitClass::Child,
             message: "a panic left the embedded hosts unkept; the new host stopped, so retry"
                 .to_owned(),

@@ -69,7 +69,7 @@ pub trait CliHost: Send + Sync {
     /// command has ended. The CLI awaits it while it still holds the
     /// installation's shared guard, so no update replaces the installation
     /// under a service still draining.
-    fn finish(&self) -> Option<HostFuture<'_, Result<(), HostFailure>>> {
+    fn finish(&self) -> Option<HostFuture<'_, Finished>> {
         None
     }
 
@@ -79,6 +79,24 @@ pub trait CliHost: Send + Sync {
         _start: &'a ServiceStart,
     ) -> Option<HostFuture<'a, Result<ApiClient, HostFailure>>> {
         None
+    }
+}
+
+/// How a host's services ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Finished {
+    /// Why a service did not stop cleanly, if one did not.
+    pub failure: Option<HostFailure>,
+    /// Whether a service may still be running on a thread nothing waits
+    /// for. The CLI then holds the installation's shared guard until the
+    /// process exits, which ends that thread with it.
+    pub detached: bool,
+}
+
+impl Finished {
+    pub fn new(failure: Option<HostFailure>, detached: bool) -> Self {
+        Self { failure, detached }
     }
 }
 
@@ -109,14 +127,15 @@ impl Host {
     }
 
     /// `code`, or a failure status when the host's services did not stop
-    /// cleanly, reported here.
-    pub(crate) async fn finish(&self, code: i32) -> i32 {
+    /// cleanly, reported here; and whether one may still be running.
+    pub(crate) async fn finish(&self, code: i32) -> (i32, bool) {
         let Some(finished) = self.0.as_ref().and_then(|host| host.finish()) else {
-            return code;
+            return (code, false);
         };
-        match finished.await {
-            Ok(()) => code,
-            Err(failure) => {
+        let Finished { failure, detached } = finished.await;
+        let code = match failure {
+            None => code,
+            Some(failure) => {
                 eprintln!("grapt: {}", failure.message);
                 if code == 0 {
                     i32::from(failure.class.code())
@@ -124,7 +143,8 @@ impl Host {
                     code
                 }
             }
-        }
+        };
+        (code, detached)
     }
 
     pub(crate) async fn serve(&self, arguments: &[String]) -> Option<u8> {

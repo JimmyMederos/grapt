@@ -9,7 +9,7 @@
 //! rather than waiting on a service that runs nothing.
 use std::ffi::OsString;
 use std::process::ExitCode;
-use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,6 +20,7 @@ use grapt_product::embed::{EmbedError, EmbeddedHost};
 use grapt_tui::service::LocalService;
 
 use crate::hosts::{Hosts, Ticket, STOP_ALLOWANCE};
+use crate::watcher::Watcher;
 
 /// Threads serving the interface's connections: one for its commands, one
 /// for its events.
@@ -61,7 +62,7 @@ impl HostedTerminal for Interface {
                     let host = registry
                         .take(id)
                         .ok_or_else(|| ended("its host is no longer kept"))?;
-                    interface(host, credential, arguments)
+                    interface(host, Arc::clone(&registry), credential, arguments)
                 })
                 .await?
         })
@@ -72,15 +73,15 @@ impl HostedTerminal for Interface {
 /// status, or every reason the service failed under it.
 fn interface(
     host: EmbeddedHost,
+    hosts: Arc<Hosts>,
     credential: BasicCredential,
     arguments: Vec<OsString>,
 ) -> Result<u8, HostFailure> {
     let service = host.service().clone();
-    let (interface_done, done) = sync_channel::<()>(1);
-    // A watcher that cannot start drops `host` on this thread, which stops it.
-    let watcher = std::thread::Builder::new()
-        .name("embedded host watch".to_owned())
-        .spawn(move || watch(host, &done))
+    // Should the watcher not start, `host` is dropped on this thread, which
+    // stops it. Once started, it is joined however this returns, a panic
+    // in the interface included, so the host has stopped by then.
+    let watcher = Watcher::spawn("embedded host watch", move |done| watch(host, done, &hosts))
         .map_err(|error| {
             ended(&format!(
                 "its watcher could not start: {:?}; free system resources and retry",
@@ -88,9 +89,8 @@ fn interface(
             ))
         })?;
     let status = serve_interface(service, credential, arguments);
-    drop(interface_done);
     let watched = watcher
-        .join()
+        .finish()
         .map_err(|_| ended("its watcher panicked; see the profile's server log"));
     let mut failures = Vec::new();
     let status = status
@@ -124,21 +124,21 @@ struct Watched {
 
 /// Hold `host` until the interface is done, or stop it as soon as its prompt
 /// driver ends unasked.
-fn watch(mut host: EmbeddedHost, done: &Receiver<()>) -> Watched {
+fn watch(mut host: EmbeddedHost, done: &Receiver<()>, hosts: &Hosts) -> Watched {
     loop {
         match done.recv_timeout(WATCH_INTERVAL) {
             Err(RecvTimeoutError::Timeout) => {
                 if let Some(reason) = host.driver_ended().map(str::to_owned) {
                     return Watched {
                         lost: Some(reason),
-                        stopped: host.shutdown(STOP_ALLOWANCE),
+                        stopped: hosts.stopped(host.shutdown(STOP_ALLOWANCE)),
                     };
                 }
             }
             Ok(()) | Err(RecvTimeoutError::Disconnected) => {
                 return Watched {
                     lost: None,
-                    stopped: host.shutdown(STOP_ALLOWANCE),
+                    stopped: hosts.stopped(host.shutdown(STOP_ALLOWANCE)),
                 };
             }
         }

@@ -1,13 +1,14 @@
 //! The `grapt-app` executable: the command line, the terminal interface and
 //! the service in one process.
 //!
-//! Entry is synchronous and ordered. The server's own names and its verbs go
-//! to the product, which owns its runtime, installation guard and exit. A
-//! launcher may start the server through a path that does not carry its
-//! name, so a verb alone is enough. Then the
-//! product's and the interface's helper modes run, before any runtime,
-//! installation guard or log exists. Everything else is the command line,
-//! with this process hosting the services it would start as children.
+//! Entry is synchronous and ordered. Under the bundled StateEngine's name,
+//! everything goes to the command line, which hands it over. Otherwise the
+//! server's own names and its verbs go to the product, which owns its
+//! runtime, installation guard and exit; a launcher may start the server
+//! through a path that does not carry its name, so a verb alone is enough.
+//! Then the product's and the interface's helper modes run, before any
+//! runtime, installation guard or log exists. Everything else is the command
+//! line, with this process hosting the services it would start as children.
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::sync::Arc;
@@ -20,21 +21,27 @@ mod host;
 mod hosts;
 mod interface;
 mod process_log;
+mod watcher;
 
 fn main() {
     let mut raw = std::env::args_os();
     let program = raw.next().unwrap_or_default();
     let arguments: Vec<OsString> = raw.collect();
-    if routes_to_the_server(&program, arguments.first().map(OsString::as_os_str)) {
-        // Reads this process's arguments itself and never returns.
-        grapt_product::run();
-        return;
-    }
-    if let Some(code) = grapt_product::dispatch_helper(&arguments) {
-        std::process::exit(code);
-    }
-    if let Some(code) = grapt_tui::dispatch_helper(&arguments) {
-        std::process::exit(code);
+    match entry(&program, arguments.first().map(OsString::as_os_str)) {
+        Entry::Server => {
+            // Reads this process's arguments itself and never returns.
+            grapt_product::run();
+            return;
+        }
+        Entry::Helpers => {
+            if let Some(code) = grapt_product::dispatch_helper(&arguments) {
+                std::process::exit(code);
+            }
+            if let Some(code) = grapt_tui::dispatch_helper(&arguments) {
+                std::process::exit(code);
+            }
+        }
+        Entry::CommandLine => {}
     }
     let host = Arc::new(host::AppHost::default());
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -82,18 +89,32 @@ const SERVER_VERBS: &[&str] = &[
     "retire-service",
 ];
 
-/// Whether `program`, started with `first` as its first argument, is the
-/// server. The bundled StateEngine's name is never the server's, whatever
-/// its arguments: the command line hands it over.
-fn routes_to_the_server(program: &OsStr, first: Option<&OsStr>) -> bool {
+/// Where an invocation goes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    /// The server, by its executable's name or its verb.
+    Server,
+    /// A process helper, if the arguments name one; else the command line.
+    Helpers,
+    /// Straight to the command line: the bundled StateEngine's name, whose
+    /// every verb and flag the command line hands over.
+    CommandLine,
+}
+
+/// Where `program`, started with `first` as its first argument, goes.
+fn entry(program: &OsStr, first: Option<&OsStr>) -> Entry {
     let name = executable_name(program);
     if name.as_deref() == Some("se") {
-        return false;
+        return Entry::CommandLine;
     }
-    matches!(name.as_deref(), Some("grapt-server" | "secode-server"))
-        || first
-            .and_then(OsStr::to_str)
-            .is_some_and(|verb| SERVER_VERBS.contains(&verb))
+    let verb = first
+        .and_then(OsStr::to_str)
+        .is_some_and(|verb| SERVER_VERBS.contains(&verb));
+    if verb || matches!(name.as_deref(), Some("grapt-server" | "secode-server")) {
+        Entry::Server
+    } else {
+        Entry::Helpers
+    }
 }
 
 /// `program`'s file name, without `.exe` and case-folded on Windows.
