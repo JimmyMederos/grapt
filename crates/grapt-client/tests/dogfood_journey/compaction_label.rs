@@ -20,11 +20,19 @@ fn provider(stream: &mut TcpStream, _prompt: &str) {
     );
 }
 
-fn prompt_and_wait(client: &mut Client<HttpConnection>, prompt: &str) {
+fn prompt_and_wait(client: &mut Client<HttpConnection>, product: &mut Product, prompt: &str) {
     client
         .submit_prompt(prompt)
         .unwrap_or_else(|error| panic!("prompt: {error}"));
     for _ in 0..JOURNEY_POLLS {
+        // A product that exited leaves only a dead port to poll.
+        if let Some(status) = product
+            .child
+            .try_wait()
+            .unwrap_or_else(|error| panic!("product status: {error}"))
+        {
+            panic!("product exited during the compaction journey: {status}");
+        }
         client
             .pump()
             .unwrap_or_else(|error| panic!("compaction pump: {error}"));
@@ -58,18 +66,22 @@ fn prompt_and_wait(client: &mut Client<HttpConnection>, prompt: &str) {
 #[test]
 fn real_compaction_completed_label_and_summary_survive_client_restart() {
     CALLS.store(0, Ordering::SeqCst);
-    let (product, address) = serve_with_provider("compaction-label", true, provider);
+    let (mut product, address) = serve_with_provider("compaction-label", true, provider);
     let mut client = connect(address, Bounds::PRODUCTION);
     select_offer(&mut client, &product);
     let session = client
         .create_session()
         .unwrap_or_else(|error| panic!("session: {error}"));
-    prompt_and_wait(&mut client, "Establish the earlier quantity history.");
-    prompt_and_wait(&mut client, "Retain a second short result.");
+    prompt_and_wait(
+        &mut client,
+        &mut product,
+        "Establish the earlier quantity history.",
+    );
+    prompt_and_wait(&mut client, &mut product, "Retain a second short result.");
     client
         .compact()
         .unwrap_or_else(|error| panic!("compact admission: {error}"));
-    prompt_and_wait(&mut client, "Continue after compaction.");
+    prompt_and_wait(&mut client, &mut product, "Continue after compaction.");
     let has_retained_summary = |client: &Client<HttpConnection>| {
         client.view().is_some_and(|view| {
             view.slices.iter().any(|slice| {

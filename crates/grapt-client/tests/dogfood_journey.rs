@@ -75,7 +75,7 @@ const SECRET: &str = "zephyr";
 ///
 /// A bound rather than a lifetime: if this witness panics or is killed, the
 /// product still exits on its own and leaves no orphan holding a port.
-const SERVE_WINDOW_MS: u64 = 30_000;
+const SERVE_WINDOW_MS: u64 = 120_000;
 
 /// Polling budgets. No ambient clock is read anywhere in this file — every wait
 /// is a bounded count of fixed sleeps, which is also what makes the failure
