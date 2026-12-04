@@ -2,6 +2,7 @@
 use super::snapshot::input;
 use super::*;
 use crate::commit_fault;
+use crate::mailbox::presentation::render_notification;
 use grapt_inbox::InboxGatewayOwner;
 use grapt_mail_transport::fake::{DeterministicTransport, PortCall, TransportScript};
 use grapt_mail_transport::*;
