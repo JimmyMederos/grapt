@@ -124,13 +124,35 @@ fn cursor(text: &str) -> Result<EventCursor, Box<dyn std::error::Error>> {
     Ok(EventCursor::parse(&format!("evcur_v1_{text}")).ok_or("cursor")?)
 }
 
+/// A mail notice is mail the owner sent the seat.
 fn event(kind: EventKind, id: &str, at: &str) -> Result<StreamFrame, Box<dyn std::error::Error>> {
+    let payload = match kind {
+        EventKind::MailNotice => serde_json::json!({
+            "action": "sent",
+            "from": {"kind": "owner", "id": "hu_fixture"},
+            "to": {"kind": "agent", "id": "ag_fixture"},
+            "quiet": false,
+        }),
+        _ => serde_json::json!({}),
+    };
+    notice(kind, id, at, payload)
+}
+
+fn notice(
+    kind: EventKind,
+    id: &str,
+    at: &str,
+    payload: serde_json::Value,
+) -> Result<StreamFrame, Box<dyn std::error::Error>> {
+    let serde_json::Value::Object(payload) = payload else {
+        return Err("payload must be an object".into());
+    };
     Ok(StreamFrame::Event(Event {
         cursor: cursor(at)?,
         event_id: EventId(id.to_owned()),
         kind,
         occurred_at_us: 0,
-        payload: serde_json::Map::new(),
+        payload,
     }))
 }
 
@@ -194,20 +216,62 @@ async fn each_notice_wakes_once_and_a_dropped_host_resumes_after_the_last() -> T
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_notice_whose_wake_fails_is_woken_again_not_passed() -> TestResult {
-    let log = Log::default();
-    let first = vec![
-        event(EventKind::MailNotice, "ev_one", "a")?,
-        event(EventKind::MailNotice, "ev_two", "b")?,
+async fn only_well_formed_mail_from_others_wakes() -> TestResult {
+    let sent = |from: serde_json::Value, quiet: serde_json::Value| serde_json::json!({"action": "sent", "from": from, "quiet": quiet});
+    let owner = serde_json::json!({"kind": "owner", "id": "hu_fixture"});
+    let payloads = [
+        sent(
+            serde_json::json!({"kind": "agent", "id": "ag_fixture"}),
+            false.into(),
+        ),
+        serde_json::json!({"action": "read", "recipient": owner}),
+        sent(owner.clone(), true.into()),
+        sent(serde_json::json!({"kind": "owner"}), false.into()),
+        sent(
+            serde_json::json!({"kind": "stranger", "id": "x"}),
+            false.into(),
+        ),
+        sent(owner.clone(), "no".into()),
+        serde_json::json!({"action": "work_sent", "from": {"kind": "guest"}, "quiet": false}),
     ];
-    let log = settle(&log, [Ok(first), Ok(vec![beat("b")?])], &[2]).await?;
+    let mut first = vec![beat("0")?];
+    for (at, payload) in payloads.into_iter().enumerate() {
+        first.push(notice(
+            EventKind::MailNotice,
+            &format!("ev_{at}"),
+            &at.to_string(),
+            payload,
+        )?);
+    }
+    let gone = Err("the StateEngine endpoint is gone".to_owned());
+    let log = settle(&Log::default(), [Ok(first), gone], &[]).await?;
     assert_eq!(
         log,
         [
             "subscribe:head@0",
+            "wake:startup:evcur_v1_0",
+            "wake:ev_6",
+            "subscribe:evcur_v1_6@1",
+            "subscribe:evcur_v1_6@3",
+        ]
+    );
+    Ok(())
+}
+
+/// Fresh mail replaces a refused, unlogged startup wake: one wake pays both.
+#[tokio::test(start_paused = true)]
+async fn fresh_mail_pays_older_debt_in_one_wake() -> TestResult {
+    let scripts = [
+        Ok(vec![beat("a")?]),
+        Ok(vec![event(EventKind::MailNotice, "ev_one", "b")?]),
+    ];
+    let log = settle(&Log::default(), scripts, &[1]).await?;
+    assert_eq!(
+        log,
+        [
+            "subscribe:head@0",
+            "subscribe:evcur_v1_a@1",
             "wake:ev_one",
-            "subscribe:evcur_v1_b@1",
-            "wake:ev_two",
             "subscribe:evcur_v1_b@2",
         ]
     );
@@ -263,12 +327,13 @@ async fn a_subscription_that_delivers_resets_the_wait() -> TestResult {
     .await?;
     // Waits of 1, 2 and 4 seconds, then 1 again once a frame came.
     assert_eq!(
-        &log[..6],
+        &log[..7],
         [
             "subscribe:head@0",
             "subscribe:head@1",
             "subscribe:head@3",
             "subscribe:head@7",
+            "wake:startup:evcur_v1_a",
             "subscribe:evcur_v1_a@8",
             "subscribe:evcur_v1_a@10",
         ]
@@ -319,9 +384,10 @@ async fn a_lasting_refusal_backs_off_though_frames_arrive() -> TestResult {
 async fn a_wake_refused_after_it_was_scheduled_is_woken_again() -> TestResult {
     let log = Log::default();
     let wake = Recorded::new(&log, &[]);
+    // Numbered after the startup notice, as any wake's notice is.
     let refused = Redrive {
         notice: Notice {
-            seq: 1,
+            seq: 2,
             id: "ev_late".to_owned(),
         },
         refused: Some("the turn could not start".to_owned()),
