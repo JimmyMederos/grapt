@@ -2,7 +2,7 @@
 use crate::command_error::CommandError;
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: grapt login [provider] [--profile <profile>] [--key-stdin | --api-key-env <name> | --azure-cli | --google-adc | --aws | --aws-profile <name>] [--region <region>] [--deployment <name>] [--google-project <id>] [--google-location <location>] [--id <connection>] [--label <label>] [--base-url <url>] [--model <id> [--context-window <tokens>]] [--cf-account <account>] [--cf-gateway <gateway>] [--cf-provider <provider>] [--no-browser] [--json]";
+const USAGE: &str = "usage: grapt login [provider] [--profile <profile>] [--key-stdin | --api-key-env <name> | --azure-cli | --google-adc | --aws | --aws-profile <name>] [--region <region>] [--deployment <name>] [--google-project <id>] [--google-location <location>] [--id <connection>] [--label <label>] [--base-url <url>] [--protocol chat|responses|anthropic] [--model <id> [--context-window <tokens>]] [--cf-account <account>] [--cf-gateway <gateway>] [--cf-provider <provider>] [--no-browser] [--json]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyInput {
@@ -21,6 +21,8 @@ pub struct EndpointCoordinates {
     pub model: Option<String>,
     /// Present only with a model: the user's own window for it.
     pub context_window: Option<u32>,
+    /// A custom endpoint's wire; absent is Chat Completions.
+    pub protocol: Option<grapt_api::u3a::CustomProtocolDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,6 +187,7 @@ struct LoginOptions {
     base_url: Option<String>,
     model: Option<String>,
     context_window: Option<u32>,
+    protocol: Option<grapt_api::u3a::CustomProtocolDto>,
     google_project: Option<String>,
     google_location: Option<String>,
     region: Option<String>,
@@ -206,6 +209,7 @@ impl LoginOptions {
             base_url: None,
             model: None,
             context_window: None,
+            protocol: None,
             google_project: None,
             google_location: None,
             region: None,
@@ -255,7 +259,7 @@ impl LoginOptions {
                     self.key = KeyInput::Stdin;
                 }
                 "--profile" | "--label" | "--api-key-env" | "--id" | "--base-url" | "--model"
-                | "--context-window" | "--deployment" | "--google-project"
+                | "--context-window" | "--protocol" | "--deployment" | "--google-project"
                 | "--google-location" | "--region" | "--aws-profile" | "--cf-account"
                 | "--cf-gateway" | "--cf-provider" => {
                     let value = rest
@@ -310,6 +314,19 @@ impl LoginOptions {
                             "context window must be 512 to 16777216 tokens",
                         ))?,
                 );
+            }
+            "--protocol" if verb == "login" => {
+                use grapt_api::u3a::CustomProtocolDto;
+                self.protocol = Some(match value.trim() {
+                    "chat" => CustomProtocolDto::Chat,
+                    "responses" => CustomProtocolDto::Responses,
+                    "anthropic" => CustomProtocolDto::Anthropic,
+                    _ => {
+                        return Err(CommandError::Login(
+                            "--protocol is chat, responses or anthropic",
+                        ))
+                    }
+                });
             }
             "--id" if verb == "login" => {
                 if grapt_api::u3a::connection_target(value).is_err() {
@@ -443,6 +460,11 @@ impl LoginOptions {
         });
         Ok(match endpoint {
             Some(id) if verb == "login" => {
+                if self.protocol.is_some() && id != "custom" {
+                    return Err(CommandError::Login(
+                        "--protocol applies to a custom endpoint; this provider's wire is fixed",
+                    ));
+                }
                 if self.context_window.is_some() && self.model.is_none() {
                     return Err(CommandError::Login("--context-window requires --model"));
                 }
@@ -464,11 +486,13 @@ impl LoginOptions {
                     base_url,
                     model: self.model.take(),
                     context_window: self.context_window.take(),
+                    protocol: self.protocol.take(),
                 }))
             }
             _ if self.base_url.is_some()
                 || self.model.is_some()
-                || self.context_window.is_some() =>
+                || self.context_window.is_some()
+                || self.protocol.is_some() =>
             {
                 return Err(CommandError::Login(
                     "this provider does not accept endpoint setup",
@@ -612,6 +636,7 @@ mod tests {
                 base_url: "http://127.0.0.1:11434/v1".into(),
                 model: None,
                 context_window: None,
+                protocol: None,
             })
         );
         assert_eq!(
@@ -626,6 +651,7 @@ mod tests {
                 base_url: "http://127.0.0.1:9000/v1".into(),
                 model: Some("m".into()),
                 context_window: None,
+                protocol: None,
             })
         );
         assert!(parse(&words(&["ollama", "--context-window", "65536"])).is_err());
@@ -651,5 +677,19 @@ mod tests {
             "custom has no usual address"
         );
         assert!(parse(&words(&["openai", "--model", "m"])).is_err());
+        // Only a custom endpoint chooses its wire.
+        let custom = [
+            "custom",
+            "--base-url",
+            "https://gw.example/v1",
+            "--protocol",
+        ];
+        assert_eq!(
+            setup(&[&custom[..], &["anthropic"]].concat()).and_then(|setup| setup.protocol),
+            Some(grapt_api::u3a::CustomProtocolDto::Anthropic)
+        );
+        assert!(parse(&words(&[&custom[..], &["grpc"]].concat())).is_err());
+        assert!(parse(&words(&["vllm", "--protocol", "responses"])).is_err());
+        assert!(parse(&words(&["openai", "--protocol", "chat"])).is_err());
     }
 }

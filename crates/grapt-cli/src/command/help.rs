@@ -81,6 +81,11 @@ variable must be available to the service. Use openai for an OpenAI API key.
                 server's usual address and need no key. Without --model, every
                 listed model that can call tools and return text is offered,
                 each at the window it reports.
+--protocol chat|responses|anthropic
+                The wire a custom endpoint speaks: Chat Completions (default),
+                OpenAI Responses, or Anthropic Messages keyed by x-api-key.
+                Name the model with --context-window when its listing reports
+                no window.
 Cloudflare AI Gateway requires --cf-account <account>, --cf-gateway <gateway>
 and --cf-provider <provider>, with its API token entered at the prompt or stdin.
 OpenAI/Anthropic need AI Gateway Run and stored provider keys or Unified Billing.

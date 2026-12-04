@@ -226,6 +226,13 @@ fn draw_endpoint_fields(pane: &Pane, lines: &mut Vec<Line<'static>>) {
             (4, "Context window (tokens)", &pane.context),
         ],
     );
+    if pane.custom() {
+        draw_fields(
+            pane,
+            lines,
+            [(5, "Protocol (chat, responses or anthropic)", &pane.protocol)],
+        );
+    }
     if pane.databricks() {
         lines.push(Line::from("Use your HTTPS workspace root URL and model service name. Connecting sends a small test request."));
     } else if let Some(provider) = pane.endpoint_provider() {
@@ -241,7 +248,11 @@ fn draw_endpoint_fields(pane: &Pane, lines: &mut Vec<Line<'static>>) {
     }
 }
 
-fn draw_fields(pane: &Pane, lines: &mut Vec<Line<'static>>, fields: [(usize, &str, &String); 3]) {
+fn draw_fields<const N: usize>(
+    pane: &Pane,
+    lines: &mut Vec<Line<'static>>,
+    fields: [(usize, &str, &String); N],
+) {
     for (index, name, value) in fields {
         let prefix = if pane.key_field == index {
             "› "

@@ -152,7 +152,7 @@ fn call_part(
         let mut part = json!({"functionCall":function});
         // Google documents this sentinel for imported/cross-model tool history
         // whose original signature is unavailable; live signatures are retained.
-        if selected_model.starts_with("gemini-3") {
+        if selected_model.starts_with("gemini-3") || selected_model.starts_with("gemini-4") {
             part["thoughtSignature"] = json!("skip_thought_signature_validator");
         }
         Ok(part)

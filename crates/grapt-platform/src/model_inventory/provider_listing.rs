@@ -84,7 +84,7 @@ impl ModelInventory {
             // identity; only reported fields become metadata.
             endpoint_fields::apply(&mut metadata, row)?;
             let context = listing_context(&mut metadata, row)?;
-            let variants = reasoning::offered(provider.as_str(), raw, row)?;
+            let variants = reasoning::offered(provider.as_str(), raw, row, Some(&metadata))?;
             let default_variant = reasoning::default_for(provider.as_str(), raw, row, &variants)?;
             let image_input = image_capabilities::supports_images(&metadata, None)?;
             available.push(ConnectedModel {

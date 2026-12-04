@@ -182,40 +182,52 @@ fn replace_or_add(records: &mut Connections, proposed: Connection) {
     }
 }
 
-/// Make `model` the default for a first connection. A reconnect keeps the
-/// chosen model only while it still runs here, and its variant only while
-/// the new listing offers it.
-fn select_default_model(
-    records: &mut Connections,
-    connection: &ProviderId,
-    provider: KeyProvider,
-    listing: &[u8],
-    model: String,
-) -> Result<(), String> {
-    if records.connections.len() == 1 && records.default_model.is_none() {
-        records.default_model = Some(DefaultModel {
-            provider: connection.clone(),
-            model: ModelId::new(&model).ok_or("invalid default model")?,
-            variant: None,
-        });
-    } else if let Some(selected) = records
-        .default_model
-        .as_mut()
-        .filter(|selected| selected.provider == *connection)
-    {
-        if !provider.runs(listing, selected.model.as_str())? {
-            selected.model = ModelId::new(model).ok_or("invalid replacement model")?;
-            selected.variant = None;
-        } else if let Some(variant) = &selected.variant {
-            if !offers_variant(provider, listing, selected.model.as_str(), variant)? {
+impl ConnectionSetup {
+    /// Make `model` the default for a first connection. A reconnect keeps the
+    /// chosen model only while it still runs here, and its variant only while
+    /// the new listing offers it.
+    fn select_default_model(
+        &self,
+        records: &mut Connections,
+        connection: &ProviderId,
+        provider: KeyProvider,
+        listing: &[u8],
+        model: String,
+    ) -> Result<(), String> {
+        if records.connections.len() == 1 && records.default_model.is_none() {
+            records.default_model = Some(DefaultModel {
+                provider: connection.clone(),
+                model: ModelId::new(&model).ok_or("invalid default model")?,
+                variant: None,
+            });
+        } else if let Some(selected) = records
+            .default_model
+            .as_mut()
+            .filter(|selected| selected.provider == *connection)
+        {
+            if !provider.runs(listing, selected.model.as_str())? {
+                selected.model = ModelId::new(model).ok_or("invalid replacement model")?;
                 selected.variant = None;
+            } else if let Some(variant) = &selected.variant {
+                let catalog = grapt_platform::catalog_model(
+                    &self.root,
+                    provider.id(),
+                    selected.model.as_str(),
+                )?;
+                if !offers_variant(
+                    provider,
+                    listing,
+                    selected.model.as_str(),
+                    variant,
+                    catalog.as_ref(),
+                )? {
+                    selected.variant = None;
+                }
             }
         }
+        Ok(())
     }
-    Ok(())
-}
 
-impl ConnectionSetup {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn install(
         &self,
@@ -295,7 +307,7 @@ impl ConnectionSetup {
             ),
         };
         replace_or_add(&mut records, proposed);
-        select_default_model(&mut records, &connection, provider, &listing, model)?;
+        self.select_default_model(&mut records, &connection, provider, &listing, model)?;
         let approval = grapt_platform::profile_configuration::ConnectionChange::prepare(
             &self.root,
             current.as_ref(),
@@ -423,13 +435,14 @@ impl ConnectionSetup {
     }
 }
 
-/// Whether the listing row for `model` offers `variant`, read as the model
-/// inventory reads it.
+/// Whether the listing row for `model`, with its catalog record, offers
+/// `variant`, read as the model inventory reads it.
 fn offers_variant(
     provider: KeyProvider,
     listing: &[u8],
     model: &str,
     variant: &grapt_types::ModelVariantId,
+    catalog: Option<&serde_json::Value>,
 ) -> Result<bool, String> {
     let parsed: serde_json::Value =
         serde_json::from_slice(listing).map_err(|_| "invalid verified model list")?;
@@ -439,7 +452,7 @@ fn offers_variant(
     else {
         return Ok(false);
     };
-    Ok(grapt_platform::offered_variants(provider.id(), model, row)?.contains(variant))
+    Ok(grapt_platform::offered_variants(provider.id(), model, row, catalog)?.contains(variant))
 }
 
 #[cfg(test)]
@@ -456,19 +469,22 @@ mod variant_tests {
             provider,
             listing,
             "local",
-            &variant("low")?
+            &variant("low")?,
+            None
         )?);
         assert!(!offers_variant(
             provider,
             listing,
             "local",
-            &variant("high")?
+            &variant("high")?,
+            None
         )?);
         assert!(!offers_variant(
             provider,
             listing,
             "absent",
-            &variant("low")?
+            &variant("low")?,
+            None
         )?);
         Ok(())
     }

@@ -6,10 +6,10 @@ use crate::transcript::palette::Palette;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_api::u3a::{
     AzureProviderRequestDto, BedrockProviderRequestDto, ConnectionInfoDto, CredentialIdDto,
-    CredentialUpdateRequestDto, CustomProviderRequestDto, DatabricksProviderRequestDto,
-    IntegrationAttemptStatusDto, IntegrationIdDto, IntegrationInfoDto,
-    IntegrationKeyConnectRequestDto, IntegrationListResponseDto, IntegrationMethodDto,
-    IntegrationOAuthAttemptDto, IntegrationOAuthCompleteRequestDto,
+    CredentialUpdateRequestDto, CustomProtocolDto, CustomProviderRequestDto,
+    DatabricksProviderRequestDto, IntegrationAttemptStatusDto, IntegrationIdDto,
+    IntegrationInfoDto, IntegrationKeyConnectRequestDto, IntegrationListResponseDto,
+    IntegrationMethodDto, IntegrationOAuthAttemptDto, IntegrationOAuthCompleteRequestDto,
     IntegrationOAuthConnectRequestDto, IntegrationOAuthConnectResponseDto,
     IntegrationOAuthMethodDto, IntegrationOAuthMode, IntegrationOAuthStatusResponseDto,
     IntegrationPromptDto, IntegrationWhenDto, IntegrationWhenOperator,
@@ -52,6 +52,7 @@ struct Pane {
     endpoint: String,
     model: String,
     context: String,
+    protocol: String,
     region: String,
     deployment: String,
     project: String,
@@ -98,6 +99,7 @@ impl Pane {
             endpoint: String::new(),
             model: String::new(),
             context: String::new(),
+            protocol: String::new(),
             region: String::new(),
             deployment: String::new(),
             project: String::new(),
@@ -181,6 +183,7 @@ impl Pane {
         self.endpoint.clear();
         self.model.clear();
         self.context.clear();
+        self.protocol.clear();
         self.region.clear();
         self.deployment.clear();
         self.project.clear();
@@ -241,6 +244,7 @@ impl Pane {
             4 if self.bedrock() => &mut self.region,
             4 if self.azure() => &mut self.deployment,
             4 => &mut self.context,
+            5 if self.custom() => &mut self.protocol,
             _ => &mut self.input,
         }
     }

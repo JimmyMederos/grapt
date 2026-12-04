@@ -28,7 +28,7 @@ pub(crate) fn body(request: &GoogleGeminiRequest) -> Result<Value, &'static str>
     let thinking = request
         .model
         .variant()
-        .map(|variant| thinking_level(variant.as_str()))
+        .map(|variant| thinking_level(request.model.model().as_str(), variant.as_str()))
         .transpose()?;
     let (mut contents, system) = input::project(&request.messages, request.model.model().as_str())?;
     let mut body = json!({"contents":contents});
@@ -44,7 +44,10 @@ pub(crate) fn body(request: &GoogleGeminiRequest) -> Result<Value, &'static str>
         body["generationConfig"]["maxOutputTokens"] = json!(bound.value());
     }
     if let Some(level) = thinking {
-        body["generationConfig"]["thinkingConfig"] = json!({"thinkingLevel":level});
+        // A selected level also asks for the thought summaries the decoder
+        // already keeps as reasoning.
+        body["generationConfig"]["thinkingConfig"] =
+            json!({"includeThoughts":true, "thinkingLevel":level});
     }
     if !request.tools.is_empty() {
         let mut names = std::collections::BTreeSet::new();
@@ -82,13 +85,22 @@ pub(crate) fn body(request: &GoogleGeminiRequest) -> Result<Value, &'static str>
     Ok(body)
 }
 
-/// The `thinkingLevel` a selected reasoning variant sends.
-fn thinking_level(variant: &str) -> Result<&'static str, &'static str> {
+/// The `thinkingLevel` a selected reasoning variant sends. The catalog decides
+/// which levels a model offers; this refuses only what Google documents as
+/// rejected: `MINIMAL` on Gemini 4, and `XHIGH` on Gemini 3 and on Gemini 4
+/// Carbon and Argon.
+fn thinking_level(model: &str, variant: &str) -> Result<&'static str, &'static str> {
+    let gemini_4 = model.starts_with("gemini-4");
+    let no_xhigh = model.starts_with("gemini-3")
+        || model.starts_with("gemini-4-carbon")
+        || model.starts_with("gemini-4-argon");
     match variant {
+        "minimal" if !gemini_4 => Ok("MINIMAL"),
         "low" => Ok("LOW"),
         "medium" => Ok("MEDIUM"),
         "high" => Ok("HIGH"),
-        _ => Err("choose low, medium or high thinking for Gemini"),
+        "xhigh" if !no_xhigh => Ok("XHIGH"),
+        _ => Err("this Gemini model does not accept that thinking level; choose one it offers"),
     }
 }
 

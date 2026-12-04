@@ -385,6 +385,16 @@ impl Pane {
         if endpoint.is_empty() {
             return Err("Enter the API base URL.".into());
         }
+        let protocol = match self.protocol.trim() {
+            "" if self.custom() => Optional::absent(),
+            "chat" if self.custom() => Optional::present(CustomProtocolDto::Chat),
+            "responses" if self.custom() => Optional::present(CustomProtocolDto::Responses),
+            "anthropic" if self.custom() => Optional::present(CustomProtocolDto::Anthropic),
+            _ if self.custom() => {
+                return Err("Enter the protocol as chat, responses or anthropic.".into())
+            }
+            _ => Optional::absent(),
+        };
         Ok(CustomProviderRequestDto {
             endpoint: dto_string(endpoint)?,
             model: if model.is_empty() {
@@ -393,6 +403,7 @@ impl Pane {
                 Optional::present(dto_string(model)?)
             },
             context_window,
+            protocol,
         })
     }
 }
@@ -402,7 +413,9 @@ fn dto_string(value: &str) -> Result<grapt_api::u3a::DtoString, String> {
 }
 
 fn cycle_key_field(pane: &mut Pane, key: KeyEvent) {
-    let count = if pane.endpoint_inputs()
+    let count = if pane.custom() {
+        6
+    } else if pane.endpoint_inputs()
         || pane.bedrock()
         || pane.databricks()
         || pane.azure()
