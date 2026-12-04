@@ -323,6 +323,23 @@ impl KeyProvider {
             || endpoint_provider(self.id).is_some_and(|row| row.permits_empty_local_key)
     }
 
+    /// A custom endpoint on the wire its user chose: Chat Completions,
+    /// Responses, or Messages keyed by `x-api-key`. Other providers keep the
+    /// wire their catalogue row names.
+    pub fn with_custom_wire(mut self, family: Family) -> Result<Self, String> {
+        if self.id != "custom" {
+            return Err("only a custom endpoint chooses its protocol".into());
+        }
+        if !matches!(
+            family,
+            Family::OpenaiCompatible | Family::OpenaiResponses | Family::AnthropicMessages
+        ) {
+            return Err("a custom endpoint speaks chat, responses or anthropic".into());
+        }
+        self.family = family;
+        Ok(self)
+    }
+
     pub fn for_model(mut self, model: &str) -> Self {
         if self.messages_model(model) {
             self.family = Family::AnthropicMessages;

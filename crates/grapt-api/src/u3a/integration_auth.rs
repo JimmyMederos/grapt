@@ -224,6 +224,23 @@ pub struct CustomProviderRequestDto {
         skip_serializing_if = "grapt_schema::Optional::is_absent"
     )]
     pub context_window: grapt_schema::Optional<u32>,
+    /// Absent: the endpoint speaks Chat Completions.
+    #[serde(
+        default = "grapt_schema::Optional::absent",
+        skip_serializing_if = "grapt_schema::Optional::is_absent"
+    )]
+    pub protocol: grapt_schema::Optional<CustomProtocolDto>,
+}
+/// The wire a custom endpoint speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CustomProtocolDto {
+    /// OpenAI Chat Completions.
+    Chat,
+    /// OpenAI Responses.
+    Responses,
+    /// Anthropic Messages, keyed by `x-api-key`.
+    Anthropic,
 }
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -4,32 +4,157 @@
 use grapt_types::ModelVariantId;
 use serde_json::Value;
 
+/// The variants a model offers, most authoritative first: the account's own
+/// discovery levels, Claude's discovered capability shape, the catalog's
+/// declared effort levels, then the documented fallback lists below. Catalog
+/// levels are kept only where this provider's wire can send them.
 pub(super) fn offered(
     provider: &str,
     id: &str,
     row: &Value,
+    catalog: Option<&Value>,
 ) -> Result<Vec<ModelVariantId>, String> {
+    let names = if let Some(levels) = row.get("supported_reasoning_levels") {
+        discovered_levels(levels)?
+    } else if let Some(names) = claude_capabilities(provider, row)? {
+        names
+    } else if let Some(names) = catalog_levels(provider, id, catalog)? {
+        names
+    } else {
+        fallback(provider, id).to_vec()
+    };
+    let mut variants = Vec::new();
+    for name in names {
+        let variant = ModelVariantId::new(name).ok_or("reasoning effort identity is invalid")?;
+        if variants.contains(&variant) {
+            return Err("model reasoning level is repeated".into());
+        }
+        variants.push(variant);
+    }
+    Ok(variants)
+}
+
+fn discovered_levels(levels: &Value) -> Result<Vec<&str>, String> {
+    let levels = levels
+        .as_array()
+        .ok_or("model reasoning levels are not an array")?;
+    if levels.len() > super::MAX_VARIANTS {
+        return Err("model reasoning levels exceed their bound".into());
+    }
+    levels
+        .iter()
+        .map(|level| {
+            level
+                .get("effort")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "reasoning level has no effort".to_owned())
+        })
+        .collect()
+}
+
+/// Claude's discovered effort capability, when the listing states one.
+fn claude_capabilities<'a>(provider: &str, row: &'a Value) -> Result<Option<Vec<&'a str>>, String> {
+    if provider != "anthropic" {
+        return Ok(None);
+    }
+    let Some(effort) = row
+        .pointer("/capabilities/effort")
+        .filter(|value| !value.is_null())
+    else {
+        return Ok(None);
+    };
     let mut names = Vec::new();
-    if let Some(levels) = row.get("supported_reasoning_levels") {
-        let levels = levels
-            .as_array()
-            .ok_or("model reasoning levels are not an array")?;
-        if levels.len() > super::MAX_VARIANTS {
-            return Err("model reasoning levels exceed their bound".into());
+    if !effort
+        .get("supported")
+        .and_then(Value::as_bool)
+        .ok_or("invalid effort support")?
+    {
+        return Ok(Some(names));
+    }
+    for name in ["low", "medium", "high", "xhigh", "max"] {
+        if name == "xhigh" && effort.get(name).is_none_or(Value::is_null) {
+            continue;
         }
-        for level in levels {
-            names.push(
-                level
-                    .get("effort")
-                    .and_then(Value::as_str)
-                    .ok_or("reasoning level has no effort")?,
-            );
+        if effort
+            .get(name)
+            .and_then(|level| level.get("supported"))
+            .and_then(Value::as_bool)
+            .ok_or("invalid effort level support")?
+        {
+            names.push(name);
         }
-    } else if provider == "openai" {
+    }
+    if names.is_empty() {
+        return Err("effort support has no offered levels".into());
+    }
+    Ok(Some(names))
+}
+
+/// The effort levels the catalog declares for this model, kept in catalog
+/// order where this provider's wire can send them. `None` when the catalog
+/// declares no effort levels this wire can use.
+fn catalog_levels<'a>(
+    provider: &str,
+    id: &str,
+    catalog: Option<&'a Value>,
+) -> Result<Option<Vec<&'a str>>, String> {
+    let Some(options) = catalog
+        .and_then(|record| record.get("reasoning_options"))
+        .filter(|value| !value.is_null())
+    else {
+        return Ok(None);
+    };
+    let options = options
+        .as_array()
+        .ok_or("catalog reasoning options are not an array")?;
+    let mut names = Vec::new();
+    for option in options {
+        if option.get("type").and_then(Value::as_str) != Some("effort") {
+            continue;
+        }
+        let values = option
+            .get("values")
+            .and_then(Value::as_array)
+            .ok_or("catalog effort option has no values")?;
+        if values.len() > super::MAX_VARIANTS {
+            return Err("catalog effort levels exceed their bound".into());
+        }
+        for value in values {
+            let name = value
+                .as_str()
+                .ok_or("catalog effort level is not a string")?;
+            if sendable(provider, id, name) && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    Ok((!names.is_empty()).then_some(names))
+}
+
+/// Whether this provider's request can carry `effort` for this model. `none`
+/// and `default` are not selectable levels: leaving the variant unset already
+/// keeps the provider's default.
+fn sendable(provider: &str, id: &str, effort: &str) -> bool {
+    match provider {
+        "openai" => matches!(
+            effort,
+            "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+        ),
+        "anthropic" => matches!(effort, "low" | "medium" | "high" | "xhigh" | "max"),
+        "google" | "google-vertex" if id.starts_with("gemini-") => {
+            matches!(effort, "minimal" | "low" | "medium" | "high" | "xhigh")
+        }
+        _ => false,
+    }
+}
+
+/// Documented levels for models whose catalog row states none.
+fn fallback(provider: &str, id: &str) -> &'static [&'static str] {
+    match provider {
         // Apache-2.0, Copyright OpenAI.
         // Only exact API-supported aliases; Ultra is a UI delegation mode,
         // not a wire effort. Unknown models keep their provider defaults.
-        names.extend(match id {
+        "openai" => match id {
             "gpt-6.2-sol"
             | "gpt-6.2-astra"
             | "gpt-6-astra"
@@ -41,69 +166,28 @@ pub(super) fn offered(
             | "gpt-5.6-luna"
             | "gpt-daybreak-blue-latest"
             | "gpt-daybreak-red-latest"
-            | "codex-auto-review" => &["low", "medium", "high", "xhigh", "max"][..],
-            "gpt-5.5" => &["low", "medium", "high", "xhigh"][..],
+            | "codex-auto-review" => &["low", "medium", "high", "xhigh", "max"],
+            "gpt-5.5" => &["low", "medium", "high", "xhigh"],
             _ => &[],
-        });
-    } else if provider == "anthropic" {
-        if let Some(effort) = row
-            .pointer("/capabilities/effort")
-            .filter(|value| !value.is_null())
-        {
-            if effort
-                .get("supported")
-                .and_then(Value::as_bool)
-                .ok_or("invalid effort support")?
-            {
-                for name in ["low", "medium", "high", "xhigh", "max"] {
-                    if name == "xhigh" && effort.get(name).is_none_or(Value::is_null) {
-                        continue;
-                    }
-                    if effort
-                        .get(name)
-                        .and_then(|level| level.get("supported"))
-                        .and_then(Value::as_bool)
-                        .ok_or("invalid effort level support")?
-                    {
-                        names.push(name);
-                    }
-                }
-                if names.is_empty() {
-                    return Err("effort support has no offered levels".into());
-                }
+        },
+        "anthropic" => match id {
+            "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5" | "claude-fable-5-2"
+            | "claude-fable-5-1" | "claude-mythos-5-1" | "claude-fable-5" | "claude-mythos-5"
+            | "claude-opus-5" | "claude-sonnet-5" | "claude-opus-4-8" | "claude-opus-4-7" => {
+                &["low", "medium", "high", "xhigh", "max"]
             }
-        } else {
-            names.extend(match id {
-                "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5"
-                | "claude-fable-5-2" | "claude-fable-5-1" | "claude-mythos-5-1"
-                | "claude-fable-5" | "claude-mythos-5" | "claude-opus-5" | "claude-sonnet-5"
-                | "claude-opus-4-8" | "claude-opus-4-7" => {
-                    &["low", "medium", "high", "xhigh", "max"][..]
-                }
-                "claude-opus-4-6" | "claude-sonnet-4-6" => &["low", "medium", "high", "max"][..],
-                "claude-opus-4-5" => &["low", "medium", "high"][..],
-                _ => &[],
-            });
-        }
-    } else if provider == "google" {
-        // Gemini's thinking levels; the catalog's further levels have no
-        // confirmed wire value yet, so they are not offered.
-        names.extend(match id {
-            "gemini-4-neon" | "gemini-4-argon" | "gemini-4-carbon" | "gemini-4-hydrogen" => {
-                &["low", "medium", "high"][..]
-            }
+            "claude-opus-4-6" | "claude-sonnet-4-6" => &["low", "medium", "high", "max"],
+            "claude-opus-4-5" => &["low", "medium", "high"],
             _ => &[],
-        });
+        },
+        // Gemini 4 thinking levels as Google documents them per model.
+        "google" | "google-vertex" => match id {
+            "gemini-4-neon" | "gemini-4-hydrogen" => &["low", "medium", "high", "xhigh"],
+            "gemini-4-argon" | "gemini-4-carbon" => &["low", "medium", "high"],
+            _ => &[],
+        },
+        _ => &[],
     }
-    let mut variants = Vec::new();
-    for name in names {
-        let variant = ModelVariantId::new(name).ok_or("reasoning effort identity is invalid")?;
-        if variants.contains(&variant) {
-            return Err("model reasoning level is repeated".into());
-        }
-        variants.push(variant);
-    }
-    Ok(variants)
 }
 
 pub(super) fn default_variant(
@@ -164,7 +248,7 @@ mod tests {
             ("claude-opus-4-6", Some("high")),
             ("unknown", None),
         ] {
-            let variants = offered("anthropic", id, &Value::Null)?;
+            let variants = offered("anthropic", id, &Value::Null, None)?;
             assert_eq!(
                 default_for("anthropic", id, &Value::Null, &variants)?
                     .as_ref()
@@ -172,7 +256,7 @@ mod tests {
                 expected
             );
         }
-        let variants = offered("anthropic", "claude-opus-5-5", &Value::Null)?;
+        let variants = offered("anthropic", "claude-opus-5-5", &Value::Null, None)?;
         assert_eq!(
             default_for(
                 "anthropic",
@@ -210,25 +294,31 @@ mod tests {
     #[test]
     fn effort_capabilities_override_aliases_and_refuse_malformed_levels() -> Result<(), String> {
         assert_eq!(
-            offered("anthropic", "claude-opus-5-5", &Value::Null)?.len(),
+            offered("anthropic", "claude-opus-5-5", &Value::Null, None)?.len(),
             5
         );
-        assert!(offered("anthropic", "unknown", &Value::Null)?.is_empty());
-        assert_eq!(offered("openai", "gpt-6.1-sol", &Value::Null)?.len(), 5);
-        assert!(offered("openai", "gpt-6.1-sol-custom", &Value::Null)?.is_empty());
-        assert_eq!(offered("openai", "gpt-6.2-sol", &Value::Null)?.len(), 5);
+        assert!(offered("anthropic", "unknown", &Value::Null, None)?.is_empty());
         assert_eq!(
-            offered("anthropic", "claude-fable-5-2", &Value::Null)?.len(),
+            offered("openai", "gpt-6.1-sol", &Value::Null, None)?.len(),
+            5
+        );
+        assert!(offered("openai", "gpt-6.1-sol-custom", &Value::Null, None)?.is_empty());
+        assert_eq!(
+            offered("openai", "gpt-6.2-sol", &Value::Null, None)?.len(),
             5
         );
         assert_eq!(
-            offered("google", "gemini-4-neon", &Value::Null)?
+            offered("anthropic", "claude-fable-5-2", &Value::Null, None)?.len(),
+            5
+        );
+        assert_eq!(
+            offered("google", "gemini-4-neon", &Value::Null, None)?
                 .iter()
                 .map(ModelVariantId::as_str)
                 .collect::<Vec<_>>(),
-            ["low", "medium", "high"]
+            ["low", "medium", "high", "xhigh"]
         );
-        assert!(offered("google", "gemini-3.5-flash", &Value::Null)?.is_empty());
+        assert!(offered("google", "gemini-3.5-flash", &Value::Null, None)?.is_empty());
         assert_eq!(
             default_variant(&json!({"default_reasoning_level":"unsupported"}), &[])?,
             None
@@ -237,19 +327,20 @@ mod tests {
         assert!(offered(
             "anthropic",
             "claude-opus-5-5",
-            &json!({"capabilities":{"effort":{"supported":false}}})
+            &json!({"capabilities":{"effort":{"supported":false}}}),
+            None
         )?
         .is_empty());
         let mut row = json!({"capabilities":{"effort":{"supported":true,"low":{"supported":false},"medium":{"supported":false},"high":{"supported":true},"xhigh":{"supported":false},"max":{"supported":false}}}});
         assert_eq!(
-            offered("anthropic", "unknown", &row)?
+            offered("anthropic", "unknown", &row, None)?
                 .iter()
                 .map(ModelVariantId::as_str)
                 .collect::<Vec<_>>(),
             ["high"]
         );
         row["capabilities"]["effort"]["high"]["supported"] = json!("yes");
-        assert!(offered("anthropic", "claude-opus-5-5", &row).is_err());
+        assert!(offered("anthropic", "claude-opus-5-5", &row, None).is_err());
         Ok(())
     }
     #[test]
@@ -262,7 +353,7 @@ mod tests {
                 row["capabilities"]["effort"]["xhigh"] = value;
             }
             assert_eq!(
-                offered("anthropic", "unknown", &row)?
+                offered("anthropic", "unknown", &row, None)?
                     .iter()
                     .map(ModelVariantId::as_str)
                     .collect::<Vec<_>>(),
@@ -276,7 +367,7 @@ mod tests {
             json!(false),
         ] {
             row["capabilities"]["effort"]["xhigh"] = value;
-            assert!(offered("anthropic", "unknown", &row).is_err());
+            assert!(offered("anthropic", "unknown", &row, None).is_err());
         }
         Ok(())
     }
@@ -313,9 +404,53 @@ mod tests {
             assert!(offered(
                 "openai",
                 "any",
-                &json!({"supported_reasoning_levels":levels})
+                &json!({"supported_reasoning_levels":levels}),
+                None
             )
             .is_err());
         }
+    }
+
+    #[test]
+    fn catalog_levels_offer_what_the_wire_sends_and_yield_to_discovery() -> Result<(), String> {
+        let names = |provider, id, row: &Value, catalog: &Value| -> Result<Vec<String>, String> {
+            Ok(offered(provider, id, row, Some(catalog))?
+                .iter()
+                .map(|variant| variant.as_str().to_owned())
+                .collect())
+        };
+        let effort =
+            |values: &[&str]| json!({"reasoning_options":[{"type":"effort","values":values}]});
+        let declared = effort(&["minimal", "low", "high", "xhigh", "max", "default"]);
+        assert_eq!(
+            names("google", "gemini-5-future", &Value::Null, &declared)?,
+            ["minimal", "low", "high", "xhigh"]
+        );
+        assert_eq!(
+            names(
+                "openai",
+                "o9",
+                &Value::Null,
+                &effort(&["none", "low", "high"])
+            )?,
+            ["low", "high"]
+        );
+        assert_eq!(
+            names("anthropic", "claude-future", &Value::Null, &declared)?,
+            ["low", "high", "xhigh", "max"]
+        );
+        let discovered = json!({"supported_reasoning_levels":[{"effort":"medium"}]});
+        assert_eq!(names("openai", "o9", &discovered, &declared)?, ["medium"]);
+        assert!(names("groq", "any", &Value::Null, &declared)?.is_empty());
+        let budget = json!({"reasoning_options":[{"type":"budget_tokens"}]});
+        assert_eq!(names("openai", "gpt-5.5", &Value::Null, &budget)?.len(), 4);
+        assert!(offered(
+            "openai",
+            "o9",
+            &Value::Null,
+            Some(&json!({"reasoning_options":"effort"}))
+        )
+        .is_err());
+        Ok(())
     }
 }

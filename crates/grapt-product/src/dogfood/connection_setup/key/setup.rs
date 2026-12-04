@@ -8,6 +8,9 @@ pub(super) struct ModelSetup {
     /// Present only with a model: the user's own window for it.
     pub(super) context_window: Option<u32>,
     pub(super) permits_empty_key: bool,
+    /// A custom endpoint's chosen wire; absent keeps Chat Completions, or the
+    /// wire of the connection being reconnected.
+    pub(super) protocol: Option<grapt_connections::store::Family>,
 }
 
 impl ModelSetup {
@@ -21,12 +24,19 @@ impl ModelSetup {
                 if id == "custom"
                     || grapt_connections::catalog::endpoint_provider(id).is_some() =>
             {
+                let protocol = custom.protocol.into_present().map(wire);
+                if protocol.is_some() && id != "custom" {
+                    return Err(invalid(
+                        "a protocol choice belongs to a custom endpoint; this provider's wire is fixed",
+                    ));
+                }
                 Self {
                     permits_empty_key: provider.permits_empty_local_key()
                         && custom.endpoint.as_str().starts_with("http://"),
                     endpoint: grapt_login::vault::localhost_as_loopback(custom.endpoint.as_str()),
                     model: custom.model.into_present(),
                     context_window: custom.context_window.into_present(),
+                    protocol,
                 }
             }
             ("databricks", None, Some(databricks)) => Self {
@@ -34,6 +44,7 @@ impl ModelSetup {
                 model: Some(databricks.model),
                 context_window: Some(databricks.context_window),
                 permits_empty_key: false,
+                protocol: None,
             },
             (id, _, _)
                 if id == "custom"
@@ -124,6 +135,7 @@ impl ModelSetup {
             )),
             error => super::verification_failed(id, error),
         };
+        let provider = self.chosen_wire(provider, wire)?;
         if let (Some(model), Some(window)) = (&self.model, self.context_window) {
             let provider = provider.for_model(model.as_str());
             let listing = serde_json::to_vec(&serde_json::json!({"data":[{
@@ -143,10 +155,9 @@ impl ModelSetup {
             let listing = grapt_login::key::enrich_listing(&verified, model.as_str()).await;
             return Ok((verified.with_listing(listing), provider));
         }
-        let verified =
-            grapt_login::key::verify(base, grapt_login::key::KeyPlacement::Bearer, secret)
-                .await
-                .map_err(failed)?;
+        let verified = grapt_login::key::verify(base, provider.placement(), secret)
+            .await
+            .map_err(failed)?;
         // A named model is the one candidate. Otherwise the listing names the
         // candidates it says can call tools and return text, on the wire of
         // the connection being reconnected if there is one; a candidate that
@@ -193,6 +204,53 @@ impl ModelSetup {
     }
 }
 
+impl ModelSetup {
+    /// The wire this check uses. A custom endpoint takes the chosen protocol,
+    /// or keeps the wire of the connection being reconnected; a choice that
+    /// differs from that stored wire is refused rather than silently swapped.
+    fn chosen_wire(
+        &self,
+        provider: KeyProvider,
+        stored: Option<grapt_connections::store::Family>,
+    ) -> Result<KeyProvider, InvalidRequestErrorDto> {
+        if provider.id() != "custom" {
+            return Ok(provider);
+        }
+        let family = match (self.protocol, stored) {
+            (Some(chosen), Some(stored)) if chosen != stored => {
+                return Err(invalid(format!(
+                    "this connection speaks the {} protocol; reconnect it without a protocol \
+                     choice, or connect the {} endpoint under a new connection ID",
+                    spelled_protocol(stored),
+                    spelled_protocol(chosen)
+                )))
+            }
+            (Some(family), _) | (None, Some(family)) => family,
+            (None, None) => return Ok(provider),
+        };
+        provider.with_custom_wire(family).map_err(invalid)
+    }
+}
+
+fn wire(protocol: grapt_api::u3a::CustomProtocolDto) -> grapt_connections::store::Family {
+    use grapt_api::u3a::CustomProtocolDto;
+    use grapt_connections::store::Family;
+    match protocol {
+        CustomProtocolDto::Chat => Family::OpenaiCompatible,
+        CustomProtocolDto::Responses => Family::OpenaiResponses,
+        CustomProtocolDto::Anthropic => Family::AnthropicMessages,
+    }
+}
+
+fn spelled_protocol(family: grapt_connections::store::Family) -> &'static str {
+    use grapt_connections::store::Family;
+    match family {
+        Family::OpenaiResponses => "responses",
+        Family::AnthropicMessages => "anthropic",
+        _ => "chat",
+    }
+}
+
 /// Whether a listed row may be tried: it says it can call tools and return
 /// text, and it runs on `wire` when the connection already has one.
 pub(super) fn candidate(
@@ -208,7 +266,14 @@ pub(super) fn candidate(
 
 /// The completion check's wire for this provider and model.
 fn protocol(provider: KeyProvider) -> grapt_login::key::KeyProtocol {
-    if provider.family() == grapt_connections::store::Family::AnthropicMessages {
+    use grapt_connections::store::Family;
+    if provider.family() == Family::OpenaiResponses {
+        grapt_login::key::KeyProtocol::Responses
+    } else if provider.family() == Family::AnthropicMessages
+        && provider.placement() == grapt_login::key::KeyPlacement::Anthropic
+    {
+        grapt_login::key::KeyProtocol::Messages
+    } else if provider.family() == Family::AnthropicMessages {
         grapt_login::key::KeyProtocol::BearerMessages
     } else if grapt_connections::catalog::endpoint_provider(provider.id())
         .is_some_and(|row| row.completion_tokens)

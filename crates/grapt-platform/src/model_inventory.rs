@@ -16,13 +16,35 @@ mod compose;
 mod reasoning;
 
 /// The reasoning variants a listing row offers for one model of a catalog
-/// provider: what a run of that model may select.
+/// provider, given that model's catalog record: what a run of that model may
+/// select.
 pub fn offered_variants(
     provider: &str,
     model: &str,
     row: &Value,
+    catalog: Option<&Value>,
 ) -> Result<Vec<grapt_types::ModelVariantId>, String> {
-    reasoning::offered(provider, model, row)
+    reasoning::offered(provider, model, row, catalog)
+}
+
+/// One model's record in a profile's `model-catalog.json`, read as the
+/// provider-listing inventory reads it: an absent catalog has no records.
+pub fn catalog_model(root: &Path, provider: &str, model: &str) -> Result<Option<Value>, String> {
+    match std::fs::symlink_metadata(root.join("model-catalog.json")) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err("model-catalog.json is not a regular file".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("model-catalog.json is unreadable: {error}")),
+    }
+    let mut catalog = read(root, "model-catalog.json")?;
+    Ok(catalog
+        .pointer_mut(&format!(
+            "/{}/models/{}",
+            provider.replace('~', "~0").replace('/', "~1"),
+            model.replace('~', "~0").replace('/', "~1")
+        ))
+        .map(Value::take)
+        .filter(|record| record.get("id").and_then(Value::as_str) == Some(model)))
 }
 mod thinking;
 pub use thinking::AnthropicThinkingMode;

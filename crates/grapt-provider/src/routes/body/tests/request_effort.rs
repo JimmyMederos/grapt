@@ -195,9 +195,23 @@ fn gemini_thinking_keeps_the_output_bound_and_refuses_unmapped_levels() -> Resul
         body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
         "LOW"
     );
-    for unmapped in ["xhigh", "max", "minimal"] {
-        request.model = model_variant("google", "gemini-4-neon", Some(variant(unmapped)?));
-        assert!(crate::gemini::body(&request).is_err());
+    assert_eq!(
+        body["generationConfig"]["thinkingConfig"]["includeThoughts"],
+        true
+    );
+    request.model = model_variant("google", "gemini-4-neon", Some(variant("xhigh")?));
+    assert_eq!(
+        crate::gemini::body(&request)?["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+        "XHIGH"
+    );
+    for (model, unmapped) in [
+        ("gemini-4-neon", "max"),
+        ("gemini-4-neon", "minimal"),
+        ("gemini-4-carbon", "xhigh"),
+        ("gemini-3.5-flash", "xhigh"),
+    ] {
+        request.model = model_variant("google", model, Some(variant(unmapped)?));
+        assert!(crate::gemini::body(&request).is_err(), "{model} {unmapped}");
     }
     request.model = model_variant("google", "gemini-4-neon", None);
     assert!(crate::gemini::body(&request)?["generationConfig"]

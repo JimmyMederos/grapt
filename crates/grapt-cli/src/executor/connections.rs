@@ -327,6 +327,9 @@ fn custom_request(
             context_window: setup
                 .context_window
                 .map_or_else(Optional::absent, Optional::present),
+            protocol: setup
+                .protocol
+                .map_or_else(Optional::absent, Optional::present),
         }),
         None => Optional::absent(),
     })
