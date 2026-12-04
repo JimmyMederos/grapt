@@ -102,8 +102,7 @@ workspace and instructions before starting its resident client.
 Scrub `STATEENGINE_*`, `SECODE_STATEENGINE_*` and `SECODE_SESSION_ID` from the
 service child environment. Direct server startup refuses inherited launcher
 identity. Explicitly provision each Session's own capability rather than inheriting
-the launcher's. External mode does not start the legacy native-mail consumer or
-an embedded StateEngine owner; configured MCP transports remain configured by the
+the launcher's. External mode does not start an embedded StateEngine owner; configured MCP transports remain configured by the
 profile, so declare the standalone runtime's intended transport explicitly.
 
 `status` authenticates readiness, health and registration together. Record

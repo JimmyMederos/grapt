@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Run provision/resume/mail acceptance against real CLI and testkit product binaries.
+"""Run provision/resume acceptance against real CLI and testkit product binaries.
 
-Uses only loopback model/MCP/mail fixtures and exclusively created profiles.
+Uses only loopback model/MCP fixtures and exclusively created profiles.
 Never point this driver at a live profile or a release installation.
 """
 import argparse
@@ -16,7 +16,7 @@ import time
 import urllib.error
 import urllib.request
 
-from acceptance_peer import AGENT, CAPABILITY, PRIVATE_CURSOR, PROJECT, Mail, Model, Server, load
+from acceptance_peer import AGENT, CAPABILITY, PRIVATE_CURSOR, PROJECT, Model, Server, load
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 service_helper = load("seat_acceptance_service", SCRIPTS / "native-tui/service.py")
@@ -72,7 +72,6 @@ class Journey:
                 "family": "openai-responses", "route": "route-native", "account": "native-fixture",
                 "credential_version": "fixture-v1", "policy_version": "fixture-v1", "variants": []},
             "catalog": {"source": "models.dev-chatgpt"}, "compaction": {"server_side": False},
-            "stateengine": {"native_mail_endpoint": "http://127.0.0.1:4877"},
             "permission": {"stateengine_*": "allow"},
             "mcp": {"stateengine": {"type": "local", "codemode": False, "command": [
                 sys.executable, str(SCRIPTS / "stateengine-native/fixture_server.py"),
@@ -180,8 +179,8 @@ class Journey:
 
 
 def packet_case(args, mode):
-    model, mail = Model(), Mail()
-    with Server(0, model.dispatch) as provider, Server(4877, mail.dispatch, with_connection=True) as peer:
+    model = Model()
+    with Server(0, model.dispatch) as provider:
         journey = Journey(args, mode, provider.endpoint)
         try:
             journey.start(0)
@@ -220,65 +219,14 @@ def packet_case(args, mode):
                 require(all("SEAT_PACKET_TASK" in json.dumps(body) for body in model.bodies),
                         "verified packet did not reach every model request")
             journey.stop()
-            require(not provider.errors and not peer.errors, "fixture peer failed")
+            require(not provider.errors, "fixture peer failed")
             result = {"case": mode, "passed": True, "model_requests": model.count(),
                       "billable_requests": 0, "product_drained": True}
             write(journey.root / "result.json", result)
             return result
         finally:
             journey.cleanup()
-            write(journey.root / "peers.json", {"mail_operations": mail.operations,
-                "mail_errors": peer.errors, "model_errors": provider.errors})
-            write(journey.root / "model-requests.json", model.bodies)
-
-
-def mail_case(args, startup=False):
-    model, mail = Model(), Mail()
-    with Server(0, model.dispatch) as provider, Server(4877, mail.dispatch, with_connection=True) as peer:
-        journey = Journey(args, "mail-startup" if startup else "mail", provider.endpoint)
-        try:
-            journey.start(0)
-            require(journey.provision().returncode == 0, "mail Session provision failed")
-            if not startup:
-                require(journey.run("initial").returncode == 0, "initial headless run failed")
-            initial = 0 if startup else 1
-            require(model.count() == initial, "unexpected initial model request count")
-            wait(lambda: mail.count("next_change"), "idle native mail subscription")
-            mail.signal()
-            wait(lambda: "ROW_A_MAIL_DONE" in json.dumps(journey.history()), "automatic mail read/reply")
-            require(model.count() == initial + 3, "mail did not perform read, reply and final response exactly once")
-            calls = (journey.root / "mcp-calls.txt").read_text().splitlines()
-            require(calls.count("stateengine_msg_read") == calls.count("stateengine_msg_send") == 1,
-                    "full mail read/reply did not execute exactly once")
-            serialized = json.dumps(model.bodies)
-            require("quiet_fixture" not in serialized, "quiet mail reached model input")
-            require("FULL_BODY_END" in serialized and "msg_native_reply" in serialized,
-                    "full mail body or reply receipt did not reach the model")
-            require(all("SEAT_PACKET_TASK" in json.dumps(body) for body in model.bodies),
-                    "automatic wake lost verified packet context")
-            fetched, polled = mail.count("fetch_snapshot_page"), mail.count("next_change")
-            mail.signal()
-            wait(lambda: mail.count("fetch_snapshot_page") > fetched and mail.count("next_change") > polled,
-                 "source rescan after repeated advisory")
-            require(model.count() == initial + 3, "repeated advisory duplicated provider execution")
-            write(journey.root / "history.json", journey.history())
-            journey.stop()
-            require(model.count() == initial + 3, "joined drain revealed duplicate provider execution")
-            final_calls = (journey.root / "mcp-calls.txt").read_text().splitlines()
-            require(final_calls.count("stateengine_msg_read") == final_calls.count("stateengine_msg_send") == 1,
-                    "joined drain revealed duplicate mail read/reply")
-            require(mail.count("close") == 1, "native mail subscription did not close once")
-            require(sorted(mail.acks) == ["msg_native_long", "quiet_fixture"], "delivery ACKs differ from admitted rows")
-            require(not provider.errors and not peer.errors, "fixture peer failed")
-            result = {"case": journey.mode, "passed": True, "model_requests": model.count(),
-                "idle_wake": True, "full_read_and_reply": True, "duplicate_advisory_suppressed": True,
-                "mail_closed": True, "billable_requests": 0, "product_drained": True}
-            write(journey.root / "result.json", result)
-            return result
-        finally:
-            journey.cleanup()
-            write(journey.root / "peers.json", {"mail_operations": mail.operations,
-                "mail_errors": peer.errors, "model_errors": provider.errors})
+            write(journey.root / "peers.json", {"model_errors": provider.errors})
             write(journey.root / "model-requests.json", model.bodies)
 
 
@@ -287,7 +235,7 @@ def main():
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--product", type=Path, required=True)
     parser.add_argument("--scratch", type=Path, required=True)
-    cases = ["ready", "corrupt", "missing", "bad-ack", "mail", "mail-startup"]
+    cases = ["ready", "corrupt", "missing", "bad-ack"]
     parser.add_argument("--case", choices=["all", *cases], default="all")
     args = parser.parse_args()
     args.cli, args.product = args.cli.resolve(strict=True), args.product.resolve(strict=True)
@@ -302,7 +250,7 @@ def main():
     results = []
     try:
         for case in (cases if args.case == "all" else [args.case]):
-            result = mail_case(args, case == "mail-startup") if case.startswith("mail") else packet_case(args, case)
+            result = packet_case(args, case)
             results.append(result)
             print(json.dumps(result), flush=True)
     finally:

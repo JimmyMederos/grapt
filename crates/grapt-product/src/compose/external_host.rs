@@ -78,8 +78,7 @@ pub(crate) fn run(
     service_root: &Path,
 ) -> Result<crate::receipt::LaunchReceipt, super::ProductRefusal> {
     // The existing service composition has no embedded StateEngine owner.
-    // External mode also disables its legacy native-mail consumer. Configured
-    // MCP transports still belong to the caller's standalone runtime.
+    // Configured MCP transports still belong to the caller's standalone runtime.
     super::run_lifetime(
         service_root,
         super::Lifetime::Service,

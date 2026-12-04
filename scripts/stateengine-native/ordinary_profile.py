@@ -40,7 +40,6 @@ class OrdinaryProfile(Journey):
                 "route": "route-native", "account": "native-fixture", "credential_version": "fixture-v1",
                 "policy_version": "fixture-v1", "variants": []},
             "catalog": {"source": "models.dev-openai"}, "compaction": {"server_side": False},
-            "stateengine": {"native_mail_endpoint": "http://127.0.0.1:4877"},
             "permission": {"shell": "allow", "edit": "allow", "patch": "allow", "read": "allow", "stateengine_*": "allow", "elicitor_*": "allow"},
             "mcp": {**(mcp_servers or {}), "stateengine": {"type": "local", "codemode": False, "command": [
                 sys.executable, str(Path(__file__).with_name("fixture_server.py")),

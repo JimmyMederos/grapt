@@ -5,7 +5,7 @@ import shutil
 
 from launch_proxy import Proxy
 
-FAULTS = ('none', 'config-trust', 'mail-endpoint-missing', 'job-project-missing')
+FAULTS = ('none', 'config-trust', 'job-project-missing')
 
 
 class LaunchProxy(Proxy):
@@ -19,18 +19,12 @@ class LaunchProxy(Proxy):
 
     def faults(self, method, path):
         # This hook runs under the proxy's request lock, before Product sees
-        # identity/capability writes or can open its native subscription.
+        # identity/capability writes.
         if method == 'POST' and path.split('?', 1)[0] == '/api/session' and not self.applied:
             if self.generated.stat().st_size > 2 * 1024 * 1024:
                 raise ValueError('generated config exceeded 2 MiB')
             if self.fault == 'config-trust':
                 shutil.copyfile(self.generated, self.selected)
-            elif self.fault == 'mail-endpoint-missing':
-                value = json.loads(self.generated.read_text(encoding='utf-8'))
-                if 'native_mail_endpoint' not in value.get('stateengine', {}):
-                    raise ValueError('positive producer config lacks its native mail endpoint')
-                del value['stateengine']['native_mail_endpoint']
-                self.generated.write_text(json.dumps(value, indent=2) + '\n', encoding='utf-8')
             self.control.journal.record('launch_config_observed_before_provision', fault=self.fault,
                                         generated=str(self.generated), selected=str(self.selected))
             self.applied = True
@@ -64,8 +58,8 @@ def job_command(control, python, job, fault):
 def report_control(root, fault, journal, checks):
     if fault == 'none':
         return
-    target = 'generated_mcp_config_trusted' if fault == 'config-trust' else (
-        'native_mail_subscribed' if fault == 'mail-endpoint-missing' else 'background_job_wakes_idle_seat')
+    target = ('generated_mcp_config_trusted' if fault == 'config-trust'
+              else 'background_job_wakes_idle_seat')
     passed, line = checks.get(target, (False, None))
     if line is None:
         lines = [index for index, (row, _) in enumerate(journal.rows, 1) if row.get('event') == target]
@@ -73,8 +67,6 @@ def report_control(root, fault, journal, checks):
     evidence = journal.rows[line - 1][0] if line else {}
     if fault == 'config-trust':
         reason = any(state.get('status') == 'blocked' for state in evidence.get('statuses', []))
-    elif fault == 'mail-endpoint-missing':
-        reason = 'endpoint' in evidence.get('exact_line', '').lower()
     else:
         reason = any(row.get('event') == 'job_started_by_seat'
                      and row.get('notice', {}).get('state') == 'off'

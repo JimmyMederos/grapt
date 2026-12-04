@@ -24,7 +24,6 @@ from real_seat_model import SeatModel
 from real_seat_inputs import verify_fixture
 from real_seat_faults import FAULTS, LaunchProxy, job_command, report_control, selected_config
 from real_seat_report import Journal
-from real_seat_stability import observe_stability
 
 
 def prepare_profile(control, product, endpoint):
@@ -110,22 +109,6 @@ def observe_mcp(endpoint, workspace, journal, checks):
         passed, details = False, dict(error=type(error).__name__, reason=str(error)[:1024])
     line = journal.record('generated_mcp_config_trusted', passed=passed, **details)
     checks['generated_mcp_config_trusted'] = passed, line
-
-
-def observe_subscription(root, session, journal, checks):
-    path = root / 'product.stderr'
-    if not path.is_file() or path.stat().st_size > 2 * 1024 * 1024:
-        return
-    for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
-        if line == 'native mail subscription opened session=' + session:
-            observed = journal.record('native_mail_subscribed', passed=True, source=path.name,
-                                      source_line=number, exact_line=line)
-            checks['native_mail_subscribed'] = True, observed
-            return
-        if 'native mail unavailable session=' + session in line:
-            observed = journal.record('native_mail_subscribed', passed=False, source=path.name,
-                                      source_line=number, exact_line=line)
-            checks['native_mail_subscribed'] = False, observed
 
 
 def matching_readiness(profile, child):
@@ -247,8 +230,6 @@ def run(args):
                     journal.record('job_wake_absence_observed', idle_seconds=elapsed)
                 raise
             control.guard()
-            observe_subscription(root, session, journal, checks)
-            observe_stability(control, session, child, journal, checks)
             if provider.errors or proxy.errors:
                 raise RuntimeError('fixture transport refused a request: ' + (provider.errors + proxy.errors)[0])
             completed = True
@@ -262,12 +243,6 @@ def run(args):
             except Exception as error:
                 cleanup_ok = False
                 journal.record('seat_stop_failed', kind=type(error).__name__)
-        if session is not None:
-            try:
-                observe_subscription(root, session, journal, checks)
-            except Exception as error:
-                cleanup_ok = False
-                journal.record('subscription_observer_failed', kind=type(error).__name__)
         if child:
             try:
                 child.stdin.close()

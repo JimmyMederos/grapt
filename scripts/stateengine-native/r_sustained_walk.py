@@ -69,7 +69,7 @@ def run(args):
     result = dict(passed=False, source=args.source, frontend='R', ordinary_binaries=not loopback,
         release_package='not measured', real_seat_day='not measured', paid_calls=0,
         windows='ConPTY' if os.name == 'nt' else 'not measured',
-        native_mail_and_seat_binding='not measured' if getattr(args, 'session_only', False) else 'fixture')
+        seat_binding='not measured' if getattr(args, 'session_only', False) else 'fixture')
     with provider, ExitStack() as faults:
         peer = None if getattr(args, 'session_only', False) else faults.enter_context(
             Server(4877, mail.dispatch, with_connection=True))

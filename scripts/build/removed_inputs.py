@@ -13,6 +13,7 @@ MAX_FILES = 20000
 MAX_BYTES = 4 * 1024 * 1024
 MAX_DATA_BYTES = 16 * 1024 * 1024
 PATH = re.compile(r'(?:bench|crates|docs|fixtures|mutations|remote-compute|scripts)/[A-Za-z0-9_./-]+')
+DRIVE = re.compile(r'(?<![A-Za-z0-9_])[A-Za-z]:/+$')
 QUOTED = re.compile(r'''["']([^"'\n]+)["']''')
 
 
@@ -92,6 +93,9 @@ def references(path, root, candidates):
     for match in matches:
         name = match.group().rstrip('.')
         line = joined[joined.rfind('\n', 0, match.start()) + 1:match.start()].lstrip()
+        # A Windows drive path such as `C:\\fixtures\\` is not this repository's tree.
+        if DRIVE.search(line):
+            continue
         if name.startswith('fixtures/') and not Path(name).suffix and not line.startswith(('#', '//')):
             found.update(root / candidate for candidate in candidates
                          if (root / candidate).is_relative_to(root / name))

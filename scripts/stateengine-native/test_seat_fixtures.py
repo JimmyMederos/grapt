@@ -84,30 +84,22 @@ class ModelTests(unittest.TestCase):
 
 class JoinedTraceTests(unittest.TestCase):
     def trace(self, root):
-        labels = ["SEAT_LAUNCH", "SEAT_LAUNCH", "msg_seat_idle", "msg_seat_idle",
-                  "SEAT_BUSY", "msg_seat_busy", "msg_seat_busy", "summary", "SEAT_COMPACTED"]
-        rows = [{"label": label, "tool_result": index in (1, 3, 6), "mail_read": None,
+        labels = ["SEAT_LAUNCH", "SEAT_LAUNCH", "SEAT_BUSY", "summary", "SEAT_COMPACTED"]
+        rows = [{"label": label, "tool_result": index == 1,
                  "at_ns": stamp, "private_absent": True, "packet": label != "summary",
                  "required_read": label not in ("summary", "SEAT_COMPACTED")}
-                for index, (label, stamp) in enumerate(zip(labels, (1, 2, 3, 5, 6, 10, 12, 13, 15)))]
+                for index, (label, stamp) in enumerate(zip(labels, (1, 2, 6, 13, 15)))]
         names = ["stateengine_resume", "stateengine_msg_list", "stateengine_resume",
-                 "stateengine_msg_read", "stateengine_msg_read", "stateengine_resume"]
+                 "stateengine_resume"]
         events = [{"name": name, "at_ns": stamp, "arguments": {}, "result": {}}
-                  for name, stamp in zip(names, (0, 0, 0, 4, 11, 14))]
-        for index, event, message in ((3, 3, "msg_seat_idle"), (6, 4, "msg_seat_busy")):
-            body = {"msg_id": message, "body": "SEAT_MAIL_" + message.removeprefix("msg_seat_").upper()}
-            rows[index]["mail_read"] = body
-            events[event]["arguments"] = {"msg_id": message}
-            events[event]["result"] = {"message": body, "read_acknowledgement": "recorded"}
+                  for name, stamp in zip(names, (0, 0, 0, 14))]
         self.write_rows(root / "provider-observations.jsonl", rows)
         self.write_rows(root / "provider-attempts.jsonl", [{"at_ns": row["at_ns"]} for row in rows])
         self.write_rows(root / "mcp-calls.txt.jsonl", events)
         (root / "mcp-calls.txt").write_text("\n".join(names) + "\n")
         (root / "busy-held").write_text("6")
         (root / "busy-released").write_text("9")
-        mailbox = SimpleNamespace(error=None, fetched={"msg_seat_idle", "msg_seat_busy"},
-                                  acknowledged={"msg_seat_idle", "msg_seat_busy"})
-        return rows, events, mailbox
+        return rows, events
 
     def write_rows(self, path, rows):
         path.write_text("".join(json.dumps(row) + "\n" for row in rows))
@@ -115,41 +107,40 @@ class JoinedTraceTests(unittest.TestCase):
     def test_joined_trace_accepts_the_complete_declared_sequence(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            _, _, mailbox = self.trace(root)
-            seat_assertions.validate(root, 7, mailbox)
+            self.trace(root)
+            seat_assertions.validate(root, 7)
 
     def test_a_read_added_during_join_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            _, events, mailbox = self.trace(root)
+            _, events = self.trace(root)
             def close():
                 with (root / "mcp-calls.txt").open("a") as output:
                     output.write("stateengine_msg_read\n")
-                self.write_rows(root / "mcp-calls.txt.jsonl", events + [events[4]])
+                self.write_rows(root / "mcp-calls.txt.jsonl", events + [events[-1]])
             journey = SimpleNamespace(evidence=root, held_after=7, clients=[], tui=None,
-                witness=lambda: {"client": "headless"}, close=close,
-                peer=SimpleNamespace(mailbox=mailbox))
+                witness=lambda: {"client": "headless"}, close=close)
             with self.assertRaisesRegex(AssertionError, "final MCP sequence"):
                 seat_assertions.run_joined(journey)
 
     def test_a_provider_attempt_anywhere_in_the_held_interval_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            rows, _, mailbox = self.trace(root)
-            rows[4]["at_ns"] = 8
+            rows, _ = self.trace(root)
+            rows[2]["at_ns"] = 8
             self.write_rows(root / "provider-observations.jsonl", rows)
             self.write_rows(root / "provider-attempts.jsonl", [{"at_ns": row["at_ns"]} for row in rows])
             with self.assertRaisesRegex(AssertionError, "provider entered while busy"):
-                seat_assertions.validate(root, 7, mailbox)
+                seat_assertions.validate(root, 7)
 
     def test_failed_or_unsettled_provider_attempt_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            rows, _, mailbox = self.trace(root)
+            rows, _ = self.trace(root)
             self.write_rows(root / "provider-attempts.jsonl",
                             [{"at_ns": row["at_ns"]} for row in rows] + [{"at_ns": 16}])
             with self.assertRaisesRegex(AssertionError, "unsettled provider attempt"):
-                seat_assertions.validate(root, 7, mailbox)
+                seat_assertions.validate(root, 7)
 
 
 class MailTests(unittest.IsolatedAsyncioTestCase):

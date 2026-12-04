@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Native PTY packet/mail/compaction/restart journey with disposable peers only."""
+"""Native PTY packet/compaction/restart journey with disposable peers only.
+
+Seat mail wakes through the StateEngine MailNotice path, which needs a live
+StateEngine host; this journey does not exercise it."""
 import argparse
-from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -9,7 +11,7 @@ import subprocess
 
 from acceptance_peer import CAPABILITY, PRIVATE_CURSOR, Server
 from headless_acceptance import Journey, PACKET, SESSION, digest, require, wait, write
-from tui_acceptance_peer import TuiMail, TuiModel
+from tui_acceptance_peer import TuiModel
 
 
 def command(arguments, environment=None):
@@ -92,12 +94,13 @@ def events(journey):
 
 
 def run(args):
-    model, mail = TuiModel(), TuiMail()
+    model = TuiModel()
     result = {"passed": False, "paid_provider_calls": 0, "release_package": "not measured",
               "real_stateengine_binding": "not measured", "seat_day": "not measured",
-              "prepared_launch_without_intervention": False}
+              "prepared_launch_without_intervention": False,
+              "mail_wake": "not measured: needs a live StateEngine MailNotice host"}
     journey, terminal = None, None
-    with Server(0, model.dispatch) as provider, Server(4877, mail.dispatch, with_connection=True) as peer:
+    with Server(0, model.dispatch) as provider:
         try:
             journey = Journey(args, "native-tui", provider.endpoint)
             config_path = journey.profile / "grapt.jsonc"
@@ -128,25 +131,18 @@ def run(args):
             require(model.count() == 1, "initial packet request count")
             journey.packet.unlink()  # Later steps must use the verified process custody.
 
-            model.mail("msg_tui_idle")
-            mail.publish("msg_tui_idle")
-            terminal.expect("ROW_A_DONE_msg_tui_idle")
-            terminal.capture("idle-mail")
-
             model.expect(("busy", ""))
-            model.mail("msg_tui_busy")
-            terminal.send("ROW_A_BUSY: hold this physical request for the busy-mail check.")
+            terminal.send("ROW_A_BUSY: hold this physical request for the draft check.")
             require(model.busy_entered.wait(timeout=10), "busy provider request never entered")
             (journey.root / "busy-held").touch()
-            mail.publish("msg_tui_busy")
             terminal.drive("send", "--text", "HOLD_DRAFT")
             terminal.expect("HOLD_DRAFT")
             require("HOLD_DRAFT" in terminal.capture("busy-draft"), "busy composer lost typed draft")
-            require(model.count() == 5 and len(events(journey)) == 2, "mail executed while provider was held")
+            require(model.count() == 2 and not events(journey), "work executed while provider was held")
             (journey.root / "busy-held").unlink()
             model.busy_release.set()
-            terminal.expect("ROW_A_DONE_msg_tui_busy")
-            require("HOLD_DRAFT" in terminal.capture("busy-mail"), "mail completion lost unsent draft")
+            terminal.expect("ROW_A_BUSY_DONE")
+            require("HOLD_DRAFT" in terminal.capture("busy-done"), "busy completion lost unsent draft")
             terminal.drive("send", *(["BSpace"] * len("HOLD_DRAFT")))
             wait(lambda: "HOLD_DRAFT" not in terminal.drive("capture"), "unsent draft cleared before /compact")
 
@@ -156,44 +152,34 @@ def run(args):
             terminal.send("ROW_A_AFTER_COMPACT: continue the same admitted scratch task.")
             terminal.expect("ROW_A_COMPACT_DONE")
             terminal.capture("compaction")
-            require(model.count() == 10, "compaction did not use exactly summary and coding requests")
+            require(model.count() == 4, "compaction did not use exactly summary and coding requests")
             terminal.close()
             journey.stop()
 
-            # Publish while the service is down; delivery must survive restart.
-            mail.publish("msg_tui_restart")
             journey.start(1)
             terminal.start(1)
             terminal.send("Continue after restart without silently recovering private custody.")
             terminal.expect("Rebind")
             terminal.capture("restart-refusal")
-            require(model.count() == 10, "restart without capability reached model")
+            require(model.count() == 4, "restart without capability reached model")
             journey.packet.write_bytes(PACKET)
-            model.mail("msg_tui_restart")
             journey.api("PUT", f"/api/session/{SESSION}/stateengine/capability", {"capability": CAPABILITY})
-            terminal.expect("ROW_A_DONE_msg_tui_restart")
-            terminal.capture("restart-mail")
+            model.expect(("after-rebind", ""))
+            terminal.send("ROW_A_AFTER_REBIND: continue with the restored capability.")
+            terminal.expect("ROW_A_REBIND_DONE")
+            terminal.capture("restart-rebind")
             write(journey.root / "history.json", journey.history())
             terminal.close()
             journey.stop()
 
             # Count only after both clients and product have joined; late
             # completions cannot escape duplicate/loss assertions.
-            require(model.count() == 13 and not model.actions, "joined model sequence lost or duplicated work")
-            expected = [(tool, identifier) for identifier in ("msg_tui_idle", "msg_tui_busy", "msg_tui_restart")
-                        for tool in ("stateengine_msg_read", "stateengine_msg_send")]
-            observed = events(journey)
-            require([(row["tool"], row["message"]) for row in observed] == expected,
-                    "joined MCP sequence lost, reordered or duplicated delivery")
-            require(all(row["while_busy"] is False for row in observed), "MCP mail effect crossed held provider step")
-            require("quiet_fixture" not in json.dumps(model.bodies), "quiet mail entered model context")
-            require(Counter(mail.acks) == Counter(["quiet_fixture", "msg_tui_idle", "msg_tui_busy", "msg_tui_restart"]),
-                    "joined source acknowledgement sequence differs")
-            require(mail.count("close") == 2, "mail subscriptions did not close on both service exits")
-            require(not provider.errors and not peer.errors, "fixture peer failed")
-            result.update(passed=True, model_requests=13, initial_packet=True, idle_mail=True, busy_mail=True,
-                unsent_draft_preserved=True, compaction_continuity=True, restart_delivery=True,
-                duplicate_delivery=False, product_drained=True, tui_exits=2,
+            require(model.count() == 5 and not model.actions, "joined model sequence lost or duplicated work")
+            require(not events(journey), "an MCP mail tool ran without a mail wake")
+            require(not provider.errors, "fixture peer failed")
+            result.update(passed=True, model_requests=5, initial_packet=True,
+                unsent_draft_preserved=True, compaction_continuity=True, restart_refusal=True,
+                rebind_continues=True, product_drained=True, tui_exits=2,
                 prepared_launch_without_intervention=True)
             return result
         finally:
@@ -215,8 +201,7 @@ def run(args):
                             pass
                     journey.cleanup()
                     write(journey.root / "model-requests.json", model.bodies)
-                    write(journey.root / "peers.json", {"mail_operations": mail.operations,
-                        "mail_errors": peer.errors, "model_errors": provider.errors})
+                    write(journey.root / "peers.json", {"model_errors": provider.errors})
                     write(journey.root / "result.json", result)
 
 

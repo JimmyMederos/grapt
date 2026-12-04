@@ -117,8 +117,7 @@
 //! The sibling architecture gates in this workspace
 //! (`grapt-runtime/tests/no_unbounded_channels.rs` and friends) each scan their
 //! OWN crate. C3-4's subject is *"no Rust crate"*, and a per-crate pattern
-//! provably leaks here: `grapt-mail-transport` is the one member of 21 carrying
-//! no `dependency_direction.rs`. A crate can land without its copy, and one did.
+//! leaks: a crate can land without its own copy of such a gate, and one did.
 //!
 //! So this gate enumerates roots from the **root manifest** — `members` plus
 //! `exclude`, plus the shared `test-support/` sources that members pull in with
