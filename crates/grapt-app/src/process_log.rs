@@ -5,12 +5,34 @@
 //! opened and rotated as for a product child, and a panic is recorded there
 //! too. A volatile run writes no profile file and runs no interface, so its
 //! records go to stderr, as its child's did. The destination is chosen once,
-//! by the first service this process hosts.
+//! by the first service this process hosts. A panic also reaches stderr as
+//! usual, except while the interface owns the terminal.
 use std::fs::File;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use grapt_cli::{ExitClass, HostFailure};
+
+/// Set while the interface draws on the terminal.
+static TERMINAL_OWNED: AtomicBool = AtomicBool::new(false);
+
+/// The interface owns the terminal while this lives: a panic then reaches
+/// only the log.
+pub(crate) struct TerminalOwned(());
+
+impl TerminalOwned {
+    pub(crate) fn claim() -> Self {
+        TERMINAL_OWNED.store(true, Ordering::Release);
+        Self(())
+    }
+}
+
+impl Drop for TerminalOwned {
+    fn drop(&mut self) {
+        TERMINAL_OWNED.store(false, Ordering::Release);
+    }
+}
 
 /// Where the first hosted service's records go.
 pub(crate) enum Destination<'a> {
@@ -44,8 +66,12 @@ impl ProcessLog {
             .map_err(|error| refusal(format!(
                 "server log cannot be installed: {error}; report this, since nothing should log before a service starts"
             )))?;
-        std::panic::set_hook(Box::new(|panic| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic| {
             grapt_product::log_error(format!("panic: {panic}"));
+            if !TERMINAL_OWNED.load(Ordering::Acquire) {
+                previous(panic);
+            }
         }));
         *installed = true;
         Ok(())

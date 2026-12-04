@@ -811,7 +811,7 @@
   },
   {
    "file": "crates/grapt-diagnostics/src/destination.rs",
-   "line": 51,
+   "line": 57,
    "function": "write_whole",
    "guard": "self.0",
    "kind": "std-lock",
