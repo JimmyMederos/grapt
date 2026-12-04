@@ -15,17 +15,49 @@ const LIMIT: usize = crate::MAX_DRAFT;
 const TOO_LARGE: &str = "Clipboard exceeds 64 KiB; paste refused";
 const UNAVAILABLE: &str = "Clipboard has no readable text";
 const TIMEOUT: &str = "Clipboard read timed out";
+#[cfg(unix)]
+const TEXT_FLAG: &str = "--clipboard-read-text";
+const IMAGE_FLAG: &str = "--clipboard-read-image";
+
+/// A helper process the frontend re-executes itself as.
+#[derive(Debug, PartialEq, Eq)]
+enum Helper {
+    #[cfg(unix)]
+    Text,
+    Image,
+}
+
+/// The helper `arguments` name, or `None` for any other launch, including one
+/// whose arguments are not valid Unicode.
+fn helper_for(arguments: &[std::ffi::OsString]) -> Option<Helper> {
+    let [flag] = arguments else { return None };
+    match flag.to_str()? {
+        IMAGE_FLAG => Some(Helper::Image),
+        #[cfg(unix)]
+        TEXT_FLAG => Some(Helper::Text),
+        _ => None,
+    }
+}
+
+/// Runs the helper `arguments` name to completion and returns its exit code.
+pub(crate) fn dispatch(arguments: &[std::ffi::OsString]) -> Option<i32> {
+    Some(match helper_for(arguments)? {
+        #[cfg(unix)]
+        Helper::Text => helper(),
+        Helper::Image => image_helper(),
+    })
+}
 
 #[cfg(unix)]
 pub(super) fn read_text() -> Result<String, &'static str> {
     let mut command = Command::new(std::env::current_exe().map_err(|_| UNAVAILABLE)?);
-    command.arg("--clipboard-read-text");
+    command.arg(TEXT_FLAG);
     // The helper owns its shorter deadline even if this frontend disappears.
     read_command(command, Duration::from_secs(4))
 }
 
 #[cfg(unix)]
-pub(crate) fn helper() -> std::process::ExitCode {
+fn helper() -> i32 {
     use std::io::Write;
     #[cfg(target_os = "linux")]
     let result = bounded_source(super::linux::read_text, Duration::from_secs(1));
@@ -42,9 +74,9 @@ pub(crate) fn helper() -> std::process::ExitCode {
             .write_all(text.as_bytes())
             .map_err(|_| UNAVAILABLE)
     }) {
-        Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(TOO_LARGE) => std::process::ExitCode::from(2),
-        Err(_) => std::process::ExitCode::FAILURE,
+        Ok(()) => 0,
+        Err(TOO_LARGE) => 2,
+        Err(_) => 1,
     }
 }
 
@@ -155,7 +187,7 @@ mod tests {
 
 pub(super) fn read_image() -> Result<Option<Vec<u8>>, &'static str> {
     let mut command = Command::new(std::env::current_exe().map_err(|_| UNAVAILABLE)?);
-    command.arg("--clipboard-read-image");
+    command.arg(IMAGE_FLAG);
     let bytes = read_bytes(
         command,
         Duration::from_secs(7),
@@ -165,7 +197,7 @@ pub(super) fn read_image() -> Result<Option<Vec<u8>>, &'static str> {
     Ok((!bytes.is_empty()).then_some(bytes))
 }
 
-pub(crate) fn image_helper() -> std::process::ExitCode {
+fn image_helper() -> i32 {
     use std::io::Write;
     let result = bounded_source(
         || {
@@ -184,7 +216,33 @@ pub(crate) fn image_helper() -> std::process::ExitCode {
         Duration::from_secs(5),
     );
     match result.and_then(|bytes| std::io::stdout().write_all(&bytes).map_err(|_| UNAVAILABLE)) {
-        Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(_) => std::process::ExitCode::FAILURE,
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
+
+#[cfg(test)]
+mod helper_tests {
+    use super::{helper_for, Helper, IMAGE_FLAG};
+    use std::ffi::OsString;
+
+    #[test]
+    fn dispatch_helper_matches_only_a_lone_helper_flag() {
+        let image = [OsString::from(IMAGE_FLAG)];
+        assert_eq!(helper_for(&image), Some(Helper::Image));
+        #[cfg(unix)]
+        assert_eq!(
+            helper_for(&[OsString::from(super::TEXT_FLAG)]),
+            Some(Helper::Text)
+        );
+        assert_eq!(helper_for(&[]), None);
+        assert_eq!(helper_for(&[OsString::from("--help")]), None);
+        let extra = [OsString::from(IMAGE_FLAG), OsString::from("--help")];
+        assert_eq!(helper_for(&extra), None);
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            assert_eq!(helper_for(&[OsString::from_vec(vec![0xff])]), None);
+        }
     }
 }
