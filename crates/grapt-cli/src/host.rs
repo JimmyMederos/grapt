@@ -14,23 +14,16 @@
 //! A start that names a product binary is the user's choice of binary: a
 //! host serves it only when that binary is the one the host would run, and
 //! declines any other so the standalone CLI starts it.
-use std::ffi::OsString;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use crate::{ApiClient, ExitClass};
+use crate::client::terminal::{HostedTerminal, TerminalHost, TerminalStart};
+use crate::{ApiClient, ExitClass, HostFailure};
 
 /// A host's answer, awaited by the CLI.
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-/// Why a host could not provide the service it took on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostFailure {
-    pub class: ExitClass,
-    pub message: String,
-}
 
 /// A service the standalone CLI would start as a child process.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,33 +47,6 @@ pub enum StartPurpose {
     Connections { exists: bool },
     /// A volatile run on an existing profile; it writes nothing durable.
     Ephemeral,
-}
-
-/// The terminal's own service, which the standalone CLI would start as a
-/// child for the interface it launches.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct TerminalStart {
-    /// The profile the service serves and the interface reads.
-    pub profile: PathBuf,
-    /// The encoded profile trust decision the service installs first, when
-    /// the user just made one.
-    pub approval: Option<String>,
-}
-
-/// A started terminal service, waiting for its interface.
-pub trait HostedTerminal: Send {
-    /// A client of the service, for what the CLI does before the interface
-    /// opens, such as creating the Session the user selected.
-    fn client(&self) -> Result<ApiClient, HostFailure>;
-
-    /// Run the interface with `arguments`, the options the standalone CLI
-    /// passes to its terminal process, then stop the service. The interface's
-    /// exit status.
-    fn run(
-        self: Box<Self>,
-        arguments: Vec<OsString>,
-    ) -> HostFuture<'static, Result<u8, HostFailure>>;
 }
 
 /// The hooks a process embedding this CLI may answer.
@@ -134,14 +100,6 @@ impl Host {
         Self(Some(host))
     }
 
-    /// The host's terminal service for `start`, started once awaited.
-    pub(crate) fn terminal<'a>(
-        &'a self,
-        start: &'a TerminalStart,
-    ) -> Option<HostFuture<'a, Result<Box<dyn HostedTerminal>, HostFailure>>> {
-        self.0.as_ref()?.terminal(start)
-    }
-
     pub(crate) async fn serve(&self, arguments: &[String]) -> Option<u8> {
         Some(self.0.as_ref()?.serve(arguments)?.await)
     }
@@ -161,5 +119,14 @@ impl Host {
         };
         let started = host.start_service(&start)?.await;
         Some(started.map_err(|failure| (failure.class, failure.message)))
+    }
+}
+
+impl TerminalHost for Host {
+    fn terminal<'a>(
+        &'a self,
+        start: &'a TerminalStart,
+    ) -> Option<HostFuture<'a, Result<Box<dyn HostedTerminal>, HostFailure>>> {
+        self.0.as_ref()?.terminal(start)
     }
 }

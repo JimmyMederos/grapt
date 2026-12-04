@@ -137,7 +137,10 @@ fn helpers_and_serve_run_before_the_command_line() -> TestResult {
     // its refusal is the product's launch receipt, not a command line usage.
     let (status, stdout, stderr) = scratch.run(&["serve-service"])?;
     assert!(!status.success());
-    assert!(stdout.contains("grapt.product.launch.v1"), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("grapt.product.launch.v1"),
+        "{stdout}{stderr}"
+    );
     let (status, stdout, stderr) = scratch.run(&["serve", "--help"])?;
     assert!(status.success(), "{stderr}");
     assert!(

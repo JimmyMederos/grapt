@@ -3,7 +3,8 @@
 use std::sync::{Arc, Mutex};
 
 use super::profile_service;
-use crate::host::{CliHost, Host, HostFailure, HostFuture, ServiceStart, StartPurpose};
+use crate::host::{CliHost, Host, HostFuture, ServiceStart, StartPurpose};
+use crate::HostFailure;
 use crate::{ApiClient, CliLimits, ExitClass};
 
 /// Records each start and refuses it.
