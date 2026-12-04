@@ -224,7 +224,8 @@ where
 }
 
 /// The host's own server, else `grapt-server` beside the installed CLI, else
-/// beside the path it was started by, which differs when that is a link.
+/// beside the absolute path it was started by, which differs when that is a
+/// link. A relative start path is never resolved against the working directory.
 pub(super) fn product_binary(host: &Host) -> Result<PathBuf, Failure> {
     if let Some(product) = host.product_binary() {
         return Ok(product);
@@ -238,10 +239,7 @@ pub(super) fn product_binary(host: &Host) -> Result<PathBuf, Failure> {
     let invoked = std::env::args_os()
         .next()
         .map(PathBuf::from)
-        .filter(|path| {
-            path.parent()
-                .is_some_and(|parent| !parent.as_os_str().is_empty())
-        });
+        .filter(|path| path.is_absolute());
     let name = if cfg!(windows) {
         "grapt-server.exe"
     } else {
