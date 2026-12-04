@@ -3,13 +3,14 @@ use grapt_types::ProviderId;
 use serde_json::Value;
 
 /// Whether earlier reasoning goes back as `reasoning_content` on assistant
-/// messages. Local servers and custom endpoints render it into the chat
-/// template; a catalog model declares it with `interleaved.field`. Only
-/// reasoning the same model returned is ever replayed, so a model that
-/// streams none receives no extra field.
+/// messages. Local server presets render it into the chat template; a catalog
+/// model declares it with `interleaved.field`. Arbitrary `custom` endpoints do
+/// not opt in automatically. Only reasoning the same model returned is ever
+/// replayed, so a model that streams none receives no extra field.
 pub fn replays_reasoning_content(provider: &ProviderId, model: Option<&Value>) -> bool {
-    provider.as_str() == "deepseek"
-        || self_hosted(provider)
+    let id = provider.as_str();
+    id == "deepseek"
+        || super::endpoint_provider(id).is_some_and(|row| row.local.is_some())
         || model.is_some_and(|record| {
             record["interleaved"]["field"].as_str() == Some("reasoning_content")
         })
@@ -35,12 +36,11 @@ mod tests {
     }
 
     #[test]
-    fn local_servers_custom_and_declared_models_replay_reasoning() -> Result<(), String> {
-        for provider in [
-            "deepseek", "custom", "vllm", "lmstudio", "llamacpp", "ollama",
-        ] {
+    fn local_servers_and_declared_models_replay_reasoning() -> Result<(), String> {
+        for provider in ["deepseek", "vllm", "lmstudio", "llamacpp", "ollama"] {
             assert!(replays(provider, None)?, "{provider}");
         }
+        assert!(!replays("custom", None)?);
         let declared = json!({"interleaved":{"field":"reasoning_content"}});
         assert!(replays("togetherai", Some(declared))?);
         assert!(!replays("togetherai", Some(json!({"interleaved":true})))?);
