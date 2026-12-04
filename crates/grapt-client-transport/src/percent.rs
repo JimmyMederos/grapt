@@ -20,3 +20,25 @@ pub(crate) fn encode(value: &str) -> String {
     }
     out
 }
+
+/// Escape a single path segment without letting lone `.` or `..` become
+/// relative dot-segments in HTTP or in-process routing.
+pub(crate) fn segment(value: &str) -> String {
+    match value {
+        "." => "%2E".to_owned(),
+        ".." => "%2E%2E".to_owned(),
+        other => encode(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::segment;
+
+    #[test]
+    fn lone_dot_segments_are_percent_encoded() {
+        assert_eq!(segment("."), "%2E");
+        assert_eq!(segment(".."), "%2E%2E");
+        assert_eq!(segment("a.b"), "a.b");
+    }
+}

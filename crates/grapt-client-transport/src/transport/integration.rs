@@ -27,7 +27,7 @@ impl WireRequest {
         }
         let mut path = operation.template().replace(
             "{integrationID}",
-            &crate::percent::encode(integration.spelled()),
+            &crate::percent::segment(integration.spelled()),
         );
         if path.contains("{attemptID}") {
             let attempt = attempt.ok_or(TransportError::Contract(
@@ -35,7 +35,7 @@ impl WireRequest {
                     operation: operation.operation_id(),
                 },
             ))?;
-            path = path.replace("{attemptID}", &crate::percent::encode(attempt.spelled()));
+            path = path.replace("{attemptID}", &crate::percent::segment(attempt.spelled()));
         }
         Ok(Self {
             operation,
@@ -63,7 +63,7 @@ impl WireRequest {
             operation,
             path: operation.template().replace(
                 "{credentialID}",
-                &crate::percent::encode(credential.spelled()),
+                &crate::percent::segment(credential.spelled()),
             ),
             query: Vec::new(),
             body: None,
