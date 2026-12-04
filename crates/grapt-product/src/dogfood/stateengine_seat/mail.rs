@@ -1,19 +1,29 @@
 //! The seat's inbound side: StateEngine's mail notices for the seat's agent,
 //! each turned into a wake of the Grapt Sessions bound to it.
 //!
+//! Only mail sent to the seat by someone else, and not quietly, wakes it.
+//! The host's mail notices also report the seat's own sends and each
+//! receipt, delivered, read, dismissed or superseded: waking for those would
+//! answer every read with another wake.
+//!
+//! The first subscription starts at the host's head, so mail that arrived
+//! before it is owed as one startup wake, paid like any other debt.
+//!
 //! The subscription resumes after the last notice it handled, so a dropped
 //! connection or a restarted host neither repeats nor skips one. A notice
 //! whose wake fails is owed: once a subscription is open again, after a wait
 //! that grows with each failure until a subscription runs healthy, it is
 //! woken after that subscription's first frame. A wake refused or left owed
 //! after it was scheduled is owed the same way. Only the newest notice is
-//! ever owed. A stream that reports lost events starts again from the host's
-//! head and, once that stream has delivered a frame, wakes the Sessions
-//! once, since a lost notice cannot be told apart. Stopping the seat ends
+//! ever owed, and a fresh notice is owed too, so one wake pays for it and
+//! any older debt. A stream that reports lost events starts again from the
+//! host's head and, once that stream has delivered a frame, wakes the
+//! Sessions once, since a lost notice cannot be told apart. Stopping the seat ends
 //! this at once, wherever it is waiting.
 use std::time::Duration;
 
-use grapt_stateengine_ipc::{AgentId, EventCursor, EventKind, StreamFrame};
+use grapt_stateengine_ipc::{AgentId, Event, EventCursor, EventKind, StreamFrame};
+use serde_json::Value;
 
 /// The first wait after a failure; each further failure doubles it.
 const FIRST_RETRY: Duration = Duration::from_secs(1);
@@ -97,6 +107,7 @@ pub(super) async fn run<S: Source, W: Wake>(source: &mut S, wake: &W, agent: &Ag
     // subscription, so it is owed even when no cursor could replay it.
     let mut owed: Option<Notice> = None;
     let mut seq: u64 = 0;
+    let mut startup = true;
     let mut retry: Option<Duration> = None;
     loop {
         if let Some(wait) = retry {
@@ -107,6 +118,7 @@ pub(super) async fn run<S: Source, W: Wake>(source: &mut S, wake: &W, agent: &Ag
                 let mut debt = Debt {
                     owed: &mut owed,
                     seq: &mut seq,
+                    startup: &mut startup,
                 };
                 follow(&mut feed, wake, agent, &mut after, &mut debt).await
             }
@@ -135,12 +147,30 @@ pub(super) async fn run<S: Source, W: Wake>(source: &mut S, wake: &W, agent: &Ag
 struct Debt<'a> {
     owed: &'a mut Option<Notice>,
     seq: &'a mut u64,
+    /// Whether no subscription has delivered a frame yet.
+    startup: &'a mut bool,
 }
 
 impl Debt<'_> {
     fn fresh(&mut self, id: String) -> Notice {
         *self.seq += 1;
         Notice { seq: *self.seq, id }
+    }
+
+    /// Owe the startup wake at the first frame ever delivered, keyed by its
+    /// position so a later start at a newer head wakes again. Lost events
+    /// owe their own wake instead.
+    fn open(&mut self, frame: &StreamFrame) {
+        if !std::mem::take(self.startup) {
+            return;
+        }
+        let at = match frame {
+            StreamFrame::Event(event) => &event.cursor,
+            StreamFrame::Heartbeat { head_cursor } => head_cursor,
+            StreamFrame::Lagged { .. } => return,
+        };
+        let notice = self.fresh(format!("startup:{}", at.as_str()));
+        owe(self.owed, notice);
     }
 }
 
@@ -185,18 +215,14 @@ async fn follow<F: Feed, W: Wake>(
             }
         };
         opened = true;
+        debt.open(&frame);
         match frame {
             StreamFrame::Event(event) => {
+                let called = calls(&event, agent);
                 *after = Some(event.cursor);
-                if event.kind == EventKind::MailNotice {
+                if called {
                     let notice = debt.fresh(event.event_id.0);
-                    if let Err(reason) = wake.wake(agent, &notice).await {
-                        owe(debt.owed, notice);
-                        return Ended::Failed {
-                            reason,
-                            delivered: false,
-                        };
-                    }
+                    owe(debt.owed, notice);
                 }
             }
             // The head never runs ahead of delivered events.
@@ -215,6 +241,47 @@ async fn follow<F: Feed, W: Wake>(
                 delivered: false,
             };
         }
+    }
+}
+
+/// Whether `event` is mail for `agent` to read: sent to it by someone else,
+/// and not quietly. Mail the seat sends itself does not wake it: it is the
+/// seat's own writing. Sent mail that does not name a well-formed sender, or
+/// say whether it is quiet, wakes nothing and is reported.
+fn calls(event: &Event, agent: &AgentId) -> bool {
+    let field = |name: &str| event.payload.get(name);
+    let sent = matches!(
+        field("action").and_then(Value::as_str),
+        Some("sent" | "work_sent")
+    );
+    if event.kind != EventKind::MailNotice || !sent {
+        return false;
+    }
+    let other = field("from").and_then(|from| other_sender(from, agent));
+    let quiet = field("quiet").and_then(Value::as_bool);
+    let (Some(other), Some(quiet)) = (other, quiet) else {
+        let detail = format!(
+            "event={} names no well-formed sender or quiet flag",
+            event.event_id.0
+        );
+        super::warn("mail-notice-malformed", &detail);
+        return false;
+    };
+    other && !quiet
+}
+
+/// Whether `from` names a sender other than `agent`; `None` when it names
+/// none: a guest alone has no id, and an unknown kind is no sender.
+fn other_sender(from: &Value, agent: &AgentId) -> Option<bool> {
+    let id = from
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty());
+    match from.get("kind").and_then(Value::as_str)? {
+        "guest" => Some(true),
+        "owner" | "remote" => id.map(|_| true),
+        "agent" => id.map(|id| id != agent.0),
+        _ => None,
     }
 }
 
