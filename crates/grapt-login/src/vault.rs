@@ -9,7 +9,9 @@ mod destination;
 mod material;
 mod messages;
 mod sealed_file;
-pub use destination::{ApiDestination, DestinationBinding, OAuthRefreshDestination};
+pub use destination::{
+    localhost_as_loopback, ApiDestination, DestinationBinding, OAuthRefreshDestination,
+};
 pub use messages::MessagesDestination;
 pub use sealed_file::SealedFileVault;
 
