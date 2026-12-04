@@ -59,7 +59,7 @@ pub use executor::{
     run_with_cancellation,
 };
 pub use failure::{CommandFailure, HostFailure};
-pub use host::{CliHost, Host, HostFuture, ServiceStart, StartPurpose};
+pub use host::{CliHost, Finished, Host, HostFuture, ServiceStart, StartPurpose};
 pub use output::{BoundedOutput, OutputError, OutputReceipt};
 pub use run::{
     CancellationCause, CancellationOutcome, ExitClass, RetryGate, RunError, RunReceipt, Runner,

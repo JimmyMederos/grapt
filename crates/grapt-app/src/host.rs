@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use grapt_cli::{
-    ApiClient, CliHost, ExitClass, HostFailure, HostFuture, HostedTerminal, ServiceStart,
+    ApiClient, CliHost, ExitClass, Finished, HostFailure, HostFuture, HostedTerminal, ServiceStart,
     StartPurpose, TerminalStart,
 };
 use grapt_product::embed::{self, EmbedMode};
@@ -63,19 +63,29 @@ impl CliHost for AppHost {
         }))
     }
 
-    fn finish(&self) -> Option<HostFuture<'_, Result<(), HostFailure>>> {
+    fn finish(&self) -> Option<HostFuture<'_, Finished>> {
         Some(Box::pin(async move {
             let hosts = Arc::clone(&self.hosts);
             // Unregistered: the drain joins every registered thread.
-            let (_thread, answer) =
-                crate::hosts::spawn("embedded host stop", move || hosts.drain())?;
-            let drained = answer
-                .await
-                .map_err(|_| crate::hosts::panicked("embedded host stop"))?;
-            drained.map(drop).map_err(|message| HostFailure {
+            let drained = match crate::hosts::spawn("embedded host stop", move || hosts.drain()) {
+                Ok((_thread, answer)) => match answer.await {
+                    Ok(drained) => drained,
+                    Err(_) => {
+                        self.hosts.detach();
+                        Err(crate::hosts::panicked("embedded host stop").message)
+                    }
+                },
+                // Nothing stopped the hosts; they may still run at exit.
+                Err(failure) => {
+                    self.hosts.detach();
+                    Err(failure.message)
+                }
+            };
+            let failure = drained.err().map(|message| HostFailure {
                 class: ExitClass::Child,
                 message,
-            })
+            });
+            Finished::new(failure, self.hosts.detached())
         }))
     }
 

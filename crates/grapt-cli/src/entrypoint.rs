@@ -84,7 +84,8 @@ pub async fn run(invocation: Invocation, host: Host) -> i32 {
             Ok(command) => execute_with(command, &host).await,
             Err(error) => command_error_exit(&error),
         });
-        return host.finish(code).await;
+        // No installation guard is held here.
+        return host.finish(code).await.0;
     }
     #[cfg(any(target_os = "linux", windows))]
     if let Some(code) = bundled(program.as_deref(), &raw).await {
@@ -127,11 +128,29 @@ pub async fn run(invocation: Invocation, host: Host) -> i32 {
     };
     let code = i32::from(dispatch(arguments, &host).await);
     // The host's services stop while the guard is held.
-    let code = host.finish(code).await;
+    let (code, detached) = host.finish(code).await;
     #[cfg(any(target_os = "linux", windows))]
-    drop(prefix_guard);
+    release(prefix_guard, detached);
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let _ = detached;
     code
 }
+
+/// Release the installation's shared `guard`, unless a host's service may
+/// still be running on a detached thread. That guard is then held until the
+/// process exits, which ends the thread and releases the lock together, so
+/// no update replaces the installation under it.
+#[cfg(any(target_os = "linux", windows))]
+fn release<G>(guard: G, detached: bool) {
+    if detached {
+        std::mem::forget(guard);
+    } else {
+        drop(guard);
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod tests;
 
 /// The terminal, `serve`, or the parsed command.
 async fn dispatch(arguments: Vec<String>, host: &Host) -> u8 {
