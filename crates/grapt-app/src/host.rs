@@ -6,25 +6,22 @@
 //! attaches to it as to a product child. A command's host lives until the
 //! command ends; the terminal's ends with its interface.
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use grapt_api::LocalHost;
 use grapt_cli::{
-    ApiClient, CliHost, CliLimits, ExitClass, HostFailure, HostFuture, HostedTerminal,
-    ServiceStart, StartPurpose, TerminalStart,
+    ApiClient, CliHost, ExitClass, HostFailure, HostFuture, HostedTerminal, ServiceStart,
+    StartPurpose, TerminalStart,
 };
-use grapt_client_transport::http::BasicCredential;
-use grapt_product::embed::{self, EmbedError, EmbedMode, EmbeddedHost};
+use grapt_product::embed::{self, EmbedError, EmbedMode};
 
+use crate::client::{client, credential};
 use crate::interface::Interface;
 use crate::process_log::{Destination, ProcessLog};
+use crate::started::Started;
 
 /// How long a host may take to become ready, as for a product child.
 const READY_ALLOWANCE: Duration = Duration::from_secs(30);
-
-/// How long a host may take to drain and release its profile.
-pub(crate) const STOP_ALLOWANCE: Duration = embed::DROP_STOP_ALLOWANCE;
 
 #[derive(Debug, Default)]
 pub(crate) struct AppHost {
@@ -105,69 +102,6 @@ impl CliHost for AppHost {
             client
         }))
     }
-}
-
-/// Hosts started for commands, stopped once the command line returns.
-#[derive(Debug, Default)]
-pub(crate) struct Started(Mutex<Vec<EmbeddedHost>>);
-
-impl Started {
-    /// Hold `host` until the command line returns. Its caller may be a
-    /// runtime worker, so should a panic have poisoned the list, `host` stops
-    /// on a thread of its own instead, as it is dropped there.
-    pub(crate) fn keep(&self, host: EmbeddedHost) {
-        match self.0.lock() {
-            Ok(mut hosts) => hosts.push(host),
-            Err(_) => {
-                // A thread that cannot start drops `host` here: the stop then
-                // blocks this caller, but still happens.
-                let _stopping = std::thread::Builder::new()
-                    .name("embedded host stop".to_owned())
-                    .spawn(move || drop(host));
-            }
-        }
-    }
-
-    fn stop_all(&self) -> Result<(), String> {
-        let hosts = self.0.lock().map(|mut hosts| std::mem::take(&mut *hosts)).map_err(|_| {
-            "a panic left the embedded hosts unstoppable; each releases its profile when this process exits, so check its server log before restarting".to_owned()
-        })?;
-        let failures: Vec<String> = hosts
-            .into_iter()
-            .filter_map(|host| host.shutdown(STOP_ALLOWANCE).err())
-            .map(|error| error.to_string())
-            .collect();
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(failures.join("; "))
-        }
-    }
-}
-
-/// The credential a client of `host` presents.
-pub(crate) fn credential(host: &EmbeddedHost) -> Result<BasicCredential, HostFailure> {
-    let credential = host.credential();
-    BasicCredential::new(credential.username(), credential.secret()).map_err(|error| HostFailure {
-        class: ExitClass::Authentication,
-        message: format!("embedded host credential is unusable: {error}; restart to mint another"),
-    })
-}
-
-/// A client of `host` served in process on the caller's runtime.
-pub(crate) fn client(
-    host: &EmbeddedHost,
-    credential: BasicCredential,
-) -> Result<ApiClient, HostFailure> {
-    let runtime = tokio::runtime::Handle::try_current().map_err(|_| HostFailure {
-        class: ExitClass::Child,
-        message: "an in-process client needs the command line's runtime".to_owned(),
-    })?;
-    let local = LocalHost::on(host.service().clone(), runtime);
-    ApiClient::in_process(local, credential, CliLimits::production()).map_err(|error| HostFailure {
-        class: error.exit_class(),
-        message: error.to_string(),
-    })
 }
 
 /// Whether `product` is this executable: the only product this process can

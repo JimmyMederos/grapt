@@ -19,7 +19,7 @@ use grapt_client_transport::http::BasicCredential;
 use grapt_product::embed::{EmbedError, EmbeddedHost};
 use grapt_tui::service::LocalService;
 
-use crate::host::{Started, STOP_ALLOWANCE};
+use crate::started::{Started, STOP_ALLOWANCE};
 
 /// Threads serving the interface's connections: one for its commands, one
 /// for its events.
@@ -36,7 +36,7 @@ pub(crate) struct Interface {
 
 impl Interface {
     pub(crate) fn new(host: EmbeddedHost, started: Arc<Started>) -> Result<Self, HostFailure> {
-        let credential = crate::host::credential(&host);
+        let credential = crate::client::credential(&host);
         let host = Kept {
             host: Some(host),
             started,
@@ -71,7 +71,7 @@ impl HostedTerminal for Interface {
             .host
             .as_ref()
             .ok_or_else(|| ended("its interface already ran"))?;
-        crate::host::client(host, self.credential.clone())
+        crate::client::client(host, self.credential.clone())
     }
 
     fn run(

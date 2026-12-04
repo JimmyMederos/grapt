@@ -9,7 +9,6 @@ use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 
 use crate::command::terminal::TerminalCommand;
-use crate::host::{Host, TerminalStart};
 use crate::{CommandFailure, ServiceDiscovery};
 
 mod attached;
@@ -17,6 +16,7 @@ mod control;
 mod feedback;
 mod first_run;
 mod hosted;
+pub use hosted::{HostedTerminal, TerminalHost, TerminalStart};
 mod profile_trust;
 mod ready;
 mod secret_input;
@@ -36,7 +36,7 @@ pub(crate) fn read_api_key(permits_empty: bool) -> Result<String, String> {
 const PRODUCT_DRAIN: Duration = Duration::from_secs(20);
 const REAP: Duration = Duration::from_secs(5);
 
-pub async fn run(command: TerminalCommand, host: &Host) -> Result<u8, CommandFailure> {
+pub async fn run(command: TerminalCommand, host: &dyn TerminalHost) -> Result<u8, CommandFailure> {
     let binary = std::env::current_exe()
         .map_err(|_| "cannot locate the extracted installation".to_owned())?;
     let directory = binary
@@ -63,7 +63,7 @@ async fn run_with_binaries(
     command: TerminalCommand,
     product: &Path,
     terminal: &Path,
-    host: &Host,
+    host: &dyn TerminalHost,
 ) -> Result<u8, CommandFailure> {
     let profile = command.profile.clone();
     run_with_binaries_inner(command, product, terminal, host)
@@ -80,7 +80,7 @@ async fn run_with_binaries_inner(
     command: TerminalCommand,
     product: &Path,
     terminal: &Path,
-    host: &Host,
+    host: &dyn TerminalHost,
 ) -> Result<u8, CommandFailure> {
     let repository = std::fs::canonicalize(&command.repository).map_err(|error| {
         format!(

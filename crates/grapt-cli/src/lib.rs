@@ -41,6 +41,7 @@ pub use acp::{
 };
 pub use bounds::{CliLimitValues, CliLimits, CliLimitsError};
 pub use client::stall::MAX_CONSECUTIVE_TRANSPORT_FAILURES;
+pub use client::terminal::{HostedTerminal, TerminalStart};
 pub use client::{ApiClient, ApiClientError, ClientEndpoint, ClientMode};
 pub use command::{
     AutoReply, CliCommand, CommandError, ConnectionChoice, OutputMode, PromptSource, ServiceAction,
@@ -57,11 +58,8 @@ pub use executor::{
     command_error_exit, connect, embedded_client, execute, execute_with, launch,
     run_with_cancellation,
 };
-pub use failure::CommandFailure;
-pub use host::{
-    CliHost, Host, HostFailure, HostFuture, HostedTerminal, ServiceStart, StartPurpose,
-    TerminalStart,
-};
+pub use failure::{CommandFailure, HostFailure};
+pub use host::{CliHost, Host, HostFuture, ServiceStart, StartPurpose};
 pub use output::{BoundedOutput, OutputError, OutputReceipt};
 pub use run::{
     CancellationCause, CancellationOutcome, ExitClass, RetryGate, RunError, RunReceipt, Runner,

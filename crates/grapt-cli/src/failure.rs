@@ -156,6 +156,13 @@ impl ApiClientError {
     }
 }
 
+/// Why a host could not provide the service it took on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostFailure {
+    pub class: ExitClass,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{message}")]
 pub struct CommandFailure {

@@ -15,10 +15,12 @@ use std::sync::Arc;
 use grapt_cli::entrypoint::{self, Invocation};
 use grapt_cli::Host;
 
+mod client;
 mod host;
 mod interface;
 mod own_thread;
 mod process_log;
+mod started;
 
 fn main() {
     let mut raw = std::env::args_os();
