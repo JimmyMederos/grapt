@@ -71,6 +71,10 @@ fn serve(
             }
             Err(error) => return Err(error.to_string()),
         };
+        // Windows accepted sockets inherit the listener's nonblocking mode.
+        socket
+            .set_nonblocking(false)
+            .map_err(|error| error.to_string())?;
         socket
             .set_read_timeout(Some(Duration::from_secs(2)))
             .map_err(|error| error.to_string())?;

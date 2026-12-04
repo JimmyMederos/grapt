@@ -182,7 +182,9 @@ fn reply(
             if allow_expired
                 && matches!(
                     error.kind(),
-                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+                    std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::BrokenPipe
+                        | std::io::ErrorKind::ConnectionAborted
                 ) =>
         {
             Ok(())
