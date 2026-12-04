@@ -34,7 +34,6 @@ use grapt_types::SessionId;
 use reqwest::{Method, StatusCode, Url};
 use rustls_platform_verifier::BuilderVerifierExt;
 use serde::de::DeserializeOwned;
-use serde::Serialize;
 use serde_json::Value;
 
 use crate::{AdvisoryError, AdvisoryEvent, CliLimits, ClientCredential, DiscoveredService};
@@ -329,12 +328,8 @@ impl ApiClient {
     }
 
     pub async fn session_active(&self, session: &SessionId) -> Result<bool, ApiClientError> {
-        let response = self
-            .send_json_resilient::<(), SessionActiveResponseDto>(
-                Method::GET,
-                "api/session/active",
-                None,
-            )
+        let response: SessionActiveResponseDto = self
+            .send_wire_resilient(&route::to(Operation::SessionActive, None)?)
             .await?;
         Ok(response
             .data()
@@ -361,12 +356,7 @@ impl ApiClient {
         &self,
         session: &SessionId,
     ) -> Result<SessionMessagesResponseDto, ApiClientError> {
-        self.send_json_resilient::<(), SessionMessagesResponseDto>(
-            Method::GET,
-            &format!("api/session/{session}/message"),
-            None,
-        )
-        .await
+        self.send_wire_resilient(&route::history(session)?).await
     }
 
     /// The history page a `cursor` of an earlier page points at. The cursor
@@ -381,12 +371,8 @@ impl ApiClient {
         if cursor.is_empty() || !cursor.bytes().all(url_safe) {
             return Err(ApiClientError::Decode);
         }
-        self.send_json_resilient::<(), SessionMessagesResponseDto>(
-            Method::GET,
-            &format!("api/session/{session}/message?cursor={cursor}"),
-            None,
-        )
-        .await
+        self.send_wire_resilient(&route::history(session)?.with_query("cursor", cursor))
+            .await
     }
 
     /// The projects the server knows, each with its worktree.
@@ -468,93 +454,12 @@ impl ApiClient {
 
     /// Reads one ordinary versioned API resource without introducing a second
     /// transport vocabulary in protocol adapters.
-    pub(crate) async fn get_value(&self, path: &str) -> Result<Value, ApiClientError> {
-        self.send_json::<(), Value>(Method::GET, path, None).await
-    }
-
-    pub(crate) async fn get_value_query(
-        &self,
-        path: &str,
-        pairs: &[(&str, &str)],
-    ) -> Result<Value, ApiClientError> {
-        self.get_json_query(path, pairs).await
-    }
-
-    async fn get_json_query<R: DeserializeOwned>(
-        &self,
-        path: &str,
-        pairs: &[(&str, &str)],
-    ) -> Result<R, ApiClientError> {
-        let mut url = self.endpoint.route(path)?;
-        url.query_pairs_mut().extend_pairs(pairs.iter().copied());
-        let mut request = self.client.request(Method::GET, url);
-        if let Some(credential) = &self.basic {
-            request = request.basic_auth(&credential.username, Some(&credential.secret));
-        }
-        let response = request.send().await.map_err(ApiClientError::Transport)?;
-        let response = json_response(response).await?;
-        let body = bounded_body(response, MAX_RESPONSE_BODY_BYTES).await?;
-        serde_json::from_slice(&body).map_err(|_| ApiClientError::Decode)
-    }
-
-    pub(crate) async fn put_empty_query(
-        &self,
-        path: &str,
-        pairs: &[(&str, &str)],
-        body: &Value,
-    ) -> Result<(), ApiClientError> {
-        let mut url = self.endpoint.route(path)?;
-        url.query_pairs_mut().extend_pairs(pairs.iter().copied());
-        let bytes = serde_json::to_vec(body).map_err(|_| ApiClientError::Encode)?;
-        if bytes.len() > self.limits.values().stdin_bytes {
-            return Err(ApiClientError::ResponseTooLarge {
-                maximum: self.limits.values().stdin_bytes,
-            });
-        }
-        let mut request = self
-            .client
-            .request(Method::PUT, url)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(bytes);
-        if let Some(credential) = &self.basic {
-            request = request.basic_auth(&credential.username, Some(&credential.secret));
-        }
-        let response = request.send().await.map_err(ApiClientError::Transport)?;
-        if !response.status().is_success() {
-            return Err(ApiClientError::Status(response.status()));
-        }
-        let body = bounded_body(response, 1).await?;
-        if body.is_empty() {
-            Ok(())
-        } else {
-            Err(ApiClientError::Decode)
-        }
-    }
-
-    pub(crate) async fn delete_empty(&self, path: &str) -> Result<(), ApiClientError> {
-        self.exchange_empty(Method::DELETE, self.endpoint.route(path)?, None)
-            .await
+    pub(crate) async fn get_value(&self, request: &WireRequest) -> Result<Value, ApiClientError> {
+        self.send_wire(request).await
     }
 
     pub fn wire_session(session: SessionId) -> Result<WireId<SessionId>, ApiClientError> {
         WireId::parse(session.to_string()).ok_or(ApiClientError::SessionWire)
-    }
-
-    async fn send_json<B, R>(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<&B>,
-    ) -> Result<R, ApiClientError>
-    where
-        B: Serialize + ?Sized,
-        R: DeserializeOwned,
-    {
-        let body = body
-            .map(|body| serde_json::to_vec(body).map_err(|_| ApiClientError::Encode))
-            .transpose()?;
-        self.exchange_json(method, self.endpoint.route(path)?, body)
-            .await
     }
 
     /// The authorized request for `request`, its JSON body attached, for a
@@ -593,7 +498,11 @@ impl ApiClient {
             .await
     }
 
-    /// A contract-addressed durable re-read; see [`Self::send_json_resilient`].
+    /// The durable re-reads the run loop reissues after every advisory end
+    /// and every idle tick: the same read is a re-read, never a new effect,
+    /// so one transport failure may reissue it under the bounded streak in
+    /// [`stall::TransportStreak`]. Admission, replies and prompts are never
+    /// routed here, and a non-transport refusal empties the streak.
     pub(crate) async fn send_wire_resilient<R: DeserializeOwned>(
         &self,
         request: &WireRequest,
@@ -624,28 +533,6 @@ impl ApiClient {
         let response = json_response(response).await?;
         let body = bounded_body(response, MAX_RESPONSE_BODY_BYTES).await?;
         serde_json::from_slice(&body).map_err(|_| ApiClientError::Decode)
-    }
-
-    /// The durable re-reads the run loop reissues after every advisory end
-    /// and every idle tick: the same read is a re-read, never a new effect,
-    /// so one transport failure may reissue it under the bounded streak in
-    /// [`stall::TransportStreak`]. Admission, replies and prompts are never
-    /// routed here, and a non-transport refusal empties the streak.
-    async fn send_json_resilient<B, R>(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<&B>,
-    ) -> Result<R, ApiClientError>
-    where
-        B: Serialize + ?Sized,
-        R: DeserializeOwned,
-    {
-        let body = body
-            .map(|body| serde_json::to_vec(body).map_err(|_| ApiClientError::Encode))
-            .transpose()?;
-        self.exchange_resilient(method, self.endpoint.route(path)?, body)
-            .await
     }
 
     async fn exchange_resilient<R: DeserializeOwned>(
@@ -750,17 +637,6 @@ impl ApiClient {
         }
     }
 
-    async fn send_no_content<B: Serialize + ?Sized>(
-        &self,
-        method: Method,
-        path: &str,
-        body: &B,
-    ) -> Result<(), ApiClientError> {
-        let bytes = serde_json::to_vec(body).map_err(|_| ApiClientError::Encode)?;
-        self.exchange_empty(method, self.endpoint.route(path)?, Some(bytes))
-            .await
-    }
-
     async fn exchange_empty(
         &self,
         method: Method,
@@ -769,6 +645,11 @@ impl ApiClient {
     ) -> Result<(), ApiClientError> {
         let mut request = self.authorized(self.client.request(method, url));
         if let Some(bytes) = body {
+            if bytes.len() > self.limits.values().stdin_bytes {
+                return Err(ApiClientError::ResponseTooLarge {
+                    maximum: self.limits.values().stdin_bytes,
+                });
+            }
             request = request
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(bytes);
@@ -783,14 +664,6 @@ impl ApiClient {
         } else {
             Err(ApiClientError::Decode)
         }
-    }
-
-    fn request(
-        &self,
-        method: Method,
-        path: &str,
-    ) -> Result<reqwest::RequestBuilder, ApiClientError> {
-        Ok(self.authorized(self.client.request(method, self.endpoint.route(path)?)))
     }
 
     fn authorized(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {

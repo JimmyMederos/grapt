@@ -150,6 +150,28 @@ pub enum Operation {
     /// Approved resolved selected/effective read (PRESET-AT-LAUNCH).
     SessionPresetGet,
     SessionPresetSelect,
+    /// `v2.session.active` — the Sessions with a run in progress.
+    SessionActive,
+    /// `v2.session.message` — one durable message, by its own identity.
+    SessionMessageGet,
+    /// `v2.skill.list` — the skills a location offers.
+    SkillList,
+    /// `v2.mcp.add` — register one MCP server for a location.
+    McpAdd,
+    /// Native list of each MCP server's persistent user enablement.
+    McpConfigurationList,
+    /// Native import of hooks into the location's configuration.
+    HookImport,
+    /// `v2.session.stateengine.capability.put` — a seat's capability.
+    SessionCapabilityPut,
+    /// `v2.session.instructions.entry.put` — one keyed instruction entry.
+    InstructionEntryPut,
+    /// Native loopback-only status of every connection's sign-in.
+    AuthStatus,
+    /// Native connection from credentials the service's environment holds.
+    IntegrationEnvConnect,
+    /// Native sign-in challenge of one OAuth attempt.
+    IntegrationOAuthChallenge,
 }
 
 /// The HTTP method a frozen operation is reached by.
@@ -157,6 +179,7 @@ pub enum Operation {
 pub enum Method {
     Get,
     Post,
+    Put,
     Patch,
     Delete,
 }
@@ -166,6 +189,7 @@ impl Method {
         match self {
             Method::Get => "GET",
             Method::Post => "POST",
+            Method::Put => "PUT",
             Method::Patch => "PATCH",
             Method::Delete => "DELETE",
         }
@@ -178,6 +202,8 @@ const SESSION_PLACEHOLDER: &str = "{sessionID}";
 const REQUEST_PLACEHOLDER: &str = "{requestID}";
 /// The `{formID}` placeholder exactly as the frozen record spells it.
 const FORM_PLACEHOLDER: &str = "{formID}";
+/// The `{messageID}` placeholder exactly as the frozen record spells it.
+const MESSAGE_PLACEHOLDER: &str = "{messageID}";
 
 impl Operation {
     /// Every operation this client is allowed to reach, in journey order.
@@ -258,6 +284,17 @@ impl Operation {
         Operation::McpApproval,
         Operation::SessionPresetGet,
         Operation::SessionPresetSelect,
+        Operation::SessionActive,
+        Operation::SessionMessageGet,
+        Operation::SkillList,
+        Operation::McpAdd,
+        Operation::McpConfigurationList,
+        Operation::HookImport,
+        Operation::SessionCapabilityPut,
+        Operation::InstructionEntryPut,
+        Operation::AuthStatus,
+        Operation::IntegrationEnvConnect,
+        Operation::IntegrationOAuthChallenge,
     ];
 
     /// The frozen `operationId`.
@@ -340,6 +377,17 @@ impl Operation {
             Operation::McpApproval => "grapt.mcp.approval",
             Operation::SessionPresetGet => "v2.session.preset.get",
             Operation::SessionPresetSelect => "v2.session.preset",
+            Operation::SessionActive => "v2.session.active",
+            Operation::SessionMessageGet => "v2.session.message",
+            Operation::SkillList => "v2.skill.list",
+            Operation::McpAdd => "v2.mcp.add",
+            Operation::McpConfigurationList => "grapt.mcp.configuration.list",
+            Operation::HookImport => "grapt.config.hooks.import",
+            Operation::SessionCapabilityPut => "v2.session.stateengine.capability.put",
+            Operation::InstructionEntryPut => "v2.session.instructions.entry.put",
+            Operation::AuthStatus => "grapt.auth.status",
+            Operation::IntegrationEnvConnect => "grapt.integration.connect.env",
+            Operation::IntegrationOAuthChallenge => "grapt.integration.oauth.challenge",
         }
     }
 
@@ -426,6 +474,19 @@ impl Operation {
             Operation::SessionPresetGet | Operation::SessionPresetSelect => {
                 "/api/session/{sessionID}/preset"
             }
+            Operation::SessionActive => "/api/session/active",
+            Operation::SessionMessageGet => "/api/session/{sessionID}/message/{messageID}",
+            Operation::SkillList => "/api/skill",
+            Operation::McpAdd => "/api/mcp/{server}",
+            Operation::McpConfigurationList => "/api/mcp/configuration",
+            Operation::HookImport => "/api/config/import-hooks",
+            Operation::SessionCapabilityPut => "/api/session/{sessionID}/stateengine/capability",
+            Operation::InstructionEntryPut => "/api/session/{sessionID}/instructions/entries/{key}",
+            Operation::AuthStatus => "/api/auth/status",
+            Operation::IntegrationEnvConnect => "/api/integration/{integrationID}/connect/env",
+            Operation::IntegrationOAuthChallenge => {
+                "/api/integration/{integrationID}/connect/oauth/{attemptID}/challenge"
+            }
         }
     }
 
@@ -465,7 +526,13 @@ impl Operation {
             | Operation::WorkspaceDiff
             | Operation::McpInspect
             | Operation::McpApproval
-            | Operation::SessionPresetGet => Method::Get,
+            | Operation::SessionPresetGet
+            | Operation::SessionActive
+            | Operation::SessionMessageGet
+            | Operation::SkillList
+            | Operation::McpConfigurationList
+            | Operation::AuthStatus
+            | Operation::IntegrationOAuthChallenge => Method::Get,
             Operation::IntegrationKeyConnect
             | Operation::IntegrationOAuthConnect
             | Operation::IntegrationOAuthComplete
@@ -497,7 +564,12 @@ impl Operation {
             | Operation::SessionFormCancel
             | Operation::SessionPermissionReply
             | Operation::SandboxGrantRevoke
-            | Operation::SessionPresetSelect => Method::Post,
+            | Operation::SessionPresetSelect
+            | Operation::HookImport
+            | Operation::IntegrationEnvConnect => Method::Post,
+            Operation::McpAdd
+            | Operation::SessionCapabilityPut
+            | Operation::InstructionEntryPut => Method::Put,
             Operation::CredentialRename => Method::Patch,
             Operation::CredentialRemove
             | Operation::IntegrationOAuthCancel
@@ -526,6 +598,12 @@ impl Operation {
         self.template().contains(FORM_PLACEHOLDER)
     }
 
+    /// True when the template carries `{messageID}`, which the same one
+    /// sub-resource coordinate addresses.
+    pub fn needs_message(self) -> bool {
+        self.template().contains(MESSAGE_PLACEHOLDER)
+    }
+
     /// Resolve the concrete path.
     ///
     /// A scoped operation given no scope is a CALLER defect, not a server one,
@@ -552,26 +630,22 @@ impl Operation {
                 operation: self.operation_id(),
             });
         }
-        if matches!(
-            self,
-            Operation::McpContent
-                | Operation::McpAuth
-                | Operation::McpConfiguration
-                | Operation::McpReconnect
-                | Operation::McpApproval
-        ) {
-            let name = request
-                .filter(|name| {
-                    !name.is_empty()
-                        && name.len() <= 256
-                        && !name.chars().any(char::is_control)
-                        && !matches!(*name, "." | "..")
-                })
-                .ok_or(ContractError::RequestRequired {
-                    operation: self.operation_id(),
-                })?;
-            let encoded: String = name.bytes().map(|byte| format!("%{byte:02X}")).collect();
-            path = path.replace("{server}", &encoded);
+        // A server name or an entry key is a name, not an identity: it is
+        // bounded, and every byte of it is escaped into one path segment.
+        for placeholder in ["{server}", "{key}"] {
+            if path.contains(placeholder) {
+                let name = request
+                    .filter(|name| {
+                        !name.is_empty()
+                            && name.len() <= 256
+                            && !name.chars().any(char::is_control)
+                            && !matches!(*name, "." | "..")
+                    })
+                    .ok_or(ContractError::RequestRequired {
+                        operation: self.operation_id(),
+                    })?;
+                path = path.replace(placeholder, &crate::percent::encode(name));
+            }
         }
         if self.needs_session() {
             match session {
@@ -600,6 +674,16 @@ impl Operation {
                 Some(id) if !id.is_empty() => path = path.replace(FORM_PLACEHOLDER, id),
                 _ => {
                     return Err(ContractError::FormRequired {
+                        operation: self.operation_id(),
+                    })
+                }
+            }
+        }
+        if self.needs_message() {
+            match request {
+                Some(id) if !id.is_empty() => path = path.replace(MESSAGE_PLACEHOLDER, id),
+                _ => {
+                    return Err(ContractError::RequestRequired {
                         operation: self.operation_id(),
                     })
                 }

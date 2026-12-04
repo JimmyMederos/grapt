@@ -23,31 +23,11 @@ pub(crate) fn allowance(operation: Operation) -> Duration {
     }
 }
 
-/// Percent-encode one query value.
-///
-/// Everything outside the unreserved set of RFC 3986 is escaped, which is
-/// wider than strictly necessary and deliberately so: a cursor is an opaque
-/// server token and a location is a Windows path with backslashes, colons
-/// and spaces in it. Encoding only what "looks dangerous" is how a `&` in a
-/// directory name becomes a second query parameter.
-pub(crate) fn encode_query_value(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.as_bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(char::from(*byte))
-            }
-            other => out.push_str(&format!("%{other:02X}")),
-        }
-    }
-    out
-}
-
 /// The bytes `query` takes after the `?`, exactly as [`target`] writes it.
 pub(crate) fn encoded_query_bytes(query: &[(String, String)]) -> usize {
     let pairs: usize = query
         .iter()
-        .map(|(key, value)| key.len() + 1 + encode_query_value(value).len())
+        .map(|(key, value)| key.len() + 1 + crate::percent::encode(value).len())
         .sum();
     pairs + query.len().saturating_sub(1)
 }
@@ -64,7 +44,7 @@ pub(crate) fn target(path: &str, query: &[(String, String)]) -> String {
         target.push(if index == 0 { '?' } else { '&' });
         target.push_str(key);
         target.push('=');
-        target.push_str(&encode_query_value(value));
+        target.push_str(&crate::percent::encode(value));
     }
     target
 }

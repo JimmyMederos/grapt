@@ -89,7 +89,7 @@ async fn mcp_auth_uses_existing_credentials_and_escapes_server_and_location() ->
     .await?;
     assert_eq!(response?.state, McpAuthState::SignedOut);
     let lower = captured.to_ascii_lowercase();
-    assert!(lower.starts_with("post /api/mcp/%64%6f%63%73%2f%e6%97%a5%e6%9c%ac/auth?location%5bdirectory%5d=%2frepo+with+space http/1.1"), "{captured}");
+    assert!(lower.starts_with("post /api/mcp/docs%2f%e6%97%a5%e6%9c%ac/auth?location%5bdirectory%5d=%2frepo+with+space http/1.1"), "{captured}");
     assert!(lower.contains("authorization: basic dgvzddp0zxn0"));
     assert!(captured.ends_with(r#"{"action":"logout"}"#));
     Ok(())

@@ -5,6 +5,10 @@ use crate::contract::Operation;
 use crate::transport::{Transport, TransportError, WireRequest, WireResponse};
 
 impl Transport for ContractDouble {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one exhaustive dispatch over every contract operation reads best in one place"
+    )]
     fn call(&mut self, request: &WireRequest) -> Result<WireResponse, TransportError> {
         match request.operation() {
             Operation::IntegrationList
@@ -93,7 +97,18 @@ impl Transport for ContractDouble {
             | Operation::McpReconnect
             | Operation::McpApproval
             | Operation::ClaudePlugin
-            | Operation::SideQuestion => Ok(empty(501)),
+            | Operation::SideQuestion
+            | Operation::SessionActive
+            | Operation::SessionMessageGet
+            | Operation::SkillList
+            | Operation::McpAdd
+            | Operation::McpConfigurationList
+            | Operation::HookImport
+            | Operation::SessionCapabilityPut
+            | Operation::InstructionEntryPut
+            | Operation::AuthStatus
+            | Operation::IntegrationEnvConnect
+            | Operation::IntegrationOAuthChallenge => Ok(empty(501)),
             Operation::EventSubscribe => Ok(empty(200)),
             Operation::SessionSnapshot => self.snapshot_route(request),
         }

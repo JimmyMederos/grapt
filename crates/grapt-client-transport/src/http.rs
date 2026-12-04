@@ -785,16 +785,16 @@ Content-Type: text/event-stream
         // becomes a second query parameter, and how a `+` in a base64 cursor
         // reaches the server as a space.
         assert_eq!(
-            outgoing::encode_query_value("C:\\work\\project a&b"),
+            crate::percent::encode("C:\\work\\project a&b"),
             "C%3A%5Cwork%5Cproject%20a%26b"
         );
         assert_eq!(
-            outgoing::encode_query_value("eyJpZCI6Im1zZ18x+/=="),
+            crate::percent::encode("eyJpZCI6Im1zZ18x+/=="),
             "eyJpZCI6Im1zZ18x%2B%2F%3D%3D"
         );
         // The unreserved set survives untouched, so an ordinary value is not
         // mangled into something the server must decode twice.
-        assert_eq!(outgoing::encode_query_value("asc-1.0_x~y"), "asc-1.0_x~y");
+        assert_eq!(crate::percent::encode("asc-1.0_x~y"), "asc-1.0_x~y");
     }
 
     #[test]

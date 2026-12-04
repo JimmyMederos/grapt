@@ -112,6 +112,12 @@ impl Spelled for PermissionWireId {
     }
 }
 
+impl Spelled for MessageWireId {
+    fn spelled(&self) -> &str {
+        self.as_inner().as_str()
+    }
+}
+
 impl Spelled for WireId<grapt_types::OperationId> {
     fn spelled(&self) -> &str {
         self.as_inner().as_str()
@@ -176,6 +182,14 @@ pub fn tool_call_id(value: &str) -> Result<ToolCallWireId, WireError> {
 pub fn permission_id(value: &str) -> Result<PermissionWireId, WireError> {
     WireId::parse(value.to_owned()).ok_or_else(|| WireError::Invalid {
         what: "permission id",
+        value: value.to_owned(),
+    })
+}
+
+/// Parse a durable message id at the wire edge, once.
+pub fn message_id(value: &str) -> Result<MessageWireId, WireError> {
+    WireId::parse(value.to_owned()).ok_or_else(|| WireError::Invalid {
+        what: "message id",
         value: value.to_owned(),
     })
 }

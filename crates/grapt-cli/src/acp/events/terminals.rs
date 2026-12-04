@@ -15,7 +15,7 @@ impl AcpService {
             let _fetch = context.span(grapt_types::timing::TimingStage::AcpFinalGet);
             let response = self
                 .client()
-                .get_value(&format!("api/session/{}/message/{assistant}", state.id))
+                .get_value(&route::message(&state.id, assistant).map_err(remote)?)
                 .await
                 .map_err(remote)?;
             response

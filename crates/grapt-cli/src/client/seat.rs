@@ -3,7 +3,6 @@ use grapt_api::u3a::{InstructionEntryPutDto, SessionCapabilityPutDto};
 use grapt_api::{SessionCreateRequestDto, SessionResponseDto};
 use grapt_client_transport::contract::Operation;
 use grapt_types::SessionId;
-use reqwest::Method;
 
 impl ApiClient {
     pub(crate) async fn create_seat(
@@ -23,11 +22,10 @@ impl ApiClient {
         key: &str,
         body: &InstructionEntryPutDto,
     ) -> Result<(), ApiClientError> {
-        self.send_no_content(
-            Method::PUT,
-            &format!("api/session/{session}/instructions/entries/{key}"),
+        self.send_wire_empty(&route::json(
+            route::named(Operation::InstructionEntryPut, Some(session), key)?,
             body,
-        )
+        )?)
         .await
     }
 
@@ -36,11 +34,10 @@ impl ApiClient {
         session: &SessionId,
         body: &SessionCapabilityPutDto,
     ) -> Result<(), ApiClientError> {
-        self.send_no_content(
-            Method::PUT,
-            &format!("api/session/{session}/stateengine/capability"),
+        self.send_wire_empty(&route::json(
+            route::to(Operation::SessionCapabilityPut, Some(session))?,
             body,
-        )
+        )?)
         .await
     }
 }
