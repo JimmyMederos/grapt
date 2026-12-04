@@ -37,19 +37,26 @@ pub fn prepare() -> Result<Start, String> {
 /// already it. A compatibility alias is a verified copy of the active CLI,
 /// so running it is running the active build: no second process. An alias
 /// keeps the name it was started under, from the active version when that
-/// version has it, because a unified build serves under a server name.
+/// version has it, because a unified build serves under a server name. A
+/// server name the active version lacks starts that version's server, so a
+/// retained unified server alias still serves after a revert.
 pub(super) fn redirect(
     inventory: inventory::Inventory,
     bin: &Path,
     binary: &Path,
 ) -> Option<PathBuf> {
     let cli = inventory.cli();
-    let alias = binary
-        .file_name()
-        .and_then(|name| name.to_str())
+    let name = binary.file_name().and_then(|name| name.to_str());
+    let alias = name
         .and_then(|name| inventory.alias_of(name, cli))
         .map(|alias| bin.join(alias))
         .filter(|alias| alias.is_file());
-    let target = alias.unwrap_or_else(|| bin.join(cli));
+    let target = alias.unwrap_or_else(|| {
+        if name.is_some_and(inventory::is_server_name) {
+            bin.join(inventory.server())
+        } else {
+            bin.join(cli)
+        }
+    });
     (binary != target).then_some(target)
 }
