@@ -104,13 +104,8 @@ impl HttpConnection {
             return Err(TransportError::NotConnected);
         };
         if attempt.health {
-            if matches!(response.status, 408 | 429 | 500 | 502 | 503 | 504) {
-                return Err(TransportError::Status {
-                    status: response.status,
-                });
-            }
             if let Some(expected) = &self.expected_product {
-                Self::validate_product(expected, response)?;
+                crate::product::recheck(expected, response)?;
             }
             self.identity_pending = false;
             // The identity check may have taken a while, and the window could

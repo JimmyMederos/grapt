@@ -33,7 +33,9 @@ use super::{AuthenticatedApiService, LocalBody};
 
 mod stream;
 use stream::Releases;
-pub use stream::{LocalOpen, LocalOpening, LocalStream, StreamRead, MAX_STREAM_CHUNKS};
+pub use stream::{
+    LocalOpen, LocalOpening, LocalStream, LocalStreamCancel, StreamRead, MAX_STREAM_CHUNKS,
+};
 
 /// A synchronous handle on one service, served in this process.
 ///

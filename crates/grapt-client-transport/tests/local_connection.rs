@@ -401,3 +401,55 @@ fn a_full_hub_is_an_outage_to_retry_never_an_older_service() -> TestResult {
     until(&mut waiting, "evt_local_hello")?;
     Ok(())
 }
+
+#[test]
+fn a_waiting_reader_is_woken_by_frames_and_by_its_cancellation() -> TestResult {
+    let (host, hub, _) = host_with(1)?;
+    let mut idle = connection(&host, "zephyr")?;
+    assert_eq!(idle.wait_frame()?, FramePoll::Closed);
+    assert!(idle.stream_cancellation().is_none());
+
+    let mut live = connection(&host, "zephyr")?;
+    live.resubscribe();
+    let cancel = live
+        .stream_cancellation()
+        .ok_or("an open stream has a guard")?;
+    let peer = live.peer();
+    let (frames, delivered) = std::sync::mpsc::sync_channel(16);
+    let reader = std::thread::spawn(move || loop {
+        let frame = live.wait_frame();
+        let end = !matches!(frame, Ok(FramePoll::Positioned { .. }));
+        if frames.send(frame).is_err() || end {
+            return;
+        }
+    });
+    let waited = |marker: &str| -> TestResult {
+        loop {
+            match delivered.recv_timeout(Duration::from_secs(5))?? {
+                FramePoll::Positioned { data, .. } if data.contains(marker) => return Ok(()),
+                FramePoll::Positioned { .. } => {}
+                other => return Err(format!("{other:?} before {marker}").into()),
+            }
+        }
+    };
+    waited("evt_local_hello")?;
+    hub.publish(&event("evt_local_waited")?)?;
+    waited("evt_local_waited")?;
+
+    // The reader is blocked on a quiet stream; dropping the guard ends it.
+    drop(cancel);
+    assert_eq!(
+        delivered.recv_timeout(Duration::from_secs(5))??,
+        FramePoll::Closed
+    );
+    reader.join().map_err(|_| "the reader panicked")?;
+
+    // The peer reaches the same host, whose only slot the cancelled stream
+    // let go of.
+    let mut peer = peer;
+    let read = WireRequest::new(Operation::ProjectCurrent, None, None)?;
+    assert_eq!(peer.call(&read)?.status, 200);
+    peer.resubscribe();
+    assert!(peer.subscribed(), "the cancelled stream kept the only slot");
+    Ok(())
+}

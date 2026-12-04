@@ -6,21 +6,22 @@
 //! bytes, and answers through its whole ingress: credential, seal, body
 //! bound and routes. Only the socket, the HTTP framing and the port are
 //! gone. The event stream is the `/api/event` route's own body, with its
-//! positions, resume and gaps, read without blocking. Background reads,
+//! positions, resume and gaps, polled without blocking or waited on by a
+//! dedicated reader that its cancellation guard interrupts. Background reads,
 //! catalog, operator and tool requests run on the host while the caller
 //! polls, under the allowances a socket's lanes spend, and so does a
 //! reconnect. Ending a stream never waits; the host opens the next one only
 //! once the route has let go of the last.
 //!
-//! What the socket connection does for a server that may be replaced while
-//! it is attached, re-checking the product it pinned, has no counterpart
-//! here: a local host is this process.
+//! A pinned product is checked through the host's health route, as the
+//! socket connection checks it, so both answer for the same identity.
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use grapt_api::{
-    LocalError, LocalHost, LocalOpen, LocalOpening, LocalRequest, LocalStream, StreamRead,
+    LocalError, LocalHost, LocalOpen, LocalOpening, LocalPending, LocalRequest, LocalStream,
+    LocalStreamCancel, ProductHealth, StreamRead, PRODUCT_HEALTH_PATH,
 };
 
 use crate::allowance::{self, Limit};
@@ -45,11 +46,21 @@ const ENDPOINT: &str = "in-process";
 /// Unread stream chunks a subscription holds before the route waits.
 const STREAM_CHUNKS: usize = 64;
 
-/// A reconnect in progress: first the host lets go of the old stream, then
-/// the new one's status arrives, both within one allowance.
+/// A reconnect in progress: a pinned product is checked, the host lets go of
+/// the old stream, then the new one's status arrives, all within one
+/// allowance.
 struct Reconnect {
     deadline: tokio::time::Instant,
+    /// The pinned product's check, until it has passed.
+    identity: Identity,
     opening: Option<LocalOpening>,
+}
+
+/// Where a reconnect's check of the pinned product stands.
+enum Identity {
+    Unchecked,
+    Checking(LocalPending),
+    Passed,
 }
 
 /// A connection to a service in this process.
@@ -75,6 +86,8 @@ pub struct LocalConnection {
     pending_catalog: Option<Lane>,
     pending_operator: Option<Lane>,
     pending_tools: Option<Lane>,
+    /// The product this connection attached to, checked on request.
+    expected_product: Option<ProductHealth>,
 }
 
 impl fmt::Debug for LocalConnection {
@@ -107,7 +120,128 @@ impl LocalConnection {
             pending_catalog: None,
             pending_operator: None,
             pending_tools: None,
+            expected_product: None,
         }
+    }
+
+    /// An independent connection to the same host, with the same credential,
+    /// bounds and pinned product, and no stream or pending request.
+    pub fn peer(&self) -> Self {
+        let mut peer = Self::new(self.host.clone(), self.credential.clone(), self.bounds);
+        peer.expected_product = self.expected_product.clone();
+        peer
+    }
+
+    /// The product the host's health route names.
+    pub fn product_health(&self) -> Result<ProductHealth, TransportError> {
+        crate::product::observed(self.health()?)
+    }
+
+    /// Refuse, from now on, any product but `health`.
+    pub fn pin_product(&mut self, health: ProductHealth) {
+        self.expected_product = Some(health);
+    }
+
+    /// Check the host still names the pinned product. Blocking; a connection
+    /// with no pin has nothing to check.
+    pub fn verify_pinned_product(&self) -> Result<(), TransportError> {
+        match &self.expected_product {
+            Some(expected) => crate::product::verify(expected, self.health()?),
+            None => Ok(()),
+        }
+    }
+
+    fn health(&self) -> Result<WireResponse, TransportError> {
+        let reply = self
+            .host
+            .exchange(
+                self.health_request(),
+                crate::product::HEALTH_BYTES,
+                READ_TIMEOUT,
+            )
+            .map_err(failure)?;
+        Ok(WireResponse {
+            status: reply.status,
+            body: reply.body,
+        })
+    }
+
+    fn health_request(&self) -> LocalRequest {
+        self.request(Method::Get, PRODUCT_HEALTH_PATH, &[], None)
+    }
+
+    /// Before a recovery subscribes: the pinned product, if any, is the one
+    /// the host names now.
+    fn recheck_pinned(&self) -> Result<(), TransportError> {
+        match &self.expected_product {
+            Some(expected) => crate::product::recheck(expected, self.health()?),
+            None => Ok(()),
+        }
+    }
+
+    /// Advance a reconnect's check of the pinned product without waiting:
+    /// whether it has passed.
+    fn poll_identity(&self, identity: &mut Identity) -> Result<bool, TransportError> {
+        let Some(expected) = &self.expected_product else {
+            return Ok(true);
+        };
+        if let Identity::Unchecked = identity {
+            let pending = self
+                .host
+                .start_exchange(self.health_request(), crate::product::HEALTH_BYTES)
+                .map_err(failure)?;
+            *identity = Identity::Checking(pending);
+        }
+        let Identity::Checking(pending) = identity else {
+            return Ok(true);
+        };
+        let Some(reply) = pending.try_take() else {
+            return Ok(false);
+        };
+        let reply = reply.map_err(failure)?;
+        crate::product::recheck(
+            expected,
+            WireResponse {
+                status: reply.status,
+                body: reply.body,
+            },
+        )?;
+        *identity = Identity::Passed;
+        Ok(true)
+    }
+
+    /// Watch exactly these Sessions; an open stream registered others, so it
+    /// ends and the next subscribe registers these.
+    pub fn adopt_watched(&mut self, watched: WatchedSessions) {
+        if self.watched != watched {
+            self.watched = watched;
+            self.close_stream();
+        }
+    }
+
+    /// Wait on a dedicated reader thread until a frame, a gap or the end of
+    /// the stream. Dropping the guard from [`Self::stream_cancellation`] ends
+    /// the wait from any thread.
+    pub fn wait_frame(&mut self) -> Result<FramePoll, TransportError> {
+        loop {
+            if let Some(frame) = self.buffered_frame() {
+                return Ok(frame);
+            }
+            let Some(stream) = self.stream.as_mut() else {
+                return Ok(FramePoll::Closed);
+            };
+            let read = stream.wait_next().map_err(failure)?;
+            match self.take(read)? {
+                FramePoll::Idle => {}
+                frame => return Ok(frame),
+            }
+        }
+    }
+
+    /// A guard that ends the open stream when dropped, from any thread, or
+    /// `None` when no stream is open.
+    pub fn stream_cancellation(&self) -> Option<LocalStreamCancel> {
+        self.stream.as_ref().map(LocalStream::cancellation)
     }
 
     /// End the open stream, or the reconnect opening one, without waiting.
@@ -193,6 +327,27 @@ impl LocalConnection {
                 self.stream = Some(stream);
                 self.refusal = None;
                 Ok(())
+            }
+        }
+    }
+
+    /// What one read of the stream gives the caller.
+    fn take(&mut self, read: StreamRead) -> Result<FramePoll, TransportError> {
+        match read {
+            StreamRead::Chunk(chunk) => {
+                match self.reader.push_bytes(&chunk) {
+                    // An oversized frame marks the reader; the next poll
+                    // reports the gap.
+                    Ok(_) | Err(TransportError::FrameTooLarge { .. }) => {}
+                    Err(error) => return Err(error),
+                }
+                Ok(self.buffered_frame().unwrap_or(FramePoll::Idle))
+            }
+            StreamRead::Idle => Ok(FramePoll::Idle),
+            // An end, graceful or not, is ordinary: the client reconciles.
+            StreamRead::Ended | StreamRead::Failed(_) => {
+                self.close_stream();
+                Ok(FramePoll::Closed)
             }
         }
     }
@@ -285,29 +440,20 @@ impl Connection for LocalConnection {
         let Some(stream) = self.stream.as_mut() else {
             return Ok(FramePoll::Closed);
         };
-        match stream.try_next() {
-            StreamRead::Chunk(chunk) => {
-                match self.reader.push_bytes(&chunk) {
-                    // An oversized frame marks the reader; the next poll
-                    // reports the gap.
-                    Ok(_) | Err(TransportError::FrameTooLarge { .. }) => {}
-                    Err(error) => return Err(error),
-                }
-                Ok(self.buffered_frame().unwrap_or(FramePoll::Idle))
-            }
-            StreamRead::Idle => Ok(FramePoll::Idle),
-            // An end, graceful or not, is ordinary: the client reconciles.
-            StreamRead::Ended | StreamRead::Failed(_) => {
-                self.close_stream();
-                Ok(FramePoll::Closed)
-            }
-        }
+        let read = stream.try_next();
+        self.take(read)
     }
 
     fn resubscribe(&mut self) {
         self.close_stream();
         self.reader = SseReader::new(self.bounds);
         self.refusal = None;
+        // A host that names another product than the pinned one, or cannot
+        // say, is never subscribed to, and the next poll says why.
+        if let Err(refusal) = self.recheck_pinned() {
+            self.refusal = Some(refusal);
+            return;
+        }
         // A refusing status, or a host still letting go of the last stream,
         // is reported by the next poll, never mistaken for "not subscribed".
         match self.open_stream() {
@@ -354,6 +500,7 @@ impl Connection for LocalConnection {
         self.refusal = None;
         self.reconnect = Some(Reconnect {
             deadline: tokio::time::Instant::now() + READ_TIMEOUT,
+            identity: Identity::Unchecked,
             opening: None,
         });
         self.poll_reconnect()
@@ -366,10 +513,14 @@ impl Connection for LocalConnection {
         // An attempt past its allowance neither subscribes nor accepts a late
         // answer.
         if tokio::time::Instant::now() >= attempt.deadline {
-            return Err(match attempt.opening {
-                None => releasing(),
-                Some(_) => allowance::elapsed(),
+            return Err(match (&attempt.identity, &attempt.opening) {
+                (Identity::Checking(_), _) | (_, Some(_)) => allowance::elapsed(),
+                _ => releasing(),
             });
+        }
+        if !self.poll_identity(&mut attempt.identity)? {
+            self.reconnect = Some(attempt);
+            return Ok(None);
         }
         if attempt.opening.is_none() {
             // Built now, so it names the Session watched at this moment.

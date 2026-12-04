@@ -15,6 +15,7 @@ mod identity;
 pub mod local;
 mod outgoing;
 pub mod preset;
+mod product;
 mod subscription;
 pub mod transport;
 mod watched;
