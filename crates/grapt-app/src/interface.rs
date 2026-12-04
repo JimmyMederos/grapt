@@ -19,7 +19,7 @@ use grapt_client_transport::http::BasicCredential;
 use grapt_product::embed::{EmbedError, EmbeddedHost};
 use grapt_tui::service::LocalService;
 
-use crate::hosts::{Hosts, Ticket, STOP_ALLOWANCE};
+use crate::hosts::{HostId, Hosts, Ticket, STOP_ALLOWANCE};
 use crate::watcher::Watcher;
 
 /// Threads serving the interface's connections: one for its commands, one
@@ -54,44 +54,51 @@ impl HostedTerminal for Interface {
     ) -> HostFuture<'static, Result<u8, HostFailure>> {
         let Self { ticket, hosts } = *self;
         Box::pin(async move {
-            let id = ticket.id;
-            let credential = ticket.credential;
+            let Ticket {
+                id,
+                service,
+                credential,
+            } = ticket;
             let registry = Arc::clone(&hosts);
             hosts
                 .on_own_thread("terminal interface", move || {
-                    let host = registry
-                        .take(id)
-                        .ok_or_else(|| ended("its host is no longer kept"))?;
-                    interface(host, Arc::clone(&registry), credential, arguments)
+                    interface(registry, id, service, credential, arguments)
                 })
                 .await?
         })
     }
 }
 
-/// Run the interface over `host`, then stop the host. The interface's
-/// status, or every reason the service failed under it.
+/// Run the interface over the kept host `id`, then stop the host. The
+/// interface's status, or every reason the service failed under it.
 fn interface(
-    host: EmbeddedHost,
     hosts: Arc<Hosts>,
+    id: HostId,
+    service: AuthenticatedApiService,
     credential: BasicCredential,
     arguments: Vec<OsString>,
 ) -> Result<u8, HostFailure> {
-    let service = host.service().clone();
-    // Should the watcher not start, `host` is dropped on this thread, which
-    // stops it. Once started, it is joined however this returns, a panic
-    // in the interface included, so the host has stopped by then.
-    let watcher = Watcher::spawn("embedded host watch", move |done| watch(host, done, &hosts))
-        .map_err(|error| {
-            ended(&format!(
-                "its watcher could not start: {:?}; free system resources and retry",
-                error.kind()
-            ))
-        })?;
+    // The watcher takes the host from the registry only once it runs:
+    // should it not start, the host stays kept for the drain. Once started,
+    // it is joined however this returns, a panic in the interface included,
+    // so the host has stopped by then.
+    let watcher = Watcher::spawn("embedded host watch", move |done| {
+        let host = hosts
+            .take(id)
+            .ok_or_else(|| ended("its host is no longer kept"))?;
+        Ok(watch(host, done, &hosts))
+    })
+    .map_err(|error| {
+        ended(&format!(
+            "its watcher could not start: {:?}; free system resources and retry",
+            error.kind()
+        ))
+    })?;
     let status = serve_interface(service, credential, arguments);
     let watched = watcher
         .finish()
-        .map_err(|_| ended("its watcher panicked; see the profile's server log"));
+        .map_err(|_| ended("its watcher panicked; see the profile's server log"))
+        .and_then(|watched| watched);
     let mut failures = Vec::new();
     let status = status
         .map_err(|failure| failures.push(failure.message))
