@@ -115,6 +115,41 @@ impl<S: InboxStore> Inbox<S> {
         Ok(sessions)
     }
 
+    /// Sessions whose committed StateEngine identity binds them to `agent` in
+    /// `project` and is not incognito, in Session order. At most `limit`, and
+    /// one more when more exist, so a caller sees an overflow.
+    pub fn seat_bound_sessions(
+        &self,
+        project: &str,
+        agent: &str,
+        limit: usize,
+    ) -> Result<Vec<SessionId>, InboxError> {
+        let mut statement = self.store.connection().prepare(
+            "SELECT DISTINCT session_id FROM instruction_entry
+             WHERE key='stateengine-identity' AND removed=0
+               AND typeof(value)='text' AND json_valid(value)
+               AND json_extract(value, '$.scope') IS NOT 'incognito'
+               AND json_type(value, '$.project_id')='text'
+               AND json_extract(value, '$.project_id')=?1
+               AND json_type(value, '$.agent_id')='text'
+               AND json_extract(value, '$.agent_id')=?2
+             ORDER BY session_id LIMIT ?3",
+        )?;
+        let limit = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
+        let rows = statement.query_map(rusqlite::params![project, agent, limit], |row| {
+            row.get::<_, String>(0)
+        })?;
+        let mut sessions = Vec::new();
+        for raw in rows {
+            let raw = raw?;
+            let session = raw.parse::<SessionId>().map_err(|_| {
+                InboxError::PendingBound("a StateEngine binding names an invalid Session")
+            })?;
+            sessions.push(session);
+        }
+        Ok(sessions)
+    }
+
     /// Find current persisted same-scope targets, including earlier processes.
     /// The caller fences their writers before selecting the replacement target.
     pub fn native_notice_superseded(

@@ -20,7 +20,8 @@ pub use admission::{
     CompactionFailRequest, CompactionFailure, ExposedStore, Inbox, InboxError, InboxStore,
     InputAcceptance, NativeMailResume, OwnedStore, PendingCompaction, PendingInput, PromoteOutcome,
     PromoteScope, Promoted, PromotedInput, PromotedInputKind, PromotedMessage, ReadOnlyStore,
-    SyntheticAdmitRequest, UserInputOptions, UserInputOrigin, WakeDisposition,
+    SeatMailWake, SyntheticAdmitRequest, UserInputOptions, UserInputOrigin, WakeDisposition,
+    SEAT_MAIL_WAKE,
 };
 pub use event::{InboxEvent, InboxEventError, OperationDeliverySettlement};
 pub use fold::{InboxFold, OperationDeliveryRow, PendingRow};

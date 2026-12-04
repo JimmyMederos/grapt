@@ -95,7 +95,8 @@ async fn keyed_host_acceptance_is_readable_while_every_wal_reader_is_held(
     Ok(())
 }
 
-fn register_host(
+/// A principal the fixture service authenticated, as a host request has.
+pub(in crate::dogfood) fn register_host(
     root: &Path,
     app: &ServerApplication,
 ) -> Result<SealedPrincipal, Box<dyn std::error::Error>> {

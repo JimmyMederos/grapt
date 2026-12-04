@@ -127,6 +127,7 @@ pub(crate) mod stateengine_seat;
 mod step_events;
 pub(crate) mod stream_diagnostics;
 mod subagent;
+mod synthetic_input;
 #[cfg(test)]
 mod test_provider;
 #[cfg(test)]

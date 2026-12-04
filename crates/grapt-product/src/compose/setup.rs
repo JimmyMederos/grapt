@@ -79,7 +79,7 @@ fn run_owned(
             root,
         ))),
         hub,
-        driver: Some(ServiceDriver::Pending(receiver)),
+        driver: Some(ServiceDriver::pending(receiver)),
     };
     protection
         .finish()

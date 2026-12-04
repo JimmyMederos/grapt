@@ -21,7 +21,7 @@ use super::{
 };
 
 #[cfg(test)]
-mod tests;
+pub(in crate::dogfood) mod tests;
 
 impl grapt_api::u3a::HostControlApplicationPort for ServerApplication {
     fn host_control(

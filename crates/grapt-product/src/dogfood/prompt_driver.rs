@@ -214,6 +214,17 @@ impl PromptDriver {
     pub(super) fn attach_auto_resume_app(&mut self, application: Arc<super::ServerApplication>) {
         self.auto_resume_app = Some(application);
     }
+    /// The application and service principal a StateEngine seat wakes
+    /// Sessions with, before the driver starts and takes them.
+    pub(crate) fn seat_wake(
+        &self,
+    ) -> Option<(Arc<super::ServerApplication>, grapt_api::SealedPrincipal)> {
+        Some((
+            Arc::clone(self.auto_resume_app.as_ref()?),
+            self.auto_resume_principal.clone()?,
+        ))
+    }
+
     pub(crate) fn attach_auto_resume_principal(&mut self, principal: grapt_api::SealedPrincipal) {
         self.auto_resume_principal = Some(principal);
     }
