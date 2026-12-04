@@ -99,7 +99,8 @@ use pacing::INTERVAL as FRAME_INTERVAL;
 /// The interface owns the terminal for its whole run: raw mode, the alternate
 /// screen, console signals and the frame loop. Its helper modes re-execute the
 /// current executable with `--clipboard-read-image` or `--clipboard-read-text`,
-/// so a host binary must hand those arguments here unchanged.
+/// so a host binary must hand those arguments here unchanged, or answer them
+/// first through [`dispatch_helper`].
 pub fn run_with_arguments<I>(arguments: I) -> std::process::ExitCode
 where
     I: IntoIterator<Item = std::ffi::OsString>,
@@ -120,6 +121,14 @@ where
     launch(arguments, Some(service))
 }
 
+/// Runs the clipboard helper the launch arguments name and returns its exit
+/// code, or `None` when they name no helper, including when they are not valid
+/// Unicode. It is synchronous and needs no runtime, so a host binary may call
+/// it before it starts one or takes any installation guard.
+pub fn dispatch_helper(arguments: &[std::ffi::OsString]) -> Option<i32> {
+    clipboard::read::dispatch(arguments)
+}
+
 fn launch<I>(
     arguments: I,
     service: Option<std::sync::Arc<dyn service::Service>>,
@@ -127,6 +136,10 @@ fn launch<I>(
 where
     I: IntoIterator<Item = std::ffi::OsString>,
 {
+    let arguments: Vec<std::ffi::OsString> = arguments.into_iter().collect();
+    if let Some(code) = dispatch_helper(&arguments) {
+        return u8::try_from(code).map_or(std::process::ExitCode::FAILURE, Into::into);
+    }
     let arguments: Vec<String> = match arguments
         .into_iter()
         .map(std::ffi::OsString::into_string)
@@ -138,13 +151,6 @@ where
             return std::process::ExitCode::FAILURE;
         }
     };
-    if arguments == ["--clipboard-read-image"] {
-        return clipboard::read::image_helper();
-    }
-    #[cfg(unix)]
-    if arguments == ["--clipboard-read-text"] {
-        return clipboard::read::helper();
-    }
     let mut preflight = arguments.iter();
     if let Some(option) = preflight.next() {
         if preflight.next().is_none() {
