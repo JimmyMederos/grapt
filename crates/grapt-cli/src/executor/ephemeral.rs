@@ -8,6 +8,7 @@ use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 
 use super::{reap_embedded_failure, termination_signal};
+use crate::host::{Host, StartPurpose};
 use crate::{ApiClient, CliLimits, ConnectionChoice, ExitClass};
 
 const READINESS_BYTES: usize = 16 * 1_024;
@@ -33,6 +34,7 @@ struct Readiness {
 pub(super) async fn connect_ephemeral(
     connection: ConnectionChoice,
     limits: CliLimits,
+    host: &Host,
 ) -> Result<ApiClient, (ExitClass, String)> {
     let ConnectionChoice::Embedded {
         product_binary,
@@ -47,6 +49,16 @@ pub(super) async fn connect_ephemeral(
     // No creation, credential renewal, registration, log opening or profile
     // migration is permitted here. Product opens only existing provider inputs.
     existing_profile(&service_root)?;
+    if let Some(hosted) = host
+        .start_service(
+            service_root.clone(),
+            Some(product_binary.clone()),
+            StartPurpose::Ephemeral,
+        )
+        .await
+    {
+        return hosted;
+    }
     let mut launch = tokio::process::Command::new(product_binary);
     grapt_service::launcher_environment::scrub(launch.as_std_mut());
     let mut child = launch

@@ -16,9 +16,11 @@ pub mod compatibility;
 mod connection_choice;
 pub mod convergence;
 pub mod discovery;
+pub mod entrypoint;
 pub mod events;
 pub mod executor;
 mod failure;
+pub mod host;
 pub mod installation;
 pub mod migration;
 mod operator_text;
@@ -52,9 +54,11 @@ pub use discovery::{
 };
 pub use events::{AdvisoryDurable, AdvisoryError, AdvisoryEvent};
 pub use executor::{
-    command_error_exit, connect, embedded_client, execute, launch, run_with_cancellation,
+    command_error_exit, connect, embedded_client, execute, execute_with, launch,
+    run_with_cancellation,
 };
 pub use failure::CommandFailure;
+pub use host::{CliHost, Host, HostFailure, HostFuture, ServiceStart, StartPurpose};
 pub use output::{BoundedOutput, OutputError, OutputReceipt};
 pub use run::{
     CancellationCause, CancellationOutcome, ExitClass, RetryGate, RunError, RunReceipt, Runner,

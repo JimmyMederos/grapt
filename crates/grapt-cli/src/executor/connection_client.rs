@@ -1,6 +1,7 @@
 //! One-shot operators borrow a running service or own its ordinary terminal lifetime,
 //! on a named profile or the user's default one.
 use super::*;
+use crate::host::{Host, StartPurpose};
 use std::path::{Path, PathBuf};
 
 type Failure = (ExitClass, String);
@@ -9,6 +10,7 @@ pub(super) async fn open(
     root: &Path,
     create: bool,
     limits: CliLimits,
+    host: &Host,
 ) -> Result<Option<ApiClient>, Failure> {
     let present = match std::fs::symlink_metadata(root) {
         Ok(_) => true,
@@ -23,37 +25,32 @@ pub(super) async fn open(
     if !present && !create {
         return Ok(None);
     }
-    let discovery = ServiceDiscovery::try_new(root.to_path_buf(), env!("CARGO_PKG_VERSION"))
-        .map_err(|error| (ExitClass::Discovery, error.to_string()))?;
+    let discovery = discovery_of(root)?;
     if present {
-        match discovery.discover().await {
-            Ok(service) => {
-                return ApiClient::from_discovered(&service, limits)
-                    .map(Some)
-                    .map_err(|error| (ExitClass::Protocol, error.to_string()))
-            }
-            Err(
-                crate::DiscoveryError::Absent
-                | crate::DiscoveryError::ReadyAbsent
-                | crate::DiscoveryError::Stale(_),
-            ) => (),
-            Err(error) => return Err((ExitClass::Discovery, error.to_string())),
+        if let Some(client) = running(&discovery, limits).await? {
+            return Ok(Some(client));
         }
     }
-    let binary = product_binary()?;
-    if !present {
-        crate::client::terminal::create_profile_parent(root)
-            .map_err(|reason| (ExitClass::Usage, reason))?;
-    }
-    // A missing profile must be created by the product before log preparation.
-    let result = super::embedded_client_mode(
-        binary,
-        root.to_path_buf(),
-        limits,
-        "serve-connections",
-        present,
-    )
-    .await;
+    let purpose = StartPurpose::Connections { exists: present };
+    let result = match host.start_service(root.to_path_buf(), None, purpose).await {
+        Some(hosted) => hosted,
+        None => {
+            let binary = product_binary()?;
+            if !present {
+                crate::client::terminal::create_profile_parent(root)
+                    .map_err(|reason| (ExitClass::Usage, reason))?;
+            }
+            // A missing profile must be created by the product before log preparation.
+            super::embedded_client_mode(
+                binary,
+                root.to_path_buf(),
+                limits,
+                "serve-connections",
+                present,
+            )
+            .await
+        }
+    };
     match result {
         Ok(client) => Ok(Some(client)),
         // An incumbent may have won election between discovery and launch:
@@ -66,7 +63,65 @@ pub(super) async fn open(
 
 /// A command that names no connection: the user's default profile, through
 /// its running service or one this command owns until it exits.
-pub(super) async fn default_profile(limits: CliLimits) -> Result<ApiClient, Failure> {
+pub(super) async fn default_profile(limits: CliLimits, host: &Host) -> Result<ApiClient, Failure> {
+    profile_service(default_root()?, limits, host).await
+}
+
+/// The default profile's running service, if one is running; nothing is
+/// started.
+pub(super) async fn running_default_profile(
+    limits: CliLimits,
+) -> Result<Option<ApiClient>, Failure> {
+    running(&discovery_of(&default_root()?)?, limits).await
+}
+
+/// `root`'s running service, or one this command owns until it exits.
+async fn profile_service(
+    root: PathBuf,
+    limits: CliLimits,
+    host: &Host,
+) -> Result<ApiClient, Failure> {
+    let discovery = discovery_of(&root)?;
+    if let Some(client) = running(&discovery, limits).await? {
+        return Ok(client);
+    }
+    match super::command_service(None, root, limits, host).await {
+        Ok(client) => Ok(client),
+        // Another command may have won the profile's election between the
+        // discovery above and this start: borrow its service. There is no
+        // start retry.
+        Err(original) => borrow_winner(&discovery, limits)
+            .await
+            .unwrap_or(Err(original)),
+    }
+}
+
+fn discovery_of(root: &Path) -> Result<ServiceDiscovery, Failure> {
+    ServiceDiscovery::try_new(root.to_path_buf(), env!("CARGO_PKG_VERSION"))
+        .map_err(|error| (ExitClass::Discovery, error.to_string()))
+}
+
+/// The service `discovery` finds running, or none when none is.
+async fn running(
+    discovery: &ServiceDiscovery,
+    limits: CliLimits,
+) -> Result<Option<ApiClient>, Failure> {
+    match discovery.discover().await {
+        Ok(service) => ApiClient::from_discovered(&service, limits)
+            .map(Some)
+            .map_err(|error| (ExitClass::Protocol, error.to_string())),
+        Err(
+            crate::DiscoveryError::Absent
+            | crate::DiscoveryError::ReadyAbsent
+            | crate::DiscoveryError::Stale(_),
+        ) => Ok(None),
+        Err(error) => Err((ExitClass::Discovery, error.to_string())),
+    }
+}
+
+/// The user's default profile, which must exist: a missing one is the
+/// first sign-in still to come.
+fn default_root() -> Result<PathBuf, Failure> {
     let root = crate::command::terminal::user_profile(|name| std::env::var_os(name)).ok_or((
         ExitClass::Usage,
         "default profile is unavailable; provide --service <root>".to_owned(),
@@ -95,29 +150,7 @@ pub(super) async fn default_profile(limits: CliLimits) -> Result<ApiClient, Fail
             ))
         }
     }
-    let discovery = ServiceDiscovery::try_new(root.clone(), env!("CARGO_PKG_VERSION"))
-        .map_err(|error| (ExitClass::Discovery, error.to_string()))?;
-    match discovery.discover().await {
-        Ok(service) => {
-            return ApiClient::from_discovered(&service, limits)
-                .map_err(|error| (ExitClass::Protocol, error.to_string()))
-        }
-        Err(
-            crate::DiscoveryError::Absent
-            | crate::DiscoveryError::ReadyAbsent
-            | crate::DiscoveryError::Stale(_),
-        ) => {}
-        Err(error) => return Err((ExitClass::Discovery, error.to_string())),
-    }
-    match super::embedded_client(product_binary()?, root, limits).await {
-        Ok(client) => Ok(client),
-        // Another command may have won the profile's election between the
-        // discovery above and this launch: borrow its service. There is no
-        // launch retry.
-        Err(original) => borrow_winner(&discovery, limits)
-            .await
-            .unwrap_or(Err(original)),
-    }
+    Ok(root)
 }
 
 /// How long a command that lost the profile's election waits, in total, for
@@ -190,7 +223,7 @@ where
     }
 }
 
-fn product_binary() -> Result<PathBuf, Failure> {
+pub(super) fn product_binary() -> Result<PathBuf, Failure> {
     let binary = std::env::current_exe().map_err(|_| {
         (
             ExitClass::Child,
@@ -264,3 +297,6 @@ async fn stop(mut child: tokio::process::Child) -> Result<(), Failure> {
 
 #[cfg(test)]
 mod readiness_tests;
+
+#[cfg(test)]
+mod tests;

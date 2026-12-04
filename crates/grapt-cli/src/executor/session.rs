@@ -1,4 +1,5 @@
 //! Rename through the established API and the ordinary service discovery owner.
+use crate::host::Host;
 use crate::{command::ConnectionChoice, CliLimits, ExitClass};
 use grapt_types::SessionId;
 
@@ -7,9 +8,10 @@ pub(super) async fn rename(
     session: SessionId,
     title: String,
     limits: CliLimits,
+    host: &Host,
 ) -> u8 {
     let result = tokio::select! {
-        result = save(connection, &session, &title, limits) => result,
+        result = save(connection, &session, &title, limits, host) => result,
         _signal = super::termination_signal() => return ExitClass::Cancelled.code(),
     };
     let (class, message) = match result {
@@ -32,6 +34,7 @@ async fn save(
     session: &SessionId,
     title: &str,
     limits: CliLimits,
+    host: &Host,
 ) -> Result<(), (ExitClass, String)> {
     let connection = match connection {
         Some(connection) => connection,
@@ -45,7 +48,7 @@ async fn save(
                 })?,
         },
     };
-    let client = super::connect(connection, limits).await?;
+    let client = super::connect_with(connection, limits, host).await?;
     client
         .rename_session(session, title)
         .await

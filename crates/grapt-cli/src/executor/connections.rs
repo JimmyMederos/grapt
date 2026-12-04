@@ -14,13 +14,14 @@ use std::{path::Path, time::Duration};
 use tokio::io::AsyncReadExt;
 
 use super::remote;
+use crate::host::Host;
 
 type Failure = (ExitClass, String);
 const DISCONNECTED: &str = "Disconnected locally. This does not revoke access at the provider.";
 
-pub(super) async fn execute(command: ConnectionCommand, limits: CliLimits) -> u8 {
+pub(super) async fn execute(command: ConnectionCommand, limits: CliLimits, host: &Host) -> u8 {
     let structured = command.json;
-    match run(command, limits).await {
+    match run(command, limits, host).await {
         Ok(true) => ExitClass::Success.code(),
         Ok(false) => 1,
         Err((class, reason)) => {
@@ -37,7 +38,7 @@ pub(super) async fn execute(command: ConnectionCommand, limits: CliLimits) -> u8
     }
 }
 
-async fn run(command: ConnectionCommand, limits: CliLimits) -> Result<bool, Failure> {
+async fn run(command: ConnectionCommand, limits: CliLimits, host: &Host) -> Result<bool, Failure> {
     if matches!(command.action, ConnectionAction::List) {
         list_providers(command.json, limits).await?;
         return Ok(true);
@@ -88,7 +89,7 @@ async fn run(command: ConnectionCommand, limits: CliLimits) -> Result<bool, Fail
         }
     }
     let create = matches!(&command.action, ConnectionAction::Login { .. });
-    let Some(client) = super::connection_client::open(&root, create, limits).await? else {
+    let Some(client) = super::connection_client::open(&root, create, limits, host).await? else {
         if let ConnectionAction::Logout { provider } = &command.action {
             return Err(not_signed_in(provider, &[]));
         }
