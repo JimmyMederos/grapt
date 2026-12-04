@@ -10,10 +10,11 @@
 use serde_json::{json, Value};
 
 use super::delivery::Delivery;
-use super::events::{remote, settle_page, SettlePage, MAX_SETTLE_PAGES};
+use super::events::{newest_history, remote, settle_page, SettlePage, MAX_SETTLE_PAGES};
 use super::prompt_rows::PromptRows;
 use super::session_state::AttachedSession;
 use super::{AcpService, RpcFault};
+use crate::client::route;
 
 impl AcpService {
     /// After a gap in the live stream, send the client the assistant text of
@@ -103,10 +104,7 @@ impl AcpService {
         let mut rows: Vec<Value> = Vec::new();
         let mut response = self
             .client()
-            .get_value_query(
-                &format!("api/session/{}/message", state.id),
-                &[("order", "desc"), ("limit", "50")],
-            )
+            .get_value(&newest_history(state)?)
             .await
             .map_err(remote)?;
         for _page in 0..MAX_SETTLE_PAGES {
@@ -134,7 +132,11 @@ impl AcpService {
             };
             response = self
                 .client()
-                .get_value(&format!("api/session/{}/message?cursor={cursor}", state.id))
+                .get_value(
+                    &route::history(&state.id)
+                        .map_err(remote)?
+                        .with_query("cursor", &cursor),
+                )
                 .await
                 .map_err(remote)?;
         }

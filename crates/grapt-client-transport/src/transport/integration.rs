@@ -16,6 +16,8 @@ impl WireRequest {
                 | Operation::IntegrationOAuthStatus
                 | Operation::IntegrationOAuthCancel
                 | Operation::IntegrationOAuthComplete
+                | Operation::IntegrationEnvConnect
+                | Operation::IntegrationOAuthChallenge
         ) {
             return Err(TransportError::Contract(
                 crate::contract::ContractError::RequestRequired {
@@ -23,16 +25,17 @@ impl WireRequest {
                 },
             ));
         }
-        let mut path = operation
-            .template()
-            .replace("{integrationID}", &segment(integration.spelled()));
+        let mut path = operation.template().replace(
+            "{integrationID}",
+            &crate::percent::encode(integration.spelled()),
+        );
         if path.contains("{attemptID}") {
             let attempt = attempt.ok_or(TransportError::Contract(
                 crate::contract::ContractError::RequestRequired {
                     operation: operation.operation_id(),
                 },
             ))?;
-            path = path.replace("{attemptID}", &segment(attempt.spelled()));
+            path = path.replace("{attemptID}", &crate::percent::encode(attempt.spelled()));
         }
         Ok(Self {
             operation,
@@ -58,14 +61,12 @@ impl WireRequest {
         }
         Ok(Self {
             operation,
-            path: operation
-                .template()
-                .replace("{credentialID}", &segment(credential.spelled())),
+            path: operation.template().replace(
+                "{credentialID}",
+                &crate::percent::encode(credential.spelled()),
+            ),
             query: Vec::new(),
             body: None,
         })
     }
-}
-fn segment(value: &str) -> String {
-    value.bytes().map(|b| format!("%{b:02X}")).collect()
 }

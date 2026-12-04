@@ -108,6 +108,17 @@ impl WireRequest {
         })
     }
 
+    /// Address `session`'s durable history, the view every replay reads, with
+    /// none of the live cache diagnostics [`Self::new`] asks a history read
+    /// for.
+    pub fn durable_messages(
+        session: &crate::identity::SessionWireId,
+    ) -> Result<Self, TransportError> {
+        let mut request = Self::new(Operation::MessageList, Some(session), None)?;
+        request.query.clear();
+        Ok(request)
+    }
+
     /// Attach one query parameter.
     pub fn with_query(mut self, key: &str, value: &str) -> Self {
         self.query.push((key.to_owned(), value.to_owned()));

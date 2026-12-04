@@ -52,13 +52,6 @@ fn usage_tokens(usage: Option<(u64, u64)>) -> Result<Optional<TokenUsageInfoDto>
     )))
 }
 
-fn message_id(id: &str) -> Result<MessageWireId, WireError> {
-    WireId::parse(id.to_owned()).ok_or_else(|| WireError::Invalid {
-        what: "message id",
-        value: id.to_owned(),
-    })
-}
-
 /// One item of an assistant message's ordered content.
 fn content_item(item: &MessageItem) -> Result<ContentItem, WireError> {
     use grapt_api::u3a::{

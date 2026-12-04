@@ -1,6 +1,6 @@
 //! MCP operator requests use the ordinary authenticated API transport.
 use super::route;
-use super::{bounded_body, json_response, ApiClient, ApiClientError, Method};
+use super::{bounded_body, json_response, ApiClient, ApiClientError};
 use grapt_api::u3a::{McpAuthRequestDto, McpAuthResponseDto, McpAuthState, McpListResponseDto};
 use grapt_client_transport::contract::Operation;
 use std::time::Duration;
@@ -10,13 +10,9 @@ impl ApiClient {
         &self,
         directory: Option<&str>,
     ) -> Result<grapt_api::u3a::McpConfigurationListResponseDto, ApiClientError> {
-        let mut url = self.endpoint.route("api/mcp/configuration")?;
-        if let Some(directory) = directory {
-            url.query_pairs_mut()
-                .append_pair("location[directory]", directory);
-        }
+        let request = route::located(route::to(Operation::McpConfigurationList, None)?, directory);
         let response = self
-            .request(Method::GET, url.as_str())?
+            .wire_builder(&request)?
             .timeout(Duration::from_secs(30))
             .send()
             .await
@@ -49,21 +45,15 @@ impl ApiClient {
         directory: Option<&str>,
         request: &grapt_api::u3a::McpConfigurationRequestDto,
     ) -> Result<(), ApiClientError> {
-        let mut url = self.endpoint.route("api/mcp/")?;
-        url.path_segments_mut()
-            .map_err(|_| ApiClientError::InvalidEndpoint)?
-            .pop_if_empty()
-            .push(server)
-            .push("configuration");
-        if let Some(directory) = directory {
-            url.query_pairs_mut()
-                .append_pair("location[directory]", directory);
-        }
-        let body = serde_json::to_vec(request).map_err(|_| ApiClientError::Encode)?;
+        let request = route::json(
+            route::located(
+                route::named(Operation::McpConfiguration, None, server)?,
+                directory,
+            ),
+            request,
+        )?;
         let response = self
-            .request(Method::POST, url.as_str())?
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body)
+            .wire_builder(&request)?
             .timeout(Duration::from_secs(30))
             .send()
             .await
@@ -85,28 +75,14 @@ impl ApiClient {
         directory: Option<&str>,
         request: &McpAuthRequestDto,
     ) -> Result<McpAuthResponseDto, ApiClientError> {
-        if server.is_empty()
-            || server.len() > 256
-            || server.chars().any(char::is_control)
-            || matches!(server, "." | "..")
-        {
-            return Err(ApiClientError::InvalidEndpoint);
-        }
-        let component: String = server.bytes().map(|byte| format!("%{byte:02X}")).collect();
-        let mut url = self.endpoint.route(&format!("api/mcp/{component}/auth"))?;
-        if let Some(directory) = directory {
-            url.query_pairs_mut()
-                .append_pair("location[directory]", directory);
-        }
-        let body = serde_json::to_vec(request).map_err(|_| ApiClientError::Encode)?;
-        if body.len() > 64 * 1024 {
+        let address = route::located(route::named(Operation::McpAuth, None, server)?, directory);
+        let address = route::json(address, request)?;
+        if address.body().map_or(0, <[u8]>::len) > 64 * 1024 {
             return Err(ApiClientError::Encode);
         }
         let response = self
-            .request(Method::POST, url.as_str())?
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .wire_builder(&address)?
             .timeout(Duration::from_secs(80))
-            .body(body)
             .send()
             .await
             .map_err(ApiClientError::Transport)?;

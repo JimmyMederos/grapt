@@ -100,6 +100,31 @@ fn approved_extension(operation: &Operation) -> bool {
         || workspace_extension(operation)
         || inspect_and_mcp_extension(operation)
         || session_extension(operation)
+        || connection_and_config_extension(operation)
+}
+
+/// Loopback connection, MCP enablement and hook import routes the service
+/// registers beside the frozen record. Checks `operation` and answers whether
+/// it is one.
+fn connection_and_config_extension(operation: &Operation) -> bool {
+    let (template, method) = match operation {
+        Operation::AuthStatus => ("/api/auth/status", "GET"),
+        Operation::IntegrationEnvConnect => {
+            ("/api/integration/{integrationID}/connect/env", "POST")
+        }
+        Operation::IntegrationOAuthChallenge => (
+            "/api/integration/{integrationID}/connect/oauth/{attemptID}/challenge",
+            "GET",
+        ),
+        Operation::McpConfigurationList => ("/api/mcp/configuration", "GET"),
+        Operation::HookImport => ("/api/config/import-hooks", "POST"),
+        _ => return false,
+    };
+    assert_eq!(operation.template(), template);
+    assert_eq!(operation.method().as_str(), method);
+    assert!(operation.operation_id().starts_with("grapt."));
+    assert!(!operation.needs_session());
+    true
 }
 
 /// Global forms and the plugin route: admitted beside the frozen record. Checks `operation` and answers whether it is one.
@@ -424,6 +449,17 @@ fn exhaustive(operation: Operation) {
         | Operation::McpList
         | Operation::SessionPresetGet
         | Operation::SessionPresetSelect => "",
+        Operation::SessionActive
+        | Operation::SessionMessageGet
+        | Operation::SkillList
+        | Operation::McpAdd
+        | Operation::McpConfigurationList
+        | Operation::HookImport
+        | Operation::SessionCapabilityPut
+        | Operation::InstructionEntryPut
+        | Operation::AuthStatus
+        | Operation::IntegrationEnvConnect
+        | Operation::IntegrationOAuthChallenge => "",
     };
 }
 

@@ -14,6 +14,7 @@ use crate::client::route;
 use crate::client::AdvisoryStream;
 use crate::ApiClientError;
 use grapt_client_transport::contract::Operation;
+use grapt_client_transport::transport::WireRequest;
 use grapt_client_transport::wire::{PermissionWireId, Spelled};
 
 mod terminals;
@@ -487,14 +488,7 @@ impl AcpService {
     /// ahead of its answer. Best effort: an unreadable page costs the user
     /// the notice, never the prompt; the notice stays in history.
     async fn mcp_notices(&self, state: &AttachedSession, input: &str) -> Result<(), RpcFault> {
-        let Ok(response) = self
-            .client()
-            .get_value_query(
-                &format!("api/session/{}/message", state.id),
-                &[("order", "desc"), ("limit", "50")],
-            )
-            .await
-        else {
+        let Ok(response) = self.client().get_value(&newest_history(state)?).await else {
             return Ok(());
         };
         let Some(messages) = response.get("data").and_then(Value::as_array) else {
@@ -891,6 +885,14 @@ fn failure_stop(error_type: Option<&str>) -> Option<&'static str> {
         Some("provider.content-filter") => Some("refusal"),
         _ => None,
     }
+}
+
+/// The newest page of `state`'s durable history, newest first.
+pub(super) fn newest_history(state: &AttachedSession) -> Result<WireRequest, RpcFault> {
+    Ok(route::history(&state.id)
+        .map_err(remote)?
+        .with_query("order", "desc")
+        .with_query("limit", "50"))
 }
 
 pub(super) fn remote(error: crate::ApiClientError) -> RpcFault {

@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 use crate::bounds::Bounds;
 use crate::connection::{ResumeToken, StreamBinding};
 use crate::contract::Operation;
-use crate::outgoing::{encode_query_value, encoded_query_bytes};
+use crate::outgoing::encoded_query_bytes;
 use crate::transport::{SseReader, TransportError, WireRequest};
 use crate::watched::WatchedSessions;
 
@@ -39,7 +39,7 @@ pub(crate) fn request(watched: &WatchedSessions) -> Result<WireRequest, Transpor
     let mut bytes = encoded_query_bytes(request.query()) + "&retain=".len();
     for kept in watched.retained() {
         let separator = if retain.is_empty() { 0 } else { ",".len() * 3 };
-        let added = separator + encode_query_value(kept.as_str()).len();
+        let added = separator + crate::percent::encode(kept.as_str()).len();
         if bytes + added > grapt_api::u3a::MAX_QUERY_BYTES {
             break;
         }

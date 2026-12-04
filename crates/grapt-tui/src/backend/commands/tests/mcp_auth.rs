@@ -37,10 +37,7 @@ pub(super) fn response(
             .map_err(|_| TransportError::NotConnected)?,
         });
     }
-    assert_eq!(
-        request.path(),
-        "/api/mcp/%64%6F%63%73%2F%73%65%72%76%65%72/auth"
-    );
+    assert_eq!(request.path(), "/api/mcp/docs%2Fserver/auth");
     let body: serde_json::Value =
         serde_json::from_slice(request.body().ok_or(TransportError::NotConnected)?)
             .map_err(|_| TransportError::NotConnected)?;

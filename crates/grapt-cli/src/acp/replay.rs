@@ -13,6 +13,7 @@ use super::backfill::chunks;
 use super::events::{remote, tool_content, tool_kind};
 use super::session_state::AttachedSession;
 use super::{AcpService, RpcFault};
+use crate::client::route;
 
 /// The step-finish `_meta` key from before the product rename.
 const LEGACY_FINISH_META: &str = "secode/finish"; // grapt-rename: keep
@@ -22,19 +23,18 @@ const MAX_CURSOR_BYTES: usize = 8192;
 
 impl AcpService {
     pub(crate) async fn replay(&self, state: &AttachedSession) -> Result<(), RpcFault> {
-        let path = format!("api/session/{}/message", state.id);
+        let history = route::history(&state.id).map_err(remote)?;
         let mut cursor: Option<String> = None;
         let mut seen = BTreeSet::new();
         for _ in 0..MAX_REPLAY_PAGES {
-            let query = match cursor.as_deref() {
-                Some(cursor) => vec![("cursor", cursor)],
-                None => vec![("order", "asc"), ("limit", "200")],
+            let request = match cursor.as_deref() {
+                Some(cursor) => history.clone().with_query("cursor", cursor),
+                None => history
+                    .clone()
+                    .with_query("order", "asc")
+                    .with_query("limit", "200"),
             };
-            let response = self
-                .client()
-                .get_value_query(&path, &query)
-                .await
-                .map_err(remote)?;
+            let response = self.client().get_value(&request).await.map_err(remote)?;
             let messages = response
                 .get("data")
                 .and_then(Value::as_array)

@@ -1,5 +1,7 @@
 //! Advisory subscription and explicit Session-scoped approval attachment.
-use super::{AdvisoryStream, ApiClient, ApiClientError};
+use super::{route, AdvisoryStream, ApiClient, ApiClientError};
+use grapt_client_transport::contract::Operation;
+use grapt_client_transport::transport::WireRequest;
 use grapt_types::SessionId;
 use std::collections::VecDeque;
 
@@ -12,7 +14,7 @@ impl ApiClient {
         &self,
         session: Option<&SessionId>,
     ) -> Result<AdvisoryStream, ApiClientError> {
-        self.subscribe(self.endpoint.route("api/event")?, session)
+        self.subscribe(&route::to(Operation::EventSubscribe, None)?, session)
             .await
     }
 
@@ -22,17 +24,17 @@ impl ApiClient {
         &self,
         session: &SessionId,
     ) -> Result<AdvisoryStream, ApiClientError> {
-        let mut url = self.endpoint.route("api/event")?;
-        url.query_pairs_mut()
-            .append_pair("session", session.as_str());
-        self.subscribe(url, None).await
+        let request =
+            route::to(Operation::EventSubscribe, None)?.with_query("session", session.as_str());
+        self.subscribe(&request, None).await
     }
 
     async fn subscribe(
         &self,
-        url: reqwest::Url,
+        request: &WireRequest,
         approver: Option<&SessionId>,
     ) -> Result<AdvisoryStream, ApiClientError> {
+        let (_, url) = self.endpoint.address(request)?;
         let request = self.authorized(self.event_client.get(url));
         let request = match approver {
             Some(session) => request.header("x-grapt-approver", session.as_str()),

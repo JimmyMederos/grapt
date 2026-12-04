@@ -278,16 +278,14 @@ impl AcpService {
             if !reserved {
                 continue;
             }
-            let path = format!("api/mcp/{}", encode_path_segment(&server.name));
-            if let Err(error) = self
-                .client()
-                .put_empty_query(
-                    &path,
-                    &[("location[directory]", session.cwd.as_str())],
-                    &json!({"config": server.config}),
-                )
-                .await
-            {
+            let request = route::named(Operation::McpAdd, None, &server.name)
+                .map(|request| route::located(request, Some(&session.cwd)))
+                .and_then(|request| route::json(request, &json!({"config": server.config})));
+            let added = match request {
+                Ok(request) => self.client().send_wire_empty(&request).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = added {
                 if let Some(current) = self.registered_mcp.lock().await.get_mut(&session.id) {
                     current.remove(&key);
                 }
@@ -594,20 +592,6 @@ fn name_value_map(
     Ok(result)
 }
 
-fn encode_path_segment(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push('%');
-            encoded.push(char::from(b"0123456789ABCDEF"[usize::from(byte >> 4)]));
-            encoded.push(char::from(b"0123456789ABCDEF"[usize::from(byte & 0x0f)]));
-        }
-    }
-    encoded
-}
-
 fn object(value: &Value) -> Result<(), RpcFault> {
     if value.is_object() {
         Ok(())
@@ -657,7 +641,9 @@ fn remote(error: crate::ApiClientError) -> RpcFault {
 
 #[cfg(test)]
 mod tests {
-    use super::{encode_path_segment, mcp_servers};
+    use super::mcp_servers;
+    use crate::client::route;
+    use grapt_client_transport::contract::Operation;
     use serde_json::json;
 
     #[test]
@@ -683,7 +669,8 @@ mod tests {
             servers[1].config,
             json!({"type":"remote", "url":"https://example.com/mcp", "headers":{"Authorization":"Bearer private"}, "oauth":false})
         );
-        assert_eq!(encode_path_segment(&servers[1].name), "docs%2Fapi");
+        let added = route::named(Operation::McpAdd, None, &servers[1].name);
+        assert!(added.is_ok_and(|request| request.path() == "/api/mcp/docs%2Fapi"));
     }
 
     #[test]

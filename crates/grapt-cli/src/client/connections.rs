@@ -1,10 +1,12 @@
 //! Connection operators use the existing authenticated local API transport.
-use super::{ApiClient, ApiClientError, ClientMode, Method};
+use super::{route, ApiClient, ApiClientError, ClientMode};
 use grapt_api::u3a::{
     CredentialIdDto, IntegrationAttemptIdDto, IntegrationIdDto, IntegrationKeyConnectRequestDto,
     IntegrationOAuthConnectRequestDto, IntegrationOAuthConnectResponseDto,
     IntegrationOAuthStatusResponseDto,
 };
+use grapt_client_transport::contract::Operation;
+use grapt_client_transport::transport::WireRequest;
 
 /// The service's own provider checks bound a connect: its model list and the
 /// completion check on a loading local model, with room for the reads after.
@@ -14,19 +16,19 @@ impl ApiClient {
     pub(crate) async fn authentication_status(
         &self,
     ) -> Result<grapt_api::u3a::AuthenticationStatusResponseDto, ApiClientError> {
-        let path = self.connection_route(&["auth", "status"])?;
-        self.send_json::<(), _>(Method::GET, &path, None).await
+        let request = self.loopback(route::to(Operation::AuthStatus, None)?)?;
+        self.send_wire(&request).await
     }
 
     // This local extension selects a connection without changing retained DTOs.
     fn connection_request<B: serde::Serialize>(
         &self,
-        path: &str,
+        request: WireRequest,
         connection: Option<&str>,
         body: &B,
     ) -> Result<reqwest::RequestBuilder, ApiClientError> {
-        let bytes = serde_json::to_vec(body).map_err(|_| ApiClientError::Encode)?;
-        if bytes.len() > self.limits.values().stdin_bytes {
+        let request = route::json(self.loopback(request)?, body)?;
+        if request.body().map_or(0, <[u8]>::len) > self.limits.values().stdin_bytes {
             return Err(ApiClientError::ResponseTooLarge {
                 maximum: self.limits.values().stdin_bytes,
             });
@@ -34,11 +36,7 @@ impl ApiClient {
         // A connect checks a completion on the provider before it answers,
         // and a server on this machine may load the model first: the
         // ordinary request allowance would cut that answer off.
-        let mut request = self
-            .request(Method::POST, path)?
-            .timeout(CONNECT_ALLOWANCE)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(bytes);
+        let mut request = self.wire_builder(&request)?.timeout(CONNECT_ALLOWANCE);
         if let Some(connection) = connection {
             request = request.header("x-grapt-connection-id", connection);
         }
@@ -46,13 +44,13 @@ impl ApiClient {
     }
     async fn connection_no_content<B: serde::Serialize>(
         &self,
-        path: &str,
+        request: WireRequest,
         connection: Option<&str>,
         body: &B,
         diagnostic_key: Option<&str>,
     ) -> Result<(), ApiClientError> {
         let response = self
-            .connection_request(path, connection, body)?
+            .connection_request(request, connection, body)?
             .send()
             .await
             .map_err(ApiClientError::Transport)?;
@@ -141,16 +139,11 @@ impl ApiClient {
         }
     }
     /// Keys and sign-in attempts never leave the attributed loopback service.
-    fn connection_route(&self, segments: &[&str]) -> Result<String, ApiClientError> {
+    fn loopback(&self, request: WireRequest) -> Result<WireRequest, ApiClientError> {
         if self.endpoint.mode == ClientMode::RemoteTls {
             return Err(ApiClientError::InvalidEndpoint);
         }
-        let mut url = self.endpoint.route("api/")?;
-        url.path_segments_mut()
-            .map_err(|_| ApiClientError::InvalidEndpoint)?
-            .pop_if_empty()
-            .extend(segments.iter().copied());
-        Ok(url.into())
+        Ok(request)
     }
 
     pub(crate) async fn integration_key(
@@ -159,8 +152,8 @@ impl ApiClient {
         connection: Option<&str>,
         body: &IntegrationKeyConnectRequestDto,
     ) -> Result<(), ApiClientError> {
-        let path = self.connection_route(&["integration", provider.as_str(), "connect", "key"])?;
-        self.connection_no_content(&path, connection, body, Some(body.key.as_str()))
+        let request = route::integration(Operation::IntegrationKeyConnect, provider, None)?;
+        self.connection_no_content(request, connection, body, Some(body.key.as_str()))
             .await
     }
 
@@ -170,8 +163,8 @@ impl ApiClient {
         connection: Option<&str>,
         body: &grapt_api::u3a::IntegrationEnvironmentConnectRequestDto,
     ) -> Result<(), ApiClientError> {
-        let path = self.connection_route(&["integration", provider.as_str(), "connect", "env"])?;
-        self.connection_no_content(&path, connection, body, None)
+        let request = route::integration(Operation::IntegrationEnvConnect, provider, None)?;
+        self.connection_no_content(request, connection, body, None)
             .await
     }
 
@@ -180,15 +173,12 @@ impl ApiClient {
         provider: &IntegrationIdDto,
         attempt: &IntegrationAttemptIdDto,
     ) -> Result<grapt_api::u3a::IntegrationOAuthChallengeResponseDto, ApiClientError> {
-        let path = self.connection_route(&[
-            "integration",
-            provider.as_str(),
-            "connect",
-            "oauth",
-            attempt.as_inner().as_str(),
-            "challenge",
-        ])?;
-        self.send_json::<(), _>(Method::GET, &path, None).await
+        let request = self.loopback(route::integration(
+            Operation::IntegrationOAuthChallenge,
+            provider,
+            Some(attempt),
+        )?)?;
+        self.send_wire(&request).await
     }
 
     pub(crate) async fn integration_oauth(
@@ -197,10 +187,9 @@ impl ApiClient {
         connection: Option<&str>,
         body: &IntegrationOAuthConnectRequestDto,
     ) -> Result<IntegrationOAuthConnectResponseDto, ApiClientError> {
-        let path =
-            self.connection_route(&["integration", provider.as_str(), "connect", "oauth"])?;
+        let request = route::integration(Operation::IntegrationOAuthConnect, provider, None)?;
         let response = self
-            .connection_request(&path, connection, body)?
+            .connection_request(request, connection, body)?
             .send()
             .await
             .map_err(ApiClientError::Transport)?;
@@ -214,14 +203,12 @@ impl ApiClient {
         provider: &IntegrationIdDto,
         attempt: &IntegrationAttemptIdDto,
     ) -> Result<IntegrationOAuthStatusResponseDto, ApiClientError> {
-        let path = self.connection_route(&[
-            "integration",
-            provider.as_str(),
-            "connect",
-            "oauth",
-            attempt.as_inner().as_str(),
-        ])?;
-        self.send_json::<(), _>(Method::GET, &path, None).await
+        let request = self.loopback(route::integration(
+            Operation::IntegrationOAuthStatus,
+            provider,
+            Some(attempt),
+        )?)?;
+        self.send_wire(&request).await
     }
 
     pub(crate) async fn integration_oauth_cancel(
@@ -229,21 +216,19 @@ impl ApiClient {
         provider: &IntegrationIdDto,
         attempt: &IntegrationAttemptIdDto,
     ) -> Result<(), ApiClientError> {
-        let path = self.connection_route(&[
-            "integration",
-            provider.as_str(),
-            "connect",
-            "oauth",
-            attempt.as_inner().as_str(),
-        ])?;
-        self.delete_empty(&path).await
+        let request = self.loopback(route::integration(
+            Operation::IntegrationOAuthCancel,
+            provider,
+            Some(attempt),
+        )?)?;
+        self.send_wire_empty(&request).await
     }
 
     pub(crate) async fn credential_remove(
         &self,
         credential: &CredentialIdDto,
     ) -> Result<(), ApiClientError> {
-        let path = self.connection_route(&["credential", credential.as_str()])?;
-        self.delete_empty(&path).await
+        let request = self.loopback(route::credential(Operation::CredentialRemove, credential)?)?;
+        self.send_wire_empty(&request).await
     }
 }

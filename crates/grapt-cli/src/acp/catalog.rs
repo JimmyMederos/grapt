@@ -77,14 +77,14 @@ impl Catalog {
                 at(Operation::ModelList).map_err(remote)?,
                 at(Operation::AgentList).map_err(remote)?,
                 at(Operation::CommandList).map_err(remote)?,
+                at(Operation::SkillList).map_err(remote)?,
             );
             let fetched = tokio::try_join!(
                 client.send_wire::<Value>(&requests.0),
                 client.send_wire::<Value>(&requests.1),
                 client.send_wire::<Value>(&requests.2),
                 client.send_wire::<Value>(&requests.3),
-                // The skill list has no contract operation yet.
-                client.get_value_query("api/skill", &location),
+                client.send_wire::<Value>(&requests.4),
             );
             match fetched {
                 Ok(values) => break values,
