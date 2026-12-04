@@ -38,6 +38,7 @@ struct CountingTargets {
     registry: ModelRegistry,
     issued: AtomicUsize,
     context_tokens: std::sync::atomic::AtomicU64,
+    server_bounded: std::sync::atomic::AtomicBool,
 }
 
 impl ProductTargetAuthority for CountingTargets {
@@ -46,6 +47,9 @@ impl ProductTargetAuthority for CountingTargets {
     }
     fn context_tokens(&self) -> Option<u64> {
         Some(self.context_tokens.load(Ordering::SeqCst))
+    }
+    fn compatible_output_is_server_bounded(&self) -> bool {
+        self.server_bounded.load(Ordering::SeqCst)
     }
 
     fn protocol_family(&self) -> ProtocolFamily {
@@ -110,6 +114,7 @@ fn targets(family: ProtocolFamily) -> Result<Arc<CountingTargets>, String> {
         registry: ModelRegistry::install(catalog),
         issued: AtomicUsize::new(0),
         context_tokens: std::sync::atomic::AtomicU64::new(128_000),
+        server_bounded: std::sync::atomic::AtomicBool::new(false),
     }))
 }
 
@@ -273,6 +278,10 @@ fn compatible_selection_builds_chat_messages_and_reissues_on_retry() -> Result<(
             matches!(request.messages.last(), Some(grapt_provider::CodexInputItem::Message(message)) if message.content == "hello")
         );
         assert!(!request.tools.is_empty());
+        // A hosted endpoint keeps the default bound; a self-hosted server sends none.
+        let expected = (ordinal == 1).then_some(16_384);
+        assert_eq!(request.max_tokens.map(|bound| bound.value()), expected);
+        concrete.server_bounded.store(true, Ordering::SeqCst);
     }
     assert_eq!(concrete.issued.load(Ordering::SeqCst), 2);
     Ok(())

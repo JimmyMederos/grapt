@@ -78,12 +78,20 @@ impl ProductPlan {
                 ProviderRequest::VertexGemini(gemini_request(model, input, tools))
             }
             family @ (ProtocolFamily::OpenAiCompatible | ProtocolFamily::WatsonxChat) => {
+                let max_tokens = if family == ProtocolFamily::WatsonxChat {
+                    reserve()
+                } else if self.targets.compatible_output_is_server_bounded() {
+                    // Admission still reserves the default for output.
+                    None
+                } else {
+                    Some(self.targets.output_bound(OUTPUT_RESERVE).map_err(refusal)?)
+                };
                 let request = grapt_provider::OpenAiCompatibleRequest {
                     reasoning_replay: self.targets.compatible_reasoning_replay(),
                     prompt_cache: compatible_prompt_cache(&model),
                     model,
                     messages: input,
-                    max_tokens: reserve(),
+                    max_tokens,
                     tools,
                     tool_choice: Some(ToolChoice::Auto),
                     routing_session: (family == ProtocolFamily::OpenAiCompatible)

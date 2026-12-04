@@ -35,7 +35,7 @@ pub(super) async fn open(
     let result = match host.start_service(root.to_path_buf(), None, purpose).await {
         Some(hosted) => hosted,
         None => {
-            let binary = product_binary()?;
+            let binary = product_binary(host)?;
             if !present {
                 crate::client::terminal::create_profile_parent(root)
                     .map_err(|reason| (ExitClass::Usage, reason))?;
@@ -223,29 +223,41 @@ where
     }
 }
 
-pub(super) fn product_binary() -> Result<PathBuf, Failure> {
+/// The host's own server, else `grapt-server` beside the installed CLI, else
+/// beside the path it was started by, which differs when that is a link.
+pub(super) fn product_binary(host: &Host) -> Result<PathBuf, Failure> {
+    if let Some(product) = host.product_binary() {
+        return Ok(product);
+    }
     let binary = std::env::current_exe().map_err(|_| {
         (
             ExitClass::Child,
             "CLI installation path is unavailable".into(),
         )
     })?;
-    let directory = binary.parent().ok_or((
-        ExitClass::Child,
-        "CLI installation directory is unavailable".into(),
-    ))?;
-    let product = directory.join(if cfg!(windows) {
+    let invoked = std::env::args_os()
+        .next()
+        .map(PathBuf::from)
+        .filter(|path| {
+            path.parent()
+                .is_some_and(|parent| !parent.as_os_str().is_empty())
+        });
+    let name = if cfg!(windows) {
         "grapt-server.exe"
     } else {
         "grapt-server"
-    });
-    if !product.is_file() {
-        return Err((
-            ExitClass::Child,
-            "grapt-server must be installed beside grapt".into(),
-        ));
-    }
-    Ok(product)
+    };
+    [Some(binary), invoked]
+        .into_iter()
+        .flatten()
+        .filter_map(|path| Some(path.parent()?.join(name)))
+        .find(|product| product.is_file())
+        .ok_or_else(|| {
+            (
+                ExitClass::Child,
+                "grapt-server must be installed beside grapt; install both from one release, or run grapt-app, which serves itself".into(),
+            )
+        })
 }
 
 /// How long shutdown waits, after the child is gone, for its last stderr to

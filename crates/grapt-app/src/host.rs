@@ -39,6 +39,11 @@ impl AppHost {
 }
 
 impl CliHost for AppHost {
+    /// This executable dispatches every server verb, so a declined start runs it.
+    fn product_binary(&self) -> Option<std::path::PathBuf> {
+        std::env::current_exe().ok()
+    }
+
     fn terminal<'a>(
         &'a self,
         start: &'a TerminalStart,

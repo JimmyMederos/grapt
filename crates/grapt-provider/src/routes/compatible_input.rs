@@ -132,6 +132,10 @@ fn assistant_message<'a>(
 }
 
 fn append_reasoning(message: &mut Value, text: &str) -> Result<(), &'static str> {
+    // Empty reasoning adds nothing a template could render.
+    if text.is_empty() {
+        return Ok(());
+    }
     let field = message
         .as_object_mut()
         .ok_or("assistant projection is not an object")?

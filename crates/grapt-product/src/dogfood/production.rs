@@ -73,6 +73,11 @@ pub trait ProductTargetAuthority: Send + Sync + 'static {
     fn compatible_reasoning_replay(&self) -> grapt_provider::CompatibleReasoningReplay {
         Default::default()
     }
+    /// Whether a self-hosted compatible server bounds output itself, so the
+    /// request carries no `max_tokens`.
+    fn compatible_output_is_server_bounded(&self) -> bool {
+        false
+    }
     /// Whether the selected model's account catalog marks it Responses Lite.
     /// The reasoning the selected model's account catalog asks for.
     fn codex_reasoning(&self) -> grapt_provider::CodexReasoning {
