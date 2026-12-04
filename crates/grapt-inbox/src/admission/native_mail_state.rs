@@ -20,6 +20,14 @@ impl NativeMailState {
     }
 }
 
+/// Whether a stop holds `session`, read on the caller's transaction.
+pub(super) fn held(
+    connection: &rusqlite::Connection,
+    session: &SessionId,
+) -> Result<bool, InboxError> {
+    Ok(latest(connection, session)?.1.held)
+}
+
 fn latest(
     connection: &rusqlite::Connection,
     session: &SessionId,
@@ -255,6 +263,11 @@ impl Inbox {
         session: &SessionId,
         input: &PendingInput,
     ) -> Result<bool, InboxError> {
+        // A seat's mail wake waits out a stop's hold, however early it was
+        // admitted; its user's own input lifts the hold.
+        if super::seat_mail::marks_seat_mail_wake(input) {
+            return Ok(!latest(connection, session)?.1.held);
+        }
         let Some(data) = native_wake_admission(connection, session, input)? else {
             return Ok(true);
         };

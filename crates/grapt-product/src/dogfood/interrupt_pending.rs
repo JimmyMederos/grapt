@@ -27,18 +27,28 @@ impl ServerApplication {
     /// Every stop goes through here — the explicit interrupt and the close
     /// grace that follows a window leaving — so neither path can keep the other's
     /// line. Only a user's explicit resume clears the hold.
+    ///
+    /// The waiters are cancelled again once the hold has committed: a wake
+    /// admitted while it was being written cannot outlive the stop either.
     pub(crate) fn hold_after_stop(&self, session: &SessionId) -> Result<(), String> {
         self.wake_slots.cancel_waiters(session);
-        self.ensure_session_writer(session)?;
-        let (owner, created_ms) = (session.clone(), self.clock.now().as_millis());
-        // A stop records its hold on the writer, never behind WAL readers.
-        read_projection::blocking(|| {
-            self.inbox_gateway()
-                .exclusive_blocking(move |inbox| inbox.hold_native_mail_wakes(&owner, created_ms))
-        })
-        .map_err(|error| error.to_string())?
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+        let held = self
+            .ensure_session_writer(session)
+            .map_err(String::from)
+            .and_then(|()| {
+                let (owner, created_ms) = (session.clone(), self.clock.now().as_millis());
+                // A stop records its hold on the writer, never behind WAL readers.
+                read_projection::blocking(|| {
+                    self.inbox_gateway().exclusive_blocking(move |inbox| {
+                        inbox.hold_native_mail_wakes(&owner, created_ms)
+                    })
+                })
+                .map_err(|error| error.to_string())?
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+            });
+        self.wake_slots.cancel_waiters(session);
+        held
     }
 
     /// The stop's hold, run on the calling task off the async worker: a
@@ -57,22 +67,22 @@ impl ServerApplication {
     /// the same durable hold an explicit stop does, and only a user's explicit
     /// resume clears it.
     pub(crate) async fn close_after_last_window(&self, session: &SessionId) {
+        // Recorded before the interrupt so no wake can slip between the two:
+        // one arriving after the hold sees it, and one already running is
+        // stopped by the close. A hold that could not be recorded is reported
+        // rather than dropped: the turn is still stopped, but the next mail
+        // signal may start it again.
+        if let Err(error) = self.hold_after_stop(session) {
+            crate::server_log::warn(format_args!(
+                "close grace warning reason=native-wake-hold-unrecorded detail={error}"
+            ));
+        }
         // A stop that cannot address an execution has still ended the window's
         // claim; the Session stays resumable either way, and the hold is what a
         // later wake must respect.
         if let Err(error) = self.executor.close(session).await {
             crate::server_log::warn(format_args!(
                 "close grace warning reason=interrupt-unaddressed detail={error}"
-            ));
-        }
-        // Recorded after the interrupt so a wake cannot slip between the two:
-        // anything promoted while we were stopping is either left pending by
-        // the hold or was already cancelled with the waiters. A hold that could
-        // not be recorded is reported rather than dropped: the turn is stopped
-        // now, but the next mail signal may start it again.
-        if let Err(error) = self.hold_after_stop(session) {
-            crate::server_log::warn(format_args!(
-                "close grace warning reason=native-wake-hold-unrecorded detail={error}"
             ));
         }
     }

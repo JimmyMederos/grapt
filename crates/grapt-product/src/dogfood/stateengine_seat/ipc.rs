@@ -1,16 +1,22 @@
 //! The seat's host over StateEngine's local IPC, with the owner's authority.
 //! A connection is opened on first use and dropped after any failure, so the
-//! next command rediscovers the endpoint: that covers a host restart.
+//! next command rediscovers the endpoint: that covers a host restart. The
+//! mail subscription has a connection of its own, since a subscription takes
+//! its connection over.
 //! Only Linux can check the connected server today; elsewhere every command
-//! refuses with that reason.
+//! and subscription refuses with that reason.
 use super::config::SeatConfig;
+use super::mail;
 #[cfg(target_os = "linux")]
 use super::publisher::Body;
 use super::publisher::{SeatHost, SeatSession, SeatTurn};
-use grapt_stateengine_ipc::Activity;
+use grapt_stateengine_ipc::{Activity, AgentId};
+use std::sync::{Arc, OnceLock};
 
 pub(super) struct IpcSeatHost {
     config: SeatConfig,
+    /// The seat's agent, as the first activity receipt named it.
+    agent: Arc<OnceLock<AgentId>>,
     #[cfg(target_os = "linux")]
     connection: Option<grapt_stateengine_ipc::Connection<tokio::net::UnixStream>>,
     /// This process's own identity, hashed once: its image cannot change.
@@ -19,14 +25,57 @@ pub(super) struct IpcSeatHost {
 }
 
 impl IpcSeatHost {
-    pub(super) fn new(config: SeatConfig) -> Self {
+    pub(super) fn new(config: SeatConfig, agent: Arc<OnceLock<AgentId>>) -> Self {
         Self {
             config,
+            agent,
             #[cfg(target_os = "linux")]
             connection: None,
             #[cfg(target_os = "linux")]
             binding: None,
         }
+    }
+}
+
+/// The seat agent's mail notices over a connection of their own.
+pub(super) struct IpcMailSource {
+    config: SeatConfig,
+    #[cfg(target_os = "linux")]
+    binding: Option<grapt_stateengine_ipc::PeerBinding>,
+}
+
+impl IpcMailSource {
+    pub(super) fn new(config: SeatConfig) -> Self {
+        Self {
+            config,
+            #[cfg(target_os = "linux")]
+            binding: None,
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl mail::Source for IpcMailSource {
+    type Feed = Unsupported;
+
+    async fn subscribe(
+        &mut self,
+        _agent: &AgentId,
+        _after: Option<grapt_stateengine_ipc::EventCursor>,
+    ) -> Result<Unsupported, String> {
+        let _ = &self.config;
+        Err(UNSUPPORTED.to_owned())
+    }
+}
+
+/// No subscription opens on this platform.
+#[cfg(not(target_os = "linux"))]
+pub(super) enum Unsupported {}
+
+#[cfg(not(target_os = "linux"))]
+impl mail::Feed for Unsupported {
+    async fn next(&mut self) -> Result<grapt_stateengine_ipc::StreamFrame, String> {
+        match *self {}
     }
 }
 
@@ -37,7 +86,7 @@ impl SeatHost for IpcSeatHost {
     }
 
     async fn turn(&mut self, _seat: &SeatSession, _turn: &SeatTurn) -> Result<(), String> {
-        let _ = &self.config;
+        let _ = (&self.config, &self.agent);
         Err(UNSUPPORTED.to_owned())
     }
 }
@@ -51,8 +100,9 @@ mod linux {
     use super::*;
     use grapt_stateengine_ipc::{
         connect, discover, observe_self, verify_binary, Capabilities, Connection, Endpoint,
-        HandshakeOptions, IdempotencyKey, IpcError, PeerBinding, PublishTurn, TurnModel, TurnRole,
-        DEFAULT_REPLY_BYTES,
+        EventCursor, EventKind, EventStream, HandshakeOptions, IdempotencyKey, IpcError,
+        PeerBinding, PublishTurn, StreamFrame, SubscribeRequest, TurnModel, TurnRole,
+        DEFAULT_REPLY_BYTES, EVENTS_CAPABILITY,
     };
     use std::time::Duration;
     use tokio::net::UnixStream;
@@ -65,43 +115,92 @@ mod linux {
         "session.publish_turn",
         "session.activity",
     ];
+    const MAIL_OFFERED: [&str; 2] = ["ipc.capabilities", EVENTS_CAPABILITY];
+    /// The bound on one frame of the mail subscription.
+    const MAIL_BATCH_BYTES: u32 = 65_536;
 
-    impl IpcSeatHost {
-        async fn open(&mut self) -> Result<Connection<UnixStream>, String> {
-            let (home, binary) = (self.config.home.clone(), self.config.binary.clone());
-            let known = self.binding.clone();
-            // Hashing images and reading the endpoint block, so they run off
-            // this thread and the call budget can still end the attempt.
-            let (binding, endpoint) = tokio::task::spawn_blocking(
-                move || -> Result<(PeerBinding, Endpoint), IpcError> {
-                    let binding = match known {
-                        Some(binding) => binding,
-                        None => observe_self(MAX_IMAGE_BYTES)?,
-                    };
-                    let endpoint = discover(&home, &binding.principal)?;
-                    verify_binary(&binary, &endpoint.file().image_sha256, MAX_IMAGE_BYTES)?;
-                    Ok((binding, endpoint))
-                },
-            )
+    /// A verified, negotiated connection offering `offered`. This process's
+    /// identity is hashed into `binding` the first time.
+    async fn open(
+        config: &SeatConfig,
+        binding: &mut Option<PeerBinding>,
+        offered: &[&str],
+    ) -> Result<Connection<UnixStream>, String> {
+        let (home, binary) = (config.home.clone(), config.binary.clone());
+        let known = binding.clone();
+        // Hashing images and reading the endpoint block, so they run off
+        // this thread and the call budget can still end the attempt.
+        let (observed, endpoint) =
+            tokio::task::spawn_blocking(move || -> Result<(PeerBinding, Endpoint), IpcError> {
+                let observed = match known {
+                    Some(observed) => observed,
+                    None => observe_self(MAX_IMAGE_BYTES)?,
+                };
+                let endpoint = discover(&home, &observed.principal)?;
+                verify_binary(&binary, &endpoint.file().image_sha256, MAX_IMAGE_BYTES)?;
+                Ok((observed, endpoint))
+            })
             .await
             .map_err(|_| "the StateEngine endpoint check did not finish".to_owned())?
             .map_err(|error| error.to_string())?;
-            self.binding = Some(binding.clone());
-            let pin = endpoint.file().image_sha256;
-            let peer = connect(&endpoint, &binding.principal, &pin, MAX_IMAGE_BYTES)
-                .await
-                .map_err(|error| error.to_string())?;
-            let nonce = grapt_store::OsEntropy::draw_256().map_err(|error| error.to_string())?;
-            let options = HandshakeOptions {
-                expected_generation: None,
-                maximum_reply_bytes: DEFAULT_REPLY_BYTES,
-                capabilities: Capabilities::Offer(OFFERED.map(str::to_owned).to_vec()),
+        *binding = Some(observed.clone());
+        let pin = endpoint.file().image_sha256;
+        let peer = connect(&endpoint, &observed.principal, &pin, MAX_IMAGE_BYTES)
+            .await
+            .map_err(|error| error.to_string())?;
+        let nonce = grapt_store::OsEntropy::draw_256().map_err(|error| error.to_string())?;
+        let options = HandshakeOptions {
+            expected_generation: None,
+            maximum_reply_bytes: DEFAULT_REPLY_BYTES,
+            capabilities: Capabilities::Offer(
+                offered.iter().map(|name| (*name).to_owned()).collect(),
+            ),
+        };
+        Connection::open(peer, &observed, *nonce.expose(), &options)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    impl mail::Source for IpcMailSource {
+        type Feed = EventStream<UnixStream>;
+
+        /// Opening and subscribing share the call budget; the stream itself
+        /// waits as long as the host is quiet, since it sends heartbeats.
+        async fn subscribe(
+            &mut self,
+            agent: &AgentId,
+            after: Option<EventCursor>,
+        ) -> Result<EventStream<UnixStream>, String> {
+            let attempt = async {
+                let connection = open(&self.config, &mut self.binding, &MAIL_OFFERED).await?;
+                connection
+                    .subscribe(SubscribeRequest {
+                        project_id: Some(self.config.project.clone()),
+                        agent_id: Some(agent.clone()),
+                        after_cursor: after,
+                        filter: vec![EventKind::MailNotice],
+                        max_batch_bytes: MAIL_BATCH_BYTES,
+                    })
+                    .await
+                    .map_err(|error| error.to_string())
             };
-            Connection::open(peer, &binding, *nonce.expose(), &options)
+            tokio::time::timeout(CALL_BUDGET, attempt)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(format!("StateEngine did not answer within {CALL_BUDGET:?}"))
+                })
+        }
+    }
+
+    impl mail::Feed for EventStream<UnixStream> {
+        async fn next(&mut self) -> Result<StreamFrame, String> {
+            EventStream::next(self)
                 .await
                 .map_err(|error| error.to_string())
         }
+    }
 
+    impl IpcSeatHost {
         /// Run `call` on a live connection within the budget; any failure
         /// drops the connection.
         async fn with<T>(
@@ -110,7 +209,7 @@ mod linux {
         ) -> Result<T, String> {
             let attempt = async {
                 if self.connection.is_none() {
-                    self.connection = Some(self.open().await?);
+                    self.connection = Some(open(&self.config, &mut self.binding, &OFFERED).await?);
                 }
                 match self.connection.as_mut() {
                     Some(connection) => call(connection).await,
@@ -132,17 +231,21 @@ mod linux {
     impl SeatHost for IpcSeatHost {
         async fn activity(&mut self, state: Activity) -> Result<SeatSession, String> {
             let (agent, project) = (self.config.agent.clone(), self.config.project.clone());
-            self.with(async move |connection| {
-                connection
-                    .report_activity(&agent, &project, state)
-                    .await
-                    .map(|receipt| SeatSession {
-                        agent: receipt.agent_id,
-                        session: receipt.session_id,
-                    })
-                    .map_err(|error| error.to_string())
-            })
-            .await
+            let seat = self
+                .with(async move |connection| {
+                    connection
+                        .report_activity(&agent, &project, state)
+                        .await
+                        .map(|receipt| SeatSession {
+                            agent: receipt.agent_id,
+                            session: receipt.session_id,
+                        })
+                        .map_err(|error| error.to_string())
+                })
+                .await?;
+            // A seat's agent never changes, so the first receipt names it.
+            let _known = self.agent.set(seat.agent.clone());
+            Ok(seat)
         }
 
         async fn turn(&mut self, seat: &SeatSession, turn: &SeatTurn) -> Result<(), String> {

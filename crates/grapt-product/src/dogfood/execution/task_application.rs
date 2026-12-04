@@ -31,6 +31,8 @@ pub(super) struct LiveApplication {
 pub(super) struct TaskDrain {
     runtime: RuntimeDrain<LiveLocation>,
     task: Option<MessageId>,
+    /// The input this execution was started for.
+    trigger: Option<MessageId>,
     promoted: bool,
     external_notice: Option<super::super::native_notice_fence::ExternalNoticeFence>,
 }
@@ -74,15 +76,32 @@ impl SessionApplication for LiveApplication {
 }
 
 impl LiveApplication {
+    /// A subagent's drain, and one a seat's mail wake started, ends with its
+    /// own task: the mail wake only announces mail, so it never goes on to
+    /// take ordinary queued work, which keeps its own wake owner.
     async fn begin_task_drain(&self, session: &SessionId) -> Result<TaskDrain, CoordinatorError> {
-        let child = session.clone();
+        let (child, trigger) = (
+            session.clone(),
+            self.principals
+                .get(session)
+                .map(|principal| principal.input),
+        );
+        let started_by = trigger.clone();
         let single_task = self
             .runtime
             .inbox_gateway()
             .exclusive(move |inbox| {
-                grapt_subagent::SubagentService::child_context_on(inbox.store(), &child)
-                    .map(|context| context.is_some())
-                    .map_err(|error| error.to_string())
+                let subagent =
+                    grapt_subagent::SubagentService::child_context_on(inbox.store(), &child)
+                        .map_err(|error| error.to_string())?
+                        .is_some();
+                let mail = match &started_by {
+                    Some(input) => inbox
+                        .is_seat_mail_wake(&child, input)
+                        .map_err(|error| error.to_string())?,
+                    None => false,
+                };
+                Ok::<_, String>(subagent || mail)
             })
             .await
             .map_err(|error| error.to_string())
@@ -93,18 +112,16 @@ impl LiveApplication {
             })?;
         let task = single_task
             .then(|| {
-                self.principals
-                    .get(session)
-                    .map(|principal| principal.input)
-                    .ok_or_else(|| CoordinatorError::Run {
-                        session: session.as_str().into(),
-                        reason: "subagent task has no authenticated input".into(),
-                    })
+                trigger.clone().ok_or_else(|| CoordinatorError::Run {
+                    session: session.as_str().into(),
+                    reason: "subagent task has no authenticated input".into(),
+                })
             })
             .transpose()?;
         Ok(TaskDrain {
             runtime: self.runtime.begin_drain(session).await?,
             task,
+            trigger,
             promoted: false,
             external_notice: self
                 .principals
@@ -126,10 +143,24 @@ impl LiveApplication {
             return Ok(None);
         }
         let external_notice = drain.external_notice.clone();
+        let trigger = drain.trigger.clone();
         let session = drain.runtime.session().clone();
         let promotion = self
             .runtime
             .next_eligible_if(&mut drain.runtime, boundary, move |inbox| {
+                // A seat's mail wake under a stop's hold takes nothing, not
+                // even queued human input, which would lift the hold.
+                if let Some(input) = &trigger {
+                    let held = inbox
+                        .seat_mail_wake_held(&session, input)
+                        .map_err(|error| CoordinatorError::Inbox {
+                            session: session.as_str().into(),
+                            reason: error.to_string(),
+                        })?;
+                    if held {
+                        return Ok(false);
+                    }
+                }
                 if let Some(fence) = external_notice {
                     fence
                         .validate_within(inbox)
@@ -153,7 +184,8 @@ impl LiveApplication {
 }
 
 /// A Steer already consumed by the preceding task has no independent drain.
-/// Its waiting wake cannot take ownership of a later human Queue.
+/// Its waiting wake cannot take ownership of a later human Queue. The same
+/// holds for a seat's mail wake in any Session: it only announces mail.
 pub(super) async fn already_promoted(
     gateway: &InboxGateway,
     session: &SessionId,
@@ -167,7 +199,9 @@ pub(super) async fn already_promoted(
                 .map_err(|error| error.to_string())?
                 .is_none()
             {
-                return Ok(false);
+                return inbox
+                    .seat_mail_wake_promoted(&session, &input)
+                    .map_err(|error| error.to_string());
             }
             inbox
                 .promoted_cursor(&session, &input)

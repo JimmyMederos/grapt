@@ -382,7 +382,11 @@ async fn finish_ready_host(
     .err();
     // The seat reports for a service that has been admitted and is ready.
     let seat = match (&shutdown_hub, &ready_refusal) {
-        (Some(hub), None) => crate::dogfood::stateengine_seat::install(hub, service_root),
+        (Some(hub), None) => crate::dogfood::stateengine_seat::install(
+            hub,
+            service_root,
+            prompt_driver.as_mut().map(ServiceDriver::seat_wake),
+        ),
         _ => None,
     };
     let execution_refusal = if ready_refusal.is_none() {

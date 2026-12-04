@@ -24,120 +24,9 @@ use super::{
 
 pub(in crate::dogfood) mod auto_resume;
 mod owned;
+mod synthetic;
 
 impl ServerApplication {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "typed synthetic admission coordinates"
-    )]
-    pub(crate) async fn submit_synthetic(
-        &self,
-        principal: SealedPrincipal,
-        session: SessionId,
-        input: MessageId,
-        text: String,
-        description: Option<String>,
-        metadata: Option<Value>,
-        delivery: DeliveryMode,
-        resume: bool,
-    ) -> Result<Value, String> {
-        let record = self
-            .control_record(&session)
-            .map_err(|error| format!("{error:?}"))?;
-        let agent = grapt_types::AgentId::new(record.agent.unwrap_or_else(|| "default".to_owned()))
-            .ok_or_else(|| "session agent identity is invalid".to_owned())?;
-        self.ensure_session_writer(&session)?;
-        subagent::claim_single_prompt(self, &session)?;
-        let reservation = if resume {
-            Some(self.prompt_mailbox.reserve()?)
-        } else {
-            None
-        };
-        let wake = if !resume {
-            None
-        } else {
-            Some(
-                self.wake_slots
-                    .reserve_for_workspace(&session, Path::new(record.placement.directory()))?,
-            )
-        };
-        let event = self.mint_event()?;
-        let created_ms = self.clock.now().as_millis();
-        let admitted_session = session.clone();
-        let admitted_input = input.clone();
-        let admitted_text = text.clone();
-        let admitted_description = description.clone();
-        let admitted_metadata = metadata.clone();
-        let hub = Arc::clone(&self.hub);
-        let (admission, seq) = self
-            .control_gateway()
-            .exclusive(move |inbox| {
-                let admission = inbox.admit_synthetic(grapt_inbox::SyntheticAdmitRequest {
-                    event_id: &event,
-                    session: &admitted_session,
-                    input: &admitted_input,
-                    text: &admitted_text,
-                    description: admitted_description.as_deref(),
-                    metadata: admitted_metadata.as_ref(),
-                    delivery,
-                    resume,
-                    created_ms,
-                })?;
-                let seq = match &admission {
-                    AdmitOutcome::Admitted { seq, .. } => {
-                        input_events::publish(inbox, &hub, &admitted_session, *seq);
-                        *seq
-                    }
-                    AdmitOutcome::Reconciled { .. } => {
-                        inbox.admission_coordinates(&admitted_input)?.seq
-                    }
-                };
-                Ok::<_, grapt_inbox::InboxError>((admission, seq))
-            })
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
-        if matches!(admission, AdmitOutcome::Admitted { .. }) {
-            self.agent_activity.send_replace(());
-        }
-        let mut data = json!({"text":text});
-        if let Some(description) = description {
-            data["description"] = json!(description);
-        }
-        if let Some(metadata) = metadata {
-            data["metadata"] = metadata;
-        }
-        let response = json!({
-            "admittedSeq":seq,
-            "id":input.as_str(),
-            "sessionID":session.as_str(),
-            "timeCreated":created_ms as f64,
-            "type":"synthetic",
-            "data":data,
-            "delivery":match delivery { DeliveryMode::Steer => "steer", DeliveryMode::Queue => "queue" },
-        });
-        if !should_execute(&admission) {
-            return Ok(response);
-        }
-        let reservation = reservation
-            .ok_or_else(|| "synthetic wake lost its prompt execution reservation".to_owned())?;
-        let accepted = self.schedule_admitted(
-            principal,
-            session,
-            input,
-            seq,
-            agent,
-            reservation,
-            wake,
-            Some(self.mint_execution()?),
-            None,
-        )?;
-        accepted
-            .await
-            .map_err(|_| "execution owner closed before accepting custody".to_owned())??;
-        Ok(response)
-    }
-
     pub(crate) fn submit_prompt(
         &self,
         principal: SealedPrincipal,
@@ -511,6 +400,31 @@ impl ServerApplication {
         child_execution: Option<ExecutionId>,
         native_wake: Option<super::native_mail::custody::NativeWakeFence>,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<Option<String>, String>>, String> {
+        let owned = (reservation, wake, child_execution, native_wake);
+        self.schedule_admitted_with(principal, session, input, seq, agent, owned, None)
+    }
+
+    /// [`Self::schedule_admitted`], with `ended` held by the scheduled task:
+    /// it drops once that task has finished or was dropped, whatever it did.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "typed owned-execution coordinates"
+    )]
+    pub(in crate::dogfood) fn schedule_admitted_with(
+        &self,
+        principal: SealedPrincipal,
+        session: SessionId,
+        input: MessageId,
+        seq: u64,
+        agent: grapt_types::AgentId,
+        (reservation, wake, child_execution, native_wake): (
+            prompt_driver::Reservation,
+            Option<super::wake_custody::WakeReservation>,
+            Option<ExecutionId>,
+            Option<super::native_mail::custody::NativeWakeFence>,
+        ),
+        ended: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> Result<tokio::sync::oneshot::Receiver<Result<Option<String>, String>>, String> {
         let (cancel, receiver) = watch::channel(false);
         let stop_waiter = cancel.clone();
         let background = match &child_execution {
@@ -557,6 +471,7 @@ impl ServerApplication {
                 let completion = wake.as_ref().map(|wake| wake.completion());
                 async move {
                     let _completion = completion;
+                    let _ended = ended;
                     let Some(wake) = application
                         .acquire_wake_custody(&native_wake, wake, &started, receiver.clone())
                         .await

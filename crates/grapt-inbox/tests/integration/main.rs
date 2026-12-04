@@ -19,6 +19,8 @@ mod inbox_gateway;
 mod native_mail_wake;
 #[path = "../schema_single_commit.rs"]
 mod schema_single_commit;
+#[path = "../seat_mail.rs"]
+mod seat_mail;
 #[path = "../startup_origin.rs"]
 mod startup_origin;
 #[path = "../step_cap.rs"]

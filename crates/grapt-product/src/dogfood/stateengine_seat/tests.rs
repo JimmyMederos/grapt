@@ -404,3 +404,21 @@ fn subscribed(
     }
     Err("the observer never subscribed".into())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_the_seat_ends_the_mail_wait_at_once() -> TestResult {
+    let stop = Arc::new(super::Stop::default());
+    let waiting = Arc::clone(&stop);
+    let mail = tokio::spawn(async move { waiting.until_stopped().await });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!mail.is_finished(), "the mail wait ended before a stop");
+    // Stopped from another thread, as dropping the seat does.
+    let stopper = Arc::clone(&stop);
+    std::thread::spawn(move || stopper.stop())
+        .join()
+        .map_err(|_| "the stopping thread panicked")?;
+    tokio::time::timeout(Duration::from_secs(5), mail).await??;
+    // A seat already stopping never starts waiting.
+    tokio::time::timeout(Duration::from_millis(100), stop.until_stopped()).await?;
+    Ok(())
+}

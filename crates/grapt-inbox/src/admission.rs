@@ -47,6 +47,7 @@ pub mod options;
 pub use options::UserInputOptions;
 mod pending;
 mod schema;
+mod seat_mail;
 mod synthetic;
 
 pub use acceptance::InputAcceptance;
@@ -56,6 +57,7 @@ pub use compaction::{
 };
 pub use native_mail_state::NativeMailResume;
 pub use pending::PendingInput;
+pub use seat_mail::{SeatMailWake, SEAT_MAIL_WAKE};
 pub use synthetic::{PromotedInputKind, SyntheticAdmitRequest};
 
 #[derive(Debug, thiserror::Error)]
