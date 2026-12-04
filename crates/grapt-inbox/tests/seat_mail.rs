@@ -10,15 +10,16 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
 fn a_seat_finds_its_sessions_behind_more_than_a_bound_of_other_bindings() -> TestResult {
-    let store = EventStore::open_in_memory()?;
+    let mut store = EventStore::open_in_memory()?;
     // The instruction owner is outside this crate. Supply its exact read seam.
-    store.connection().execute_batch(
+    let tx = store.governed_transaction()?;
+    tx.execute_batch(
         "CREATE TABLE instruction_entry(session_id TEXT,key TEXT,value TEXT,removed INTEGER);",
     )?;
     let bind = |session: &str, agent: &str, scope: &str| {
         let identity =
             serde_json::json!({"scope":scope,"project_id":"prj_fixture","agent_id":agent});
-        store.connection().execute(
+        tx.execute(
             "INSERT INTO instruction_entry VALUES(?1,'stateengine-identity',?2,0)",
             [session, identity.to_string().as_str()],
         )
@@ -29,6 +30,7 @@ fn a_seat_finds_its_sessions_behind_more_than_a_bound_of_other_bindings() -> Tes
     bind("ses_b_incognito", "ag_fixture", "incognito")?;
     bind("ses_c_seat", "ag_fixture", "project")?;
     bind("ses_d_seat", "ag_fixture", "project")?;
+    tx.commit()?.discard();
     let inbox = Inbox::new(store)?;
     let found = inbox.seat_bound_sessions("prj_fixture", "ag_fixture", 64)?;
     let found: Vec<&str> = found.iter().map(|session| session.as_str()).collect();

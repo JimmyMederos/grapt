@@ -8,21 +8,36 @@ use grapt_store::{
     preflight_metadata_read_only, preflight_read_only, EventStore, OwnedEventStore,
     OwnedOpenAuthority, StoreReadiness,
 };
-use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// Whether this process holds a POSIX lock on the file `path` names.
+/// Whether this process holds a POSIX lock on the file `path` names. Each
+/// descriptor's fdinfo lists the locks taken through it in one pass, and
+/// reading it opens nothing on the file. `/proc/locks` is read a page at a
+/// time, so locks taken or dropped elsewhere between pages can hide a lock
+/// that is held throughout.
 fn held(path: &Path) -> std::io::Result<bool> {
-    let inode = format!(":{}", std::fs::metadata(path)?.ino());
-    let pid = std::process::id().to_string();
-    Ok(std::fs::read_to_string("/proc/locks")?.lines().any(|line| {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        fields.get(1) == Some(&"POSIX")
-            && fields.get(4) == Some(&pid.as_str())
-            && fields.get(5).is_some_and(|file| file.ends_with(&inode))
-    }))
+    let target = std::fs::canonicalize(path)?;
+    for entry in std::fs::read_dir("/proc/self/fd")? {
+        let entry = entry?;
+        if !std::fs::read_link(entry.path()).is_ok_and(|link| link == target) {
+            continue;
+        }
+        // A descriptor closed since the listing holds nothing now.
+        let Ok(info) =
+            std::fs::read_to_string(Path::new("/proc/self/fdinfo").join(entry.file_name()))
+        else {
+            continue;
+        };
+        if info
+            .lines()
+            .any(|line| line.starts_with("lock:") && line.contains(" POSIX "))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn open(path: &Path, authority: OwnedOpenAuthority) -> TestResult<OwnedEventStore> {
