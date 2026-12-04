@@ -173,13 +173,14 @@ fn prepare_named(
 /// The verified input the launcher `name` copies. The bundled `se` launcher
 /// is the package's own CLI under either inventory, as before the rename.
 /// The fixed CLI launcher is recognised by its current name, so only a
-/// current package can provide it; a pre-rename package (a retained revert
-/// target) keeps the existing launcher and yields none.
+/// package whose CLI carries that name (four-binary or unified) can provide
+/// it; a pre-rename package (a retained revert target) keeps the existing
+/// launcher and yields none.
 fn launcher_input<'a>(
     package: &'a package::Package,
     name: &str,
 ) -> Result<Option<&'a package::Input>, String> {
-    if name == Inventory::Current.cli() && package.inventory != Inventory::Current {
+    if name == Inventory::Current.cli() && !package.inventory.has_current_cli() {
         return Ok(None);
     }
     let cli = package.inventory.cli();
