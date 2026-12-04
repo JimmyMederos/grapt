@@ -5,23 +5,31 @@
 //! links lies inside the protected trees, as with a build tool's uplifted
 //! binary and its hashed twin in one protected directory.
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+/// One directory entry by physical identity: its parent directory's device
+/// and inode and the entry's stored name. Bind mounts, linked parents and
+/// repeated roots all reach the same key.
+type Entry = (u64, u64, OsString);
+
 /// The links seen inside the protected trees for one multi-link inode.
 struct Links {
     count: u64,
-    seen: BTreeSet<PathBuf>,
+    seen: BTreeSet<Entry>,
     first: PathBuf,
 }
+
+type Linked = BTreeMap<(u64, u64), Links>;
 
 pub(super) fn check(paths: &[PathBuf], writable: &[PathBuf]) -> Result<(), String> {
     let mut pending = paths
         .iter()
         .map(|path| (path.clone(), 0))
         .collect::<Vec<_>>();
-    let mut linked = BTreeMap::<(u64, u64), Links>::new();
+    let mut linked = Linked::new();
     let mut remaining = 65_536_usize;
     while let Some((path, depth)) = pending.pop() {
         remaining = remaining
@@ -48,13 +56,7 @@ pub(super) fn check(paths: &[PathBuf], writable: &[PathBuf]) -> Result<(), Strin
             }
             // A target link only counts once the walk reaches it under its own name.
             if target_metadata.is_file() && target_metadata.nlink() != 1 {
-                linked
-                    .entry((target_metadata.dev(), target_metadata.ino()))
-                    .or_insert_with(|| Links {
-                        count: target_metadata.nlink(),
-                        seen: BTreeSet::new(),
-                        first: path.clone(),
-                    });
+                links(&mut linked, &target_metadata, &path)?;
             }
         }
         if !metadata.is_dir() {
@@ -87,30 +89,45 @@ pub(super) fn check(paths: &[PathBuf], writable: &[PathBuf]) -> Result<(), Strin
     }
 }
 
-/// Count one directory entry once, however many protected roots reach it.
-fn record(
-    linked: &mut BTreeMap<(u64, u64), Links>,
+/// The record for one multi-link inode. A link count that changes during
+/// the walk means the tree is being relinked, so the check refuses.
+fn links<'a>(
+    linked: &'a mut Linked,
     metadata: &fs::Metadata,
     path: &Path,
-) -> Result<(), String> {
-    let parent = path
-        .parent()
-        .ok_or("sandbox protected file has no directory")?;
-    let entry = fs::canonicalize(parent)
-        .map_err(|error| format!("sandbox protected directory unavailable: {error}"))?
-        .join(
-            path.file_name()
-                .ok_or("sandbox protected file has no name")?,
-        );
-    linked
+) -> Result<&'a mut Links, String> {
+    let links = linked
         .entry((metadata.dev(), metadata.ino()))
         .or_insert_with(|| Links {
             count: metadata.nlink(),
             seen: BTreeSet::new(),
             first: path.to_path_buf(),
-        })
+        });
+    if links.count != metadata.nlink() {
+        return Err(format!(
+            "sandbox protected file changed its hard links during the check: {}",
+            path.display()
+        ));
+    }
+    Ok(links)
+}
+
+/// Count one directory entry once, however many protected roots reach it.
+fn record(linked: &mut Linked, metadata: &fs::Metadata, path: &Path) -> Result<(), String> {
+    let parent = fs::metadata(
+        path.parent()
+            .ok_or("sandbox protected file has no directory")?,
+    )
+    .map_err(|error| format!("sandbox protected directory unavailable: {error}"))?;
+    // The resolved path carries the stored spelling on case-insensitive volumes.
+    let name = fs::canonicalize(path)
+        .map_err(|error| format!("sandbox protected file unavailable: {error}"))?
+        .file_name()
+        .ok_or("sandbox protected file has no name")?
+        .to_owned();
+    links(linked, metadata, path)?
         .seen
-        .insert(entry);
+        .insert((parent.dev(), parent.ino(), name));
     Ok(())
 }
 
@@ -131,10 +148,34 @@ mod tests {
         let twice = check(&[protected.clone(), protected.clone()], &[]);
         fs::hard_link(&binary, root.join("tool-elsewhere"))?;
         let refused = check(std::slice::from_ref(&protected), &[]);
+        // A second name for the same entry, through a linked parent, cannot
+        // stand in for the link outside.
+        std::os::unix::fs::symlink(&protected, root.join("view"))?;
+        let renamed = check(&[protected.clone(), root.join("view").join("tool")], &[]);
         fs::remove_dir_all(&root)?;
         assert_eq!(accepted, Ok(()));
         assert_eq!(twice, Ok(()));
         assert!(refused.is_err_and(|reason| reason.contains("hard-link aliases")));
+        assert!(renamed.is_err_and(|reason| reason.contains("hard-link aliases")));
+        Ok(())
+    }
+
+    #[test]
+    fn a_link_count_that_changes_during_the_walk_refuses() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("grapt-relink-{}", std::process::id()));
+        fs::create_dir_all(&root)?;
+        let binary = root.join("tool");
+        fs::write(&binary, "image")?;
+        fs::hard_link(&binary, root.join("twin"))?;
+        let before = fs::symlink_metadata(&binary)?;
+        fs::hard_link(&binary, root.join("third"))?;
+        let after = fs::symlink_metadata(&binary)?;
+        let mut linked = Linked::new();
+        let first = record(&mut linked, &before, &binary);
+        let second = record(&mut linked, &after, &root.join("twin"));
+        fs::remove_dir_all(&root)?;
+        assert_eq!(first, Ok(()));
+        assert!(second.is_err_and(|reason| reason.contains("changed its hard links")));
         Ok(())
     }
 }

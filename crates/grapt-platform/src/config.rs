@@ -530,10 +530,17 @@ impl ProviderTargetAuthority {
 
     /// A self-hosted compatible server bounds output by the context it has
     /// left, so a fixed `max_tokens` could only cut a long reasoning turn short.
+    /// A custom endpoint counts only over plain HTTP; a hosted HTTPS gateway
+    /// keeps the output and cost bound.
     pub fn compatible_output_is_server_bounded(&self, provider: &ProviderId) -> bool {
         self.catalog.account_for(provider).is_some_and(|account| {
             account.protocol_family == ProtocolFamily::OpenAiCompatible
                 && grapt_connections::catalog::self_hosted(&account.catalog_provider)
+                && (account.catalog_provider.as_str() != "custom"
+                    || account
+                        .endpoint
+                        .as_deref()
+                        .is_some_and(|base| base.starts_with("http://")))
         })
     }
 
