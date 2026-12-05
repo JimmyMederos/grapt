@@ -154,6 +154,7 @@ nix = { workspace = true, features = ["signal", "process", "socket", "uio", "fs"
 [dev-dependencies]
 # Tests never touch the production credential keystore entry or pointer.
 grapt-login = { path = "../grapt-login", features = ["loopback-testkit"] }
+grapt-connections = { path = "../grapt-connections", features = ["loopback-testkit"] }
 grapt-tui-driver = { path = "../grapt-tui-driver" }
 grapt-client = { path = "../grapt-client" }
 grapt-provider = { path = "../grapt-provider", features = ["deterministic-testkit"] }

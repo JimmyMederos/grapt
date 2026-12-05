@@ -1,10 +1,18 @@
 //! Records from the profile's refreshed public catalog, admitted under the
 //! inventory's own record rules. The cache only adds to what the profile
-//! already describes. It never blocks the inventory: an unusable cache, a
-//! record a listing could not use, or a catalog past the inventory's bound
-//! adds nothing and is reported once per load.
+//! already describes, and never blocks the inventory: an unusable cache, or one
+//! that would take the catalog past the inventory's bound, adds nothing. Why it
+//! adds less than it holds is reported once per service start through
+//! [`ModelInventory::refreshed_catalog_notices`], never per inventory load.
 use super::*;
 use grapt_connections::catalog::refresh::{Cached, CACHE_FILE};
+
+/// The profile's catalog with the cache's usable records added.
+struct Refreshed {
+    catalog: Value,
+    /// Absent records a model list could not use, left out.
+    refused: usize,
+}
 
 impl ModelInventory {
     /// Add the refreshed catalog's usable records that `public` lacks, for the
@@ -12,65 +20,87 @@ impl ModelInventory {
     /// catalog provider is left as it is, so its listing reads exactly what
     /// first-run validation reads.
     pub(super) fn merge_refreshed(root: &Path, public: &mut Value, accounts: &[InventoryAccount]) {
-        let cached = match Cached::read(root) {
-            Ok(Some(cached)) => cached,
-            Ok(None) => return,
-            Err(reason) => return eprintln!("model catalog cache unused: {reason}"),
+        let Ok(Some(refreshed)) = Self::refreshed(root, public) else {
+            return;
         };
         let codex: BTreeSet<&ProviderId> = accounts
             .iter()
             .filter(|account| account.shape == DiscoveryShape::Codex)
             .map(|account| &account.catalog_provider)
             .collect();
-        let providers: BTreeSet<&ProviderId> = accounts
-            .iter()
-            .map(|account| &account.catalog_provider)
-            .filter(|provider| !codex.contains(provider))
-            .collect();
-        let mut candidate = public.clone();
-        let mut skipped = 0_usize;
-        for provider in providers {
-            let (Some(models), Some(existing)) = (
-                cached.models(provider.as_str()),
-                candidate[provider.as_str()]["models"].as_object_mut(),
+        for account in accounts {
+            let provider = account.catalog_provider.as_str();
+            if codex.contains(&account.catalog_provider) {
+                continue;
+            }
+            if let Some(models) = refreshed.catalog[provider].get("models") {
+                public[provider]["models"] = models.clone();
+            }
+        }
+    }
+
+    /// Why the profile's refreshed catalog adds less than it holds, for the
+    /// service's diagnostics. An absent cache, or a profile catalog its own
+    /// load refuses, yields none.
+    pub fn refreshed_catalog_notices(root: &Path) -> Vec<String> {
+        let Ok(public) = read(root, "model-catalog.json") else {
+            return Vec::new();
+        };
+        match Self::refreshed(root, &public) {
+            Ok(None) => Vec::new(),
+            Ok(Some(refreshed)) if refreshed.refused == 0 => Vec::new(),
+            Ok(Some(refreshed)) => vec![format!(
+                "{CACHE_FILE}: {} model records a model list cannot use were left out",
+                refreshed.refused
+            )],
+            Err(reason) => vec![format!("{CACHE_FILE} unused: {reason}")],
+        }
+    }
+
+    /// `public` with every usable absent record the cache holds for the
+    /// providers it describes. The bound counts all of them and the bundled
+    /// supplement, so it never depends on which providers are connected.
+    fn refreshed(root: &Path, public: &Value) -> Result<Option<Refreshed>, String> {
+        let Some(cached) = Cached::read(root)? else {
+            return Ok(None);
+        };
+        let mut catalog = public.clone();
+        let mut refused = 0_usize;
+        for (provider, row) in catalog.as_object_mut().into_iter().flatten() {
+            let (Some(id), Some(models), Some(existing)) = (
+                ProviderId::new(provider),
+                cached.models(provider),
+                row["models"].as_object_mut(),
             ) else {
                 continue;
             };
-            for (id, record) in models {
-                if existing.contains_key(id) {
+            for (model, record) in models {
+                if existing.contains_key(model) {
                     continue;
                 }
-                if Self::admits(provider, id, record) {
-                    existing.insert(id.clone(), record.clone());
+                if Self::admits(&id, model, record) {
+                    existing.insert(model.clone(), record.clone());
                 } else {
-                    skipped += 1;
+                    refused += 1;
                 }
             }
         }
-        if skipped > 0 {
-            eprintln!(
-                "{CACHE_FILE}: {skipped} model records the model list cannot use were left out"
-            );
-        }
-        // The bundled supplement follows the cache, as composition would add it.
-        if let Err(reason) = grapt_connections::catalog::merge_supplement(&mut candidate) {
-            return eprintln!("model catalog cache unused: {reason}");
-        }
-        let described: usize = candidate.as_object().map_or(0, |providers| {
+        let mut counted = catalog.clone();
+        grapt_connections::catalog::merge_supplement(&mut counted)?;
+        let described: usize = counted.as_object().map_or(0, |providers| {
             providers
                 .values()
                 .filter_map(|row| row["models"].as_object())
                 .map(serde_json::Map::len)
                 .sum()
         });
-        // Never a partial catalog: past the inventory's bound, add nothing.
         if described > MAX_MODELS {
-            return eprintln!(
-                "{CACHE_FILE} unused: with it the catalog would describe {described} models, \
+            return Err(format!(
+                "with it the catalog would describe {described} models, \
                  more than the {MAX_MODELS} a model list holds"
-            );
+            ));
         }
-        *public = candidate;
+        Ok(Some(Refreshed { catalog, refused }))
     }
 
     /// Whether a listing naming `id` could use `record` as its metadata.
@@ -88,7 +118,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn only_usable_absent_records_are_added_and_a_corrupt_cache_adds_nothing(
+    fn only_usable_absent_records_are_added_and_what_is_left_out_is_noticed(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("grapt-refreshed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -115,12 +145,21 @@ mod tests {
         assert_eq!(models["good"]["limit"]["context"], 5);
         assert!(models["bad"].is_null());
         std::fs::write(
+            root.join("model-catalog.json"),
+            serde_json::to_vec(&profile)?,
+        )?;
+        let notices = ModelInventory::refreshed_catalog_notices(&root);
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("1 model records"));
+        std::fs::write(
             root.join(grapt_connections::catalog::refresh::CACHE_FILE),
             b"{}",
         )?;
         let mut public = profile.clone();
         ModelInventory::merge_refreshed(&root, &mut public, &accounts);
         assert_eq!(public, profile);
+        let notices = ModelInventory::refreshed_catalog_notices(&root);
+        assert!(notices.len() == 1 && notices[0].contains("unused"));
         std::fs::remove_dir_all(&root)?;
         Ok(())
     }

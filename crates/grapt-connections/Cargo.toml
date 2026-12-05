@@ -13,6 +13,9 @@ grapt-connections-catalog = { path = "../grapt-connections-catalog" }
 grapt-config = { path = "../grapt-config" }
 grapt-login = { path = "../grapt-login" }
 grapt-types = { path = "../grapt-types" }
+reqwest = { workspace = true, features = ["rustls-no-provider"] }
+rustls = { workspace = true, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 zeroize = { workspace = true }
@@ -23,7 +26,7 @@ libc = { workspace = true }
 [dev-dependencies]
 # Tests never touch the production credential keystore entry or pointer.
 grapt-login = { path = "../grapt-login", features = ["loopback-testkit"] }
-tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }
 
 [lints]
 workspace = true
