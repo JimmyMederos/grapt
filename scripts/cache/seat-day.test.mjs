@@ -139,7 +139,7 @@ test('one command invokes the normal usage exporter with the explicit price poli
     const bundle = path.join(root, 'package with spaces'); await mkdir(bundle);
     const body = JSON.stringify(report([attempt('live-recorded', 1000, 950)]));
     const executable = `#!${process.execPath}\nconst fs=require('node:fs');fs.writeFileSync(${JSON.stringify(path.join(root, 'args.json'))},JSON.stringify(process.argv.slice(2)));console.log(${JSON.stringify(body)});\n`;
-    await writeFile(path.join(bundle, 'grapt-server'), executable, { mode: 0o700 });
+    await writeFile(path.join(bundle, 'grapt'), executable, { mode: 0o700 });
     const db = new DatabaseSync(path.join(root, 'database.sqlite3'));
     db.exec('CREATE TABLE event (id TEXT, aggregate_family TEXT, aggregate_id TEXT, seq INTEGER, created INTEGER, type TEXT, data TEXT)');
     const insert = db.prepare('INSERT INTO event VALUES (?, ?, ?, ?, ?, ?, ?)');

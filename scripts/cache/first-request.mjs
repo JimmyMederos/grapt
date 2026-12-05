@@ -179,15 +179,15 @@ export async function main(args) {
   const accounts = path.resolve(values.accounts);
   const output = path.resolve(values.output);
   const suffix = process.platform === 'win32' ? '.exe' : '';
-  const cli = path.join(bundle, `grapt${suffix}`);
-  const product = path.join(bundle, `grapt-server${suffix}`);
+  // The one shipped executable serves the product verbs and the command line.
+  const product = path.join(bundle, `grapt${suffix}`);
   const service = path.join(output, 'profile');
   const workspace = path.join(output, 'workspace');
   await mkdir(output); // Refuse an existing run; never open a live seat profile.
   await mkdir(workspace);
   await execute(product, ['init-profile', '--service', service, '--from', accounts],
     { cwd: workspace, timeout: TIMEOUT, maxBuffer: 2 * 1024 * 1024, windowsHide: true });
-  const acp = new Acp(spawnOwned(cli, ['acp', '--embedded', '--product', product, '--service', service],
+  const acp = new Acp(spawnOwned(product, ['acp', '--embedded', '--product', product, '--service', service],
     { cwd: workspace, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }));
   let session;
   try {
