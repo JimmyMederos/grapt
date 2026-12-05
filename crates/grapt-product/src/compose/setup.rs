@@ -72,6 +72,7 @@ fn run_owned(
             matches!(host_mode, HostMode::External),
         )
     };
+    owner.start_catalog_refresh(runtime.handle());
     let composition = ServerComposition {
         ports: owner.ports(),
         integrations: Some(owner),

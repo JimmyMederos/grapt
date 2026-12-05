@@ -5,6 +5,7 @@
 mod compatible;
 #[cfg(test)]
 mod listing_tests;
+pub mod refresh;
 mod supplement;
 pub use compatible::{replays_reasoning_content, self_hosted};
 pub use grapt_connections_catalog::{endpoint_provider, EndpointProvider};
