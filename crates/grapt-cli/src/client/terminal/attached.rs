@@ -7,7 +7,24 @@ use tokio::process::Command;
 
 use super::hosted::TerminalHost;
 use crate::command::terminal::TerminalCommand;
-use crate::{CommandFailure, DiscoveredService};
+use crate::{CommandFailure, DiscoveredService, ExitClass};
+
+/// `grapt tui`: the interface's own arguments, unchanged, for the interface
+/// this process serves on a service another process runs. A launcher that
+/// already holds a profile and Session opens it this way. The standalone
+/// command line serves no interface and names the programs that do.
+pub(super) async fn direct(
+    arguments: Vec<std::ffi::OsString>,
+    host: &dyn TerminalHost,
+) -> Result<u8, CommandFailure> {
+    match host.attached(arguments) {
+        Some(interface) => interface.await.map_err(super::hosted::refusal),
+        None => Err(CommandFailure::new(
+            ExitClass::Usage,
+            "this command line serves no interface; run `grapt tui` from an installed grapt, or the grapt-tui development binary with the same arguments".to_owned(),
+        )),
+    }
+}
 
 /// Open the interface on a running service: in this process when the host
 /// serves one, otherwise through the terminal binary beside this one.

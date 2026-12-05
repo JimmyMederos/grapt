@@ -50,6 +50,14 @@ pub async fn run(command: TerminalCommand, host: &dyn TerminalHost) -> Result<u8
     run_with_binaries(command, &product, &sibling(directory, "grapt-tui"), host).await
 }
 
+/// `grapt tui`: open the interface with its own `arguments`.
+pub async fn interface(
+    arguments: Vec<std::ffi::OsString>,
+    host: &dyn TerminalHost,
+) -> Result<u8, CommandFailure> {
+    attached::direct(arguments, host).await
+}
+
 fn sibling(directory: &Path, name: &str) -> PathBuf {
     directory.join(if cfg!(windows) {
         format!("{name}.exe")
@@ -556,6 +564,7 @@ mod tests {
             preset: None,
             reasoning_effort: None,
             selection: Default::default(),
+            session: None,
         };
         let outcome = super::run_with_binaries(
             command,

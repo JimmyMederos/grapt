@@ -267,6 +267,30 @@ fn terminal_setup_runs_this_executable_without_a_server_binary() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn tui_opens_the_interface_in_this_executable_without_a_terminal_binary() -> TestResult {
+    let scratch = Scratch::new()?;
+    let grapt = scratch.link("grapt")?;
+    let profile = scratch.0.join("profile");
+    std::fs::create_dir(&profile)?;
+    let mut tui = scratch.command(&grapt);
+    tui.arg("tui").arg("--service").arg(&profile).args([
+        "--session",
+        "ses_000000000001",
+        "--prompt",
+        "",
+    ]);
+    let (status, stdout, stderr) = scratch.finish(tui)?;
+    // The interface's own launch check refuses the empty prompt, before it
+    // takes the terminal: the interface ran here, with no grapt-tui beside it.
+    assert_eq!(status.code(), Some(1), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("startup prompt must be nonempty"),
+        "the interface did not run in this executable: {stderr}"
+    );
+    Ok(())
+}
+
 /// Run `attach` while an ACP command hosts `profile`'s service in its own
 /// process, then end that command and check it stopped cleanly.
 fn hosting(scratch: &Scratch, profile: &Path, attach: impl FnOnce() -> TestResult) -> TestResult {

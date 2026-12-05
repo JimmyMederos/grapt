@@ -25,8 +25,8 @@ runs `session provision`; both are accepted, `GRAPT_CONFIG` wins when both are
 set, and the `SECODE_CONFIG` spelling reports a one-line deprecation notice. <!-- grapt-rename: keep -->
 Provisioning forwards the absolute path through the authenticated API and binds
 it durably to that Session. No service restart is needed. On Windows use the
-`.exe` binaries. Keep `grapt`, `grapt-tui` and `grapt-server` from the same
-installation.
+`.exe` binaries. One installed `grapt` serves the service, the command line and
+the interface.
 
 Keep the generated file owner-only and outside every repository and `.grapt`
 directory. Its StateEngine MCP environment must name the bound
@@ -94,9 +94,13 @@ the service and obtain a fresh launch identity before retrying.
 Attach the interactive or headless client to that Session:
 
 ```sh
-grapt-tui --service '<profile>' --session '<session-id>' --prompt '<seat-runner prompt>'
+grapt tui --service '<profile>' --session '<session-id>' --prompt '<seat-runner prompt>'
 grapt run --service '<profile>' --session '<session-id>' --stdin --jsonl
 ```
+
+`grapt tui` takes the interface's own launch options, which earlier launchers
+passed to a separate `grapt-tui` binary. An installed package ships no such
+binary, so a seat launcher runs `grapt tui` with the same options.
 
 R displays the draft while the saved agent, model and reasoning effort load,
 and submits once after attachment. Editing, pasting, opening a picker or
