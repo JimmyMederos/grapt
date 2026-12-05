@@ -45,7 +45,9 @@ TOOLCHAIN = "1.97.1"
 
 #: Produced binary -> (cargo package, cargo bin target). `grapt-migrate.exe` is
 #: the migration binary the cutover operator plan's rehearse, status, handoff,
-#: disposition and restore commands run (R6-CUTOVER-SOAK-01 r13).
+#: disposition and restore commands run (R6-CUTOVER-SOAK-01 r13). The desktop
+#: candidate still packages `grapt-server.exe` as its product
+#: (`scripts/daily-use/build_candidate.py`), so this build keeps producing it.
 BINARIES = {
     "grapt-server.exe": ("grapt-product", "grapt-server"),
     "grapt.exe": ("grapt-app", "grapt"),

@@ -2025,7 +2025,7 @@
     ]
   },
   "evidence": {
-    "max_total_bytes": 303038464,
+    "max_total_bytes": 402653184,
     "max_log_bytes": 67108864,
     "artifacts": [
       {
@@ -2038,7 +2038,7 @@
         "id": "daily-use-cli",
         "path": "artifacts/grapt.exe",
         "required": true,
-        "max_bytes": 100663296
+        "max_bytes": 167772160
       },
       {
         "id": "daily-use-migrate",
