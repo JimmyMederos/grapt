@@ -2,9 +2,10 @@ use super::super::*;
 
 pub(in crate::dogfood::continuation) fn permission_calls(
     rows: Vec<(u64, String)>,
+    reused: &super::ReusedCalls,
 ) -> Result<Vec<PermissionCall>, String> {
     let mut calls: Vec<PermissionCall> = Vec::new();
-    for (_, data) in rows {
+    for (seq, data) in rows {
         let value = serde_json::from_str(&data)
             .map_err(|error| format!("permission ask is not JSON: {error}"))?;
         let event = PermissionEvent::decode("permission.asked", 2, &value)
@@ -27,6 +28,7 @@ pub(in crate::dogfood::continuation) fn permission_calls(
         let Some((message, call)) = tool_source(&source)? else {
             continue;
         };
+        let call = reused.label(&call, seq);
         if calls.iter().any(|existing| existing.call == call) {
             return Err(format!("tool {call} has duplicate permission asks"));
         }
@@ -44,6 +46,7 @@ pub(in crate::dogfood::continuation) fn tool_identities(
     session: &SessionId,
     rows: Vec<(u64, String)>,
     version: u32,
+    reused: &super::ReusedCalls,
 ) -> Result<Vec<ToolIdentity>, String> {
     let mut identities: Vec<ToolIdentity> = Vec::new();
     for (seq, raw) in rows {
@@ -54,13 +57,14 @@ pub(in crate::dogfood::continuation) fn tool_identities(
         if data.session != *session {
             return Err("tool identity belongs to another Session".into());
         }
-        if identities.iter().any(|held| held.call == data.call) {
+        let call = reused.label(&data.call, seq);
+        if identities.iter().any(|held| held.call == call) {
             return Err("duplicate recorded tool identity".into());
         }
         identities.push(ToolIdentity {
             seq,
             message: data.message,
-            call: data.call,
+            call,
             tool: ToolName::new(data.tool.as_str()).ok_or("recorded tool name is invalid")?,
             execution: data.execution,
             explicit_execution: version == 2,

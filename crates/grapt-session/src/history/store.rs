@@ -157,6 +157,68 @@ impl<'a> SessionHistoryStore<'a> {
         )
     }
 
+    /// Whether any durable row of this Session already names `call`: a tool
+    /// identity, a recorded call, a terminal or a nested child, rewound rows
+    /// included. A provider may reuse an id it issued earlier; the durable
+    /// identity must stay unique, so the attempt owner asks before taking it.
+    pub fn call_recorded(
+        &self,
+        session: &SessionId,
+        call: &ToolCallId,
+    ) -> Result<bool, HistoryReadError> {
+        self.conn
+            .query_row(
+                CALL_RECORDED_SQL,
+                (session.as_str(), call.as_str()),
+                |row| row.get(0),
+            )
+            .map_err(|source| HistoryReadError::Store {
+                session: session.as_str().to_owned(),
+                source,
+            })
+    }
+
+    /// The recorded identities of every call id this Session recorded more
+    /// than once, as `(call, seq)` in order: one row per recorded call, so a
+    /// Session whose provider never reused an id reads nothing. Bounded like
+    /// one tool-call page; past it the read refuses rather than truncating.
+    pub fn reused_calls(
+        &self,
+        session: &SessionId,
+    ) -> Result<Vec<(ToolCallId, u64)>, HistoryReadError> {
+        let store = |source| HistoryReadError::Store {
+            session: session.as_str().to_owned(),
+            source,
+        };
+        let limit = i64::try_from(MAX_TOOL_CALL_PAGE_ROWS.saturating_add(1)).unwrap_or(i64::MAX);
+        let mut statement = self.conn.prepare(REUSED_CALLS_SQL).map_err(store)?;
+        let rows = statement
+            .query_map((session.as_str(), limit), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(store)?;
+        let mut reused = Vec::new();
+        for row in rows {
+            let (call, seq) = row.map_err(store)?;
+            let corrupt = |reason: &str| HistoryReadError::Corrupt {
+                session: session.as_str().to_owned(),
+                seq,
+                kind: "session.tool.input.started".to_owned(),
+                reason: reason.to_owned(),
+            };
+            let call = ToolCallId::new(call).ok_or_else(|| corrupt("an empty call id"))?;
+            let seq = u64::try_from(seq).map_err(|_| corrupt("a negative sequence"))?;
+            reused.push((call, seq));
+        }
+        if reused.len() > MAX_TOOL_CALL_PAGE_ROWS {
+            return Err(HistoryReadError::ToolCallPageTooLong {
+                session: session.as_str().to_owned(),
+                limit: MAX_TOOL_CALL_PAGE_ROWS,
+            });
+        }
+        Ok(reused)
+    }
+
     /// Maximum number of exact tools in one ephemeral history batch.
     pub const CALL_BATCH_SIZE: usize = CALL_BATCH_SIZE;
 
@@ -640,6 +702,31 @@ impl<'a> SessionHistoryStore<'a> {
         assemble_history(session, &rows, None)
     }
 }
+
+/// Any row of the Session that names a tool call identity. Invalid JSON never
+/// matches here; the history readers report it where they decode it.
+const CALL_RECORDED_SQL: &str = "SELECT EXISTS (SELECT 1 FROM event
+     WHERE aggregate_family = 'session' AND aggregate_id = ?1
+       AND type IN ('session.tool.input.started.1', 'session.tool.input.started.2',
+                    'session.content.appended.1', 'session.tool.terminal.1',
+                    'session.tool.nested.started.1')
+       AND CASE WHEN json_valid(data) = 0 THEN 0
+                WHEN type LIKE 'session.tool.input.started.%'
+                  THEN json_extract(data, '$.callID') IS ?2
+                WHEN type = 'session.content.appended.1'
+                  THEN json_extract(data, '$.item.call') IS ?2
+                ELSE json_extract(data, '$.call') IS ?2
+           END)";
+
+/// Each tool identity row whose call id more than one identity row names.
+const REUSED_CALLS_SQL: &str = "WITH named AS (
+       SELECT seq, json_extract(data, '$.callID') AS call FROM event
+        WHERE aggregate_family = 'session' AND aggregate_id = ?1
+          AND type IN ('session.tool.input.started.1', 'session.tool.input.started.2')
+          AND json_valid(data) = 1 AND json_type(data, '$.callID') = 'text')
+     SELECT call, seq FROM named
+      WHERE call IN (SELECT call FROM named GROUP BY call HAVING COUNT(*) > 1)
+      ORDER BY call, seq LIMIT ?2";
 
 /// Owned rows one gap-scan page reads, so a wide span costs memory in
 /// proportion to the gaps it reports, never to the rows it visits.

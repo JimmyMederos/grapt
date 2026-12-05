@@ -509,6 +509,30 @@ impl AttemptFragment {
     /// ACP refusal); the product pins the relationship in a test.
     pub const MAX_COALESCED_DELTA_BYTES: usize = 32 * 1024;
 
+    /// The tool call this fragment names, for the attempt owner to give a
+    /// provider-reused id a durable identity of its own.
+    pub fn call_mut(&mut self) -> Option<&mut ToolCallId> {
+        match self {
+            Self::ToolInputOpened { call, .. }
+            | Self::ToolInputDelta { call, .. }
+            | Self::ToolInputClosed { call, .. }
+            | Self::ToolInputInvalid { call, .. }
+            | Self::ToolCalled { call, .. }
+            | Self::HostedToolResult { call, .. }
+            | Self::HostedToolFailed { call, .. } => Some(call),
+            Self::AttemptOpened
+            | Self::TextOpened { .. }
+            | Self::TextDelta { .. }
+            | Self::TextClosed { .. }
+            | Self::ReasoningOpened { .. }
+            | Self::ReasoningDelta { .. }
+            | Self::ReasoningClosed { .. }
+            | Self::Usage { .. }
+            | Self::ProviderTerminal { .. }
+            | Self::ProviderFailure { .. } => None,
+        }
+    }
+
     /// Whether this fragment ends the stream. Contract: "`ProviderTerminal`
     /// occurs once; `ProviderFailure` is terminal for the stream; no fragment
     /// follows either terminal fragment."

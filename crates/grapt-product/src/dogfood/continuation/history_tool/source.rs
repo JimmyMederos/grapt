@@ -149,12 +149,11 @@ impl Source for SessionHistory<'_> {
     ) -> Result<Option<ListMetadata>, String> {
         let session = self.session;
         let call_seq = seq.value();
-        let rows = scoped_terminals(
+        let rows = model_terminals(
             self.store,
             session,
-            None,
-            None,
-            Scope::Model(Some(target)),
+            (None, None),
+            Some(target),
             MAX_CONTINUATION_ROWS,
         )?;
         let mut terminal = None;
@@ -184,21 +183,23 @@ impl Source for SessionHistory<'_> {
             return Ok(None);
         };
 
+        let reused = ReusedCalls::read(self.store, session)?;
+        let recorded = reused.recorded(target);
         let identities = tool_identities(
             self.store,
             session,
-            None,
-            None,
-            Some(target),
+            (None, None),
+            Some(&recorded),
             MAX_CONTINUATION_ROWS,
+            &reused,
         )?;
         let permissions = permission_calls_for(
             self.store,
             session,
-            None,
-            None,
-            Some(target),
+            (None, None),
+            Some(&recorded),
             MAX_CONTINUATION_ROWS,
+            &reused,
         )?;
         let identity = identities.iter().find(|held| held.call == *target);
         if identity.is_some_and(|held| held.message != *message || held.seq >= call_seq) {
@@ -238,12 +239,11 @@ fn names_unreadable_terminal(
     session: &SessionId,
     target: &ToolCallId,
 ) -> Result<bool, String> {
-    let rows = scoped_terminals(
+    let rows = model_terminals(
         store,
         session,
-        None,
-        None,
-        Scope::Model(Some(target)),
+        (None, None),
+        Some(target),
         MAX_CONTINUATION_ROWS,
     )?;
     Ok(rows

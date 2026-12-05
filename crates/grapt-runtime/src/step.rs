@@ -679,6 +679,10 @@ impl<O: AttemptOwner> AttemptOwner for ProgressOwner<O> {
         self.inner.committed_output()
     }
 
+    async fn call_recorded(&mut self, call: &grapt_types::ToolCallId) -> Result<bool, OwnerError> {
+        self.inner.call_recorded(call).await
+    }
+
     fn capture_hosted_output(
         &mut self,
         text: &str,

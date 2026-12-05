@@ -248,6 +248,17 @@ pub trait AttemptOwner: Send {
         false
     }
 
+    /// Whether a durable row of this Session already names `call`. A provider
+    /// may issue an id it used in an earlier turn; the attempt gives such a
+    /// call an identity of its own instead of recording a second one. The
+    /// default declares an owner with no durable history to collide with.
+    fn call_recorded(
+        &mut self,
+        _call: &grapt_types::ToolCallId,
+    ) -> impl Future<Output = Result<bool, OwnerError>> + Send {
+        std::future::ready(Ok(false))
+    }
+
     /// Commit bounded pending content before the outer Step terminal writer.
     /// The default declares that this owner buffers no content; a buffering
     /// implementation must drain its owned bytes here before terminal commit.

@@ -64,6 +64,21 @@ impl ToolProjection {
         if targets.is_empty() {
             return HashMap::new();
         }
+        // A call under an id the Session recorded twice is projected on its
+        // own, which reads the recorded id and keeps only its own rows.
+        // A failed read is each call's error, never a retry into absence.
+        let reused = match ReusedCalls::read(store, session) {
+            Ok(reused) => reused,
+            Err(error) => {
+                return targets
+                    .into_iter()
+                    .map(|target| (target, Err(error.clone())))
+                    .collect();
+            }
+        };
+        if targets.iter().any(|target| reused.involves(target)) {
+            return HashMap::new();
+        }
         let Some((pages, fault)) = read_pages(store, session, &targets) else {
             return HashMap::new();
         };
@@ -90,7 +105,7 @@ impl ToolProjection {
                 hosted_identity: hosted_identities.next(),
                 output: outputs.next(),
             };
-            let projection = project_target(store, artifacts, session, &target, reads);
+            let projection = project_target(store, artifacts, session, &target, reads, &reused);
             projections.insert(target, projection);
         }
         projections
@@ -209,18 +224,21 @@ fn project_target(
     session: &SessionId,
     target: &ToolCallId,
     reads: TargetReads,
+    reused: &ReusedCalls,
 ) -> Result<ToolProjection, String> {
     let page = reads.page.ok_or("selected tool-call page is absent")??;
     let permissions = decode_permission_calls(
         reads
             .permission
             .ok_or("selected permission page is absent")??,
+        reused,
     )?;
     let identities = merge_identities(
         decode_tool_identities(
             session,
             reads.identity.ok_or("selected identity page is absent")??,
             1,
+            reused,
         )?,
         decode_tool_identities(
             session,
@@ -228,10 +246,11 @@ fn project_target(
                 .hosted_identity
                 .ok_or("selected hosted identity page is absent")??,
             2,
+            reused,
         )?,
         MAX_CONTINUATION_ROWS,
     )?;
-    let calls = assemble_calls(page, permissions, identities, artifacts, None)?;
+    let calls = assemble_calls(page, permissions, identities, artifacts, None, reused)?;
     let outputs = assemble_raw_outputs(
         reads
             .output

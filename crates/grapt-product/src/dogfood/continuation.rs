@@ -456,16 +456,25 @@ fn permission_calls(
     from: Option<grapt_types::EventSeq>,
     until: Option<grapt_types::EventSeq>,
 ) -> Result<Vec<PermissionCall>, String> {
-    permission_calls_for(store, session, from, until, None, MAX_CONTINUATION_ROWS)
+    let reused = history_tool::ReusedCalls::read(store, session)?;
+    permission_calls_for(
+        store,
+        session,
+        (from, until),
+        None,
+        MAX_CONTINUATION_ROWS,
+        &reused,
+    )
 }
 
+/// `target` is a recorded id; each ask is labelled with the call it belongs to.
 fn permission_calls_for(
     store: &EventStore,
     session: &SessionId,
-    from: Option<grapt_types::EventSeq>,
-    until: Option<grapt_types::EventSeq>,
+    (from, until): (Option<grapt_types::EventSeq>, Option<grapt_types::EventSeq>),
     target: Option<&ToolCallId>,
     max_rows: usize,
+    reused: &history_tool::ReusedCalls,
 ) -> Result<Vec<PermissionCall>, String> {
     let rows = scoped_rows(
         store,
@@ -476,7 +485,7 @@ fn permission_calls_for(
         Scope::Call(target, "$.source.callID"),
         max_rows,
     )?;
-    history_tool::decode_permission_calls(rows)
+    history_tool::decode_permission_calls(rows, reused)
 }
 
 /// The tool a recorded permission was asked for.
@@ -544,13 +553,14 @@ struct ToolIdentity {
     explicit_execution: bool,
 }
 
+/// `target` is a recorded id; each identity is labelled with its own call.
 fn tool_identities(
     store: &EventStore,
     session: &SessionId,
-    from: Option<grapt_types::EventSeq>,
-    until: Option<grapt_types::EventSeq>,
+    (from, until): (Option<grapt_types::EventSeq>, Option<grapt_types::EventSeq>),
     target: Option<&ToolCallId>,
     max_rows: usize,
+    reused: &history_tool::ReusedCalls,
 ) -> Result<Vec<ToolIdentity>, String> {
     let mut identities = Vec::new();
     for (version, kind) in [
@@ -566,7 +576,7 @@ fn tool_identities(
             Scope::Call(target, "$.callID"),
             max_rows,
         )?;
-        let decoded = history_tool::decode_tool_identities(session, rows, version)?;
+        let decoded = history_tool::decode_tool_identities(session, rows, version, reused)?;
         identities = history_tool::merge_identities(identities, decoded, max_rows)?;
     }
     Ok(identities)

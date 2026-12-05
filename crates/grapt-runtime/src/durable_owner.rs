@@ -733,6 +733,21 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
         self.attempt_visible
     }
 
+    async fn call_recorded(&mut self, call: &grapt_types::ToolCallId) -> Result<bool, OwnerError> {
+        let (session, probe) = (self.session.clone(), call.clone());
+        self.gateway
+            .read_store(move |store| {
+                grapt_session::SessionHistoryStore::over(store).call_recorded(&session, &probe)
+            })
+            .await
+            .map_err(|error| OwnerError {
+                reason: format!("tool call identity lookup failed: {error}"),
+            })?
+            .map_err(|error| OwnerError {
+                reason: format!("tool call identity lookup failed: {error}"),
+            })
+    }
+
     async fn prepare_step_terminal(&mut self) -> Result<(), OwnerError> {
         self.usable()?;
         self.drain_pending().await
