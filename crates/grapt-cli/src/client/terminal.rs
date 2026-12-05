@@ -102,7 +102,7 @@ async fn run_with_binaries_inner(
     let discovery = ServiceDiscovery::try_new(&command.profile, env!("CARGO_PKG_VERSION"))
         .map_err(|error| error.to_string())?;
     match discovery.discover().await {
-        Ok(ready) => return attached::run(&command, terminal, directory, ready).await,
+        Ok(ready) => return attached::run(&command, terminal, directory, ready, host).await,
         // The product's election still decides whether a stale registration
         // can be replaced. A client never removes or repairs it itself.
         Err(crate::DiscoveryError::Absent | crate::DiscoveryError::Stale(_)) => {}
@@ -141,15 +141,16 @@ async fn run_with_binaries_inner(
         "{}",
         crate::operator_text::opening_repository(directory, cfg!(windows))
     );
-    let mut terminal_launch =
-        match selection::launch(&command, terminal, directory, &health, &ready).await {
-            Ok(launch) => launch,
-            Err(error) => {
-                drain(&mut child).await?;
-                return Err(error);
-            }
-        };
-    let ui = match terminal_launch
+    let arguments = match selection::attached_arguments(&command, directory, &health, &ready).await
+    {
+        Ok(arguments) => arguments,
+        Err(error) => {
+            drain(&mut child).await?;
+            return Err(error);
+        }
+    };
+    let ui = match Command::new(terminal)
+        .args(arguments)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
@@ -446,27 +447,6 @@ async fn drain(child: &mut Child) -> Result<ExitStatus, String> {
     }
 }
 
-fn terminal_command(
-    terminal: &Path,
-    profile: &Path,
-    directory: &str,
-    health: &str,
-    preset: Option<&str>,
-    effort: Option<&str>,
-    session: Option<&grapt_types::SessionId>,
-) -> Command {
-    let mut command = Command::new(terminal);
-    command.args(selection::interface_arguments(
-        profile,
-        directory,
-        Some(health),
-        preset,
-        effort,
-        session,
-    ));
-    command
-}
-
 async fn finish_terminal(child: &mut Child) -> Result<(), String> {
     match tokio::time::timeout(PRODUCT_DRAIN, child.wait()).await {
         Ok(status) => {
@@ -509,20 +489,17 @@ mod tests {
             Some("maintainer"),
             Some("bypass"),
         ] {
-            let command = super::terminal_command(
-                Path::new("terminal"),
+            let args: Vec<_> = super::selection::interface_arguments(
                 Path::new("profile"),
                 "repository",
-                "pinned-health",
+                Some("pinned-health"),
                 preset,
                 Some("high"),
                 None,
-            );
-            let args: Vec<_> = command
-                .as_std()
-                .get_args()
-                .map(|arg| arg.to_string_lossy().into_owned())
-                .collect();
+            )
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
             let mut expected = vec![
                 "--service",
                 "profile",

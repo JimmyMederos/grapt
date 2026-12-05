@@ -3,14 +3,20 @@
 use std::path::Path;
 use std::process::Stdio;
 
+use tokio::process::Command;
+
+use super::hosted::TerminalHost;
 use crate::command::terminal::TerminalCommand;
 use crate::{CommandFailure, DiscoveredService};
 
+/// Open the interface on a running service: in this process when the host
+/// serves one, otherwise through the terminal binary beside this one.
 pub(super) async fn run(
     command: &TerminalCommand,
     terminal: &Path,
     directory: &str,
     ready: DiscoveredService,
+    host: &dyn TerminalHost,
 ) -> Result<u8, CommandFailure> {
     let health = ready
         .product_health()
@@ -21,8 +27,13 @@ pub(super) async fn run(
         "{}",
         crate::operator_text::opening_repository(directory, cfg!(windows))
     );
-    let mut ui = super::selection::launch(command, terminal, directory, &health, &ready)
-        .await?
+    let arguments =
+        super::selection::attached_arguments(command, directory, &health, &ready).await?;
+    if let Some(interface) = host.attached(arguments.clone()) {
+        return interface.await.map_err(super::hosted::refusal);
+    }
+    let mut ui = Command::new(terminal)
+        .args(arguments)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())

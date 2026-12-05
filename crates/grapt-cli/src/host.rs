@@ -4,8 +4,9 @@
 //!
 //! Every hook is optional. A hook that answers `None` leaves the standalone
 //! behaviour in place, so a host intercepts only what it can serve itself.
-//! Explicit remote and discovered services are never offered to a host. A
-//! profile's start, the terminal's included, is offered only once its trust
+//! Explicit remote services are never offered to a host, and a discovered
+//! one only as the interface's arguments, for a host that runs the interface
+//! in its own process. A profile's start, the terminal's included, is offered only once its trust
 //! and setup are settled and no running service was found; an
 //! explicit `--embedded` or `--ephemeral` start never looks for one, as the
 //! standalone CLI never does. A background run starts nothing, and `launch`
@@ -14,6 +15,7 @@
 //! A start that names a product binary is the user's choice of binary: a
 //! host serves it only when that binary is the one the host would run, and
 //! declines any other so the standalone CLI starts it.
+use std::ffi::OsString;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -57,6 +59,16 @@ pub trait CliHost: Send + Sync {
         &'a self,
         _start: &'a TerminalStart,
     ) -> Option<HostFuture<'a, Result<Box<dyn HostedTerminal>, HostFailure>>> {
+        None
+    }
+
+    /// Run the interface with `arguments` over the running service the
+    /// profile publishes, in this process, to its exit status. Answer `None`
+    /// to leave the standalone CLI starting the terminal binary.
+    fn attached(
+        &self,
+        _arguments: Vec<OsString>,
+    ) -> Option<HostFuture<'_, Result<u8, HostFailure>>> {
         None
     }
 
@@ -186,5 +198,12 @@ impl TerminalHost for Host {
         start: &'a TerminalStart,
     ) -> Option<HostFuture<'a, Result<Box<dyn HostedTerminal>, HostFailure>>> {
         self.0.as_ref()?.terminal(start)
+    }
+
+    fn attached(
+        &self,
+        arguments: Vec<OsString>,
+    ) -> Option<HostFuture<'_, Result<u8, HostFailure>>> {
+        self.0.as_ref()?.attached(arguments)
     }
 }

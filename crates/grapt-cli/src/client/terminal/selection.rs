@@ -5,24 +5,23 @@ use crate::{ApiClient, CliLimits, CommandFailure, DiscoveredService};
 use grapt_api::u3a::DtoString;
 use grapt_types::SessionId;
 use std::path::Path;
-use tokio::process::Command;
 
-pub(super) async fn launch(
+/// The interface's arguments for a discovered service, after creating the
+/// Session the user selected through it.
+pub(super) async fn attached_arguments(
     command: &TerminalCommand,
-    terminal: &Path,
     directory: &str,
     health: &str,
     ready: &DiscoveredService,
-) -> Result<Command, CommandFailure> {
+) -> Result<Vec<std::ffi::OsString>, CommandFailure> {
     let chosen = choose(command, directory, || {
         ApiClient::from_discovered(ready, CliLimits::production()).map_err(Into::into)
     })
     .await?;
-    Ok(super::terminal_command(
-        terminal,
+    Ok(interface_arguments(
         &command.profile,
         directory,
-        health,
+        Some(health),
         command.preset,
         chosen.effort,
         chosen.session.as_ref(),

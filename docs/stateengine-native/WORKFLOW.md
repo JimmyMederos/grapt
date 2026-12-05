@@ -45,7 +45,7 @@ Ordinary binary tests can replace the product artifact; the walk refuses a
 product without its loopback testkit marker. Then run:
 
 ```sh
-cargo build -p grapt-cli --features loopback-testkit --bin grapt
+cargo build -p grapt-cli --features loopback-testkit --bin grapt-cli
 cargo build -p grapt-tui -p grapt-tui-driver
 cargo build -p grapt-product --features loopback-provider-testkit --bin grapt-server
 python3 scripts/stateengine-native/walk.py \

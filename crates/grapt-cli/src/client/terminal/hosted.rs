@@ -44,6 +44,13 @@ pub trait TerminalHost: Sync {
         &'a self,
         start: &'a TerminalStart,
     ) -> Option<Pending<'a, Result<Box<dyn HostedTerminal>, HostFailure>>>;
+
+    /// Run the interface in this process with `arguments` over a service that
+    /// is already running, to its exit status, or `None` to start the
+    /// terminal process instead.
+    fn attached(&self, _arguments: Vec<OsString>) -> Option<Pending<'_, Result<u8, HostFailure>>> {
+        None
+    }
 }
 
 pub(super) async fn run(
@@ -87,6 +94,6 @@ async fn cancellable<T>(work: impl Future<Output = T>) -> Result<T, CommandFailu
     }
 }
 
-fn refusal(failure: HostFailure) -> CommandFailure {
+pub(super) fn refusal(failure: HostFailure) -> CommandFailure {
     CommandFailure::new(failure.class, failure.message)
 }
