@@ -207,22 +207,59 @@ fn a_second_client_attaches_over_loopback_while_a_command_hosts_the_service() ->
     let scratch = Scratch::new()?;
     let profile = scratch.profile()?;
     let service = text(&profile)?;
+    hosting(&scratch, &profile, || {
+        let (status, _, stderr) = scratch.run(&["run", "--service", service, "hello"])?;
+        assert_eq!(status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains(NO_PROVIDER), "{stderr}");
+        Ok(())
+    })
+}
+
+#[test]
+fn a_second_terminal_attaches_in_process_without_a_terminal_binary() -> TestResult {
+    let scratch = Scratch::new()?;
+    let profile = scratch.profile()?;
+    // The interface refuses these settings before it takes the terminal, so
+    // the test never owns the console it runs in.
+    std::fs::write(profile.join("tui.json"), "not settings")?;
+    let grapt = scratch.link("grapt")?;
+    let repository = scratch.0.join("repository");
+    std::fs::create_dir(&repository)?;
+    hosting(&scratch, &profile, || {
+        let mut terminal = scratch.command(&grapt);
+        terminal
+            .args(["code", "--profile"])
+            .arg(&profile)
+            .arg(&repository);
+        let (status, stdout, stderr) = scratch.finish(terminal)?;
+        assert!(stdout.contains("Opening repository"), "{stdout}{stderr}");
+        assert!(
+            stderr.contains("Invalid native TUI settings"),
+            "the interface did not run in this process: {stderr}"
+        );
+        assert_eq!(status.code(), Some(1), "{stderr}");
+        Ok(())
+    })
+}
+
+/// Run `attach` while an ACP command hosts `profile`'s service in its own
+/// process, then end that command and check it stopped cleanly.
+fn hosting(scratch: &Scratch, profile: &Path, attach: impl FnOnce() -> TestResult) -> TestResult {
     let mut acp = scratch.command(Path::new(APP));
-    acp.args(["acp", "--embedded", "--service", service, "--product", APP])
+    acp.args(["acp", "--embedded", "--service"])
+        .arg(profile)
+        .args(["--product", APP])
         .stdin(Stdio::piped())
         .stdout(File::create(scratch.0.join("acp-stdout"))?)
         .stderr(File::create(scratch.0.join("acp-stderr"))?);
     let mut owner = acp.spawn()?;
     let ready = profile.join("serve-ready.json");
-    let attached = (|| -> TestResult {
-        let receipt: serde_json::Value = serde_json::from_str(&wait_for(&ready)?)?;
+    let attached = wait_for(&ready).and_then(|receipt| {
+        let receipt: serde_json::Value = serde_json::from_str(&receipt)?;
         // The published service is this process, not a child it started.
         assert_eq!(receipt["pid"].as_u64(), Some(u64::from(owner.id())));
-        let (status, _, stderr) = scratch.run(&["run", "--service", service, "hello"])?;
-        assert_eq!(status.code(), Some(2), "{stderr}");
-        assert!(stderr.contains(NO_PROVIDER), "{stderr}");
-        Ok(())
-    })();
+        attach()
+    });
     if attached.is_err() {
         owner.kill()?;
         owner.wait()?;

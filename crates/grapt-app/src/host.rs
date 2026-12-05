@@ -5,8 +5,12 @@
 //! A host still publishes its endpoint and credential, so a second process
 //! attaches to it as to a product child. A command's host lives until the
 //! command ends; the terminal's ends with its interface. A connection
-//! command's service is still a product child.
+//! command's service is still a product child. An interface opened on a
+//! service another process runs is served here too, never by a sibling
+//! terminal binary.
+use std::ffi::OsString;
 use std::path::Path;
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -66,6 +70,27 @@ impl CliHost for AppHost {
             let interface = Interface::new(ticket, Arc::clone(&self.hosts));
             Ok(Box::new(interface) as Box<dyn HostedTerminal>)
         }))
+    }
+
+    /// The interface over a service another process runs, on a thread of its
+    /// own: it builds its own runtime and owns the terminal until it ends.
+    fn attached(
+        &self,
+        arguments: Vec<OsString>,
+    ) -> Option<HostFuture<'_, Result<u8, HostFailure>>> {
+        Some(Box::pin(self.hosts.on_own_thread(
+            "attached interface",
+            move || {
+                let terminal = crate::process_log::TerminalOwned::claim();
+                let status = grapt_tui::run_with_arguments(arguments);
+                drop(terminal);
+                if status == ExitCode::SUCCESS {
+                    0
+                } else {
+                    1
+                }
+            },
+        )))
     }
 
     fn finish(&self) -> Option<HostFuture<'_, Finished>> {
