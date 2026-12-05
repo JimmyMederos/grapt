@@ -83,6 +83,13 @@ impl Delivery {
         Ok(())
     }
 
+    /// Forget what was delivered of `key`'s text, as its block starts again:
+    /// a retried attempt writes the block afresh, so history will hold only
+    /// the retry's text. Whether any text had been delivered.
+    pub(crate) fn restart_text(&mut self, key: &TextKey) -> bool {
+        self.text.remove(key).is_some_and(|sent| sent.bytes > 0)
+    }
+
     pub(crate) fn call_sent(&self, call: &str) -> bool {
         self.calls.contains(call)
     }
