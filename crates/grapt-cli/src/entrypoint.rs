@@ -152,11 +152,12 @@ fn release<G>(guard: G, detached: bool) {
 #[cfg(all(test, any(target_os = "linux", windows)))]
 mod tests;
 
-/// The terminal, `serve`, or the parsed command.
+/// The terminal, the interface, `serve`, or the parsed command.
 async fn dispatch(arguments: Vec<String>, host: &Host) -> u8 {
     match arguments.first().map(String::as_str) {
         None => terminal(&[], host).await,
         Some("code") => terminal(&arguments[1..], host).await,
+        Some("tui") => interface(&arguments[1..], host).await,
         Some("serve") => match host.serve(&arguments[1..]).await {
             Some(code) => code,
             // The standalone CLI refuses `serve` with its replacement.
@@ -237,6 +238,19 @@ async fn redirect_installed(raw: &[OsString]) -> Option<i32> {
         Err(error) => {
             eprintln!("grapt: {error}");
             Some(2)
+        }
+    }
+}
+
+/// The interface's own arguments, for a launcher holding a profile and
+/// Session. The interface reports its own usage and refusals.
+async fn interface(arguments: &[String], host: &Host) -> u8 {
+    let arguments = arguments.iter().map(std::ffi::OsString::from).collect();
+    match crate::client::terminal::interface(arguments, host).await {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("grapt: {error}");
+            error.exit_class().code()
         }
     }
 }

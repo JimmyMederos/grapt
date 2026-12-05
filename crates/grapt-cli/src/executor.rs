@@ -967,6 +967,8 @@ commands:
   import <instructions|skills|hooks> --from <claude|codex> [--service <root>] [--directory <repository>] [--apply]
              copy MCP server definitions into Grapt configuration; dry run by default
   acp     [<connection>]
+  tui     --service <root> (--session <id> | --directory <repository>) [--prompt <text>]
+          open the interface on a running service, as a seat launcher does
 
 connection: --service <root> | --remote <https-url> --credential <file>
             | --embedded --service <root> --product <binary>
