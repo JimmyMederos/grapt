@@ -149,18 +149,7 @@ impl TerminalOptions {
                 }
                 options.reasoning_effort = Some(effort.clone());
             } else if value == "--session" {
-                if options.session.is_some() {
-                    return Err(argument_error("duplicate --session option"));
-                }
-                let session = values
-                    .next()
-                    .filter(|session| !session.starts_with('-'))
-                    .ok_or_else(|| argument_error("missing value for --session"))?;
-                options.session = Some(
-                    session
-                        .parse()
-                        .map_err(|_| argument_error("invalid --session identity"))?,
-                );
+                options.session = Some(session_option(options.session.as_ref(), values.next())?);
             } else if value == "--profile" {
                 options.profile = Some(path_option(
                     options.profile.as_ref(),
@@ -218,6 +207,21 @@ impl TerminalOptions {
         }
         Ok(())
     }
+}
+
+/// The one `--session` an invocation names: an existing Session's identity.
+fn session_option(
+    existing: Option<&grapt_types::SessionId>,
+    value: Option<&String>,
+) -> Result<grapt_types::SessionId, String> {
+    if existing.is_some() {
+        return Err(argument_error("duplicate --session option"));
+    }
+    value
+        .filter(|session| !session.starts_with('-'))
+        .ok_or_else(|| argument_error("missing value for --session"))?
+        .parse()
+        .map_err(|_| argument_error("invalid --session identity"))
 }
 
 fn path_option(
