@@ -90,8 +90,10 @@ ASSEMBLY_SCOPE = (
     "notices", *PROJECT_LICENSES, "licenses",
 )
 
-#: A single artifact may not exceed this. Measured before any copy.
-MAX_ARTIFACT_BYTES = 100 * 1024 * 1024
+#: A single artifact may not exceed this. Measured before any copy. The one
+#: `grapt` holds the command line, terminal interface and service, and keeps
+#: its symbol tables so a panic's backtrace stays readable.
+MAX_ARTIFACT_BYTES = 160 * 1024 * 1024
 MAX_PLUGIN_RUNTIME_BYTES = 160 * 1024 * 1024
 MAX_RECEIPT_BYTES = 1024 * 1024
 

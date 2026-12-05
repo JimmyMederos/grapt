@@ -394,14 +394,14 @@
     "artifacts": []
   },
   "evidence": {
-    "max_total_bytes": 402653184,
+    "max_total_bytes": 603979776,
     "max_log_bytes": 67108864,
     "artifacts": [
       {
         "id": "release-linux-cli",
         "path": "artifacts/grapt",
         "required": true,
-        "max_bytes": 100663296
+        "max_bytes": 167772160
       },
       {
         "id": "release-linux-migrate",
@@ -437,7 +437,7 @@
         "id": "release-windows-cli",
         "path": "artifacts-windows/grapt.exe",
         "required": true,
-        "max_bytes": 104857600
+        "max_bytes": 167772160
       },
       {
         "id": "release-windows-migrate",
