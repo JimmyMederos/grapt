@@ -58,15 +58,8 @@ impl ConnectionSetup {
             return Ok(());
         }
         let answer = fetch(cached.as_ref().and_then(Cached::etag)).await?;
-        // Serialized with connection changes, which republish the same way.
-        let permit = Arc::clone(&self.operations)
-            .acquire_owned()
-            .await
-            .map_err(|_| "connection owner stopped")?;
-        let owner = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let (catalog, changed) = match answer {
+        let (catalog, changed) = tokio::task::spawn_blocking(move || {
+            Ok::<_, String>(match answer {
                 Answer::Unchanged => (
                     cached
                         .ok_or("models.dev confirmed a catalog this profile does not have")?
@@ -78,7 +71,18 @@ impl ConnectionSetup {
                     let changed = cached.is_none_or(|cached| !cached.describes_same(&fetched));
                     (fetched, changed)
                 }
-            };
+            })
+        })
+        .await
+        .map_err(|_| "catalog reader stopped")??;
+        // Serialized with connection changes, which republish the same way.
+        let permit = Arc::clone(&self.operations)
+            .acquire_owned()
+            .await
+            .map_err(|_| "connection owner stopped")?;
+        let owner = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             catalog.write(&owner.root)?;
             if changed {
                 owner.republish()?;
