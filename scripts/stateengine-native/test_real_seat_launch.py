@@ -100,7 +100,8 @@ class LaunchTests(unittest.TestCase):
             child = stack.enter_context(patch('real_seat_windows.subprocess.Popen'))
             child.return_value.returncode = 0
             args = SimpleNamespace(scratch=root, stateengine=root, node=root / 'node.exe',
-                stateengine_commit='b' * 40, timeout_seconds=120, package=root, fault='none')
+                stateengine_commit='b' * 40, timeout_seconds=120, package=root,
+                tui=root / 'grapt-tui.exe', fault='none')
             # stop_engine imports psutil when it runs; a stand-in keeps the case off the host.
             stack.enter_context(patch.dict('sys.modules', {
                 'psutil': SimpleNamespace(pid_exists=lambda _pid: alive)}))

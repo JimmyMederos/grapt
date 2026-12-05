@@ -17,7 +17,7 @@ Start the service explicitly. It does not need the launcher's config selector
 in its startup environment:
 
 ```sh
-grapt service start --service '<profile>' --product '<installation>/grapt-server'
+grapt service start --service '<profile>' --product '<installation>/grapt'
 ```
 
 The launcher supplies `GRAPT_CONFIG` or the pre-rename `SECODE_CONFIG` when it <!-- grapt-rename: keep -->
@@ -172,13 +172,15 @@ python3 scripts/stateengine-native/sustained_walk.py \
   --package /path/to/ordinary-linux-package \
   --source <package-source-commit> \
   --driver /path/to/grapt-tui-driver \
+  --tui /path/to/grapt-tui \
   --scratch /path/to/new-disposable-run
 ```
 
 Run this through the normal heavy scheduler. It requires Bubblewrap, tmux and
 OpenSSL. The fixture uses a disposable CA supplied only to its product process;
-ordinary TLS verification stays enabled. The package must contain all five
-release binaries and its manifest. The driver is a separate developer tool.
+ordinary TLS verification stays enabled. The package must contain `grapt`,
+`grapt-migrate` and its manifest. The driver and the `grapt-tui` interface
+binary are separate developer builds; the package ships no standalone interface.
 
 The task fixes signed addition, polls a real background terminal command, and
 reads bounded evidence files until the default automatic compaction policy runs.

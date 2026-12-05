@@ -49,9 +49,14 @@ def run(args):
     import exercise_package
     manifest, _ = exercise_package.install(args.package, args.scratch / "install")
     require(manifest["engine_version"] == args.source and manifest["profile"] == "release", "wrong package source/profile")
-    require(set(manifest["binaries"]) == {"grapt", "grapt-server", "grapt-tui", "grapt-migrate"}, "incomplete ordinary package")
-    args.cli, args.product, args.tui = [args.scratch / "install" / name for name in ("grapt", "grapt-server", "grapt-tui")]
-    require("testkit/fixture" not in command([args.product, "--version"]), "testkit product cannot witness ordinary reliability")
+    require(set(manifest["binaries"]) == {"grapt", "grapt-migrate"}, "incomplete ordinary package")
+    require(manifest.get("compat_aliases", {}).get("grapt-server") == "grapt", "package declares no grapt-server alias")
+    # The packaged grapt serves the product verbs itself. Its build label is
+    # read through the server alias, materialized as installation does.
+    args.cli = args.product = args.scratch / "install" / "grapt"
+    alias = args.scratch / "install" / "grapt-server"
+    shutil.copy2(args.cli, alias)
+    require("testkit/fixture" not in command([alias, "--version"]), "testkit product cannot witness ordinary reliability")
     model = SustainedModel()
     provider = Server(0, model.dispatch)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -147,16 +152,20 @@ def main():
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--source", required=True, help="the qualified package's source commit")
     parser.add_argument("--driver", type=Path, required=True)
+    parser.add_argument("--tui", type=Path, required=True,
+                        help="the grapt-tui interface binary; the package ships only grapt")
     parser.add_argument("--scratch", type=Path, required=True)
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.inside:
         return run(args)
     args.package, args.driver = args.package.resolve(strict=True), args.driver.resolve(strict=True)
+    args.tui = args.tui.resolve(strict=True)
     args.scratch = args.scratch.resolve()
     require(args.scratch != ROOT and ROOT not in args.scratch.parents, "scratch must be outside the source tree")
     args.scratch.mkdir(mode=0o700)
     shutil.copy2(args.driver, args.scratch / "grapt-tui-driver")
+    shutil.copy2(args.tui, args.scratch / "grapt-tui")
     subprocess.run([sys.executable, str(ROOT / "scripts/native-tui/fixture-ca.py"), "--root", str(args.scratch / "tls")], check=True, timeout=30)
     subprocess.run(["bwrap", "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-net",
         "--ro-bind", "/", "/", "--tmpfs", "/home", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp",
@@ -164,7 +173,8 @@ def main():
         "--ro-bind", str(args.package), str(args.package), "--chdir", str(args.scratch),
         "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE=1", f"HOME={args.scratch}/empty-home",
         sys.executable, str(Path(__file__)), "--inside", "--package", str(args.package), "--source", args.source,
-        "--driver", str(args.scratch / "grapt-tui-driver"), "--scratch", str(args.scratch)], check=True, timeout=540)
+        "--driver", str(args.scratch / "grapt-tui-driver"), "--tui", str(args.scratch / "grapt-tui"),
+        "--scratch", str(args.scratch)], check=True, timeout=540)
 
 
 if __name__ == "__main__":
