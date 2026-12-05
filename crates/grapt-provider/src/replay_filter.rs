@@ -119,7 +119,12 @@ fn drop_unaccepted(request: &mut crate::ProviderRequest, accepts: &Accepts) -> V
             if replay.is_gemini()
                 && !(replay.matches(&model) && accepts.binds(Kind::Gemini, replay))
             {
-                if let Some(text) = replay.gemini_rendered_text() {
+                // A signature-only part renders no text; it is dropped below
+                // rather than sent as an empty message no provider accepts.
+                if let Some(text) = replay
+                    .gemini_rendered_text()
+                    .filter(|text| !text.trim().is_empty())
+                {
                     *item = crate::CodexInputItem::Message(crate::InputMessage {
                         role: crate::MessageRole::Assistant,
                         content: text.to_owned(),
