@@ -38,7 +38,7 @@ fn version_parts(version: &str) -> Vec<u64> {
 #[tokio::test]
 async fn discovery_survives_the_backend_minimum_client_version_filter() {
     let listing = serde_json::json!({"models": [{
-        "slug": "gpt-5.5", "visibility": "list", "minimal_client_version": "0.153.0"
+        "slug": "gpt-6.2-sol", "visibility": "list", "minimal_client_version": "0.174.0"
     }]})
     .to_string();
     let issuer = Issuer::start(vec![
@@ -69,9 +69,9 @@ async fn discovery_survives_the_backend_minimum_client_version_filter() {
     );
     let seen = issuer.seen();
     let head = &seen[1].head;
-    assert!(head.contains("/models?client_version=0.159.0 "), "{head}");
+    assert!(head.contains("/models?client_version=0.174.0 "), "{head}");
     assert!(head.contains("originator: secode\r\n"), "{head}"); // grapt-rename: keep
-    assert!(head.contains("version: 0.159.0\r\n"), "{head}");
+    assert!(head.contains("version: 0.174.0\r\n"), "{head}");
     assert!(
         head.contains(concat!(
             "user-agent: grapt/",

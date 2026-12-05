@@ -5,9 +5,9 @@
 //! is never inferred from the shape of a payload.
 
 /// Codex wire compatibility version for ChatGPT model discovery and inference.
-/// Tracks OpenAI Codex CLI 0.159.0, independently of Grapt's package version:
+/// Tracks OpenAI Codex CLI 0.174.0, independently of Grapt's package version:
 /// the backend filters models by `minimal_client_version`.
-pub const CODEX_COMPATIBILITY_VERSION: &str = "0.159.0";
+pub const CODEX_COMPATIBILITY_VERSION: &str = "0.174.0";
 
 crate::id::opaque_id! {
     /// An explicit protocol compatibility identity. Two peers agree only when
