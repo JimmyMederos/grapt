@@ -698,14 +698,28 @@ impl Quote {
     /// never the newest, as established compactors drop the oldest item of an
     /// input the window cannot hold; what is dropped was carried by the
     /// previous summary or leaves the request. `None` when nothing fits.
+    ///
+    /// Assistant prose is quoted whole while that fits. One answer larger
+    /// than the whole budget would otherwise make every cut covering it
+    /// unquotable, and the older cut chosen instead keeps it verbatim, so
+    /// the compaction removes almost nothing and the session never fits
+    /// again. Only then is prose quoted by bounded prefix, as outputs are.
     fn text(&self, budget: usize) -> Result<Option<String>, String> {
+        match self.text_as(budget, Prose::Whole)? {
+            Some(text) => Ok(Some(text)),
+            None => self.text_as(budget, Prose::Prefix),
+        }
+    }
+
+    fn text_as(&self, budget: usize, prose: Prose) -> Result<Option<String>, String> {
         let available = budget
             .checked_sub(SUMMARY_INSTRUCTION.len())
             .ok_or("summary instruction exceeds its operation budget")?;
         let all: Vec<_> = self.rows.iter().map(|(seq, item)| (*seq, item)).collect();
         let previous = self.previous.as_deref();
         let encode = |skip: usize, quoted: &[usize]| {
-            encode_summary_payload(previous, &self.session, &self.prompt, &all[skip..], quoted)
+            let rows = &all[skip..];
+            encode_summary_payload(previous, &self.session, &self.prompt, rows, quoted, prose)
         };
         let fits = |skip: usize| -> Result<bool, String> {
             Ok(encode(skip, &vec![0usize; all.len() - skip])?.len() <= available)
@@ -719,7 +733,8 @@ impl Quote {
         if baseline.len() > available {
             return Ok(None);
         }
-        allocate_outputs(&self.session, rows, &mut quoted, available - baseline.len())?;
+        let spare = available - baseline.len();
+        allocate_outputs(&self.session, rows, &mut quoted, spare, prose)?;
         let payload = encode(skip, &quoted)?;
         // Each grant was measured on its own encoded item, so this holds; the
         // baseline is the request that certainly fits if it ever did not.
@@ -813,6 +828,26 @@ fn open_starts(rows: &[(u64, &CodexInputItem)]) -> Vec<bool> {
         .collect()
 }
 
+/// How a summary quote carries assistant prose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Prose {
+    Whole,
+    /// By bounded prefix, granted like tool outputs.
+    Prefix,
+}
+
+/// The full length of an item quoted by bounded prefix under `prose`.
+fn prefix_length(item: &CodexInputItem, prose: Prose) -> Option<usize> {
+    match item {
+        CodexInputItem::ToolOutput { output, .. } => Some(output.as_str().len()),
+        CodexInputItem::Message(InputMessage {
+            role: MessageRole::Assistant,
+            content,
+        }) if prose == Prose::Prefix => Some(content.len()),
+        _ => None,
+    }
+}
+
 /// The bytes of every tool output quoted before any one is quoted further.
 const OUTPUT_FLOOR: usize = 1024;
 /// The most bytes of one tool output a summary request quotes.
@@ -831,19 +866,20 @@ fn allocate_outputs(
     rows: &[(u64, &CodexInputItem)],
     quoted: &mut [usize],
     mut spare: usize,
+    prose: Prose,
 ) -> Result<(), String> {
     let encoded = |index: usize, bytes: usize| -> Result<usize, String> {
         let (seq, item) = rows[index];
-        serde_json::to_string(&summary_item(item, session, seq, bytes)?)
+        serde_json::to_string(&summary_item(item, session, seq, bytes, prose)?)
             .map(|text| text.len())
             .map_err(|error| error.to_string())
     };
     for ceiling in [OUTPUT_FLOOR, OUTPUT_CEILING] {
         for index in (0..rows.len()).rev() {
-            let CodexInputItem::ToolOutput { output, .. } = rows[index].1 else {
+            let Some(length) = prefix_length(rows[index].1, prose) else {
                 continue;
             };
-            let want = output.as_str().len().min(ceiling);
+            let want = length.min(ceiling);
             let held = quoted[index];
             if want <= held {
                 continue;
@@ -918,10 +954,11 @@ fn encode_summary_payload(
     prompt: &str,
     rows: &[(u64, &CodexInputItem)],
     quoted: &[usize],
+    prose: Prose,
 ) -> Result<String, String> {
     let mut items = Vec::with_capacity(rows.len());
     for (&(seq, item), &bytes) in rows.iter().zip(quoted) {
-        items.push(summary_item(item, session, seq, bytes)?);
+        items.push(summary_item(item, session, seq, bytes, prose)?);
     }
     let history = serde_json::to_string(&items).map_err(|error| error.to_string())?;
     Ok(summary_prompt(previous, prompt, &history))
@@ -932,7 +969,27 @@ fn summary_item(
     session: &SessionId,
     seq: u64,
     output_budget: usize,
+    prose: Prose,
 ) -> Result<serde_json::Value, String> {
+    if let CodexInputItem::Message(InputMessage {
+        role: MessageRole::Assistant,
+        content,
+    }) = item
+    {
+        if prose == Prose::Prefix && content.len() > output_budget {
+            let end = prefix_end(content, output_budget)?;
+            return Ok(serde_json::json!({
+                "role":"assistant", "content":&content[..end],
+                "projection": {
+                    "policy":"summary-assistant-prefix-v1", "truncated":true,
+                    "original_bytes":content.len(), "included_bytes":end,
+                    "omitted_bytes":content.len() - end,
+                    "source_session":session.as_str(), "source_event_seq":seq,
+                    "recovery":"The full answer remains in this session's durable history at this event sequence. This prefix is not the complete answer."
+                }
+            }));
+        }
+    }
     let CodexInputItem::ToolOutput {
         call,
         output,
@@ -945,12 +1002,7 @@ fn summary_item(
     if output.len() <= output_budget {
         return Ok(item_data(item));
     }
-    let mut end = output_budget.min(output.len());
-    while !output.is_char_boundary(end) {
-        end = end
-            .checked_sub(1)
-            .ok_or("output projection boundary underflow")?;
-    }
+    let end = prefix_end(output, output_budget)?;
     Ok(serde_json::json!({
         "call":call.as_str(), "output":&output[..end], "is_error":is_error,
         "projection": {
@@ -961,6 +1013,15 @@ fn summary_item(
             "recovery":"Full output remains in the immutable tool terminal artifact identified by this session, event sequence and call. This prefix is not the complete result."
         }
     }))
+}
+
+/// The longest char-aligned prefix of `text` within `bytes`.
+fn prefix_end(text: &str, bytes: usize) -> Result<usize, String> {
+    let mut end = bytes.min(text.len());
+    while !text.is_char_boundary(end) {
+        end = end.checked_sub(1).ok_or("projection boundary underflow")?;
+    }
+    Ok(end)
 }
 
 fn item_data(item: &CodexInputItem) -> serde_json::Value {

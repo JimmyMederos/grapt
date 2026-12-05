@@ -861,3 +861,52 @@ fn recovery_trim_sizes_a_switched_target_without_foreign_thinking() -> Result<()
     assert_eq!(boundary.protected_from, start + 7);
     Ok(())
 }
+
+/// History no trim may drop (the anchor exchange, as a compaction's
+/// verbatim tail sits) goes to admission untrimmed so compaction runs again;
+/// it is neither refused nor half-trimmed.
+#[test]
+fn recovery_trim_that_cannot_fit_leaves_the_request_to_compaction() -> Result<(), String> {
+    use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
+    let concrete = targets(ProtocolFamily::OpenAiCompatible)?;
+    let step = StepNumber::new(1).ok_or("Step")?;
+    let (continuation, _scratch) = DurableContinuation::empty_for_test("untrimmable")?;
+    let continuation = continuation.after_no_progress_for_test()?;
+    let mut plan = ProductPlan::new(
+        ProtocolFamily::OpenAiCompatible,
+        "hello".into(),
+        cache_key("untrimmable")?,
+        None,
+        concrete,
+        Arc::new(crate::dogfood::mcp::PublishedTools::default()),
+        continuation,
+        step,
+    );
+    let mut request = plan
+        .plan(step, 1, HistoryGeneration::new(1))
+        .map_err(|error| error.detail)?
+        .request;
+    let ProviderRequest::OpenAiCompatible(compatible) = &mut request else {
+        return Err("wrong family".into());
+    };
+    let message = |role, content: String| CodexInputItem::Message(InputMessage { role, content });
+    let current = compatible.messages.pop().ok_or("current input")?;
+    let start = compatible.messages.len();
+    compatible.messages.extend([
+        message(MessageRole::User, "anchor".into()),
+        CodexInputItem::AssistantResponseStart,
+        message(MessageRole::Assistant, "r".repeat(400_000)),
+        current,
+    ]);
+    let before = request.clone();
+    let mut boundary = RequestBoundary {
+        history_start: start,
+        protected_from: start + 3,
+    };
+    let trimmed = plan
+        .trim_context(&mut request, &mut boundary)
+        .map_err(|error| error.detail)?;
+    assert!(!trimmed);
+    assert_eq!(format!("{request:?}"), format!("{before:?}"));
+    Ok(())
+}

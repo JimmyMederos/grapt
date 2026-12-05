@@ -41,10 +41,17 @@ fn allocate(
     let session = session()?;
     let rows: Vec<_> = rows.iter().map(|(seq, item)| (*seq, item)).collect();
     let mut quoted = vec![0; rows.len()];
-    let baseline = encode_summary_payload(None, &session, "continue", &rows, &quoted)?;
-    allocate_outputs(&session, &rows, &mut quoted, available - baseline.len())?;
+    let baseline =
+        encode_summary_payload(None, &session, "continue", &rows, &quoted, Prose::Whole)?;
+    allocate_outputs(
+        &session,
+        &rows,
+        &mut quoted,
+        available - baseline.len(),
+        Prose::Whole,
+    )?;
     Ok((
-        encode_summary_payload(None, &session, "continue", &rows, &quoted)?,
+        encode_summary_payload(None, &session, "continue", &rows, &quoted, Prose::Whole)?,
         quoted,
     ))
 }
@@ -58,7 +65,8 @@ fn a_summary_payload_fills_its_budget_newest_outputs_first() -> Result<(), Strin
     let rows = outputs(40, 20_000)?;
     let session = session()?;
     let refs: Vec<_> = rows.iter().map(|(seq, item)| (*seq, item)).collect();
-    let baseline = encode_summary_payload(None, &session, "continue", &refs, &[0; 40])?.len();
+    let baseline =
+        encode_summary_payload(None, &session, "continue", &refs, &[0; 40], Prose::Whole)?.len();
     let available = baseline + 200_000;
     let (payload, quoted) = allocate(&rows, available)?;
     assert!(
@@ -105,7 +113,8 @@ fn a_budget_below_every_floor_still_quotes_the_newest_output_first() -> Result<(
     let rows = outputs(10, 4_000)?;
     let session = session()?;
     let refs: Vec<_> = rows.iter().map(|(seq, item)| (*seq, item)).collect();
-    let baseline = encode_summary_payload(None, &session, "continue", &refs, &[0; 10])?.len();
+    let baseline =
+        encode_summary_payload(None, &session, "continue", &refs, &[0; 10], Prose::Whole)?.len();
     let available = baseline + 2_000;
     let (payload, quoted) = allocate(&rows, available)?;
     assert!(payload.len() <= available);

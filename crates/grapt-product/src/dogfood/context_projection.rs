@@ -3,20 +3,24 @@ use crate::dogfood::continuation::admission::{input, input_mut};
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole, ProviderRequest};
 use std::collections::BTreeSet;
 
-/// Build a request projection without changing durable conversation history.
+/// Build a request projection without changing durable conversation history:
+/// its estimate, or `None`, leaving `original` untouched, when dropping every
+/// droppable exchange still does not bring it within `limit`.
 pub(in crate::dogfood) fn trim(
-    request: &mut ProviderRequest,
+    original: &mut ProviderRequest,
     history_start: usize,
     protected_from: usize,
     label: &str,
     encoding: &grapt_provider::RequestEncoding,
     limit: u64,
-) -> Result<u64, String> {
+) -> Result<Option<u64>, String> {
     // Hooks, mail and the complete live exchange follow the current input.
     // Prefix instructions (including authorization) stay byte-for-byte.
-    if protected_from < history_start || protected_from > input(request).len() {
+    if protected_from < history_start || protected_from > input(original).len() {
         return Err("context trim has an invalid protected input boundary".into());
     }
+    let mut projected = original.clone();
+    let request = &mut projected;
     let rows = input(request);
     let mut users: Vec<_> = (history_start..protected_from)
         .filter(|index| is_user(&rows[*index]))
@@ -49,9 +53,10 @@ pub(in crate::dogfood) fn trim(
         after = encoding.estimate(request)?;
     }
     if after > limit {
-        return Err("This request's protected instructions, authorization and current input cannot fit the model context. History is intact; send a shorter prompt or choose a larger context window.".into());
+        return Ok(None);
     }
-    Ok(after)
+    *original = projected;
+    Ok(Some(after))
 }
 
 fn is_user(item: &CodexInputItem) -> bool {

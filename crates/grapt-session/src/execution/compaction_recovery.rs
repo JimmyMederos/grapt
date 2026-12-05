@@ -20,8 +20,8 @@ impl CompactionRecovery {
             Self::Authentication => "Automatic compaction failed after an authentication failure. Sign in again, then send another prompt.",
             Self::Quota => "Automatic compaction failed after a credit or quota failure. Restore credit, then send another prompt.",
             Self::Transient => "Automatic compaction failed after a transient failure. Send another prompt or request /compact to retry.",
-            Self::NoProgress => "Automatic compaction made no progress. Your history is intact; send another prompt to continue with a visibly trimmed context.",
-            Self::DidNotFit => "The compacted context still did not fit the model's context window. Your history is intact; send another prompt to continue with a visibly trimmed context.",
+            Self::NoProgress => "Automatic compaction made no progress. Your history is intact; the next prompt retries with less history. If that still does not fit, shorten the prompt or choose a model with a larger context window.",
+            Self::DidNotFit => "The compacted context still did not fit the model's context window. Your history is intact; the next prompt retries with less history. If that still does not fit, shorten the prompt or choose a model with a larger context window.",
             Self::Other => "Automatic compaction failed. Change the model or context budget, rewind, or request /compact to retry.",
             Self::UsageLimit { reset } => return format!(
                 "Automatic compaction failed. {} Switch accounts, then send another prompt.",

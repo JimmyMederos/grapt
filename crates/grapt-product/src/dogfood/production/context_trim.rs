@@ -48,7 +48,7 @@ impl ProductPlan {
             return Ok(false);
         }
         let after = if before > limit {
-            crate::dogfood::context_projection::trim(
+            let trimmed = crate::dogfood::context_projection::trim(
                 request,
                 boundary.history_start,
                 boundary.protected_from,
@@ -56,7 +56,15 @@ impl ProductPlan {
                 &encoding,
                 limit,
             )
-            .map_err(refusal)?
+            .map_err(refusal)?;
+            // What no trim can shrink (history the last compaction kept
+            // verbatim beside its summary) goes to admission untrimmed, so
+            // compaction runs again instead of this input being refused, and
+            // every input after it, for as long as the Session lives.
+            let Some(after) = trimmed else {
+                return Ok(false);
+            };
+            after
         } else {
             before
         };

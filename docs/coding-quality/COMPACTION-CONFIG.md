@@ -135,7 +135,8 @@ take. Nothing pauses later compactions: the next input tries again, and `/compac
 an explicit retry. A summary call the Step's no-progress watchdog cancelled is transient:
 its provider class travels in the attempt's terminal reason. When a compaction makes no
 progress, or its summary still leaves the context at the ceiling, the next input runs on a
-visibly trimmed context instead. All summary calls, including the existing fallback, remain
+visibly trimmed context instead; when no trim can bring it within the window, that input is
+admitted untrimmed and compacts again. All summary calls, including the existing fallback, remain
 within the owning Step's physical-attempt budget. The last failure per Session is
 process-memory state for at most 256 Sessions; a restart forgets it.
 
