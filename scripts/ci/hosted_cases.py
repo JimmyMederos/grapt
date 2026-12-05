@@ -257,6 +257,10 @@ PRODUCT = [("dogfood_headless", name, "Existing public Product journey assertion
     "apply_patch::native_text_patch_edits_files_and_inspect_cannot_run_it",
     "prompt_cache::consecutive_requests_extend_the_previous_request_byte_for_byte",
     "cli_continuity::a_crashed_session_resumes_through_the_shipped_cli_and_refuses_named_mismatches",
+]] + [("app", name, "The shipped grapt serves its own terminal, setup and attach") for name in [
+    "a_second_client_attaches_over_loopback_while_a_command_hosts_the_service",
+    "a_second_terminal_attaches_in_process_without_a_terminal_binary",
+    "terminal_setup_runs_this_executable_without_a_server_binary",
 ]]
 WATCHERS = [("grapt_product", "dogfood::skills_watch::tests::" + name, "Existing native watcher registration and invalidation assertions") for name in [
     "new_edited_and_recreated_skill_folders_invalidate_their_location",
@@ -409,7 +413,8 @@ def build(output, windows, *, credentials=False, case_manifest=None, build_targe
         specs = [("grapt-login", "test", ["--lib"]), ("grapt-sandbox", "test", ["--lib"]),
                  ("grapt-product", "test", ["--lib", "--test", "dogfood_headless",
                                              "--features", "loopback-provider-testkit"]),
-                 ("grapt-cli", "build", ["--bin", "grapt-cli", "--features", "loopback-testkit"])]
+                 ("grapt-cli", "build", ["--bin", "grapt-cli", "--features", "loopback-testkit"]),
+                 ("grapt-app", "test", ["--test", "app"])]
     manifest = {"source": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                 "builds": [], "binaries": {}, "shipped": {}, "artifacts": {}, "product_binaries": {},
                 "target": os.environ.get("CARGO_BUILD_TARGET", "host"),
@@ -424,7 +429,7 @@ def build(output, windows, *, credentials=False, case_manifest=None, build_targe
         products = set(companions)
         if any("cli" in names for names in companions.values()):
             specs.insert(0, ("grapt-cli", "build", {
-                "id": "@shipped-cli", "package": "grapt-cli", "kind": "bin", "target": "grapt-cli",
+                "id": "@development-cli", "package": "grapt-cli", "kind": "bin", "target": "grapt-cli",
                 "features": ["loopback-testkit"], "default_features": True}))
     else:
         products = set()
@@ -492,7 +497,7 @@ def build(output, windows, *, credentials=False, case_manifest=None, build_targe
         if variant and variant["id"] not in manifest[group]:
             manifest["builds"][-1]["exit"] = result.returncode or 1
             manifest["builds"][-1]["error"] = "Selected test target did not produce an executable"
-        if build_id == "@shipped-cli" and manifest["builds"][-1]["exit"] == 0:
+        if build_id == "@development-cli" and manifest["builds"][-1]["exit"] == 0:
             # Later CLI test variants can replace Cargo's ordinary binary.
             # Preserve the captured loopback build before invoking Cargo again.
             original = Path(manifest["shipped"][build_id])
@@ -502,7 +507,7 @@ def build(output, windows, *, credentials=False, case_manifest=None, build_targe
             shutil.copy2(original, destination)
             manifest["shipped"][build_id] = str(destination.resolve())
         if build_id in products and manifest["builds"][-1]["exit"] == 0:
-            cli = manifest["shipped"].get("@shipped-cli")
+            cli = manifest["shipped"].get("@development-cli")
             required = companions[build_id]
             if not product or ("cli" in required and not cli):
                 manifest["builds"][-1].update(exit=1, error="Compiled case omitted a required companion executable")
@@ -523,7 +528,7 @@ def build(output, windows, *, credentials=False, case_manifest=None, build_targe
                     staged[name + "_sha256"] = hosted_manifest.file_digest(destination)
                 staged["product_features"] = product.get("features", [])
                 if "cli" in required:
-                    staged["cli_features"] = manifest["artifacts"]["@shipped-cli"]["features"]
+                    staged["cli_features"] = manifest["artifacts"]["@development-cli"]["features"]
                 manifest["product_binaries"][build_id] = staged
         write_json(output / "manifest.json", manifest)
         if credentials and manifest["builds"][-1]["exit"]:
