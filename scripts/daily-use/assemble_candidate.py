@@ -71,7 +71,7 @@ MIGRATE = "grapt-migrate.exe"
 #: build's binary under this name is refused rather than packaged.
 EXPECTED = {
     PRODUCT: ("grapt-product", "grapt-server"),
-    CLI: ("grapt-cli", "grapt"),
+    CLI: ("grapt-app", "grapt"),
     MIGRATE: ("grapt-release", "grapt-migrate"),
 }
 NOTICES = "THIRD-PARTY-NOTICES.txt"

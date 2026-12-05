@@ -32,8 +32,10 @@ import re
 import stat
 from pathlib import Path
 
-#: Largest artifact this assembly will hash. The desktop host is ~27 MB.
-MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
+#: Largest artifact this assembly will hash. The desktop host is ~27 MB; the
+#: one grapt.exe, with command line, interface and service, has the release
+#: packager's 160 MiB bound.
+MAX_ARTIFACT_BYTES = 160 * 1024 * 1024
 
 #: Largest receipt this assembly will parse. The governed host receipt carries
 #: a per-file renderer inventory and is ~257 KB; JSON parsing allocates several

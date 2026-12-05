@@ -814,11 +814,11 @@ class MigrationPackage(unittest.TestCase):
 
     def test_migration_evidence_naming_another_binary_is_refused(self):
         def rename(payload):
-            payload["outputs"]["grapt-migrate.exe"].update(package="grapt-cli", bin="grapt")
+            payload["outputs"]["grapt-migrate.exe"].update(package="grapt-app", bin="grapt")
         receipt = self.edit_receipt(self.capture(), rename)
         with self.assertRaises(ProvenanceError) as caught:
             self.assemble(receipt)
-        self.assertIn("describes grapt-migrate.exe as grapt-cli/grapt", str(caught.exception))
+        self.assertIn("describes grapt-migrate.exe as grapt-app/grapt", str(caught.exception))
 
     def test_a_migration_binary_copied_from_another_packaged_binary_is_refused(self):
         (self.run_dir / "grapt-migrate.exe").write_bytes(EXES["grapt.exe"])
@@ -849,11 +849,11 @@ class MigrationPackage(unittest.TestCase):
         mutant = load_module("assemble_pkg_mig1", path, source.replace(anchor, "if False:", 1))
 
         def rename(payload):
-            payload["outputs"]["grapt-migrate.exe"].update(package="grapt-cli", bin="grapt")
+            payload["outputs"]["grapt-migrate.exe"].update(package="grapt-app", bin="grapt")
         receipt = self.edit_receipt(self.capture(), rename)
         output = self.assemble(receipt, module=mutant)
         packaged = json.loads((output / "dogfood-package.json").read_text(encoding="utf-8"))
-        self.assertEqual(packaged["binaries"]["grapt-migrate.exe"]["package"], "grapt-cli",
+        self.assertEqual(packaged["binaries"]["grapt-migrate.exe"]["package"], "grapt-app",
                          "PKG-MIG1 red: the mutant packaged evidence for another binary")
         shutil.rmtree(output)
         with self.assertRaises(ProvenanceError):
