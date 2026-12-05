@@ -1,6 +1,7 @@
 use super::*;
 mod decoded;
 mod page;
+mod reused;
 mod source;
 #[cfg(test)]
 pub(in crate::dogfood) use source::history;
@@ -11,6 +12,7 @@ pub(super) use decoded::{
     merge_identities, permission_calls as decode_permission_calls,
     tool_identities as decode_tool_identities,
 };
+pub(super) use reused::{model_terminals, ReusedCalls};
 
 fn tool_matches_permission(tool: &ToolName, action: &ToolName) -> bool {
     tool == action
@@ -72,12 +74,11 @@ pub(in crate::dogfood) fn project_tool(
         max_rows: MAX_CONTINUATION_ROWS,
     };
     let calls = stored_calls_for(store, session, artifacts, window, Some(target), None)?;
-    let rows = scoped_terminals(
+    let rows = model_terminals(
         store,
         session,
-        window.from,
-        window.until,
-        Scope::Model(Some(target)),
+        (window.from, window.until),
+        Some(target),
         window.max_rows,
     )?
     .into_iter()
@@ -218,6 +219,10 @@ pub(super) fn stored_calls_for(
     target: Option<&ToolCallId>,
     budget: Option<&mut usize>,
 ) -> Result<Vec<StoredCall>, recent::WindowError> {
+    let reused = ReusedCalls::read(store, session)?;
+    let shown = target;
+    let recorded = target.map(|target| reused.recorded(target));
+    let target = recorded.as_ref();
     let history = SessionHistoryStore::over(store);
     let page = match (target, window.from, window.until) {
         (Some(target), _, _) => history.tool_call_page_for(session, target),
@@ -250,20 +255,24 @@ pub(super) fn stored_calls_for(
     let permissions = permission_calls_for(
         store,
         session,
-        window.from,
-        window.until,
+        (window.from, window.until),
         target,
         window.max_rows,
+        &reused,
     )?;
     let identities = tool_identities(
         store,
         session,
-        window.from,
-        window.until,
+        (window.from, window.until),
         target,
         window.max_rows,
+        &reused,
     )?;
-    assemble_calls(page, permissions, identities, artifacts, budget)
+    let mut calls = assemble_calls(page, permissions, identities, artifacts, budget, &reused)?;
+    if let Some(shown) = shown {
+        calls.retain(|call| call.call == *shown);
+    }
+    Ok(calls)
 }
 
 fn assemble_calls(
@@ -272,6 +281,7 @@ fn assemble_calls(
     identities: Vec<ToolIdentity>,
     artifacts: &FilesystemArtifactStore,
     mut budget: Option<&mut usize>,
+    reused: &ReusedCalls,
 ) -> Result<Vec<StoredCall>, recent::WindowError> {
     let identities_by_call: HashMap<&ToolCallId, &ToolIdentity> = identities
         .iter()
@@ -283,21 +293,22 @@ fn assemble_calls(
         .collect();
     let mut seen: HashSet<&ToolCallId> = HashSet::new();
     let mut calls: Vec<StoredCall> = Vec::with_capacity(page.rows().len());
-    for row in page.rows() {
-        if !seen.insert(row.call()) {
-            return Err(format!(
-                "tool {} has duplicate durable ToolCalled content",
-                row.call()
-            )
-            .into());
+    let labels: Vec<ToolCallId> = page
+        .rows()
+        .iter()
+        .map(|row| reused.label(row.call(), row.committed().seq))
+        .collect();
+    for (row, call) in page.rows().iter().zip(&labels) {
+        if !seen.insert(call) {
+            return Err(format!("tool {call} has duplicate durable ToolCalled content").into());
         }
-        let identity = identities_by_call.get(row.call()).copied();
+        let identity = identities_by_call.get(call).copied();
         if identity
             .is_some_and(|held| held.message != *row.message() || held.seq >= row.committed().seq)
         {
             return Err("tool identity does not precede its own assistant call".into());
         }
-        let permission = permissions_by_call.get(row.call()).copied();
+        let permission = permissions_by_call.get(call).copied();
         if identity
             .zip(permission)
             .is_some_and(|(identity, permission)| {
@@ -332,7 +343,7 @@ fn assemble_calls(
         calls.push(StoredCall {
             seq: row.committed().seq,
             message: row.message().clone(),
-            call: row.call().clone(),
+            call: call.clone(),
             tool,
             permission_tool: permission.map(|held| held.tool.clone()),
             arguments,
@@ -396,17 +407,10 @@ pub(super) fn stored_outputs_projected(
     until: Option<grapt_types::EventSeq>,
     calls: &[StoredCall],
 ) -> Result<Vec<StoredOutput>, String> {
-    let rows = scoped_terminals(
-        store,
-        session,
-        from,
-        until,
-        Scope::Model(None),
-        MAX_CONTINUATION_ROWS,
-    )?
-    .into_iter()
-    .map(|row| (row.seq, row.terminal))
-    .collect();
+    let rows = model_terminals(store, session, (from, until), None, MAX_CONTINUATION_ROWS)?
+        .into_iter()
+        .map(|row| (row.seq, row.terminal))
+        .collect();
     assemble_outputs(rows, artifacts, None, Some(calls), true).map_err(String::from)
 }
 
@@ -418,12 +422,11 @@ pub(super) fn stored_outputs_for(
     target: Option<&ToolCallId>,
     budget: Option<(&mut usize, &[StoredCall])>,
 ) -> Result<Vec<StoredOutput>, recent::WindowError> {
-    let rows = scoped_terminals(
+    let rows = model_terminals(
         store,
         session,
-        window.from,
-        window.until,
-        Scope::Model(target),
+        (window.from, window.until),
+        target,
         window.max_rows,
     )?;
     let context_calls = if target.is_none() && budget.is_none() {

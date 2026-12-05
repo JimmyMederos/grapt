@@ -522,7 +522,10 @@ fn assistant_messages(
 /// The window's recorded calls by identity and their one terminal each,
 /// checked against each other before any message is projected.
 struct WindowTools<'a> {
-    calls: HashMap<&'a ToolCallId, &'a StoredCall>,
+    /// By the sequence of the content row that recorded each call, which is
+    /// also the folded item's position: an id the provider reused names
+    /// several calls, a position names one.
+    calls: HashMap<u64, &'a StoredCall>,
     terminals: HashMap<ToolCallId, &'a StoredOutput>,
 }
 
@@ -561,7 +564,7 @@ impl<'a> WindowTools<'a> {
             }
         }
         Ok(Self {
-            calls: calls.iter().map(|call| (&call.call, call)).collect(),
+            calls: calls.iter().map(|call| (call.seq, call)).collect(),
             terminals,
         })
     }
@@ -576,7 +579,8 @@ impl<'a> WindowTools<'a> {
     ) -> Result<Vec<Part>, WindowError> {
         let mut parts: Vec<Part> = Vec::with_capacity(content.items().len());
         for held in content.items() {
-            held.committed
+            let position = held
+                .committed
                 .as_ref()
                 .ok_or("recent assistant content has no durable position")?;
             match held.item.kind() {
@@ -594,7 +598,9 @@ impl<'a> WindowTools<'a> {
                 )?)),
                 // No oracle representation; the position stays in the fold.
                 ContentKind::Opaque => {}
-                ContentKind::Tool { call } => parts.push(self.tool_part(message, call)?),
+                ContentKind::Tool { call } => {
+                    parts.push(self.tool_part(message, call, position.seq)?)
+                }
             }
         }
         Ok(parts)
@@ -606,12 +612,14 @@ impl<'a> WindowTools<'a> {
         &self,
         message: &grapt_session::AssistantMessage,
         call: &ToolCallId,
+        seq: u64,
     ) -> Result<Part, String> {
         let stored = self
             .calls
-            .get(call)
+            .get(&seq)
             .filter(|stored| stored.message == message.message)
             .ok_or_else(|| format!("tool {call} has no recorded call in the recent window"))?;
+        let call = &stored.call;
         let name = stored
             .tool
             .as_ref()

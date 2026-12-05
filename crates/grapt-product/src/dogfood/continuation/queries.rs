@@ -17,17 +17,19 @@ pub(super) fn effect_withheld(
     session: &SessionId,
     call: &ToolCallId,
 ) -> Result<bool, String> {
+    let reused = super::history_tool::ReusedCalls::read(store, session)?;
+    let recorded = reused.recorded(call);
     let asks = scoped_rows(
         store,
         session,
         "permission.asked.2",
         None,
         None,
-        Scope::Call(Some(call), "$.source.callID"),
+        Scope::Call(Some(&recorded), "$.source.callID"),
         MAX_CONTINUATION_ROWS,
     )?;
     let mut request = None;
-    for (_, data) in asks {
+    for (seq, data) in asks {
         let value = serde_json::from_str(&data)
             .map_err(|error| format!("permission ask is not JSON: {error}"))?;
         let Some(PermissionEvent::Asked {
@@ -39,7 +41,7 @@ pub(super) fn effect_withheld(
         };
         let source = coordinates.and_then(|coordinates| coordinates.source);
         let asked_for = match &source {
-            Some(source) => tool_source(source)?.map(|(_, asked)| asked),
+            Some(source) => tool_source(source)?.map(|(_, asked)| reused.label(&asked, seq)),
             None => None,
         };
         if asked_for.as_ref() != Some(call) {

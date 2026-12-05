@@ -821,6 +821,8 @@ mod compatible_reasoning;
 
 #[path = "dogfood_headless/compatible_cache.rs"]
 mod compatible_cache;
+#[path = "dogfood_headless/reused_call_id.rs"]
+mod reused_call_id;
 
 #[path = "dogfood_headless/write_overwrite.rs"]
 mod write_overwrite;

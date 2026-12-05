@@ -1,3 +1,4 @@
+mod call_identity;
 mod ending;
 
 use super::attempt_tasks::{AttemptIo, LocalTool};
@@ -126,6 +127,7 @@ struct AttemptState<O> {
     settled_tools: BTreeMap<String, ToolOutcome>,
     hosted_calls: BTreeMap<String, ToolCallId>,
     observed_calls: BTreeMap<String, ToolCallId>,
+    calls: call_identity::CallIdentities,
     tools_started: usize,
     failure: Option<AttemptFailure>,
     finish: Option<FinishReason>,
@@ -145,6 +147,7 @@ impl<O: AttemptOwner> AttemptState<O> {
             settled_tools: BTreeMap::new(),
             hosted_calls: BTreeMap::new(),
             observed_calls: BTreeMap::new(),
+            calls: call_identity::CallIdentities::default(),
             tools_started: 0,
             failure: None,
             finish: None,
@@ -243,9 +246,14 @@ impl<O: AttemptOwner> AttemptState<O> {
     /// Returns whether the accepted fragment or validation failure ended input.
     async fn apply_fragment<T: ToolRunner>(
         &mut self,
-        fragment: AttemptFragment,
+        mut fragment: AttemptFragment,
         io: &mut AttemptIo<T>,
     ) -> Result<bool, OwnerError> {
+        if let Some(call) = fragment.call_mut() {
+            self.calls
+                .assign(call, &self.attempt, &mut self.owner)
+                .await?;
+        }
         let accepted = match self.validator.accept(&fragment) {
             Ok(accepted) => accepted,
             Err(violation) => {
