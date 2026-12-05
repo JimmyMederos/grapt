@@ -54,6 +54,7 @@ impl ProductPlan {
                 .issue()
                 .map_err(|detail| PlanRefusal::new(detail, None))?,
         };
+        self.admission_diagnosis.retarget(&target);
         match self.prepare_coding_request(step, &target) {
             Ok(prepared) => prepared.finish(target),
             Err(refusal) => {

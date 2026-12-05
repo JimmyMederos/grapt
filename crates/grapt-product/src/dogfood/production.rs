@@ -550,18 +550,8 @@ impl ProductPlan {
                 .map_err(|_| grapt_types::ContextFailure::CompactionFailed)?;
             estimate.basis = admission::EstimateBasis::Estimated;
         }
-        // Compaction cannot shrink a request with nothing compactable, so refusing it is
-        // final. Before any calibration the byte bound only proves it too large
-        // when even the densest tokenizer could not fit it; otherwise the
-        // provider's own count decides, and its usage calibrates the next one.
         // Both the ceiling and the window judge this one size.
-        let judged = if self.compactable_items == 0
-            && estimate.basis == admission::EstimateBasis::Estimated
-        {
-            admission::densest(&planned.request, estimate.tokens)
-        } else {
-            estimate.tokens
-        };
+        let judged = self.judged_size(&planned.request, estimate)?;
         self.accounting.record_context(planned.context.as_ref());
         self.admission_diagnosis
             .record_calibration(self.accounting.calibration_for(planned.authority.model()));
@@ -615,6 +605,33 @@ impl ProductPlan {
         // provider's own overflow classification, which the Step recovers with
         // its single bounded rebuild.
         Ok((!admission::fits(judged, reserve, budget)).then_some(trigger))
+    }
+}
+
+impl ProductPlan {
+    /// Compaction cannot shrink a request with nothing compactable, so
+    /// refusing it is final. Until this target reports its own usage, a byte
+    /// bound, or another target's ratio, only proves it too large when even
+    /// the densest tokenizer could not fit it; otherwise the provider's own
+    /// count decides, and its usage calibrates the next one.
+    fn judged_size(
+        &self,
+        request: &grapt_provider::ProviderRequest,
+        estimate: super::continuation::admission::Estimate,
+    ) -> Result<u64, grapt_types::ContextFailure> {
+        use super::continuation::admission::{self, EstimateBasis};
+        if self.compactable_items != 0 {
+            return Ok(estimate.tokens);
+        }
+        Ok(match estimate.basis {
+            EstimateBasis::Estimated => admission::densest(request, estimate.tokens),
+            EstimateBasis::Provisional => {
+                admission::densest(request, admission::estimate(request)?)
+            }
+            EstimateBasis::ConfirmedPrefix
+            | EstimateBasis::Calibrated
+            | EstimateBasis::StructuralWindow => estimate.tokens,
+        })
     }
 }
 

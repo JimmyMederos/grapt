@@ -597,12 +597,14 @@ fn threshold_target() -> Result<
 }
 
 /// A plan for a fresh Session whose earlier execution, on this exact target
-/// issuance, confirmed 0.3 tokens per estimated unit.
+/// issuance, confirmed 0.3 tokens per estimated unit. A `switched` plan runs
+/// on another issuance, which has reported nothing yet.
 fn calibrated_threshold_plan(
     concrete: &Arc<CountingTargets>,
     published: &Arc<super::super::mcp::PublishedTools>,
     step: StepNumber,
     label: &str,
+    switched: bool,
 ) -> Result<
     (
         ProductPlan,
@@ -630,11 +632,12 @@ fn calibrated_threshold_plan(
         .estimate(&earlier, &target, Some(units * 3 / 10))
         .map_err(|error| format!("{error:?}"))?;
     let calibration = primer.calibration_for(&target).ok_or("no calibration")?;
+    let planned = if switched { concrete.issue()? } else { target };
     let plan = ProductPlan::new(
         ProtocolFamily::ChatGptCodex,
         "hello".into(),
         cache_key("cq_threshold")?,
-        Some(target),
+        Some(planned),
         concrete.clone(),
         published.clone(),
         continuation,
@@ -683,7 +686,7 @@ fn judged_threshold_request(
 fn cq_the_window_is_judged_at_the_observed_ratio() -> Result<(), String> {
     let (concrete, published, step) = threshold_target()?;
     let (mut plan, calibration, _scratch) =
-        calibrated_threshold_plan(&concrete, &published, step, "cq-threshold-window")?;
+        calibrated_threshold_plan(&concrete, &published, step, "cq-threshold-window", false)?;
     let (planned, tokens, packed, _) = judged_threshold_request(&mut plan, &calibration, step)?;
     concrete.context_tokens.store(
         smallest_fitting_window(&planned.request, packed) - 1,
@@ -699,6 +702,31 @@ fn cq_the_window_is_judged_at_the_observed_ratio() -> Result<(), String> {
         plan.context_admission(&planned),
         Ok(Some(grapt_types::CompactionTrigger::PolicyThreshold))
     );
+    Ok(())
+}
+
+/// A target switched to before it reports any usage is judged at the last
+/// measured ratio, never above it, and a request with nothing compactable is
+/// refused only when even the densest tokenizer could not fit it. Judged at
+/// the packing margin, a 32K target refused its first request, so no request
+/// ever went out to measure it.
+#[test]
+fn cq_a_switched_target_is_not_refused_before_it_reports() -> Result<(), String> {
+    let (concrete, published, step) = threshold_target()?;
+    let (mut plan, calibration, _scratch) =
+        calibrated_threshold_plan(&concrete, &published, step, "cq-threshold-switched", true)?;
+    let (planned, tokens, packed, _) = judged_threshold_request(&mut plan, &calibration, step)?;
+    let window = 32_000;
+    assert!(smallest_fitting_window(&planned.request, tokens) <= window);
+    assert!(smallest_fitting_window(&planned.request, packed) > window);
+    concrete.context_tokens.store(window, Ordering::SeqCst);
+    assert_eq!(plan.context_admission(&planned), Ok(None));
+    // Nothing compactable: refusing is final, so only the densest bound may.
+    concrete.context_tokens.store(
+        smallest_fitting_window(&planned.request, tokens) - 1,
+        Ordering::SeqCst,
+    );
+    assert_eq!(plan.context_admission(&planned), Ok(None));
     Ok(())
 }
 

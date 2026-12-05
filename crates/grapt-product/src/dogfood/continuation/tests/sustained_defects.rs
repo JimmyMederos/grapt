@@ -506,6 +506,36 @@ async fn swr_c2_a_tight_cut_suffix_advances_through_another_compaction() -> Resu
     Ok(())
 }
 
+/// The exchange a prior compaction kept verbatim at its cut is summarized
+/// again once it alone is past the summary budget: no later cut exists, so
+/// nothing else can make progress. Within the budget it stays no progress.
+#[tokio::test]
+async fn swr_c2_a_kept_exchange_past_the_budget_is_summarized_again() -> Result<(), String> {
+    let fixture = Fixture::new("swr-c2-kept")?;
+    let output = vec![b'o'; 64 * 1024];
+    fixture
+        .record_exchange_output(true, false, false, READ_TOOL, "read", &output)
+        .await?;
+    let kept = last_assistant_opened(&fixture)?;
+    stage_cut(&fixture, "swr-c2-kept-cut", kept)?;
+    let continuation = fixture.continuation(fixture.input.clone())?;
+    let id = CompactionId::new("swr-c2-kept-next").ok_or("compaction")?;
+    let error = continuation
+        .prepare_summary_within("use the tool", &id, 1_000_000)
+        .err()
+        .ok_or("a kept exchange within the budget was summarized again")?;
+    assert!(
+        matches!(
+            &error,
+            super::super::summarization::PreparationError::NoProgress(_)
+        ),
+        "{error}"
+    );
+    let selected = continuation.prepare_summary_within("use the tool", &id, 8 * 1024)?;
+    assert!(selected.selection.from > kept);
+    Ok(())
+}
+
 #[tokio::test]
 async fn swr_c3_a_retained_suffix_over_the_event_bound_compacts_a_bounded_window(
 ) -> Result<(), String> {
