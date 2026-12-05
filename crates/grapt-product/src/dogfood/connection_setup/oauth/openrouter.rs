@@ -31,20 +31,34 @@ impl ConnectionSetup {
                 return attempt.fail(grapt_login::openrouter::KeySignInError::TimedOut.to_string());
             }
         };
+        // The key is checked while the attempt can still be cancelled; only
+        // the install happens past the commit boundary.
+        let verified = match self
+            .verify_obtained_key("openrouter", secret, label, target)
+            .await
+        {
+            Ok(verified) => verified,
+            Err(refusal) => return attempt.fail(unused_key(&refusal)),
+        };
         if !attempt.begin_commit(grapt_store::SystemClock.now().as_millis()) {
             return;
         }
-        match self
-            .connect_obtained_key("openrouter", secret, label, target)
-            .await
-        {
+        match self.install_verified(verified).await {
             Ok(()) => attempt.complete(),
-            Err(refusal) => attempt.fail(
-                serde_json::to_value(&refusal)
-                    .ok()
-                    .and_then(|value| value["message"].as_str().map(str::to_owned))
-                    .unwrap_or_else(|| "OpenRouter sign-in could not finish; try again".into()),
-            ),
+            Err(refusal) => attempt.fail(unused_key(&refusal)),
         }
     }
+}
+
+/// A refusal after OpenRouter issued the key, naming the key left behind.
+fn unused_key(refusal: &InvalidRequestErrorDto) -> String {
+    let reason = serde_json::to_value(refusal)
+        .ok()
+        .and_then(|value| value["message"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "OpenRouter sign-in could not finish".into());
+    format!(
+        "{}. OpenRouter issued a key labelled Grapt that is not in use; \
+         delete it from your OpenRouter API keys, then sign in again",
+        reason.trim_end_matches('.')
+    )
 }

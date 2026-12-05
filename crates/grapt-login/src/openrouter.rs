@@ -27,12 +27,16 @@ pub enum KeySignInError {
     Unavailable,
     #[error("OpenRouter authorization was declined in the browser")]
     Declined,
-    #[error("the OpenRouter authorization was not approved within 15 minutes; start again")]
+    /// OpenRouter returns nothing this callback can authenticate when access
+    /// is denied, so a decline also ends here.
+    #[error("the OpenRouter authorization was not approved within 15 minutes, or was declined; start again")]
     TimedOut,
     #[error("could not reach OpenRouter; check the network and try again")]
     Unreachable,
     #[error("OpenRouter refused the authorization code (HTTP {0}); start sign-in again")]
     Refused(u16),
+    #[error("OpenRouter could not exchange the authorization code (HTTP {0}); try again later")]
+    Failed(u16),
     #[error("OpenRouter answered the code exchange with an unusable response")]
     Malformed,
 }
@@ -127,8 +131,11 @@ impl BrowserKeySignIn {
             .await
             .map_err(|_| KeySignInError::Unreachable)?;
         let status = response.status();
-        if !status.is_success() {
+        if status.is_client_error() {
             return Err(KeySignInError::Refused(status.as_u16()));
+        }
+        if !status.is_success() {
+            return Err(KeySignInError::Failed(status.as_u16()));
         }
         let mut answer = Zeroizing::new(Vec::new());
         while let Some(chunk) = response
