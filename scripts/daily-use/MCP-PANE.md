@@ -13,7 +13,7 @@ its cleanup. Use this driver for subsequent captures rather than starting a
 separate serve for those scripts.
 
 Supply a prepared **scratch** service, the binary directory containing
-`grapt-server` and `grapt-tui`, a repository, and a new capture directory:
+`grapt` and the `grapt-tui` interface binary, a repository, and a new capture directory:
 
 ```bash
 bash scripts/daily-use/mcp_pane.sh "$BIN" "$SCRATCH" "$REPO" "$NEW_EVIDENCE" valid 140

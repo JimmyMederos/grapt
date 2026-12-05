@@ -105,7 +105,7 @@ def run_case(args, name, *, fault=False, interrupt=None, mutant=False):
             snapshot = json.loads((evidence / "live-processes.json").read_text())
             assert any("journey_mcp_server.js" in row["argv"] for row in snapshot["members"]), \
                 "connected stdio MCP child was not observed in the owned serve group"
-            assert any("grapt-server" in row["argv"] for row in snapshot["members"]), \
+            assert any("/grapt serve " in row["argv"] for row in snapshot["members"]), \
                 "real serve was not observed in its owned group"
             if mutant:
                 try:

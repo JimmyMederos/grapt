@@ -9,11 +9,11 @@ fi
 BIN=$1 SVC=$2 REPO=$3 EV=$4 MODE=$5 WIDTH=${6:-140}
 [[ $MODE == valid || $MODE == refusal ]] || exit 2
 [[ $WIDTH == 80 || $WIDTH == 140 ]] || exit 2
-[[ -x $BIN/grapt-server && -x $BIN/grapt-tui && -d $SVC && -d $REPO ]] || exit 2
+[[ -x $BIN/grapt && -x $BIN/grapt-tui && -d $SVC && -d $REPO ]] || exit 2
 [[ ! -e $SVC/serve-ready.json ]] || { echo 'scratch service has a stale/live ready receipt' >&2; exit 2; }
 mkdir -- "$EV" # Never mix captures from separate journeys.
 source "$(dirname -- "${BASH_SOURCE[0]}")/evidence_serve.sh"
-evidence_serve_start "$EV" "$BIN/grapt-server" "$SVC"
+evidence_serve_start "$EV" "$BIN/grapt" "$SVC"
 
 # Receipt publication and MCP boot are asynchronous. Readiness is bounded;
 # failure here still invokes the very same EXIT cleanup as a later failure.
