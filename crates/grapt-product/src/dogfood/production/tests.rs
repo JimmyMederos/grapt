@@ -632,7 +632,12 @@ fn calibrated_threshold_plan(
         .estimate(&earlier, &target, Some(units * 3 / 10))
         .map_err(|error| format!("{error:?}"))?;
     let calibration = primer.calibration_for(&target).ok_or("no calibration")?;
-    let planned = if switched { concrete.issue()? } else { target };
+    // Issuances of one registry are one target; another registry's is not.
+    let planned = if switched {
+        targets(ProtocolFamily::ChatGptCodex)?.issue()?
+    } else {
+        target
+    };
     let plan = ProductPlan::new(
         ProtocolFamily::ChatGptCodex,
         "hello".into(),
