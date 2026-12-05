@@ -19,6 +19,10 @@ pub(crate) fn allowance(operation: Operation) -> Duration {
         Operation::SessionInterrupt => Duration::from_secs(60),
         // Key setup performs bounded provider checks before confirmation.
         Operation::IntegrationKeyConnect => grapt_api::u3a::INTEGRATION_KEY_CONNECT_WAIT,
+        // A selection naming a model still being discovered waits for it.
+        Operation::SessionCreate | Operation::SessionModelSelect => {
+            grapt_api::u3a::SESSION_MODEL_SELECT_ALLOWANCE
+        }
         _ => READ_TIMEOUT,
     }
 }
@@ -81,4 +85,16 @@ pub(crate) fn headers(
         headers.push(("Content-Type", "application/json".to_owned()));
     }
     headers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_selection_is_allowed_the_services_whole_refresh_wait() {
+        for operation in [Operation::SessionCreate, Operation::SessionModelSelect] {
+            assert!(allowance(operation) > grapt_api::u3a::SESSION_MODEL_REFRESH_WAIT);
+        }
+    }
 }

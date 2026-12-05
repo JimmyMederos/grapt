@@ -173,6 +173,14 @@ closed_object! { pub struct InputPromotedData => "inline:input-promoted-data" {
     required input_id: WireId<grapt_types::MessageId> => "inputID",
 }}
 
+/// The longest a Session create or model select that names a model not yet
+/// composed waits for a provider refresh already on its way, such as model
+/// discovery right after start, before it answers.
+pub const SESSION_MODEL_REFRESH_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
+/// How long a client waits for a Session create or model select: the
+/// service's whole refresh wait, then time to commit and answer.
+pub const SESSION_MODEL_SELECT_ALLOWANCE: std::time::Duration = std::time::Duration::from_secs(60);
+
 closed_object! { pub struct SessionModelSelectDto => "inline:session-model-select" {
     required model: ModelRefDto => "model",
 }}

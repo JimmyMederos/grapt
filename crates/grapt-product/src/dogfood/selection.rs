@@ -52,8 +52,9 @@ pub(crate) fn resolve_model(
 }
 
 /// How long a selection that names no composed model waits for an announced
-/// provider refresh, such as discovery after start, to publish.
-const REFRESH_SETTLE: std::time::Duration = std::time::Duration::from_secs(45);
+/// provider refresh, such as discovery after start, to publish. Clients allow
+/// more than this for the answer.
+const REFRESH_SETTLE: std::time::Duration = grapt_api::u3a::SESSION_MODEL_REFRESH_WAIT;
 
 /// Wait for an announced provider refresh when `model` names no composed
 /// model yet, so the caller's own resolution reads the generation it published.

@@ -4,6 +4,7 @@
 //! read under the same bounds.
 use std::time::Duration;
 
+use grapt_client_transport::contract::Operation;
 use grapt_client_transport::transport::WireRequest;
 use http::StatusCode;
 use serde::de::DeserializeOwned;
@@ -42,7 +43,7 @@ impl ApiClient {
             client: self,
             request: request.clone(),
             headers: Vec::new(),
-            timeout: None,
+            timeout: operation_allowance(request.operation()),
             limit: MAX_RESPONSE_BODY_BYTES,
         }
     }
@@ -153,6 +154,16 @@ impl Reply {
     }
 }
 
+/// An operation whose service answer may take longer than the client's own
+/// allowance. A selection naming a model still being discovered waits for it.
+fn operation_allowance(operation: Operation) -> Option<Duration> {
+    matches!(
+        operation,
+        Operation::SessionCreate | Operation::SessionModelSelect
+    )
+    .then_some(grapt_api::u3a::SESSION_MODEL_SELECT_ALLOWANCE)
+}
+
 /// A status as received; one outside the HTTP range is not an answer.
 pub(super) fn status(code: u16) -> Result<StatusCode, ApiClientError> {
     StatusCode::from_u16(code).map_err(|_| ApiClientError::Decode)
@@ -188,4 +199,17 @@ pub(super) async fn json_response(reply: Reply) -> Result<Reply, ApiClientError>
         Some(detail) => ApiClientError::StatusDetail { status, detail },
         None => ApiClientError::Status(status),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_selection_is_allowed_the_services_whole_refresh_wait() {
+        for operation in [Operation::SessionCreate, Operation::SessionModelSelect] {
+            assert!(operation_allowance(operation)
+                .is_some_and(|allowance| allowance > grapt_api::u3a::SESSION_MODEL_REFRESH_WAIT));
+        }
+    }
 }
