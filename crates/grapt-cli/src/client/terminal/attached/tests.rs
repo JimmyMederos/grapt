@@ -39,6 +39,7 @@ impl Profile {
             preset: Some("inspect"),
             reasoning_effort: Some("high".into()),
             selection: Default::default(),
+            session: None,
         }
     }
 

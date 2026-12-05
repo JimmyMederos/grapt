@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 pub use crate::terminal_command::{ProfileSource, ProfileTrustDecision, TerminalCommand};
 
-pub const HELP: &str = "usage: grapt\n       grapt code [--profile <profile>] [--trust-profile | --revoke-profile-trust] [--setup <account-directory>] [--model <provider/model>] [--agent <id>] [--reasoning-effort <level>] [--inspect | --author | --maintainer | --dangerously-bypass-permissions] [--] [repository]\n\nOpen the native terminal, reusing a running service or starting one for this window.\nThe repository defaults to the current directory. A repository .grapt profile requires a content-bound trust decision or\nexplicit --profile selection; otherwise use grapt/default in user configuration.\n--trust-profile remembers the selected configuration; --revoke-profile-trust\nrevokes it and exits. Profile trust grants no MCP or plugin process consent.\nOn first start, choose ChatGPT sign-in, an Anthropic API key or an OpenAI API key.
---setup imports explicitly named account inputs into a NEW profile without a provider call.\nUse --model (-m) and --agent to start a new Session with explicit choices.\nOtherwise choose an agent, then a model and effort for this directory; Ctrl-P resumes a session.\nMaintainer is the default: read-only inspection and workspace edits are allowed; shell, overwrite/move/delete and authority edits ask.\n--dangerously-bypass-permissions disables ALL permission checks, including configured\ndenials and authority-file protection; use it only for explicitly unattended work.\nA preset flag selects trust for each explicitly opened Session; strictest wins.\nIt persists on that Session and changes no profile or repository default.\nEsc interrupts work; /quit exits and drains the owned product.";
+pub const HELP: &str = "usage: grapt\n       grapt code [--profile <profile>] [--trust-profile | --revoke-profile-trust] [--setup <account-directory>] [--model <provider/model>] [--agent <id>] [--reasoning-effort <level>] [--session <id>] [--inspect | --author | --maintainer | --dangerously-bypass-permissions] [--] [repository]\n\nOpen the native terminal, reusing a running service or starting one for this window.\nThe repository defaults to the current directory. A repository .grapt profile requires a content-bound trust decision or\nexplicit --profile selection; otherwise use grapt/default in user configuration.\n--trust-profile remembers the selected configuration; --revoke-profile-trust\nrevokes it and exits. Profile trust grants no MCP or plugin process consent.\nOn first start, choose ChatGPT sign-in, an Anthropic API key or an OpenAI API key.
+--setup imports explicitly named account inputs into a NEW profile without a provider call.\nUse --model (-m) and --agent to start a new Session with explicit choices.\n--session reopens an existing Session of the profile with its saved choices.\nOtherwise choose an agent, then a model and effort for this directory; Ctrl-P resumes a session.\nMaintainer is the default: read-only inspection and workspace edits are allowed; shell, overwrite/move/delete and authority edits ask.\n--dangerously-bypass-permissions disables ALL permission checks, including configured\ndenials and authority-file protection; use it only for explicitly unattended work.\nA preset flag selects trust for each explicitly opened Session; strictest wins.\nIt persists on that Session and changes no profile or repository default.\nEsc interrupts work; /quit exits and drains the owned product.";
 
 impl TerminalCommand {
     /// `user_profile` is where a profile goes when none is named and the
@@ -38,6 +38,7 @@ impl TerminalCommand {
             preset,
             reasoning_effort,
             selection,
+            session,
         } = TerminalOptions::parse(arguments)?;
         let absolute = |path: PathBuf| {
             if path.is_absolute() {
@@ -61,6 +62,7 @@ impl TerminalCommand {
             preset,
             reasoning_effort,
             selection,
+            session,
         })
     }
 }
@@ -73,6 +75,7 @@ struct TerminalOptions {
     preset: Option<&'static str>,
     reasoning_effort: Option<String>,
     selection: crate::StartupSelection,
+    session: Option<grapt_types::SessionId>,
 }
 
 impl TerminalOptions {
@@ -85,6 +88,7 @@ impl TerminalOptions {
             preset: None,
             reasoning_effort: None,
             selection: crate::StartupSelection::default(),
+            session: None,
         };
         let mut positional_only = false;
         let mut values = arguments.iter();
@@ -144,6 +148,19 @@ impl TerminalOptions {
                     return Err(argument_error("invalid --reasoning-effort level"));
                 }
                 options.reasoning_effort = Some(effort.clone());
+            } else if value == "--session" {
+                if options.session.is_some() {
+                    return Err(argument_error("duplicate --session option"));
+                }
+                let session = values
+                    .next()
+                    .filter(|session| !session.starts_with('-'))
+                    .ok_or_else(|| argument_error("missing value for --session"))?;
+                options.session = Some(
+                    session
+                        .parse()
+                        .map_err(|_| argument_error("invalid --session identity"))?,
+                );
             } else if value == "--profile" {
                 options.profile = Some(path_option(
                     options.profile.as_ref(),
@@ -179,9 +196,19 @@ impl TerminalOptions {
                 + usize::from(positional_only)
                 + usize::from(self.selection.model.is_some()) * 2
                 + usize::from(self.selection.agent.is_some()) * 2
+                + usize::from(self.session.is_some()) * 2
         {
             return Err(argument_error(
                 "too many terminal arguments for the selected options",
+            ));
+        }
+        if self.session.is_some()
+            && (self.setup.is_some()
+                || self.reasoning_effort.is_some()
+                || !self.selection.is_empty())
+        {
+            return Err(argument_error(
+                "--session reopens an existing Session; --setup, --model, --agent and --reasoning-effort apply to new ones",
             ));
         }
         if self.profile_trust != ProfileTrustDecision::Check && self.profile.is_none() {

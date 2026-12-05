@@ -35,13 +35,19 @@ pub(super) struct Chosen<'a> {
     pub(super) effort: Option<&'a str>,
 }
 
-/// Create the selected Session through the service `client` reaches, if the
-/// user selected one. With no selection, no client is made.
+/// The Session the user named, or create the selected one through the
+/// service `client` reaches. With neither, no client is made.
 pub(super) async fn choose<'a>(
     command: &'a TerminalCommand,
     directory: &str,
     client: impl FnOnce() -> Result<ApiClient, CommandFailure>,
 ) -> Result<Chosen<'a>, CommandFailure> {
+    if let Some(session) = &command.session {
+        return Ok(Chosen {
+            session: Some(session.clone()),
+            effort: None,
+        });
+    }
     if command.selection.is_empty() {
         return Ok(Chosen {
             session: None,
