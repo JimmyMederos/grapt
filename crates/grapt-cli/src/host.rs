@@ -206,4 +206,8 @@ impl TerminalHost for Host {
     ) -> Option<HostFuture<'_, Result<u8, HostFailure>>> {
         self.0.as_ref()?.attached(arguments)
     }
+
+    fn product_binary(&self) -> Option<PathBuf> {
+        Host::product_binary(self)
+    }
 }

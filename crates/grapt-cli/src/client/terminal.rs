@@ -42,13 +42,12 @@ pub async fn run(command: TerminalCommand, host: &dyn TerminalHost) -> Result<u8
     let directory = binary
         .parent()
         .ok_or("the installation has no binary directory")?;
-    run_with_binaries(
-        command,
-        &sibling(directory, "grapt-server"),
-        &sibling(directory, "grapt-tui"),
-        host,
-    )
-    .await
+    // A host serving the product verbs itself sets profiles up; the
+    // standalone command line runs the server installed beside it.
+    let product = host
+        .product_binary()
+        .unwrap_or_else(|| sibling(directory, "grapt-server"));
+    run_with_binaries(command, &product, &sibling(directory, "grapt-tui"), host).await
 }
 
 fn sibling(directory: &Path, name: &str) -> PathBuf {
@@ -381,7 +380,8 @@ async fn initialize_profile(
         .spawn()
         .map_err(|error| {
             format!(
-                "setup product cannot start: {:?}; extract all binaries together",
+                "setup cannot start {}: {:?}; reinstall grapt and run it from where it was installed",
+                product.display(),
                 error.kind()
             )
         })?;

@@ -242,6 +242,31 @@ fn a_second_terminal_attaches_in_process_without_a_terminal_binary() -> TestResu
     })
 }
 
+#[test]
+fn terminal_setup_runs_this_executable_without_a_server_binary() -> TestResult {
+    let scratch = Scratch::new()?;
+    let grapt = scratch.link("grapt")?;
+    let account = scratch.0.join("account");
+    std::fs::create_dir(&account)?;
+    let profile = scratch.0.join("profile");
+    let mut setup = scratch.command(&grapt);
+    setup
+        .args(["code", "--profile"])
+        .arg(&profile)
+        .arg("--setup")
+        .arg(&account)
+        .arg(&scratch.0);
+    let (status, stdout, stderr) = scratch.finish(setup)?;
+    // The empty account is refused by the setup this executable ran.
+    assert_eq!(status.code(), Some(2), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("account input") && stderr.contains("is missing"),
+        "setup did not run in this executable: {stderr}"
+    );
+    assert!(!profile.exists(), "a refused setup left a profile");
+    Ok(())
+}
+
 /// Run `attach` while an ACP command hosts `profile`'s service in its own
 /// process, then end that command and check it stopped cleanly.
 fn hosting(scratch: &Scratch, profile: &Path, attach: impl FnOnce() -> TestResult) -> TestResult {
