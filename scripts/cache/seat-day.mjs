@@ -55,7 +55,7 @@ export async function run(args) {
     throw new Error('Use --bundle <package> --service <profile> with --session <id> OR --from <ISO UTC> --until <ISO UTC>, optionally --prices <policy.json>');
   }
   const service = path.resolve(values.service);
-  const product = path.resolve(values.bundle, process.platform === 'win32' ? 'grapt-server.exe' : 'grapt-server');
+  const product = path.resolve(values.bundle, process.platform === 'win32' ? 'grapt.exe' : 'grapt');
   let sessions;
   if (values.session) sessions = [values.session];
   else {
