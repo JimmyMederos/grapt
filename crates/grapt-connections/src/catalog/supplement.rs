@@ -6,37 +6,77 @@ use serde_json::Value;
 
 const SUPPLEMENT: &[u8] = include_bytes!("models.dev-2026-12-04-supplement.json");
 
+/// Model records keyed by their id.
+type Models = serde_json::Map<String, Value>;
+
+/// The supplement's providers, each with its models.
+fn records() -> Result<Vec<(String, Models)>, String> {
+    let Value::Object(providers) =
+        serde_json::from_slice(SUPPLEMENT).map_err(|_| "model catalog supplement is invalid")?
+    else {
+        return Err("model catalog supplement is invalid".into());
+    };
+    providers
+        .into_iter()
+        .map(|(provider, row)| {
+            let Value::Object(mut row) = row else {
+                return Err("model catalog supplement is invalid".to_owned());
+            };
+            let Some(Value::Object(models)) = row.remove("models") else {
+                return Err("model catalog supplement provider has no models".to_owned());
+            };
+            if models
+                .iter()
+                .any(|(id, model)| model["id"].as_str() != Some(id.as_str()))
+            {
+                return Err("model catalog supplement identity disagrees with its key".to_owned());
+            }
+            Ok((provider, models))
+        })
+        .collect()
+}
+
+/// The models `catalog` already describes for `provider`, if it describes it.
+fn described<'a>(catalog: &'a Value, provider: &str) -> Option<&'a Models> {
+    catalog.get(provider)?.get("models")?.as_object()
+}
+
 /// Add the supplement's absent models to `catalog`'s existing providers.
 pub fn merge_into(catalog: &mut Value) -> Result<(), String> {
-    let supplement: Value =
-        serde_json::from_slice(SUPPLEMENT).map_err(|_| "model catalog supplement is invalid")?;
-    let providers = supplement
-        .as_object()
-        .ok_or("model catalog supplement is invalid")?;
-    for (provider, row) in providers {
-        let models = row["models"]
-            .as_object()
-            .ok_or("model catalog supplement provider has no models")?;
+    for (provider, models) in records()? {
         let Some(existing) = catalog
-            .get_mut(provider)
+            .get_mut(&provider)
             .and_then(|provider| provider.get_mut("models"))
             .and_then(Value::as_object_mut)
         else {
             continue;
         };
         for (id, model) in models {
-            if model["id"].as_str() != Some(id.as_str()) {
-                return Err("model catalog supplement identity disagrees with its key".into());
-            }
-            existing.entry(id.clone()).or_insert_with(|| model.clone());
+            existing.entry(id).or_insert(model);
         }
     }
     Ok(())
 }
 
+/// How many models [`merge_into`] would add to `catalog`, not counting those
+/// `held` names as already added to it.
+pub fn absent_from(catalog: &Value, held: impl Fn(&str, &str) -> bool) -> Result<usize, String> {
+    let mut count = 0_usize;
+    for (provider, models) in records()? {
+        let Some(existing) = described(catalog, &provider) else {
+            continue;
+        };
+        count += models
+            .keys()
+            .filter(|id| !existing.contains_key(*id) && !held(&provider, id))
+            .count();
+    }
+    Ok(count)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::merge_into;
+    use super::{absent_from, merge_into};
     use serde_json::json;
 
     #[test]
@@ -45,7 +85,19 @@ mod tests {
             "openai": {"id":"openai","models":{"gpt-6.2-sol":{"id":"gpt-6.2-sol","limit":{"context":1}}}},
             "google": {"id":"google","models":{}}
         });
+        let absent = absent_from(&catalog, |provider, id| {
+            provider == "openai" && id == "gpt-6.2-astra"
+        })?;
+        let models = |catalog: &serde_json::Value| -> usize {
+            ["openai", "google"]
+                .iter()
+                .filter_map(|provider| catalog[*provider]["models"].as_object())
+                .map(serde_json::Map::len)
+                .sum()
+        };
+        let before = models(&catalog);
         merge_into(&mut catalog)?;
+        assert_eq!(models(&catalog) - before, absent + 1);
         assert_eq!(
             catalog["openai"]["models"]["gpt-6.2-sol"]["limit"]["context"],
             1

@@ -2,7 +2,9 @@
 //! bundled snapshot was taken. The model inventory decides which of its
 //! records it can use; this type only keeps the catalog's shape and bounds.
 // Public metadata: models.dev, MIT; see licenses/models-dev/.
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 mod source;
@@ -17,12 +19,60 @@ pub const BYTE_CAP: usize = 24 * 1024 * 1024;
 const MAX_PROVIDERS: usize = 1024;
 const MAX_MODELS: usize = 65_536;
 
+/// The catalog's providers keyed by id. Only what the inventory reads is
+/// kept: each provider's id and its model records, held as their JSON text
+/// so a catalog of several megabytes is never expanded into a value tree.
+type Catalog = BTreeMap<String, Provider>;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct Provider {
+    id: String,
+    models: BTreeMap<String, Box<RawValue>>,
+}
+
+impl Provider {
+    fn same_models(&self, other: &Self) -> bool {
+        self.models.len() == other.models.len()
+            && self.models.iter().zip(&other.models).all(
+                |((id, record), (other_id, other_record))| {
+                    id == other_id && record.get() == other_record.get()
+                },
+            )
+    }
+}
+
+/// One model record, read only for the identity its key must match.
+#[derive(Deserialize)]
+struct RecordId {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct CacheFile {
+    etag: Option<String>,
+    fetched_ms: i64,
+    catalog: Catalog,
+}
+
+#[derive(Serialize)]
+struct CacheFileRef<'a> {
+    etag: Option<&'a str>,
+    fetched_ms: i64,
+    catalog: &'a Catalog,
+}
+
 /// The last catalog fetched, with what a conditional refetch needs.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Cached {
     etag: Option<String>,
     fetched_ms: i64,
-    catalog: Value,
+    catalog: Catalog,
+}
+
+impl PartialEq for Cached {
+    fn eq(&self, other: &Self) -> bool {
+        self.etag == other.etag && self.fetched_ms == other.fetched_ms && self.describes_same(other)
+    }
 }
 
 impl Cached {
@@ -31,8 +81,8 @@ impl Cached {
         if body.len() > BYTE_CAP {
             return Err("fetched model catalog exceeds its byte bound".into());
         }
-        let catalog =
-            serde_json::from_slice(body).map_err(|_| "fetched model catalog is not JSON")?;
+        let catalog = serde_json::from_slice(body)
+            .map_err(|_| "fetched model catalog does not have the catalog's shape")?;
         validate(&catalog)?;
         let etag = etag.filter(|tag| usable_etag(tag)).map(str::to_owned);
         Ok(Self {
@@ -48,9 +98,15 @@ impl Cached {
         self
     }
 
-    /// Whether `other` holds the same catalog, whenever it was fetched.
+    /// Whether `other` holds the same catalog, whenever it was fetched: the
+    /// same providers, each with the same model records, byte for byte.
     pub fn describes_same(&self, other: &Self) -> bool {
-        self.catalog == other.catalog
+        self.catalog.len() == other.catalog.len()
+            && self
+                .catalog
+                .iter()
+                .zip(&other.catalog)
+                .all(|((id, mine), (other_id, theirs))| id == other_id && mine.same_models(theirs))
     }
 
     pub fn etag(&self) -> Option<&str> {
@@ -73,37 +129,35 @@ impl Cached {
                 ))
             }
         };
-        let value: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| format!("{CACHE_FILE} is not JSON; delete it to fetch again"))?;
-        let fetched_ms = value["fetched_ms"]
-            .as_i64()
-            .ok_or_else(|| format!("{CACHE_FILE} has no fetch time; delete it to fetch again"))?;
-        let etag = match &value["etag"] {
-            Value::Null => None,
-            Value::String(tag) if usable_etag(tag) => Some(tag.clone()),
-            _ => {
+        let file: CacheFile = serde_json::from_slice(&bytes).map_err(|error| {
+            format!("{CACHE_FILE} is not a catalog cache ({error}); delete it to fetch again")
+        })?;
+        drop(bytes);
+        let etag = match file.etag {
+            None => None,
+            Some(tag) if usable_etag(&tag) => Some(tag),
+            Some(_) => {
                 return Err(format!(
                     "{CACHE_FILE} has an invalid validator; delete it to fetch again"
                 ))
             }
         };
-        let catalog = value["catalog"].clone();
-        validate(&catalog)
+        validate(&file.catalog)
             .map_err(|error| format!("{CACHE_FILE}: {error}; delete it to fetch again"))?;
         Ok(Some(Self {
             etag,
-            fetched_ms,
-            catalog,
+            fetched_ms: file.fetched_ms,
+            catalog: file.catalog,
         }))
     }
 
     /// Replace the profile's cache with this catalog.
     pub fn write(&self, root: &Path) -> Result<(), String> {
-        let bytes = serde_json::to_vec(&serde_json::json!({
-            "etag": self.etag,
-            "fetched_ms": self.fetched_ms,
-            "catalog": self.catalog,
-        }))
+        let bytes = serde_json::to_vec(&CacheFileRef {
+            etag: self.etag.as_deref(),
+            fetched_ms: self.fetched_ms,
+            catalog: &self.catalog,
+        })
         .map_err(|_| "model catalog cache cannot be encoded")?;
         if bytes.len() > BYTE_CAP {
             return Err("model catalog cache exceeds its byte bound".into());
@@ -112,9 +166,10 @@ impl Cached {
             .map_err(|error| format!("{CACHE_FILE} could not be written: {error}"))
     }
 
-    /// The models this catalog describes for `provider`.
-    pub fn models(&self, provider: &str) -> Option<&serde_json::Map<String, Value>> {
-        self.catalog[provider]["models"].as_object()
+    /// The model records this catalog describes for `provider`, by model id,
+    /// as JSON text for the caller to parse only the ones it uses.
+    pub fn models(&self, provider: &str) -> Option<&BTreeMap<String, Box<RawValue>>> {
+        self.catalog.get(provider).map(|row| &row.models)
     }
 }
 
@@ -125,31 +180,25 @@ fn usable_etag(tag: &str) -> bool {
 
 /// The catalog's shape: providers keyed by their id, each with models keyed
 /// by theirs, within bounds.
-fn validate(catalog: &Value) -> Result<(), String> {
-    let providers = catalog
-        .as_object()
-        .ok_or("model catalog must be an object")?;
-    if providers.is_empty() || providers.len() > MAX_PROVIDERS {
+fn validate(catalog: &Catalog) -> Result<(), String> {
+    if catalog.is_empty() || catalog.len() > MAX_PROVIDERS {
         return Err("model catalog provider count is outside its bound".into());
     }
     let mut count = 0_usize;
-    for (id, row) in providers {
-        if row["id"].as_str() != Some(id.as_str()) {
+    for (id, row) in catalog {
+        if row.id != *id {
             return Err(format!(
                 "model catalog provider {id} disagrees with its key"
             ));
         }
-        let models = row["models"]
-            .as_object()
-            .ok_or_else(|| format!("model catalog provider {id} has no models"))?;
-        count = count.saturating_add(models.len());
+        count = count.saturating_add(row.models.len());
         if count > MAX_MODELS {
             return Err("model catalog exceeds its model bound".into());
         }
-        if let Some((model, _)) = models
-            .iter()
-            .find(|(model, row)| row["id"].as_str() != Some(model.as_str()))
-        {
+        if let Some((model, _)) = row.models.iter().find(|(model, record)| {
+            serde_json::from_str::<RecordId>(record.get())
+                .map_or(true, |record| record.id != **model)
+        }) {
             return Err(format!(
                 "model catalog record {id}/{model} disagrees with its key"
             ));
