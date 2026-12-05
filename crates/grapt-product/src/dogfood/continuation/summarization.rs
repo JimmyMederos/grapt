@@ -481,7 +481,7 @@ impl DurableContinuation {
         // then no later cut exists and nothing else can make progress.
         let kept_past_budget = match prior_from {
             Some(prior) => {
-                let kept = retained_rows(context, prior, current_seq)?.1;
+                let kept = retained_bytes(context, prior, current_seq)?;
                 u64::try_from(kept).map_or(true, |kept| kept > history_bytes)
             }
             None => false,
@@ -623,27 +623,38 @@ impl CutChoice<'_> {
 
 /// The rows at or after the cut, and the current input, kept exact; with
 /// the bytes they charge.
+/// The rows a cut at `from` keeps verbatim: everything from it on, and the
+/// current input wherever it sits.
+fn kept_rows(
+    context: &RequestContext,
+    from: u64,
+    current_seq: u64,
+) -> impl Iterator<Item = &CodexInputItem> {
+    context
+        .rows
+        .iter()
+        .filter(move |(seq, _)| *seq >= from || *seq == current_seq)
+        .map(|(_, item)| item)
+}
+
+fn retained_bytes(context: &RequestContext, from: u64, current_seq: u64) -> Result<usize, String> {
+    kept_rows(context, from, current_seq).try_fold(0usize, |bytes, item| {
+        bytes
+            .checked_add(context_item_bytes(item))
+            .ok_or_else(|| "retained byte count overflowed".to_owned())
+    })
+}
+
 fn retained_rows(
     context: &RequestContext,
     from: u64,
     current_seq: u64,
 ) -> Result<(Vec<CodexInputItem>, usize), String> {
-    let retained_bytes = context
-        .rows
-        .iter()
-        .filter(|(seq, _)| *seq >= from || *seq == current_seq)
-        .try_fold(0usize, |bytes, (_, item)| {
-            bytes
-                .checked_add(context_item_bytes(item))
-                .ok_or("retained byte count overflowed")
-        })?;
-    let retained = context
-        .rows
-        .iter()
-        .filter(|(seq, _)| *seq >= from || *seq == current_seq)
-        .map(|(_, item)| item.clone())
-        .collect();
-    Ok((retained, retained_bytes))
+    let bytes = retained_bytes(context, from, current_seq)?;
+    Ok((
+        kept_rows(context, from, current_seq).cloned().collect(),
+        bytes,
+    ))
 }
 
 impl SummaryPreparation {

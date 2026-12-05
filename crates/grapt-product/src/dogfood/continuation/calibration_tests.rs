@@ -269,14 +269,14 @@ fn cq_calibration_follows_its_session_and_target_into_the_next_execution() -> Re
         })
     );
     // Another issuance of the target (a new model/route/account binding) is
-    // judged at twice this ratio until its own usage arrives; another Session
-    // starts from the byte bound.
+    // judged provisionally at this ratio until its own usage arrives; another
+    // Session starts from the byte bound.
     let replacement = crate::dogfood::production::tests::projection_target()?;
     assert_eq!(
         next.estimate(&fresh, &replacement, None),
         Ok(Estimate {
-            tokens: (full * 2 * PRIOR_CONFIRMED).div_ceil(4384).min(full),
-            basis: EstimateBasis::Calibrated,
+            tokens: (full * PRIOR_CONFIRMED).div_ceil(4384),
+            basis: EstimateBasis::Provisional,
         })
     );
     let mut other = Accounting::for_session(sessions, session("ses_cq_other")?);
@@ -502,6 +502,22 @@ fn a_new_plan_keeps_the_calibration_its_compaction_reads() -> Result<(), String>
     assert_eq!(
         slot.rebuilt_estimate(&history, u64::MAX),
         Ok(Some(((full * 1200).div_ceil(4384), OUTPUT_RESERVE)))
+    );
+    let kept = |slot: &DiagnosisSlot| {
+        super::super::lock(&slot.0)
+            .calibration
+            .as_ref()
+            .map(|held| held.provisional)
+    };
+    slot.retarget(&target);
+    assert_eq!(kept(&slot), Some(false), "its own target's ratio stays");
+    // A target switched mid-execution reads the kept ratio only provisionally.
+    slot.clear();
+    slot.retarget(&crate::dogfood::production::tests::projection_target()?);
+    assert_eq!(
+        kept(&slot),
+        Some(true),
+        "another target's ratio was believed"
     );
     Ok(())
 }

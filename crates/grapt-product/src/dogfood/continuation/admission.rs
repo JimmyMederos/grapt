@@ -19,6 +19,10 @@ pub(in crate::dogfood) enum EstimateBasis {
     ConfirmedPrefix,
     /// A local estimate scaled by this target's own confirmed usage.
     Calibrated,
+    /// A local estimate scaled by another target's confirmed usage, standing
+    /// in until this target reports its own. It is not evidence about this
+    /// target's tokenizer, so a final refusal treats it as [`Self::Estimated`].
+    Provisional,
     /// The uncalibrated byte bound.
     Estimated,
     StructuralWindow,
@@ -31,7 +35,7 @@ impl EstimateBasis {
     pub(in crate::dogfood) const fn name(self) -> &'static str {
         match self {
             Self::ConfirmedPrefix => "confirmed-prefix",
-            Self::Calibrated | Self::Estimated => "estimated",
+            Self::Calibrated | Self::Provisional | Self::Estimated => "estimated",
             Self::StructuralWindow => "structural-window",
         }
     }
@@ -133,9 +137,10 @@ impl DiagnosisSlot {
         state.encoding = snapshot.encoding;
     }
 
-    /// Start the next plan. The calibration describes the target, not the
-    /// request, so it stays: a plan refused before admission records one
-    /// would otherwise have its compaction judge history in raw local units.
+    /// Start the next plan. The calibration describes a target, not the
+    /// request, so it stays until [`Self::retarget`] reads it for the plan's
+    /// target: a plan refused before admission records one would otherwise
+    /// have its compaction judge history in raw local units.
     pub(in crate::dogfood) fn clear(&self) {
         let mut state = super::lock(&self.0);
         let calibration = state.calibration.clone();
@@ -184,6 +189,16 @@ impl DiagnosisSlot {
 
     pub(in crate::dogfood) fn record_encoding(&self, encoding: grapt_provider::RequestEncoding) {
         super::lock(&self.0).encoding = Some(encoding);
+    }
+
+    /// Read the kept calibration as `target`, which this plan issued, reads
+    /// it: its own measurement, otherwise provisionally.
+    pub(in crate::dogfood) fn retarget(&self, target: &grapt_types::ResolvedModelTarget) {
+        let mut state = super::lock(&self.0);
+        state.calibration = state
+            .calibration
+            .as_ref()
+            .and_then(|calibration| calibration.for_target(target));
     }
 
     pub(in crate::dogfood) fn record_calibration(&self, calibration: Option<Calibration>) {
@@ -391,21 +406,27 @@ impl Calibration {
         self.provisional(TargetKey::new(target))
     }
 
-    /// This ratio standing in for `target`, which has no usage of its own yet,
-    /// at [`CALIBRATION_MARGIN`] times the measured ratio so a different
-    /// tokenizer is not under-counted. Raw local units run several times the
-    /// tokens, so judging a switched target by them refuses history that fits,
-    /// and no request ever goes out to measure the target.
+    /// This ratio standing in for `target`, which has no usage of its own yet.
+    /// Raw local units run several times the tokens, so judging a switched
+    /// target by them refuses history that fits, and no request ever goes out
+    /// to measure the target. It judges at the measured ratio itself, as a
+    /// different tokenizer may count either way; packing keeps
+    /// [`CALIBRATION_MARGIN`], and a request with nothing compactable is
+    /// refused only on the densest bound.
     fn provisional(&self, target: TargetKey) -> Option<Self> {
-        let confirmed = if self.provisional {
-            self.confirmed
-        } else {
-            self.confirmed.checked_mul(CALIBRATION_MARGIN)?
-        };
-        Self::new(target, confirmed, self.estimated).map(|calibration| Self {
+        Self::new(target, self.confirmed, self.estimated).map(|calibration| Self {
             provisional: true,
             ..calibration
         })
+    }
+
+    /// The basis an estimate scaled by this calibration carries.
+    const fn basis(&self) -> EstimateBasis {
+        if self.provisional {
+            EstimateBasis::Provisional
+        } else {
+            EstimateBasis::Calibrated
+        }
     }
 
     /// `estimated` local units at the observed ratio itself, rounded up and
@@ -697,7 +718,7 @@ impl Accounting {
                     EstimateBasis::ConfirmedPrefix,
                 )
             }
-            (None, Some(calibration)) => (calibration.tokens(full)?, EstimateBasis::Calibrated),
+            (None, Some(calibration)) => (calibration.tokens(full)?, calibration.basis()),
             (None, None) => (
                 self.recovery_encoding
                     .as_ref()
@@ -1011,8 +1032,8 @@ mod tests {
         assert_eq!(
             accounting.estimate(&request, &switched, None),
             Ok(Estimate {
-                tokens: raw / 2,
-                basis: EstimateBasis::Calibrated,
+                tokens: raw / 4,
+                basis: EstimateBasis::Provisional,
             }),
             "a switched target fell back to raw local units"
         );

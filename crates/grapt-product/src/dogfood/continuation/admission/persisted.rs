@@ -218,7 +218,7 @@ mod tests {
         );
         assert_eq!(
             (provisional.confirmed, provisional.estimated),
-            (2_000, 4_000)
+            (1_000, 4_000)
         );
         other.persist(&session, |_| Err("a provisional ratio was written".into()))?;
         Ok(())
