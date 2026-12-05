@@ -81,14 +81,16 @@ impl Store {
 
     /// Replace a published OAuth connection's model listing in place. Metadata,
     /// credentials and sign-in state are left alone, and a failure before the
-    /// rename keeps the old listing. A listing slot that changed since the
-    /// caller read it is refused, so a reconnect is never overwritten.
+    /// rename keeps the old listing. The listing slot, account and credential
+    /// version must still be the ones the caller fetched under: every reconnect
+    /// mints a new version, so a reconnect is never overwritten, even one that
+    /// returned to the same slot.
     pub fn refresh_oauth_listing(
         &mut self,
-        connection: &ProviderId,
-        discovery_file: &str,
+        fetched: &Connection,
         listing: &[u8],
     ) -> io::Result<()> {
+        let (connection, discovery_file) = (&fetched.id, fetched.discovery_file.as_str());
         self.require_no_install()?;
         if listing.is_empty() || listing.len() > LISTING_CAP {
             return Err(invalid("connection model listing exceeds its bound"));
@@ -105,6 +107,8 @@ impl Store {
         if selected.method != AuthMethod::OauthDevice
             || selected.family != Family::ChatgptCodex
             || selected.discovery_file != discovery_file
+            || selected.account != fetched.account
+            || selected.credential_version != fetched.credential_version
             || intent.listing() != discovery_file
         {
             return Err(invalid("refreshed listing does not match its connection"));

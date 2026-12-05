@@ -11,8 +11,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// A listing an older build stored: no client version, fetched long ago.
-const STORED: &str = r#"{"models":[{"slug":"gpt-5.6","context_window":272000}]}"#;
-const LIVE: &str = r#"{"models":[{"slug":"gpt-5.6","context_window":272000},{"slug":"gpt-6.2-sol","visibility":"list","minimal_client_version":"0.174.0"}]}"#;
+const STORED: &str =
+    r#"{"models":[{"slug":"gpt-5.6","context_window":272000,"supported_reasoning_levels":[]}]}"#;
+const LIVE: &str = r#"{"models":[{"slug":"gpt-5.6","context_window":272000,"supported_reasoning_levels":[]},{"slug":"gpt-6.2-sol","visibility":"list","minimal_client_version":"0.174.0","supported_reasoning_levels":[]}]}"#;
 
 struct Profile(PathBuf);
 impl Drop for Profile {
@@ -56,10 +57,16 @@ fn reply(status: &str, body: &str) -> String {
     )
 }
 
-/// A profile signed in to ChatGPT at `backend`, holding `STORED` as its listing.
+const DAY: i64 = 24 * 60 * 60 * 1000;
+
+/// A profile signed in to ChatGPT at `backend` with a sign-in that expires in
+/// `expires_in` milliseconds, holding `STORED` as its listing. Its owner
+/// activates providers when `activate`, as a running service's does.
 fn signed_in_profile(
     name: &str,
     backend: &str,
+    expires_in: i64,
+    activate: bool,
 ) -> Result<(Profile, Arc<ConnectionSetup>, Connection), Box<dyn std::error::Error>> {
     let profile = Profile(std::env::temp_dir().join(format!(
         "grapt-chatgpt-discovery-{name}-{}",
@@ -108,7 +115,7 @@ fn signed_in_profile(
     let tokens = chatgpt::Tokens {
         access: "fixture-access".into(),
         refresh: "fixture-refresh".into(),
-        expires_at: Timestamp::from_millis(now.as_millis() + 24 * 60 * 60 * 1000),
+        expires_at: Timestamp::from_millis(now.as_millis() + expires_in),
         account: "account-a".into(),
     };
     store.install_oauth_with(
@@ -128,8 +135,12 @@ fn signed_in_profile(
         active_attempts: std::num::NonZeroUsize::new(1).ok_or("zero limit")?,
         child_attempts: std::num::NonZeroUsize::new(1).ok_or("zero limit")?,
     };
-    let (owner, _driver) =
-        ConnectionSetup::administration(&profile.0, crate::dogfood::event_hub()?, limits, false);
+    let hub = crate::dogfood::event_hub()?;
+    let (owner, _driver) = if activate {
+        ConnectionSetup::pending(&profile.0, hub, limits, false)
+    } else {
+        ConnectionSetup::administration(&profile.0, hub, limits, false)
+    };
     Ok((profile, owner, connection))
 }
 
@@ -152,7 +163,7 @@ fn other_files(
 #[tokio::test]
 async fn a_listing_from_an_older_client_version_is_refetched_once() -> TestResult {
     let (base, mut heads) = backend(vec![reply("200 OK", LIVE)]).await?;
-    let (profile, owner, connection) = signed_in_profile("refetch", &base)?;
+    let (profile, owner, connection) = signed_in_profile("refetch", &base, DAY, false)?;
     let before = other_files(&profile.0, &connection)?;
     let client = chatgpt::loopback_client(&base)?;
     assert_eq!(
@@ -188,7 +199,7 @@ async fn a_listing_from_an_older_client_version_is_refetched_once() -> TestResul
 #[tokio::test]
 async fn a_failed_refetch_keeps_the_cached_listing() -> TestResult {
     let (base, _heads) = backend(vec![reply("503 Service Unavailable", "{}")]).await?;
-    let (profile, owner, connection) = signed_in_profile("failure", &base)?;
+    let (profile, owner, connection) = signed_in_profile("failure", &base, DAY, false)?;
     let listing = profile.0.join(&connection.discovery_file);
     let cached = std::fs::read(&listing)?;
     let client = chatgpt::loopback_client(&base)?;
@@ -201,10 +212,95 @@ async fn a_failed_refetch_keeps_the_cached_listing() -> TestResult {
 #[tokio::test]
 async fn test_builds_never_start_a_refresh_on_their_own() -> TestResult {
     let (base, mut heads) = backend(vec![reply("200 OK", LIVE)]).await?;
-    let (_profile, owner, _connection) = signed_in_profile("unasked", &base)?;
+    let (_profile, owner, _connection) = signed_in_profile("unasked", &base, DAY, false)?;
     assert!(owner
         .start_chatgpt_discovery_refresh(&tokio::runtime::Handle::current())
         .is_none());
     assert!(heads.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_expired_sign_in_keeps_the_cache_and_asks_nothing() -> TestResult {
+    let (base, mut heads) = backend(vec![reply("200 OK", LIVE)]).await?;
+    let (profile, owner, connection) = signed_in_profile("expired", &base, -DAY, false)?;
+    let listing = profile.0.join(&connection.discovery_file);
+    let cached = std::fs::read(&listing)?;
+    let refused = owner
+        .refresh_chatgpt_discovery(&chatgpt::loopback_client(&base)?)
+        .await;
+    assert!(refused.len() == 1 && refused[0].contains("expired"));
+    assert_eq!(std::fs::read(&listing)?, cached);
+    assert!(heads.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_listing_without_the_selected_model_keeps_the_cache() -> TestResult {
+    let dropped = r#"{"models":[{"slug":"gpt-6.2-sol","visibility":"list"}]}"#;
+    let (base, _heads) = backend(vec![reply("200 OK", dropped)]).await?;
+    let (profile, owner, connection) = signed_in_profile("dropped", &base, DAY, false)?;
+    let listing = profile.0.join(&connection.discovery_file);
+    let cached = std::fs::read(&listing)?;
+    let refused = owner
+        .refresh_chatgpt_discovery(&chatgpt::loopback_client(&base)?)
+        .await;
+    assert!(refused.len() == 1 && refused[0].contains("gpt-5.6"));
+    assert_eq!(std::fs::read(&listing)?, cached);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_listing_fetched_for_a_replaced_connection_is_not_written() -> TestResult {
+    let (base, _heads) = backend(Vec::new()).await?;
+    let (profile, _owner, connection) = signed_in_profile("replaced", &base, DAY, false)?;
+    let listing = profile.0.join(&connection.discovery_file);
+    let cached = std::fs::read(&listing)?;
+    let mut slot = connection.clone();
+    slot.discovery_file = "connect-fixture-b.json".into();
+    let mut version = connection.clone();
+    version.credential_version = CredentialVersion::new("oauth-reconnected").ok_or("version")?;
+    let mut account = connection.clone();
+    account.account = AccountId::new("account-b").ok_or("account")?;
+    let mut removed = connection.clone();
+    removed.id = ProviderId::new("removed").ok_or("provider")?;
+    for fetched in [slot, version, account, removed] {
+        let mut store = Store::open(&profile.0)?;
+        assert!(store
+            .refresh_oauth_listing(&fetched, LIVE.as_bytes())
+            .is_err());
+    }
+    assert_eq!(std::fs::read(&listing)?, cached);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_selection_waits_for_the_refresh_and_admits_its_model_without_restarting() -> TestResult {
+    let (base, _heads) = backend(vec![reply("200 OK", LIVE)]).await?;
+    let (_profile, owner, _connection) = signed_in_profile("live", &base, DAY, true)?;
+    let records = Store::read_snapshot(&owner.root)?.ok_or("connections absent")?;
+    let crate::dogfood::connection_setup::install::Prepared::First(application, _driver) =
+        owner.prepare_generation(&records)?
+    else {
+        return Err("the first generation did not open an application".into());
+    };
+    *owner.application.lock().map_err(|_| "application slot")? = Some(Arc::clone(&application));
+    let selected = json!({"providerID":"chatgpt","id":"gpt-6.2-sol"});
+    assert!(crate::dogfood::selection::resolve_model(&application, &selected).is_err());
+    // A selection made while the refresh is announced waits for its models.
+    let announced = application.providers.begin_refresh();
+    let waiting = {
+        let (application, selected) = (Arc::clone(&application), selected.clone());
+        tokio::spawn(async move {
+            crate::dogfood::selection::resolve_model_settled(&application, &selected).await
+        })
+    };
+    let refused = owner
+        .refresh_chatgpt_discovery(&chatgpt::loopback_client(&base)?)
+        .await;
+    assert_eq!(refused, Vec::<String>::new());
+    drop(announced);
+    waiting.await??;
+    crate::dogfood::selection::resolve_model(&application, &selected)?;
     Ok(())
 }

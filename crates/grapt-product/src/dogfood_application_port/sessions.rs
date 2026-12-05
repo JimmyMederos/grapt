@@ -54,11 +54,18 @@ pub(super) fn session_model_select(
     session_id: WireId<SessionId>,
     request: SessionModelSelectDto,
 ) -> ApplicationFuture<NoContent, SessionLookupApplicationError> {
-    off_worker(
-        application,
-        move |application| selection::model(application, session_id.into_inner(), request),
-        route_failed,
-    )
+    let application = application.clone();
+    Box::pin(async move {
+        if let Ok(model) = serde_json::to_value(request.model().get()) {
+            selection::await_composed(&application, &model).await;
+        }
+        off_worker(
+            &application,
+            move |application| selection::model(application, session_id.into_inner(), request),
+            route_failed,
+        )
+        .await
+    })
 }
 
 pub(super) fn session_preset_get(

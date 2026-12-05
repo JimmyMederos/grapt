@@ -1,9 +1,9 @@
 //! Keep each ChatGPT connection's model listing current. The backend filters
 //! its listing by the client version a request reports, so a listing fetched
 //! by an older build, or more than a day ago, is fetched again in the
-//! background after start. Startup never waits on it, a failed fetch keeps the
-//! cached listing, and the sign-in is only read: renewal stays with the start
-//! and request paths.
+//! background after start. Startup never waits on it, but a model selection
+//! that misses meanwhile waits for it; a failed fetch keeps the cached listing,
+//! and the sign-in is only read: renewal stays with the start and request paths.
 use super::*;
 use grapt_connections::store::{AuthMethod, Connection, CredentialFormat, Family};
 use grapt_login::chatgpt;
@@ -100,8 +100,14 @@ impl ConnectionSetup {
         if !self.activate || !fetches_on_start() {
             return None;
         }
+        // Announced before the task exists, so a selection made right after
+        // start waits for the models this refresh may add.
+        let announced = self
+            .application()
+            .map(|application| application.providers.begin_refresh());
         let owner = Arc::clone(self);
         Some(runtime.spawn(async move {
+            let _announced = announced;
             let client = match chatgpt::production_client() {
                 Ok(client) => client,
                 Err(error) => {
@@ -204,15 +210,11 @@ impl ConnectionSetup {
             .acquire_owned()
             .await
             .map_err(|_| "connection owner stopped")?;
-        let (root, id, file) = (
-            self.root.clone(),
-            connection.id.clone(),
-            connection.discovery_file.clone(),
-        );
+        let (root, fetched) = (self.root.clone(), connection.clone());
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             Store::open(&root)
-                .and_then(|mut store| store.refresh_oauth_listing(&id, &file, &bytes))
+                .and_then(|mut store| store.refresh_oauth_listing(&fetched, &bytes))
                 .map_err(|error| error.to_string())
         })
         .await
