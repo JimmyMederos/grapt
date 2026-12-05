@@ -48,6 +48,12 @@ pub trait TerminalHost: Sync {
     /// Run the interface in this process with `arguments` over a service that
     /// is already running, to its exit status, or `None` to start the
     /// terminal process instead.
+    /// The binary that serves the product verbs in place of `grapt-server`
+    /// beside this executable, when the host is one.
+    fn product_binary(&self) -> Option<PathBuf> {
+        None
+    }
+
     fn attached(&self, _arguments: Vec<OsString>) -> Option<Pending<'_, Result<u8, HostFailure>>> {
         None
     }
