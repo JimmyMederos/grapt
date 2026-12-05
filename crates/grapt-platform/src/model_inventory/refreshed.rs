@@ -7,9 +7,10 @@
 use super::*;
 use grapt_connections::catalog::refresh::{Cached, CACHE_FILE};
 
-/// The profile's catalog with the cache's usable records added.
+/// The cache's usable records that the profile's catalog lacks.
 struct Refreshed {
-    catalog: Value,
+    /// Absent records a model list can use, by catalog provider.
+    added: BTreeMap<String, serde_json::Map<String, Value>>,
     /// Absent records a model list could not use, left out.
     refused: usize,
 }
@@ -20,7 +21,7 @@ impl ModelInventory {
     /// catalog provider is left as it is, so its listing reads exactly what
     /// first-run validation reads.
     pub(super) fn merge_refreshed(root: &Path, public: &mut Value, accounts: &[InventoryAccount]) {
-        let Ok(Some(refreshed)) = Self::refreshed(root, public) else {
+        let Ok(Some(mut refreshed)) = Self::refreshed(root, public) else {
             return;
         };
         let codex: BTreeSet<&ProviderId> = accounts
@@ -33,9 +34,16 @@ impl ModelInventory {
             if codex.contains(&account.catalog_provider) {
                 continue;
             }
-            if let Some(models) = refreshed.catalog[provider].get("models") {
-                public[provider]["models"] = models.clone();
-            }
+            let (Some(added), Some(models)) = (
+                refreshed.added.remove(provider),
+                public
+                    .get_mut(provider)
+                    .and_then(|row| row.get_mut("models"))
+                    .and_then(Value::as_object_mut),
+            ) else {
+                continue;
+            };
+            models.extend(added);
         }
     }
 
@@ -57,58 +65,67 @@ impl ModelInventory {
         }
     }
 
-    /// `public` with every usable absent record the cache holds for the
-    /// providers it describes. The bound counts all of them and the bundled
-    /// supplement, so it never depends on which providers are connected.
+    /// Every usable record the cache holds that `public` lacks, for the
+    /// providers it describes. Only those records are parsed. The bound counts
+    /// all of them and the bundled supplement, so it never depends on which
+    /// providers are connected.
     fn refreshed(root: &Path, public: &Value) -> Result<Option<Refreshed>, String> {
         let Some(cached) = Cached::read(root)? else {
             return Ok(None);
         };
-        let mut catalog = public.clone();
+        let mut added = BTreeMap::new();
         let mut refused = 0_usize;
-        for (provider, row) in catalog.as_object_mut().into_iter().flatten() {
-            let (Some(id), Some(models), Some(existing)) = (
-                ProviderId::new(provider),
-                cached.models(provider),
-                row["models"].as_object_mut(),
-            ) else {
+        let mut described = 0_usize;
+        for (provider, row) in public.as_object().into_iter().flatten() {
+            let Some(existing) = row["models"].as_object() else {
                 continue;
             };
-            for (model, record) in models {
+            described += existing.len();
+            let (Some(id), Some(models)) = (ProviderId::new(provider), cached.models(provider))
+            else {
+                continue;
+            };
+            let mut usable = serde_json::Map::new();
+            for (model, raw) in models {
                 if existing.contains_key(model) {
                     continue;
                 }
-                if Self::admits(&id, model, record) {
-                    existing.insert(model.clone(), record.clone());
-                } else {
-                    refused += 1;
+                match serde_json::from_str(raw.get())
+                    .ok()
+                    .and_then(|record| Self::admits(&id, model, record))
+                {
+                    Some(record) => {
+                        usable.insert(model.clone(), record);
+                    }
+                    None => refused += 1,
                 }
             }
+            described += usable.len();
+            if !usable.is_empty() {
+                added.insert(provider.clone(), usable);
+            }
         }
-        let mut counted = catalog.clone();
-        grapt_connections::catalog::merge_supplement(&mut counted)?;
-        let described: usize = counted.as_object().map_or(0, |providers| {
-            providers
-                .values()
-                .filter_map(|row| row["models"].as_object())
-                .map(serde_json::Map::len)
-                .sum()
-        });
+        described += grapt_connections::catalog::supplement_absent_from(public, |provider, id| {
+            added
+                .get(provider)
+                .is_some_and(|models: &serde_json::Map<String, Value>| models.contains_key(id))
+        })?;
         if described > MAX_MODELS {
             return Err(format!(
                 "with it the catalog would describe {described} models, \
                  more than the {MAX_MODELS} a model list holds"
             ));
         }
-        Ok(Some(Refreshed { catalog, refused }))
+        Ok(Some(Refreshed { added, refused }))
     }
 
-    /// Whether a listing naming `id` could use `record` as its metadata.
-    fn admits(provider: &ProviderId, id: &str, record: &Value) -> bool {
+    /// `record` back if a listing naming `id` could use it as its metadata.
+    fn admits(provider: &ProviderId, id: &str, record: Value) -> Option<Value> {
         let mut models = serde_json::Map::new();
-        models.insert(id.to_owned(), record.clone());
+        models.insert(id.to_owned(), record);
         let listing = serde_json::json!({ "data": [{ "id": id }] });
-        Self::admit_listing(provider, &models, &listing, &mut Vec::new()).is_ok()
+        Self::admit_listing(provider, &models, &listing, &mut Vec::new()).ok()?;
+        models.remove(id)
     }
 }
 

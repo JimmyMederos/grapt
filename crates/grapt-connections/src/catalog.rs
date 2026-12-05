@@ -9,7 +9,7 @@ pub mod refresh;
 mod supplement;
 pub use compatible::{replays_reasoning_content, self_hosted};
 pub use grapt_connections_catalog::{endpoint_provider, EndpointProvider};
-pub use supplement::merge_into as merge_supplement;
+pub use supplement::{absent_from as supplement_absent_from, merge_into as merge_supplement};
 
 use crate::store::Family;
 use serde_json::Value;
