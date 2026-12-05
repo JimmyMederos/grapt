@@ -1,4 +1,4 @@
-"""Capture product, CLI and migration build provenance from a governed carrier run.
+"""Capture the shipped grapt and migration build provenance from a governed carrier run.
 
 Require matching commits and clean trees on both sides of the build interval,
 then hash its outputs for assemble_candidate.py. This command never builds
@@ -11,12 +11,10 @@ from pathlib import Path
 
 from receipts import ProvenanceError, digest, load_receipt, required_commit, required_text
 
-PRODUCT = "grapt-server.exe"
 CLI = "grapt.exe"
 MIGRATE = "grapt-migrate.exe"
 
 BINARIES = {
-    PRODUCT: ("grapt-product", "grapt-server"),
     CLI: ("grapt-app", "grapt"),
     MIGRATE: ("grapt-release", "grapt-migrate"),
 }

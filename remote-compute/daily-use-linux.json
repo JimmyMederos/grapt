@@ -1214,7 +1214,6 @@
       "resource_class": "daily-use-windows-build",
       "timeout_ms": 10800000,
       "artifacts": [
-        "daily-use-product",
         "daily-use-cli",
         "daily-use-migrate",
         "daily-use-build-evidence"
@@ -2025,15 +2024,9 @@
     ]
   },
   "evidence": {
-    "max_total_bytes": 402653184,
+    "max_total_bytes": 303038464,
     "max_log_bytes": 67108864,
     "artifacts": [
-      {
-        "id": "daily-use-product",
-        "path": "artifacts/grapt-server.exe",
-        "required": true,
-        "max_bytes": 100663296
-      },
       {
         "id": "daily-use-cli",
         "path": "artifacts/grapt.exe",

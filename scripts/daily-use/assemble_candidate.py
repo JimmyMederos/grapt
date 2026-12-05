@@ -58,7 +58,7 @@ from receipts import (
 )
 
 HOST = "grapt-desktop.exe"
-PRODUCT = "grapt-server.exe"
+# The one shipped executable: command line, interface and product service.
 CLI = "grapt.exe"
 # The migration binary the operator plan's rehearse, status, handoff,
 # disposition and restore commands run (R6-CUTOVER-SOAK-01 r13). A package
@@ -70,7 +70,6 @@ MIGRATE = "grapt-migrate.exe"
 #: not merely copied into the manifest, so an entry describing some other
 #: build's binary under this name is refused rather than packaged.
 EXPECTED = {
-    PRODUCT: ("grapt-product", "grapt-server"),
     CLI: ("grapt-app", "grapt"),
     MIGRATE: ("grapt-release", "grapt-migrate"),
 }
@@ -191,7 +190,7 @@ def build_provenance(
     target: str,
     copies: dict[str, tuple[Path, tuple[str, int]]],
 ) -> dict[str, dict]:
-    """Bind the packaged product and CLI bytes to the build that made them."""
+    """Bind the packaged grapt and migration bytes to the build that made them."""
     receipt = load_receipt(receipt_path)
     attested_commit = required_commit(receipt, receipt_path, "source_commit")
     # THE BINARY'S SOURCE AND THE PACKAGING FIXTURE'S SOURCE ARE TWO FACTS.
@@ -327,7 +326,7 @@ def assemble(args: argparse.Namespace) -> None:
     # caught it. Reading the returned artifacts removes the disagreement at its
     # source.
     built_dir = Path(args.built).resolve()
-    sources = {name: built_dir / name for name in (PRODUCT, CLI, MIGRATE)}
+    sources = {name: built_dir / name for name in (CLI, MIGRATE)}
     for built in sources.values():
         if not built.is_file():
             raise ValueError(
@@ -370,8 +369,8 @@ def assemble(args: argparse.Namespace) -> None:
         # reads this file; a reader of a prepared installation should learn
         # from the artifact it actually consults that nothing here is accepted.
         "status": STATUS,
-        # The commit the PRODUCT BINARIES were built from.
-        "candidate_commit": binaries[PRODUCT]["source_commit"],
+        # The commit the shipped binaries were built from.
+        "candidate_commit": binaries[CLI]["source_commit"],
         # The commit this package was ASSEMBLED at, which may carry later
         # fixture edits from the allowlist that no binary depends on. Carries
         # the working tree's dirt: a checkout with uncommitted fixture changes
@@ -389,7 +388,7 @@ def assemble(args: argparse.Namespace) -> None:
                 "schema": "grapt.daily-use.candidate-package.v1",
                 "status": STATUS,
                 "campaign": "DAILY-USE-BACKEND-01 r2",
-                "candidate_commit": binaries[PRODUCT]["source_commit"],
+                "candidate_commit": binaries[CLI]["source_commit"],
                 "assembly_provenance": assembly_provenance(rust, head),
                 "accepted_base": base,
                 "authority": (
@@ -421,7 +420,7 @@ def assemble(args: argparse.Namespace) -> None:
         json.dumps(
             {
                 "output": str(output),
-                "candidate_commit": binaries[PRODUCT]["source_commit"],
+                "candidate_commit": binaries[CLI]["source_commit"],
                 "assembled_at": head,
                 "status": STATUS,
             },

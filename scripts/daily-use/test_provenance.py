@@ -223,15 +223,15 @@ class BuildProvenance(unittest.TestCase):
     def setUp(self) -> None:
         self._temp = TemporaryDirectory()
         self.root = Path(self._temp.name)
-        self.product = self.root / "grapt-server.exe"
-        self.product.write_bytes(b"product bytes")
-        self.copies = {"grapt-server.exe": (self.product, digest(self.product))}
+        self.binary = self.root / "grapt.exe"
+        self.binary.write_bytes(b"grapt bytes")
+        self.copies = {"grapt.exe": (self.binary, digest(self.binary))}
 
     def tearDown(self) -> None:
         self._temp.cleanup()
 
     def good(self) -> dict:
-        sha, size = self.copies["grapt-server.exe"][1]
+        sha, size = self.copies["grapt.exe"][1]
         return {
             "schema": "secode.daily-use.candidate-build.v1",
             "source_commit": self.HEAD,
@@ -239,14 +239,14 @@ class BuildProvenance(unittest.TestCase):
             "profile": self.PROFILE,
             "target": self.TARGET,
             "commands": [
-                {"argv": ["cargo", "build"], "cwd": ".", "produces": "grapt-server.exe"}
+                {"argv": ["cargo", "build"], "cwd": ".", "produces": "grapt.exe"}
             ],
             "outputs": {
-                "grapt-server.exe": {
+                "grapt.exe": {
                     "sha256": sha,
                     "bytes": size,
-                    "package": "grapt-product",
-                    "bin": "grapt-server",
+                    "package": "grapt-app",
+                    "bin": "grapt",
                 }
             },
         }
@@ -262,9 +262,9 @@ class BuildProvenance(unittest.TestCase):
 
     def test_a_matching_build_receipt_is_accepted(self):
         described = self.check(self.good())
-        entry = described["grapt-server.exe"]
+        entry = described["grapt.exe"]
         self.assertEqual(entry["source_commit"], self.HEAD)
-        self.assertEqual(entry["package"], "grapt-product")
+        self.assertEqual(entry["package"], "grapt-app")
         self.assertEqual(entry["build_commands"][0]["argv"], ["cargo", "build"])
 
     def test_a_receipt_for_another_commit_is_refused(self):
@@ -304,7 +304,7 @@ class BuildProvenance(unittest.TestCase):
 
     def test_a_receipt_describing_other_output_bytes_is_refused(self):
         payload = self.good()
-        payload["outputs"]["grapt-server.exe"]["sha256"] = OTHER_SHA
+        payload["outputs"]["grapt.exe"]["sha256"] = OTHER_SHA
         with self.assertRaises(ProvenanceError) as caught:
             self.check(payload)
         self.assertIn("says sha256", str(caught.exception))
@@ -331,13 +331,13 @@ class BuildProvenance(unittest.TestCase):
         the check would have been not merely weak but always-false.
         """
         payload = self.good()
-        payload["commands"][0]["produces"] = ["grapt-server.exe", "grapt.exe"]
+        payload["commands"][0]["produces"] = ["grapt.exe", "grapt-migrate.exe"]
         described = self.check(payload)
-        self.assertEqual(described["grapt-server.exe"]["source_commit"], self.HEAD)
+        self.assertEqual(described["grapt.exe"]["source_commit"], self.HEAD)
 
     def test_a_list_that_omits_this_binary_is_still_refused(self):
         payload = self.good()
-        payload["commands"][0]["produces"] = ["grapt.exe"]
+        payload["commands"][0]["produces"] = ["grapt-migrate.exe"]
         with self.assertRaises(ProvenanceError) as caught:
             self.check(payload)
         self.assertIn("no command producing", str(caught.exception))
@@ -352,7 +352,7 @@ class BuildProvenance(unittest.TestCase):
     def test_a_binary_no_recorded_command_claims_to_produce_is_refused(self):
         """A receipt may record commands and still not account for this file."""
         payload = self.good()
-        payload["commands"][0]["produces"] = "grapt.exe"
+        payload["commands"][0]["produces"] = "grapt-migrate.exe"
         with self.assertRaises(ProvenanceError) as caught:
             self.check(payload)
         self.assertIn("no command producing", str(caught.exception))
@@ -396,13 +396,13 @@ class AssemblyCheckout(unittest.TestCase):
             "tree_dirty": False,
             "profile": "release",
             "target": "x86_64-pc-windows-msvc",
-            "commands": [{"argv": ["cargo"], "cwd": ".", "produces": "grapt-server.exe"}],
+            "commands": [{"argv": ["cargo"], "cwd": ".", "produces": "grapt.exe"}],
             "outputs": {
-                "grapt-server.exe": {
-                    "sha256": copies["grapt-server.exe"][1][0],
-                    "bytes": copies["grapt-server.exe"][1][1],
-                    "package": "grapt-product",
-                    "bin": "grapt-server",
+                "grapt.exe": {
+                    "sha256": copies["grapt.exe"][1][0],
+                    "bytes": copies["grapt.exe"][1][1],
+                    "package": "grapt-app",
+                    "bin": "grapt",
                 }
             },
         }
@@ -412,9 +412,9 @@ class AssemblyCheckout(unittest.TestCase):
     def test_a_fixture_only_later_checkout_is_accepted(self):
         with TemporaryDirectory() as temp:
             root, run, built, artifacts = self.repo(temp)
-            binary = artifacts / "grapt-server.exe"
+            binary = artifacts / "grapt.exe"
             binary.write_bytes(b"product")
-            copies = {"grapt-server.exe": (binary, digest(binary))}
+            copies = {"grapt.exe": (binary, digest(binary))}
             (root / "scripts").mkdir()
             (root / "scripts" / "daily-use").mkdir()
             (root / "scripts" / "daily-use" / "s.json").write_text("{}", encoding="utf-8")
@@ -424,15 +424,15 @@ class AssemblyCheckout(unittest.TestCase):
                 ("git", "rev-parse", "HEAD"), cwd=root, text=True
             ).strip()
             described = self.provenance(root, built, head, copies)
-            self.assertEqual(described["grapt-server.exe"]["source_commit"], built)
+            self.assertEqual(described["grapt.exe"]["source_commit"], built)
 
     def test_a_later_checkout_touching_a_build_input_is_refused(self):
         """`rust-toolchain.toml` is the case an exclusion list would miss."""
         with TemporaryDirectory() as temp:
             root, run, built, artifacts = self.repo(temp)
-            binary = artifacts / "grapt-server.exe"
+            binary = artifacts / "grapt.exe"
             binary.write_bytes(b"product")
-            copies = {"grapt-server.exe": (binary, digest(binary))}
+            copies = {"grapt.exe": (binary, digest(binary))}
             (root / "rust-toolchain.toml").write_text("[toolchain]\n", encoding="utf-8")
             run("git", "add", "-A")
             run("git", "commit", "-qm", "toolchain moved")
@@ -668,7 +668,6 @@ class TheOriginalDefect(unittest.TestCase):
 REPO = Path(__file__).resolve().parents[2]
 TARGET = "x86_64-pc-windows-msvc"
 EXES = {
-    "grapt-server.exe": b"release product bytes",
     "grapt.exe": b"release cli bytes",
     "grapt-migrate.exe": b"release migration bytes",
 }
