@@ -2,6 +2,7 @@
 pub mod aws;
 pub mod azure;
 pub mod chatgpt;
+mod https_client;
 pub mod key;
 mod loopback_callback;
 pub mod openrouter;

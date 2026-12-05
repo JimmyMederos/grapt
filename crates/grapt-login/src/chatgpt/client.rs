@@ -1,9 +1,4 @@
-//! The same bounded HTTPS policy used by the CLI sign-in adapter.
-use std::sync::Arc;
-use std::time::Duration;
-
-use rustls_platform_verifier::BuilderVerifierExt;
-
+//! The ChatGPT sign-in service's bounded HTTPS client.
 use super::{SignInClient, SignInError};
 
 pub fn production_client() -> Result<SignInClient, SignInError> {
@@ -11,25 +6,8 @@ pub fn production_client() -> Result<SignInClient, SignInError> {
 }
 
 pub(crate) fn bounded_client(https_only: bool) -> Result<SignInClient, SignInError> {
-    const WHAT: &str = "the ChatGPT sign-in service";
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let tls = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|_| SignInError::Request(WHAT))?
-        .with_platform_verifier()
-        .map_err(|_| SignInError::Request(WHAT))?
-        .with_no_client_auth();
-    SignInClient::builder()
-        .connect_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(30))
-        .pool_max_idle_per_host(0)
-        .pool_idle_timeout(None)
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .https_only(https_only)
-        .use_preconfigured_tls(tls)
-        .build()
-        .map_err(|_| SignInError::Request(WHAT))
+    crate::https_client::bounded(https_only)
+        .map_err(|_| SignInError::Request("the ChatGPT sign-in service"))
 }
 
 /// Explicit plaintext issuer fixture, unavailable in ordinary product builds.

@@ -28,26 +28,26 @@ async fn exchange(
     Ok((url, server))
 }
 
+const ALLOWANCE: Duration = Duration::from_secs(30);
+
 async fn flow(exchange: String) -> Result<BrowserKeySignIn, Box<dyn std::error::Error>> {
-    let client = crate::chatgpt::bounded_client(false)?;
-    let state = Secret::new([9; 32]);
-    Ok(BrowserKeySignIn::new(AUTHORIZATION, exchange, client, Secret::new([7; 32]), state).await?)
+    let client = crate::https_client::bounded(false).map_err(|_| "client unavailable")?;
+    let nonce = Secret::new([9; 32]);
+    Ok(BrowserKeySignIn::new(AUTHORIZATION, exchange, client, Secret::new([7; 32]), nonce).await?)
 }
 
-/// The callback's `host:port`, as the browser's redirect names it.
-fn callback_host(flow: &BrowserKeySignIn) -> String {
-    flow.callback
-        .redirect()
-        .trim_start_matches("http://")
-        .trim_end_matches("/callback")
-        .to_owned()
+/// The callback's `host:port` and path, as the browser's redirect names them.
+fn callback(flow: &BrowserKeySignIn) -> Result<(String, String), &'static str> {
+    let redirect = flow.callback.redirect();
+    let rest = redirect.strip_prefix("http://").ok_or("redirect scheme")?;
+    let (host, path) = rest.split_once('/').ok_or("redirect path")?;
+    Ok((host.to_owned(), format!("/{path}")))
 }
 
-/// The browser's redirect to the callback, with this `state` and a code.
-async fn redirect(host: &str, state: &str) -> std::io::Result<String> {
+/// The browser's redirect to `target` on the callback's host.
+async fn redirect(host: &str, target: &str) -> std::io::Result<String> {
     let mut socket = tokio::net::TcpStream::connect(host).await?;
-    let request =
-        format!("GET /callback?code=fixture-code&state={state} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    let request = format!("GET {target} HTTP/1.1\r\nHost: {host}\r\n\r\n");
     socket.write_all(request.as_bytes()).await?;
     let mut answer = String::new();
     socket.read_to_string(&mut answer).await?;
@@ -55,7 +55,8 @@ async fn redirect(host: &str, state: &str) -> std::io::Result<String> {
 }
 
 #[tokio::test]
-async fn authorization_binds_the_s256_challenge_state_and_loopback_callback() -> TestResult {
+async fn authorization_binds_the_s256_challenge_and_nonce_bearing_loopback_callback() -> TestResult
+{
     let flow = flow(EXCHANGE.into()).await?;
     let url = reqwest::Url::parse(flow.authorization_url().expose())?;
     let parameter = |name: &str| {
@@ -69,9 +70,9 @@ async fn authorization_binds_the_s256_challenge_state_and_loopback_callback() ->
         parameter("code_challenge")?,
         "3Ev4DHdHPRMPoN6GukAY_pi7IUAF5qWJHRK6kURvnoE"
     );
-    assert_eq!(parameter("state")?, flow.callback.state());
-    assert!(parameter("callback_url")?.starts_with("http://127.0.0.1:"));
-    assert!(!format!("{flow:?}").contains(flow.verifier.as_str()));
+    assert_eq!(parameter("callback_url")?, flow.callback.redirect());
+    assert!(parameter("callback_url")?.ends_with(&format!("/callback/{}", flow.callback.state())));
+    assert!(!format!("{flow:?}").contains(flow.exchange.verifier.as_str()));
     Ok(())
 }
 
@@ -82,15 +83,16 @@ async fn approved_callback_exchanges_its_code_for_a_vault_key() -> TestResult {
     )
     .await?;
     let flow = flow(url).await?;
-    let (host, state) = (callback_host(&flow), flow.callback.state().to_owned());
-    let verifier = flow.verifier.to_string();
+    let (host, path) = callback(&flow)?;
+    let verifier = flow.exchange.verifier.to_string();
     let browser = async {
-        assert!(redirect(&host, "forged").await?.starts_with("HTTP/1.1 400"));
-        redirect(&host, &state).await
+        let forged = redirect(&host, "/callback/forged?code=fixture-code").await?;
+        assert!(forged.starts_with("HTTP/1.1 400"));
+        redirect(&host, &format!("{path}?code=fixture-code")).await
     };
-    let (answer, secret) = tokio::join!(browser, flow.wait());
+    let (answer, approved) = tokio::join!(browser, flow.approved(ALLOWANCE));
     assert!(answer?.starts_with("HTTP/1.1 200"));
-    let secret = secret?;
+    let secret = approved?.exchange().await?;
     let CredentialView::ApiKey(key) = secret.expose() else {
         return Err("exchanged credential is not an API key".into());
     };
@@ -108,10 +110,24 @@ async fn a_refused_code_exchange_is_reported_and_stores_nothing() -> TestResult 
         exchange("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             .await?;
     let flow = flow(url).await?;
-    let (host, state) = (callback_host(&flow), flow.callback.state().to_owned());
-    let (answer, outcome) = tokio::join!(redirect(&host, &state), flow.wait());
+    let (host, path) = callback(&flow)?;
+    let target = format!("{path}?code=fixture-code");
+    let (answer, approved) = tokio::join!(redirect(&host, &target), flow.approved(ALLOWANCE));
     assert!(answer?.starts_with("HTTP/1.1 200"));
+    let outcome = approved?.exchange().await;
     assert!(matches!(outcome, Err(KeySignInError::Refused(403))));
+    assert!(!KeySignInError::Refused(403).may_have_issued_key());
     server.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_denial_on_the_nonce_path_ends_the_sign_in_at_once() -> TestResult {
+    let flow = flow(EXCHANGE.into()).await?;
+    let (host, path) = callback(&flow)?;
+    let target = format!("{path}?error=access_denied");
+    let (answer, approved) = tokio::join!(redirect(&host, &target), flow.approved(ALLOWANCE));
+    assert!(answer?.starts_with("HTTP/1.1 400"));
+    assert!(matches!(approved, Err(KeySignInError::Declined)));
     Ok(())
 }

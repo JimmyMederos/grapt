@@ -9,6 +9,9 @@ use grapt_connections::store::Family;
 use grapt_login::key::VerifiedKey;
 use grapt_types::cloudflare::CloudflareGatewayScope;
 
+/// How long a key a browser sign-in obtained waits for other connection changes.
+const OBTAINED_KEY_PERMIT_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
 pub(super) enum KeyRequest {
     Entered(Box<IntegrationKeyConnectRequestDto>),
     Environment(IntegrationEnvironmentConnectRequestDto),
@@ -466,8 +469,11 @@ impl ConnectionSetup {
             super::super::locations::resolve_default(&owner.root.to_string_lossy(), &query)
                 .await
                 .map_err(invalid)?;
+            let permit = Arc::clone(&owner.operations)
+                .try_acquire_owned()
+                .map_err(|_| invalid("connections are being changed; retry shortly"))?;
             let verified = owner
-                .verify_inputs(provider, id.as_str(), inputs, target)
+                .verify_inputs(provider, id.as_str(), inputs, target, permit)
                 .await?;
             owner.install_verified(verified).await?;
             Ok(NoContent)
@@ -475,7 +481,9 @@ impl ConnectionSetup {
     }
 
     /// Check a key a browser sign-in obtained exactly as an entered key is
-    /// checked. Nothing is installed until [`Self::install_verified`].
+    /// checked. Nothing is installed until [`Self::install_verified`]. The key
+    /// already exists, so this waits a bounded time for other connection
+    /// changes rather than refusing at once.
     pub(super) async fn verify_obtained_key(
         &self,
         id: &str,
@@ -499,10 +507,18 @@ impl ConnectionSetup {
                 watsonx: None,
             },
         };
-        self.verify_inputs(provider, id, inputs, target).await
+        let permit = tokio::time::timeout(
+            OBTAINED_KEY_PERMIT_WAIT,
+            Arc::clone(&self.operations).acquire_owned(),
+        )
+        .await
+        .map_err(|_| invalid("other connection changes did not finish in time"))?
+        .map_err(|_| invalid("connection owner stopped"))?;
+        self.verify_inputs(provider, id, inputs, target, permit)
+            .await
     }
 
-    /// Verify interpreted key inputs, holding the connection change permit
+    /// Verify interpreted key inputs, holding the connection change `permit`
     /// until the verified connection is installed or dropped.
     async fn verify_inputs(
         &self,
@@ -510,6 +526,7 @@ impl ConnectionSetup {
         id: &str,
         inputs: KeyInputs,
         target: Option<DtoString>,
+        permit: tokio::sync::OwnedSemaphorePermit,
     ) -> Result<VerifiedConnection, InvalidRequestErrorDto> {
         let KeyInputs {
             label,
@@ -526,9 +543,6 @@ impl ConnectionSetup {
         if let Some(scope) = &credential.cloudflare {
             provider = provider.with_cloudflare(scope).map_err(invalid)?;
         }
-        let permit = Arc::clone(&self.operations)
-            .try_acquire_owned()
-            .map_err(|_| invalid("connections are being changed; retry shortly"))?;
         let root = self.root.clone();
         let (before, permit) = tokio::task::spawn_blocking(move || {
             let before = Store::read_snapshot(&root)?;
