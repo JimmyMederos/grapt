@@ -253,7 +253,7 @@ pub(super) fn product_binary(host: &Host) -> Result<PathBuf, Failure> {
         .ok_or_else(|| {
             (
                 ExitClass::Child,
-                "grapt-server must be installed beside grapt; install both from one release, or run grapt-app, which serves itself".into(),
+                "grapt-server must be installed beside this command line; the installed grapt serves itself".into(),
             )
         })
 }

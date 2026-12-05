@@ -198,7 +198,7 @@ server without `loopback-provider-testkit`, then stage the four executables:
 
 ```sh
 bash scripts/shared-cargo.sh build --locked \
-  -p grapt-product --bin grapt-server -p grapt-cli --bin grapt \
+  -p grapt-product --bin grapt-server -p grapt-app --bin grapt \
   -p grapt-tui --bin grapt-tui \
   -p grapt-tui-driver --bin grapt-tui-driver
 source scripts/build-cache.sh

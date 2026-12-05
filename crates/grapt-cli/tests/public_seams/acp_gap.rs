@@ -9,7 +9,7 @@ mod live_tool;
 fn binary() -> PathBuf {
     let path = std::env::var_os("GRAPT_ACP_GAP_BINARY")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_grapt")));
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_grapt-cli")));
     assert!(
         path.is_file(),
         "ACP witness binary is absent: {}",

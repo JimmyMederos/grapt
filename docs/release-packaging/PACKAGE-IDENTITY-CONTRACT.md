@@ -33,8 +33,8 @@ the precedent, not a new idea.
 Settled between the two campaigns and verified in the tree rather than
 accepted on report. Three candidate strings existed:
 
-    crate version   `0.1.0`   — grapt-cli, grapt-product, grapt-release and
-                                grapt-tui ALL carry it at the pinned base, so
+    crate version   `0.1.0`   — grapt-app, grapt-release and every crate
+                                they build ALL carry it at the pinned base, so
                                 it cannot distinguish two builds
     desktop version `1.18.8`  — packages/desktop/src-tauri/tauri.conf.json.
                                 A different artifact; using it here would be a
@@ -90,15 +90,16 @@ never substitutes a protocol version for it.
 Enumerated with `cargo metadata --no-deps`, NOT by grepping manifests for
 `[[bin]]` — that method misses every auto-bin.
 
-    grapt                 crates/grapt-cli       the CLI / ACP client
-    grapt-server           crates/grapt-product   the product / server
-    grapt-tui             crates/grapt-tui       the native terminal client
+    grapt                 crates/grapt-app       CLI, ACP client, terminal and server
     grapt-migrate         crates/grapt-release   REQUIRED — see below
+    grapt-cli             crates/grapt-cli       standalone CLI, development only
+    grapt-server           crates/grapt-product   standalone server, development only
+    grapt-tui             crates/grapt-tui       standalone terminal, development only
     cache-usage-benchmark  crates/grapt-product   BENCHMARK, not shipped
     grapt-tui-driver       crates/grapt-tui-driver PTY driver, not shipped
-    grapt-app              crates/grapt-app       one-process executable, not shipped yet
 
-`grapt-server` is the actual product server.
+`grapt` is the product server as well: it serves when started under an
+installed server alias or with a server verb.
 
 **`grapt-migrate` IS A REQUIRED DELIVERED ARTIFACT**, not an inventory row.
 The migration campaign asked for it and the reason holds: the situation a rollback operator
@@ -109,8 +110,7 @@ checkout is a developer convenience spelled like a recovery path. It is
 currently produced by NO artifact build (see below), which is this campaign's
 work.
 
-The migration campaign explicitly made no claim on `grapt-tui`; that one is
-required because the preceding campaign accepted it as the product's client.
+The native terminal client the preceding campaign accepted ships inside `grapt`.
 
 **Inventories across the rename.** The schema id stays
 `secode.release.package.v1`, so a verifier recognises exactly three complete
@@ -158,9 +158,10 @@ DO NOT RELY ON YET, because it is measured absent rather than assumed present:
 
 - a Linux artifact — every `remote-compute/*.json` profile carries
   `"evidence": {"artifacts": []}` and produces no binary;
-- `grapt-tui` or `grapt-migrate` in a package — the only artifact build
-  (`remote-compute/daily-use-windows-build.py`) ships `grapt-server.exe` and
-  `grapt.exe` only;
+- `grapt-migrate` in a daily-use candidate — that build
+  (`remote-compute/daily-use-windows-build.py`) produces `grapt.exe`,
+  `grapt-migrate.exe` and the development `grapt-server.exe` its assembly
+  still expects;
 - any installer bundle on any platform;
 - `packages/desktop/resources/tauri-product-pin.json` being current — it pins
   `source_commit 44a17ff6` / `sha256 704e246c…`, which is NOT the accepted base

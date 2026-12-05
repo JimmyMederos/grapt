@@ -25,7 +25,7 @@ def native_commands(packages, *, workspace=False, nightly=False, jobs=2):
     for enabled in ([features, []] if features else [[]]):
         result.append(['cargo', 'clippy', *common, *enabled, '--all-targets', '--', '-D', 'warnings'])
         if workspace or {'grapt-product', 'grapt-client'} & set(packages):
-            result.append(['cargo', 'build', '--locked', '-p', 'grapt-cli', '--bin', 'grapt',
+            result.append(['cargo', 'build', '--locked', '-p', 'grapt-cli', '--bin', 'grapt-cli',
                            '--target', TARGET, '-j', str(jobs), *test_features.arguments(['grapt-cli'])])
         result.append(['cargo', 'test', *common, *enabled, '--no-fail-fast', '--', '--test-threads=1',
                        *([] if nightly else slow_tests.arguments(None if workspace else packages))])

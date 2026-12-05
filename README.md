@@ -25,11 +25,11 @@ With [Rust](https://rustup.rs) installed, build the binaries from a checkout.
 The toolchain pinned in `rust-toolchain.toml` installs itself on first use.
 
 ```sh
-cargo build --locked --release -p grapt-cli -p grapt-product -p grapt-tui
+cargo build --locked --release -p grapt-app
 ```
 
-This writes `grapt`, `grapt-server` and `grapt-tui` to `target/release/`. Keep the
-three binaries in the same directory and put that directory on your `PATH`.
+This writes `grapt` to `target/release/`: the command line, terminal interface
+and service in one executable. Put that directory on your `PATH`.
 
 ## Connect a model
 

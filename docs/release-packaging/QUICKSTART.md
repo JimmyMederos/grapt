@@ -202,7 +202,7 @@ external directory.
 Bypass disables every permission check, including authority-file protection
 and configured rules. It is never the default. It is activated only by: the
 `--dangerously-bypass-permissions` flag (accepted by `grapt code`,
-`grapt run` and `grapt-tui`); `permission_preset=bypass` in the profile's
+`grapt run`); `permission_preset=bypass` in the profile's
 `service.conf`; or `permission_preset=bypass` in a user-classified
 configuration document: the in-use profile's own `grapt.json` or
 `grapt.jsonc` (which live in the repository when the repository's

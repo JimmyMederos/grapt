@@ -1,4 +1,5 @@
-//! Shipped-CLI journeys require a separately built sibling of the product.
+//! Standalone-CLI journeys require a separately built sibling of the product:
+//! grapt-cli's development binary, which starts the product as its own process.
 //! Panic before launching the CLI so normal fixture cleanup still runs.
 
 use std::path::{Path, PathBuf};
@@ -26,7 +27,7 @@ pub(crate) fn cli_binary() -> PathBuf {
 
 fn require_shipped_cli(product: &Path, diagnostic: &Once) -> PathBuf {
     let cli = product
-        .with_file_name("grapt")
+        .with_file_name("grapt-cli")
         .with_extension(std::env::consts::EXE_EXTENSION);
     let reason = match std::fs::metadata(&cli) {
         Ok(metadata) if metadata.is_file() => return cli,
@@ -70,7 +71,7 @@ mod tests {
                 .unwrap_or_else(|error| panic!("profile directory creation failed: {error}"));
             let product = directory.join("grapt-server");
             let cli = product
-                .with_file_name("grapt")
+                .with_file_name("grapt-cli")
                 .with_extension(std::env::consts::EXE_EXTENSION);
             // No binary, a directory at the binary path, then a regular file.
             for case in 0..3 {

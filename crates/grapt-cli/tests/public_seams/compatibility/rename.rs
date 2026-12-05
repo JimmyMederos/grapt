@@ -73,7 +73,7 @@ async fn binary_session_rename_only_writes_the_addressed_title_and_reports_refus
         ])
         .await?;
         write_discovery_fixture(&profile, pid, &endpoint, build)?;
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"));
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"));
         command
             .args(["session", "rename", "ses_a", "  My title  "])
             .env("XDG_CONFIG_HOME", root.path())

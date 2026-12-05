@@ -409,7 +409,7 @@ def build(output, windows, *, credentials=False, case_manifest=None, build_targe
         specs = [("grapt-login", "test", ["--lib"]), ("grapt-sandbox", "test", ["--lib"]),
                  ("grapt-product", "test", ["--lib", "--test", "dogfood_headless",
                                              "--features", "loopback-provider-testkit"]),
-                 ("grapt-cli", "build", ["--bin", "grapt", "--features", "loopback-testkit"])]
+                 ("grapt-cli", "build", ["--bin", "grapt-cli", "--features", "loopback-testkit"])]
     manifest = {"source": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                 "builds": [], "binaries": {}, "shipped": {}, "artifacts": {}, "product_binaries": {},
                 "target": os.environ.get("CARGO_BUILD_TARGET", "host"),
@@ -424,7 +424,7 @@ def build(output, windows, *, credentials=False, case_manifest=None, build_targe
         products = set(companions)
         if any("cli" in names for names in companions.values()):
             specs.insert(0, ("grapt-cli", "build", {
-                "id": "@shipped-cli", "package": "grapt-cli", "kind": "bin", "target": "grapt",
+                "id": "@shipped-cli", "package": "grapt-cli", "kind": "bin", "target": "grapt-cli",
                 "features": ["loopback-testkit"], "default_features": True}))
     else:
         products = set()
@@ -530,7 +530,7 @@ def build(output, windows, *, credentials=False, case_manifest=None, build_targe
             break
     if windows and not credentials:
         product = Path(manifest["shipped"].get("grapt-server", ""))
-        cli = Path(manifest["shipped"].get("grapt", ""))
+        cli = Path(manifest["shipped"].get("grapt-cli", ""))
         manifest["shipped_cli_ready"] = (product.is_file() and cli.is_file()
                                          and product.parent == cli.parent)
         write_json(output / "manifest.json", manifest)

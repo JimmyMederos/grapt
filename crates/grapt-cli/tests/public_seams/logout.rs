@@ -40,7 +40,7 @@ async fn binary_logout_requires_a_signed_in_name_in_text_and_json() -> TestResul
                 write_discovery_fixture(&profile, pid, &endpoint, "logout-test")?;
                 peer = Some(server);
             }
-            let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"));
+            let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"));
             command
                 .args(["logout", "missing-key", "--profile"])
                 .arg(&profile)

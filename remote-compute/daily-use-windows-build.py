@@ -48,7 +48,7 @@ TOOLCHAIN = "1.97.1"
 #: disposition and restore commands run (R6-CUTOVER-SOAK-01 r13).
 BINARIES = {
     "grapt-server.exe": ("grapt-product", "grapt-server"),
-    "grapt.exe": ("grapt-cli", "grapt"),
+    "grapt.exe": ("grapt-app", "grapt"),
     "grapt-migrate.exe": ("grapt-release", "grapt-migrate"),
 }
 #: Parallel jobs for the crossbuild: the allocation on the shared carrier, where

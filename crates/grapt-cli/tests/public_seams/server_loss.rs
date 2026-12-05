@@ -595,7 +595,7 @@ async fn cancellation_interrupts_the_session_while_stdout_is_back_pressured() ->
 async fn a_cancellation_blocked_by_stdout_still_ends_the_embedded_product() -> TestResult {
     // A long-lived stand-in for the embedded product: the CLI itself, waiting
     // on a stdin this witness keeps open. Spawned like the real embedded child.
-    let mut product = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+    let mut product = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
         .args([
             "run",
             "--remote",

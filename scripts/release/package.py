@@ -59,20 +59,25 @@ BUILD_SCHEMAS = {
 
 MANIFEST_SCHEMA = "secode.release.package.v1"
 
-#: The two compatibility aliases, alias -> target, before the target suffix.
+#: The three compatibility aliases, alias -> target, before the target suffix.
 #:
-#: StateEngine launches `secode` and `<install>/secode-server` by name. The  # grapt-rename: keep
-#: package therefore declares these two names as aliases of the grapt binaries,
+#: StateEngine launches `secode` and `<install>/secode-server` by name, and  # grapt-rename: keep
+#: scripts and services still start `grapt-server`. The package declares all
+#: three as aliases of `grapt`, which serves when started under a server name,
 #: and installation materializes each as a copy of its verified target inside
 #: the version's own `bin`. They are NOT entries in `binaries`: the signed
-#: inventory stays the five grapt binaries. The installer accepts exactly this
-#: map and nothing else, so adding a third alias here is a refused package.
-COMPAT_ALIASES = {"secode": "grapt", "secode-server": "grapt-server"}  # grapt-rename: keep
+#: inventory is `grapt` and `grapt-migrate`. The installer accepts exactly this
+#: map for that inventory and nothing else.
+COMPAT_ALIASES = {  # grapt-rename: keep
+    "grapt-server": "grapt",
+    "secode-server": "grapt",  # grapt-rename: keep
+    "secode": "grapt",  # grapt-rename: keep
+}
 # Installation materializes each alias as a hash-verified byte copy of its
-# target (not a link), so every installed version carries two extra binaries
-# until the aliases are removed.
+# target (not a link), so every installed version carries three extra copies
+# of grapt until the aliases are removed.
 COMPAT_ALIASES_REMOVAL = (
-    "temporary: removed once StateEngine launches grapt and grapt-server by name"
+    "temporary: removed once StateEngine and every script launch grapt by name"
 )
 PROJECT_LICENSES = ("LICENSE-MIT", "LICENSE-APACHE")
 

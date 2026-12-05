@@ -13,7 +13,7 @@ async fn non_unicode_arguments_are_sanitized_usage_errors_without_profile_effect
         vec!["update", "--from"],
         vec!["run", "--service", "private-profile", "--prompt"],
     ] {
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"));
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"));
         command
             .args(prefix)
             .arg(&invalid)
@@ -44,7 +44,7 @@ async fn non_unicode_arguments_are_sanitized_usage_errors_without_profile_effect
 #[tokio::test]
 async fn valid_unicode_arguments_still_reach_the_command_parser() -> TestResult {
     let root = Scratch::new("unicode-argv")?;
-    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
         .arg("unknown-é-文件")
         .env_clear()
         .env("HOME", root.path())

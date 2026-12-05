@@ -190,7 +190,7 @@ async fn binary_provision_selects_current_then_legacy_then_foreign_config() -> T
         ])
         .await?;
         write_discovery_fixture(root.path(), pid, &endpoint, "selector-test")?;
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"));
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"));
         command.args(["session", "provision", "--service"]).arg(root.path())
             .args(["--session", "ses_se123", "--agent", "build", "--model", "vendor/model", "--location", "/repo",
                 "--identity-entry", r#"{"scope":"project","project_id":"fixture","agent_id":"fixture-agent","mail_transport_protocol":"remote-seat-mail-transport/v2"}"#,

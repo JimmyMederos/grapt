@@ -149,9 +149,7 @@
       "resource_class": "full",
       "timeout_ms": 10800000,
       "artifacts": [
-        "release-linux-product",
         "release-linux-cli",
-        "release-linux-tui",
         "release-linux-migrate",
         "release-linux-build-receipt"
       ]
@@ -228,9 +226,7 @@
       "resource_class": "full",
       "timeout_ms": 14400000,
       "artifacts": [
-        "release-linux-product",
         "release-linux-cli",
-        "release-linux-tui",
         "release-linux-migrate",
         "release-linux-build-receipt",
         "release-linux-journey-receipt"
@@ -362,9 +358,7 @@
       "resource_class": "full",
       "timeout_ms": 10800000,
       "artifacts": [
-        "release-windows-product",
         "release-windows-cli",
-        "release-windows-tui",
         "release-windows-migrate",
         "release-windows-build-receipt"
       ]
@@ -404,20 +398,8 @@
     "max_log_bytes": 67108864,
     "artifacts": [
       {
-        "id": "release-linux-product",
-        "path": "artifacts/grapt-server",
-        "required": true,
-        "max_bytes": 100663296
-      },
-      {
         "id": "release-linux-cli",
         "path": "artifacts/grapt",
-        "required": true,
-        "max_bytes": 100663296
-      },
-      {
-        "id": "release-linux-tui",
-        "path": "artifacts/grapt-tui",
         "required": true,
         "max_bytes": 100663296
       },
@@ -452,20 +434,8 @@
         "max_bytes": 4194304
       },
       {
-        "id": "release-windows-product",
-        "path": "artifacts-windows/grapt-server.exe",
-        "required": true,
-        "max_bytes": 104857600
-      },
-      {
         "id": "release-windows-cli",
         "path": "artifacts-windows/grapt.exe",
-        "required": true,
-        "max_bytes": 104857600
-      },
-      {
-        "id": "release-windows-tui",
-        "path": "artifacts-windows/grapt-tui.exe",
         "required": true,
         "max_bytes": 104857600
       },

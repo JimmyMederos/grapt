@@ -118,7 +118,7 @@ fn login_chatgpt_switches_an_existing_profile_to_another_account_in_place() {
     chatgpt::save(&profile.0, &old).unwrap_or_else(|error| panic!("{error}"));
 
     let (base, seen) = fake_chatgpt();
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
         .args(["login", "chatgpt", "--profile"])
         .arg(&profile.0)
         .env("GRAPT_TESTKIT_CHATGPT_ISSUER", &base)

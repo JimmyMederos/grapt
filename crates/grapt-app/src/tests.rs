@@ -21,14 +21,14 @@ fn the_bundled_stateengine_gets_every_verb_and_flag() {
 #[test]
 fn the_server_is_named_by_its_executable_or_its_verb() {
     for verb in ["usage", "startup", "serve"] {
-        assert_eq!(route("grapt-app", verb), Entry::Server, "grapt-app {verb}");
+        assert_eq!(route("grapt", verb), Entry::Server, "grapt {verb}");
     }
     assert_eq!(route("grapt-server", "anything"), Entry::Server);
     assert_eq!(route("secode-server", "anything"), Entry::Server);
     assert_eq!(
-        route("grapt-app", "--external-host-capabilities"),
+        route("grapt", "--external-host-capabilities"),
         Entry::Helpers
     );
-    assert_eq!(route("grapt-app", "run"), Entry::Helpers);
-    assert_eq!(entry(OsStr::new("grapt-app"), None), Entry::Helpers);
+    assert_eq!(route("grapt", "run"), Entry::Helpers);
+    assert_eq!(entry(OsStr::new("grapt"), None), Entry::Helpers);
 }

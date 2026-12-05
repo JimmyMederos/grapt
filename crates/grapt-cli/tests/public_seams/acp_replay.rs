@@ -40,7 +40,7 @@ async fn journey(scenario: Scenario) -> TestResult {
     let scripts = replay_script(scenario, &cwd, &long, pid, build);
     let (endpoint, server) = spawn_server(scripts).await?;
     write_discovery_fixture(root.path(), pid, &endpoint, build)?;
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
         .args(["acp", "--service"])
         .arg(root.path())
         .stdin(Stdio::piped())

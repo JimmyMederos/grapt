@@ -60,7 +60,7 @@ def full_commands(packages, *, nightly=False, tui=False, cli=False):
         # loopback sign-in fixtures; a stale plain build left in the shared
         # target directory fails them with "sign-in URL is invalid". A
         # workspace without the CLI package (a fixture) plans no CLI build.
-        *([["cargo", "build", "--locked", "-p", "grapt-cli", "--bin", "grapt",
+        *([["cargo", "build", "--locked", "-p", "grapt-cli", "--bin", "grapt-cli",
             *test_features.arguments(["grapt-cli"])]] if cli else []),
         # The busy-seat journey drives the real TUI binary, which no workspace
         # test target builds; never inherit one left in the target directory.
@@ -77,7 +77,7 @@ def affected_commands(packages, *, libraries=None):
     # Product and TUI journeys launch the sibling CLI, which their package
     # selections do not build. Match the CLI's acceptance features so copied
     # binaries accept loopback sign-in fixtures. CLI selections already do so.
-    prerequisites = ([["cargo", "build", "--locked", "-p", "grapt-cli", "--bin", "grapt",
+    prerequisites = ([["cargo", "build", "--locked", "-p", "grapt-cli", "--bin", "grapt-cli",
                        *test_features.arguments(["grapt-cli"])]]
                      if {"grapt-product", "grapt-client"} & set(packages)
                      and "grapt-cli" not in packages else [])

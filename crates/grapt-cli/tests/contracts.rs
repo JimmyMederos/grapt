@@ -104,7 +104,7 @@ impl HelpSandbox {
     }
 
     async fn command(&self, args: &[&str]) -> Result<Output, Box<dyn std::error::Error>> {
-        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
             .args(args)
             .current_dir(&self.0)
             .env("HOME", self.0.join("home"))
