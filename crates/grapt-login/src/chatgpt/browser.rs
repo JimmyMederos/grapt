@@ -3,7 +3,7 @@
 // Modified by Grapt: explicit entropy, bounded owned callback listener,
 // exact loopback/Host/state binding, and destination-bound existing token client.
 use super::*;
-use crate::loopback_callback::{CallbackError, LoopbackCallback};
+use crate::loopback_callback::{Binding, CallbackError, LoopbackCallback};
 use grapt_types::Secret;
 use sha2::{Digest, Sha256};
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -61,7 +61,7 @@ impl BrowserSignIn {
     ) -> Result<Self, SignInError> {
         let state =
             Zeroizing::new(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(state.expose()));
-        let callback = LoopbackCallback::new(listener, "/auth/callback", state)
+        let callback = LoopbackCallback::new(listener, "/auth/callback", state, Binding::Query)
             .ok_or(SignInError::Malformed("browser callback"))?;
         let redirect = callback.redirect();
         let verifier = Zeroizing::new(

@@ -3,7 +3,7 @@
 // Modified by Grapt: reuse its bounded callback HTTP admission from
 // crates/grapt-mcp/src/client/oauth/callback.rs; retain the OpenAI attribution.
 //! One browser authorization's callback on an owned loopback listener. It
-//! admits only a bounded GET on its exact path and Host, carrying the state it
+//! admits only a bounded GET on its exact path and Host, carrying the nonce it
 //! was opened with; no received URL or provider text is echoed.
 use std::time::Duration;
 
@@ -27,36 +27,59 @@ pub(crate) enum CallbackError {
     TimedOut,
 }
 
+/// Where a callback carries the nonce that binds it to its authorization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Binding {
+    /// A `state` query parameter on the exact path.
+    Query,
+    /// The last path segment, `<path>/<nonce>`, for providers that return no
+    /// state when access is denied.
+    Path,
+}
+
 pub(crate) struct LoopbackCallback {
     listener: TcpListener,
     port: u16,
     path: &'static str,
-    state: Zeroizing<String>,
+    nonce: Zeroizing<String>,
+    binding: Binding,
 }
 
 impl LoopbackCallback {
     /// Serve `path` on `listener`, which must be bound to IPv4 loopback.
+    /// `nonce` must be URL-safe; `binding` says where callbacks carry it.
     pub(crate) fn new(
         listener: TcpListener,
         path: &'static str,
-        state: Zeroizing<String>,
+        nonce: Zeroizing<String>,
+        binding: Binding,
     ) -> Option<Self> {
         let address = listener.local_addr().ok()?;
         (address.ip().is_loopback() && address.is_ipv4()).then(|| Self {
             port: address.port(),
             listener,
             path,
-            state,
+            nonce,
+            binding,
         })
     }
 
     /// The redirect the authorization sends the browser to.
     pub(crate) fn redirect(&self) -> String {
-        format!("http://127.0.0.1:{}{}", self.port, self.path)
+        match self.binding {
+            Binding::Query => format!("http://127.0.0.1:{}{}", self.port, self.path),
+            Binding::Path => format!(
+                "http://127.0.0.1:{}{}/{}",
+                self.port,
+                self.path,
+                self.nonce.as_str()
+            ),
+        }
     }
 
+    /// The nonce a [`Binding::Query`] authorization sends as its `state`.
     pub(crate) fn state(&self) -> &str {
-        &self.state
+        &self.nonce
     }
 
     /// Wait up to `allowance` for the authorization's code.
@@ -108,7 +131,15 @@ impl LoopbackCallback {
         else {
             return Ok(None);
         };
-        if url.path() != self.path || url.fragment().is_some() {
+        let bound = match self.binding {
+            Binding::Query => url.path() == self.path,
+            Binding::Path => url
+                .path()
+                .strip_prefix(self.path)
+                .and_then(|rest| rest.strip_prefix('/'))
+                .is_some_and(|nonce| self.matches(nonce)),
+        };
+        if !bound || url.fragment().is_some() {
             return Ok(None);
         }
         let mut state = None;
@@ -128,16 +159,17 @@ impl LoopbackCallback {
                 return Ok(None);
             }
         }
-        let Some(state) = state else {
-            return Ok(None);
-        };
-        if state.as_bytes().ct_eq(self.state.as_bytes()).unwrap_u8() != 1 {
+        if self.binding == Binding::Query && !state.is_some_and(|state| self.matches(&state)) {
             return Ok(None);
         }
         if error.is_some() {
             return Err(CallbackError::Refused);
         }
         Ok(code.filter(|code| !code.is_empty()))
+    }
+
+    fn matches(&self, nonce: &str) -> bool {
+        nonce.as_bytes().ct_eq(self.nonce.as_bytes()).unwrap_u8() == 1
     }
 }
 
@@ -217,3 +249,6 @@ async fn respond(socket: &mut TcpStream, accepted: bool) {
     )
     .await;
 }
+
+#[cfg(test)]
+mod tests;

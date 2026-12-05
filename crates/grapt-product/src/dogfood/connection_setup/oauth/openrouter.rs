@@ -3,13 +3,17 @@
 use super::*;
 use grapt_login::openrouter::BrowserKeySignIn;
 
-/// Open the authorization's callback with fresh PKCE and state entropy.
+/// How much of an attempt's lifetime is kept back from waiting for approval,
+/// so an approval near the end still begins its exchange before expiry.
+const APPROVAL_MARGIN_MS: i64 = 60 * 1000;
+
+/// Open the authorization's callback with fresh PKCE and nonce entropy.
 pub(super) async fn start() -> Result<BrowserKeySignIn, InvalidRequestErrorDto> {
     let verifier = grapt_store::OsEntropy::draw_256()
         .map_err(|_| invalid("secure sign-in state is unavailable"))?;
-    let state = grapt_store::OsEntropy::draw_256()
+    let nonce = grapt_store::OsEntropy::draw_256()
         .map_err(|_| invalid("secure sign-in state is unavailable"))?;
-    BrowserKeySignIn::listen(verifier, state)
+    BrowserKeySignIn::listen(verifier, nonce)
         .await
         .map_err(invalid)
 }
@@ -22,42 +26,51 @@ impl ConnectionSetup {
         label: String,
         target: Option<DtoString>,
     ) {
-        let lifetime = std::time::Duration::from_millis(LIFETIME_MS as u64);
-        let secret = match tokio::time::timeout(lifetime, flow.wait()).await {
-            Ok(Ok(secret)) => secret,
-            Ok(Err(error)) => return attempt.fail(error.to_string()),
-            Err(_) => {
-                attempt.expire(grapt_store::SystemClock.now().as_millis());
-                return attempt.fail(grapt_login::openrouter::KeySignInError::TimedOut.to_string());
-            }
+        let allowance = std::time::Duration::from_millis((LIFETIME_MS - APPROVAL_MARGIN_MS) as u64);
+        let approved = match flow.approved(allowance).await {
+            Ok(approved) => approved,
+            Err(error) => return attempt.fail(error.to_string()),
         };
-        // The key is checked while the attempt can still be cancelled; only
-        // the install happens past the commit boundary.
-        let verified = match self
-            .verify_obtained_key("openrouter", secret, label, target)
-            .await
-        {
-            Ok(verified) => verified,
-            Err(refusal) => return attempt.fail(unused_key(&refusal)),
-        };
+        // Once the code is exchanged OpenRouter may hold a key for this
+        // sign-in, so the attempt can no longer be cancelled or expire, and
+        // every outcome past here names any key left behind. Before this,
+        // the unexchanged code is all there is.
         if !attempt.begin_commit(grapt_store::SystemClock.now().as_millis()) {
             return;
         }
-        match self.install_verified(verified).await {
+        let secret = match approved.exchange().await {
+            Ok(secret) => secret,
+            Err(error) if error.may_have_issued_key() => {
+                return attempt.fail(unused_key(&error.to_string(), "may have issued"))
+            }
+            Err(error) => return attempt.fail(error.to_string()),
+        };
+        let installed = match self
+            .verify_obtained_key("openrouter", secret, label, target)
+            .await
+        {
+            Ok(verified) => self.install_verified(verified).await,
+            Err(refusal) => Err(refusal),
+        };
+        match installed {
             Ok(()) => attempt.complete(),
-            Err(refusal) => attempt.fail(unused_key(&refusal)),
+            Err(refusal) => attempt.fail(unused_key(&message(&refusal), "issued")),
         }
     }
 }
 
-/// A refusal after OpenRouter issued the key, naming the key left behind.
-fn unused_key(refusal: &InvalidRequestErrorDto) -> String {
-    let reason = serde_json::to_value(refusal)
+/// A refusal's message as the person who started the sign-in reads it.
+fn message(refusal: &InvalidRequestErrorDto) -> String {
+    serde_json::to_value(refusal)
         .ok()
         .and_then(|value| value["message"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| "OpenRouter sign-in could not finish".into());
+        .unwrap_or_else(|| "OpenRouter sign-in could not finish".into())
+}
+
+/// A failure after the code exchange began, naming the key it may leave.
+fn unused_key(reason: &str, issued: &str) -> String {
     format!(
-        "{}. OpenRouter issued a key labelled Grapt that is not in use; \
+        "{}. OpenRouter {issued} a key labelled Grapt that is not in use; \
          delete it from your OpenRouter API keys, then sign in again",
         reason.trim_end_matches('.')
     )

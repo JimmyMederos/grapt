@@ -6,18 +6,16 @@ use std::time::Duration;
 
 use base64::Engine;
 use grapt_types::Secret;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use zeroize::Zeroizing;
 
-use crate::chatgpt::SignInClient;
-use crate::loopback_callback::{CallbackError, LoopbackCallback};
+use crate::loopback_callback::{Binding, CallbackError, LoopbackCallback};
 use crate::vault::VaultSecret;
 
 const AUTHORIZATION: &str = "https://openrouter.ai/auth";
 const EXCHANGE: &str = "https://openrouter.ai/api/v1/auth/keys";
-/// How long a person has to approve the authorization in the browser.
-const ALLOWANCE: Duration = Duration::from_secs(15 * 60);
 /// The most bytes the exchange answer may carry.
 const ANSWER_CAP: usize = 64 * 1024;
 
@@ -27,9 +25,7 @@ pub enum KeySignInError {
     Unavailable,
     #[error("OpenRouter authorization was declined in the browser")]
     Declined,
-    /// OpenRouter returns nothing this callback can authenticate when access
-    /// is denied, so a decline also ends here.
-    #[error("the OpenRouter authorization was not approved within 15 minutes, or was declined; start again")]
+    #[error("the OpenRouter authorization was not approved in time; start sign-in again")]
     TimedOut,
     #[error("could not reach OpenRouter; check the network and try again")]
     Unreachable,
@@ -41,13 +37,42 @@ pub enum KeySignInError {
     Malformed,
 }
 
-/// One bound browser authorization, consumed by its sole code exchange.
+impl KeySignInError {
+    /// Whether OpenRouter may have issued a key this sign-in never received.
+    /// Only a refused code is known to have issued nothing.
+    pub fn may_have_issued_key(self) -> bool {
+        !matches!(self, Self::Refused(_))
+    }
+}
+
+/// One bound browser authorization, waiting for its approval.
 pub struct BrowserKeySignIn {
     callback: LoopbackCallback,
-    client: SignInClient,
-    exchange: String,
+    exchange: Exchange,
     authorization: Secret<String>,
+}
+
+/// An approved authorization, consumed by its sole code exchange.
+pub struct ApprovedKeySignIn {
+    exchange: Exchange,
+    code: Zeroizing<String>,
+}
+
+struct Exchange {
+    client: reqwest::Client,
+    url: String,
     verifier: Zeroizing<String>,
+}
+
+/// The exchange answer; only the key is read, straight into wiped memory.
+#[derive(Deserialize)]
+struct Issued {
+    #[serde(deserialize_with = "wiped")]
+    key: Zeroizing<String>,
+}
+
+fn wiped<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Zeroizing<String>, D::Error> {
+    String::deserialize(input).map(Zeroizing::new)
 }
 
 impl std::fmt::Debug for BrowserKeySignIn {
@@ -56,30 +81,36 @@ impl std::fmt::Debug for BrowserKeySignIn {
     }
 }
 
+impl std::fmt::Debug for ApprovedKeySignIn {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ApprovedKeySignIn(<approved>)")
+    }
+}
+
 impl BrowserKeySignIn {
     /// Open the callback on an unused loopback port; OpenRouter accepts any.
     pub async fn listen(
         verifier: Secret<[u8; 32]>,
-        state: Secret<[u8; 32]>,
+        nonce: Secret<[u8; 32]>,
     ) -> Result<Self, KeySignInError> {
-        let client =
-            crate::chatgpt::production_client().map_err(|_| KeySignInError::Unavailable)?;
-        Self::new(AUTHORIZATION, EXCHANGE.into(), client, verifier, state).await
+        let client = crate::https_client::bounded(true).map_err(|_| KeySignInError::Unavailable)?;
+        Self::new(AUTHORIZATION, EXCHANGE.into(), client, verifier, nonce).await
     }
 
     async fn new(
         authorization: &str,
         exchange: String,
-        client: SignInClient,
+        client: reqwest::Client,
         verifier: Secret<[u8; 32]>,
-        state: Secret<[u8; 32]>,
+        nonce: Secret<[u8; 32]>,
     ) -> Result<Self, KeySignInError> {
         let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(|_| KeySignInError::Unavailable)?;
         let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
-        let state = Zeroizing::new(encode(state.expose()));
-        let callback = LoopbackCallback::new(listener, "/callback", state)
+        // OpenRouter returns no state on a denial, so the callback path carries the nonce.
+        let nonce = Zeroizing::new(encode(nonce.expose()));
+        let callback = LoopbackCallback::new(listener, "/callback", nonce, Binding::Path)
             .ok_or(KeySignInError::Unavailable)?;
         let verifier = Zeroizing::new(encode(verifier.expose()));
         let challenge = encode(&Sha256::digest(verifier.as_bytes()));
@@ -88,15 +119,16 @@ impl BrowserKeySignIn {
             ("callback_url", callback.redirect().as_str()),
             ("code_challenge", challenge.as_str()),
             ("code_challenge_method", "S256"),
-            ("state", callback.state()),
             ("key_label", "Grapt"),
         ]);
         Ok(Self {
             callback,
-            client,
-            exchange,
+            exchange: Exchange {
+                client,
+                url: exchange,
+                verifier,
+            },
             authorization: Secret::new(url.into()),
-            verifier,
         })
     }
 
@@ -105,26 +137,37 @@ impl BrowserKeySignIn {
         &self.authorization
     }
 
-    /// Wait for the browser's approval, then exchange its code for the key.
-    pub async fn wait(self) -> Result<VaultSecret, KeySignInError> {
+    /// Wait up to `allowance` for the browser's approval. No key exists yet.
+    pub async fn approved(self, allowance: Duration) -> Result<ApprovedKeySignIn, KeySignInError> {
         let code = self
             .callback
-            .code(ALLOWANCE)
+            .code(allowance)
             .await
             .map_err(|error| match error {
                 CallbackError::Refused => KeySignInError::Declined,
                 CallbackError::TimedOut => KeySignInError::TimedOut,
                 CallbackError::Listener | CallbackError::Exhausted => KeySignInError::Unavailable,
             })?;
+        Ok(ApprovedKeySignIn {
+            exchange: self.exchange,
+            code,
+        })
+    }
+}
+
+impl ApprovedKeySignIn {
+    /// Exchange the approval's code for the key OpenRouter issues.
+    pub async fn exchange(self) -> Result<VaultSecret, KeySignInError> {
+        let Self { exchange, code } = self;
         let body = serde_json::to_vec(&serde_json::json!({
             "code": code.as_str(),
-            "code_verifier": self.verifier.as_str(),
+            "code_verifier": exchange.verifier.as_str(),
             "code_challenge_method": "S256",
         }))
         .map_err(|_| KeySignInError::Malformed)?;
-        let mut response = self
+        let mut response = exchange
             .client
-            .post(&self.exchange)
+            .post(&exchange.url)
             .header("content-type", "application/json")
             .body(body)
             .send()
@@ -148,13 +191,12 @@ impl BrowserKeySignIn {
             }
             answer.extend_from_slice(&chunk);
         }
-        let value: serde_json::Value =
+        let issued: Issued =
             serde_json::from_slice(&answer).map_err(|_| KeySignInError::Malformed)?;
-        let key = value["key"]
-            .as_str()
-            .filter(|key| !key.is_empty())
-            .ok_or(KeySignInError::Malformed)?;
-        VaultSecret::api_key(Zeroizing::new(key.to_owned())).map_err(|_| KeySignInError::Malformed)
+        if issued.key.is_empty() {
+            return Err(KeySignInError::Malformed);
+        }
+        VaultSecret::api_key(issued.key).map_err(|_| KeySignInError::Malformed)
     }
 }
 
