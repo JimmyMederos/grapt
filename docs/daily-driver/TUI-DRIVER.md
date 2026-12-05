@@ -41,10 +41,12 @@ grapt-tui-driver stop --session <name>
 Run `grapt` (or `grapt code`) for the packaged coding client. It runs the
 interface in its own process; `grapt-cli` is the Cargo crate name, not the
 executable name.
-A launcher can attach R to an already running profile and an exact Session:
+To reopen an exact Session, run `grapt code --session <session-id>`. A launcher
+can attach R to an already running profile and an exact Session with the
+interface's own options; these are the options the `grapt-tui` binary takes:
 
 ```sh
-grapt-tui --service <profile> --session <session-id> [--directory <repository>]
+grapt tui --service <profile> --session <session-id> [--directory <repository>]
 ```
 
 The session's saved project, agent and model open with its transcript. Opening

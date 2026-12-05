@@ -29,4 +29,6 @@ pub struct TerminalCommand {
     pub reasoning_effort: Option<String>,
     pub selection: StartupSelection,
     pub preset: Option<&'static str>,
+    /// An existing Session to reopen in place of choosing or creating one.
+    pub session: Option<grapt_types::SessionId>,
 }

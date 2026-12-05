@@ -34,7 +34,7 @@ retained, including after failed setup, and are never automatically deleted.
 Follow output or interrupt the saved session:
 
 ```sh
-grapt-tui --service /path/to/profile --session <session-id>
+grapt code --profile /path/to/profile --session <session-id>
 ```
 
 The terminal shows live progress and the completed result. Ctrl+C interrupts
