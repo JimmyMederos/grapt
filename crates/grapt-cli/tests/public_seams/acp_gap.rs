@@ -45,6 +45,13 @@ async fn binary_acp_history_prefix_mismatch_is_a_fault() -> TestResult {
     recover(GapScenario::CorruptHistory).await
 }
 
+/// A retried attempt writes its text block afresh: the abandoned attempt's
+/// delivered text must not be checked against the retry's history.
+#[tokio::test]
+async fn binary_acp_retried_text_block_restarts_its_delivered_prefix() -> TestResult {
+    recover(GapScenario::Retried).await
+}
+
 #[tokio::test]
 async fn binary_acp_pending_overflow_recovers_before_the_stream_reaches_eof() -> TestResult {
     recover(GapScenario::Overflow).await
@@ -140,6 +147,10 @@ async fn recover(scenario: GapScenario) -> TestResult {
         return Ok(());
     }
     assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+    if scenario == GapScenario::Retried {
+        assert_restart_notice(&updates);
+        return Ok(());
+    }
     verify_updates(
         root.path(),
         &updates,
@@ -154,6 +165,16 @@ async fn recover(scenario: GapScenario) -> TestResult {
         usize::from(scenario == GapScenario::DoubleDrop)
     );
     Ok(())
+}
+
+/// The client was told where the retried attempt's text starts again.
+fn assert_restart_notice(updates: &[Value]) {
+    assert!(
+        updates.iter().any(|update| update["content"]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("response restarts"))),
+        "{updates:?}"
+    );
 }
 
 /// A malformed pending id fails the prompt by name, before the editor is
@@ -236,6 +257,7 @@ enum GapScenario {
     Overflow,
     CompletedFile,
     InvalidPermission,
+    Retried,
 }
 
 fn gap_script(
@@ -254,7 +276,7 @@ fn gap_script(
         "environment":"test","service_instance":"instance-live"});
     let session = json!({"data":{"id":"ses_1","title":"ACP","location":{"directory":cwd},
         "agent":"build","model":{"providerID":"vendor","id":"model","variant":"high"}}});
-    let (first, second) = gap_streams(double, completed_file);
+    let (first, second) = gap_streams(double, completed_file, scenario == GapScenario::Retried);
     let history = gap_history(corrupt, completed_file);
     let first_stream = if overflow {
         let (connected_chunk, prefix) = first
@@ -365,7 +387,7 @@ fn connected_event() -> Value {
     json!({"type":"server.connected","id":"evt_connected","data":{}})
 }
 
-fn gap_streams(double: bool, completed_file: bool) -> (String, String) {
+fn gap_streams(double: bool, completed_file: bool, retried: bool) -> (String, String) {
     let connected = connected_event();
     let mut first_events = vec![
         connected.clone(),
@@ -385,17 +407,36 @@ fn gap_streams(double: bool, completed_file: bool) -> (String, String) {
             "session.reasoning.delta",
             json!({"sessionID":"ses_1","assistantMessageID":"msg_1","ordinal":0,"delta":"think"}),
         ),
+    ];
+    let mut tool_seq = 3;
+    if retried {
+        // The first attempt's text, then the retry starting the block again.
+        first_events.extend([
+            live(
+                "session.text.delta",
+                json!({"sessionID":"ses_1","assistantMessageID":"msg_1","ordinal":0,"delta":"x"}),
+            ),
+            durable(
+                "session.text.started",
+                3,
+                1,
+                json!({"sessionID":"ses_1","assistantMessageID":"msg_1","ordinal":0}),
+            ),
+        ]);
+        tool_seq = 4;
+    }
+    first_events.extend([
         live(
             "session.text.delta",
             json!({"sessionID":"ses_1","assistantMessageID":"msg_1","ordinal":0,"delta":"pré"}),
         ),
         durable(
             "session.tool.input.started",
-            3,
+            tool_seq,
             1,
             json!({"sessionID":"ses_1","assistantMessageID":"msg_1","callID":"call_1","name":"read"}),
         ),
-    ];
+    ]);
     if completed_file {
         let completion = durable(
             "session.tool.success",

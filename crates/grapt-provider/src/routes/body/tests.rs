@@ -975,4 +975,5 @@ mod text_tools;
 
 mod compatible_reasoning;
 
+mod gemini_switch;
 mod replay_review;
