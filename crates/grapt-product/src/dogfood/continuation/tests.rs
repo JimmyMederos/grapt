@@ -46,6 +46,7 @@ mod recent_window;
 mod requested_compaction;
 pub(in crate::dogfood) mod response_groups;
 mod retried_response_order;
+mod reused_call_ids;
 mod split_exchange;
 mod structural_bounds;
 mod structural_request;

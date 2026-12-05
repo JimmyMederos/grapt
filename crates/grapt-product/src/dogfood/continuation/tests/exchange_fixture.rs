@@ -107,7 +107,7 @@ impl Fixture {
     }
 
     /// Capture a tool's output as the artifact its terminal names.
-    fn capture_output(
+    pub(super) fn capture_output(
         &self,
         output: &[u8],
     ) -> Result<(grapt_types::ArtifactRef, ToolTerminalArtifact), String> {
