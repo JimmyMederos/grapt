@@ -5,10 +5,10 @@ harness state stay in process memory:
 
 ```sh
 grapt run --ephemeral --embedded --service /absolute/existing-provider-profile \
-  --product /absolute/grapt-server --inspect --prompt "summarize this repository"
+  --product /absolute/grapt --inspect --prompt "summarize this repository"
 ```
 
-On Windows, name the corresponding absolute profile and `grapt-server.exe` paths.
+On Windows, name the corresponding absolute profile and `grapt.exe` paths.
 The working repository is the CLI's current directory. The profile supplies
 existing configuration, model metadata and credentials, read-only. Missing or
 invalid inputs refuse; this mode does not set up, repair, migrate, discover

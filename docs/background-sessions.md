@@ -3,7 +3,7 @@
 Start a persistent service, then submit a prompt from your repository:
 
 ```sh
-grapt service start --service /path/to/profile --product /path/to/grapt-server
+grapt service start --service /path/to/profile --product /path/to/grapt
 grapt run --service /path/to/profile --background "Review the current changes"
 ```
 

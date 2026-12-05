@@ -141,7 +141,7 @@ def main() -> int:
         "worktree_clean": dirty == "",
         "toolchain_crate_present": "crates/grapt-toolchain" in members,
         "product_seam": {
-            "command": "grapt-server toolchain activate --root <root> --target <triple> --pin <pin>",
+            "command": "grapt toolchain activate --root <root> --target <triple> --pin <pin>",
             **surface,
             "result_at_base": "unknown-command refusal (exit 2): the product has no toolchain activation boundary",
         },

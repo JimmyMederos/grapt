@@ -1,6 +1,6 @@
 # Disposable service handover
 
-This recipe operates a new disposable installation through `grapt-server`.
+This recipe operates a new disposable installation through `grapt`.
 Use a normal build for operation. A build with `handover-crash-fixture` is a
 fault-injection artifact and must not be used as a production release artifact.
 
@@ -10,7 +10,7 @@ Supply an absolute binary path, a new directory whose parent exists, and the
 binary's recorded source/build attribution:
 
 ```text
-python scripts/service-handover/operate.py --binary <grapt-server> --root <new-disposable-directory> --build <recorded-build>
+python scripts/service-handover/operate.py --binary <grapt> --root <new-disposable-directory> --build <recorded-build>
 ```
 
 On Linux, invoke the script with `python3`. The script refuses an existing root,
@@ -35,7 +35,7 @@ performed on the supplied root.
 ## Operate an already prepared disposable installation
 
 ```text
-grapt-server handover --service <root> --run-root <rehearsal-directory> --run-id <label> --engine-version <recorded-build>
+grapt handover --service <root> --run-root <rehearsal-directory> --run-id <label> --engine-version <recorded-build>
 ```
 
 `--engine-version` must match `product.build` in the installation configuration.
@@ -82,7 +82,7 @@ the exact registration from the failed run. To release that registration without
 starting a successor, invoke:
 
 ```text
-grapt-server retire-service --service <absolute-profile> --expected-registration <captured-record>
+grapt retire-service --service <absolute-profile> --expected-registration <captured-record>
 ```
 
 Supply the profile's `username:secret` Basic credential through the process's

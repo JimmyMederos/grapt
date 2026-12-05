@@ -38,8 +38,9 @@ grapt-tui-driver stop --session <name>
 
 ## Open a prepared session
 
-Run `grapt` (or `grapt code`) for the packaged coding client. It launches
-`grapt-tui`; `grapt-cli` is the Cargo crate name, not the executable name.
+Run `grapt` (or `grapt code`) for the packaged coding client. It runs the
+interface in its own process; `grapt-cli` is the Cargo crate name, not the
+executable name.
 A launcher can attach R to an already running profile and an exact Session:
 
 ```sh

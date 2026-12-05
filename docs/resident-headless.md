@@ -86,10 +86,13 @@ Probe the selected server image before changing an incumbent:
 
 ```sh
 grapt-server --external-host-capabilities
-grapt-server init-profile --service PRIVATE_PROFILE
-grapt-server serve-service --service PRIVATE_PROFILE --port 0 --external-host
+grapt init-profile --service PRIVATE_PROFILE
+grapt serve-service --service PRIVATE_PROFILE --port 0 --external-host
 grapt status --service PRIVATE_PROFILE --jsonl
 ```
+
+The capability probe is a flag rather than a verb, so it runs through the installed
+`grapt-server` alias; `grapt` takes the verbs directly.
 
 The host reserves and protects `PRIVATE_PROFILE`, supervises the service separately
 from resident clients, and retains cleanup custody from creation. To import provider
