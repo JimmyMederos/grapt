@@ -181,7 +181,10 @@ impl<'a> SessionHistoryStore<'a> {
     /// The recorded identities of every call id this Session recorded more
     /// than once, as `(call, seq)` in order: one row per recorded call, so a
     /// Session whose provider never reused an id reads nothing. Bounded like
-    /// one tool-call page; past it the read refuses rather than truncating.
+    /// one tool-call page; past it the read refuses rather than truncating,
+    /// since a partial list would pair calls with the wrong outputs. Only a
+    /// Session written before attempts renamed a reused id holds any, and it
+    /// refused every turn after its first, so it holds a handful at most.
     pub fn reused_calls(
         &self,
         session: &SessionId,
