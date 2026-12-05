@@ -28,11 +28,16 @@ impl RequestEncoding {
         }
     }
     /// Encoded bytes plus the existing image allowance, never reported usage.
+    /// It sizes what send carries: replays this request's protocol can never
+    /// send, such as a switched target's, are dropped before sending, so
+    /// here too; encoding them would refuse a request send accepts.
     pub fn estimate(&self, request: &ProviderRequest) -> Result<u64, String> {
-        let body = self.body(request).map_err(str::to_owned)?;
+        let mut request = request.clone();
+        crate::replay_filter::drop_foreign_replays(&mut request);
+        let body = self.body(&request).map_err(str::to_owned)?;
         let mut count = Counter(0);
         serde_json::to_writer(&mut count, &body).map_err(|error| error.to_string())?;
-        let items = match request {
+        let items = match &request {
             ProviderRequest::OpenAiResponses(r) => &r.input,
             ProviderRequest::ChatGptCodex(r) => &r.input,
             ProviderRequest::AnthropicMessages(r) | ProviderRequest::VertexAnthropic(r) => {
