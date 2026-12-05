@@ -25,6 +25,11 @@ mod live;
 pub use live::{Session, SignInLockAuthority};
 mod files;
 pub use files::{complete_sign_in_with_files, SignInFileLock, SignInFiles};
+mod discovery;
+pub use discovery::{
+    discovery_is_current, stamp_discovery, CLIENT_VERSION_FIELD, DISCOVERY_FRESH_FOR_MS,
+    FETCHED_AT_FIELD,
+};
 mod client;
 pub(crate) use client::bounded_client;
 #[cfg(feature = "loopback-testkit")]

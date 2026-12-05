@@ -18,6 +18,7 @@ use std::{
 mod azure;
 mod bedrock;
 mod catalog_refresh;
+mod chatgpt_discovery;
 mod credential;
 mod install;
 mod key;

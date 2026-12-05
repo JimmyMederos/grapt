@@ -292,9 +292,9 @@ fn with_account(raw: &[u8], span: (usize, usize), account: &str) -> Result<Vec<u
     Ok(bytes)
 }
 
-/// The listing stamped with its fetch time, as first run stores it, and the
-/// models it offers: rows the account shows or leaves unclassified, never
-/// `hide` or an unknown visibility.
+/// The listing stamped with its fetch time and client version, as first run
+/// stores it, and the models it offers: rows the account shows or leaves
+/// unclassified, never `hide` or an unknown visibility.
 fn stamped(listing: &[u8], fetched_at_ms: i64) -> Result<(Vec<u8>, Vec<String>), ResignError> {
     if listing.len() > LISTING_BYTES {
         return Err(refused(
@@ -315,10 +315,12 @@ fn stamped(listing: &[u8], fetched_at_ms: i64) -> Result<(Vec<u8>, Vec<String>),
         })
         .filter_map(|row| row.get("slug").and_then(Value::as_str).map(str::to_owned))
         .collect();
-    value
-        .as_object_mut()
-        .ok_or_else(|| refused("the account's model listing is not an object"))?
-        .insert("secode_fetched_at_ms".into(), fetched_at_ms.into());
+    chatgpt::stamp_discovery(
+        value
+            .as_object_mut()
+            .ok_or_else(|| refused("the account's model listing is not an object"))?,
+        fetched_at_ms,
+    );
     let bytes = serde_json::to_vec(&value)
         .map_err(|_| refused("the account's model listing cannot be encoded"))?;
     if bytes.len() > LISTING_BYTES {

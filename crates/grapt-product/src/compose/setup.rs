@@ -73,6 +73,7 @@ fn run_owned(
         )
     };
     owner.start_catalog_refresh(runtime.handle());
+    owner.start_chatgpt_discovery_refresh(runtime.handle());
     let composition = ServerComposition {
         ports: owner.ports(),
         integrations: Some(owner),

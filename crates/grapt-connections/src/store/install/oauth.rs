@@ -1,4 +1,5 @@
-//! OAuth uses the same staged publication and recovery as API keys.
+//! OAuth uses the same staged publication and recovery as API keys, and its
+//! model listing can be replaced alone.
 use super::*;
 use grapt_login::vault::{ApiDestination, OAuthRefreshDestination};
 
@@ -76,5 +77,40 @@ impl Store {
             intent,
             prepare,
         )
+    }
+
+    /// Replace a published OAuth connection's model listing in place. Metadata,
+    /// credentials and sign-in state are left alone, and a failure before the
+    /// rename keeps the old listing. A listing slot that changed since the
+    /// caller read it is refused, so a reconnect is never overwritten.
+    pub fn refresh_oauth_listing(
+        &mut self,
+        connection: &ProviderId,
+        discovery_file: &str,
+        listing: &[u8],
+    ) -> io::Result<()> {
+        self.require_no_install()?;
+        if listing.is_empty() || listing.len() > LISTING_CAP {
+            return Err(invalid("connection model listing exceeds its bound"));
+        }
+        let records = self
+            .load()?
+            .ok_or_else(|| invalid("connection metadata is absent"))?;
+        let selected = records
+            .connections
+            .iter()
+            .find(|record| &record.id == connection)
+            .ok_or_else(|| invalid("refreshed connection is absent"))?;
+        let intent = Intent::checked(connection, &selected.credential_file)?;
+        if selected.method != AuthMethod::OauthDevice
+            || selected.family != Family::ChatgptCodex
+            || selected.discovery_file != discovery_file
+            || intent.listing() != discovery_file
+        {
+            return Err(invalid("refreshed listing does not match its connection"));
+        }
+        discard(&self.root, &format!(".{discovery_file}.new"), LISTING_CAP)?;
+        profile_security::replace_private_file(&self.root, discovery_file, listing)?;
+        sync_directory(&self.root)
     }
 }
