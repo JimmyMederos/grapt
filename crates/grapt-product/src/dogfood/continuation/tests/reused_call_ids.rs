@@ -4,6 +4,7 @@
 use super::sustained_defects::product_plan;
 use super::*;
 use grapt_provider::{CodexInputItem, ProviderRequest};
+use grapt_runtime::AttemptPlan;
 
 impl Fixture {
     /// One settled local call under `call` in Step `step`, recorded as an
