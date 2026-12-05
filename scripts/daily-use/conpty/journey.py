@@ -1,11 +1,12 @@
 """Operate and capture the actual native Rust TUI, from a declared scenario.
 
-This is the R5 harness: it launches the SHIPPED `grapt-tui` binary under a real
+This is the R5 harness: it launches the `grapt-tui` interface binary under a real
 Windows ConPTY (or Unix PTY), drives it with real keyboard and paste events
 through a browser terminal, and captures settled screenshots and the raw
 terminal byte stream. Nothing about the product is simulated -- no test hook, no
-injected state, no scripted terminal. The client under observation is the same
-binary a user runs.
+injected state, no scripted terminal. The interface under observation is the
+same code the shipped `grapt` runs in process; `grapt-tui` is its development
+build (`cargo build -p grapt-tui`), which takes the service root directly.
 
 ## Why it reuses the retained observer rather than growing a second one
 
@@ -283,7 +284,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenario", required=True, type=Path)
     parser.add_argument(
-        "--binary", required=True, type=Path, help="the shipped grapt-tui executable"
+        "--binary", required=True, type=Path, help="the grapt-tui interface executable (cargo build -p grapt-tui)"
     )
     parser.add_argument(
         "--service-root",

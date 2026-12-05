@@ -47,11 +47,11 @@ preserved distribution — the previous runbook did both.
     python $B/scripts/service.py prepare `
       --root $S `
       --inputs C:/fixtures/native-tui-r1/j04-service `
-      --binary $B/grapt-server.exe
+      --binary $B/grapt.exe
 
     python $B/scripts/service.py serve `
       --root $S `
-      --binary $B/grapt-server.exe
+      --binary $B/grapt.exe
 
 A service root is prepared once and refuses reuse, so an observed run can never
 describe a store some earlier run created. The provider is real, so the answers

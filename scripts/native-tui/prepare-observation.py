@@ -137,9 +137,9 @@ def main() -> int:
     if arguments.product_binary:
         if not arguments.product_binary.is_file():
             raise PrepareError(f"the product binary is absent: {arguments.product_binary}")
-        product = arguments.into / "grapt-server.exe"
+        product = arguments.into / "grapt.exe"
         shutil.copy2(arguments.product_binary, product)
-        files["grapt-server.exe"] = {
+        files["grapt.exe"] = {
             "sha256": digest(product),
             "bytes": product.stat().st_size,
             "source": str(arguments.product_binary.resolve()),

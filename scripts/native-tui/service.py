@@ -28,8 +28,8 @@ passed as an argument. Nothing in this script or its receipt carries a secret.
 Usage:
 
     python service.py prepare --root <fresh dir> --inputs <provider inputs dir>
-                              --binary <grapt-server>
-    python service.py serve   --root <dir> --binary <grapt-server> [--window-ms N]
+                              --binary <grapt>
+    python service.py serve   --root <dir> --binary <grapt> [--window-ms N]
 """
 
 from __future__ import annotations
