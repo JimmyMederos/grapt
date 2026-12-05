@@ -28,6 +28,9 @@ const MAX_QUIET_REBINDS: u8 = 32;
 /// input's first Step (docs/coding-quality/COMPACT-COMMAND.md, option iii).
 pub(crate) const COMPACT_NOTICE: &str = "Compaction will run before your next message.";
 
+/// What a client sees where a retried attempt starts its text again.
+const RESTARTED_NOTICE: &str = "\n\n[The provider retried; the response restarts here.]\n\n";
+
 /// `/compact`, optionally followed by instructions for this summary.
 fn is_compact(text: &str) -> bool {
     let text = text.trim();
@@ -101,6 +104,11 @@ impl PromptEvents {
                     .get("assistantMessageID")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
+            }
+            "session.text.started" | "session.reasoning.started" if !self.delivery.had_gap() => {
+                service
+                    .slice_started(state, event, &mut self.delivery)
+                    .await?
             }
             "session.text.delta" | "session.reasoning.delta" => {
                 if !self.delivery.had_gap() {
@@ -504,6 +512,35 @@ impl AcpService {
             self.update(state, notice_update(id, text)).await?;
         }
         Ok(())
+    }
+
+    /// A text or reasoning block that starts again under a key already
+    /// delivered belongs to a retried attempt, which writes it afresh. The
+    /// client is told the answer restarts, and only the retry's text is owed.
+    async fn slice_started(
+        &self,
+        state: &AttachedSession,
+        event: &crate::AdvisoryEvent,
+        delivery: &mut Delivery,
+    ) -> Result<(), RpcFault> {
+        let kind = if event.kind() == "session.text.started" {
+            "agent_message_chunk"
+        } else {
+            "agent_thought_chunk"
+        };
+        let key = Delivery::live_key(event.data(), kind)?;
+        if !delivery.restart_text(&key) {
+            return Ok(());
+        }
+        self.update(
+            state,
+            json!({
+                "sessionUpdate": kind,
+                "messageId": key.0,
+                "content": {"type": "text", "text": RESTARTED_NOTICE},
+            }),
+        )
+        .await
     }
 
     async fn chunk(
