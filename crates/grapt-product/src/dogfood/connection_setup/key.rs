@@ -20,6 +20,18 @@ enum SecretInput {
     Watsonx(grapt_login::watsonx::ApiKey),
 }
 
+/// A checked key and everything its install needs, holding the connection
+/// change permit so no other change interleaves between check and install.
+pub(super) struct VerifiedConnection {
+    provider: KeyProvider,
+    base: String,
+    label: String,
+    before: Option<Connections>,
+    source: install::KeySource,
+    connection: grapt_types::ProviderId,
+    permit: tokio::sync::OwnedSemaphorePermit,
+}
+
 /// A key request interpreted for its provider: how the connection is named
 /// and sourced, and the credential to verify.
 struct KeyInputs {
@@ -454,22 +466,23 @@ impl ConnectionSetup {
             super::super::locations::resolve_default(&owner.root.to_string_lossy(), &query)
                 .await
                 .map_err(invalid)?;
-            owner
-                .connect_inputs(provider, id.as_str(), inputs, target)
+            let verified = owner
+                .verify_inputs(provider, id.as_str(), inputs, target)
                 .await?;
+            owner.install_verified(verified).await?;
             Ok(NoContent)
         })
     }
 
-    /// Connect a key a browser sign-in obtained, through the same checks,
-    /// source approval and install as an entered key.
-    pub(super) async fn connect_obtained_key(
+    /// Check a key a browser sign-in obtained exactly as an entered key is
+    /// checked. Nothing is installed until [`Self::install_verified`].
+    pub(super) async fn verify_obtained_key(
         &self,
         id: &str,
         secret: VaultSecret,
         label: String,
         target: Option<DtoString>,
-    ) -> Result<(), InvalidRequestErrorDto> {
+    ) -> Result<VerifiedConnection, InvalidRequestErrorDto> {
         let provider = KeyProvider::from_id(id)
             .map_err(invalid)?
             .ok_or_else(|| invalid("this integration has no supported API key method"))?;
@@ -486,18 +499,18 @@ impl ConnectionSetup {
                 watsonx: None,
             },
         };
-        self.connect_inputs(provider, id, inputs, target).await
+        self.verify_inputs(provider, id, inputs, target).await
     }
 
-    /// Verify interpreted key inputs and install the connection they name.
-    async fn connect_inputs(
+    /// Verify interpreted key inputs, holding the connection change permit
+    /// until the verified connection is installed or dropped.
+    async fn verify_inputs(
         &self,
         mut provider: KeyProvider,
         id: &str,
         inputs: KeyInputs,
         target: Option<DtoString>,
-    ) -> Result<(), InvalidRequestErrorDto> {
-        let owner = self.clone();
+    ) -> Result<VerifiedConnection, InvalidRequestErrorDto> {
         let KeyInputs {
             label,
             environment,
@@ -513,10 +526,10 @@ impl ConnectionSetup {
         if let Some(scope) = &credential.cloudflare {
             provider = provider.with_cloudflare(scope).map_err(invalid)?;
         }
-        let permit = Arc::clone(&owner.operations)
+        let permit = Arc::clone(&self.operations)
             .try_acquire_owned()
             .map_err(|_| invalid("connections are being changed; retry shortly"))?;
-        let root = owner.root.clone();
+        let root = self.root.clone();
         let (before, permit) = tokio::task::spawn_blocking(move || {
             let before = Store::read_snapshot(&root)?;
             grapt_platform::profile_configuration::ConnectionChange::check_source(
@@ -566,18 +579,43 @@ impl ConnectionSetup {
             )
             .map_err(invalid)?,
         };
+        let source = match environment {
+            Some(name) => install::KeySource::Environment { name, verified },
+            None => install::KeySource::Vault(verified),
+        };
+        Ok(VerifiedConnection {
+            provider,
+            base,
+            label,
+            before,
+            source,
+            connection,
+            permit,
+        })
+    }
+
+    /// Install a verified connection under the permit its check took.
+    pub(super) async fn install_verified(
+        &self,
+        verified: VerifiedConnection,
+    ) -> Result<(), InvalidRequestErrorDto> {
+        let owner = self.clone();
         tokio::task::spawn_blocking(move || {
+            let VerifiedConnection {
+                provider,
+                base,
+                label,
+                before,
+                source,
+                connection,
+                permit,
+            } = verified;
             let _permit = permit;
-            let source = match environment {
-                Some(name) => install::KeySource::Environment { name, verified },
-                None => install::KeySource::Vault(verified),
-            };
             owner.install(provider, &base, label, before, source, connection)
         })
         .await
         .map_err(|_| invalid("connection storage owner stopped"))?
-        .map_err(invalid)?;
-        Ok(())
+        .map_err(invalid)
     }
 }
 

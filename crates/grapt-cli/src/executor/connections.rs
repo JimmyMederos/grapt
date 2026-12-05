@@ -628,6 +628,9 @@ fn protocol() -> Failure {
 
 /// Which sign-in to start, and whether to open its URL in a browser here.
 struct SignIn {
+    /// The provider the login named, as its success reports it.
+    provider: &'static str,
+    service: &'static str,
     integration: &'static str,
     method: &'static str,
     open_browser: bool,
@@ -635,13 +638,20 @@ struct SignIn {
 impl SignIn {
     /// The sign-in a login names, if it signs in rather than takes a key.
     fn for_login(provider: &str, no_browser: bool, browser: bool) -> Option<Self> {
-        let (integration, method) = match (provider, no_browser, browser) {
-            ("chatgpt", true, _) => ("openai", "chatgpt-device"),
-            ("chatgpt", false, _) => ("openai", "chatgpt-browser"),
-            ("openrouter", _, true) => ("openrouter", "openrouter-browser"),
+        let (provider, service, integration, method) = match (provider, no_browser, browser) {
+            ("chatgpt", true, _) => ("chatgpt", "ChatGPT", "openai", "chatgpt-device"),
+            ("chatgpt", false, _) => ("chatgpt", "ChatGPT", "openai", "chatgpt-browser"),
+            ("openrouter", _, true) => (
+                "openrouter",
+                "OpenRouter",
+                "openrouter",
+                "openrouter-browser",
+            ),
             _ => return None,
         };
         Some(Self {
+            provider,
+            service,
             integration,
             method,
             open_browser: !no_browser,
@@ -658,7 +668,6 @@ async fn oauth(
     limits: CliLimits,
 ) -> Result<(), Failure> {
     let id = IntegrationIdDto::try_new(sign_in.integration.to_owned()).map_err(|_| protocol())?;
-    let no_browser = !sign_in.open_browser;
     let mut value = json!({"methodID":sign_in.method,"inputs":{}});
     if let Some(label) = label {
         value["label"] = label.into();
@@ -681,7 +690,7 @@ async fn oauth(
     let result = tokio::select! {
         biased;
         _ = cancelled.recv() => Err((ExitClass::Cancelled, "sign-in cancelled; check grapt auth status for its current state".into())),
-        result = observe_oauth(client, &id, &attempt, response, no_browser, structured, limits) => result,
+        result = observe_oauth(client, &id, &attempt, response, &sign_in, structured, limits) => result,
     };
     if result.is_err() {
         let _cancel = client.integration_oauth_cancel(&id, &attempt).await;
@@ -694,7 +703,7 @@ async fn observe_oauth(
     provider: &IntegrationIdDto,
     attempt: &IntegrationAttemptIdDto,
     response: IntegrationOAuthConnectResponseDto,
-    no_browser: bool,
+    sign_in: &SignIn,
     structured: bool,
     limits: CliLimits,
 ) -> Result<(), Failure> {
@@ -709,7 +718,7 @@ async fn observe_oauth(
         .user_code;
     event(structured, json!({"status":"pending","attemptID":attempt,"url":url,"userCode":user_code,"expiresAt":data["time"]["expires"]}),
         &format!("Open {url}\n{}\nWaiting for sign-in (Ctrl-C cancels)...", data["instructions"].as_str().ok_or_else(protocol)?), limits).await?;
-    if !no_browser {
+    if sign_in.open_browser {
         super::mcp::browser(&grapt_types::Secret::new(url.to_owned())).await;
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15 * 60);
@@ -724,8 +733,8 @@ async fn observe_oauth(
             Some("complete") => {
                 return event(
                     structured,
-                    json!({"status":"signed_in","provider":"chatgpt","attemptID":attempt}),
-                    "Signed in to ChatGPT.",
+                    json!({"status":"signed_in","provider":sign_in.provider,"attemptID":attempt}),
+                    &format!("Signed in to {}.", sign_in.service),
                     limits,
                 )
                 .await

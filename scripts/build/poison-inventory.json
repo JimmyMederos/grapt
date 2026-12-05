@@ -1090,7 +1090,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/connection_setup/oauth.rs",
-   "line": 28,
+   "line": 30,
    "function": "lock",
    "guard": "value",
    "kind": "std-lock",
