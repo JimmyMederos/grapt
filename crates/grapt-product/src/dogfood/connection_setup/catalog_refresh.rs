@@ -2,62 +2,83 @@
 //! service fetches it once in the background, conditionally on the cached
 //! copy's validator, and republishes its provider generation when the catalog
 //! changed. Startup never waits on the network, and a failed fetch keeps what
-//! was there.
+//! was there. Each start reports, once, why the cache adds less than it holds.
 use super::install::Prepared;
 use super::*;
-use grapt_connections::catalog::refresh::{Cached, BYTE_CAP, SOURCE};
+use grapt_connections::catalog::refresh::{Answer, Cached, Source};
 
 /// How long a fetched catalog counts as current before a start fetches again.
 const FRESH_FOR_MS: i64 = 60 * 60 * 1000;
 /// Set to any value to keep a service from fetching the public catalog.
 pub(crate) const DISABLE_VARIABLE: &str = "GRAPT_DISABLE_MODELS_FETCH";
 
-/// What the source answered: the cached catalog still holds, or a new body.
-enum Answer {
-    Unchanged,
-    Body {
-        bytes: Vec<u8>,
-        etag: Option<String>,
-    },
+/// What one refresh did.
+#[derive(Debug, PartialEq, Eq)]
+enum Refreshed {
+    /// The cached copy was fetched within the hour.
+    Current,
+    /// The source confirmed the cached copy.
+    Confirmed,
+    /// A different catalog replaced the cache, and a generation was published
+    /// if the service had one to republish.
+    Replaced { republished: bool },
+}
+
+/// Whether this build reaches the public catalog at all. Debug and test builds
+/// never do, so no test binary or harness touches the public network; a
+/// release build does unless the operator opts out.
+fn fetches_public_catalog() -> bool {
+    !cfg!(debug_assertions) && !cfg!(test) && std::env::var_os(DISABLE_VARIABLE).is_none()
 }
 
 impl ConnectionSetup {
-    /// Begin one background refresh on `runtime`, unless it is switched off.
-    /// Test builds never reach the public network.
+    /// Begin one background refresh on `runtime`, then report the cache's notices.
     pub(crate) fn start_catalog_refresh(self: &Arc<Self>, runtime: &tokio::runtime::Handle) {
-        if cfg!(feature = "loopback-provider-testkit")
-            || !self.activate
-            || std::env::var_os(DISABLE_VARIABLE).is_some()
-        {
+        if !self.activate {
             return;
         }
         let owner = Arc::clone(self);
+        let fetch = fetches_public_catalog();
         runtime.spawn(async move {
-            if let Err(reason) = owner.refresh_catalog().await {
-                crate::diagnostics::report(format!("model catalog refresh skipped: {reason}"));
+            if fetch {
+                let refreshed = match Source::public() {
+                    Ok(source) => owner.refresh_catalog(&source).await.map(drop),
+                    Err(reason) => Err(reason),
+                };
+                if let Err(reason) = refreshed {
+                    crate::diagnostics::report(format!("model catalog refresh skipped: {reason}"));
+                }
+            }
+            let root = owner.root.clone();
+            let notices = tokio::task::spawn_blocking(move || {
+                grapt_platform::ModelInventory::refreshed_catalog_notices(&root)
+            })
+            .await
+            .unwrap_or_else(|_| vec!["model catalog cache check stopped".into()]);
+            for notice in notices {
+                crate::diagnostics::report(notice);
             }
         });
     }
 
-    async fn refresh_catalog(&self) -> Result<(), String> {
+    async fn refresh_catalog(&self, source: &Source) -> Result<Refreshed, String> {
         let root = self.root.clone();
+        // An unusable cache is fetched again in full and replaced; the start's
+        // notices name what was wrong with it.
         let cached = tokio::task::spawn_blocking(move || Cached::read(&root))
             .await
             .map_err(|_| "catalog cache reader stopped")?
-            // An unusable cache is fetched again in full and replaced.
-            .unwrap_or_else(|reason| {
-                crate::diagnostics::report(format!("replacing the model catalog cache: {reason}"));
-                None
-            });
+            .ok()
+            .flatten();
         let now = grapt_store::SystemClock.now().as_millis();
         let current = |cached: &Cached| {
             let age = now.saturating_sub(cached.fetched_ms());
             (0..FRESH_FOR_MS).contains(&age)
         };
         if cached.as_ref().is_some_and(current) {
-            return Ok(());
+            return Ok(Refreshed::Current);
         }
-        let answer = fetch(cached.as_ref().and_then(Cached::etag)).await?;
+        let answer = source.fetch(cached.as_ref().and_then(Cached::etag)).await?;
         let (catalog, changed) = tokio::task::spawn_blocking(move || {
             Ok::<_, String>(match answer {
                 Answer::Unchanged => (
@@ -84,68 +105,38 @@ impl ConnectionSetup {
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             catalog.write(&owner.root)?;
-            if changed {
-                owner.republish()?;
+            if !changed {
+                return Ok(Refreshed::Confirmed);
             }
-            Ok(())
+            let republished = owner.republish()?;
+            Ok(Refreshed::Replaced { republished })
         })
         .await
         .map_err(|_| "catalog cache writer stopped")?
     }
 
-    /// Publish a generation built from the current connections and catalog.
-    fn republish(&self) -> Result<(), String> {
+    /// Publish a generation built from the current connections and catalog;
+    /// whether there was one to publish.
+    fn republish(&self) -> Result<bool, String> {
         let Some(application) = self.application() else {
-            return Ok(());
+            return Ok(false);
         };
         let records = match Store::read_snapshot(&self.root).map_err(|error| error.to_string())? {
             Some(records) if !records.connections.is_empty() => records,
-            _ => return Ok(()),
+            _ => return Ok(false),
         };
         match self
             .prepare_generation(&records)
             .map_err(|error| error.to_string())?
         {
-            Prepared::Update(_, generation) => application.providers.publish(generation),
-            Prepared::Pending | Prepared::First(..) => (),
+            Prepared::Update(_, generation) => {
+                application.providers.publish(generation);
+                Ok(true)
+            }
+            Prepared::Pending | Prepared::First(..) => Ok(false),
         }
-        Ok(())
     }
 }
 
-/// Ask the source for its catalog, conditionally on `etag`.
-async fn fetch(etag: Option<&str>) -> Result<Answer, String> {
-    let client = grapt_login::chatgpt::production_client().map_err(|error| error.to_string())?;
-    let mut request = client
-        .get(SOURCE)
-        .header("user-agent", concat!("grapt/", env!("CARGO_PKG_VERSION")));
-    if let Some(tag) = etag {
-        request = request.header("if-none-match", tag);
-    }
-    let mut response = request
-        .send()
-        .await
-        .map_err(|_| "models.dev could not be reached")?;
-    match response.status().as_u16() {
-        304 => return Ok(Answer::Unchanged),
-        200 => (),
-        status => return Err(format!("models.dev answered HTTP {status}")),
-    }
-    let etag = response
-        .headers()
-        .get("etag")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| "models.dev stopped answering")?
-    {
-        if chunk.len() > BYTE_CAP.saturating_sub(bytes.len()) {
-            return Err("models.dev catalog exceeds its byte bound".into());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(Answer::Body { bytes, etag })
-}
+#[cfg(test)]
+mod tests;

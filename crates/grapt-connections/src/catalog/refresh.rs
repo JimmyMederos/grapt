@@ -5,6 +5,9 @@
 use serde_json::Value;
 use std::path::Path;
 
+mod source;
+pub use source::{Answer, Source};
+
 /// Where the public catalog is fetched from.
 pub const SOURCE: &str = "https://models.dev/api.json";
 /// The profile file holding the last fetched catalog and its validator.
