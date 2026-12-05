@@ -65,6 +65,7 @@ async fn run(command: ConnectionCommand, limits: CliLimits, host: &Host) -> Resu
         provider,
         key: KeyInput::Terminal,
         no_browser: false,
+        browser: false,
         label: None,
         connection: None,
         setup: None,
@@ -210,6 +211,7 @@ async fn operate(
             provider,
             key,
             no_browser,
+            browser,
             label,
             connection,
             setup,
@@ -218,8 +220,8 @@ async fn operate(
             azure,
             cloudflare,
         } => {
-            if provider == "chatgpt" {
-                return oauth(client, no_browser, label, connection, command.json, limits)
+            if let Some(sign_in) = SignIn::for_login(&provider, no_browser, browser) {
+                return oauth(client, sign_in, label, connection, command.json, limits)
                     .await
                     .map(|()| true);
             }
@@ -624,21 +626,40 @@ fn protocol() -> Failure {
     )
 }
 
+/// Which sign-in to start, and whether to open its URL in a browser here.
+struct SignIn {
+    integration: &'static str,
+    method: &'static str,
+    open_browser: bool,
+}
+impl SignIn {
+    /// The sign-in a login names, if it signs in rather than takes a key.
+    fn for_login(provider: &str, no_browser: bool, browser: bool) -> Option<Self> {
+        let (integration, method) = match (provider, no_browser, browser) {
+            ("chatgpt", true, _) => ("openai", "chatgpt-device"),
+            ("chatgpt", false, _) => ("openai", "chatgpt-browser"),
+            ("openrouter", _, true) => ("openrouter", "openrouter-browser"),
+            _ => return None,
+        };
+        Some(Self {
+            integration,
+            method,
+            open_browser: !no_browser,
+        })
+    }
+}
+
 async fn oauth(
     client: &ApiClient,
-    no_browser: bool,
+    sign_in: SignIn,
     label: Option<String>,
     connection: Option<String>,
     structured: bool,
     limits: CliLimits,
 ) -> Result<(), Failure> {
-    let id = IntegrationIdDto::try_new("openai".to_owned()).map_err(|_| protocol())?;
-    let method = if no_browser {
-        "chatgpt-device"
-    } else {
-        "chatgpt-browser"
-    };
-    let mut value = json!({"methodID":method,"inputs":{}});
+    let id = IntegrationIdDto::try_new(sign_in.integration.to_owned()).map_err(|_| protocol())?;
+    let no_browser = !sign_in.open_browser;
+    let mut value = json!({"methodID":sign_in.method,"inputs":{}});
     if let Some(label) = label {
         value["label"] = label.into();
     }

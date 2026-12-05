@@ -66,9 +66,10 @@ Omitted --profile means the default user profile. Login without a provider lists
 the bundled providers.
 
 ChatGPT uses browser OAuth. --no-browser selects the device flow for a headless
-machine and displays its URL and code. Anthropic and other implemented API
-providers use a key entered without terminal echo, --key-stdin, or
---api-key-env <name>. With none of these and no endpoint or cloud setup, the
+machine and displays its URL and code. OpenRouter --browser signs in through
+OpenRouter in the browser and stores the API key it issues. Anthropic and other
+implemented API providers use a key entered without terminal echo, --key-stdin,
+or --api-key-env <name>. With none of these and no endpoint or cloud setup, the
 provider's usual key variable is used when it is set and no service is already
 running. Environment references store only the exported name; the
 variable must be available to the service. Use openai for an OpenAI API key.
@@ -108,6 +109,7 @@ Logout refuses a name that is not signed in and lists signed-in IDs, or none.
 Examples:
   grapt login chatgpt --no-browser --json
   grapt login anthropic --api-key-env ANTHROPIC_API_KEY
+  grapt login openrouter --browser
   grapt login ollama
   grapt login openai --key-stdin --profile <profile>
   grapt auth status --json";

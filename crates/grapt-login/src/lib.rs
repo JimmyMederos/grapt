@@ -4,6 +4,7 @@ pub mod azure;
 pub mod chatgpt;
 pub mod key;
 mod loopback_callback;
+pub mod openrouter;
 pub mod profile_files;
 pub mod profile_security;
 pub mod vault;

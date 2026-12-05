@@ -937,7 +937,7 @@ commands:
   uninstall [--prefix <installation>]
   code    [--profile <profile>] [--setup <account-directory>] [repository]
           start coding: the native terminal and its own product together
-  login   <provider> [--profile <profile>] [--no-browser | --key-stdin | --api-key-env <name>] [--json]
+  login   <provider> [--profile <profile>] [--browser | --no-browser | --key-stdin | --api-key-env <name>] [--json]
   logout  <connection> [--profile <profile>] [--json]
   auth status [--profile <profile>] [--json]
           connect, inspect or disconnect model providers

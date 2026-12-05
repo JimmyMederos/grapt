@@ -2,7 +2,7 @@
 use crate::command_error::CommandError;
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: grapt login [provider] [--profile <profile>] [--key-stdin | --api-key-env <name> | --azure-cli | --google-adc | --aws | --aws-profile <name>] [--region <region>] [--deployment <name>] [--google-project <id>] [--google-location <location>] [--id <connection>] [--label <label>] [--base-url <url>] [--protocol chat|responses|anthropic] [--model <id> [--context-window <tokens>]] [--cf-account <account>] [--cf-gateway <gateway>] [--cf-provider <provider>] [--no-browser] [--json]";
+const USAGE: &str = "usage: grapt login [provider] [--profile <profile>] [--key-stdin | --api-key-env <name> | --azure-cli | --google-adc | --aws | --aws-profile <name>] [--region <region>] [--deployment <name>] [--google-project <id>] [--google-location <location>] [--id <connection>] [--label <label>] [--base-url <url>] [--protocol chat|responses|anthropic] [--model <id> [--context-window <tokens>]] [--cf-account <account>] [--cf-gateway <gateway>] [--cf-provider <provider>] [--browser | --no-browser] [--json]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyInput {
@@ -53,6 +53,8 @@ pub enum ConnectionAction {
         provider: String,
         key: KeyInput,
         no_browser: bool,
+        /// Sign in to OpenRouter in the browser instead of entering a key.
+        browser: bool,
         label: Option<String>,
         connection: Option<String>,
         setup: Option<Box<EndpointCoordinates>>,
@@ -117,6 +119,7 @@ pub(super) fn operator(
     let action = match provider {
         None if listing => {
             if options.no_browser
+                || options.browser
                 || options.key != KeyInput::Terminal
                 || options.label.is_some()
                 || options.connection.is_some()
@@ -130,16 +133,7 @@ pub(super) fn operator(
         None => ConnectionAction::Status,
         Some(provider) if verb == "logout" => ConnectionAction::Logout { provider },
         Some(provider) => {
-            if provider == "chatgpt" && options.key != KeyInput::Terminal {
-                return Err(CommandError::Login(
-                    "ChatGPT uses OAuth; use openai for an API key",
-                ));
-            }
-            if options.no_browser && provider != "chatgpt" {
-                return Err(CommandError::Login(
-                    "--no-browser applies to ChatGPT sign-in",
-                ));
-            }
+            options.check_sign_in(&provider)?;
             // A local server reached over plain HTTP takes the empty key
             // without a prompt, so it needs no key source for JSON output.
             let keyless_local = grapt_connections::catalog::endpoint_provider(&provider)
@@ -149,6 +143,7 @@ pub(super) fn operator(
                     .is_some_and(|setup| setup.base_url.starts_with("http://"));
             if options.json
                 && provider != "chatgpt"
+                && !options.browser
                 && options.key == KeyInput::Terminal
                 && !keyless_local
             {
@@ -160,6 +155,7 @@ pub(super) fn operator(
                 provider,
                 key: options.key,
                 no_browser: options.no_browser,
+                browser: options.browser,
                 label: options.label,
                 connection: options.connection,
                 setup,
@@ -181,6 +177,7 @@ struct LoginOptions {
     profile: Option<PathBuf>,
     json: bool,
     no_browser: bool,
+    browser: bool,
     key: KeyInput,
     label: Option<String>,
     connection: Option<String>,
@@ -198,11 +195,37 @@ struct LoginOptions {
 }
 
 impl LoginOptions {
+    /// Refuse browser and key choices `provider`'s sign-in does not offer.
+    fn check_sign_in(&self, provider: &str) -> Result<(), CommandError> {
+        if provider == "chatgpt" && self.key != KeyInput::Terminal {
+            return Err(CommandError::Login(
+                "ChatGPT uses OAuth; use openai for an API key",
+            ));
+        }
+        if self.no_browser && provider != "chatgpt" {
+            return Err(CommandError::Login(
+                "--no-browser applies to ChatGPT sign-in",
+            ));
+        }
+        if self.browser && provider != "openrouter" {
+            return Err(CommandError::Login(
+                "--browser applies to OpenRouter sign-in; ChatGPT opens the browser by default",
+            ));
+        }
+        if self.browser && self.key != KeyInput::Terminal {
+            return Err(CommandError::Login(
+                "choose --browser sign-in or an API key input, not both",
+            ));
+        }
+        Ok(())
+    }
+
     fn new(key: KeyInput) -> Self {
         Self {
             profile: None,
             json: false,
             no_browser: false,
+            browser: false,
             key,
             label: None,
             connection: None,
@@ -234,6 +257,7 @@ impl LoginOptions {
             match canonical {
                 "--json" => self.json = true,
                 "--no-browser" if verb == "login" => self.no_browser = true,
+                "--browser" if verb == "login" => self.browser = true,
                 "--azure-cli" if verb == "login" => {
                     if self.key != KeyInput::Terminal {
                         return Err(CommandError::Login("choose one credential input"));
@@ -599,6 +623,7 @@ mod tests {
                     provider: "anthropic".into(),
                     key: KeyInput::Environment("ANTHROPIC_API_KEY".into()),
                     no_browser: false,
+                    browser: false,
                     label: None,
                     connection: None,
                     setup: None,
