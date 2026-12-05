@@ -28,7 +28,7 @@ GATEWAY_DECLARATIONS = (
     b'const SESSION_ROUTED_HOST: &str = "' + LEGACY.encode() + b'.ai";',
     b'const SESSION_ROUTING_HEADER: &str = "x-' + LEGACY.encode() + b'-session";',
 )
-GATEWAY_FILES = ('crates/grapt-provider/src/transport/adapter.rs', 'crates/grapt-login/src/key.rs')
+GATEWAY_FILES = ('crates/grapt-provider/src/transport/gateway_headers.rs', 'crates/grapt-login/src/key.rs')
 
 MAX_FILE_BYTES = 4 * 1024 * 1024
 # Public provider metadata retains actual competitor names and documentation URLs.
