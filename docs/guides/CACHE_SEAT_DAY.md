@@ -216,7 +216,7 @@ force a complete result. Product reads up to 65,536 events, 8,192 attempts and
 64 MiB per session, with a 16 MiB export. An oversized session remains incomplete
 or refuses; narrowing the outer time window does not shrink that session read.
 
-The optional policy is the same one accepted by `grapt-server usage --prices`:
+The optional policy is the same one accepted by `grapt usage --prices`:
 `schema` is `secode.price-policy.v1`, `version` is an explicit version identifier,
 and `models` contains exact `provider` and `model` strings. Each entry uses
 `output_basis: "includes-reasoning"` and the four rates

@@ -46,12 +46,12 @@ profile or grant permissions. Malformed or unresolved Git pointers refuse policy
 resolution.
 
 Before starting a service or Session, an embedding host can run
-`grapt-server sandbox-policy --capabilities`. The JSON response identifies
+`grapt sandbox-policy --capabilities`. The JSON response identifies
 `grapt.sandbox-policy.v1` and the `git_metadata_read_only/v1` capability. Reject
 an older package that does not advertise the required capability before changing
 its lifecycle. To inspect the effective policy with the same configuration fold
 used by command execution, run
-`grapt-server sandbox-policy --service <absolute-profile-root> --directory <absolute-workspace>`.
+`grapt sandbox-policy --service <absolute-profile-root> --directory <absolute-workspace>`.
 This reads configuration without initializing a profile, database or service.
 The response contains resolved roots, protected paths and the effective
 `git_metadata_read_only` value; `policy: null` means isolation is off.

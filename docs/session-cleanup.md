@@ -1,12 +1,12 @@
 # Offline session-retention cleanup
 
-`grapt-server cleanup-sessions` is conservative retention management, **not
+`grapt cleanup-sessions` is conservative retention management, **not
 physical erasure**. Stop the product service first. Select its service directory
 explicitly; this command does not discover or contact a running service.
 
 ```text
-grapt-server cleanup-sessions --service /absolute/service/root --cutoff 1790812800000 --current-session ses_keep
-grapt-server cleanup-sessions --service /absolute/service/root --cutoff 1790812800000 --current-session ses_keep --apply
+grapt cleanup-sessions --service /absolute/service/root --cutoff 1790812800000 --current-session ses_keep
+grapt cleanup-sessions --service /absolute/service/root --cutoff 1790812800000 --current-session ses_keep --apply
 ```
 
 On Windows, use an absolute Windows service path instead. `--cutoff` (also spelled

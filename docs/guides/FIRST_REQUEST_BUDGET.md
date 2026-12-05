@@ -14,7 +14,7 @@ On Windows, use the Node runtime and binaries from the supplied package:
 ```
 
 `--accounts` names an explicit Grapt account-input directory accepted by
-`grapt-server init-profile --from`. `--output` must be a new directory under an
+`grapt init-profile --from`. `--output` must be a new directory under an
 existing parent. Use an empty parent without project instructions for the clean
 baseline; inherited instructions are included normally in the measured request.
 
@@ -29,7 +29,7 @@ and 2 means the measurement was refused.
 
 Cache measurement for the Windows row A producer days uses those seats' own
 durable attempts: Sol on day 1, Claude on day 2, Luna if those days leave the bar
-unproven. Export each session with `grapt-server usage --service <profile>
+unproven. Export each session with `grapt usage --service <profile>
 --session <session-id>`. Include compaction, retries and failures, retain incomplete
 coverage explicitly, and reconcile live counters after reconnect/restart. Report
 weighted read share, absolute uncached input (inclusive input minus cache reads),

@@ -17,7 +17,7 @@ the filesystem access shown by their permission prompt.
 Launcher identity is also always removed: `STATEENGINE_*`,
 `SECODE_STATEENGINE_*` and `SECODE_SESSION_ID`, without regard to case.
 Configuration cannot restore these names. `grapt service start` and `grapt code`
-remove them before starting the service; a direct `grapt-server serve`,
+remove them before starting the service; a direct `grapt serve`,
 `serve-terminal` or `handover` refuses to start with inherited launcher identity.
 Each seat's identity and session capability must be provisioned explicitly.
 The agent's `shell` and `exec_command` children then receive their own
