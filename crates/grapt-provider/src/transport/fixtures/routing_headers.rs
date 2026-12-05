@@ -71,7 +71,7 @@ async fn cache05_chatgpt_headers_keep_cache_affinity_and_thread_identity_separat
             ("accept".into(), "text/event-stream".into()),
             ("content-type".into(), "application/json".into()),
             ("originator".into(), "secode".into()), // grapt-rename: keep
-            ("version".into(), "0.159.0".into()),
+            ("version".into(), "0.174.0".into()),
             ("chatgpt-account-id".into(), "acct_fixture".into()),
             (
                 "host".into(),

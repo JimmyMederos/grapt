@@ -231,9 +231,9 @@ def prepare(root, codex, opencode, openrouter_key, include_paid=True):
     token = tokens.get('access_token')
     if not isinstance(token, str) or not token or len(token.encode()) > 4096 or any(c.isspace() for c in token):
         raise ValueError('Codex access token does not fit Grapt credential format')
-    discovery = fetch('https://chatgpt.com/backend-api/codex/models?client_version=0.159.0',
+    discovery = fetch('https://chatgpt.com/backend-api/codex/models?client_version=0.174.0',
                       {'Authorization': 'Bearer '+token, 'chatgpt-account-id': tokens['account_id'],
-                       'originator': 'codex_cli_rs', 'User-Agent': 'codex_cli_rs/0.159.0'})
+                       'originator': 'codex_cli_rs', 'User-Agent': 'codex_cli_rs/0.174.0'})
     luna = next((m for m in discovery.get('models', []) if m.get('slug') == LUNA), None)
     if luna is None or type(luna.get('context_window')) is not int or luna['context_window'] <= 0:
         raise ValueError('Luna is not described by the selected subscription account')
