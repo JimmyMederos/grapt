@@ -19,6 +19,7 @@ pub(crate) fn production_dogfood_composition(
     limits: crate::dogfood::production::ProductionProviderLimits,
     close_grace: std::time::Duration,
     host_mode: HostMode,
+    runtime: &tokio::runtime::Handle,
 ) -> Result<ServerComposition, ProductRefusal> {
     let hub = crate::dogfood::event_hub_with_grace(close_grace).map_err(ProductRefusal::Compose)?;
     crate::dogfood::stream_diagnostics::install(&hub, service_root);
@@ -39,16 +40,16 @@ pub(crate) fn production_dogfood_composition(
     composition.installer = Some(Arc::new(crate::dogfood::claude_plugins::Installer::new(
         service_root,
     )));
-    composition.integrations = Some(
-        crate::dogfood::connection_setup::ConnectionSetup::configured(
-            service_root,
-            application,
-            Arc::clone(&composition.ports),
-            hub,
-            limits,
-            matches!(host_mode, HostMode::External),
-        ),
+    let integrations = crate::dogfood::connection_setup::ConnectionSetup::configured(
+        service_root,
+        application,
+        Arc::clone(&composition.ports),
+        hub,
+        limits,
+        matches!(host_mode, HostMode::External),
     );
+    integrations.start_catalog_refresh(runtime);
+    composition.integrations = Some(integrations);
     Ok(composition)
 }
 

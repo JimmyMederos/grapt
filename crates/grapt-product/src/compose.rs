@@ -136,6 +136,7 @@ fn run_with_platform(
             std::time::Duration::from_millis,
         ),
         host_mode,
+        runtime.handle(),
     )?;
     let credential = read_credential(&service_root.join("basic.credential"))?;
     let probe_secret = credential.secret.clone();

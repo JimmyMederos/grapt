@@ -17,6 +17,7 @@ use std::{
 
 mod azure;
 mod bedrock;
+mod catalog_refresh;
 mod credential;
 mod install;
 mod key;
