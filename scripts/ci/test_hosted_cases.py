@@ -152,7 +152,7 @@ class HostedCases(unittest.TestCase):
             root = Path(raw)
             output = root / "build"
             output.mkdir()
-            cli, server, harness = [root / name for name in ("grapt", "grapt-server", "harness")]
+            cli, server, harness = [root / name for name in ("grapt-cli", "grapt-server", "harness")]
             harness.write_bytes(b"compiled harness")
             variants = [dict(id=identity, package=package, kind="test", target=target,
                              features=[], default_features=True,
@@ -171,7 +171,7 @@ class HostedCases(unittest.TestCase):
             def cargo(command, *, stdout, stderr, timeout):
                 if command[1] == "build":
                     cli.write_bytes(b"captured loopback CLI")
-                    rows = [artifact(cli, "grapt", "bin", False, ["loopback-testkit"])]
+                    rows = [artifact(cli, "grapt-cli", "bin", False, ["loopback-testkit"])]
                 else:
                     target = command[command.index("--test") + 1]
                     rows = [artifact(harness, target, "test", True, [])]

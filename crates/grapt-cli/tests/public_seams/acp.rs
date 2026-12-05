@@ -9,7 +9,7 @@ async fn binary_acp_returns_initialize_while_stdin_remains_open() -> TestResult 
     // Preparation precedes the unchanged five-second initialize allowance.
     static PREPARED: std::sync::OnceLock<Result<u64, String>> = std::sync::OnceLock::new();
     PREPARED
-        .get_or_init(|| executable::prepare(Path::new(env!("CARGO_BIN_EXE_grapt"))))
+        .get_or_init(|| executable::prepare(Path::new(env!("CARGO_BIN_EXE_grapt-cli"))))
         .as_ref()
         .map_err(|error| format!("ACP {error}"))?;
     let root = Scratch::new("acp-live-initialize")?;
@@ -22,7 +22,7 @@ async fn binary_acp_returns_initialize_while_stdin_remains_open() -> TestResult 
         spawn_server(vec![Script::json("GET", "/api/health", 200, &health)]).await?;
     write_discovery_fixture(root.path(), pid, &endpoint, build)?;
 
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
         .arg("acp")
         .arg("--service")
         .arg(root.path())

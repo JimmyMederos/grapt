@@ -47,7 +47,7 @@ async fn run(
     source: &str,
     apply: bool,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"));
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"));
     command
         .args(["import", kind, "--from", source, "--directory"])
         .arg(root.join("project"))
@@ -198,7 +198,7 @@ async fn generated_instruction_graph_rejects_native_overflow_before_publication_
             std::fs::create_dir_all(global.join("rules"))?;
             std::fs::write(global.join("rules/ambient.md"), "y".repeat(40_000))?;
         }
-        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
             .args([
                 "import",
                 "instructions",
@@ -258,7 +258,7 @@ async fn instruction_apply_counts_new_and_retained_native_rules_before_writing(
             vendor.join("extra.md"),
             "---\npaths: src/**\n---\nNew rule\n",
         )?;
-        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
             .args([
                 "import",
                 "instructions",

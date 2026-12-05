@@ -200,7 +200,7 @@ def run(stack):
         raise RuntimeError("UPR future-store revert lacked its recovery refusal")
     if snapshot(future) != store_before or installation(prefix) != install_before:
         raise RuntimeError("UPR future-store refusal changed store or installation")
-    older = command([packages[0] / "grapt-server", "serve", "--service", future, "--port", "0"], root,
+    older = command([packages[0] / "grapt", "serve", "--service", future, "--port", "0"], root,
                     environment, "forward-older-start", timeout=15, success=False)
     if older.returncode == 0 or snapshot(future) != store_before:
         raise RuntimeError("UPR older start failed to protect another profile's future store")

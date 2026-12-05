@@ -172,7 +172,7 @@ fn run_takes_the_typescript_default_format_and_thinking() -> TestResult {
 }
 
 fn grapt(arguments: &[&str]) -> TestResult<std::process::Output> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_grapt"))
+    Ok(Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
         .args(arguments)
         .stdin(Stdio::null())
         .output()?)
@@ -477,7 +477,7 @@ async fn mcp_list_reports_selected_catalog_without_configuration_or_terminal_con
         ])
         .await?;
         write_discovery_fixture(root.path(), pid, &endpoint, build)?;
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"));
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"));
         command
             .args(["mcp", "list", "--service"])
             .arg(root.path())
@@ -548,7 +548,7 @@ async fn mcp_management_commands_send_explicit_bounded_declarations() -> TestRes
         };
         let output = tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
                 .args(["mcp", verb, "docs", "--service"])
                 .arg(root.path())
                 .args(arguments)

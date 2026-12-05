@@ -378,7 +378,7 @@ fn a_background_run_on_a_cold_default_profile_starts_nothing() -> TestResult {
     let config = super::Scratch::new("host-seam-config")?;
     let profile = config.path().join("grapt").join("default");
     std::fs::create_dir_all(&profile)?;
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
         .args(["run", "--background", "hello"])
         .env("HOME", config.path())
         .env("XDG_CONFIG_HOME", config.path())

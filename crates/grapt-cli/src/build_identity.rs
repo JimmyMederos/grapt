@@ -61,9 +61,14 @@ pub fn of_binary(binary: &Path) -> BuildIdentity {
     let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(&manifest) else {
         return Unattested("release-manifest.json beside this binary is not valid JSON");
     };
-    let entry = name
-        .to_str()
-        .and_then(|name| manifest.get("binaries")?.get(name));
+    // An installed compatibility alias is a byte copy of its target, so it
+    // carries the target's attestation; the digest check below still binds it.
+    let entry = name.to_str().and_then(|name| {
+        let binaries = manifest.get("binaries")?;
+        binaries
+            .get(name)
+            .or_else(|| binaries.get(manifest.get("compat_aliases")?.get(name)?.as_str()?))
+    });
     let attested = text(entry.and_then(|entry| entry.get("sha256")));
     // The binary's own attested source_commit is the identity; the package's
     // engine_version must name the same commit, as the packager requires.
@@ -233,6 +238,31 @@ mod tests {
             }
         );
         assert_eq!(identity.to_string(), format!("build {COMMIT}"));
+    }
+
+    #[test]
+    fn an_installed_alias_carries_its_targets_attestation_only_for_equal_bytes() {
+        let install = Install::new("alias");
+        install.manifest(&digest(b"pretend executable bytes"), COMMIT);
+        let path = install.0.join(MANIFEST);
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap_or_else(|error| panic!("{error}")))
+                .unwrap_or_else(|error| panic!("{error}"));
+        manifest["compat_aliases"] =
+            serde_json::json!({"grapt-server": "grapt", "secode": "grapt"});
+        std::fs::write(&path, manifest.to_string()).unwrap_or_else(|error| panic!("{error}"));
+        let alias = install.0.join("grapt-server");
+        std::fs::copy(install.binary(), &alias).unwrap_or_else(|error| panic!("{error}"));
+        let changed = install.0.join("secode");
+        std::fs::write(&changed, b"other executable bytes!!")
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(
+            of_binary(&alias),
+            BuildIdentity::Attested {
+                source_commit: COMMIT.to_owned()
+            }
+        );
+        assert!(matches!(of_binary(&changed), BuildIdentity::Unattested(_)));
     }
 
     #[test]

@@ -16,7 +16,7 @@ async fn binary_terminal_and_provision_keep_http_exit_classes() -> TestResult {
             ])
             .await?;
             write_discovery_fixture(root.path(), pid, &endpoint, "failure-test")?;
-            let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"));
+            let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"));
             command
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())

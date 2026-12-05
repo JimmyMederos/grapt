@@ -97,7 +97,7 @@ def main():
                 if child.wait(timeout=5) != -signal.SIGKILL:
                     raise RuntimeError(f"UPR {phase}: updater was not killed at its observed boundary")
             if phase == "copy":
-                partial = prefix / "versions/.partial/bin/grapt-server"
+                partial = prefix / "versions/.partial/bin/grapt"
                 if not partial.is_file() or partial.stat().st_size == 0 or (prefix / "versions" / b).exists():
                     raise RuntimeError("UPR interrupted copy did not leave an inactive partial")
                 if installation(prefix) != before:

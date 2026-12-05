@@ -301,7 +301,7 @@ async fn prove_child_owner() -> TestResult {
         })
     ));
 
-    let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+    let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
         .arg("not-a-command")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -363,7 +363,7 @@ async fn child_owner_verification_refuses_stale_daemon_identity() -> TestResult 
 }
 
 fn prove_binary_main() -> TestResult {
-    let output = Command::new(env!("CARGO_BIN_EXE_grapt"))
+    let output = Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
         .arg("not-a-command")
         .output()?;
     assert_eq!(
@@ -468,7 +468,7 @@ fn assert_stdin_refusal_is_effect_free(
     input: &[u8],
     diagnostic: &str,
 ) -> TestResult {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_grapt"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
         .arg("run")
         .arg("--embedded")
         .arg("--product")

@@ -117,7 +117,7 @@ async fn a_windowed_service_owner_is_refused_named_and_reaped() -> TestResult {
         ),
     )?;
 
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
         .args(["service", "start", "--service"])
         .arg(&service)
         .arg("--product")
@@ -405,7 +405,7 @@ async fn a_service_owner_that_reaches_readiness_detaches_untouched() -> TestResu
     let stub = root.path().join("stub-product.py");
     write_ready_service(&stub)?;
 
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
         .args(["service", "start", "--service"])
         .arg(&service)
         .arg("--product")

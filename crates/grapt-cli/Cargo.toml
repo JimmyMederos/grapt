@@ -6,8 +6,11 @@ edition.workspace = true
 license.workspace = true
 description = "Bounded Rust CLI, noninteractive, and ACP client over the versioned Grapt API."
 
+# The standalone command line, which starts its service as a separate product
+# process. A development and test binary only: the shipped `grapt` is
+# grapt-app's, so this one keeps its own name.
 [[bin]]
-name = "grapt"
+name = "grapt-cli"
 path = "src/main.rs"
 
 [features]

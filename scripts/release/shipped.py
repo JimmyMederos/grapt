@@ -36,23 +36,15 @@ from __future__ import annotations
 #: coordinates; `role` and `disclosure` are what the manifest and the operator
 #: recipe must say about it.
 SHIPPED: dict[str, dict[str, str]] = {
-    "grapt-server": {
-        "package": "grapt-product",
-        "bin": "grapt-server",
-        "role": "product-server",
-        "disclosure": "the product server; this is the binary a service runs",
-    },
     "grapt": {
-        "package": "grapt-cli",
+        "package": "grapt-app",
         "bin": "grapt",
         "role": "cli",
-        "disclosure": "the command-line / ACP client",
-    },
-    "grapt-tui": {
-        "package": "grapt-tui",
-        "bin": "grapt-tui",
-        "role": "terminal-client",
-        "disclosure": "the native terminal frontend launched by grapt and grapt code",
+        "disclosure": (
+            "the command line, ACP client, terminal interface and service in one "
+            "executable; installed copies named grapt-server and secode-server "
+            "run it as the product server"
+        ),
     },
     "grapt-migrate": {
         "package": "grapt-release",
@@ -74,7 +66,12 @@ SHIPPED: dict[str, dict[str, str]] = {
 #: one look identical in a list that only carries what is included.
 EXCLUDED: dict[str, str] = {
     "cache-usage-benchmark": "a measurement tool, not a product artifact",
-    "grapt-app": "the single-process executable, shipped once it replaces the standalone binaries",
+    "grapt-cli": "the standalone command line, a development and test binary; grapt replaces it",
+    "grapt-server": (
+        "the standalone product server, a development and test binary; installed "
+        "versions provide the name as a copy of grapt"
+    ),
+    "grapt-tui": "the standalone terminal frontend, a development and test binary; grapt embeds it",
     "grapt-tui-driver": "a PTY acceptance driver, not a product artifact",
 }
 

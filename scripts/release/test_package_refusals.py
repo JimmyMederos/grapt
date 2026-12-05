@@ -170,7 +170,13 @@ def test_a_valid_package_is_accepted(tmp_path: Path) -> None:
     assert manifest["engine_version"] == head()
     # The disclosure the disposition requires must be IN the manifest, not
     # only in a document beside it.
-    assert manifest["entry_point_roles"]["grapt-server"]["role"] == "product-server"
+    assert manifest["entry_points"] == ["grapt", "grapt-migrate"]
+    assert manifest["entry_point_roles"]["grapt"]["role"] == "cli"
+    # The installer accepts exactly this map for the two-binary inventory.
+    assert manifest["compat_aliases"] == {
+        "grapt-server": "grapt", "secode-server": "grapt", "secode": "grapt",  # grapt-rename: keep
+    }
+    assert manifest["compat_aliases_removal"].strip()
     assert manifest["entry_point_roles"]["grapt-migrate"]["role"] == "migration-operator"
     assert manifest["excluded_binaries"] == shipped.EXCLUDED
     assert manifest["publisher"] is None
@@ -242,7 +248,7 @@ def test_a_missing_project_license_refuses_before_copying(
 def test_a_missing_shipped_binary_is_refused(tmp_path: Path) -> None:
     """The defect a record of true statements cannot catch on its own.
 
-    Everything the receipt says about the four remaining binaries is correct.
+    Everything the receipt says about the remaining binary is correct.
     The package is simply missing one, and without an explicit completeness
     check that package would ship with a fully honest manifest.
     """
@@ -254,8 +260,8 @@ def test_a_missing_shipped_binary_is_refused(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("target", list(shipped.SUFFIX))
-def test_a_missing_product_server_is_refused(tmp_path: Path, target: str) -> None:
-    server = "grapt-server" + shipped.suffix_for(target)
+def test_a_missing_grapt_is_refused(tmp_path: Path, target: str) -> None:
+    server = "grapt" + shipped.suffix_for(target)
     artifacts, receipt = build_fixture(
         tmp_path, names=[name for name in shipped.names(shipped.suffix_for(target)) if name != server],
         target=target,
@@ -268,6 +274,13 @@ def test_an_undeclared_extra_binary_is_refused(tmp_path: Path) -> None:
     artifacts, receipt = build_fixture(tmp_path, names=[*shipped.names(), "cache-usage-benchmark"])
     message = refusal(tmp_path, artifacts, receipt)
     assert "undeclared ['cache-usage-benchmark']" in message
+
+
+@pytest.mark.parametrize("retired", ["grapt-server", "grapt-tui"])
+def test_a_retired_standalone_binary_is_refused(tmp_path: Path, retired: str) -> None:
+    """The four-binary set is not a superset this package may still carry."""
+    artifacts, receipt = build_fixture(tmp_path, names=[*shipped.names(), retired])
+    assert f"undeclared ['{retired}']" in refusal(tmp_path, artifacts, receipt)
 
 
 # ------------------------------------------------------------------- the custody
@@ -355,7 +368,7 @@ def test_a_source_commit_this_checkout_cannot_describe_is_refused(tmp_path: Path
 def test_a_binary_no_command_claims_is_refused(tmp_path: Path) -> None:
     """A directory listing is not provenance."""
     artifacts, receipt = build_fixture(tmp_path)
-    mutate_receipt(receipt, commands=[{"argv": ["cargo", "build"], "produces": ["grapt-server"]}])
+    mutate_receipt(receipt, commands=[{"argv": ["cargo", "build"], "produces": ["grapt-migrate"]}])
     message = refusal(tmp_path, artifacts, receipt)
     assert "claims to have produced" in message
     assert "a directory listing is not provenance" in message
@@ -389,9 +402,9 @@ def test_a_digest_mismatch_is_refused(tmp_path: Path) -> None:
     and the binary is simply not the one it describes.
     """
     artifacts, receipt = build_fixture(tmp_path)
-    (artifacts / "grapt-tui").write_bytes(b"different bytes entirely\n")
+    (artifacts / "grapt-migrate").write_bytes(b"different bytes entirely\n")
     message = refusal(tmp_path, artifacts, receipt)
-    assert "grapt-tui does not match what" in message
+    assert "grapt-migrate does not match what" in message
     assert "attests" in message
 
 

@@ -129,7 +129,8 @@ def target_of(package: Path) -> str:
 def product_server(package: Path) -> Path:
     """The packaged product server, named as the PACKAGE names it.
 
-    `grapt-server` on Linux and `grapt-server.exe` on Windows. Read from the
+    `grapt` on Linux and `grapt.exe` on Windows: the one executable serves
+    when its first argument is a server verb. Read from the
     package's own manifest target rather than spelled bare or guessed from
     `os.name`: a Windows package inspected on a Windows host and a Linux package
     on Linux are the same question, and the answer belongs to the artifact, not
@@ -143,7 +144,7 @@ def product_server(package: Path) -> Path:
         suffix = shipped.suffix_for(target)
     except KeyError as error:
         raise CanaryError(str(error)) from error
-    binary = package / f"grapt-server{suffix}"
+    binary = package / f"grapt{suffix}"
     if not binary.is_file():
         raise CanaryError(f"the packaged product server is absent: {binary}")
     return binary

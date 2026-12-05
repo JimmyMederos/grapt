@@ -10,7 +10,7 @@ async fn mcp_public_binary_exposes_help_and_requires_an_explicit_service(
     ] {
         let output = tokio::time::timeout(
             Duration::from_secs(5),
-            tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
                 .args(arguments)
                 .kill_on_drop(true)
                 .output(),

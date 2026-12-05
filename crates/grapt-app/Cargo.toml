@@ -5,9 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "One Grapt executable: the command line, terminal interface and service in one process"
 
-# Until the standalone binaries retire, `grapt` stays the CLI's own binary.
+# The shipped `grapt`: command line, terminal interface and service in one
+# executable, which also serves under its installed server aliases.
 [[bin]]
-name = "grapt-app"
+name = "grapt"
 path = "src/main.rs"
 
 [dependencies]

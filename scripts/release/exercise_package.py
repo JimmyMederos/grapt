@@ -373,16 +373,16 @@ def install_refusal_matrix(package: Path, work: Path, suffix: str = "") -> list[
     # THE NAMES ARE THE TARGET'S, not spelled bare here.
     #
     # These were bare names, so on Windows the "corrupt" case wrote a NEW file
-    # called `grapt-tui` that no manifest declares, left the real
-    # `grapt-tui.exe` untouched, and the installer correctly accepted the
+    # called `grapt-migrate` that no manifest declares, left the real
+    # `grapt-migrate.exe` untouched, and the installer correctly accepted the
     # package. It was reported as "the installer ACCEPTED a corrupted package",
     # which reads as a missing guard rather than as a mutation that never
     # happened. A mutation that does not mutate is the worst kind of green.
     def corrupt_component(candidate: Path) -> None:
-        (candidate / f"grapt-tui{suffix}").write_bytes(b"a different binary entirely\n")
+        (candidate / f"grapt-migrate{suffix}").write_bytes(b"a different binary entirely\n")
 
     def remove_component(candidate: Path) -> None:
-        (candidate / f"grapt-server{suffix}").unlink()
+        (candidate / f"grapt{suffix}").unlink()
 
     def mismatch_identity(candidate: Path) -> None:
         """A manifest whose identity is not the identity its binaries were built under.

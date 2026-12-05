@@ -9,7 +9,7 @@ use std::time::Duration;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const APP: &str = env!("CARGO_BIN_EXE_grapt-app");
+const APP: &str = env!("CARGO_BIN_EXE_grapt");
 /// How long one command may take before the test calls it hung.
 const COMMAND_BOUND: Duration = Duration::from_secs(120);
 const POLL: Duration = Duration::from_millis(50);
@@ -242,7 +242,7 @@ fn a_connection_command_leaves_its_service_to_a_product_child() -> TestResult {
     let profile = scratch.profile()?;
     std::fs::remove_file(profile.join("database.sqlite3"))?;
     // Run beside the server's name, where the product child is found.
-    let mut status = scratch.command(&scratch.link("grapt-app")?);
+    let mut status = scratch.command(&scratch.link("grapt")?);
     status.args(["auth", "status", "--profile", text(&profile)?]);
     let (_, stdout, stderr) = scratch.finish(status)?;
     assert!(

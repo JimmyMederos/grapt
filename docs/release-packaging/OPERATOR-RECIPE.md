@@ -22,15 +22,15 @@ carries them, and they are not interchangeable:
 
 | binary | role | what it is |
 | --- | --- | --- |
-| `grapt-server` | `product-server` | **the product server.** This is the binary a service runs. |
-| `grapt` | `cli` | the command-line / ACP client. |
-| `grapt-tui` | `terminal-client` | the native terminal client. |
+| `grapt` | `cli` | the command line, ACP client, terminal interface and product server in one executable. |
 | `grapt-migrate` | `migration-operator` | the migration and rollback operator. |
 
-**Two compatibility aliases, temporarily.** StateEngine still launches
-`secode` and `secode-server` by name, so the manifest's `compat_aliases` maps <!-- grapt-rename: keep -->
-`secode` -> `grapt` and `secode-server` -> `grapt-server` (with `.exe` on <!-- grapt-rename: keep -->
-Windows), and `compat_aliases_removal` says when they go away. They are not
+**Three compatibility aliases, temporarily.** StateEngine still launches
+`secode` and `secode-server` by name, and scripts still start `grapt-server`, <!-- grapt-rename: keep -->
+so the manifest's `compat_aliases` maps `grapt-server`, `secode-server` and <!-- grapt-rename: keep -->
+`secode` to `grapt` (with `.exe` on Windows), and `compat_aliases_removal` <!-- grapt-rename: keep -->
+says when they go away. `grapt` serves as the product server when started
+under a server name or with a server verb such as `serve` or `init-profile`. They are not
 entries in `binaries` and carry no signature of their own: installation copies
 each from its target only after the target's signed digest has been verified,
 re-hashes the copy against that digest, and removes it with its version on
@@ -46,7 +46,8 @@ version is staged or activated; that refusal is correct, not something to work
 around.
 
 `cache-usage-benchmark` is deliberately **not** shipped: it is a measurement
-tool, not a product artifact. It is named in the manifest's
+tool, not a product artifact. Neither are the standalone development binaries
+`grapt-cli`, `grapt-server` and `grapt-tui`, which `grapt` replaces. Each is named in the manifest's
 `excluded_binaries` so that "excluded on purpose" is distinguishable from
 "forgotten".
 
@@ -81,16 +82,15 @@ consequence:
    defect is fixed. If you ever do have to restore the bit by hand, that is a
    bug worth reporting.
 
-Expected result: the four binaries in your install prefix, plus a copy of the
-manifest.
+Expected result: the two binaries in your install prefix, plus a copy of the
+manifest. An installation through `grapt update` also places the three alias
+copies beside them.
 
 ---
 
 ## 2. Confirm the install runs
 
-    <prefix>/grapt-server    --help
     <prefix>/grapt          --help
-    <prefix>/grapt-tui    --help
     <prefix>/grapt-migrate
 
 `grapt-migrate` answers five verbs — `rehearse`, `handoff`, `status`,

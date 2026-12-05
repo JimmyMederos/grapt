@@ -75,7 +75,7 @@ async fn import_public_binary_exposes_help_and_grammar() -> Result<(), Box<dyn s
         let rendered = format!("{arguments:?}");
         let output = tokio::time::timeout(
             Duration::from_secs(5),
-            tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
                 .args(arguments)
                 .kill_on_drop(true)
                 .output(),
@@ -97,7 +97,7 @@ async fn import_without_source_files_reports_and_needs_no_service(
         let directory = fresh_directory(&format!("project-{source}"))?;
         let output = tokio::time::timeout(
             Duration::from_secs(10),
-            tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
                 .args([
                     "import",
                     "mcp",
@@ -130,7 +130,7 @@ async fn run_import(
     // path that reaches discovery fails loudly instead of succeeding.
     Ok(tokio::time::timeout(
         Duration::from_secs(10),
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
             .args([
                 "import",
                 "mcp",

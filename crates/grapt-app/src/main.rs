@@ -1,4 +1,4 @@
-//! The `grapt-app` executable: the command line, the terminal interface and
+//! The shipped `grapt` executable: the command line, the terminal interface and
 //! the service in one process.
 //!
 //! Entry is synchronous and ordered. Under the bundled StateEngine's name,

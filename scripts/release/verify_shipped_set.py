@@ -55,16 +55,36 @@ def workspace_binaries() -> dict[str, str]:
         text=True,
     )
     metadata = json.loads(raw)
+    return binaries_of(metadata["packages"])
+
+
+def binaries_of(packages: list[dict]) -> dict[str, str]:
+    """`{bin name: package name}`, refusing a name two packages both build.
+
+    Two bin targets with one name write the same file in the target directory,
+    so whichever links last wins. Keying by name would silently keep one of
+    them; the refusal names both owners instead.
+    """
     found: dict[str, str] = {}
-    for package in metadata["packages"]:
+    for package in packages:
         for target in package["targets"]:
-            if "bin" in target["kind"]:
-                found[target["name"]] = package["name"]
+            if "bin" not in target["kind"]:
+                continue
+            owner = found.setdefault(target["name"], package["name"])
+            if owner != package["name"]:
+                raise ValueError(
+                    f"bin target {target['name']!r} is built by both {owner!r} and "
+                    f"{package['name']!r}; one file name cannot be two artifacts"
+                )
     return found
 
 
 def main() -> int:
-    found = workspace_binaries()
+    try:
+        found = workspace_binaries()
+    except ValueError as error:
+        print(f"SHIPPED SET REFUSED:\n  - {error}", file=sys.stderr)
+        return 2
     declared = set(shipped.SHIPPED) | set(shipped.EXCLUDED)
     problems: list[str] = []
 

@@ -12,7 +12,7 @@ async fn preclosed_stdout_pipe_is_an_output_failure_without_profile_effects() ->
         // No reader exists even before spawn: EPIPE cannot race a reader exit.
         let (reader, writer) = std::io::pipe()?;
         drop(reader);
-        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
             .args(&arguments)
             .env_clear()
             .env("HOME", root.path())

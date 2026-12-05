@@ -33,7 +33,7 @@ fn frc_fresh_terminal_initializes_an_empty_profile_before_starting_service() -> 
             env!("CARGO_MANIFEST_DIR"),
             "/tests/support/first_run_pty.py"
         ))
-        .arg(env!("CARGO_BIN_EXE_grapt"))
+        .arg(env!("CARGO_BIN_EXE_grapt-cli"))
         .env_clear()
         .env("PATH", path)
         .output()

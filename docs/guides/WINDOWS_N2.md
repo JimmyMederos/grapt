@@ -37,7 +37,7 @@ cross toolchain:
 ```sh
 bash scripts/shared-cargo.sh xwin build --locked --release \
   --target x86_64-pc-windows-msvc \
-  -p grapt-cli --bin grapt -p grapt-product --bin grapt-server \
+  -p grapt-app --bin grapt -p grapt-product --bin grapt-server \
   -p grapt-tui --bin grapt-tui \
   --features grapt-cli/loopback-testkit,grapt-product/loopback-provider-testkit
 ```

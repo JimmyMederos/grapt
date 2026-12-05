@@ -153,7 +153,7 @@ def main():
             slow_tests.validate(ROOT)
         assets = {}
         if workspace or {"grapt-product", "grapt-client"} & set(packages):
-            assets["grapt-cli"] = "grapt"
+            assets["grapt-cli"] = "grapt-cli"
         if workspace or "grapt-client" in packages:
             assets["grapt-product"] = "grapt-server"
         # Selected packages' integration targets already ask Cargo for these

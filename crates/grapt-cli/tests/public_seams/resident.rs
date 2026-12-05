@@ -36,7 +36,7 @@ async fn binary_keyed_initial_stdin_reaches_prompt_json_without_replaying_uncert
     ])
     .await?;
     write_discovery_fixture(root.path(), pid, &endpoint, build)?;
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"))
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
         .args(["run", "--service"])
         .arg(root.path())
         .args("--session ses_a --stdin --jsonl --resident --input-id msg_KEY".split_whitespace())

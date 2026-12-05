@@ -15,7 +15,7 @@ fn snapshot(root: &Path) -> TestResult<BTreeMap<OsString, Vec<u8>>> {
 }
 
 async fn status(root: &Path, arguments: &[&str]) -> TestResult<std::process::Output> {
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"));
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"));
     command
         .args(arguments)
         .arg("--service")

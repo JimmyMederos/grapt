@@ -104,7 +104,7 @@ def main():
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)''')
     replace(tree, "stage.rs", '            .map_err(|error| format!("staging write failed: {:?}", error.kind()))?;', '''            .map_err(|error| format!("staging write failed: {:?}", error.kind()))?;
-        if input.relative == Path::new("grapt-server") && length == count as u64 {
+        if input.relative == Path::new("grapt") && length == count as u64 {
             super::diagnostic::pause("copy")?;
         }''')
     replace(tree, "commands.rs", '    let verified_current = transition::verified_current(&prefix)?;', '''    super::diagnostic::pause("staging")?;

@@ -33,7 +33,7 @@ impl Drop for Profile {
 }
 
 fn product() -> TestResult<PathBuf> {
-    let directory = Path::new(env!("CARGO_BIN_EXE_grapt"))
+    let directory = Path::new(env!("CARGO_BIN_EXE_grapt-cli"))
         .parent()
         .ok_or("CLI binary has no directory")?;
     let binary = directory.join(if cfg!(windows) {
@@ -56,7 +56,7 @@ async fn native_service_run_and_code_capture_server_stderr() -> TestResult {
     let product = product()?;
     for route in ["service", "run", "code"] {
         let profile = Profile::new(route, &product).await?;
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"));
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"));
         match route {
             "code" => {
                 command.arg("code").arg("--profile").arg(&profile.0);
@@ -101,7 +101,7 @@ async fn native_log_open_failure_refuses_without_citing_an_absent_log() -> TestR
     let product = product()?;
     let profile = Profile::new("unwritable", &product).await?;
     std::fs::write(profile.0.join("logs"), b"preserved")?;
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"));
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"));
     command.args(["service", "start"]);
     command.arg("--service").arg(&profile.0);
     command.arg("--product").arg(&product);

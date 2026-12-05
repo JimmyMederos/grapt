@@ -107,7 +107,7 @@ async fn launch_login(
     aws: bool,
     adc: bool,
 ) -> TestResult<Output> {
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt"));
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"));
     command
         .args(["login", provider, "--id", "work", "--profile"])
         .arg(root)

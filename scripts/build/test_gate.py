@@ -149,7 +149,7 @@ class ExecutionTests(unittest.TestCase):
                     if command[:2] != ['cargo', 'xwin']]
         self.assertEqual(affected[0], lint)
         self.assertEqual(affected[1],
-                         ['cargo', 'build', '--locked', '-p', 'grapt-cli', '--bin', 'grapt',
+                         ['cargo', 'build', '--locked', '-p', 'grapt-cli', '--bin', 'grapt-cli',
                           '--features', 'grapt-cli/loopback-testkit'])
         self.assertEqual(gate_plan.commands('composition', [package('grapt-client')],
                                            {'crates/grapt-client/src/lib.rs'}, Path('/repo')),
@@ -270,7 +270,7 @@ class ExecutionTests(unittest.TestCase):
         self.assertNotIn(build, gate.full_commands(['grapt-product']))
 
     def test_full_gate_builds_the_loopback_cli_when_the_workspace_has_it(self):
-        build = ['cargo', 'build', '--locked', '-p', 'grapt-cli', '--bin', 'grapt',
+        build = ['cargo', 'build', '--locked', '-p', 'grapt-cli', '--bin', 'grapt-cli',
                  '--features', 'grapt-cli/loopback-testkit']
         for kwargs in [{}, {'nightly': True}, {'tui': True}]:
             with self.subTest(variant=kwargs):
@@ -342,7 +342,7 @@ class ExecutionTests(unittest.TestCase):
         runner=next(c for c in commands if c[:3]==['cargo','nextest','run'])
         self.assertLess(commands.index(commands[1]),commands.index(runner))
         self.assertEqual(commands[1],
-                         ['cargo', 'build', '--locked', '-p', 'grapt-cli', '--bin', 'grapt',
+                         ['cargo', 'build', '--locked', '-p', 'grapt-cli', '--bin', 'grapt-cli',
                           '--features', 'grapt-cli/loopback-testkit'])
         self.assertEqual(commands[2], ['cargo', 'build', '--locked', '-p', 'grapt-tui', '--bin', 'grapt-tui'])
         self.assertLess(commands.index(commands[2]), commands.index(runner))
@@ -362,7 +362,7 @@ class ExecutionTests(unittest.TestCase):
         runner=next(c for c in commands if c[:3]==['cargo','nextest','run'])
         self.assertLess(commands.index(commands[1]),commands.index(runner))
         self.assertEqual(commands[1],
-                         ['cargo', 'build', '--locked', '-p', 'grapt-cli', '--bin', 'grapt',
+                         ['cargo', 'build', '--locked', '-p', 'grapt-cli', '--bin', 'grapt-cli',
                           '--features', 'grapt-cli/loopback-testkit'])
         self.assertEqual([runner[i+1] for i,arg in enumerate(runner[:-1]) if arg=='-p'],['grapt-client'])
         shared = gate.affected_commands(['grapt-cli', 'grapt-client'])
