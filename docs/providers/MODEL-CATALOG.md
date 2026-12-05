@@ -4,14 +4,17 @@ Grapt ships a dated snapshot of the public [models.dev](https://models.dev)
 catalog. It describes each model's context window, output limit, tools and
 reasoning options. A profile keeps its own copy in `model-catalog.json`.
 
-A running service also fetches `https://models.dev/api.json` in the
-background. It fetches at most once an hour, sends the last validator so an
-unchanged catalog costs one small reply, and never delays startup. The result
-is kept in the profile as `models-dev-cache.json`. A record in it only adds
-models that the profile's catalog lacks, for providers the profile is
-connected to, so a record the profile already has always wins. A changed
-catalog takes effect in the running service at once. A failed fetch keeps the
-last cache and is reported in the service diagnostics.
+A service also fetches `https://models.dev/api.json` in the background when
+it starts, unless its copy is less than an hour old. It sends the last
+validator, so an unchanged catalog costs one small reply, and it never delays
+startup. The result is kept in the profile as `models-dev-cache.json`. A record
+in it only adds a model the profile's catalog lacks, for a provider the
+profile is connected to, and only when the record is one the model list can
+use; a record the profile already has always wins. A changed catalog takes
+effect in the running service at once. A failed fetch keeps the last cache,
+and an unusable cache is replaced; both are reported in the service
+diagnostics. A service that keeps running does not fetch again until it
+restarts.
 
 To stop the fetch, set `GRAPT_DISABLE_MODELS_FETCH=1` in the environment the
 service starts in. To go back to the bundled snapshot, delete

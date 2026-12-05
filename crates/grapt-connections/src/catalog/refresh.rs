@@ -1,7 +1,6 @@
 //! A profile's cached copy of the public models.dev catalog, fetched after the
-//! bundled snapshot was taken. It only describes models the profile's own
-//! catalog lacks, for providers the profile is connected to; a record already
-//! present always wins.
+//! bundled snapshot was taken. The model inventory decides which of its
+//! records it can use; this type only keeps the catalog's shape and bounds.
 // Public metadata: models.dev, MIT; see licenses/models-dev/.
 use serde_json::Value;
 use std::path::Path;
@@ -32,9 +31,7 @@ impl Cached {
         let catalog =
             serde_json::from_slice(body).map_err(|_| "fetched model catalog is not JSON")?;
         validate(&catalog)?;
-        let etag = etag
-            .filter(|tag| tag.len() <= 256 && tag.bytes().all(|byte| byte.is_ascii_graphic()))
-            .map(str::to_owned);
+        let etag = etag.filter(|tag| usable_etag(tag)).map(str::to_owned);
         Ok(Self {
             etag,
             fetched_ms,
@@ -67,7 +64,11 @@ impl Cached {
         let bytes = match grapt_login::profile_security::read_owner_only_file(&path, BYTE_CAP) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(format!("{CACHE_FILE} is unreadable: {error}")),
+            Err(error) => {
+                return Err(format!(
+                    "{CACHE_FILE} is unreadable ({error}); delete it to fetch again"
+                ))
+            }
         };
         let value: Value = serde_json::from_slice(&bytes)
             .map_err(|_| format!("{CACHE_FILE} is not JSON; delete it to fetch again"))?;
@@ -76,11 +77,16 @@ impl Cached {
             .ok_or_else(|| format!("{CACHE_FILE} has no fetch time; delete it to fetch again"))?;
         let etag = match &value["etag"] {
             Value::Null => None,
-            Value::String(tag) => Some(tag.clone()),
-            _ => return Err(format!("{CACHE_FILE} has an invalid validator")),
+            Value::String(tag) if usable_etag(tag) => Some(tag.clone()),
+            _ => {
+                return Err(format!(
+                    "{CACHE_FILE} has an invalid validator; delete it to fetch again"
+                ))
+            }
         };
         let catalog = value["catalog"].clone();
-        validate(&catalog).map_err(|error| format!("{CACHE_FILE}: {error}"))?;
+        validate(&catalog)
+            .map_err(|error| format!("{CACHE_FILE}: {error}; delete it to fetch again"))?;
         Ok(Some(Self {
             etag,
             fetched_ms,
@@ -103,24 +109,15 @@ impl Cached {
             .map_err(|error| format!("{CACHE_FILE} could not be written: {error}"))
     }
 
-    /// Add this catalog's records that `public` lacks, for `connected` providers.
-    pub fn merge_into<'a>(&self, public: &mut Value, connected: impl IntoIterator<Item = &'a str>) {
-        for provider in connected {
-            let Some(models) = self.catalog[provider]["models"].as_object() else {
-                continue;
-            };
-            let Some(existing) = public
-                .get_mut(provider)
-                .and_then(|row| row.get_mut("models"))
-                .and_then(Value::as_object_mut)
-            else {
-                continue;
-            };
-            for (id, model) in models {
-                existing.entry(id.clone()).or_insert_with(|| model.clone());
-            }
-        }
+    /// The models this catalog describes for `provider`.
+    pub fn models(&self, provider: &str) -> Option<&serde_json::Map<String, Value>> {
+        self.catalog[provider]["models"].as_object()
     }
+}
+
+/// A validator a request header can carry.
+fn usable_etag(tag: &str) -> bool {
+    !tag.is_empty() && tag.len() <= 256 && tag.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
 /// The catalog's shape: providers keyed by their id, each with models keyed

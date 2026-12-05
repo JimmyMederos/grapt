@@ -34,6 +34,7 @@ mod chatgpt_window;
 mod chatgpt_window_tests;
 mod image_capabilities;
 mod provider_listing;
+mod refreshed;
 pub use provider_listing::catalog_model;
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -261,14 +262,7 @@ impl ModelInventory {
         check_account_count(accounts.len())?;
         // A refreshed public catalog describes the connected providers' models
         // published since the profile's own catalog was written.
-        if let Some(cached) = grapt_connections::catalog::refresh::Cached::read(root)? {
-            cached.merge_into(
-                &mut public,
-                accounts
-                    .iter()
-                    .map(|account| account.catalog_provider.as_str()),
-            );
-        }
+        Self::merge_refreshed(root, &mut public, accounts);
         let mut discovered = Vec::with_capacity(accounts.len());
         for account in accounts {
             discovered.push((
