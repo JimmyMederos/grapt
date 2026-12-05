@@ -27,6 +27,9 @@ impl TargetKey {
 
 impl Calibration {
     fn durable(&self) -> Option<TokenCalibration> {
+        if self.provisional {
+            return None;
+        }
         Some(TokenCalibration {
             target: self.target.digest()?,
             confirmed: self.confirmed,
@@ -48,8 +51,9 @@ fn moved(written: &TokenCalibration, next: &TokenCalibration) -> bool {
 
 impl SessionCalibrations {
     /// Seed `session` from its durable calibration, once per process and only
-    /// while it holds none, when that calibration was measured on `target`.
-    /// An unreadable notice starts conservative, as a Session without one does.
+    /// while it holds none. One measured on another target seeds it only
+    /// provisionally. An unreadable notice starts conservative, as a Session
+    /// without one does.
     pub(in crate::dogfood) fn restore(
         &self,
         session: &SessionId,
@@ -72,19 +76,27 @@ impl SessionCalibrations {
                 return;
             }
         };
+        let Some(durable) = durable else {
+            return;
+        };
         let key = TargetKey::new(target);
-        let Some(durable) =
-            durable.filter(|durable| key.digest().as_ref() == Some(&durable.target))
+        let exact = key.digest().as_ref() == Some(&durable.target);
+        let Some(measured) = Calibration::new(key.clone(), durable.confirmed, durable.estimated)
         else {
             return;
         };
-        let Some(calibration) = Calibration::new(key, durable.confirmed, durable.estimated) else {
-            return;
+        let calibration = if exact {
+            measured
+        } else {
+            let Some(provisional) = measured.provisional(key) else {
+                return;
+            };
+            provisional
         };
         self.update(session, |held| {
             if held.calibration.is_none() {
                 held.calibration = Some(calibration);
-                held.written = Some(durable);
+                held.written = exact.then_some(durable);
             }
         });
     }
@@ -199,10 +211,16 @@ mod tests {
         foreign.target = CalibrationTarget::new("b".repeat(64)).ok_or("target")?;
         let other = SessionCalibrations::default();
         other.restore(&session, &target, || Ok(Some(foreign)));
+        let provisional = other.get(&session).0.ok_or("foreign seed dropped")?;
         assert!(
-            other.get(&session).0.is_none(),
+            provisional.provisional,
             "another target's ratio is not believed"
         );
+        assert_eq!(
+            (provisional.confirmed, provisional.estimated),
+            (2_000, 4_000)
+        );
+        other.persist(&session, |_| Err("a provisional ratio was written".into()))?;
         Ok(())
     }
 

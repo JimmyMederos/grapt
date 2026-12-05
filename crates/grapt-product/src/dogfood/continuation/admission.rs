@@ -133,16 +133,23 @@ impl DiagnosisSlot {
         state.encoding = snapshot.encoding;
     }
 
+    /// Start the next plan. The calibration describes the target, not the
+    /// request, so it stays: a plan refused before admission records one
+    /// would otherwise have its compaction judge history in raw local units.
     pub(in crate::dogfood) fn clear(&self) {
         let mut state = super::lock(&self.0);
+        let calibration = state.calibration.clone();
         let previous = if state.sent {
-            let calibration = state.calibration.take();
-            state.request.take().map(|request| (request, calibration))
+            state
+                .request
+                .take()
+                .map(|request| (request, calibration.clone()))
         } else {
             None
         };
         *state = DiagnosisState {
             previous,
+            calibration,
             ..DiagnosisState::default()
         };
     }
@@ -352,6 +359,9 @@ pub(in crate::dogfood) struct Calibration {
     target: TargetKey,
     confirmed: u64,
     estimated: u64,
+    /// Measured on another target and standing in until this one's own usage
+    /// arrives; never recorded as this target's calibration.
+    provisional: bool,
 }
 
 impl Calibration {
@@ -368,6 +378,33 @@ impl Calibration {
             target,
             confirmed,
             estimated,
+            provisional: false,
+        })
+    }
+
+    /// This calibration as `target` reads it: itself on its own target,
+    /// otherwise provisionally.
+    fn for_target(&self, target: &grapt_types::ResolvedModelTarget) -> Option<Self> {
+        if self.target.matches(target) {
+            return Some(self.clone());
+        }
+        self.provisional(TargetKey::new(target))
+    }
+
+    /// This ratio standing in for `target`, which has no usage of its own yet,
+    /// at [`CALIBRATION_MARGIN`] times the measured ratio so a different
+    /// tokenizer is not under-counted. Raw local units run several times the
+    /// tokens, so judging a switched target by them refuses history that fits,
+    /// and no request ever goes out to measure the target.
+    fn provisional(&self, target: TargetKey) -> Option<Self> {
+        let confirmed = if self.provisional {
+            self.confirmed
+        } else {
+            self.confirmed.checked_mul(CALIBRATION_MARGIN)?
+        };
+        Self::new(target, confirmed, self.estimated).map(|calibration| Self {
+            provisional: true,
+            ..calibration
         })
     }
 
@@ -436,6 +473,16 @@ struct SessionAccounting {
 const MAX_CALIBRATED_SESSIONS: usize = 256;
 
 impl SessionCalibrations {
+    /// `session`'s calibration as `target` reads it, for a compaction that
+    /// runs before the execution plans its first request.
+    pub(in crate::dogfood) fn calibration_for(
+        &self,
+        session: &SessionId,
+        target: &grapt_types::ResolvedModelTarget,
+    ) -> Option<Calibration> {
+        self.get(session).0?.for_target(target)
+    }
+
     fn get(&self, session: &SessionId) -> (Option<Calibration>, Option<Prior>) {
         let sessions = super::lock(&self.0);
         sessions.get(session).map_or((None, None), |held| {
@@ -574,14 +621,13 @@ impl Accounting {
         }
     }
 
-    /// The calibration valid for `target`, if its own usage produced one.
+    /// The calibration valid for `target`: its own usage's when there is
+    /// any, otherwise the last measured target's, provisionally.
     pub(in crate::dogfood) fn calibration_for(
         &self,
         target: &grapt_types::ResolvedModelTarget,
     ) -> Option<Calibration> {
-        self.calibration
-            .clone()
-            .filter(|calibration| calibration.target.matches(target))
+        self.calibration.as_ref()?.for_target(target)
     }
 
     fn calibrate(&mut self, calibration: Calibration) {
@@ -818,29 +864,31 @@ fn add(count: u64, bytes: usize, framing: u64) -> Result<u64, ContextFailure> {
         .ok_or(ContextFailure::CompactionFailed)
 }
 
-/// The output the request itself may produce. Codex carries no bound on the
-/// wire, so the product default is reserved for it.
-pub(in crate::dogfood) fn output_reserve(request: &ProviderRequest) -> u32 {
+/// The output reserved for `request` in a `budget`-token window: the bound it
+/// names, in full, or else the product default. Codex carries no bound on the
+/// wire. A request naming none lets the provider use what the window leaves,
+/// so the default never takes more than a quarter of a small window: in a
+/// 32K window it would otherwise leave history about a third of it.
+pub(in crate::dogfood) fn output_reserve(request: &ProviderRequest, budget: u64) -> u32 {
+    let default =
+        u32::try_from(budget / 4).map_or(OUTPUT_RESERVE, |quarter| quarter.min(OUTPUT_RESERVE));
+    let named = |bound: Option<grapt_provider::MaxOutputTokens>| {
+        bound.map_or(default, grapt_provider::MaxOutputTokens::value)
+    };
     match request {
-        ProviderRequest::OpenAiResponses(request) => request
-            .max_output_tokens
-            .map_or(OUTPUT_RESERVE, grapt_provider::MaxOutputTokens::value),
+        ProviderRequest::OpenAiResponses(request) => named(request.max_output_tokens),
         ProviderRequest::AnthropicMessages(request) | ProviderRequest::VertexAnthropic(request) => {
             request.max_tokens.value()
         }
         ProviderRequest::BedrockConverse(request) => request.max_tokens.value(),
         ProviderRequest::OpenAiCompatible(request) | ProviderRequest::WatsonxChat(request) => {
-            request
-                .max_tokens
-                .map_or(OUTPUT_RESERVE, grapt_provider::MaxOutputTokens::value)
+            named(request.max_tokens)
         }
-        ProviderRequest::GoogleGemini(request) | ProviderRequest::VertexGemini(request) => request
-            .max_tokens
-            .map_or(OUTPUT_RESERVE, grapt_provider::MaxOutputTokens::value),
-        ProviderRequest::CohereChat(request) => request
-            .max_tokens
-            .map_or(OUTPUT_RESERVE, grapt_provider::MaxOutputTokens::value),
-        ProviderRequest::ChatGptCodex(_) => OUTPUT_RESERVE,
+        ProviderRequest::GoogleGemini(request) | ProviderRequest::VertexGemini(request) => {
+            named(request.max_tokens)
+        }
+        ProviderRequest::CohereChat(request) => named(request.max_tokens),
+        ProviderRequest::ChatGptCodex(_) => default,
     }
 }
 
@@ -942,6 +990,33 @@ mod tests {
         assert!(!fits(threshold + 1, reserve, budget));
         assert!(!fits(0, reserve, 100));
         assert!(!fits(u64::MAX, reserve, budget));
+    }
+
+    #[test]
+    fn a_switched_target_is_judged_at_the_last_measured_ratio_until_it_reports(
+    ) -> Result<(), String> {
+        let request = request()?;
+        let first = crate::dogfood::production::tests::projection_target()?;
+        let switched = crate::dogfood::production::tests::projection_target()?;
+        let raw = estimate(&request).map_err(|error| format!("{error:?}"))?;
+        let mut accounting = Accounting::default();
+        accounting
+            .estimate(&request, &first, None)
+            .map_err(|error| format!("{error:?}"))?;
+        accounting.admitted(&grapt_types::PhysicalAttemptId::new("cr-switch").ok_or("attempt")?);
+        // The first target measured four local units per token.
+        accounting
+            .estimate(&request, &first, Some(raw / 4))
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(
+            accounting.estimate(&request, &switched, None),
+            Ok(Estimate {
+                tokens: raw / 2,
+                basis: EstimateBasis::Calibrated,
+            }),
+            "a switched target fell back to raw local units"
+        );
+        Ok(())
     }
 
     #[test]

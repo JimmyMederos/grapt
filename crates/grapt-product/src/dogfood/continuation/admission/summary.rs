@@ -32,7 +32,7 @@ impl DiagnosisSlot {
             ),
         };
         let reserve = if request.family().is_anthropic() {
-            output_reserve(request)
+            output_reserve(request, budget)
         } else {
             SUMMARY_OUTPUT_RESERVE
         };
@@ -122,6 +122,7 @@ impl DiagnosisSlot {
     pub(in crate::dogfood) fn rebuilt_estimate(
         &self,
         history: &[CodexInputItem],
+        budget: u64,
     ) -> Result<Option<(u64, u32)>, ContextFailure> {
         let (request, calibration, encoding) = {
             let state = super::super::lock(&self.0);
@@ -149,6 +150,6 @@ impl DiagnosisSlot {
                     .map_err(|_| ContextFailure::CompactionFailed)
             })?,
         };
-        Ok(Some((count, output_reserve(&request.request))))
+        Ok(Some((count, output_reserve(&request.request, budget))))
     }
 }

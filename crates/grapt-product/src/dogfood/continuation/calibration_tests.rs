@@ -268,12 +268,16 @@ fn cq_calibration_follows_its_session_and_target_into_the_next_execution() -> Re
             basis: EstimateBasis::Calibrated,
         })
     );
-    // Another issuance of the target (a new model/route/account binding) and
-    // another Session both start from the byte bound.
+    // Another issuance of the target (a new model/route/account binding) is
+    // judged at twice this ratio until its own usage arrives; another Session
+    // starts from the byte bound.
     let replacement = crate::dogfood::production::tests::projection_target()?;
     assert_eq!(
-        next.estimate(&fresh, &replacement, None).map(|e| e.basis),
-        Ok(EstimateBasis::Estimated)
+        next.estimate(&fresh, &replacement, None),
+        Ok(Estimate {
+            tokens: (full * 2 * PRIOR_CONFIRMED).div_ceil(4384).min(full),
+            basis: EstimateBasis::Calibrated,
+        })
     );
     let mut other = Accounting::for_session(sessions, session("ses_cq_other")?);
     assert_eq!(
@@ -359,7 +363,7 @@ fn cq_a_new_execution_is_counted_from_the_confirmed_count_of_the_request_it_repe
         seeded.tokens,
         LONG_CONFIRMED + ((full - prior) * LONG_CONFIRMED).div_ceil(prior)
     );
-    let reserve = output_reserve(&request);
+    let reserve = output_reserve(&request, u64::MAX);
     assert!(fits(seeded.tokens, reserve, WINDOW));
     // The packing margin on the whole request would have compacted this
     // session; the judged count does not. That difference is the defect this
@@ -420,7 +424,7 @@ fn cq_a_new_execution_after_an_edit_falls_back_to_calibration() -> Result<(), St
 #[test]
 fn cq_output_reserve_is_the_bound_the_request_actually_asks_for() -> Result<(), String> {
     let codex = prior()?;
-    assert_eq!(output_reserve(&codex), OUTPUT_RESERVE);
+    assert_eq!(output_reserve(&codex, u64::MAX), OUTPUT_RESERVE);
     let ProviderRequest::ChatGptCodex(template) = codex else {
         return Err("fixture family".into());
     };
@@ -438,7 +442,7 @@ fn cq_output_reserve_is_the_bound_the_request_actually_asks_for() -> Result<(), 
         tools: Vec::new(),
         tool_choice: None,
     });
-    assert_eq!(output_reserve(&anthropic), 8192);
+    assert_eq!(output_reserve(&anthropic, u64::MAX), 8192);
     let before_suffix = estimate(&anthropic).map_err(|error| format!("{error:?}"))?;
     let mut with_suffix = anthropic.clone();
     let ProviderRequest::AnthropicMessages(request) = &mut with_suffix else {
@@ -459,7 +463,7 @@ fn cq_output_reserve_is_the_bound_the_request_actually_asks_for() -> Result<(), 
             web_search: None,
             tool_choice: None,
         });
-        assert_eq!(output_reserve(&responses), reserve);
+        assert_eq!(output_reserve(&responses, u64::MAX), reserve);
         let compatible =
             ProviderRequest::OpenAiCompatible(grapt_provider::OpenAiCompatibleRequest {
                 reasoning_replay: Default::default(),
@@ -471,8 +475,34 @@ fn cq_output_reserve_is_the_bound_the_request_actually_asks_for() -> Result<(), 
                 tool_choice: None,
                 routing_session: None,
             });
-        assert_eq!(output_reserve(&compatible), reserve);
+        assert_eq!(output_reserve(&compatible, u64::MAX), reserve);
+        // A 32K window reserves a quarter of itself for an unnamed bound and
+        // a named bound in full.
+        let small = if max.is_some() { reserve } else { 8_000 };
+        assert_eq!(output_reserve(&compatible, 32_000), small);
     }
+    Ok(())
+}
+
+/// A compaction a plan reaches before admission records a calibration still
+/// judges the rebuilt request at the target's measured ratio.
+#[test]
+fn a_new_plan_keeps_the_calibration_its_compaction_reads() -> Result<(), String> {
+    let target = crate::dogfood::production::tests::projection_target()?;
+    let slot = DiagnosisSlot::default();
+    slot.record_calibration(Calibration::new(TargetKey::new(&target), 1200, 4384));
+    slot.clear();
+    slot.record_request(&prior()?, 0)
+        .map_err(|error| format!("{error:?}"))?;
+    let history = vec![CodexInputItem::Message(InputMessage {
+        role: MessageRole::Assistant,
+        content: "s".repeat(10_000),
+    })];
+    let full: u64 = 256 + 10_000 + 64;
+    assert_eq!(
+        slot.rebuilt_estimate(&history, u64::MAX),
+        Ok(Some(((full * 1200).div_ceil(4384), OUTPUT_RESERVE)))
+    );
     Ok(())
 }
 
@@ -492,12 +522,12 @@ fn cq_rebuilt_request_is_judged_as_admission_judges_it() -> Result<(), String> {
     })];
     let full = 256 + 10_000 + 64;
     assert_eq!(
-        slot.rebuilt_estimate(&history),
+        slot.rebuilt_estimate(&history, u64::MAX),
         Ok(Some((full, OUTPUT_RESERVE)))
     );
     slot.record_calibration(Calibration::new(TargetKey::new(&target), 1200, 4384));
     assert_eq!(
-        slot.rebuilt_estimate(&history),
+        slot.rebuilt_estimate(&history, u64::MAX),
         Ok(Some(((full * 1200).div_ceil(4384), OUTPUT_RESERVE)))
     );
     Ok(())

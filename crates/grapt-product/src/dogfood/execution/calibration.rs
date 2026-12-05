@@ -3,8 +3,15 @@
 use super::*;
 
 impl LiveLocation {
-    /// Seed the Session's calibration from its log before its first plan.
-    pub(super) fn restore_calibration(&self, session: &SessionId, target: &ResolvedModelTarget) {
+    /// Seed the Session's calibration from its log before its first plan, and
+    /// the execution's `diagnosis` with it: a requested compaction runs before
+    /// that plan records one.
+    pub(super) fn restore_calibration(
+        &self,
+        session: &SessionId,
+        target: &ResolvedModelTarget,
+        diagnosis: &crate::dogfood::continuation::admission::DiagnosisSlot,
+    ) {
         self.calibrations.restore(session, target, || {
             let session = session.clone();
             self.access.read_blocking(move |inbox| {
@@ -14,6 +21,7 @@ impl LiveLocation {
                 )
             })
         });
+        diagnosis.record_calibration(self.calibrations.calibration_for(session, target));
     }
 
     /// Record the Session's calibration once its execution's requests settled,
