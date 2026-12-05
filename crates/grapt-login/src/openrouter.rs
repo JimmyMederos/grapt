@@ -35,13 +35,19 @@ pub enum KeySignInError {
     Failed(u16),
     #[error("OpenRouter answered the code exchange with an unusable response")]
     Malformed,
+    #[error("OpenRouter's answer to the code exchange was cut off")]
+    Interrupted,
 }
 
 impl KeySignInError {
-    /// Whether OpenRouter may have issued a key this sign-in never received.
-    /// Only a refused code is known to have issued nothing.
+    /// Whether a failed code exchange may have left an issued key this
+    /// sign-in never received. A refused code issued nothing, and the
+    /// approval's own failures come before any exchange.
     pub fn may_have_issued_key(self) -> bool {
-        !matches!(self, Self::Refused(_))
+        matches!(
+            self,
+            Self::Unreachable | Self::Failed(_) | Self::Malformed | Self::Interrupted
+        )
     }
 }
 
@@ -184,7 +190,7 @@ impl ApprovedKeySignIn {
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|_| KeySignInError::Unreachable)?
+            .map_err(|_| KeySignInError::Interrupted)?
         {
             if chunk.len() > ANSWER_CAP.saturating_sub(answer.len()) {
                 return Err(KeySignInError::Malformed);

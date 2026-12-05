@@ -3,9 +3,13 @@
 use super::*;
 use grapt_login::openrouter::BrowserKeySignIn;
 
-/// How much of an attempt's lifetime is kept back from waiting for approval,
-/// so an approval near the end still begins its exchange before expiry.
-const APPROVAL_MARGIN_MS: i64 = 60 * 1000;
+/// How long the exchange and the key's check may take once the code is
+/// being exchanged. Each is bounded on its own; this bounds them together.
+const FINISH_WITHIN: std::time::Duration = std::time::Duration::from_secs(150);
+/// How much of an attempt's lifetime is kept back from waiting for approval:
+/// the finish, and the install after it. An approval near the end then still
+/// finishes, with its outcome readable, before the attempt expires.
+const APPROVAL_MARGIN_MS: i64 = 3 * 60 * 1000;
 
 /// Open the authorization's callback with fresh PKCE and nonce entropy.
 pub(super) async fn start() -> Result<BrowserKeySignIn, InvalidRequestErrorDto> {
@@ -38,23 +42,30 @@ impl ConnectionSetup {
         if !attempt.begin_commit(grapt_store::SystemClock.now().as_millis()) {
             return;
         }
-        let secret = match approved.exchange().await {
-            Ok(secret) => secret,
-            Err(error) if error.may_have_issued_key() => {
+        let deadline = tokio::time::Instant::now() + FINISH_WITHIN;
+        let secret = match tokio::time::timeout_at(deadline, approved.exchange()).await {
+            Ok(Ok(secret)) => secret,
+            Ok(Err(error)) if error.may_have_issued_key() => {
                 return attempt.fail(unused_key(&error.to_string(), "may have issued"))
             }
-            Err(error) => return attempt.fail(error.to_string()),
+            Ok(Err(error)) => return attempt.fail(error.to_string()),
+            Err(_) => {
+                let reason = "OpenRouter did not finish the code exchange in time";
+                return attempt.fail(unused_key(reason, "may have issued"));
+            }
         };
-        let installed = match self
-            .verify_obtained_key("openrouter", secret, label, target)
-            .await
-        {
-            Ok(verified) => self.install_verified(verified).await,
-            Err(refusal) => Err(refusal),
+        let checked = self.verify_obtained_key("openrouter", secret, label, target);
+        let installed = match tokio::time::timeout_at(deadline, checked).await {
+            Ok(Ok(verified)) => self
+                .install_verified(verified)
+                .await
+                .map_err(|refusal| message(&refusal)),
+            Ok(Err(refusal)) => Err(message(&refusal)),
+            Err(_) => Err("the issued key could not be checked in time".into()),
         };
         match installed {
             Ok(()) => attempt.complete(),
-            Err(refusal) => attempt.fail(unused_key(&message(&refusal), "issued")),
+            Err(reason) => attempt.fail(unused_key(&reason, "issued")),
         }
     }
 }

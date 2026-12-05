@@ -269,10 +269,19 @@ impl<T: Transport> Api<T> {
                 self.attempt = None;
                 Ok(Some(self.catalog(true)?))
             }
-            IntegrationAttemptStatusDto::Failed(_) | IntegrationAttemptStatusDto::Expired(_) => {
+            // The server's reason can name what sign-in left behind, such as an
+            // issued key the person must delete, so it is shown as written.
+            IntegrationAttemptStatusDto::Failed(failed) => {
+                self.attempt = None;
+                Ok(Some(Reply::Failed(format!(
+                    "{}. Press Esc to go back.",
+                    failed.message().as_str().trim_end_matches('.')
+                ))))
+            }
+            IntegrationAttemptStatusDto::Expired(_) => {
                 self.attempt = None;
                 Ok(Some(Reply::Failed(
-                    "Sign-in failed or expired. Press Esc and try again.".into(),
+                    "Sign-in expired. Press Esc and try again.".into(),
                 )))
             }
         }

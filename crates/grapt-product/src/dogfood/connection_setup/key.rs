@@ -10,7 +10,7 @@ use grapt_login::key::VerifiedKey;
 use grapt_types::cloudflare::CloudflareGatewayScope;
 
 /// How long a key a browser sign-in obtained waits for other connection changes.
-const OBTAINED_KEY_PERMIT_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+const OBTAINED_KEY_PERMIT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub(super) enum KeyRequest {
     Entered(Box<IntegrationKeyConnectRequestDto>),
