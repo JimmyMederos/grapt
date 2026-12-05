@@ -12,8 +12,21 @@ pub(in crate::dogfood) struct Generation {
     pub live: Option<Arc<LiveProviders>>,
 }
 
+/// The current generation, and how many replacements are on their way.
 #[derive(Clone)]
-pub(in crate::dogfood) struct Publication(Arc<RwLock<Arc<Generation>>>);
+pub(in crate::dogfood) struct Publication {
+    current: Arc<RwLock<Arc<Generation>>>,
+    refreshing: Arc<tokio::sync::watch::Sender<usize>>,
+}
+
+/// A replacement generation is on its way until this drops.
+pub(in crate::dogfood) struct RefreshInFlight(Arc<tokio::sync::watch::Sender<usize>>);
+
+impl Drop for RefreshInFlight {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count = count.saturating_sub(1));
+    }
+}
 
 impl std::fmt::Debug for Publication {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -23,25 +36,40 @@ impl std::fmt::Debug for Publication {
 
 impl Publication {
     pub fn new(catalog: Arc<CatalogProjection>, live: Option<Arc<LiveProviders>>) -> Self {
-        Self(Arc::new(RwLock::new(Arc::new(Generation {
-            catalog,
-            live,
-        }))))
+        Self {
+            current: Arc::new(RwLock::new(Arc::new(Generation { catalog, live }))),
+            refreshing: Arc::new(tokio::sync::watch::Sender::new(0)),
+        }
     }
 
     pub fn snapshot(&self) -> Arc<Generation> {
-        match self.0.read() {
+        match self.current.read() {
             Ok(current) => Arc::clone(&current),
             Err(poisoned) => Arc::clone(&poisoned.into_inner()),
         }
     }
 
     pub fn publish(&self, generation: Generation) {
-        let mut current = match self.0.write() {
+        let mut current = match self.current.write() {
             Ok(current) => current,
             Err(poisoned) => poisoned.into_inner(),
         };
         *current = Arc::new(generation);
+    }
+
+    /// Announce a replacement generation that is on its way, such as one with
+    /// newly discovered models, until the returned value drops.
+    pub fn begin_refresh(&self) -> RefreshInFlight {
+        self.refreshing.send_modify(|count| *count += 1);
+        RefreshInFlight(Arc::clone(&self.refreshing))
+    }
+
+    /// Wait, at most `limit`, until no announced replacement is on its way.
+    /// Callers read the generation again afterwards, so a replacement that is
+    /// late or abandoned still ends in that generation's own answer.
+    pub async fn settled(&self, limit: std::time::Duration) {
+        let mut refreshing = self.refreshing.subscribe();
+        let _ = tokio::time::timeout(limit, refreshing.wait_for(|count| *count == 0)).await;
     }
 }
 

@@ -74,7 +74,9 @@ impl ServerApplication {
             seed = seed.with_agent(agent).map_err(invalid)?;
         }
         if let Some(model) = request.get("model").filter(|value| !value.is_null()) {
-            let model = selection::resolve_model(self, model).map_err(invalid)?;
+            let model = selection::resolve_model_settled(self, model)
+                .await
+                .map_err(invalid)?;
             seed = seed.with_model(model).map_err(invalid)?;
         }
         // A client that stated its launch mode gets it recorded on the Session,

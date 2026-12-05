@@ -2194,16 +2194,16 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/provider_generation.rs",
-   "line": 35,
+   "line": 48,
    "function": "snapshot",
-   "guard": "self.0",
+   "guard": "self.current",
    "kind": "std-lock",
    "state_bearing": true,
    "needs_review": true,
    "poison_recovery": "certain",
    "suggested_exempt": null,
    "test": false,
-   "guard_type": null,
+   "guard_type": "Arc<Generation>",
    "scope": "single-scope",
    "action": "needs-review",
    "reason": "Single-scope state (a session, connection or request); if confirmed as a plain value, recover by re-establishing that scope rather than swallowing a poisoned guard.",
@@ -2211,16 +2211,16 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/provider_generation.rs",
-   "line": 42,
+   "line": 55,
    "function": "publish",
-   "guard": "self.0",
+   "guard": "self.current",
    "kind": "std-lock",
    "state_bearing": true,
    "needs_review": true,
    "poison_recovery": "certain",
    "suggested_exempt": null,
    "test": false,
-   "guard_type": null,
+   "guard_type": "Arc<Generation>",
    "scope": "single-scope",
    "action": "needs-review",
    "reason": "Single-scope state (a session, connection or request); if confirmed as a plain value, recover by re-establishing that scope rather than swallowing a poisoned guard.",
@@ -3547,7 +3547,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood_application_port/sessions.rs",
-   "line": 59,
+   "line": 64,
    "function": "session_model_select",
    "guard": null,
    "kind": "unresolved",
@@ -3565,7 +3565,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood_application_port/sessions.rs",
-   "line": 68,
+   "line": 75,
    "function": "session_preset_get",
    "guard": null,
    "kind": "unresolved",
@@ -3583,7 +3583,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood_application_port/sessions.rs",
-   "line": 78,
+   "line": 85,
    "function": "session_preset_select",
    "guard": null,
    "kind": "unresolved",
@@ -3601,7 +3601,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood_application_port/sessions.rs",
-   "line": 87,
+   "line": 94,
    "function": "session_subagent_model_get",
    "guard": null,
    "kind": "unresolved",
@@ -3619,7 +3619,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood_application_port/sessions.rs",
-   "line": 97,
+   "line": 104,
    "function": "session_subagent_model_set",
    "guard": null,
    "kind": "unresolved",
@@ -3637,7 +3637,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood_application_port/sessions.rs",
-   "line": 121,
+   "line": 128,
    "function": "session_capability_put",
    "guard": null,
    "kind": "unresolved",
@@ -3655,7 +3655,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood_application_port/sessions.rs",
-   "line": 131,
+   "line": 138,
    "function": "instruction_entry_list",
    "guard": null,
    "kind": "unresolved",
@@ -3673,7 +3673,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood_application_port/sessions.rs",
-   "line": 138,
+   "line": 145,
    "function": "instruction_inspect",
    "guard": null,
    "kind": "unresolved",
@@ -3691,7 +3691,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood_application_port/sessions.rs",
-   "line": 149,
+   "line": 156,
    "function": "instruction_entry_put",
    "guard": null,
    "kind": "unresolved",
@@ -3709,7 +3709,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood_application_port/sessions.rs",
-   "line": 161,
+   "line": 168,
    "function": "instruction_entry_remove",
    "guard": null,
    "kind": "unresolved",
@@ -3727,7 +3727,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood_application_port/sessions.rs",
-   "line": 226,
+   "line": 233,
    "function": "session_get",
    "guard": null,
    "kind": "unresolved",
@@ -3745,7 +3745,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood_application_port/sessions.rs",
-   "line": 233,
+   "line": 240,
    "function": "session_sandbox_worktree_config_get",
    "guard": null,
    "kind": "unresolved",
@@ -3763,7 +3763,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood_application_port/sessions.rs",
-   "line": 241,
+   "line": 248,
    "function": "session_sandbox_worktree_config_create",
    "guard": null,
    "kind": "unresolved",
@@ -3781,7 +3781,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood_application_port/sessions.rs",
-   "line": 250,
+   "line": 257,
    "function": "session_delete",
    "guard": null,
    "kind": "unresolved",
@@ -3799,7 +3799,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood_application_port/sessions.rs",
-   "line": 260,
+   "line": 267,
    "function": "side_question",
    "guard": null,
    "kind": "unresolved",
@@ -3817,7 +3817,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood_application_port/sessions.rs",
-   "line": 272,
+   "line": 279,
    "function": "session_fork",
    "guard": null,
    "kind": "unresolved",
@@ -3835,7 +3835,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood_application_port/sessions.rs",
-   "line": 291,
+   "line": 298,
    "function": "session_messages_view",
    "guard": null,
    "kind": "unresolved",
@@ -3853,7 +3853,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood_application_port/sessions.rs",
-   "line": 306,
+   "line": 313,
    "function": "session_message",
    "guard": null,
    "kind": "unresolved",
@@ -3871,7 +3871,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood_application_port/sessions.rs",
-   "line": 307,
+   "line": 314,
    "function": "session_message",
    "guard": null,
    "kind": "unresolved",

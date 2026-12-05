@@ -51,6 +51,27 @@ pub(crate) fn resolve_model(
         .ok_or_else(|| "selected model has no matching composed target authority".into())
 }
 
+/// How long a selection that names no composed model waits for an announced
+/// provider refresh, such as discovery after start, to publish.
+const REFRESH_SETTLE: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// Wait for an announced provider refresh when `model` names no composed
+/// model yet, so the caller's own resolution reads the generation it published.
+pub(crate) async fn await_composed(application: &ServerApplication, model: &Value) {
+    if resolve_model(application, model).is_err() {
+        application.providers.settled(REFRESH_SETTLE).await;
+    }
+}
+
+/// [`resolve_model`] after [`await_composed`].
+pub(crate) async fn resolve_model_settled(
+    application: &ServerApplication,
+    model: &Value,
+) -> Result<Value, String> {
+    await_composed(application, model).await;
+    resolve_model(application, model)
+}
+
 fn failure(error: SelectionError, session: &SessionId) -> SessionLookupApplicationError {
     match error {
         SelectionError::Read(SessionStoreError::Unknown { .. }) => {
