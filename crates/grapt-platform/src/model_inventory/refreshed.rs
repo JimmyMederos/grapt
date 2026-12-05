@@ -1,37 +1,62 @@
 //! Records from the profile's refreshed public catalog, admitted under the
 //! inventory's own record rules. The cache only adds to what the profile
-//! already describes: an unusable cache, or a record a listing could not use,
-//! adds nothing. The service's refresh reports and replaces an unusable cache.
+//! already describes. It never blocks the inventory: an unusable cache, a
+//! record a listing could not use, or a catalog past the inventory's bound
+//! adds nothing and is reported once per load.
 use super::*;
-use grapt_connections::catalog::refresh::Cached;
+use grapt_connections::catalog::refresh::{Cached, CACHE_FILE};
 
 impl ModelInventory {
     /// Add the refreshed catalog's usable records that `public` lacks, for the
-    /// providers that provider-listing accounts connect to.
+    /// providers only provider-listing accounts use. A ChatGPT account's
+    /// catalog provider is left as it is, so its listing reads exactly what
+    /// first-run validation reads.
     pub(super) fn merge_refreshed(root: &Path, public: &mut Value, accounts: &[InventoryAccount]) {
-        let Ok(Some(cached)) = Cached::read(root) else {
-            return;
+        let cached = match Cached::read(root) {
+            Ok(Some(cached)) => cached,
+            Ok(None) => return,
+            Err(reason) => return eprintln!("model catalog cache unused: {reason}"),
         };
-        let providers: BTreeSet<&ProviderId> = accounts
+        let codex: BTreeSet<&ProviderId> = accounts
             .iter()
-            .filter(|account| account.shape != DiscoveryShape::Codex)
+            .filter(|account| account.shape == DiscoveryShape::Codex)
             .map(|account| &account.catalog_provider)
             .collect();
-        let mut additions = Vec::new();
+        let providers: BTreeSet<&ProviderId> = accounts
+            .iter()
+            .map(|account| &account.catalog_provider)
+            .filter(|provider| !codex.contains(provider))
+            .collect();
+        let mut candidate = public.clone();
+        let mut skipped = 0_usize;
         for provider in providers {
             let (Some(models), Some(existing)) = (
                 cached.models(provider.as_str()),
-                public[provider.as_str()]["models"].as_object(),
+                candidate[provider.as_str()]["models"].as_object_mut(),
             ) else {
                 continue;
             };
             for (id, record) in models {
-                if !existing.contains_key(id) && Self::admits(provider, id, record) {
-                    additions.push((provider.as_str(), id, record));
+                if existing.contains_key(id) {
+                    continue;
+                }
+                if Self::admits(provider, id, record) {
+                    existing.insert(id.clone(), record.clone());
+                } else {
+                    skipped += 1;
                 }
             }
         }
-        let described = public.as_object().map_or(0, |providers| {
+        if skipped > 0 {
+            eprintln!(
+                "{CACHE_FILE}: {skipped} model records the model list cannot use were left out"
+            );
+        }
+        // The bundled supplement follows the cache, as composition would add it.
+        if let Err(reason) = grapt_connections::catalog::merge_supplement(&mut candidate) {
+            return eprintln!("model catalog cache unused: {reason}");
+        }
+        let described: usize = candidate.as_object().map_or(0, |providers| {
             providers
                 .values()
                 .filter_map(|row| row["models"].as_object())
@@ -39,14 +64,13 @@ impl ModelInventory {
                 .sum()
         });
         // Never a partial catalog: past the inventory's bound, add nothing.
-        if described + additions.len() > MAX_MODELS {
-            return;
+        if described > MAX_MODELS {
+            return eprintln!(
+                "{CACHE_FILE} unused: with it the catalog would describe {described} models, \
+                 more than the {MAX_MODELS} a model list holds"
+            );
         }
-        for (provider, id, record) in additions {
-            if let Some(models) = public[provider]["models"].as_object_mut() {
-                models.insert(id.clone(), record.clone());
-            }
-        }
+        *public = candidate;
     }
 
     /// Whether a listing naming `id` could use `record` as its metadata.
