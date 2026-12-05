@@ -148,12 +148,7 @@ async fn recover(scenario: GapScenario) -> TestResult {
     }
     assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
     if scenario == GapScenario::Retried {
-        assert!(
-            updates.iter().any(|update| update["content"]["text"]
-                .as_str()
-                .is_some_and(|text| text.contains("response restarts"))),
-            "{updates:?}"
-        );
+        assert_restart_notice(&updates);
         return Ok(());
     }
     verify_updates(
@@ -170,6 +165,16 @@ async fn recover(scenario: GapScenario) -> TestResult {
         usize::from(scenario == GapScenario::DoubleDrop)
     );
     Ok(())
+}
+
+/// The client was told where the retried attempt's text starts again.
+fn assert_restart_notice(updates: &[Value]) {
+    assert!(
+        updates.iter().any(|update| update["content"]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("response restarts"))),
+        "{updates:?}"
+    );
 }
 
 /// A malformed pending id fails the prompt by name, before the editor is
@@ -409,7 +414,7 @@ fn gap_streams(double: bool, completed_file: bool, retried: bool) -> (String, St
         first_events.extend([
             live(
                 "session.text.delta",
-                json!({"sessionID":"ses_1","assistantMessageID":"msg_1","ordinal":0,"delta":"abandoned"}),
+                json!({"sessionID":"ses_1","assistantMessageID":"msg_1","ordinal":0,"delta":"x"}),
             ),
             durable(
                 "session.text.started",
