@@ -447,95 +447,137 @@ impl ConnectionSetup {
     ) -> ApplicationFuture<NoContent, InvalidRequestErrorDto> {
         let owner = self.clone();
         Box::pin(async move {
-            let mut provider = KeyProvider::from_id(id.as_str())
+            let provider = KeyProvider::from_id(id.as_str())
                 .map_err(invalid)?
                 .ok_or_else(|| invalid("this integration has no supported API key method"))?;
-            let KeyInputs {
-                label,
-                environment,
-                credential,
-            } = KeyInputs::interpret(provider, id.as_str(), request)?;
-            if let Some(model) = credential
-                .setup
-                .as_ref()
-                .and_then(|setup| setup.model.as_ref())
-            {
-                provider = provider.for_model(model.as_str());
-            }
-            if let Some(scope) = &credential.cloudflare {
-                provider = provider.with_cloudflare(scope).map_err(invalid)?;
-            }
-            let permit = Arc::clone(&owner.operations)
-                .try_acquire_owned()
-                .map_err(|_| invalid("connections are being changed; retry shortly"))?;
+            let inputs = KeyInputs::interpret(provider, id.as_str(), request)?;
             super::super::locations::resolve_default(&owner.root.to_string_lossy(), &query)
                 .await
                 .map_err(invalid)?;
-            let root = owner.root.clone();
-            let (before, permit) = tokio::task::spawn_blocking(move || {
-                let before = Store::read_snapshot(&root)?;
-                grapt_platform::profile_configuration::ConnectionChange::check_source(
-                    &root,
-                    before.as_ref(),
-                )?;
-                Ok::<_, std::io::Error>((before, permit))
-            })
-            .await
-            .map_err(|_| invalid("connection configuration owner stopped"))?
-            .map_err(invalid)?;
-            // An endpoint's wire is known only once its model is checked, so
-            // its connection identity is settled after the check, against the
-            // wire the check chose.
-            let known = if credential.setup.is_none() {
-                Some(
-                    install::connection_id(
-                        before.as_ref(),
-                        provider,
-                        target.as_ref().map(DtoString::as_str),
-                    )
-                    .map_err(invalid)?,
-                )
-            } else {
-                None
-            };
-            let base = credential.base(provider, before.as_ref(), known.as_ref())?;
-            let label = label.unwrap_or_else(|| match &credential.cloudflare {
-                Some(scope) => format!("{} ({})", provider.name(), scope.provider().as_str()),
-                None => provider.name().into(),
-            });
-            let checked_completion = credential.checks_completion();
-            let wire = reconnect_wire(target.as_ref(), before.as_ref(), provider);
-            let (verified, checked) = credential
-                .verify(provider, &base, id.as_str(), wire)
+            owner
+                .connect_inputs(provider, id.as_str(), inputs, target)
                 .await?;
-            provider = checked;
-            let verified = if checked_completion {
-                verified
-            } else {
-                check_completion(provider, &base, verified, id.as_str()).await?
-            };
-            let connection = match known {
-                Some(connection) => connection,
-                None => install::connection_id(
+            Ok(NoContent)
+        })
+    }
+
+    /// Connect a key a browser sign-in obtained, through the same checks,
+    /// source approval and install as an entered key.
+    pub(super) async fn connect_obtained_key(
+        &self,
+        id: &str,
+        secret: VaultSecret,
+        label: String,
+        target: Option<DtoString>,
+    ) -> Result<(), InvalidRequestErrorDto> {
+        let provider = KeyProvider::from_id(id)
+            .map_err(invalid)?
+            .ok_or_else(|| invalid("this integration has no supported API key method"))?;
+        let inputs = KeyInputs {
+            label: Some(label),
+            environment: None,
+            credential: Credential {
+                key: SecretInput::ApiKey(secret),
+                setup: None,
+                cloudflare: None,
+                bedrock: None,
+                azure: None,
+                vertex: None,
+                watsonx: None,
+            },
+        };
+        self.connect_inputs(provider, id, inputs, target).await
+    }
+
+    /// Verify interpreted key inputs and install the connection they name.
+    async fn connect_inputs(
+        &self,
+        mut provider: KeyProvider,
+        id: &str,
+        inputs: KeyInputs,
+        target: Option<DtoString>,
+    ) -> Result<(), InvalidRequestErrorDto> {
+        let owner = self.clone();
+        let KeyInputs {
+            label,
+            environment,
+            credential,
+        } = inputs;
+        if let Some(model) = credential
+            .setup
+            .as_ref()
+            .and_then(|setup| setup.model.as_ref())
+        {
+            provider = provider.for_model(model.as_str());
+        }
+        if let Some(scope) = &credential.cloudflare {
+            provider = provider.with_cloudflare(scope).map_err(invalid)?;
+        }
+        let permit = Arc::clone(&owner.operations)
+            .try_acquire_owned()
+            .map_err(|_| invalid("connections are being changed; retry shortly"))?;
+        let root = owner.root.clone();
+        let (before, permit) = tokio::task::spawn_blocking(move || {
+            let before = Store::read_snapshot(&root)?;
+            grapt_platform::profile_configuration::ConnectionChange::check_source(
+                &root,
+                before.as_ref(),
+            )?;
+            Ok::<_, std::io::Error>((before, permit))
+        })
+        .await
+        .map_err(|_| invalid("connection configuration owner stopped"))?
+        .map_err(invalid)?;
+        // An endpoint's wire is known only once its model is checked, so
+        // its connection identity is settled after the check, against the
+        // wire the check chose.
+        let known = if credential.setup.is_none() {
+            Some(
+                install::connection_id(
                     before.as_ref(),
                     provider,
                     target.as_ref().map(DtoString::as_str),
                 )
                 .map_err(invalid)?,
+            )
+        } else {
+            None
+        };
+        let base = credential.base(provider, before.as_ref(), known.as_ref())?;
+        let label = label.unwrap_or_else(|| match &credential.cloudflare {
+            Some(scope) => format!("{} ({})", provider.name(), scope.provider().as_str()),
+            None => provider.name().into(),
+        });
+        let checked_completion = credential.checks_completion();
+        let wire = reconnect_wire(target.as_ref(), before.as_ref(), provider);
+        let (verified, checked) = credential.verify(provider, &base, id, wire).await?;
+        provider = checked;
+        let verified = if checked_completion {
+            verified
+        } else {
+            check_completion(provider, &base, verified, id).await?
+        };
+        let connection = match known {
+            Some(connection) => connection,
+            None => install::connection_id(
+                before.as_ref(),
+                provider,
+                target.as_ref().map(DtoString::as_str),
+            )
+            .map_err(invalid)?,
+        };
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let source = match environment {
+                Some(name) => install::KeySource::Environment { name, verified },
+                None => install::KeySource::Vault(verified),
             };
-            tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                let source = match environment {
-                    Some(name) => install::KeySource::Environment { name, verified },
-                    None => install::KeySource::Vault(verified),
-                };
-                owner.install(provider, &base, label, before, source, connection)
-            })
-            .await
-            .map_err(|_| invalid("connection storage owner stopped"))?
-            .map_err(invalid)?;
-            Ok(NoContent)
+            owner.install(provider, &base, label, before, source, connection)
         })
+        .await
+        .map_err(|_| invalid("connection storage owner stopped"))?
+        .map_err(invalid)?;
+        Ok(())
     }
 }
 

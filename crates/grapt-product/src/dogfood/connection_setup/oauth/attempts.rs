@@ -12,7 +12,10 @@ pub(super) enum State {
 }
 pub(super) struct Attempt {
     pub(super) id: IntegrationAttemptIdDto,
+    integration: IntegrationIdDto,
     pub(super) user_code: Option<String>,
+    /// Why a failed attempt failed, as the person who started it reads it.
+    failure: Mutex<String>,
     recipient: SeatRecipientId,
     created: i64,
     expires: i64,
@@ -22,13 +25,16 @@ pub(super) struct Attempt {
 impl Attempt {
     pub(super) fn new(
         id: IntegrationAttemptIdDto,
+        integration: IntegrationIdDto,
         recipient: SeatRecipientId,
         created: i64,
         expires: i64,
     ) -> Self {
         Self {
             id,
+            integration,
             user_code: None,
+            failure: Mutex::new(String::new()),
             recipient,
             created,
             expires,
@@ -71,9 +77,10 @@ impl Attempt {
     pub(super) fn complete(&self) {
         *lock(&self.state) = State::Complete;
     }
-    pub(super) fn fail(&self) {
+    pub(super) fn fail(&self, reason: impl Into<String>) {
         let mut state = lock(&self.state);
         if matches!(*state, State::Pending | State::Finishing) {
+            *lock(&self.failure) = reason.into();
             *state = State::Failed;
         }
     }
@@ -99,7 +106,7 @@ impl Attempt {
         let mut result =
             json!({"status":status,"time":{"created":self.created,"expires":self.expires}});
         if matches!(*state, State::Failed) {
-            result["message"] = "ChatGPT sign-in could not finish; try again".into();
+            result["message"] = lock(&self.failure).as_str().into();
         }
         result
     }
@@ -111,13 +118,12 @@ impl Runtime {
         integration: &IntegrationIdDto,
         id: &IntegrationAttemptIdDto,
     ) -> Result<Arc<Attempt>, &'static str> {
-        if integration.as_str() != "openai" {
-            return Err("OAuth attempt not found");
-        }
         lock(&self.attempts)
             .iter()
             .find(|attempt| {
-                &attempt.id == id && &attempt.recipient == principal.principal().recipient()
+                &attempt.id == id
+                    && &attempt.integration == integration
+                    && &attempt.recipient == principal.principal().recipient()
             })
             .cloned()
             .ok_or("OAuth attempt not found")
@@ -133,6 +139,7 @@ mod tests {
         let make = || -> Result<Attempt, Box<dyn std::error::Error>> {
             Ok(Attempt::new(
                 IntegrationAttemptIdDto::new(DtoString::try_new("oauth-fixture")?),
+                IntegrationIdDto::try_new("openai".to_owned())?,
                 SeatRecipientId::try_new("seat_fixture")?,
                 0,
                 10,
@@ -151,9 +158,10 @@ mod tests {
         committing.expire(20);
         assert_eq!(committing.public()["status"], "complete");
         let failed = make()?;
-        failed.fail();
+        failed.fail("sign-in could not finish");
         assert!(!failed.cancel());
         assert_eq!(failed.public()["status"], "failed");
+        assert_eq!(failed.public()["message"], "sign-in could not finish");
         let expired = make()?;
         expired.expire(20);
         assert!(!expired.cancel());

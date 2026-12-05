@@ -74,6 +74,16 @@ pub(super) fn rows(records: &Connections, legacy: Option<(&str, &str)>) -> Resul
                 json!({"type":"oauth","id":"chatgpt-browser","label":"ChatGPT (browser)"}),
             );
     }
+    // OpenRouter's browser sign-in mints an ordinary API key for this account.
+    if let Some(openrouter) = rows.get_mut("openrouter") {
+        openrouter["methods"]
+            .as_array_mut()
+            .ok_or("invalid OpenRouter authentication methods")?
+            .insert(
+                0,
+                json!({"type":"oauth","id":"openrouter-browser","label":"OpenRouter (browser)"}),
+            );
+    }
     for record in &records.connections {
         let id = record.catalog_provider.as_str();
         let row = rows

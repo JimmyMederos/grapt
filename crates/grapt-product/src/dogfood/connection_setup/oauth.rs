@@ -1,4 +1,4 @@
-//! In-app ChatGPT sign-in attempts; network work owns no profile writer.
+//! In-app browser and device sign-in attempts; network work owns no profile writer.
 use super::*;
 use grapt_login::chatgpt;
 use grapt_types::{IdAuthority, SeatRecipientId};
@@ -12,10 +12,12 @@ mod challenge;
 use challenge::Challenge;
 mod attempts;
 mod install;
+mod openrouter;
 use attempts::{Attempt, State};
 
 const ATTEMPT_LIMIT: usize = 32;
 const LIFETIME_MS: i64 = 15 * 60 * 1000;
+const CHATGPT_FAILURE: &str = "ChatGPT sign-in could not finish; try again";
 
 #[derive(Default)]
 pub(super) struct Runtime {
@@ -63,12 +65,49 @@ impl Endpoints {
         })
     }
 }
+/// What a started sign-in is waiting on: a ChatGPT authorization's tokens,
+/// or the API key an OpenRouter authorization is exchanged for.
+enum Flow {
+    ChatGpt {
+        endpoints: Endpoints,
+        challenge: Challenge,
+    },
+    OpenRouter(grapt_login::openrouter::BrowserKeySignIn),
+}
+impl Flow {
+    async fn start(service: &str, method: &str) -> Result<Self, InvalidRequestErrorDto> {
+        if service == "OpenRouter" {
+            return Ok(Self::OpenRouter(openrouter::start().await?));
+        }
+        let endpoints = Endpoints::production().map_err(invalid)?;
+        let challenge = Challenge::start(method, &endpoints).await?;
+        Ok(Self::ChatGpt {
+            endpoints,
+            challenge,
+        })
+    }
+    /// The URL to open and what to tell the person opening it.
+    fn public(&self) -> (&str, String) {
+        match self {
+            Self::ChatGpt { challenge, .. } => challenge.public(),
+            Self::OpenRouter(flow) => (
+                flow.authorization_url().expose(),
+                "Approve Grapt in your browser, then return to Grapt.".into(),
+            ),
+        }
+    }
+    fn user_code(&self) -> Option<&str> {
+        match self {
+            Self::ChatGpt { challenge, .. } => challenge.user_code(),
+            Self::OpenRouter(_) => None,
+        }
+    }
+}
 struct PendingSignIn {
     before: Option<Connections>,
     label: String,
     target: Option<DtoString>,
-    endpoints: Endpoints,
-    challenge: Challenge,
+    flow: Flow,
 }
 
 impl ConnectionSetup {
@@ -82,16 +121,13 @@ impl ConnectionSetup {
     ) -> ApplicationFuture<IntegrationOAuthConnectResponseDto, InvalidRequestErrorDto> {
         let owner = self.clone();
         Box::pin(async move {
-            if id.as_str() != "openai"
-                || !matches!(
-                    request.method_id.as_str(),
-                    "chatgpt-device" | "chatgpt-browser"
-                )
-            {
-                return Err(invalid("this integration has no supported OAuth method"));
-            }
+            let service = match (id.as_str(), request.method_id.as_str()) {
+                ("openai", "chatgpt-device" | "chatgpt-browser") => "ChatGPT",
+                ("openrouter", "openrouter-browser") => "OpenRouter",
+                _ => return Err(invalid("this integration has no supported OAuth method")),
+            };
             if !request.inputs.as_map().is_empty() {
-                return Err(invalid("ChatGPT sign-in does not accept inputs"));
+                return Err(invalid(format!("{service} sign-in does not accept inputs")));
             }
             if owner
                 .oauth
@@ -106,7 +142,7 @@ impl ConnectionSetup {
                 .label
                 .into_present()
                 .map(|label| label.into_string())
-                .unwrap_or_else(|| "ChatGPT".into());
+                .unwrap_or_else(|| service.into());
             if label.is_empty() || label.len() > 512 {
                 return Err(invalid("connection label must contain 1..=512 bytes"));
             }
@@ -136,8 +172,7 @@ impl ConnectionSetup {
             .await
             .map_err(|_| invalid("connection owner stopped"))?
             .map_err(invalid)?;
-            let endpoints = Endpoints::production().map_err(invalid)?;
-            let challenge = Challenge::start(request.method_id.as_str(), &endpoints).await?;
+            let flow = Flow::start(service, request.method_id.as_str()).await?;
             drop(permit);
             let created = grapt_store::SystemClock.now().as_millis();
             let expires = created
@@ -145,21 +180,23 @@ impl ConnectionSetup {
                 .ok_or_else(|| invalid("sign-in expiry is unavailable"))?;
             let ids = grapt_store::OsRandomIds::seed()
                 .map_err(|_| invalid("sign-in identity is unavailable"))?;
+            let integration = id;
             let id = IntegrationAttemptIdDto::new(
                 DtoString::try_new(format!("oauth_{}", ids.mint().as_str())).map_err(invalid)?,
             );
-            let (url, instructions) = challenge.public();
+            let (url, instructions) = flow.public();
             let public = json!({"location":location,"data":{
                 "attemptID":id,"url":url,"instructions":instructions,
                 "mode":"auto","time":{"created":created,"expires":expires}}});
             let public = decode(public).map_err(invalid)?;
             let mut attempt = Attempt::new(
                 id,
+                integration,
                 principal.principal().recipient().clone(),
                 created,
                 expires,
             );
-            attempt.user_code = challenge.user_code().map(str::to_owned);
+            attempt.user_code = flow.user_code().map(str::to_owned);
             let attempt = Arc::new(attempt);
             lock(&owner.oauth.attempts).push(Arc::clone(&attempt));
             let active = Arc::clone(&attempt);
@@ -171,8 +208,7 @@ impl ConnectionSetup {
                             before,
                             label,
                             target,
-                            endpoints,
-                            challenge,
+                            flow,
                         },
                     )
                     .await;
@@ -187,9 +223,17 @@ impl ConnectionSetup {
             before,
             label,
             target,
-            endpoints,
-            challenge,
+            flow,
         } = pending;
+        let (endpoints, challenge) = match flow {
+            Flow::ChatGpt {
+                endpoints,
+                challenge,
+            } => (endpoints, challenge),
+            Flow::OpenRouter(flow) => {
+                return self.finish_openrouter(attempt, flow, label, target).await;
+            }
+        };
         let network = async {
             let tokens = challenge.tokens(&endpoints).await.map_err(|_| ())?;
             let listing = chatgpt::discover_models(&endpoints.client, &endpoints.backend, &tokens)
@@ -204,11 +248,11 @@ impl ConnectionSetup {
         .await;
         let Ok(Ok((tokens, listing))) = outcome else {
             attempt.expire(grapt_store::SystemClock.now().as_millis());
-            attempt.fail();
+            attempt.fail(CHATGPT_FAILURE);
             return;
         };
         let Ok(permit) = Arc::clone(&self.operations).try_acquire_owned() else {
-            attempt.fail();
+            attempt.fail(CHATGPT_FAILURE);
             return;
         };
         if !attempt.begin_commit(grapt_store::SystemClock.now().as_millis()) {
@@ -230,7 +274,7 @@ impl ConnectionSetup {
         .await;
         match result {
             Ok(Ok(())) => attempt.complete(),
-            _ => attempt.fail(),
+            _ => attempt.fail(CHATGPT_FAILURE),
         }
     }
 
