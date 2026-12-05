@@ -45,7 +45,7 @@ def package_cli(package):
     document = json.loads(manifest.read_text(encoding='utf-8'))
     if document.get('target') != 'x86_64-pc-windows-msvc':
         raise ValueError('Windows row A package required')
-    for name in ('grapt.exe', 'grapt-server.exe'):
+    for name in ('grapt.exe',):
         file = package / name
         row = document['binaries'][name]
         if not file.is_file() or file.stat().st_size != row['bytes']:

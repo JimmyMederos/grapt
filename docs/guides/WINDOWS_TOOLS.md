@@ -34,6 +34,7 @@ lock for every invocation. Use a new `run-*` directory for each attempt beneath
 python scripts/stateengine-native/r_windows_tools.py `
   --package E:/temp/win-tools-<source-prefix>/package `
   --fixture E:/temp/win-tools-<source-prefix>/fixture `
+  --tui E:/temp/win-tools-<source-prefix>/interface/grapt-tui.exe `
   --source <full-source-commit> `
   --node E:/temp/win-tools-<source-prefix>/package/plugin-runtime/node.exe `
   --node-modules <retained-observer-node_modules> `
@@ -44,7 +45,9 @@ Repeat without `--smoke` in a fresh directory, then smoke and run with
 `--backend modern`. The shared carrier uses pinned `@lydell/node-pty`
 1.2.0-beta.12 and `@xterm/headless` 5.5.0. The journey checks the observer's loaded
 `conpty.dll` to distinguish system ConPTY from the bundled modern backend.
-Keep the matching fixture Product and `source.txt` together. Stage the harness's
+Keep the matching fixture Product and `source.txt` together. The package ships
+no standalone interface, so build `grapt-tui.exe` (`-p grapt-tui --bin grapt-tui`)
+from the same source for `--tui`. Stage the harness's
 `scripts/` and `fixtures/stateengine-native/` dependencies with their relative
 paths preserved.
 

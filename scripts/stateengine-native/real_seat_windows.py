@@ -71,7 +71,8 @@ def declared_inputs(args, control):
     source = manifest['engine_version']
     if manifest['target'] != 'x86_64-pc-windows-msvc':
         raise ValueError('the supplied package must target native Windows')
-    for name in ('grapt.exe', 'grapt-tui.exe'):
+    # The package ships one entrypoint; the interface binary comes from --tui.
+    for name in ('grapt.exe',):
         binary = args.package / name
         if not binary.is_file() or binary.is_symlink():
             raise ValueError('package entrypoint absent: ' + name)
@@ -81,6 +82,8 @@ def declared_inputs(args, control):
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
         if digest != manifest['binaries'][name]['sha256']:
             raise ValueError('package entrypoint differs from its manifest: ' + name)
+    if not args.tui.is_file() or args.tui.is_symlink():
+        raise ValueError('interface binary absent: ' + str(args.tui))
     product = verify_fixture(args.fixture_binaries, source)
     worker = Path(__file__).resolve().parents[1] / 'release/windows_version_worker.py'
     _, version = control.run('fixture-version', [sys.executable, worker, product], timeout=15)
@@ -177,7 +180,7 @@ def run(args):
             write(config, {'project': control.project, 'projectRoot': str(control.workspace),
                 'seats': [{'agent_id': agent, 'surface': 'grapt',
                     'command': str(args.package / 'grapt.exe'),
-                    'grapt_tui_binary': str(args.package / 'grapt-tui.exe'),
+                    'grapt_tui_binary': str(args.tui),
                     'grapt_service': str(profile), 'grapt_workspace': str(control.workspace),
                     'grapt_agent': 'agt_live_headless1', 'model': 'openai/gpt-live'}]})
             attempted = True
@@ -280,6 +283,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--package', type=Path, required=True)
     parser.add_argument('--fixture-binaries', type=Path, required=True)
+    parser.add_argument('--tui', type=Path, required=True,
+                        help='the grapt-tui interface binary; the package ships only grapt.exe')
     parser.add_argument('--stateengine', type=Path, required=True)
     parser.add_argument('--stateengine-commit', required=True)
     parser.add_argument('--scratch', type=Path, required=True)
@@ -291,7 +296,7 @@ def main():
         parser.error('requires native Windows and a 120–600 second bound')
     if not re.fullmatch('[0-9a-f]{40}', args.stateengine_commit):
         parser.error('--stateengine-commit requires the full candidate commit')
-    for name in ('package', 'fixture_binaries', 'stateengine', 'node'):
+    for name in ('package', 'fixture_binaries', 'tui', 'stateengine', 'node'):
         setattr(args, name, getattr(args, name).resolve(strict=True))
     return run(args)
 

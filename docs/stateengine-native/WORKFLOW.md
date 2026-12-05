@@ -31,7 +31,7 @@ contract.
 ## Retained legacy workflow witness
 
 The walk below uses the retired `grapt-tui` client and synthetic inputs.
-It remains a regression fixture; current packaged coding uses `grapt-tui`.
+It remains a regression fixture; current packaged coding uses `grapt`.
 
 `scripts/stateengine-native/walk.py` copies the built product, CLI and native
 TUI into an isolated test package. It uses the existing tmux driver and
@@ -81,13 +81,15 @@ qualify an installed-payload job route.
 python scripts/stateengine-native/real_seat_windows.py `
   --package E:/temp/seat-package `
   --fixture-binaries E:/temp/seat-fixture-binaries `
+  --tui E:/temp/seat-interface/grapt-tui.exe `
   --stateengine E:/temp/stateengine-candidate `
   --stateengine-commit <full-candidate-commit> `
   --node E:/path/to/node.exe `
   --scratch E:/temp/real-seat-unique-run --timeout-seconds 480
 ```
 
-The CLI and TUI stay unchanged in the package. The separate fixture directory
+The package supplies `grapt.exe`; it ships no standalone interface, so `--tui`
+names a `grapt-tui.exe` (`-p grapt-tui --bin grapt-tui`) built from the same source. The separate fixture directory
 contains `grapt-server.exe` built from the same source with the existing
 `loopback-provider-testkit` feature and its `build-receipt.json`. Build it on
 Linux from that exact clean checkout using the shared cache and scheduler:

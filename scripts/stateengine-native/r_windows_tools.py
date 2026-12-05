@@ -51,14 +51,16 @@ def verify_package(args):
     manifest = json.loads((args.package / 'release-manifest.json').read_text(encoding='utf-8'))
     require(manifest['engine_version'] == args.source and
             manifest['target'] == 'x86_64-pc-windows-msvc', 'package source/target differs')
-    for name in ('grapt.exe', 'grapt-tui.exe'):
+    for name in ('grapt.exe',):
         data = (args.package / name).read_bytes()
         row = manifest['binaries'][name]
         require(len(data) == row['bytes'] and hashlib.sha256(data).hexdigest() == row['sha256'],
                 'packaged binary differs: ' + name)
     require((args.fixture / 'source.txt').read_text().strip() == args.source,
             'fixture Product source differs')
-    args.cli, args.tui = args.package / 'grapt.exe', args.package / 'grapt-tui.exe'
+    # The package ships one entrypoint; the interface binary comes from --tui.
+    args.cli = args.package / 'grapt.exe'
+    require(args.tui.is_file(), 'interface binary absent: ' + str(args.tui))
     args.product = args.fixture / 'grapt-server.exe'
 
 
@@ -253,7 +255,7 @@ def run(args, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('package', 'fixture', 'scratch', 'node-modules'):
+    for name in ('package', 'fixture', 'tui', 'scratch', 'node-modules'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--source', required=True)
     parser.add_argument('--node', required=True)
