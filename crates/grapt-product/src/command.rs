@@ -61,7 +61,7 @@ pub(crate) enum Command {
 }
 
 /// The product's launch forms, printed for `serve --help` and with a refusal.
-pub(crate) const USAGE: &str = "usage: grapt-server.exe --version \
+pub(crate) const USAGE: &str = "usage: grapt-server --version \
      | --external-host-capabilities \
      | usage --service <root> --session <ses_id> [--prices <policy.json>] \
      | serve --service <root> --port 0 \
