@@ -117,7 +117,7 @@ impl ConnectionSetup {
 
     /// Publish a generation built from the current connections and catalog;
     /// whether there was one to publish.
-    fn republish(&self) -> Result<bool, String> {
+    pub(super) fn republish(&self) -> Result<bool, String> {
         let Some(application) = self.application() else {
             return Ok(false);
         };

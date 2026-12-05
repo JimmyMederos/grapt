@@ -6,53 +6,6 @@ use grapt_connections::store::{
 use grapt_login::vault::{ApiDestination, DestinationBinding, OAuthRefreshDestination};
 use grapt_types::{AccountId, CredentialVersion, ModelId, ModelRouteId, PolicyVersion, ProviderId};
 
-fn listing(bytes: &[u8], now: i64) -> Result<(Vec<u8>, String), String> {
-    if bytes.len() > 4 * 1024 * 1024 {
-        return Err("ChatGPT model list exceeds its bound".into());
-    }
-    let mut listing: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|_| "invalid ChatGPT model list")?;
-    let rows = listing["models"]
-        .as_array_mut()
-        .filter(|rows| rows.len() <= 1024)
-        .ok_or("invalid ChatGPT model list")?;
-    rows.retain(|row| match row.get("visibility") {
-        None => true,
-        Some(serde_json::Value::String(visibility)) => {
-            matches!(visibility.as_str(), "list" | "none")
-        }
-        _ => false,
-    });
-    let provider = KeyProvider::from_id("openai")?.ok_or("OpenAI catalog metadata is absent")?;
-    let keys: Vec<_> = rows
-        .iter()
-        .filter_map(|row| row["slug"].as_str().map(|id| json!({"id":id})))
-        .collect();
-    let known = provider.supported_listing(
-        &serde_json::to_vec(&json!({"data":keys})).map_err(|_| "invalid ChatGPT model list")?,
-    )?;
-    let model = provider.default_model(&known)?;
-    let known: serde_json::Value =
-        serde_json::from_slice(&known).map_err(|_| "invalid ChatGPT model list")?;
-    let known = known["data"]
-        .as_array()
-        .ok_or("invalid ChatGPT model list")?;
-    rows.retain(|row| {
-        row["slug"]
-            .as_str()
-            .is_some_and(|slug| known.iter().any(|model| model["id"].as_str() == Some(slug)))
-    });
-    listing
-        .as_object_mut()
-        .ok_or("invalid ChatGPT model list")?
-        .insert("secode_fetched_at_ms".into(), now.into());
-    let bytes = serde_json::to_vec(&listing).map_err(|_| "invalid ChatGPT model list")?;
-    if bytes.len() > 4 * 1024 * 1024 {
-        return Err("ChatGPT model list exceeds its bound".into());
-    }
-    Ok((bytes, model))
-}
-
 /// The connection a ChatGPT sign-in installs: the named target, else the one
 /// existing ChatGPT connection, else a new `chatgpt` identity.
 fn chatgpt_identity(
@@ -146,7 +99,10 @@ impl ConnectionSetup {
             );
         }
         let now = grapt_store::SystemClock.now();
-        let (listing, model) = listing(raw_listing, now.as_millis())?;
+        let (listing, model) = crate::dogfood::connection_setup::chatgpt_discovery::listing(
+            raw_listing,
+            now.as_millis(),
+        )?;
         let ids =
             grapt_store::OsRandomIds::seed().map_err(|_| "connection identity is unavailable")?;
         let (credential_file, discovery_file) = next_key_files(&id, existing, ids.mint().as_str())

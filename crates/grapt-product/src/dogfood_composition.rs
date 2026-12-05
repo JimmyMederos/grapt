@@ -49,6 +49,7 @@ pub(crate) fn production_dogfood_composition(
         matches!(host_mode, HostMode::External),
     );
     integrations.start_catalog_refresh(runtime);
+    integrations.start_chatgpt_discovery_refresh(runtime);
     composition.integrations = Some(integrations);
     Ok(composition)
 }
