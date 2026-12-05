@@ -30,21 +30,13 @@ impl Source {
     /// connect ends early. Proxy settings in the environment are honoured, and redirects are
     /// followed only to HTTPS, at most five.
     pub fn public() -> Result<Self, String> {
-        let unavailable = |_| "the model catalog client is unavailable".to_owned();
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let tls = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(unavailable)?
-            .with_platform_verifier()
-            .map_err(unavailable)?
-            .with_no_client_auth();
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))
             .read_timeout(Duration::from_secs(30))
             .timeout(Duration::from_secs(10 * 60))
             .redirect(reqwest::redirect::Policy::limited(5))
             .https_only(true)
-            .use_preconfigured_tls(tls)
+            .use_preconfigured_tls(tls()?)
             .build()
             .map_err(|_| "the model catalog client is unavailable".to_owned())?;
         Ok(Self {
@@ -61,6 +53,7 @@ impl Source {
             .timeout(Duration::from_secs(30))
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
+            .use_preconfigured_tls(tls()?)
             .build()
             .map_err(|_| "the loopback catalog client is unavailable".to_owned())?;
         Ok(Self {
@@ -106,6 +99,18 @@ impl Source {
         }
         Ok(Answer::Body { bytes, etag })
     }
+}
+
+/// Platform-verified TLS on the process's own crypto provider.
+fn tls() -> Result<rustls::ClientConfig, String> {
+    let unavailable = |_| "the model catalog client is unavailable".to_owned();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    Ok(rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(unavailable)?
+        .with_platform_verifier()
+        .map_err(unavailable)?
+        .with_no_client_auth())
 }
 
 #[cfg(test)]
