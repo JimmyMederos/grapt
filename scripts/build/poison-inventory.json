@@ -1141,7 +1141,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/continuation.rs",
-   "line": 587,
+   "line": 597,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",
@@ -4541,7 +4541,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/settlement.rs",
-   "line": 694,
+   "line": 698,
    "function": "a_successful_step_writes_a_durable_success_terminal",
    "guard": null,
    "kind": "unresolved",
@@ -4559,7 +4559,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/settlement.rs",
-   "line": 788,
+   "line": 792,
    "function": "same_owner_replay_of_the_success_terminal_is_idempotent",
    "guard": null,
    "kind": "unresolved",
@@ -4577,7 +4577,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/settlement.rs",
-   "line": 849,
+   "line": 853,
    "function": "same_owner_replay_is_idempotent_and_suppresses_duplicate_advisory",
    "guard": null,
    "kind": "unresolved",
@@ -4595,7 +4595,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/settlement.rs",
-   "line": 935,
+   "line": 939,
    "function": "reused_call_token_is_scoped_by_physical_attempt_and_same_pair_is_idempotent",
    "guard": null,
    "kind": "unresolved",
