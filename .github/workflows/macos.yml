@@ -54,11 +54,16 @@ jobs:
         run: |
           set -euo pipefail
           cargo check --locked --workspace --keep-going 2>&1 | tee "$RUNNER_TEMP/macos-results/check.log"
-      - name: Build shipped CLI
+      - name: Build standalone CLI
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          cargo build --locked -p grapt-cli --bin grapt --features loopback-testkit 2>&1 | tee "$RUNNER_TEMP/macos-results/cli-build.log"
+          cargo build --locked -p grapt-cli --bin grapt-cli --features loopback-testkit 2>&1 | tee "$RUNNER_TEMP/macos-results/cli-build.log"
+      - name: Build shipped executable
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          cargo build --locked -p grapt-app --bin grapt 2>&1 | tee "$RUNNER_TEMP/macos-results/app-build.log"
       - name: Test CLI unit behavior
         if: ${{ !cancelled() }}
         run: |
