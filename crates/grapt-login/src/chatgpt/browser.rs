@@ -3,22 +3,19 @@
 // Modified by Grapt: explicit entropy, bounded owned callback listener,
 // exact loopback/Host/state binding, and destination-bound existing token client.
 use super::*;
+use crate::loopback_callback::{CallbackError, LoopbackCallback};
 use grapt_types::Secret;
 use sha2::{Digest, Sha256};
 use std::net::{Ipv4Addr, SocketAddrV4};
-use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use zeroize::Zeroizing;
 
-mod callback;
-
 /// One bound browser authorization, consumed by its sole code exchange.
 pub struct BrowserSignIn {
-    listener: TcpListener,
+    callback: LoopbackCallback,
     issuer: String,
     redirect: String,
     authorization: Secret<String>,
-    state: Zeroizing<String>,
     verifier: Zeroizing<String>,
 }
 impl fmt::Debug for BrowserSignIn {
@@ -62,16 +59,14 @@ impl BrowserSignIn {
         verifier: Secret<[u8; 32]>,
         state: Secret<[u8; 32]>,
     ) -> Result<Self, SignInError> {
-        let port = listener
-            .local_addr()
-            .map_err(|_| SignInError::Malformed("browser callback"))?
-            .port();
-        let redirect = format!("http://127.0.0.1:{port}/auth/callback");
+        let state =
+            Zeroizing::new(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(state.expose()));
+        let callback = LoopbackCallback::new(listener, "/auth/callback", state)
+            .ok_or(SignInError::Malformed("browser callback"))?;
+        let redirect = callback.redirect();
         let verifier = Zeroizing::new(
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(verifier.expose()),
         );
-        let state =
-            Zeroizing::new(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(state.expose()));
         let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(Sha256::digest(verifier.as_bytes()));
         let mut url = reqwest::Url::parse(&format!("{issuer}/oauth/authorize"))
@@ -82,18 +77,17 @@ impl BrowserSignIn {
             ("redirect_uri", redirect.as_str()),
             ("code_challenge", challenge.as_str()),
             ("code_challenge_method", "S256"),
-            ("state", state.as_str()),
+            ("state", callback.state()),
             ("scope", "openid profile email offline_access"),
             ("id_token_add_organizations", "true"),
             ("codex_cli_simplified_flow", "true"),
             ("originator", super::ORIGINATOR),
         ]);
         Ok(Self {
-            listener,
+            callback,
             issuer: issuer.into(),
             redirect,
             authorization: Secret::new(url.into()),
-            state,
             verifier,
         })
     }
@@ -107,7 +101,19 @@ impl BrowserSignIn {
         client: &SignInClient,
         clock: &(dyn ClockAuthority + Sync),
     ) -> Result<Tokens, SignInError> {
-        let code = self.callback().await?;
+        let code = self
+            .callback
+            .code(SIGN_IN_ALLOWANCE)
+            .await
+            .map_err(|error| match error {
+                CallbackError::Refused => SignInError::Refused {
+                    what: "ChatGPT authorization",
+                    status: 403,
+                },
+                CallbackError::TimedOut => SignInError::TimedOut,
+                CallbackError::Listener => SignInError::Request("browser callback"),
+                CallbackError::Exhausted => SignInError::Malformed("browser callback limit"),
+            })?;
         let form = form(&[
             ("grant_type", "authorization_code"),
             ("code", &code),
@@ -116,52 +122,6 @@ impl BrowserSignIn {
             ("code_verifier", &self.verifier),
         ]);
         token_request(client, &self.issuer, form, None, clock).await
-    }
-    fn accept(&self, target: &str) -> Result<Option<Zeroizing<String>>, SignInError> {
-        if target.len() > 8192 {
-            return Ok(None);
-        }
-        let port = self
-            .listener
-            .local_addr()
-            .map_err(|_| SignInError::Malformed("browser callback"))?
-            .port();
-        let Ok(url) = reqwest::Url::parse(&format!("http://127.0.0.1:{port}{target}")) else {
-            return Ok(None);
-        };
-        if url.path() != "/auth/callback" || url.fragment().is_some() {
-            return Ok(None);
-        }
-        let mut state = None;
-        let mut code = None;
-        let mut error = None;
-        for (index, (name, value)) in url.query_pairs().enumerate() {
-            if index >= 32 {
-                return Ok(None);
-            }
-            let slot = match name.as_ref() {
-                "state" => &mut state,
-                "code" => &mut code,
-                "error" => &mut error,
-                _ => continue,
-            };
-            if value.len() > 4096 || slot.replace(Zeroizing::new(value.into_owned())).is_some() {
-                return Ok(None);
-            }
-        }
-        let Some(state) = state else {
-            return Ok(None);
-        };
-        if state.as_bytes().ct_eq(self.state.as_bytes()).unwrap_u8() != 1 {
-            return Ok(None);
-        }
-        if error.is_some() {
-            return Err(SignInError::Refused {
-                what: "ChatGPT authorization",
-                status: 403,
-            });
-        }
-        Ok(code.filter(|code| !code.is_empty()))
     }
 }
 
@@ -188,6 +148,7 @@ mod tests {
             "3Ev4DHdHPRMPoN6GukAY_pi7IUAF5qWJHRK6kURvnoE"
         );
         assert_ne!(parameter("state")?, flow.verifier.as_str());
+        assert_eq!(parameter("state")?, flow.callback.state());
         assert!(!format!("{flow:?}").contains(flow.verifier.as_str()));
         Ok(())
     }

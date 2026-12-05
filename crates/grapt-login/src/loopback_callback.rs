@@ -2,32 +2,81 @@
 // Licensed under the Apache License, Version 2.0.
 // Modified by Grapt: reuse its bounded callback HTTP admission from
 // crates/grapt-mcp/src/client/oauth/callback.rs; retain the OpenAI attribution.
-//! Bounded localhost callback HTTP; no received URL or provider text is echoed.
-use super::*;
+//! One browser authorization's callback on an owned loopback listener. It
+//! admits only a bounded GET on its exact path and Host, carrying the state it
+//! was opened with; no received URL or provider text is echoed.
+use std::time::Duration;
+
+use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
+    net::{TcpListener, TcpStream},
 };
+use zeroize::Zeroizing;
 
-impl BrowserSignIn {
-    pub(super) async fn callback(&self) -> Result<Zeroizing<String>, SignInError> {
-        let port = self
-            .listener
-            .local_addr()
-            .map_err(|_| SignInError::Malformed("browser callback"))?
-            .port();
-        tokio::time::timeout(SIGN_IN_ALLOWANCE, async {
+/// Why a callback produced no authorization code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallbackError {
+    /// The listener stopped accepting connections.
+    Listener,
+    /// The browser returned the authorization's own refusal.
+    Refused,
+    /// Too many unusable requests arrived before a valid one.
+    Exhausted,
+    /// No valid callback arrived in time.
+    TimedOut,
+}
+
+pub(crate) struct LoopbackCallback {
+    listener: TcpListener,
+    port: u16,
+    path: &'static str,
+    state: Zeroizing<String>,
+}
+
+impl LoopbackCallback {
+    /// Serve `path` on `listener`, which must be bound to IPv4 loopback.
+    pub(crate) fn new(
+        listener: TcpListener,
+        path: &'static str,
+        state: Zeroizing<String>,
+    ) -> Option<Self> {
+        let address = listener.local_addr().ok()?;
+        (address.ip().is_loopback() && address.is_ipv4()).then(|| Self {
+            port: address.port(),
+            listener,
+            path,
+            state,
+        })
+    }
+
+    /// The redirect the authorization sends the browser to.
+    pub(crate) fn redirect(&self) -> String {
+        format!("http://127.0.0.1:{}{}", self.port, self.path)
+    }
+
+    pub(crate) fn state(&self) -> &str {
+        &self.state
+    }
+
+    /// Wait up to `allowance` for the authorization's code.
+    pub(crate) async fn code(
+        &self,
+        allowance: Duration,
+    ) -> Result<Zeroizing<String>, CallbackError> {
+        tokio::time::timeout(allowance, async {
             for _ in 0..32 {
                 let (mut socket, peer) = self
                     .listener
                     .accept()
                     .await
-                    .map_err(|_| SignInError::Request("browser callback"))?;
+                    .map_err(|_| CallbackError::Listener)?;
                 if !peer.ip().is_loopback() {
                     continue;
                 }
                 let target =
-                    tokio::time::timeout(Duration::from_secs(1), request(&mut socket, port)).await;
+                    tokio::time::timeout(Duration::from_secs(1), request(&mut socket, self.port))
+                        .await;
                 let Ok(Some(target)) = target else {
                     respond(&mut socket, false).await;
                     continue;
@@ -44,12 +93,54 @@ impl BrowserSignIn {
                     }
                 }
             }
-            Err(SignInError::Malformed("browser callback limit"))
+            Err(CallbackError::Exhausted)
         })
         .await
-        .map_err(|_| SignInError::TimedOut)?
+        .map_err(|_| CallbackError::TimedOut)?
+    }
+
+    /// The code `target` carries, if it is this authorization's callback.
+    fn accept(&self, target: &str) -> Result<Option<Zeroizing<String>>, CallbackError> {
+        if target.len() > 8192 {
+            return Ok(None);
+        }
+        let Ok(url) = reqwest::Url::parse(&format!("http://127.0.0.1:{}{target}", self.port))
+        else {
+            return Ok(None);
+        };
+        if url.path() != self.path || url.fragment().is_some() {
+            return Ok(None);
+        }
+        let mut state = None;
+        let mut code = None;
+        let mut error = None;
+        for (index, (name, value)) in url.query_pairs().enumerate() {
+            if index >= 32 {
+                return Ok(None);
+            }
+            let slot = match name.as_ref() {
+                "state" => &mut state,
+                "code" => &mut code,
+                "error" => &mut error,
+                _ => continue,
+            };
+            if value.len() > 4096 || slot.replace(Zeroizing::new(value.into_owned())).is_some() {
+                return Ok(None);
+            }
+        }
+        let Some(state) = state else {
+            return Ok(None);
+        };
+        if state.as_bytes().ct_eq(self.state.as_bytes()).unwrap_u8() != 1 {
+            return Ok(None);
+        }
+        if error.is_some() {
+            return Err(CallbackError::Refused);
+        }
+        Ok(code.filter(|code| !code.is_empty()))
     }
 }
+
 async fn request(socket: &mut TcpStream, port: u16) -> Option<String> {
     let mut bytes = Vec::with_capacity(1024);
     loop {
@@ -109,6 +200,7 @@ async fn request(socket: &mut TcpStream, port: u16) -> Option<String> {
     }
     Some(target.to_owned())
 }
+
 async fn respond(socket: &mut TcpStream, accepted: bool) {
     let (status, body) = if accepted {
         ("200 OK", "Authorization received. Return to Grapt.")
