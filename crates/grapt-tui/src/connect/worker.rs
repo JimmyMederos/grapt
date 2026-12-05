@@ -275,7 +275,7 @@ impl<T: Transport> Api<T> {
                 self.attempt = None;
                 Ok(Some(Reply::Failed(format!(
                     "{}. Press Esc to go back.",
-                    failed.message().as_str().trim_end_matches('.')
+                    failed.message().get().as_str().trim_end_matches('.')
                 ))))
             }
             IntegrationAttemptStatusDto::Expired(_) => {
