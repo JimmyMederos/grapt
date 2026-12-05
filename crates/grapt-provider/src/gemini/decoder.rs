@@ -210,25 +210,9 @@ impl Decoder {
         });
         if !merge {
             self.close_text(sink)?;
-            let mut held = part.clone();
-            held["text"] = json!("");
-            self.text = Some(held);
-        }
-        let held = self
-            .text
-            .as_mut()
-            .ok_or("Gemini text accumulation is absent")?;
-        let mut accumulated = held["text"]
-            .as_str()
-            .ok_or("Gemini text accumulation is malformed")?
-            .to_owned();
-        if accumulated.len().saturating_add(text.len()) > 64 * 1024 {
-            return Err("Gemini text part exceeds its byte bound");
-        }
-        accumulated.push_str(text);
-        held["text"] = json!(accumulated);
-        if let Some(signature) = part.get("thoughtSignature") {
-            held["thoughtSignature"] = signature.clone();
+            // Only a signed part is retained, and a signed part never merges,
+            // so merged text streams through without being held.
+            self.text = Some(part.clone());
         }
         if thought {
             sink.reasoning_delta(text);

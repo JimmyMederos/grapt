@@ -5,10 +5,13 @@ use crate::{CodexInputItem, CodexToolText, ProviderReplay, ProviderRequest, Tool
 #[tokio::test]
 async fn gemini_keeps_signed_text_separate_from_adjacent_unsigned_parts(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // Live high-reasoning signatures run past 64 KiB.
+    let signature = "S".repeat(96 * 1024);
+    let frame = format!(
+        r#"{{"candidates":[{{"content":{{"role":"model","parts":[{{"text":"Public explanation."}},{{"text":"Signed context.","thoughtSignature":"{signature}"}}]}},"finishReason":"STOP"}}]}}"#
+    );
     for family in [ProtocolFamily::GoogleGemini, ProtocolFamily::VertexGemini] {
-        let fixture = serve(200, &[], vec![sse(&[
-        r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"Public explanation."},{"text":"Signed context.","thoughtSignature":"synthetic-signature"}]},"finishReason":"STOP"}]}"#,
-    ])]).await;
+        let fixture = serve(200, &[], vec![sse(&[&frame])]).await;
         let base = if family == ProtocolFamily::VertexGemini {
             format!(
                 "{}/v1/projects/project-a/locations/global/publishers/google",
@@ -95,7 +98,7 @@ async fn gemini_keeps_signed_text_separate_from_adjacent_unsigned_parts(
             .ok_or("signed part on follow-up")?;
         // The signature belongs to its original part, never the neighboring text.
         assert_eq!(signed["text"], "Signed context.");
-        assert_eq!(signed["thoughtSignature"], "synthetic-signature");
+        assert_eq!(signed["thoughtSignature"], signature.as_str());
     }
     Ok(())
 }

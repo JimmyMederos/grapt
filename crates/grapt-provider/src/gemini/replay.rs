@@ -2,11 +2,18 @@
 use crate::{replay::ReplayBinding, AdapterState};
 use serde_json::{json, Value};
 
+/// Room the retained `gemini-part-v1` envelope needs around its part: the kind
+/// tag and a 32-byte binding rendered as a JSON array.
+const STATE_ENVELOPE_BYTES: usize = 1024;
+/// A serialized part, signature included, must fit retained adapter state.
+/// Signatures are opaque and sized by the provider, so no tighter cap applies.
+pub(crate) const MAX_PART_BYTES: usize = AdapterState::MAX_BYTES - STATE_ENVELOPE_BYTES;
+
 pub(crate) fn part(value: &Value) -> Result<Value, &'static str> {
     let object = value
         .as_object()
         .ok_or("Gemini replay part is not an object")?;
-    if object.is_empty() || object.len() > 3 || value.to_string().len() > 128 * 1024 {
+    if object.is_empty() || object.len() > 3 || value.to_string().len() > MAX_PART_BYTES {
         return Err("Gemini replay part exceeds its bound");
     }
     if let Some(call) = object.get("functionCall") {
@@ -35,11 +42,10 @@ pub(crate) fn part(value: &Value) -> Result<Value, &'static str> {
     {
         return Err("Gemini replay text part is malformed");
     }
-    if object.get("thoughtSignature").is_some_and(|signature| {
-        signature
-            .as_str()
-            .is_none_or(|text| text.is_empty() || text.len() > 64 * 1024)
-    }) {
+    if object
+        .get("thoughtSignature")
+        .is_some_and(|signature| signature.as_str().is_none_or(str::is_empty))
+    {
         return Err("Gemini thought signature is malformed");
     }
     Ok(value.clone())
@@ -52,3 +58,7 @@ pub(crate) fn state(value: &Value, binding: &ReplayBinding) -> Result<AdapterSta
     )
     .map_err(|_| "Gemini replay exceeds its byte bound")
 }
+
+#[cfg(test)]
+#[path = "replay_tests.rs"]
+mod tests;
