@@ -24,7 +24,15 @@ impl ProductPlan {
     ) -> Result<ProviderRequest, PlanRefusal> {
         let model = shaped.target.model_ref().clone();
         let (input, tools) = (shaped.input, shaped.tools);
-        let reserve = || grapt_provider::MaxOutputTokens::new(OUTPUT_RESERVE);
+        // A small window keeps most of itself for input: the reserve is at
+        // most a quarter of a known window (8,000 of 32,000). A fixed 16,384
+        // left a 32K model under 12K tokens of input once headroom was taken.
+        let reserve_tokens = self
+            .targets
+            .context_tokens()
+            .and_then(|window| u32::try_from(window / 4).ok())
+            .map_or(OUTPUT_RESERVE, |quarter| OUTPUT_RESERVE.min(quarter.max(1)));
+        let reserve = || grapt_provider::MaxOutputTokens::new(reserve_tokens);
         Ok(match self.family {
             ProtocolFamily::BedrockConverse => self.bedrock_request(model, input, tools)?,
             ProtocolFamily::OpenAiResponses => {
@@ -63,19 +71,19 @@ impl ProductPlan {
                 turn: self.codex_turn.clone(),
             }),
             ProtocolFamily::GoogleGemini => {
-                ProviderRequest::GoogleGemini(gemini_request(model, input, tools))
+                ProviderRequest::GoogleGemini(gemini_request(model, input, tools, reserve()))
             }
             ProtocolFamily::CohereChat => {
                 ProviderRequest::CohereChat(grapt_provider::CohereChatRequest {
                     model,
                     messages: input,
-                    max_tokens: Some(self.targets.output_bound(OUTPUT_RESERVE).map_err(refusal)?),
+                    max_tokens: Some(self.targets.output_bound(reserve_tokens).map_err(refusal)?),
                     tools,
                     tool_choice: Some(ToolChoice::Auto),
                 })
             }
             ProtocolFamily::VertexGemini => {
-                ProviderRequest::VertexGemini(gemini_request(model, input, tools))
+                ProviderRequest::VertexGemini(gemini_request(model, input, tools, reserve()))
             }
             family @ (ProtocolFamily::OpenAiCompatible | ProtocolFamily::WatsonxChat) => {
                 let max_tokens = if family == ProtocolFamily::WatsonxChat {
@@ -169,11 +177,12 @@ fn gemini_request(
     model: grapt_types::ModelRef,
     messages: Vec<grapt_provider::CodexInputItem>,
     tools: Vec<grapt_provider::ToolDefinition>,
+    max_tokens: Option<grapt_provider::MaxOutputTokens>,
 ) -> grapt_provider::GoogleGeminiRequest {
     grapt_provider::GoogleGeminiRequest {
         model,
         messages,
-        max_tokens: grapt_provider::MaxOutputTokens::new(OUTPUT_RESERVE),
+        max_tokens,
         tools,
         tool_choice: Some(ToolChoice::Auto),
     }

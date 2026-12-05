@@ -181,3 +181,50 @@ fn cr_recovery_transient_retries_on_the_next_input() {
     journey.succeeds("msg_cr_transient_next", "retry on this new input");
     journey.finish(4, 2);
 }
+
+/// A small local window and one answer larger than the whole summary budget:
+/// compaction summarizes that answer by bounded prefix instead of keeping it
+/// verbatim beside a summary of nothing, and every later prompt runs. (This
+/// fixture's instructions and tools alone take most of a 32K window before
+/// provider usage calibrates the estimate, so the window is 48K.)
+#[test]
+fn cr_recovery_an_answer_larger_than_the_summary_budget_is_summarized() {
+    let _journey = process_journey_custody();
+    let root = root("cr-oversized-answer");
+    prepare(&root, 120_000);
+    prepare_model_inventory(&root, 48_000);
+    set_compaction(&root, serde_json::json!({"server_side":false}));
+    let provider = ProviderFixture::start(vec![
+        Script::SuccessText("ready"),
+        Script::Output(100_000),
+        Script::SuccessText(OBJECTIVE),
+        Script::SuccessText("answered after compaction"),
+        Script::SuccessText("answered again"),
+    ]);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = create(address);
+    let journey = Journey {
+        root,
+        provider,
+        child,
+        address,
+        session,
+    };
+    journey.succeeds("msg_cr_big_ready", "reply ready");
+    journey.succeeds("msg_cr_big_report", "write the long report");
+    journey.succeeds("msg_cr_big_next", "continue");
+    journey.succeeds("msg_cr_big_after", "continue again");
+    let bodies = locked(&journey.provider.bodies);
+    let summary = bodies.iter().find(|body| body.contains(SUMMARY));
+    assert!(
+        summary.is_some_and(|body| body.contains("summary-assistant-prefix-v1")),
+        "the oversized answer was not quoted into the summary"
+    );
+    assert!(
+        bodies.last().is_some_and(|body| body.len() < 60_000),
+        "the oversized answer stayed verbatim after compaction"
+    );
+    drop(bodies);
+    journey.finish(5, 1);
+}
