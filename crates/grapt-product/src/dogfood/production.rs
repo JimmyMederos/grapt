@@ -592,7 +592,7 @@ impl ProductPlan {
         {
             return Ok(Some(trigger));
         }
-        let reserve = admission::output_reserve(&planned.request);
+        let reserve = admission::output_reserve(&planned.request, budget);
         // Compacting again with nothing new since the last compaction would
         // only re-summarize its summary, and so would compacting history whose
         // every call repeats what the last compaction summarized (the reread

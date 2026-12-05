@@ -394,18 +394,12 @@ fn swr_c5_h1_description_bytes_drive_exact_product_admission_boundary() -> Resul
         Some(512),
         "description bytes escaped conservative admission"
     );
-    let threshold = recorded
-        .estimate
-        .checked_add(u64::from(
-            super::super::continuation::admission::OUTPUT_RESERVE,
-        ))
-        .and_then(|value| value.checked_add(super::super::continuation::admission::HEADROOM))
-        .ok_or("admission threshold overflow")?;
+    let threshold = smallest_fitting_window(&planned.request, recorded.estimate);
+    concrete.context_tokens.store(threshold, Ordering::SeqCst);
+    assert_eq!(plan.context_admission(&planned), Ok(None));
     concrete
         .context_tokens
-        .store(threshold + 1, Ordering::SeqCst);
-    assert_eq!(plan.context_admission(&planned), Ok(None));
-    concrete.context_tokens.store(threshold, Ordering::SeqCst);
+        .store(threshold - 1, Ordering::SeqCst);
     assert_eq!(
         plan.context_admission(&planned),
         Ok(Some(grapt_types::CompactionTrigger::PolicyThreshold))
@@ -651,6 +645,15 @@ fn calibrated_threshold_plan(
     Ok((plan, calibration, scratch))
 }
 
+/// The smallest window in which `count` input tokens fit beside `request`'s
+/// reserve, which itself depends on the window.
+fn smallest_fitting_window(request: &ProviderRequest, count: u64) -> u64 {
+    use super::super::continuation::admission::{fits, output_reserve};
+    (count..)
+        .find(|window| fits(count, output_reserve(request, *window), *window))
+        .unwrap_or(u64::MAX)
+}
+
 /// The planned request with its judged size, packing charge and reserve.
 fn judged_threshold_request(
     plan: &mut ProductPlan,
@@ -668,7 +671,7 @@ fn judged_threshold_request(
     let packed = calibration
         .charge(full)
         .map_err(|error| format!("{error:?}"))?;
-    let reserve = u64::from(output_reserve(&planned.request));
+    let reserve = u64::from(output_reserve(&planned.request, u64::MAX));
     Ok((planned, tokens, packed, reserve))
 }
 
@@ -678,20 +681,20 @@ fn judged_threshold_request(
 /// the defect this seam closes.
 #[test]
 fn cq_the_window_is_judged_at_the_observed_ratio() -> Result<(), String> {
-    use super::super::continuation::admission::HEADROOM;
     let (concrete, published, step) = threshold_target()?;
     let (mut plan, calibration, _scratch) =
         calibrated_threshold_plan(&concrete, &published, step, "cq-threshold-window")?;
-    let (planned, tokens, packed, reserve) =
-        judged_threshold_request(&mut plan, &calibration, step)?;
-    concrete
-        .context_tokens
-        .store(packed + reserve + HEADROOM, Ordering::SeqCst);
+    let (planned, tokens, packed, _) = judged_threshold_request(&mut plan, &calibration, step)?;
+    concrete.context_tokens.store(
+        smallest_fitting_window(&planned.request, packed) - 1,
+        Ordering::SeqCst,
+    );
     assert_eq!(plan.context_admission(&planned), Ok(None));
     // A request the judged count itself places outside the window compacts.
-    concrete
-        .context_tokens
-        .store(tokens + reserve + HEADROOM, Ordering::SeqCst);
+    concrete.context_tokens.store(
+        smallest_fitting_window(&planned.request, tokens) - 1,
+        Ordering::SeqCst,
+    );
     assert_eq!(
         plan.context_admission(&planned),
         Ok(Some(grapt_types::CompactionTrigger::PolicyThreshold))
@@ -784,7 +787,7 @@ fn anthropic_admission_reserves_the_selected_total_output_ceiling() -> Result<()
         .plan(step, 1, HistoryGeneration::new(1))
         .map_err(|error| error.detail)?;
     assert_eq!(
-        super::super::continuation::admission::output_reserve(&planned.request),
+        super::super::continuation::admission::output_reserve(&planned.request, u64::MAX),
         32000
     );
     assert_eq!(plan.context_admission(&planned), Ok(None));

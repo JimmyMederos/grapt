@@ -355,7 +355,7 @@ impl ProductCompactor {
         if cancel.borrow().is_some() {
             return Err(failed("summary cancelled before publication"));
         }
-        let rebuilt = self.rebuilt_estimate(&prepared, &owner.text, trigger)?;
+        let rebuilt = self.rebuilt_estimate(&prepared, &owner.text, trigger, budget)?;
         let mut prepared = prepared;
         prepared.selection.summary_plan = Some(plan);
         self.commit(
@@ -438,6 +438,7 @@ impl ProductCompactor {
         prepared: &SummaryPreparation,
         summary: &str,
         trigger: CompactionTrigger,
+        budget: u64,
     ) -> Result<Option<(u64, u32)>, CompactionFailure> {
         if trigger == CompactionTrigger::StructuralBound {
             return Ok(None);
@@ -445,7 +446,7 @@ impl ProductCompactor {
         let rebuilt = prepared.rebuilt_input(summary);
         let estimate = self
             .admission_diagnosis
-            .rebuilt_estimate(&rebuilt)
+            .rebuilt_estimate(&rebuilt, budget)
             .map_err(|failure| {
                 failed(format!(
                     "rebuilt coding request accounting failed: {failure:?}"

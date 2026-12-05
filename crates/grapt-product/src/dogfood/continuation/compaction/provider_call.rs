@@ -102,7 +102,7 @@ impl ProductCompactor {
                 let minimum = prepared.rebuilt_input("");
                 let estimate = self
                     .admission_diagnosis
-                    .rebuilt_estimate(&minimum)
+                    .rebuilt_estimate(&minimum, budget)
                     .map_err(|_| "retained context accounting failed".to_owned())?;
                 if estimate
                     .is_some_and(|(count, reserve)| !super::admission::fits(count, reserve, budget))

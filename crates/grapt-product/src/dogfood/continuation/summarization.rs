@@ -476,11 +476,24 @@ impl DurableContinuation {
         // remain in the suffix until another provider call had already opened.
         // SE's own summary keeps a small exact tail verbatim instead; a
         // provider's item already covers that tail.
+        // The exchange the prior compaction kept verbatim at its cut is
+        // summarized again only once what it kept is itself past the budget:
+        // then no later cut exists and nothing else can make progress.
+        let kept_past_budget = match prior_from {
+            Some(prior) => {
+                let kept = retained_rows(context, prior, current_seq)?.1;
+                u64::try_from(kept).map_or(true, |kept| kept > history_bytes)
+            }
+            None => false,
+        };
         if !messages.is_empty()
             && messages.iter().all(|message| message.terminal.is_some())
             && (coverage == Coverage::Provider
                 || prior_from.is_none_or(|prior| {
-                    messages.iter().any(|message| message.opened_at_seq > prior)
+                    messages.iter().any(|message| {
+                        message.opened_at_seq > prior
+                            || (kept_past_budget && message.opened_at_seq == prior)
+                    })
                 }))
             && until.is_none_or(|until| head < until.value())
             && (exact_tail.is_none() || coverage == Coverage::Provider)

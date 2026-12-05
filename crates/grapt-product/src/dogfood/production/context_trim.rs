@@ -24,7 +24,7 @@ impl ProductPlan {
             .targets
             .context_tokens()
             .ok_or_else(|| refusal("context trim has no model budget".into()))?;
-        let reserve = u64::from(admission::output_reserve(request));
+        let reserve = u64::from(admission::output_reserve(request, budget));
         let limit = budget
             .saturating_sub(reserve)
             .saturating_sub(admission::HEADROOM)
