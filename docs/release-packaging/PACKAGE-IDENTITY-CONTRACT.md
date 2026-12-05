@@ -159,9 +159,9 @@ DO NOT RELY ON YET, because it is measured absent rather than assumed present:
 - a Linux artifact — every `remote-compute/*.json` profile carries
   `"evidence": {"artifacts": []}` and produces no binary;
 - `grapt-migrate` in a daily-use candidate — that build
-  (`remote-compute/daily-use-windows-build.py`) produces `grapt.exe`,
-  `grapt-migrate.exe` and the development `grapt-server.exe` its assembly
-  still expects;
+  (`remote-compute/daily-use-windows-build.py`) produces `grapt.exe` and
+  `grapt-migrate.exe`; its desktop host has not yet run against a candidate
+  without `grapt-server.exe`;
 - any installer bundle on any platform;
 - `packages/desktop/resources/tauri-product-pin.json` being current — it pins
   `source_commit 44a17ff6` / `sha256 704e246c…`, which is NOT the accepted base
