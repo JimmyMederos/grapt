@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::fragment::{FinishReason, ProviderFailureClass};
+use crate::ProviderRequest;
 
 #[path = "renewal.rs"]
 mod renewal;
