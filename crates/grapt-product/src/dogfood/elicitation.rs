@@ -263,15 +263,7 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
                     crate::diagnostics::report(format!("session {session}: WaitingForInput hook failed after MCP form creation: {reason}"));
                 }
             }
-            let answer = match self.wait_for_settlement(&id, &binding).await {
-                Ok(answer) => answer,
-                Err(error) => {
-                    self.suspend()
-                        .map_err(|settlement| format!("{error}; {settlement}"))?;
-                    return Err(error);
-                }
-            };
-            self.pending = None;
+            let answer = self.settle_answer(&id, &binding).await?;
             match (answer, &url) {
                 (Some(answer), Some(url)) => url.response(&answer),
                 (Some(answer), None) => Ok(json!({"action":"accept","content":answer})),
@@ -292,6 +284,24 @@ impl Drop for LiveForms {
 }
 
 impl LiveForms {
+    async fn settle_answer(
+        &mut self,
+        id: &FormId,
+        binding: &GlobalFormBinding,
+    ) -> Result<Option<Value>, String> {
+        match self.wait_for_settlement(id, binding).await {
+            Ok(answer) => {
+                self.pending = None;
+                Ok(answer)
+            }
+            Err(error) => {
+                self.suspend()
+                    .map_err(|settlement| format!("{error}; {settlement}"))?;
+                Err(error)
+            }
+        }
+    }
+
     async fn wait_for_settlement(
         &self,
         id: &FormId,
