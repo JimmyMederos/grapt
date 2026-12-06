@@ -161,11 +161,11 @@ async fn durable_reply_and_cancel_resume_only_the_live_wait() -> TestResult {
         ),
         (None, json!({"action":"cancel"})),
         (
-            Some(json!({"confirmed":true})),
+            Some(json!({"decision":"accept"})),
             json!({"action":"accept","content":{}}),
         ),
         (
-            Some(json!({"confirmed":false})),
+            Some(json!({"decision":"decline"})),
             json!({"action":"decline"}),
         ),
     ] {
@@ -175,7 +175,7 @@ async fn durable_reply_and_cancel_resume_only_the_live_wait() -> TestResult {
         let mut live = producer.connect(directory, "greeter")?;
         let empty = reply
             .as_ref()
-            .is_some_and(|value| value.get("confirmed").is_some());
+            .is_some_and(|value| value.get("decision").is_some());
         let request = form_request(empty)?;
         let mut wait = pending_wait(&mut live, &request).await;
         let _ui = if reply

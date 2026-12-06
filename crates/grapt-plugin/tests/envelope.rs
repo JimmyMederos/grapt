@@ -226,7 +226,7 @@ fn the_default_budget_envelope_admits_a_full_reload_and_refuses_one_over_the_rel
         "envelope receipt: first activation {first_elapsed:?}, second (full-budget reload) {second_elapsed:?}"
     );
     assert!(
-        supervisor.current_is_running(second.id())?,
+        supervisor.current_is_serviceable(second.id())?,
         "the reload refused or disturbed the published generation"
     );
     let over = supervisor.prepare(over, serde_json::json!({}));
@@ -235,7 +235,7 @@ fn the_default_budget_envelope_admits_a_full_reload_and_refuses_one_over_the_rel
         "one plugin over the reload-safe bound at the default budget was not refused at admission: {over:?}"
     );
     assert!(
-        supervisor.current_is_running(second.id())?,
+        supervisor.current_is_serviceable(second.id())?,
         "the admission refusal disturbed the published generation"
     );
     supervisor.shutdown()?;
@@ -310,7 +310,7 @@ fn one_supervisor_exchange(
     );
     assert!(
         supervisor
-            .current_is_running(second.id())
+            .current_is_serviceable(second.id())
             .map_err(|error| error.to_string())?,
         "the admission refusal disturbed the published generation"
     );

@@ -200,9 +200,15 @@ fn a_shared_runtime_directory_survives_until_the_last_supervisor_drops(
     Ok(())
 }
 
+/// Prologue for a hand-written bridge: the greeting the supervisor requires
+/// first, and `send(text)` that writes `text` as one channel-prefixed frame.
+const SPEAKING_BRIDGE: &str = "const channel='0123456789abcdef0123456789abcdef';\
+process.stdout.write(JSON.stringify({kind:'bridge-hello',version:2,channel})+'\\n');\
+const send=(text)=>process.stdout.write(channel+' '+text);\n";
+
 fn custom_bridge(root: &Path, label: &str, source: &str) -> Result<PathBuf, Box<dyn Error>> {
     let path = root.join(format!("bridge-{label}.mjs"));
-    std::fs::write(&path, source)?;
+    std::fs::write(&path, format!("{SPEAKING_BRIDGE}{source}"))?;
     Ok(path)
 }
 

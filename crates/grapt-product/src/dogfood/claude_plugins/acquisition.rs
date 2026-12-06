@@ -4,6 +4,7 @@ use super::git_command;
 use super::git_tree::Inventory;
 use super::snapshot::{io, Snapshot};
 use grapt_plugin::claude::GitSource;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -64,6 +65,7 @@ pub(super) fn validate(source: &GitSource) -> Result<(), String> {
     {
         return Err("plugin Git acquisition requires an HTTPS URL without embedded credentials, query or fragment".into());
     }
+    grapt_web::validate_public_host(&url, false).map_err(|_| PRIVATE_HOST)?;
     if let Some(revision) = &source.git_ref {
         if revision.is_empty()
             || revision.len() > 4096
@@ -88,6 +90,74 @@ pub(super) fn validate(source: &GitSource) -> Result<(), String> {
     grapt_plugin::claude::relative(&format!("./{subdir}"))?;
     Ok(())
 }
+const PRIVATE_HOST: &str = "plugin Git acquisition requires a public HTTPS host; loopback, private, link-local and reserved addresses are refused";
+
+/// Resolve the host once, refuse any non-public answer, and pin Git's
+/// connections to those addresses so a later DNS answer cannot redirect the
+/// fetch to an internal service. Each pin names ONE address: older libcurl
+/// silently skips a multi-address entry, which would leave the host unpinned.
+async fn public_resolution(
+    source: &GitSource,
+    curl: Option<(u32, u32)>,
+) -> Result<Vec<String>, String> {
+    let url = grapt_web::WebUrl::parse(&source.url).map_err(|_| PRIVATE_HOST)?;
+    let addresses = url.resolve().await.map_err(|_| PRIVATE_HOST)?;
+    let pins = resolve_pins(url.host(), url.port(), &addresses, curl);
+    if pins.is_empty() {
+        return Err("Git could not pin an IPv6 address for this source; use an IPv4-capable source or upgrade Git and libcurl".into());
+    }
+    Ok(pins)
+}
+
+const MAX_PINNED_ATTEMPTS: usize = 4;
+
+/// One `http.curloptResolve` entry per attempt: `host:port:addr`.
+pub(super) fn resolve_pins(
+    host: &str,
+    port: u16,
+    addresses: &[SocketAddr],
+    curl: Option<(u32, u32)>,
+) -> Vec<String> {
+    // libcurl added bracketed addresses in 7.57 and bracketed host keys in 8.13.
+    let ipv6_minimum = if host.starts_with('[') {
+        (8, 13)
+    } else {
+        (7, 57)
+    };
+    let ipv6 = curl.is_some_and(|version| version >= ipv6_minimum);
+    addresses
+        .iter()
+        .filter_map(|address| match address.ip() {
+            IpAddr::V4(ip) => Some(format!("http.curloptResolve={host}:{port}:{ip}")),
+            IpAddr::V6(ip) if ipv6 => Some(format!("http.curloptResolve={host}:{port}:[{ip}]")),
+            IpAddr::V6(_) => None,
+        })
+        .take(MAX_PINNED_ATTEMPTS)
+        .collect()
+}
+
+/// Run one network Git command pinned to each validated address in turn,
+/// as separate attempts, until one succeeds.
+async fn pinned(
+    program: &std::ffi::OsStr,
+    scratch: &Path,
+    pins: &[String],
+    arguments: &[&str],
+    output_bytes: usize,
+) -> Result<Vec<u8>, git_command::Error> {
+    let mut failure = git_command::Error::from(PRIVATE_HOST);
+    for pin in pins {
+        let mut pinned_arguments = vec!["-c", pin.as_str()];
+        pinned_arguments.extend_from_slice(arguments);
+        match git_command::run(program, scratch, &pinned_arguments, output_bytes).await {
+            Ok(output) => return Ok(output),
+            Err(error) if error.unreaped => return Err(error),
+            Err(error) => failure = error,
+        }
+    }
+    Err(failure)
+}
+
 pub(super) fn scratch(config: &Path) -> Result<PathBuf, String> {
     let staging = config.join("claude-plugins/acquisition");
     Parent::open(&staging.join(".probe"), true).map_err(io)?;
@@ -119,10 +189,15 @@ async fn acquire(
         init.push("--object-format=sha256");
     }
     git_command::run(program, scratch, &init, 4096).await?;
-    let revision = revision(program, scratch, source).await?;
-    git_command::run(
+    literal_reference(program, scratch, source).await?;
+    let curl = pinning_supported(program, scratch).await?;
+    // Resolve after every local refusal and before the first network command.
+    let pins = public_resolution(source, curl).await?;
+    let revision = revision(program, scratch, source, &pins).await?;
+    pinned(
         program,
         scratch,
+        &pins,
         &[
             "fetch",
             "--quiet",
@@ -194,15 +269,51 @@ async fn acquire(
     })
 }
 
-/// A manifest ref is a literal branch/tag, never a fetch refspec. Resolve it
-/// first, then fetch only that object; a moved branch cannot change the selection.
-async fn revision(
+/// `http.curloptResolve` is ignored by Git before 2.37, which would leave the
+/// fetch free to re-resolve the host; refuse rather than fetch unpinned.
+async fn pinning_supported(
+    program: &std::ffi::OsStr,
+    scratch: &Path,
+) -> Result<Option<(u32, u32)>, git_command::Error> {
+    let output = git_command::run(program, scratch, &["version", "--build-options"], 4096).await?;
+    let text = std::str::from_utf8(&output).map_err(|_| "plugin Git version is not UTF-8")?;
+    if pins_addresses(text) {
+        Ok(curl_version(text))
+    } else {
+        Err("plugin Git acquisition requires Git 2.37 or newer to pin the resolved address; upgrade Git and retry".into())
+    }
+}
+
+/// Whether Git reports version 2.37 or newer.
+pub(super) fn pins_addresses(version: &str) -> bool {
+    version
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("git version "))
+        .and_then(major_minor)
+        .is_some_and(|version| version >= (2, 37))
+}
+
+pub(super) fn curl_version(build_options: &str) -> Option<(u32, u32)> {
+    build_options
+        .lines()
+        .find_map(|line| line.strip_prefix("libcurl: "))
+        .and_then(major_minor)
+}
+
+fn major_minor(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version.trim().split('.');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+/// Refuse a fetch refspec locally, before any name resolution or network use.
+async fn literal_reference(
     program: &std::ffi::OsStr,
     scratch: &Path,
     source: &GitSource,
-) -> Result<String, git_command::Error> {
+) -> Result<(), git_command::Error> {
     let Some(reference) = source.git_ref.as_deref() else {
-        return Ok(source.git_sha.as_deref().unwrap_or("HEAD").to_owned());
+        return Ok(());
     };
     git_command::run(
         program,
@@ -218,6 +329,20 @@ async fn revision(
         }
         error
     })?;
+    Ok(())
+}
+
+/// A manifest ref is a literal branch/tag, never a fetch refspec. Resolve it
+/// first, then fetch only that object; a moved branch cannot change the selection.
+async fn revision(
+    program: &std::ffi::OsStr,
+    scratch: &Path,
+    source: &GitSource,
+    pins: &[String],
+) -> Result<String, git_command::Error> {
+    let Some(reference) = source.git_ref.as_deref() else {
+        return Ok(source.git_sha.as_deref().unwrap_or("HEAD").to_owned());
+    };
     if reference == "HEAD" {
         return Ok("HEAD".into());
     }
@@ -231,7 +356,7 @@ async fn revision(
     };
     let mut arguments = vec!["ls-remote", "--refs", "--", source.url.as_str()];
     arguments.extend(names.iter().map(String::as_str));
-    let output = git_command::run(program, scratch, &arguments, 16 * 1024).await?;
+    let output = pinned(program, scratch, pins, &arguments, 16 * 1024).await?;
     let output = std::str::from_utf8(&output).map_err(|_| "plugin Git refs are not UTF-8")?;
     let mut found = std::collections::BTreeMap::new();
     for line in output.lines() {
