@@ -30,6 +30,8 @@ TESTS = {
     'grapt-product': {
         'agent_control::a_second_forked_child_runs_one_task_after_a_completed_exchange':
             'crates/grapt-product/tests/dogfood_headless/agent_control.rs',
+        'agent_control::an_anthropic_fork_reuses_the_parent_wire_prefix':
+            'crates/grapt-product/tests/dogfood_headless/agent_control.rs',
         # Large durable histories exceed the per-test runtime bound.
         'message_page_bytes::api01_large_tool_history_pages_by_encoded_bytes_without_losing_rows':
             'crates/grapt-product/tests/dogfood_headless/message_page_bytes.rs',
