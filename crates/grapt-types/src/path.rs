@@ -110,7 +110,7 @@ mod tests {
         for path in ["/Repo/Case", r"C:\Repo\Case", r"\\?\UNC\Host\Share"] {
             let expected = if cfg!(windows) {
                 super::windows_comparison_key(path)
-            } else if super::FOLDS_ASCII_CASE {
+            } else if cfg!(target_os = "macos") {
                 path.to_ascii_lowercase()
             } else {
                 path.to_owned()
