@@ -547,10 +547,17 @@ fn a_long_run_keeps_few_views_and_a_forgotten_session_refuses_nothing_else(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut client = client();
     let mut made = Vec::new();
-    for _ in 0..=crate::client::history_install::RETAINED_VIEWS {
+    for index in 0..=crate::client::history_install::RETAINED_VIEWS {
         made.push(client.create_session()?);
         prove(&mut client);
         client.pump()?;
+        // An unconfirmed prompt keeps its custody, not its whole view.
+        if index + 1 < crate::client::history_install::RETAINED_VIEWS {
+            client
+                .connection
+                .set_fault(crate::double::Fault::PromptReplyLostUnconfirmed);
+            assert_eq!(client.submit_prompt("held"), Err(ClientError::Unconfirmed));
+        }
     }
     assert_eq!(
         client.views.len(),
@@ -559,6 +566,10 @@ fn a_long_run_keeps_few_views_and_a_forgotten_session_refuses_nothing_else(
     assert!(
         !client.views.contains_key(&made[0]),
         "the least recent view went"
+    );
+    assert!(
+        client.holds_unconfirmed(&made[0]),
+        "its prompt custody stayed"
     );
     assert_eq!(
         client.cursor.watermark(&made[0]),

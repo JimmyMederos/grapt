@@ -218,12 +218,13 @@ impl Wire {
         })
     }
 
-    fn command(&self, command: Command) -> Result {
+    fn command(&self, command: Command) -> Result<crate::backend::CommandId> {
         let envelope = self.backend.updates.envelope(command);
+        let id = envelope.0;
         self.backend.updates.handed();
         self.backend.commands.send(envelope)?;
         let _ = self.backend.wake.try_send(());
-        Ok(())
+        Ok(id)
     }
 
     /// The first view `accept` takes within ten seconds.
@@ -373,6 +374,9 @@ fn a_family_preview_left_unanswered_never_holds_the_loop_off_its_stream() -> Res
     let wire = Wire::start(service, &first)?;
     wire.until(|update| update.prompt_ready && update.connection.connected)?;
     wire.serving(|service| service.log.contains(&"preview"))?;
+    // A foreground search is answered while the preview still waits.
+    let search = wire.command(Command::SessionSearch("child".into()))?;
+    wire.until(|update| update.outcomes.iter().any(|settled| settled.id == search))?;
     wire.with(|service| {
         service.feeds.clear();
         service.log.push("closed");

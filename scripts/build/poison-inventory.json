@@ -4991,7 +4991,7 @@
   },
   {
    "file": "crates/grapt-tui/src/backend/reads.rs",
-   "line": 24,
+   "line": 25,
    "function": null,
    "guard": null,
    "kind": "unresolved",
@@ -5009,7 +5009,7 @@
   },
   {
    "file": "crates/grapt-tui/src/backend/reads.rs",
-   "line": 88,
+   "line": 89,
    "function": "lock",
    "guard": "shared.0",
    "kind": "std-lock",
@@ -5026,7 +5026,7 @@
   },
   {
    "file": "crates/grapt-tui/src/backend/reads.rs",
-   "line": 334,
+   "line": 333,
    "function": "work",
    "guard": null,
    "kind": "unresolved",

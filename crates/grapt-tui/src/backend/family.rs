@@ -12,22 +12,40 @@ use std::collections::BTreeMap;
 
 pub use crate::ids::{Context, Preview};
 
-struct Entry {
+/// A member row's facts a report was read against; the report stays current
+/// only while they hold.
+#[derive(PartialEq)]
+struct Facts {
     aggregate: Option<u64>,
     updated: Option<u64>,
     activity: Option<grapt_client::client::SessionActivity>,
+}
+
+impl Facts {
+    fn of<C: grapt_client::Connection>(
+        client: &Client<C>,
+        session: &SessionWireId,
+        row: Option<&SessionSummary>,
+    ) -> Self {
+        Self {
+            aggregate: row.and_then(|row| row.detail.context_tokens),
+            updated: row.and_then(|row| row.detail.updated_ms),
+            activity: client.observed_activity(session),
+        }
+    }
+}
+
+struct Entry {
+    facts: Facts,
     outcome: Option<grapt_client::Outcome>,
     context: Option<u64>,
     error: Option<String>,
 }
 
-/// The member a preview read was asked for, and its row's facts then: the
-/// entry it settles is current only while those still hold.
+/// The member a preview read was asked for, and its row's facts then.
 struct Reading {
     session: SessionWireId,
-    aggregate: Option<u64>,
-    updated: Option<u64>,
-    activity: Option<grapt_client::client::SessionActivity>,
+    facts: Facts,
 }
 
 #[derive(Default)]
@@ -53,41 +71,15 @@ impl Family {
             self.entries.clear();
             return None;
         };
-        let root = client
-            .sessions()
-            .iter()
-            .find(|row| row.id == selected)
-            .and_then(|row| row.parent.clone())
-            .unwrap_or_else(|| selected.clone());
-        let mut members: Vec<_> = client
-            .sessions()
-            .iter()
-            .filter(|row| row.id == root || row.parent.as_ref() == Some(&root))
-            .cloned()
-            .collect();
-        members.sort_by_key(|row| {
-            (
-                row.id != selected && row.id != root,
-                std::cmp::Reverse(row.detail.created_ms),
-            )
-        });
-        members.truncate(client.bounds().max_retained_sessions);
+        let members = members(client, &selected);
         self.entries
             .retain(|id, _| members.iter().any(|row| &row.id == id));
         if let Some(view) = client.view() {
-            let aggregate = members
-                .iter()
-                .find(|row| row.id == selected)
-                .and_then(|row| row.detail.context_tokens);
+            let row = members.iter().find(|row| row.id == selected);
             self.entries.insert(
                 selected.clone(),
                 Entry {
-                    aggregate,
-                    updated: members
-                        .iter()
-                        .find(|row| row.id == selected)
-                        .and_then(|row| row.detail.updated_ms),
-                    activity: client.observed_activity(&selected),
+                    facts: Facts::of(client, &selected, row),
                     outcome: outcome(view),
                     context: view.cache.latest.context,
                     error: None,
@@ -102,13 +94,11 @@ impl Family {
                 && self
                     .entries
                     .get(&row.id)
-                    .is_none_or(|entry| !entry.current(client, row))
+                    .is_none_or(|entry| entry.facts != Facts::of(client, &row.id, Some(row)))
         })?;
         self.reading = Some(Reading {
             session: row.id.clone(),
-            aggregate: row.detail.context_tokens,
-            updated: row.detail.updated_ms,
-            activity: client.observed_activity(&row.id),
+            facts: Facts::of(client, &row.id, Some(row)),
         });
         match client.prepare_recent_view(&row.id) {
             Ok(prepared) => Some(prepared),
@@ -137,7 +127,16 @@ impl Family {
         let Some(reading) = self.reading.take() else {
             return false;
         };
-        let Some(answer) = answer.filter(|_| &reading.session == prepared.session()) else {
+        // Only an answer for a member of the family shown now, whose row is
+        // as it was when asked, is kept; anything else is asked again.
+        let current = &reading.session == prepared.session()
+            && client.selected().is_some_and(|selected| {
+                members(client, selected).iter().any(|row| {
+                    row.id == reading.session
+                        && reading.facts == Facts::of(client, &row.id, Some(row))
+                })
+            });
+        let Some(answer) = answer.filter(|_| current) else {
             return true;
         };
         // An unavailable report stays unknown; aggregate input is never a fallback.
@@ -164,9 +163,7 @@ impl Family {
         self.entries.insert(
             reading.session,
             Entry {
-                aggregate: reading.aggregate,
-                updated: reading.updated,
-                activity: reading.activity,
+                facts: reading.facts,
                 outcome: view.and_then(outcome),
                 context: view.and_then(|view| view.cache.latest.context),
                 error,
@@ -196,7 +193,7 @@ impl Family {
         }
         self.entries
             .get(&row.id)
-            .filter(|entry| entry.current(client, row))
+            .filter(|entry| entry.facts == Facts::of(client, &row.id, Some(row)))
             .and_then(|entry| entry.outcome.as_ref())
             .map_or(live, |outcome| match outcome {
                 grapt_client::Outcome::Succeeded => "completed".into(),
@@ -236,16 +233,32 @@ impl Family {
     }
 }
 
-impl Entry {
-    fn current<C: grapt_client::Connection>(
-        &self,
-        client: &Client<C>,
-        row: &SessionSummary,
-    ) -> bool {
-        self.aggregate == row.detail.context_tokens
-            && self.updated == row.detail.updated_ms
-            && self.activity == client.observed_activity(&row.id)
-    }
+/// The selected Session's family: its root and the root's children, the
+/// selected and root first, then newest, within the retained bound.
+fn members<C: grapt_client::Connection>(
+    client: &Client<C>,
+    selected: &SessionWireId,
+) -> Vec<SessionSummary> {
+    let root = client
+        .sessions()
+        .iter()
+        .find(|row| &row.id == selected)
+        .and_then(|row| row.parent.clone())
+        .unwrap_or_else(|| selected.clone());
+    let mut members: Vec<_> = client
+        .sessions()
+        .iter()
+        .filter(|row| row.id == root || row.parent.as_ref() == Some(&root))
+        .cloned()
+        .collect();
+    members.sort_by_key(|row| {
+        (
+            &row.id != selected && row.id != root,
+            std::cmp::Reverse(row.detail.created_ms),
+        )
+    });
+    members.truncate(client.bounds().max_retained_sessions);
+    members
 }
 
 fn outcome(view: &grapt_client::SessionView) -> Option<grapt_client::Outcome> {

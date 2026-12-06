@@ -54,6 +54,12 @@ impl Sending {
                 .is_some_and(|entry| entry.session != self.selected)
     }
 
+    /// The held head entry was typed before any Session existed and none
+    /// accepted it: it is sent nowhere until the operator edits it.
+    pub(crate) fn held_unbound(&self) -> bool {
+        self.held_elsewhere() && self.waiting.front().is_some_and(|e| e.session.is_none())
+    }
+
     /// Removes the held head entry, for a refusal that resending cannot cure.
     pub(crate) fn take_held(&mut self) -> Option<String> {
         if !self.held {
@@ -69,16 +75,6 @@ impl Sending {
 
     pub fn observe(&mut self, selected: Option<SessionWireId>) {
         if self.selected != selected {
-            // Text typed while no Session was shown, as in a new directory
-            // before its first prompt makes one, belongs to the Session
-            // shown next; it is never held for a Session that cannot return.
-            if let (None, Some(session)) = (&self.selected, &selected) {
-                let unbound = self.waiting.iter_mut().map(|entry| &mut entry.session);
-                let in_flight = self.in_flight.iter_mut().map(|(_, session)| session);
-                for owner in unbound.chain(in_flight).filter(|owner| owner.is_none()) {
-                    *owner = Some(session.clone());
-                }
-            }
             self.selected = selected;
             self.revision = self.revision.wrapping_add(1);
         }
@@ -120,6 +116,17 @@ impl Sending {
         let sent = self.in_flight.take();
         self.revision = self.revision.wrapping_add(1);
         if accepted {
+            // A prompt typed before any Session existed, as in a new
+            // directory, was accepted in the Session it made, which is the
+            // one shown with its acceptance: text queued behind it, before
+            // any Session existed too, belongs there. Any other selection
+            // holds the draft that would have made one unsent, never
+            // accepted, so it never binds them.
+            if let (Some((_, None)), Some(made)) = (&sent, &self.selected) {
+                for entry in self.waiting.iter_mut().filter(|e| e.session.is_none()) {
+                    entry.session = Some(made.clone());
+                }
+            }
             return None;
         }
         self.held = true;
@@ -170,7 +177,9 @@ impl Sending {
             lines.push(format!("Sending · {}", one_line(text)));
         }
         if !self.waiting.is_empty() {
-            let state = if self.held_elsewhere() {
+            let state = if self.held_unbound() {
+                "held · typed before a Session existed · Alt+↑ edits · Alt+Delete discards"
+            } else if self.held_elsewhere() {
                 "held for another Session · switch back to send · Alt+Delete discards it"
             } else if self.held {
                 "held · Enter on an empty draft sends it · Alt+↑ edits · Alt+Delete discards · both act before follow-ups"
@@ -199,14 +208,24 @@ fn one_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn text_queued_before_any_session_follows_the_first_one_shown(
+    fn text_queued_before_any_session_binds_only_where_its_first_prompt_landed(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut sending = super::Sending::default();
-        sending.start("makes the session".into());
-        sending.queue("typed meanwhile".into())?;
-        sending.observe(Some(grapt_client::wire::session_id("ses_made")?));
-        assert!(sending.settle("makes the session", true).is_none());
-        assert_eq!(sending.next().as_deref(), Some("typed meanwhile"));
+        let (made, other) = ("ses_made", "ses_other");
+        for (selected, accepted, sent) in [(made, true, true), (other, false, false)] {
+            let mut sending = super::Sending::default();
+            sending.start("makes the session".into());
+            sending.queue("typed meanwhile".into())?;
+            sending.observe(Some(grapt_client::wire::session_id(selected)?));
+            if let Some(refused) = sending.settle("makes the session", accepted) {
+                sending.requeue(refused);
+            }
+            assert_eq!(
+                sending.resume() || sending.next().is_some(),
+                sent,
+                "{selected}"
+            );
+            assert_eq!(sending.held_unbound(), !sent, "{selected}");
+        }
         Ok(())
     }
 }

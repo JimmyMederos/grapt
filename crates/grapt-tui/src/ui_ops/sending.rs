@@ -66,7 +66,7 @@ pub fn key(key: KeyEvent, ui: &mut Ui) -> bool {
     {
         return false;
     }
-    if key.code == KeyCode::Up && ui.sending.held_elsewhere() {
+    if key.code == KeyCode::Up && ui.sending.held_elsewhere() && !ui.sending.held_unbound() {
         ui.status = "The held draft belongs to another Session; switch back to edit it".into();
         return true;
     }

@@ -11,7 +11,8 @@
 //! The worker also carries one step of a command at a time (see
 //! `command_lane`) in its own slot. It is sent before any waiting read, and
 //! never waits behind the operator's long requests. One family preview (see
-//! `family`) has a slot too, sent only when nothing else waits.
+//! `family`) at a time runs on a worker and connection of its own, so a slow
+//! preview never holds a command or a read.
 use super::{catalog::CatalogRefresh, forms};
 use crate::bridge::{Bridge, ReadPeer};
 use grapt_client::{
@@ -52,8 +53,6 @@ struct Slots {
     answers: [Option<Answer>; 4],
     command: Option<(ReadPeer, WireRequest)>,
     command_answer: Option<Answer>,
-    preview: Option<(ReadPeer, WireRequest)>,
-    preview_answer: Option<Answer>,
     closed: bool,
 }
 
@@ -70,6 +69,8 @@ pub(super) struct Reads {
     shared: Shared,
     in_flight: [Option<Ticket>; 4],
     commanding: bool,
+    /// The preview worker's slots: its one request rides the command slot.
+    previews: Shared,
     previewing: Option<(PreparedPreview, Arc<AtomicBool>)>,
 }
 
@@ -90,16 +91,26 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Slots> {
 
 impl Reads {
     pub(super) fn start(wake: SyncSender<()>) -> Result<Self, String> {
-        let shared = Shared::default();
-        let worker = Arc::clone(&shared);
-        let _worker = std::thread::Builder::new()
-            .name("tui-r-reads".into())
-            .spawn(move || work(&worker, &wake))
-            .map_err(|error| error.to_string())?;
+        let spawn = |name: &str, wake: SyncSender<()>| {
+            let shared = Shared::default();
+            let worker = Arc::clone(&shared);
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn(move || work(&worker, &wake))
+                .map(|_| shared)
+                .map_err(|error| error.to_string())
+        };
+        let shared = spawn("tui-r-reads", wake.clone())?;
+        // A preview worker that cannot start stops the read worker with it.
+        let previews = spawn("tui-r-preview", wake).inspect_err(|_| {
+            lock(&shared).closed = true;
+            shared.1.notify_all();
+        })?;
         Ok(Self {
             shared,
             in_flight: Default::default(),
             commanding: false,
+            previews,
             previewing: None,
         })
     }
@@ -118,16 +129,16 @@ impl Reads {
         }
         let peer = client.peer_mut().read_peer()?;
         let attachment = peer.attachment();
-        let mut slots = lock(&self.shared);
+        let mut slots = lock(&self.previews);
         if slots.closed {
             return Err(TransportError::Unavailable {
-                reason: "the read worker stopped".into(),
+                reason: "the preview worker stopped".into(),
             }
             .into());
         }
-        slots.preview = Some((peer, prepared.request.clone()));
+        slots.command = Some((peer, prepared.request.clone()));
         drop(slots);
-        self.shared.1.notify_one();
+        self.previews.1.notify_one();
         self.previewing = Some((prepared, attachment));
         Ok(())
     }
@@ -138,7 +149,7 @@ impl Reads {
         &mut self,
         client: &mut Client<Bridge>,
     ) -> Option<(PreparedPreview, Option<Answer>)> {
-        let answer = lock(&self.shared).preview_answer.take()?;
+        let answer = lock(&self.previews).command_answer.take()?;
         let (prepared, attachment) = self.previewing.take()?;
         let bridge = client.peer_mut();
         bridge.read_health.call(&prepared.request, &answer);
@@ -292,20 +303,15 @@ impl Reads {
 
 impl Drop for Reads {
     fn drop(&mut self) {
-        lock(&self.shared).closed = true;
-        self.shared.1.notify_all();
+        for shared in [&self.shared, &self.previews] {
+            lock(shared).closed = true;
+            shared.1.notify_all();
+        }
     }
 }
 
-/// Which slot a worker request came from, and so where its answer goes.
-enum Origin {
-    Command,
-    Read(usize),
-    Preview,
-}
-
-/// The worker: take the command, or else the next filled request slot, or
-/// else the preview, send it, and leave the answer in its answer slot.
+/// The worker: take the command, or else the next filled request slot, send
+/// it, and leave the answer in its answer slot.
 fn work(shared: &Shared, wake: &SyncSender<()>) {
     loop {
         let (index, (peer, request)) = {
@@ -314,20 +320,13 @@ fn work(shared: &Shared, wake: &SyncSender<()>) {
                 if slots.closed {
                     return;
                 }
-                let next = slots
-                    .command
-                    .take()
-                    .map(|job| (Origin::Command, job))
-                    .or_else(|| {
-                        slots
-                            .requests
-                            .iter_mut()
-                            .enumerate()
-                            .find_map(|(index, held)| {
-                                held.take().map(|job| (Origin::Read(index), job))
-                            })
-                    })
-                    .or_else(|| slots.preview.take().map(|job| (Origin::Preview, job)));
+                let next = slots.command.take().map(|job| (None, job)).or_else(|| {
+                    slots
+                        .requests
+                        .iter_mut()
+                        .enumerate()
+                        .find_map(|(index, held)| held.take().map(|job| (Some(index), job)))
+                });
                 if let Some(next) = next {
                     break next;
                 }
@@ -337,9 +336,8 @@ fn work(shared: &Shared, wake: &SyncSender<()>) {
         let answer = peer.call(&request);
         let mut slots = lock(shared);
         match index {
-            Origin::Read(index) => slots.answers[index] = Some(answer),
-            Origin::Command => slots.command_answer = Some(answer),
-            Origin::Preview => slots.preview_answer = Some(answer),
+            Some(index) => slots.answers[index] = Some(answer),
+            None => slots.command_answer = Some(answer),
         }
         drop(slots);
         let _ = wake.try_send(());

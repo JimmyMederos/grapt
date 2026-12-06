@@ -96,15 +96,19 @@ impl<C: Connection> Client<C> {
     }
 
     /// Record `installed` as the most recent view and let go of the least
-    /// recent beyond the bound, with its watermark. The selected Session and
-    /// one with a prompt still unconfirmed are never let go.
+    /// recent beyond the bound, with its watermark. Only the selected
+    /// Session's view is never let go; an unconfirmed prompt's custody is
+    /// held apart from views, so it never keeps one alive.
     fn retain_recent_views(&mut self, installed: &SessionWireId) {
         self.view_order.retain(|session| session != installed);
         self.view_order.push_back(installed.clone());
         while self.view_order.len() > RETAINED_VIEWS {
-            let Some(index) = self.view_order.iter().position(|session| {
-                self.selected.as_ref() != Some(session) && !self.pending.contains_key(session)
-            }) else {
+            let selected = self.selected.as_ref();
+            let Some(index) = self
+                .view_order
+                .iter()
+                .position(|session| selected != Some(session))
+            else {
                 break;
             };
             if let Some(evicted) = self.view_order.remove(index) {
