@@ -190,6 +190,7 @@ pub(crate) struct ErrorDetails {
     pub(crate) classification: Option<FailureClassification>,
     pub(crate) error_type: Option<crate::VendorCode>,
     pub(crate) error_code: Option<crate::VendorCode>,
+    pub(crate) rejected_turn_state: bool,
     pub(crate) text: Option<crate::MaskedErrorText>,
 }
 
@@ -266,6 +267,16 @@ pub(crate) async fn error_details(
             } else {
                 None
             },
+            rejected_turn_state: route == OverflowRoute::Responses
+                && (["code", "type"].iter().any(|field| {
+                    matches!(
+                        error.get(field).and_then(serde_json::Value::as_str),
+                        Some("invalid_turn_state" | "expired_turn_state" | "stale_turn_state")
+                    )
+                }) || error
+                    .get("param")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|param| param.eq_ignore_ascii_case("x-codex-turn-state"))),
             error_type: error.get("type").and_then(crate::VendorCode::from_json),
             error_code: error.get("code").and_then(crate::VendorCode::from_json),
             text,

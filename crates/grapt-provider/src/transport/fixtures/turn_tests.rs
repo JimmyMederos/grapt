@@ -119,3 +119,44 @@ async fn the_turn_state_token_is_echoed_within_one_execution_only() {
     }
     assert!(!sent(&fixture), "the public Responses route never sends it");
 }
+
+/// An HTTP refusal targeting the sent token resets subsequent requests.
+#[tokio::test]
+async fn an_explicit_turn_state_refusal_clears_the_sent_token() -> Result<(), crate::CodexError> {
+    let fixture = serve(
+        400,
+        &[("content-type", "application/json")],
+        vec![br#"{"error":{"code":"invalid_turn_state"}}"#.to_vec()],
+    )
+    .await;
+    let adapter = adapter(1);
+    let turn = crate::CodexTurn::default();
+    let attempt = |id| {
+        input(
+            id,
+            &fixture.base,
+            ProtocolFamily::ChatGptCodex,
+            codex_with(&turn),
+        )
+    };
+    let rejected = attempt("att_rejected_turn");
+    turn.capture(rejected.lease.account(), "TS_STALE_TOKEN");
+    assert!(matches!(
+        adapter.open(rejected).await?,
+        ProviderOpen::Failed(_)
+    ));
+    let head = || {
+        fixture
+            .head
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    };
+    assert!(head().contains("x-codex-turn-state: ts_stale_token"));
+    assert!(matches!(
+        adapter.open(attempt("att_reset_turn")).await?,
+        ProviderOpen::Failed(_)
+    ));
+    assert!(!head().contains("x-codex-turn-state:"));
+    Ok(())
+}

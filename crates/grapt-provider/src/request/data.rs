@@ -250,11 +250,11 @@ pub struct ChatGptCodexRequest {
     pub turn: CodexTurn,
 }
 
-/// The Responses transport's sticky-routing state. The first response can
-/// supply `x-codex-turn-state`, which is echoed on later requests that share
-/// the handle and account. The opener can share a handle across turns of a
-/// Session. The request's own handle also carries independent thread identity.
-/// The token is never displayed.
+/// The ChatGPT/Codex transport's sticky-routing state. The latest valid
+/// `x-codex-turn-state` is echoed on later requests that share the handle and
+/// account. The opener can share a handle across turns of a Session. The
+/// request's own handle also carries independent thread identity. The token is
+/// never displayed.
 #[derive(Clone, Default)]
 pub struct CodexTurn {
     state: std::sync::Arc<std::sync::Mutex<Option<(grapt_types::AccountId, String)>>>,
@@ -289,8 +289,7 @@ impl CodexTurn {
             .map(|(_, token)| token.clone())
     }
 
-    /// Keep the token a response carried, unless this turn already holds one
-    /// for the same account. A bounded, visible-ASCII token only.
+    /// Update routing from a response carrying a bounded, visible-ASCII token.
     pub(crate) fn capture(&self, account: &grapt_types::AccountId, token: &str) {
         if token.is_empty()
             || token.len() > MAX_TURN_STATE_BYTES
@@ -302,8 +301,26 @@ impl CodexTurn {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.as_ref().is_none_or(|(owner, _)| owner != account) {
+        if state
+            .as_ref()
+            .is_none_or(|(owner, held)| owner != account || held != token)
+        {
             *state = Some((account.clone(), token.to_owned()));
+        }
+    }
+
+    /// Clear only the token the backend rejected. A concurrent response may
+    /// already have rotated it.
+    pub(crate) fn reject(&self, account: &grapt_types::AccountId, sent: &str) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state
+            .as_ref()
+            .is_some_and(|(owner, held)| owner == account && held == sent)
+        {
+            *state = None;
         }
     }
 }

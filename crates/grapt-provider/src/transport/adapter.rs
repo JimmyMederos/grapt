@@ -135,6 +135,7 @@ struct RoutingScope {
     session: SessionId,
     account: AccountId,
     credential: CredentialVersion,
+    endpoint: ProviderEndpoint,
 }
 
 impl SessionRouting {
@@ -142,12 +143,14 @@ impl SessionRouting {
         &self,
         session: &SessionId,
         lease: &CredentialLease,
+        endpoint: &ProviderEndpoint,
     ) -> Option<crate::CodexTurn> {
         const MAX_SESSIONS: usize = 512;
         let scope = RoutingScope {
             session: session.clone(),
             account: lease.account().clone(),
             credential: lease.credential_version().clone(),
+            endpoint: endpoint.clone(),
         };
         // Staging does not block the runtime to acquire a performance hint.
         let mut held = self.0.try_lock().ok()?;
@@ -331,28 +334,30 @@ impl ProviderAdapter {
 
         // Snapshot sticky routing once: diagnostics and the actual HTTP request
         // must describe the same header, even if a response captures a token.
-        let session_turn = session
-            .filter(|_| {
-                matches!(
-                    family,
-                    ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex
-                )
-            })
-            .and_then(|session| self.session_routing.for_session(session, &input.lease));
-        let (session_header, turn) = match &input.request {
-            ProviderRequest::ChatGptCodex(codex) => (
+        let (session_header, turn) = if let ProviderRequest::ChatGptCodex(codex) = &input.request {
+            let handle = session
+                .and_then(|session| {
+                    self.session_routing
+                        .for_session(session, &input.lease, &input.endpoint)
+                })
+                .unwrap_or_else(|| codex.turn.clone());
+            let account = input.lease.account().clone();
+            let sent = handle.header_for(&account);
+            (
                 codex
                     .prompt_cache_key
                     .as_ref()
                     .map(|key| key.session_header()),
-                session_turn.or_else(|| Some(codex.turn.clone())),
-            ),
-            _ => (None, session_turn),
+                Some(StagedTurn {
+                    handle,
+                    account,
+                    sent,
+                }),
+            )
+        } else {
+            (None, None)
         };
-        let turn = turn.map(|turn| (turn, input.lease.account().clone()));
-        let turn_state = turn
-            .as_ref()
-            .and_then(|(turn, account)| turn.header_for(account));
+        let turn_state = turn.as_ref().and_then(|turn| turn.sent.as_deref());
         let target_url = request_url(&input).map_err(|reason| CodexError::RequestBuild {
             reason: reason.into(),
         })?;
@@ -367,12 +372,12 @@ impl ProviderAdapter {
                 ],
                 body.len(),
             )?
-            .with_routing(session_header, turn_state.as_deref())
+            .with_routing(session_header, turn_state)
         })();
         let decoder = decoder_for(&input)?;
         let client = self.clients.for_attempt(&input.lease, &input.endpoint)?;
         let request = self
-            .headers(&client, &input, family, turn_state.as_deref())?
+            .headers(&client, &input, family, turn_state)?
             .body(body);
 
         let error_lease = Some(input.lease);
@@ -444,12 +449,12 @@ impl ProviderAdapter {
             }
             _ => request,
         };
-        let request = match turn_state {
-            Some(token) => request.header(TURN_STATE_HEADER, token),
-            None => request,
-        };
         Ok(match family {
             ProtocolFamily::ChatGptCodex => {
+                let request = match turn_state {
+                    Some(token) => request.header(TURN_STATE_HEADER, token),
+                    None => request,
+                };
                 let request = request
                     .header("originator", ORIGINATOR)
                     .header("version", grapt_types::CODEX_COMPATIBILITY_VERSION)
@@ -725,7 +730,13 @@ pub(crate) struct StagedAttempt {
     slot: AttemptSlot,
     capture: Option<crate::transport::capture::CaptureTap>,
     /// Where a Codex response's sticky-routing token is kept, for whom.
-    turn: Option<(crate::CodexTurn, grapt_types::AccountId)>,
+    turn: Option<StagedTurn>,
+}
+
+struct StagedTurn {
+    handle: crate::CodexTurn,
+    account: AccountId,
+    sent: Option<String>,
 }
 
 /// The Codex route's sticky-routing header, in both directions.
@@ -830,6 +841,14 @@ impl StagedAttempt {
         if let Some(timing) = timing.as_mut() {
             timing.response_head(status.as_u16());
         }
+        if let Some((turn, token)) = turn.as_ref().zip(
+            response
+                .headers()
+                .get(TURN_STATE_HEADER)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            turn.handle.capture(&turn.account, token);
+        }
         if !status.is_success() {
             return ResponseRefusal {
                 route: overflow_route(&decoder),
@@ -838,6 +857,7 @@ impl StagedAttempt {
                 slot: &slot,
                 timing: timing.as_ref(),
                 renewal: renewal.as_ref(),
+                turn: turn.as_ref(),
                 error_text,
             }
             .interpret(response)
@@ -848,15 +868,6 @@ impl StagedAttempt {
             renewal.accepted().await;
         }
 
-        if let Some((turn, account)) = &turn {
-            if let Some(token) = response
-                .headers()
-                .get(TURN_STATE_HEADER)
-                .and_then(|value| value.to_str().ok())
-            {
-                turn.capture(account, token);
-            }
-        }
         ProviderOpen::Streaming(Box::new(
             ProviderStream::new(response, decoder, slot, capture, timing).redacting(error_lease),
         ))
@@ -894,6 +905,7 @@ struct ResponseRefusal<'a> {
     slot: &'a AttemptSlot,
     timing: Option<&'a super::dispatch::DispatchTiming>,
     renewal: Option<&'a super::renewal::AttemptRenewal>,
+    turn: Option<&'a StagedTurn>,
     error_text: Option<crate::ProviderErrorText>,
 }
 
@@ -929,6 +941,14 @@ impl ResponseRefusal<'_> {
         )
         .await
         .unwrap_or_default();
+        if details.rejected_turn_state {
+            if let Some((turn, sent)) = self
+                .turn
+                .and_then(|turn| turn.sent.as_deref().map(|sent| (turn, sent)))
+            {
+                turn.handle.reject(&turn.account, sent);
+            }
+        }
         let class = classify_error(status.as_u16(), retry_after, &details);
         if let crate::ProviderFailureClass::RateLimit { retry_after } = &class {
             self.slot.rate_limited(*retry_after);

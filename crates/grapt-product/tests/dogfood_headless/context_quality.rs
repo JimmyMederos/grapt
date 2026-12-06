@@ -218,7 +218,7 @@ fn assert_breakpoints(
     bodies: &[serde_json::Value],
 ) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(body["model"], "claude-live");
-    assert!(body.get("prompt_cache_key").is_none());
+    assert_eq!(body["prompt_cache_key"], coding[0]["prompt_cache_key"]);
     let text = body.to_string();
     assert_eq!(
         text.matches(MARKER).count(),
@@ -559,7 +559,7 @@ fn is_summary(body: &serde_json::Value) -> bool {
 
 /// J01 across compaction and restart: coding requests keep one tool list and
 /// one session cache key, so the cacheable tool prefix is not invalidated by
-/// either; the one-shot summary requests carry no key.
+/// either. The one-shot summaries share the coding requests' cache key.
 fn assert_one_coding_affinity(bodies: &[serde_json::Value]) {
     let coding = bodies
         .iter()

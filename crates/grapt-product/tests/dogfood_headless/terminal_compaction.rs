@@ -110,7 +110,7 @@ fn await_file(path: &Path, expected: &str) -> Result<(), Box<dyn std::error::Err
 
 fn exec_arguments() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     #[cfg(unix)]
-    let command = "test -t 0 && test -t 1 || exit 17; /bin/stty -echo; printf 'launch\\n' >> launches.txt; trap 'printf interrupted >> stopped.txt; printf \"STOPPED\\n\"; exit 0' INT; printf ready > ready.flag; printf 'PTY-READY\\n'; IFS= read -r word; printf '%s\\n' \"$word\" >> markers.txt; printf 'ACK:%s\\n' \"$word\"; while :; do IFS= read -r extra || :; done";
+    let command = "test -t 0 && test -t 1 || exit 17; /bin/stty -echo; printf 'launch\\n' >> launches.txt; trap 'printf interrupted >> stopped.txt; printf \"STOPPED\\n\"; exit 0' INT; printf ready > ready.flag; printf 'PTY-READY\\n'; IFS= read -r word; printf '%s\\n' \"$word\" >> markers.txt; printf 'ACK:%s\\n' \"$word\"; while IFS= read -r extra; do :; done";
     #[cfg(windows)]
     let command = "[IO.File]::AppendAllText('launches.txt', \"launch`n\"); [IO.File]::WriteAllText('ready.flag','ready'); [Console]::WriteLine('PTY-READY'); $word=[Console]::ReadLine(); [IO.File]::AppendAllText('markers.txt',$word+\"`n\"); [Console]::WriteLine('ACK:'+$word); while($true){$null=[Console]::ReadLine()}";
     let value = serde_json::json!({"cmd":command,"login":false,"tty":true,"yield_time_ms":250,"timeout_ms":120_000,"max_output_tokens":32});

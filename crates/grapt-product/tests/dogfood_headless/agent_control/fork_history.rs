@@ -34,7 +34,8 @@ fn fork_request_items(request: &serde_json::Value) -> Vec<serde_json::Value> {
 }
 
 const FIRST_PARENT: &str = "Use spawn_agent exactly once with task_name fork_first, fork_turns none, and message: first-child-task. Then wait for it to finish.";
-const SECOND_PARENT: &str = "Use spawn_agent exactly once with task_name fork_second, fork_turns all, and message: second-child-task; do not spawn agents. Then wait for it to finish. Do not repeat the first child.";
+const SECOND_TASK: &str = "second-child-task";
+const SECOND_PARENT: &str = "Use spawn_agent exactly once with task_name fork_second, fork_turns all, and message: second-child-task. Then wait for it to finish. Do not repeat the first child.";
 
 pub(super) fn case(seeds: usize, model: Option<&str>, change_instructions: bool) {
     let root = root(&format!(
@@ -83,7 +84,7 @@ pub(super) fn case(seeds: usize, model: Option<&str>, change_instructions: bool)
     assert_child_projection(&requests, &bodies, model, &child_history);
     let initial_task = assert_durable_fork_inputs(address, &children[1]);
     let own_inputs = [
-        "second-child-task; do not spawn agents",
+        SECOND_TASK,
         "second-child-task later input",
         "second-child-task after compaction",
         "second-child-task replacement after rewind",
@@ -278,11 +279,7 @@ fn reply(body: &str) -> Script {
         .count();
     let (call, task, fork) = match prompts {
         1 => ("call_first_child", "first-child-task", "none"),
-        2 => (
-            "call_second_child",
-            "second-child-task; do not spawn agents",
-            "all",
-        ),
+        2 => ("call_second_child", SECOND_TASK, "all"),
         _ => return success("parent seeded"),
     };
     if items
@@ -405,28 +402,22 @@ fn spawn_child(
 
 /// Compare the actual parent and child wire bodies at the fork boundary.
 fn assert_fork_prefix(bodies: &[String], child: &str, parent: &str) {
-    let requests = bodies
-        .iter()
-        .map(|body| {
-            serde_json::from_str::<serde_json::Value>(body)
-                .unwrap_or_else(|error| panic!("provider request: {error}"))
-        })
-        .collect::<Vec<_>>();
     let find = |input: &str| {
-        requests
+        bodies
             .iter()
-            .find(|request| {
-                fork_request_items(request)
+            .find_map(|body| {
+                let request: serde_json::Value = serde_json::from_str(body)
+                    .unwrap_or_else(|error| panic!("provider request: {error}"));
+                fork_request_items(&request)
                     .iter()
                     .any(|item| item["role"] == "user" && item["content"] == input)
+                    .then_some((body, request))
             })
             .unwrap_or_else(|| panic!("provider never received {input}"))
     };
-    let coding = find(SECOND_PARENT);
-    let fork = find("second-child-task; do not spawn agents");
-    assert_eq!(fork["tools"], coding["tools"]);
+    let (coding_wire, coding) = find(SECOND_PARENT);
+    let (fork_wire, fork) = find(SECOND_TASK);
     assert_eq!(fork["prompt_cache_key"], coding["prompt_cache_key"]);
-    assert_eq!(fork["system"], coding["system"]);
     let field = if coding["messages"].is_array() {
         "messages"
     } else {
@@ -448,8 +439,29 @@ fn assert_fork_prefix(bodies: &[String], child: &str, parent: &str) {
         prefix.len(),
         items.len()
     );
-    let tail = &items[prefix.len()..];
-    let text = serde_json::to_string(tail).unwrap_or_else(|error| panic!("child suffix: {error}"));
+    let encoded = serde_json::to_string(prefix)
+        .unwrap_or_else(|error| panic!("encode parent prefix: {error}"));
+    let open_array = encoded
+        .strip_suffix(']')
+        .unwrap_or_else(|| panic!("parent prefix must be an array"));
+    assert!(coding_wire.contains(&format!("\"{field}\":{encoded}")));
+    assert!(
+        fork_wire.contains(&format!("\"{field}\":{open_array},")),
+        "child changed the serialized {field} prefix"
+    );
+    for name in ["system", "tools"] {
+        assert_eq!(fork.get(name), coding.get(name), "shared {name}");
+        if let Some(parent_field) = coding.get(name) {
+            let field = format!(
+                "\"{name}\":{}",
+                serde_json::to_string(parent_field)
+                    .unwrap_or_else(|error| panic!("encode parent {name}: {error}"))
+            );
+            assert!(coding_wire.contains(&field) && fork_wire.contains(&field));
+        }
+    }
+    let text = serde_json::to_string(&items[prefix.len()..])
+        .unwrap_or_else(|error| panic!("child suffix: {error}"));
     assert!(text.contains(&format!("Session ID: {child}")));
     assert!(text.contains(&format!("subagent of Session {parent}")));
 }
@@ -466,8 +478,9 @@ fn assert_child_projection(
     assert_eq!(
         requests
             .iter()
-            .filter(|items| items.iter().any(|item| item["role"] == "user"
-                && item["content"] == "second-child-task; do not spawn agents"))
+            .filter(|items| items
+                .iter()
+                .any(|item| item["role"] == "user" && item["content"] == SECOND_TASK))
             .count(),
         1,
         "the second task did not reach the provider exactly once: {child_history}"
@@ -475,18 +488,16 @@ fn assert_child_projection(
     let child = requests
         .iter()
         .find(|items| {
-            items.iter().any(|item| {
-                item["role"] == "user"
-                    && item["content"] == "second-child-task; do not spawn agents"
-            })
+            items
+                .iter()
+                .any(|item| item["role"] == "user" && item["content"] == SECOND_TASK)
         })
         .unwrap_or_else(|| panic!("second child never reached the provider: {bodies:?}"));
     let items = child;
     assert_eq!(
         items
             .iter()
-            .filter(|item| item["role"] == "user"
-                && item["content"] == "second-child-task; do not spawn agents")
+            .filter(|item| item["role"] == "user" && item["content"] == SECOND_TASK)
             .count(),
         1
     );
@@ -499,9 +510,7 @@ fn assert_child_projection(
     );
     let task_position = items
         .iter()
-        .position(|item| {
-            item["role"] == "user" && item["content"] == "second-child-task; do not spawn agents"
-        })
+        .position(|item| item["role"] == "user" && item["content"] == SECOND_TASK)
         .unwrap_or_else(|| panic!("the child's own task is absent: {text}"));
     let parent_position = items
         .iter()
@@ -523,7 +532,11 @@ fn assert_child_projection(
                 && item["content"].as_str().is_some_and(|text| {
                     text.contains("newly spawned subagent")
                         && text.contains("inherited parent history")
-                        && text.contains("already been carried out")
+                        && text.contains(
+                            "The preceding parent turn and its spawn request are already fulfilled",
+                        )
+                        && text.contains("Do not re-execute the parent turn or repeat its spawn")
+                        && text.contains("Follow your separate child task")
                 })
         })
         .unwrap_or_else(|| panic!("the child has no role boundary: {text}"));
@@ -557,16 +570,13 @@ fn assert_durable_fork_inputs(address: SocketAddr, child: &str) -> serde_json::V
     assert_eq!(
         turns
             .iter()
-            .filter(|row| row["type"] == "user"
-                && row["text"] == "second-child-task; do not spawn agents")
+            .filter(|row| row["type"] == "user" && row["text"] == SECOND_TASK)
             .count(),
         1
     );
     turns
         .iter()
-        .find(|row| {
-            row["type"] == "user" && row["text"] == "second-child-task; do not spawn agents"
-        })
+        .find(|row| row["type"] == "user" && row["text"] == SECOND_TASK)
         .unwrap_or_else(|| panic!("original child task absent: {page}"))["id"]
         .clone()
 }

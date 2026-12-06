@@ -342,7 +342,8 @@ fn a_summary_model_carries_its_reasoning_into_the_next_request() {
     );
 }
 
-/// Routing survives both tool continuation and a separately submitted turn.
+/// Codex routing survives tool continuation and rotates between submitted turns.
+/// The public Responses route ignores the same response headers.
 #[test]
 fn turn_state_is_carried_between_user_turns_in_one_session() {
     turn_state("chatgpt-codex");
@@ -368,11 +369,15 @@ fn turn_state(family: &str) {
     );
     let provider = ProviderFixture::start(vec![
         Script::RawWithHeaders {
-            headers: vec![("x-codex-turn-state", "TS_PRODUCT_TOKEN".to_owned())],
+            headers: vec![("x-codex-turn-state", "TS_PRODUCT_A".to_owned())],
             body: read,
         },
         Script::SuccessText("read a"),
-        Script::SuccessText("answered"),
+        Script::RawWithHeaders {
+            headers: vec![("x-codex-turn-state", "TS_PRODUCT_B".to_owned())],
+            body: SUCCESS.to_owned(),
+        },
+        Script::SuccessText("used the rotated token"),
         Script::SuccessText("different session"),
     ]);
     let mut child = spawn(&root, provider.address);
@@ -382,6 +387,7 @@ fn turn_state(family: &str) {
     for (id, text, call) in [
         ("msg_ts_one", "read a.txt", Some("call_turn_state")),
         ("msg_ts_two", "now answer", None),
+        ("msg_ts_three", "give the final answer", None),
     ] {
         json(
             address,
@@ -416,15 +422,18 @@ fn turn_state(family: &str) {
             })
         })
         .collect::<Vec<_>>();
-    assert_eq!(
-        tokens,
+    let expected = if family == "chatgpt-codex" {
         [
             None,
-            Some("TS_PRODUCT_TOKEN"),
-            Some("TS_PRODUCT_TOKEN"),
-            None
+            Some("TS_PRODUCT_A"),
+            Some("TS_PRODUCT_A"),
+            Some("TS_PRODUCT_B"),
+            None,
         ]
-    );
+    } else {
+        [None; 5]
+    };
+    assert_eq!(tokens, expected, "routing headers for {family}");
 }
 
 /// Two fresh Sessions of one project send byte-identical tools and system
