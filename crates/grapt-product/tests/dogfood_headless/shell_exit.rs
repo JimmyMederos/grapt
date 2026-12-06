@@ -32,7 +32,12 @@ fn model_receives_diff_and_failing_test_output_after_nonzero_shell_exits(
         },
         Script::Success,
     ]);
-    let mut child = spawn(&service, provider.address);
+    let catalog_root = root.to_str().ok_or("fixture root is not UTF-8")?;
+    let mut child = process_fixture::spawn_with(
+        &service,
+        provider.address,
+        &[("GRAPT_TEST_CATALOG_ROOT", catalog_root)],
+    );
     let address = await_ready(&service, &mut child);
     let session = create_in(address, &workspace);
     json(
