@@ -26,8 +26,8 @@ use super::terminal;
 use super::{
     coding, decode_input, native_failure, protected_paths, resolve_existing, sandbox,
     shell_environment, BoundedU64, EditArguments, EffectTarget, PreparedEffect, ReadArguments,
-    ShellArguments, FILE_EFFECT_MAX_BYTES, SHELL_DEFAULT_TIMEOUT_MS, SHELL_STREAM_MAX_BYTES,
-    SHELL_TOOL,
+    ShellArguments, FILE_EFFECT_MAX_BYTES, INTEGRATION_COMMAND_TOOL, SHELL_DEFAULT_TIMEOUT_MS,
+    SHELL_STREAM_MAX_BYTES,
 };
 use crate::dogfood::process_control::{ShellCleanup, ShellControl};
 #[cfg(test)]
@@ -880,6 +880,8 @@ pub(super) fn prepare_integration_command(
         capability: CapabilityId::derive(&resolved),
         resource: argv.join(" "),
         target: EffectTarget::IntegrationCommand { argv },
-        action: SHELL_TOOL.to_owned(),
+        // Its own action: this argv runs outside the shell sandbox, so a
+        // standing shell approval never covers it.
+        action: INTEGRATION_COMMAND_TOOL.to_owned(),
     })
 }

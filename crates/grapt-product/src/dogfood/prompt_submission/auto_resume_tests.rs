@@ -97,7 +97,7 @@ async fn an_admission_whose_answer_is_lost_stays_unconfirmed() -> TestResult {
     let admitted = app
         .submit_auto_resume(
             principal,
-            session,
+            session.clone(),
             input.clone(),
             0,
             "resume".into(),
@@ -112,6 +112,6 @@ async fn an_admission_whose_answer_is_lost_stays_unconfirmed() -> TestResult {
     }
     // It did commit: the next claim finds it rather than retiring it blind.
     app.inbox_gateway()
-        .exclusive_blocking(move |inbox| inbox.admission_coordinates(&input))??;
+        .exclusive_blocking(move |inbox| inbox.admission_coordinates_in(&session, &input))??;
     Ok(())
 }

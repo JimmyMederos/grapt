@@ -11,7 +11,7 @@ fn policy(raws: &[&str]) -> Result<Policy, String> {
                 .map_err(|error| error.to_string())
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Policy::fold(documents.iter())
+    Policy::from_user_values(documents.iter())
 }
 
 fn parent(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {

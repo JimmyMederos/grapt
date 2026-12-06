@@ -29,20 +29,38 @@ impl<'a> Planner<'a> {
     fn location(&self, requested: &str) -> Result<(PathBuf, Vec<PathBuf>), String> {
         let relative = self.requested_relative(requested)?;
         let parent = relative.parent().ok_or("patch path has no parent")?;
-        let (mut current, missing) = self.walk_parent(parent)?;
+        let (mut current, mut missing) = self.walk_parent(parent)?;
         let planned_parent = self
             .directories
             .iter()
             .any(|parent| current.starts_with(parent));
-        if missing.is_empty() && !planned_parent {
-            let parent = current
+        if !planned_parent {
+            // Resolve the deepest existing directory even when the patch creates
+            // directories below it, so a short-name or case alias of protected
+            // metadata is checked under its real name.
+            let existing = match missing.first() {
+                Some(first) => first.parent().ok_or("patch parent has no parent")?,
+                None => current.as_path(),
+            }
+            .to_path_buf();
+            let relative = existing
                 .strip_prefix(self.root)
                 .map_err(|_| "patch parent escaped workspace")?;
-            current = resolve_existing(
+            let resolved = resolve_existing(
                 self.root,
-                parent.to_str().ok_or("patch parent is not UTF-8")?,
+                relative.to_str().ok_or("patch parent is not UTF-8")?,
                 true,
             )?;
+            let respell = |path: &Path| {
+                path.strip_prefix(&existing)
+                    .map(|tail| resolved.join(tail))
+                    .map_err(|_| "patch parent escaped workspace".to_owned())
+            };
+            current = respell(&current)?;
+            missing = missing
+                .iter()
+                .map(|path| respell(path))
+                .collect::<Result<_, _>>()?;
         }
         let target = current.join(relative.file_name().ok_or("patch path has no filename")?);
         if let Some((known, _)) = self
@@ -75,13 +93,9 @@ impl<'a> Planner<'a> {
         if crate::dogfood::tools::paths::profile_path(&relative)
             || crate::dogfood::tools::paths::instruction_path(&relative)
             || protected_paths(self.root).iter().any(|protected| {
-                protected.as_canonical().is_some_and(|path| {
-                    if cfg!(windows) {
-                        path.eq_ignore_ascii_case(&top)
-                    } else {
-                        path == top
-                    }
-                })
+                protected
+                    .as_canonical()
+                    .is_some_and(|path| grapt_types::path::same_spelling(path, &top))
             })
         {
             return Err("tool path names protected control metadata".into());
@@ -356,11 +370,7 @@ pub(super) fn move_effect(
         })
 }
 fn same_path(left: &Path, right: &Path) -> bool {
-    if cfg!(windows) {
-        path_text(left).eq_ignore_ascii_case(&path_text(right))
-    } else {
-        left == right
-    }
+    grapt_types::path::same_spelling(&path_text(left), &path_text(right))
 }
 
 fn write(

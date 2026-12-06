@@ -1,12 +1,10 @@
 //! Hook commands are user authority: project environment changes may remove
 //! values but must never inject loader/interpreter settings or restore names.
 use super::{
-    configured_program, core_name, insert, secret_name, Environment, Inherit, Policy, MAX_BYTES,
-    MAX_ENTRIES, MAX_VALUE_BYTES,
+    config, configured_program, insert, Environment, Policy, MAX_BYTES, MAX_ENTRIES,
+    MAX_VALUE_BYTES,
 };
-use crate::dogfood::catalog_config::{
-    user_owned, CatalogDocument, CatalogEnvironment, CatalogSources,
-};
+use crate::dogfood::catalog_config::{CatalogDocument, CatalogEnvironment, CatalogSources};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::Path;
@@ -82,37 +80,18 @@ impl Environment {
         windows: bool,
         overrides: &BTreeMap<String, String>,
     ) -> Result<Self, String> {
-        let mut user = Policy::fold(
-            documents
-                .iter()
-                .filter(|doc| user_owned(doc.origin))
-                .map(|doc| &doc.value),
-        )?;
+        let (user_config, repo_config) = config::split(documents);
+        let mut user = Policy::from_user(&user_config)?;
         for (name, value) in overrides {
             insert(&mut user.set, name.into(), value.into(), windows)?;
         }
         user.credentials.extend_from_slice(credentials);
+        let narrowings = config::Narrowing::from_repo(
+            &repo_config,
+            "project environment cannot set values for user lifecycle hooks",
+        )?;
         let mut environment = Self::from_parent(parent, &user, windows)?;
-        for document in documents.iter().filter(|doc| !user_owned(doc.origin)) {
-            let project = Policy::fold([&document.value])?;
-            if !project.set.is_empty() {
-                return Err(document
-                    .refusal("project environment cannot set values for user lifecycle hooks"));
-            }
-            environment.0.retain(|name, _| {
-                name.to_str().is_some_and(|name| {
-                    !secret_name(name, &project.credentials)
-                        && !matches!(project.inherit, Inherit::None)
-                        && (!matches!(project.inherit, Inherit::Core) || core_name(name, windows))
-                        && !project.exclude.iter().any(|pattern| pattern.is_match(name))
-                        && (project.include_only.is_empty()
-                            || project
-                                .include_only
-                                .iter()
-                                .any(|pattern| pattern.is_match(name)))
-                })
-            });
-        }
+        environment.narrow(&narrowings, windows);
         Ok(environment)
     }
 }

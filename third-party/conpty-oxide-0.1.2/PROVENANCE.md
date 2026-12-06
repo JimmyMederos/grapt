@@ -10,4 +10,8 @@ these failures after process creation from creation refusals. Original errors,
 native calls, ownership, rollback and lifecycle behavior retain upstream behavior;
 the addition introduces no unsafe code or native calls.
 
+The root watcher also notifies its wait-handle Condvar before releasing the
+publishing lock, so a cleanup worker that frees the watcher context can never
+race a late notification on freed memory.
+
 Restore the registry dependency when upstream supplies equivalent observations.

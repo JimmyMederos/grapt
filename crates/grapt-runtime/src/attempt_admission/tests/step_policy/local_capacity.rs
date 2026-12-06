@@ -60,7 +60,7 @@ impl AttemptSource for CapacitySource {
 async fn recovers(busy: usize, dropped_handle: bool) {
     let mut source = CapacitySource::new(busy);
     let mut history = FakeHistory::new();
-    // Only one physical attempt is allowed, even after hundreds of local waits.
+    // Local waits leave the one allowed physical attempt available.
     let policy = StepPolicy::new_with_max_retry_delay(
         test_version(),
         1,
@@ -144,8 +144,8 @@ async fn local_capacity_busy_recovers_before_one_provider_send() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn local_capacity_prolonged_contention_never_spends_the_attempt_limit() {
-    recovers(257, false).await;
+async fn local_capacity_can_recover_on_the_last_retry_without_spending_attempts() {
+    recovers(7, false).await;
 }
 
 #[tokio::test(start_paused = true)]

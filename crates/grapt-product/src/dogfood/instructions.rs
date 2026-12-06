@@ -519,13 +519,17 @@ fn contained(path: &Path, scope: &Path) -> Result<(), String> {
     }
 }
 
+/// Every instruction filename, in the order a directory selects them: CLAUDE.md
+/// is the final fallback. Write protection names all three.
+pub(super) const INSTRUCTION_FILES: [&str; 3] = ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"];
+
 /// Ordered filename candidates, with CLAUDE.md as the final fallback.
 /// A present but empty, unreadable or unresolved source still owns its scope.
 fn read_instruction_file(
     directory: &Path,
     scope: Option<&Path>,
 ) -> (PathBuf, Result<Option<String>, String>) {
-    for name in ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"] {
+    for name in INSTRUCTION_FILES {
         let path = directory.join(name);
         match std::fs::symlink_metadata(&path) {
             Ok(_) => {

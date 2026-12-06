@@ -42,8 +42,11 @@ pub(super) fn unattended(root: &Path) {
     let rules = permission
         .as_object_mut()
         .unwrap_or_else(|| panic!("global config permission must be an object"));
+    // An unsandboxed plugin integration command is never covered by a shell
+    // grant, so an unattended user grants it by its own action.
     for action in [
         "shell",
+        "plugin_integration_command",
         "execute",
         "skill",
         "subagent",

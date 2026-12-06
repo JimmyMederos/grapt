@@ -1759,7 +1759,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/legacy_names.rs",
-   "line": 277,
+   "line": 283,
    "function": "report",
    "guard": "reported",
    "kind": "std-lock",
@@ -4419,7 +4419,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/coordinator.rs",
-   "line": 853,
+   "line": 859,
    "function": "lock_slots",
    "guard": "self.slots",
    "kind": "std-lock",

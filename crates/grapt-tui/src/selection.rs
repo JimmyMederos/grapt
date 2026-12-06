@@ -35,11 +35,17 @@ impl Selection {
     }
 
     // Capture once on press, before another paint can move the transcript.
+    // A press made against an older layout, such as one from before a resize,
+    // may lie outside the transcript now painted: that press selects nothing.
     pub fn capture(&mut self, source: &Buffer, area: Rect) {
-        if self.anchor.is_none() || self.canvas.is_some() {
+        let Some(anchor) = self.anchor else {
+            return;
+        };
+        if self.canvas.is_some() {
             return;
         }
         if area.is_empty()
+            || !area.contains(anchor)
             || area != area.intersection(source.area)
             || usize::from(area.width) * usize::from(area.height) > 65_536
         {
@@ -78,9 +84,12 @@ impl Selection {
         (self.dragged, self.text())
     }
 
+    /// Both ends, in reading order, and only while both lie on the canvas:
+    /// every read and paint indexes the canvas between them.
     fn ordered(&self) -> Option<(Position, Position)> {
         let anchor = self.anchor?;
-        if !self.dragged {
+        let area = self.canvas.as_ref()?.area;
+        if !self.dragged || !area.contains(anchor) || !area.contains(self.end) {
             return None;
         }
         Some(if (anchor.y, anchor.x) <= (self.end.y, self.end.x) {

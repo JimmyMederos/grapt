@@ -122,11 +122,11 @@ impl ServerApplication {
         let delivery = match requested_delivery {
             Some(delivery) => delivery,
             None => {
-                let input = input.clone();
+                let (session, input) = (session.clone(), input.clone());
                 // Retry lookup owns a governed transaction in the inbox.
                 let admitted = self
                     .control_gateway()
-                    .exclusive_blocking(move |inbox| inbox.admitted_delivery(&input))
+                    .exclusive_blocking(move |inbox| inbox.admitted_delivery(&session, &input))
                     .map_err(|error| SessionPromptApplicationError::Conflict(conflict(error)))?;
                 match admitted {
                     Ok(Some(delivery)) => delivery,
@@ -238,7 +238,7 @@ impl ServerApplication {
                     }
                     AdmitOutcome::Reconciled { .. } => {
                         let coordinates = inbox
-                            .admission_coordinates(&admitted_input)
+                            .admission_coordinates_in(&admitted_session, &admitted_input)
                             .map_err(|error| error.to_string())?;
                         (coordinates.seq, coordinates.created_ms)
                     }

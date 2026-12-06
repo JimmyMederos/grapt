@@ -180,7 +180,9 @@ impl ServerApplication {
                         input_events::publish(inbox, &hub, &session, *seq);
                         *seq
                     }
-                    AdmitOutcome::Reconciled { .. } => inbox.admission_coordinates(&input)?.seq,
+                    AdmitOutcome::Reconciled { .. } => {
+                        inbox.admission_coordinates_in(&session, &input)?.seq
+                    }
                 };
                 Ok::<_, InboxError>((admission, input, seq))
             })

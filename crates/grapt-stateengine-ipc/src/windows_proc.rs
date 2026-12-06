@@ -14,6 +14,10 @@ use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 /// All pipe instances are busy: another client is being served.
 const ERROR_PIPE_BUSY: i32 = 231;
 
+/// `SECURITY_IDENTIFICATION`: a server may identify this client but never
+/// impersonate it, so a pipe squatter gains nothing before `verify` refuses it.
+const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
+
 /// This process's own peer binding, hashing at most `max_image_bytes` of the
 /// executable the kernel mapped to start it.
 pub fn observe_self(max_image_bytes: u64) -> Result<PeerBinding, IpcError> {
@@ -44,7 +48,10 @@ pub(crate) struct Instance {
 pub(crate) async fn open(name: &str) -> Result<NamedPipeClient, IpcError> {
     let attempt = async {
         loop {
-            match ClientOptions::new().open(name) {
+            match ClientOptions::new()
+                .security_qos_flags(SECURITY_IDENTIFICATION)
+                .open(name)
+            {
                 Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
