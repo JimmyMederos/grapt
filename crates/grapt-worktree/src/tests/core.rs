@@ -488,7 +488,13 @@ async fn git_transport_stays_disabled_even_when_the_repository_enables_it() -> T
     let scratch = Scratch::new()?;
     let source = repository(&scratch.0).await?;
     git_output(&source, &["config", "protocol.file.allow", "always"], false).await?;
-    let Err(error) = git_output(&source, &["fetch", ".", "HEAD"], false).await else {
+    let Err(error) = git_output(
+        &source,
+        &["fetch", "--no-write-fetch-head", ".", "HEAD"],
+        false,
+    )
+    .await
+    else {
         return Err("the worktree command allowed transport".into());
     };
     assert!(error.contains("transport 'file' not allowed"), "{error}");

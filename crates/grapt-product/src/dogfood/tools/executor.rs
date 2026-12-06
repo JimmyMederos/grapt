@@ -289,7 +289,10 @@ impl Dispatch {
         };
         // A plugin may edit rendered terminal text. The registry still owns
         // the operation identity, cursor, status and other receipt fields.
-        let terminal = matches!(self.tool.as_str(), terminal::EXEC_COMMAND | terminal::WRITE_STDIN);
+        let terminal = matches!(
+            self.tool.as_str(),
+            terminal::EXEC_COMMAND | terminal::WRITE_STDIN
+        );
         let receipt;
         let value = if terminal {
             let Some(mut original) = encoded else {
@@ -305,15 +308,20 @@ impl Dispatch {
             receipt = original;
             &receipt
         } else {
-            if encoded.is_none()
-                && let Some(text) = value.get("output").and_then(serde_json::Value::as_str)
-            {
+            if let (None, Some(text)) = (
+                encoded,
+                value.get("output").and_then(serde_json::Value::as_str),
+            ) {
                 return Ok(text.as_bytes().to_vec());
             }
             value
         };
         match serde_json::to_vec(value) {
-            Ok(bytes) if !terminal || bytes.len() as u64 <= grapt_runtime::TOOL_ARTIFACT_MAX_BYTES => Ok(bytes),
+            Ok(bytes)
+                if !terminal || bytes.len() as u64 <= grapt_runtime::TOOL_ARTIFACT_MAX_BYTES =>
+            {
+                Ok(bytes)
+            }
             Ok(_) => Ok(output),
             Err(error) => {
                 annotations.push(after_hook_failure(&error.to_string()));

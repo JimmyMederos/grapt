@@ -144,7 +144,12 @@ fn check_writable_target(path: &Path, owner: &str) -> Result<(), String> {
     }
     let opened = crate::tools_local::filesystem::open_regular(path, OpenOptions::new().write(true))
         .map_err(|error| format!("{owner} source is not writable: {error}"))?;
-    if opened.metadata().map_err(|error| error.to_string())?.permissions().readonly() {
+    if opened
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .permissions()
+        .readonly()
+    {
         return Err(format!("{owner} refuses to replace a read-only file"));
     }
     Ok(())

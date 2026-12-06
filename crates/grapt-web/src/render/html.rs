@@ -31,7 +31,8 @@ fn measure(node: &Node, depth: usize, nodes: &mut usize) -> Result<Cost, FetchEr
         return Err(FetchError::HtmlComplexity);
     }
 
-    let mut attributes = 0;
+    let mut attr_bytes = 0;
+    let mut attr_breaks = 0;
     let mut cost = Cost::default();
     let tag = match &node.data {
         NodeData::Text { contents } => {
@@ -44,9 +45,12 @@ fn measure(node: &Node, depth: usize, nodes: &mut usize) -> Result<Cost, FetchEr
             ""
         }
         NodeData::Element { name, attrs, .. } => {
-            attributes = attrs.borrow().iter().map(|attr| attr.value.len()).sum();
-            cost.bytes = 32 + 4 * attributes;
-            cost.breaks = 4;
+            for attr in attrs.borrow().iter() {
+                attr_bytes += attr.value.len();
+                attr_breaks += breaks(&attr.value);
+            }
+            cost.bytes = 32 + 4 * attr_bytes;
+            cost.breaks = 4 + attr_breaks;
             name.local.as_ref()
         }
         _ => "",
@@ -58,12 +62,15 @@ fn measure(node: &Node, depth: usize, nodes: &mut usize) -> Result<Cost, FetchEr
         cost.bytes += child_cost.bytes;
         cost.breaks += child_cost.breaks;
         match tag {
-            "pre" if name(child) == "code" => cost.bytes += attributes,
-            "tr" => {
-                let column = match name(child) {
-                    "th" => &mut headers,
-                    "td" => &mut cells,
-                    _ => continue,
+            "pre" if name(child) == "code" => {
+                cost.bytes += attr_bytes;
+                cost.breaks += attr_breaks;
+            }
+            "tr" | "thead" if matches!(name(child), "th" | "td") => {
+                let column = if name(child) == "th" {
+                    &mut headers
+                } else {
+                    &mut cells
                 };
                 // htmd expands each pipe into a six-byte entity inside cells.
                 cost.column(*column, 6 * child_cost.bytes + 3);
@@ -90,7 +97,7 @@ fn measure(node: &Node, depth: usize, nodes: &mut usize) -> Result<Cost, FetchEr
             let row_bytes = 2 + cost.columns.iter().sum::<usize>();
             cost.bytes = cost
                 .bytes
-                .saturating_add(row_bytes.saturating_mul(cost.rows + 1));
+                .saturating_add(row_bytes.saturating_mul(cost.rows + 2));
             cost.breaks += cost.rows + 1;
             cost.rows = 0;
             cost.columns.clear();
@@ -106,6 +113,12 @@ fn measure(node: &Node, depth: usize, nodes: &mut usize) -> Result<Cost, FetchEr
         return Ok(Cost::default());
     }
     Ok(cost)
+}
+
+fn breaks(text: &str) -> usize {
+    text.bytes()
+        .filter(|byte| matches!(byte, b'\n' | b'\r'))
+        .count()
 }
 
 fn name(node: &Node) -> &str {

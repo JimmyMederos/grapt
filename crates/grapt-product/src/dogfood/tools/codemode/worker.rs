@@ -516,7 +516,7 @@ async fn pump_replies<T>(
 ) -> Result<T, ToolFailureReason> {
     // The worker emits a batch of calls before reading replies. A full stdin
     // pipe must never block the reader that frees space in its stdout pipe.
-    let (replies, mut outgoing) = tokio::sync::mpsc::channel(grapt_codemode::HOST_CALLS);
+    let (replies, mut outgoing) = tokio::sync::mpsc::channel(grapt_codemode::IN_FLIGHT);
     let writing = async {
         while let Some(reply) = outgoing.recv().await {
             write(input, &reply).await?;
@@ -585,7 +585,7 @@ async fn exchange_calls(
                             ordinal: call.ordinal,
                             result: HostResult::Failed {
                                 reason: HostFailure::InvalidArguments,
-                                message: Some(format!(
+                                message: grapt_codemode::bounded_detail(&format!(
                                     "tool input does not match its published schema: {error}"
                                 )),
                             },
