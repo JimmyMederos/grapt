@@ -9,6 +9,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+mod file;
+
 pub(super) fn registry() -> Result<PathBuf, String> {
     let uid = nix::unistd::getuid().as_raw();
     let root = PathBuf::from(format!("/tmp/grapt-bwrap-targets-{uid}"));
@@ -58,16 +60,9 @@ fn current(file: &File, path: &Path) -> bool {
     }
 }
 
-/// A placeholder file's record also names its length, so one whose bytes
-/// were changed in place is never taken for this adapter's.
 fn record(target: &Path, metadata: &fs::Metadata) -> String {
-    let length = if metadata.is_file() {
-        format!(" {}", metadata.len())
-    } else {
-        String::new()
-    };
     format!(
-        "{} {}{length}\n{}",
+        "{} {}\n{}",
         metadata.dev(),
         metadata.ino(),
         target.display()
@@ -83,10 +78,25 @@ pub(super) enum Placeholder<'a> {
     File(&'a [u8]),
 }
 
-/// Whether `target` is still the exact inode `contents` records, of an
-/// unchanged kind; only then may cleanup remove it.
-fn owned(target: &Path, metadata: &fs::Metadata, contents: &str) -> bool {
-    (metadata.is_dir() || metadata.is_file()) && contents == record(target, metadata)
+/// Whether `target` is still the placeholder `contents` records: the exact
+/// directory inode, or a placeholder file's exact inode and bytes.
+fn owned(target: &Path, contents: &str) -> bool {
+    match file::Record::parse(contents, target) {
+        Some(placeholder) => placeholder.owns(target),
+        None => fs::symlink_metadata(target)
+            .is_ok_and(|metadata| metadata.is_dir() && contents == record(target, &metadata)),
+    }
+}
+
+/// Replace the registry record with `text`, durably, before the target it
+/// describes can be used.
+fn publish(guard: &mut File, text: &str) -> Result<(), String> {
+    guard.set_len(0).map_err(|e| e.to_string())?;
+    guard.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    guard
+        .write_all(text.as_bytes())
+        .map_err(|e| e.to_string())?;
+    guard.sync_data().map_err(|e| e.to_string())
 }
 
 fn exclusive(file: &File) -> Result<(), String> {
@@ -180,42 +190,29 @@ impl Target {
         let file = open(&lease, true).map_err(|e| e.to_string())?;
         file.try_lock_shared()
             .map_err(|e| format!("sandbox target lease unavailable: {e}"))?;
-        if let Some(placeholder) = create {
-            let changed = |e: std::io::Error| format!("sandbox missing target changed: {e}");
-            match placeholder {
-                Placeholder::Directory => fs::create_dir(target).map_err(changed)?,
-                Placeholder::File(contents) => {
-                    let mut file = OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .mode(0o444)
-                        .custom_flags(nix::libc::O_NOFOLLOW)
-                        .open(target)
-                        .map_err(changed)?;
-                    // A partial placeholder could misdirect its reader; never keep one.
-                    if let Err(error) = file.write_all(contents).and_then(|()| file.sync_data()) {
-                        let kept = fs::remove_file(target).err().map_or(String::new(), |e| {
-                            format!("; the partial placeholder remains: {e}")
-                        });
-                        return Err(format!("{}{kept}", changed(error)));
-                    }
-                }
+        match create {
+            Some(Placeholder::Directory) => {
+                fs::create_dir(target)
+                    .map_err(|e| format!("sandbox missing target changed: {e}"))?;
+                let metadata = fs::symlink_metadata(target).map_err(|e| e.to_string())?;
+                publish(&mut guard, &record(target, &metadata))?;
             }
-            let metadata = fs::symlink_metadata(target).map_err(|e| e.to_string())?;
-            guard.set_len(0).map_err(|e| e.to_string())?;
-            guard
-                .write_all(record(target, &metadata).as_bytes())
-                .map_err(|e| e.to_string())?;
-            guard.flush().map_err(|e| e.to_string())?;
-        } else {
-            let mut contents = String::new();
-            Read::take(&mut guard, 33000)
-                .read_to_string(&mut contents)
-                .map_err(|e| e.to_string())?;
-            let matches = fs::symlink_metadata(target)
-                .is_ok_and(|metadata| owned(target, &metadata, &contents));
-            if !matches {
-                return Ok(None);
+            Some(Placeholder::File(contents)) => {
+                file::create(target, contents, |text| publish(&mut guard, text))?;
+            }
+            None => {
+                let mut contents = String::new();
+                Read::take(&mut guard, 33000)
+                    .read_to_string(&mut contents)
+                    .map_err(|e| e.to_string())?;
+                // A placeholder file whose setup stopped before it was linked
+                // still owns its staging name, so cleanup must reach it.
+                let stranded = file::Record::parse(&contents, target).is_some()
+                    && fs::symlink_metadata(target)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+                if !stranded && !owned(target, &contents) {
+                    return Ok(None);
+                }
             }
         }
         Ok(Some(Self {
@@ -277,18 +274,21 @@ impl Target {
         Read::take(&mut guard, 33000)
             .read_to_string(&mut contents)
             .map_err(|e| e.to_string())?;
-        match fs::symlink_metadata(&self.target) {
-            Ok(metadata) if owned(&self.target, &metadata, &contents) => {
-                // Nonrecursive: real user data, replacements and aliases survive.
-                if metadata.is_dir() {
-                    fs::remove_dir(&self.target)
-                } else {
-                    fs::remove_file(&self.target)
-                }
-                .map_err(|e| format!("sandbox target cleanup failed: {e}"))?;
+        if let Some(placeholder) = file::Record::parse(&contents, &self.target) {
+            placeholder.remove(&self.target)?;
+            if fs::symlink_metadata(&self.target).is_ok() {
+                return Ok(());
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            _ => return Ok(()),
+        } else {
+            match fs::symlink_metadata(&self.target) {
+                Ok(_) if owned(&self.target, &contents) => {
+                    // Nonrecursive: real user data, replacements and aliases survive.
+                    fs::remove_dir(&self.target)
+                        .map_err(|e| format!("sandbox target cleanup failed: {e}"))?;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return Ok(()),
+            }
         }
         guard.set_len(0).map_err(|e| e.to_string())?;
         guard.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
