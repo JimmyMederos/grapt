@@ -1,6 +1,3 @@
-#[path = "tests/patch_selection.rs"]
-mod patch_selection;
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use grapt_runtime::AttemptPlan;
@@ -253,91 +250,138 @@ fn first_attempt_consumes_preissued_target_and_retry_issues_fresh() -> Result<()
         ProtocolFamily::AnthropicMessages,
         ProtocolFamily::OpenAiCompatible,
     ] {
-        let concrete = targets(family)?;
-        let first = concrete.issue()?;
-        let step = StepNumber::new(1).ok_or("Step")?;
-        let (continuation, _scratch) = DurableContinuation::empty_for_test("pc-families")?;
-        let key = cache_key("pc_family")?;
-        let mut plan = ProductPlan::new(
-            family,
-            "hello".into(),
-            key.clone(),
-            Some(first),
-            concrete.clone(),
-            Arc::new(super::super::mcp::PublishedTools::default()),
-            continuation,
-            step,
-        )
-        .with_web_search(Some(grapt_provider::WebSearchSpec::new(
-            grapt_provider::WebSearchAccess::Cached,
-        )));
-        let search = ToolName::new("web_search".to_owned()).ok_or("tool name")?;
-        let supports_search = matches!(
-            family,
-            ProtocolFamily::ChatGptCodex | ProtocolFamily::OpenAiResponses
-        );
-        for ordinal in 1..=2 {
-            let planned = plan
-                .plan(step, ordinal, HistoryGeneration::new(1))
-                .map_err(|error| error.detail)?;
-            assert_eq!(planned.request.family(), family);
-            assert_eq!(
-                planned.request.model(),
-                planned.authority.model().model_ref()
-            );
-            assert_eq!(planned.request.model().model().as_str(), "gpt-5-codex");
-            assert_eq!(planned.request.model().provider().as_str(), "openai");
-            assert!(!planned.request.tools().is_empty());
-            assert_eq!(planned.request.web_search().is_some(), supports_search);
-            assert_eq!(planned.authority.tool_is_visible(&search), supports_search);
-            assert!(!planned
-                .request
-                .tools()
-                .iter()
-                .any(|tool| tool.name == search.as_str()));
-            let input = match &planned.request {
-                ProviderRequest::OpenAiResponses(request) => &request.input,
-                ProviderRequest::ChatGptCodex(request) => {
-                    assert_eq!(
-                        request.prompt_cache_key.as_ref(),
-                        Some(&key),
-                        "the initial attempt lost its Session-stable provider cache coordinate"
-                    );
-                    &request.input
-                }
-                ProviderRequest::AnthropicMessages(request) => {
-                    assert_eq!(
-                        request.max_tokens.value(),
-                        concrete.anthropic_max_tokens()?.value()
-                    );
-                    assert_eq!(
-                        request.prompt_cache,
-                        grapt_provider::AnthropicPromptCache::StablePrefix
-                    );
-                    &request.messages
-                }
-                ProviderRequest::OpenAiCompatible(request) => {
-                    assert_eq!(
-                        request.max_tokens.map(|bound| bound.value()),
-                        (ordinal == 1).then_some(16_384)
-                    );
-                    concrete.server_bounded.store(true, Ordering::SeqCst);
-                    &request.messages
-                }
-                _ => return Err("fixture changed its protocol family".into()),
-            };
-            assert!(
-                matches!(input.last(), Some(grapt_provider::CodexInputItem::Message(message)) if message.content == "hello")
-            );
-            assert_eq!(
-                concrete.issued.load(Ordering::SeqCst), ordinal as usize,
-                "the preissued first target was not consumed exactly once or the retry was not fresh"
-            );
-            if family == ProtocolFamily::AnthropicMessages && ordinal == 2 {
-                assert_anthropic_reserve(&mut plan, &planned, &concrete);
-            }
+        let mut previous_tools = None;
+        for prompt in ["hello", "later request"] {
+            assert_requests_for_family(family, prompt, &mut previous_tools)?;
         }
     }
+    Ok(())
+}
+
+fn assert_requests_for_family(
+    family: ProtocolFamily,
+    prompt: &str,
+    previous_tools: &mut Option<Vec<grapt_provider::ToolDefinition>>,
+) -> Result<(), String> {
+    let concrete = targets(family)?;
+    let first = concrete.issue()?;
+    let step = StepNumber::new(1).ok_or("Step")?;
+    let (continuation, _scratch) =
+        DurableContinuation::with_prompt_for_test("pc-families", prompt)?;
+    let key = cache_key("pc_family")?;
+    let mut plan = ProductPlan::new(
+        family,
+        prompt.into(),
+        key.clone(),
+        Some(first),
+        concrete.clone(),
+        Arc::new(super::super::mcp::PublishedTools::default()),
+        continuation,
+        step,
+    )
+    .with_web_search(Some(grapt_provider::WebSearchSpec::new(
+        grapt_provider::WebSearchAccess::Cached,
+    )))
+    .with_shell_description("Available shells: fixture-shell-list.".into());
+    let search = ToolName::new("web_search".to_owned()).ok_or("tool name")?;
+    let supports_search = matches!(
+        family,
+        ProtocolFamily::ChatGptCodex | ProtocolFamily::OpenAiResponses
+    );
+    for ordinal in 1..=2 {
+        let planned = plan
+            .plan(step, ordinal, HistoryGeneration::new(1))
+            .map_err(|error| error.detail)?;
+        assert_eq!(planned.request.family(), family);
+        assert_eq!(
+            planned.request.model(),
+            planned.authority.model().model_ref()
+        );
+        assert_eq!(planned.request.model().model().as_str(), "gpt-5-codex");
+        assert_eq!(planned.request.model().provider().as_str(), "openai");
+        assert_patch_catalog(&planned, previous_tools)?;
+        assert_eq!(planned.request.web_search().is_some(), supports_search);
+        assert_eq!(planned.authority.tool_is_visible(&search), supports_search);
+        assert!(!planned
+            .request
+            .tools()
+            .iter()
+            .any(|tool| tool.name == search.as_str()));
+        let input = match &planned.request {
+            ProviderRequest::OpenAiResponses(request) => &request.input,
+            ProviderRequest::ChatGptCodex(request) => {
+                assert_eq!(
+                    request.prompt_cache_key.as_ref(),
+                    Some(&key),
+                    "the initial attempt lost its Session-stable provider cache coordinate"
+                );
+                &request.input
+            }
+            ProviderRequest::AnthropicMessages(request) => {
+                assert_eq!(
+                    request.max_tokens.value(),
+                    concrete.anthropic_max_tokens()?.value()
+                );
+                assert_eq!(
+                    request.prompt_cache,
+                    grapt_provider::AnthropicPromptCache::StablePrefix
+                );
+                &request.messages
+            }
+            ProviderRequest::OpenAiCompatible(request) => {
+                assert_eq!(
+                    request.max_tokens.map(|bound| bound.value()),
+                    (ordinal == 1).then_some(16_384)
+                );
+                concrete.server_bounded.store(true, Ordering::SeqCst);
+                &request.messages
+            }
+            _ => return Err("fixture changed its protocol family".into()),
+        };
+        assert!(
+            matches!(input.last(), Some(grapt_provider::CodexInputItem::Message(message)) if message.content == prompt)
+        );
+        assert_eq!(
+            concrete.issued.load(Ordering::SeqCst),
+            ordinal as usize,
+            "the preissued first target was not consumed exactly once or the retry was not fresh"
+        );
+        if family == ProtocolFamily::AnthropicMessages && ordinal == 2 {
+            assert_anthropic_reserve(&mut plan, &planned, &concrete);
+        }
+    }
+    Ok(())
+}
+
+fn assert_patch_catalog(
+    planned: &grapt_runtime::PlannedAttempt,
+    previous: &mut Option<Vec<grapt_provider::ToolDefinition>>,
+) -> Result<(), String> {
+    let tools = planned.request.tools();
+    assert_eq!(
+        tools
+            .iter()
+            .find(|tool| tool.name == "exec_command")
+            .and_then(|tool| tool.description.as_deref()),
+        Some("Available shells: fixture-shell-list.")
+    );
+    let (offered, withheld) = match planned.request.family() {
+        ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex => ("apply_patch", "patch"),
+        _ => ("patch", "apply_patch"),
+    };
+    assert_eq!(tools.iter().filter(|tool| tool.name == offered).count(), 1);
+    assert!(!tools.iter().any(|tool| tool.name == withheld));
+    for (name, visible) in [(offered, true), (withheld, false)] {
+        assert!(crate::dogfood::tools::definitions()
+            .iter()
+            .any(|tool| tool.name == name));
+        let name = ToolName::new(name.to_owned()).ok_or("patch tool")?;
+        assert_eq!(planned.authority.tool_is_visible(&name), visible);
+    }
+    if let Some(previous) = previous.as_ref() {
+        assert_eq!(tools, previous);
+    }
+    *previous = Some(tools.to_vec());
     Ok(())
 }
 
