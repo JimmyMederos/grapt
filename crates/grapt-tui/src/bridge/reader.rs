@@ -85,7 +85,8 @@ pub(super) struct Reader {
     pub(super) custody: SharedCustody,
     pub(super) suppress: Suppress,
     pub(super) retry: Receiver<()>,
-    pub(super) gap: SyncSender<()>,
+    /// The stream being read lost live events. Each attachment has its own.
+    pub(super) lost: Arc<AtomicBool>,
     pub(super) authority: Arc<AtomicBool>,
     pub(super) sessions: Arc<AtomicBool>,
     /// Frames queued in the handoff, shared with the backend.
@@ -125,6 +126,7 @@ fn deliver_replacement(reader: &mut Reader) -> Replacement {
             cancel,
         })) => {
             reader.valid = Arc::new(AtomicBool::new(true));
+            reader.lost = Arc::new(AtomicBool::new(false));
             reader.suppress = resume::record(
                 &reader.custody,
                 &reader.valid,
@@ -138,6 +140,7 @@ fn deliver_replacement(reader: &mut Reader) -> Replacement {
                     rpc,
                     cancel,
                     valid: reader.valid.clone(),
+                    lost: reader.lost.clone(),
                 })),
                 Replacement::Read,
             )
@@ -194,12 +197,11 @@ pub(super) fn read_events(mut reader: Reader) {
             // attachment stays valid so input and stop keep working
             // while the view resynchronises.
             if frame == FramePoll::Gap {
-                // Counted as queued, so an answer that arrives after it waits
-                // until the client has seen the loss.
-                reader.queued.fetch_add(1, Ordering::AcqRel);
-                if reader.gap.send(()).is_err() {
-                    return;
-                }
+                // Raised on this stream's own flag, never queued: a backend
+                // busy replacing the stream cannot hold the reader here, and
+                // an answer that arrives after it waits until the client has
+                // seen the loss.
+                reader.lost.store(true, Ordering::Release);
                 let _ = reader.wake.try_send(());
                 break;
             }

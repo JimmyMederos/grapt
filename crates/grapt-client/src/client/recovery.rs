@@ -97,13 +97,7 @@ impl<C: Connection> Client<C> {
         if self.recovery.too_old.is_some() {
             return self.operator_request_pending().then_some(poll);
         }
-        let subscription = (!self.connection.subscribed()).then(|| {
-            if self.recovery.subscription_pending {
-                poll
-            } else {
-                self.recovery.subscription_due.saturating_sub(now)
-            }
-        });
+        let subscription = self.subscription_wait(now);
         let history =
             if self.preset_pending() {
                 Some(poll)
@@ -157,35 +151,68 @@ impl<C: Connection> Client<C> {
         }
     }
 
-    pub(super) fn recover(&mut self, now: Duration) -> Result<bool, ClientError> {
-        let mut changed = false;
-        if !self.connection.subscribed() {
-            let result = if self.recovery.subscription_pending {
-                Some(self.connection.poll_reconnect())
-            } else if now >= self.recovery.subscription_due {
-                // Each subscribe offers the frontier only while a resume is pending.
-                self.offer_resume();
-                Some(self.connection.begin_reconnect())
-            } else {
-                None
-            };
-            if let Some(result) = result {
-                match result {
-                    Ok(None) => self.recovery.subscription_pending = true,
-                    Ok(Some(true)) => {
-                        self.recovery.subscription_pending = false;
-                        self.recovery.subscription_delay = RETRY_MIN;
-                        changed = true;
-                    }
-                    Ok(Some(false)) => self.defer_subscription(now),
-                    Err(error) if error.is_transient() => self.defer_subscription(now),
-                    Err(TransportError::ServerTooOld { missing }) => {
-                        return Err(self.settle_refused(missing));
-                    }
-                    Err(error) => return Err(error.into()),
-                }
-            }
+    /// Keep the event stream recovering when nothing pumps this client yet:
+    /// a startup still attaching its Session needs a live stream before its
+    /// reads can pass. True when a replacement installed.
+    pub fn reconnect_stream(&mut self) -> Result<bool, ClientError> {
+        self.refused()?;
+        self.reconnect(self.recovery.started.elapsed())
+    }
+
+    /// How long until [`Self::reconnect_stream`] has more to do: `None`
+    /// while subscribed, or once the service was refused as too old.
+    pub fn reconnect_wait(&self) -> Option<Duration> {
+        if self.recovery.too_old.is_some() {
+            return None;
         }
+        self.subscription_wait(self.recovery.started.elapsed())
+    }
+
+    fn subscription_wait(&self, now: Duration) -> Option<Duration> {
+        (!self.connection.subscribed()).then(|| {
+            if self.recovery.subscription_pending {
+                Duration::from_millis(10)
+            } else {
+                self.recovery.subscription_due.saturating_sub(now)
+            }
+        })
+    }
+
+    /// The subscription half of recovery: start, advance or back off one
+    /// reconnect. True when a replacement installed.
+    fn reconnect(&mut self, now: Duration) -> Result<bool, ClientError> {
+        if self.connection.subscribed() {
+            return Ok(false);
+        }
+        let result = if self.recovery.subscription_pending {
+            self.connection.poll_reconnect()
+        } else if now >= self.recovery.subscription_due {
+            self.stream_replaced();
+            // Each subscribe offers the frontier only while a resume is pending.
+            self.offer_resume();
+            self.connection.begin_reconnect()
+        } else {
+            return Ok(false);
+        };
+        match result {
+            Ok(None) => self.recovery.subscription_pending = true,
+            Ok(Some(true)) => {
+                self.recovery.subscription_pending = false;
+                self.recovery.subscription_delay = RETRY_MIN;
+                return Ok(true);
+            }
+            Ok(Some(false)) => self.defer_subscription(now),
+            Err(error) if error.is_transient() => self.defer_subscription(now),
+            Err(TransportError::ServerTooOld { missing }) => {
+                return Err(self.settle_refused(missing));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        Ok(false)
+    }
+
+    pub(super) fn recover(&mut self, now: Duration) -> Result<bool, ClientError> {
+        let mut changed = self.reconnect(now)?;
         if self.preset_pending() {
             return Ok(changed);
         }

@@ -7,11 +7,23 @@ use crate::launch::Readiness;
 /// A paused startup's retry was asked and waits for, or runs on, the lane.
 pub(super) const RETRYING: &str = "Retrying startup reads; draft editable";
 
+/// Where the launch's startup attachment stands on the command lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Attaching {
+    /// None runs.
+    No,
+    /// One runs.
+    Yes,
+    /// One runs, and the event stream came back meanwhile. The attachment
+    /// may have been refused before it did, so a refusal is retried once.
+    StreamReturned,
+}
+
 impl Driver<'_> {
     /// Ask for a startup attachment. One already running or waiting covers
     /// it: false then, and nothing more is started.
     pub(super) fn want_startup(&mut self, plan: setup::Plan) -> bool {
-        if self.startup_attaching || self.startup_wanted.is_some() {
+        if self.attaching != Attaching::No || self.startup_wanted.is_some() {
             return false;
         }
         self.startup_wanted = Some(plan);
@@ -24,7 +36,7 @@ impl Driver<'_> {
     pub(super) fn retry_startup(&mut self) -> bool {
         // Nothing restarts under a running attachment, not even the
         // directory offer it resolved.
-        if self.startup_attaching || self.startup_wanted.is_some() {
+        if self.attaching != Attaching::No || self.startup_wanted.is_some() {
             return false;
         }
         let plan = setup::plan(
@@ -47,7 +59,7 @@ impl Driver<'_> {
     /// a quit is asked or waits.
     pub(super) fn start_wanted(&mut self) {
         if self.lane.busy()
-            || self.startup_attaching
+            || self.attaching != Attaching::No
             || !self.closing.is_empty()
             || self.updates.quit_waiting()
         {
@@ -56,21 +68,53 @@ impl Driver<'_> {
         let Some(plan) = self.startup_wanted.take() else {
             return;
         };
-        self.startup_attaching = true;
+        self.attaching = Attaching::Yes;
         self.lane.attach((&mut self.client, &mut self.reads), plan);
         self.settle_submissions();
+    }
+
+    /// Nothing pumps the client before startup attaches, so its event stream
+    /// recovers here: every startup read needs a live attachment, and a
+    /// paused startup retries as soon as one installs.
+    pub(super) fn reconnect_unattached(&mut self) {
+        match self.client.reconnect_stream() {
+            Ok(true) => {
+                self.publish = true;
+                if self.attaching == Attaching::Yes {
+                    self.attaching = Attaching::StreamReturned;
+                } else if self.attaching == Attaching::No && self.startup == Readiness::Paused {
+                    self.retry_startup();
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                // A refusal repeats on every pass; it is shown once.
+                let status = format!("Service event stream unavailable: {error}");
+                if self.status != status {
+                    self.status = status;
+                    self.publish = true;
+                }
+            }
+        }
     }
 
     /// Settle a startup attachment into the launch's readiness and status.
     /// A pause the service was only slow to cause is retried automatically.
     pub(super) fn startup_settled(&mut self, attached: setup::Attached) {
-        self.startup_attaching = false;
+        let returned = self.attaching == Attaching::StreamReturned;
+        self.attaching = Attaching::No;
         self.startup_answered = self.updates.minted();
-        self.startup_retry = attached
-            .as_ref()
-            .err()
-            .filter(|error| self.client.peer_mut().read_health.transient(error))
-            .map(|_| tokio::time::Instant::now() + setup::RETRY_DELAY);
+        self.startup_retry = attached.as_ref().err().and_then(|error| {
+            if returned {
+                Some(tokio::time::Instant::now())
+            } else {
+                self.client
+                    .peer_mut()
+                    .read_health
+                    .transient(error)
+                    .then(|| tokio::time::Instant::now() + setup::RETRY_DELAY)
+            }
+        });
         (self.startup, self.status) = match attached {
             Ok(Readiness::Manual) if self.config.prompt.is_some() => (
                 Readiness::Manual,
