@@ -446,7 +446,6 @@ fn assert_revoked_sandbox_grant_denies_write(
     assert_eq!(output["cleanup"], "complete", "{output}");
     assert_eq!(output["enforcement"]["backend"], "bwrap", "{output}");
     assert_eq!(fs::read_to_string(&sibling)?, "sibling-original");
-    drop(bodies);
     Ok(())
 }
 
