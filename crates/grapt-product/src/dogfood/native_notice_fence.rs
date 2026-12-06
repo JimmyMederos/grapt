@@ -70,17 +70,14 @@ impl ExternalNoticeFence {
         if held || target != self.target || binding != self.binding {
             return Err(E::Binding);
         }
-        let pending = inbox
-            .pending_inputs(&self.session)
-            .map_err(|_| E::Binding)?;
-        let input = pending
-            .iter()
-            .find(|input| input.input == self.input)
-            .ok_or(E::Binding)?;
+        let input =
+            Inbox::pending_input_within(inbox.store().connection(), &self.session, &self.input)
+                .map_err(|_| E::Binding)?
+                .ok_or(E::Binding)?;
         if !Inbox::native_mail_input_eligible_within(
             inbox.store().connection(),
             &self.session,
-            input,
+            &input,
         )
         .map_err(|_| E::Binding)?
         {
@@ -188,7 +185,7 @@ impl<'request> PreparedNotice<'request> {
                     .ok_or_else(|| {
                         refusal("Session requires an authenticated capability rebind")
                     })?;
-                inbox
+                let grapt_inbox::admission::ExternalNoticeAdmission { sequence, pending } = inbox
                     .admit_external_notice(
                         &target,
                         &binding,
@@ -205,15 +202,6 @@ impl<'request> PreparedNotice<'request> {
                         },
                     )
                     .map_err(refusal)?;
-                let sequence = inbox
-                    .admission_coordinates_in(&session, &input)
-                    .map_err(refusal)?
-                    .seq;
-                let pending = inbox
-                    .pending_inputs(&session)
-                    .map_err(refusal)?
-                    .iter()
-                    .any(|row| row.input == input);
                 let capability = Arc::clone(capability);
                 drop(held);
                 // The admission is durable. A projection failure invalidates

@@ -2,7 +2,7 @@
 use super::*;
 
 // Keep the same semantic assertions over the actual Responses and Anthropic
-// wire bodies, including the contextual User boundary on Anthropic routes.
+// wire bodies, including the contextual User boundary on current-prefix routes.
 fn fork_request_items(request: &serde_json::Value) -> Vec<serde_json::Value> {
     if let Some(items) = request["input"].as_array() {
         return items.clone();
@@ -517,10 +517,15 @@ fn assert_child_projection(
             .any(|item| item["role"] == "user" && item["content"] == SECOND_PARENT),
         "the unfinished parent spawn is still presented as a live User instruction: {text}"
     );
+    let role = if matches!(model, None | Some("claude-haiku-5-5")) {
+        "system"
+    } else {
+        "user"
+    };
     let boundary = items
         .iter()
         .position(|item| {
-            item["role"] == if model.is_some() { "user" } else { "system" }
+            item["role"] == role
                 && item["content"].as_str().is_some_and(|text| {
                     text.contains("newly spawned subagent")
                         && text.contains("historical parent message")

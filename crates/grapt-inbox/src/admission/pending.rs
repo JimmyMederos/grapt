@@ -59,7 +59,24 @@ impl Inbox {
         conn: &rusqlite::Connection,
         session: &SessionId,
     ) -> Result<Vec<PendingInput>, InboxError> {
-        Self::pending_inputs_bounded_within(conn, session, 262144, 1048576, 4 * 1024 * 1024)
+        Self::pending_inputs_bounded_within(conn, session, None, 262144, 1048576, 4 * 1024 * 1024)
+    }
+
+    /// Corroborate one pending input without reading the rest of the queue.
+    pub fn pending_input_within(
+        conn: &rusqlite::Connection,
+        session: &SessionId,
+        input: &MessageId,
+    ) -> Result<Option<PendingInput>, InboxError> {
+        Ok(Self::pending_inputs_bounded_within(
+            conn,
+            session,
+            Some(input),
+            MAX_PROMOTION_TEXT_BYTES,
+            MAX_PROMOTION_EVENT_BYTES,
+            MAX_PROMOTION_BYTES,
+        )?
+        .pop())
     }
 
     /// Promotion uses admission-sized reads, not the public listing's display
@@ -72,6 +89,7 @@ impl Inbox {
         Self::pending_inputs_bounded_within(
             conn,
             session,
+            None,
             MAX_PROMOTION_TEXT_BYTES,
             MAX_PROMOTION_EVENT_BYTES,
             MAX_PROMOTION_BYTES,
@@ -81,6 +99,7 @@ impl Inbox {
     fn pending_inputs_bounded_within(
         conn: &rusqlite::Connection,
         session: &SessionId,
+        input: Option<&MessageId>,
         max_text_bytes: i64,
         max_event_bytes: i64,
         max_response_bytes: usize,
@@ -94,6 +113,7 @@ impl Inbox {
                     CASE WHEN description IS NULL OR length(CAST(description AS BLOB)) <= 4096 THEN description END,
                     CASE WHEN metadata_json IS NULL OR length(CAST(metadata_json AS BLOB)) <= 65536 THEN metadata_json END
              FROM session_pending WHERE session_id = ?1 AND input_type != 'compaction'
+                AND (?5 IS NULL OR id = ?5)
              ORDER BY admitted_seq, id LIMIT ?3",
         )?;
         let mut rows = query.query(rusqlite::params![
@@ -101,6 +121,7 @@ impl Inbox {
             max_text_bytes,
             MAX_PENDING_ROWS + 1,
             MAX_PENDING_ID_BYTES,
+            input.map(MessageId::as_str),
         ])?;
         let mut result = Vec::new();
         let mut bytes = 0usize;

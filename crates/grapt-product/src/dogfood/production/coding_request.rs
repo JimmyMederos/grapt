@@ -110,7 +110,7 @@ impl ProductPlan {
         let instruction_prefix_len = input.len();
         let native_epoch_candidate = epochs && self.family.is_anthropic();
         self.admit_structurally()?;
-        let (history, context, protected_from) = self.planned_history(
+        let (mut history, context, protected_from) = self.planned_history(
             step,
             target,
             instructions.as_ref(),
@@ -121,16 +121,29 @@ impl ProductPlan {
             // Legacy replay uses the current instruction prefix.
             input.splice(
                 ..instruction_prefix_len,
-                self.instruction_prefix(instructions.as_ref(), false),
+                legacy_prefix(instructions.as_ref()),
             );
         }
+        // Current-prefix Messages requires the leading history instructions
+        // before the continuity User item. Native updates keep their positions.
+        let leading_system = if self.continuity_resume.is_some()
+            && self.family.is_anthropic()
+            && !grapt_provider::supports_anthropic_system_updates(target.model_ref())
+        {
+            super::context_hook::system_prefix_len(&history)
+        } else {
+            0
+        };
+        input.extend(history.drain(..leading_system));
         self.continuity_input(&mut input)?;
         let mut boundary = RequestBoundary {
             history_start: input.len(),
-            protected_from: input.len() + protected_from,
+            protected_from: input.len() + protected_from.saturating_sub(leading_system),
         };
         input.extend(history);
-        input.extend(instructions.iter().flat_map(|value| value.notices.clone()));
+        if epochs {
+            input.extend(instructions.iter().flat_map(|value| value.notices.clone()));
+        }
         if self.output_continuation.cued() {
             output_continuation::append(&mut input);
         }
@@ -339,14 +352,23 @@ impl ProductPlan {
         }
     }
 
-    /// The stable instruction prefix for the selected replay mode.
+    /// The instruction prefix: epoch-scoped when epochs carry the updates,
+    /// otherwise the current prefix followed by its notices.
     fn instruction_prefix(
         &self,
         instructions: Option<&crate::dogfood::instructions::PreparedInstructions>,
         epochs: bool,
     ) -> Vec<grapt_provider::CodexInputItem> {
         instructions
-            .map(|instructions| instructions.prefix(epochs, !self.family.is_anthropic()))
+            .map(|instructions| {
+                if epochs {
+                    instructions.prefix(true, !self.family.is_anthropic())
+                } else {
+                    let mut current = instructions.prefix(false, !self.family.is_anthropic());
+                    current.extend(instructions.notices.clone());
+                    current
+                }
+            })
             .unwrap_or_default()
     }
 
@@ -498,6 +520,22 @@ fn requires_legacy_prefix(item: &grapt_provider::CodexInputItem) -> bool {
     matches!(item,
         grapt_provider::CodexInputItem::ProviderReplay(replay)
             if replay.requires_legacy_anthropic_prefix())
+}
+
+/// The current instruction prefix and its notices, which legacy replay
+/// signatures were produced against.
+fn legacy_prefix(
+    instructions: Option<&crate::dogfood::instructions::PreparedInstructions>,
+) -> Vec<grapt_provider::CodexInputItem> {
+    let mut current = instructions
+        .map(|value| value.prefix(false, false))
+        .unwrap_or_default();
+    current.extend(
+        instructions
+            .into_iter()
+            .flat_map(|value| value.notices.clone()),
+    );
+    current
 }
 
 /// What a structural window probe observed, in its own unit.

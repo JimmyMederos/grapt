@@ -161,13 +161,14 @@ fn gemini_replays_renamed_signed_calls_and_switches_with_portable_ids(
                     "thoughtSignature":"fixture-synthetic-signature"}),
         ]),
         gemini_frame(vec![value!({"text":"second complete"})]),
+        gemini_frame(vec![value!({"text":"history restored"})]),
         Script::CompatibleSuccess,
     ]);
     let mut product = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut product);
+    let mut address = await_ready(&root, &mut product);
     let session = create(address);
     bypass(address, &session);
-    let select = |provider: &str, model: &str| {
+    let select = |address, provider: &str, model: &str| {
         let (status, body) = request(
             address,
             "POST",
@@ -177,10 +178,16 @@ fn gemini_replays_renamed_signed_calls_and_switches_with_portable_ids(
         assert_eq!(status, 204, "{}", String::from_utf8_lossy(&body));
     };
     let prompt_path = format!("/api/session/{session}/prompt");
-    select("google", "gemini-3-fixture");
-    for index in 0..3 {
+    select(address, "google", "gemini-3-fixture");
+    for index in 0..4 {
         if index == 2 {
-            select("openrouter", "model-compatible");
+            product.stop_after_witness(&root);
+            drop(product);
+            seed_stale_gemini_replay(&root, &session)?;
+            product = spawn(&root, provider.address);
+            address = await_ready(&root, &mut product);
+        } else if index == 3 {
+            select(address, "openrouter", "model-compatible");
         }
         let id = format!("msg_gemini_identity_{index}");
         let prompt = value!({"id":id,"text":format!("Continue task {index}")});
@@ -189,12 +196,76 @@ fn gemini_replays_renamed_signed_calls_and_switches_with_portable_ids(
         permission_residuals::wait_session_idle(address, &session);
     }
     let bodies = locked(&provider.bodies);
-    assert_gemini_replay(
-        &serde_json::from_str(&bodies[3])?,
-        &serde_json::from_str(&bodies[4])?,
-    )?;
+    let switched = serde_json::from_str(&bodies[5])?;
+    for body in &bodies[3..5] {
+        assert_gemini_replay(&serde_json::from_str(body)?, &switched)?;
+    }
     drop(bodies);
     product.stop_after_witness(&root);
+    Ok(())
+}
+
+// The previous writer renamed the typed Tool item and retained the original
+// ID in its adjacent signed Gemini artifact. Restore those durable bytes.
+fn seed_stale_gemini_replay(root: &Path, session: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_artifact::{ArtifactKind, CaptureBound, Sensitivity};
+    use grapt_event::session_message::{decode_appended, encode_appended, ContentAppendedFact};
+
+    let db = rusqlite::Connection::open(root.join("database.sqlite3"))?;
+    let (seq, data): (i64, String) = db.query_row(
+        "SELECT state.seq, state.data FROM event AS state
+         JOIN event AS tool ON state.seq = tool.seq + 1
+         WHERE state.aggregate_id = ?1 AND tool.aggregate_id = state.aggregate_id
+           AND state.type = 'session.content.appended.1' AND tool.type = state.type
+           AND json_extract(state.data, '$.item.kind') = 'opaque'
+           AND json_extract(tool.data, '$.item.call') GLOB 'call_shared_*'",
+        [session],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let content = decode_appended(&serde_json::from_str(&data)?)?;
+    let artifacts = FilesystemArtifactStore::open(
+        root.join("dogfood-artifacts"),
+        b"secode-live-headless1-artifacts-v1".to_vec(),
+        Box::new(SystemClock),
+    )?;
+    let payload = content.item().payload();
+    let page = artifacts.fetch(
+        payload,
+        0,
+        ReadBudget::new(payload.length()).ok_or("replay length")?,
+    )?;
+    let mut state: Value = serde_json::from_slice(page.bytes())?;
+    assert_eq!(
+        state["item"]["thoughtSignature"],
+        "fixture-second-signature"
+    );
+    assert_ne!(state["item"]["functionCall"]["id"], "call_shared");
+    state["item"]["functionCall"]["id"] = value!("call_shared");
+    let bytes = serde_json::to_vec(&state)?;
+    let bound = CaptureBound::new(4096, 4096).ok_or("capture bound")?;
+    let captured = artifacts.capture(
+        bytes.as_slice(),
+        bound,
+        ArtifactKind::CapturedOutput,
+        Sensitivity::SecretBearing,
+    )?;
+    let item = grapt_types::NormalizedContentItem::new(
+        content.item().ordinal(),
+        grapt_types::ContentKind::Opaque,
+        captured.reference().clone(),
+    );
+    let stale = encode_appended(&ContentAppendedFact::new(
+        content.message().clone(),
+        item,
+        captured.disposition(),
+    )?);
+    assert_eq!(
+        db.execute(
+            "UPDATE event SET data = ?1 WHERE seq = ?2",
+            rusqlite::params![stale.to_string(), seq]
+        )?,
+        1
+    );
     Ok(())
 }
 

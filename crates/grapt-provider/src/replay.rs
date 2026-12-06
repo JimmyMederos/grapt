@@ -250,6 +250,20 @@ impl ProviderReplay {
             _ => None,
         }
     }
+    /// Recover the durable ID of an older Gemini call from its captured Tool item.
+    pub fn reconcile_gemini_call(
+        &mut self,
+        captured: Option<&ToolCallId>,
+    ) -> Result<(), &'static str> {
+        if let ReplayPayload::GeminiPart(part) = &mut self.payload {
+            if let Some(id) = part.pointer_mut("/functionCall/id") {
+                let call = captured.ok_or("Gemini call replay has no adjacent captured call")?;
+                *id = call.as_str().into();
+            }
+        }
+        Ok(())
+    }
+
     pub fn gemini_rendered_text(&self) -> Option<&str> {
         self.gemini_part()
             .filter(|part| part["thought"] != true)?

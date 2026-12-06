@@ -58,6 +58,7 @@ pub use compaction::{
     CompactionAdmission, CompactionAdmitRequest, CompactionFailRequest, CompactionFailure,
     PendingCompaction,
 };
+pub use external_notice::ExternalNoticeAdmission;
 pub use native_mail_state::NativeMailResume;
 pub use pending::PendingInput;
 pub use seat_mail::{SeatMailWake, SEAT_MAIL_WAKE};

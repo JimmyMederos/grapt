@@ -1,6 +1,7 @@
 //! Assistant text and provider replay items of the folded history.
 use super::*;
 use grapt_session::{AssistantMessage, CapturedContentItem};
+use std::collections::HashMap;
 
 /// What bounds the assistant items one request replays.
 pub(super) struct AssistantScope {
@@ -16,7 +17,7 @@ pub(super) struct AssistantScope {
 /// Provider replay admission across every message of one request.
 struct ReplayAdmission<'a> {
     scope: &'a AssistantScope,
-    calls: &'a [StoredCall],
+    calls: HashMap<u64, &'a StoredCall>,
     reasoning_bytes: usize,
     native_search_calls: HashSet<ToolCallId>,
 }
@@ -33,7 +34,7 @@ impl DurableContinuation {
     ) -> Result<HashSet<ToolCallId>, ContextError> {
         let mut replays = ReplayAdmission {
             scope,
-            calls,
+            calls: calls.iter().map(|call| (call.seq, call)).collect(),
             reasoning_bytes: 0,
             native_search_calls: HashSet::new(),
         };
@@ -99,12 +100,20 @@ impl DurableContinuation {
             "assistant context",
         )?;
         if matches!(held.item.kind(), grapt_types::ContentKind::Opaque) {
-            if let Some(replay) = replays.admit(message, position.seq, &text)? {
+            if let Some(mut replay) = replays.admit(message, position.seq, &text)? {
+                let captured_call = index
+                    .checked_sub(1)
+                    .and_then(|previous| items.get(previous))
+                    .filter(|item| adjacent(item, held))
+                    .and_then(|item| item.committed.as_ref())
+                    .and_then(|position| replays.calls.get(&position.seq))
+                    .filter(|call| call.message == message.message);
+                replay.reconcile_gemini_call(captured_call.map(|call| &call.call))?;
                 conversation.push(position.seq, CodexInputItem::ProviderReplay(replay))?;
             }
             return Ok(());
         }
-        if self.native_text_replaces(message, items, index, position.seq, &text)? {
+        if self.native_text_replaces(message, items, index, &text)? {
             return Ok(());
         }
         conversation.push(
@@ -125,17 +134,11 @@ impl DurableContinuation {
         message: &AssistantMessage,
         items: &[CapturedContentItem],
         index: usize,
-        seq: u64,
         text: &CodexToolText,
     ) -> Result<bool, ContextError> {
         let held = &items[index];
         let Some(next) = items.get(index + 1).filter(|next| {
-            matches!(next.item.kind(), grapt_types::ContentKind::Opaque)
-                && held.item.ordinal().next() == Some(next.item.ordinal())
-                && next
-                    .committed
-                    .as_ref()
-                    .is_some_and(|next| seq.checked_add(1) == Some(next.seq))
+            matches!(next.item.kind(), grapt_types::ContentKind::Opaque) && adjacent(held, next)
         }) else {
             return Ok(false);
         };
@@ -159,6 +162,15 @@ impl DurableContinuation {
         Ok(replay.anthropic_rendered_text() == Some(text.as_str())
             || replay.gemini_rendered_text() == Some(text.as_str()))
     }
+}
+
+fn adjacent(first: &CapturedContentItem, second: &CapturedContentItem) -> bool {
+    first.item.ordinal().next() == Some(second.item.ordinal())
+        && first
+            .committed
+            .as_ref()
+            .zip(second.committed.as_ref())
+            .is_some_and(|(first, second)| first.seq.checked_add(1) == Some(second.seq))
 }
 
 impl ReplayAdmission<'_> {
@@ -194,7 +206,7 @@ impl ReplayAdmission<'_> {
             return Ok(None);
         }
         if let Some(call) = replay.native_search_call() {
-            if !self.calls.iter().any(|held| {
+            if !self.calls.values().any(|held| {
                 held.call == *call
                     && held.execution == grapt_types::ToolExecution::ProviderHosted
                     && held

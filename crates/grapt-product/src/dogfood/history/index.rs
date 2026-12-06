@@ -330,7 +330,7 @@ impl History<'_, '_> {
             (rows, omissions)
         };
         let (rows, omissions) = selected;
-        let coordinates = self.input_coordinates(&rows)?;
+        let coordinates = self.input_coordinates(session, &rows)?;
         let rows = rows
             .into_iter()
             .map(|row| {
@@ -357,7 +357,7 @@ impl History<'_, '_> {
             )?
         };
         row.map(|row| {
-            let coordinates = self.input_coordinates(std::slice::from_ref(&row))?;
+            let coordinates = self.input_coordinates(session, std::slice::from_ref(&row))?;
             self.public_row(session, row, &coordinates)
         })
         .transpose()
@@ -365,6 +365,7 @@ impl History<'_, '_> {
 
     fn input_coordinates(
         &self,
+        session: &SessionId,
         rows: &[PublicRow],
     ) -> Result<BTreeMap<MessageId, grapt_inbox::AdmissionCoordinates>, String> {
         let inputs = rows
@@ -379,7 +380,7 @@ impl History<'_, '_> {
         let coordinates = self
             .application
             .inbox()
-            .admission_coordinate_page(&inputs)
+            .admission_coordinate_page(session, &inputs)
             .map_err(|error| error.to_string())?;
         Ok(inputs.into_iter().zip(coordinates).collect())
     }

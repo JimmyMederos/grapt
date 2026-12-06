@@ -155,6 +155,9 @@ pub enum CoordinatorError {
         "provider slot admission for {session} is temporarily saturated; retry or resume the child"
     )]
     ProviderCapacity { session: SessionId },
+    /// The local reader could not prepare this request within its retry bound.
+    #[error("local context preparation for {session} is temporarily at capacity; send a follow-up to retry")]
+    ContextCapacity { session: SessionId },
     /// The provider requires account action before more work can be admitted.
     #[error("the provider usage limit was reached for {session}")]
     ProviderLimit {

@@ -146,10 +146,10 @@ impl DurableContinuation {
         // Place the role boundary beside the child's first task, after
         // inherited history. Its immutable execution position keeps the
         // child's own signed replay prefix stable on later requests.
-        let role = if lock(&self.redeemer)
-            .as_ref()
-            .is_some_and(|target| target.family().is_anthropic())
-        {
+        let role = if lock(&self.redeemer).as_ref().is_some_and(|target| {
+            target.family().is_anthropic()
+                && !grapt_provider::supports_anthropic_system_updates(target.model())
+        }) {
             MessageRole::User
         } else {
             MessageRole::System
