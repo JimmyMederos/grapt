@@ -285,6 +285,9 @@ fn is_durable_kind(kind: &str) -> Result<bool, AdvisoryError> {
         | "session.text.delta"
         | "session.usage.updated"
         | "session.tool.progress"
+        // The ephemeral quiescence notice; a retry status witnesses that the
+        // service discarded an attempt.
+        | "session.status"
         | "websearch.updated" => false,
         "permission.asked"
         | "permission.replied"

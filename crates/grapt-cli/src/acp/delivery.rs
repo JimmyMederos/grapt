@@ -18,6 +18,7 @@ struct Prefix {
 #[derive(Debug, Default)]
 pub(crate) struct Delivery {
     gap: bool,
+    retried: bool,
     text: BTreeMap<TextKey, Prefix>,
     calls: BTreeSet<String>,
     terminals: BTreeSet<String>,
@@ -30,6 +31,14 @@ impl Delivery {
     }
     pub(crate) fn had_gap(&self) -> bool {
         self.gap
+    }
+    /// The service reported a provider retry during this prompt: a block it
+    /// rewrote may disagree with text delivered from the discarded attempt.
+    pub(crate) fn witness_retry(&mut self) {
+        self.retried = true;
+    }
+    pub(crate) fn retry_witnessed(&self) -> bool {
+        self.retried
     }
 
     pub(super) fn prefix(&self, key: &TextKey, full: &str) -> Result<usize, RpcFault> {

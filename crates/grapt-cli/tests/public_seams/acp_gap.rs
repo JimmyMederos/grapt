@@ -52,6 +52,13 @@ async fn binary_acp_retried_text_block_restarts_its_delivered_prefix() -> TestRe
     recover(GapScenario::Retried).await
 }
 
+/// The retry restarted its block while the stream was rebinding: the reported
+/// retry, not a live restart, admits the rewritten history.
+#[tokio::test]
+async fn binary_acp_retry_reported_during_a_rebind_restarts_its_block() -> TestResult {
+    recover(GapScenario::RetriedDuringRebind).await
+}
+
 #[tokio::test]
 async fn binary_acp_pending_overflow_recovers_before_the_stream_reaches_eof() -> TestResult {
     recover(GapScenario::Overflow).await
@@ -147,7 +154,10 @@ async fn recover(scenario: GapScenario) -> TestResult {
         return Ok(());
     }
     assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
-    if scenario == GapScenario::Retried {
+    if matches!(
+        scenario,
+        GapScenario::Retried | GapScenario::RetriedDuringRebind
+    ) {
         assert_restart_notice(&updates);
         return Ok(());
     }
@@ -258,6 +268,7 @@ enum GapScenario {
     CompletedFile,
     InvalidPermission,
     Retried,
+    RetriedDuringRebind,
 }
 
 fn gap_script(
@@ -268,7 +279,8 @@ fn gap_script(
     flood_ready: &std::sync::Arc<tokio::sync::Notify>,
 ) -> TestResult<Vec<Script>> {
     let double = scenario == GapScenario::DoubleDrop;
-    let corrupt = scenario == GapScenario::CorruptHistory;
+    let rebind_retry = scenario == GapScenario::RetriedDuringRebind;
+    let corrupt = scenario == GapScenario::CorruptHistory || rebind_retry;
     let overflow = scenario == GapScenario::Overflow;
     let completed_file = scenario == GapScenario::CompletedFile;
     let query = format!("?location%5Bdirectory%5D={}", encode_query_component(cwd));
@@ -276,7 +288,10 @@ fn gap_script(
         "environment":"test","service_instance":"instance-live"});
     let session = json!({"data":{"id":"ses_1","title":"ACP","location":{"directory":cwd},
         "agent":"build","model":{"providerID":"vendor","id":"model","variant":"high"}}});
-    let (first, second) = gap_streams(double, completed_file, scenario == GapScenario::Retried);
+    let (first, mut second) = gap_streams(double, completed_file, scenario == GapScenario::Retried);
+    if rebind_retry {
+        second = rebind_retry_stream();
+    }
     let history = gap_history(corrupt, completed_file);
     let first_stream = if overflow {
         let (connected_chunk, prefix) = first
@@ -331,7 +346,7 @@ fn gap_script(
         "GET",
         "/api/session/active",
         200,
-        if double {
+        if double || rebind_retry {
             r#"{"data":{"ses_1":{"type":"running"}}}"#
         } else {
             r#"{"data":{}}"#
@@ -353,7 +368,34 @@ fn gap_script(
         200,
         &history.to_string(),
     ));
+    if rebind_retry {
+        scripts.push(Script::json(
+            "GET",
+            "/api/session/ses_1/message/msg_1",
+            200,
+            r#"{"data":{"finish":"stop"}}"#,
+        ));
+    }
     Ok(scripts)
+}
+
+/// The stream after the rebind: the service's retry status, then the turn's
+/// terminal, and no restart of the block the client already holds.
+fn rebind_retry_stream() -> String {
+    sse(vec![
+        connected_event(),
+        live(
+            "session.status",
+            json!({"sessionID":"ses_1","status":{"type":"retry","attempt":1,
+                "message":"Provider connection interrupted; retrying automatically.","next":1}}),
+        ),
+        durable(
+            "session.execution.succeeded",
+            5,
+            1,
+            json!({"sessionID":"ses_1","executionID":"exe_1"}),
+        ),
+    ])
 }
 
 /// The service probes and catalogs an ACP session reads before it prompts.

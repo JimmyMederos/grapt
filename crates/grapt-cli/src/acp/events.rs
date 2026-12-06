@@ -31,6 +31,15 @@ pub(crate) const COMPACT_NOTICE: &str = "Compaction will run before your next me
 /// What a client sees where a retried attempt starts its text again.
 const RESTARTED_NOTICE: &str = "\n\n[The provider retried; the response restarts here.]\n\n";
 
+/// A `session.status` naming a provider attempt being retried. A wait for a
+/// provider slot or capacity reports attempt 0: no attempt was discarded.
+fn is_attempt_retry(data: &BTreeMap<String, Value>) -> bool {
+    data.get("status").is_some_and(|status| {
+        status.get("type").and_then(Value::as_str) == Some("retry")
+            && status.get("attempt").and_then(Value::as_u64) > Some(0)
+    })
+}
+
 /// `/compact`, optionally followed by instructions for this summary.
 fn is_compact(text: &str) -> bool {
     let text = text.trim();
@@ -304,6 +313,12 @@ impl AcpService {
                     self.cancel_form(state, event.data()).await;
                     continue;
                 }
+                "session.status" => {
+                    if is_attempt_retry(event.data()) {
+                        prompt.delivery.witness_retry();
+                    }
+                    continue;
+                }
                 "session.input.promoted"
                     if event.data().get("inputID").and_then(Value::as_str) == Some(input) =>
                 {
@@ -534,11 +549,21 @@ impl AcpService {
         if !delivery.restart_text(&key) {
             return Ok(());
         }
+        self.restarted(state, kind, &key.0).await
+    }
+
+    /// Tell the client that `message`'s `kind` text restarts here.
+    pub(super) async fn restarted(
+        &self,
+        state: &AttachedSession,
+        kind: &str,
+        message: &str,
+    ) -> Result<(), RpcFault> {
         self.update(
             state,
             json!({
                 "sessionUpdate": kind,
-                "messageId": key.0,
+                "messageId": message,
                 "content": {"type": "text", "text": RESTARTED_NOTICE},
             }),
         )
