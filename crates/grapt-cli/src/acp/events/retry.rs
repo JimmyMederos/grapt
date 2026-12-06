@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::PromptEvents;
+use crate::acp::delivery::Delivery;
 use crate::acp::session_state::AttachedSession;
 use crate::client::AdvisoryStream;
 
@@ -37,9 +38,15 @@ pub(super) fn is_attempt_retry(data: &BTreeMap<String, Value>) -> bool {
 }
 
 impl PromptEvents {
+    /// Whether the block `data` starts is one the client already holds text of.
+    fn holds(&self, data: &BTreeMap<String, Value>, kind: &'static str) -> bool {
+        Delivery::live_key(data, kind).is_ok_and(|key| self.delivery.holds_text(&key))
+    }
+
     /// Before settling from history, read the frames the new stream already
-    /// holds, without waiting for more: a retry it reported explains history
-    /// that rewrote a block the client received from the discarded attempt.
+    /// holds, without waiting for more. A retry it reported, or a block it
+    /// starts again that the client already holds, explains history that
+    /// rewrote that block after the discarded attempt.
     pub(super) async fn witness_queued(
         &mut self,
         state: &AttachedSession,
@@ -49,10 +56,16 @@ impl PromptEvents {
             let Ok(Ok(event)) = tokio::time::timeout(Duration::ZERO, events.next()).await else {
                 return;
             };
-            if event.session_id() == Some(&state.id)
-                && event.kind() == "session.status"
-                && is_attempt_retry(event.data())
-            {
+            if event.session_id() != Some(&state.id) {
+                continue;
+            }
+            let restarted = match event.kind() {
+                "session.status" => is_attempt_retry(event.data()),
+                "session.text.started" => self.holds(event.data(), "agent_message_chunk"),
+                "session.reasoning.started" => self.holds(event.data(), "agent_thought_chunk"),
+                _ => false,
+            };
+            if restarted {
                 self.delivery.witness_retry();
             }
         }

@@ -99,6 +99,11 @@ impl Delivery {
         self.text.remove(key).is_some_and(|sent| sent.bytes > 0)
     }
 
+    /// Whether the client already received text under `key`.
+    pub(crate) fn holds_text(&self, key: &TextKey) -> bool {
+        self.text.get(key).is_some_and(|sent| sent.bytes > 0)
+    }
+
     pub(crate) fn call_sent(&self, call: &str) -> bool {
         self.calls.contains(call)
     }
