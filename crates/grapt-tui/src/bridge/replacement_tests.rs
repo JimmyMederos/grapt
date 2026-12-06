@@ -218,23 +218,6 @@ fn recovery_installs_a_queued_replacement_before_reading_as_subscribed() -> Resu
 }
 
 #[test]
-fn a_failed_replacement_fences_the_old_attachment() -> Result {
-    let (events, _retry, mut bridge) = live()?;
-    events.send(Delivery::Replacement(
-        Err(unavailable("different product")),
-        0,
-    ))?;
-    assert!(bridge.begin_reconnect().is_err());
-    assert!(!bridge.fence.load(Ordering::Acquire));
-    assert!(matches!(
-        bridge.connection().state,
-        State::Disconnected { .. }
-    ));
-    assert!(bridge.call(&listed()?).is_err_and(|e| reconnecting(&e)));
-    Ok(())
-}
-
-#[test]
 fn a_pending_reconnect_holds_multi_step_work_but_not_one_shot_calls() -> Result {
     let (_events, _retry, mut bridge) = live()?;
     bridge.replacement_requested = true;

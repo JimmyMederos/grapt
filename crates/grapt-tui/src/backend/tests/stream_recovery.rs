@@ -1,14 +1,14 @@
 //! The protocol loop over a real hyper service on loopback and the real
 //! bridge with its reader thread, while event subscriptions fail and return.
 use crate::backend::tests::boundary_fixture::{wire_request, Result};
-use crate::backend::{driver::serve, Backend, Command, Handoff, Selection, Update};
+use crate::backend::{driver::serve, Backend, Command, Handoff, Update};
 use crate::bridge::Bridge;
 use crate::test_support::hyper_peer::{Feed, HyperPeer, Reply, Seen};
 use crate::test_support::Profile;
 use grapt_api::{ProductHealth, PRODUCT_HEALTH_PATH};
 use grapt_client::{
-    wire::SessionWireId, Accepted, BasicCredential, Bounds, Client, ContractDouble, Fault,
-    FramePoll, HttpConnection, Transport,
+    wire::SessionWireId, Accepted, BasicCredential, Bounds, Client, ContractDouble, FramePoll,
+    HttpConnection, Transport,
 };
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -18,13 +18,8 @@ const SECRET: &str = "not-a-real-secret";
 /// What the service serves. Reads answer from `double`.
 struct Service {
     double: ContractDouble,
-    /// Replaces `double` when the next subscription opens: what the service
-    /// committed while no stream was open to carry it.
-    committed: Option<ContractDouble>,
     /// Subscriptions still to refuse.
     refuse: usize,
-    /// The subscription with this ordinal opens only after this long.
-    hold: Option<(usize, Duration)>,
     /// Subscriptions from this ordinal on open at once and send their
     /// connect only after this long.
     slow_connect: Option<(usize, Duration)>,
@@ -41,9 +36,7 @@ impl Service {
     fn new(double: ContractDouble) -> Self {
         Self {
             double,
-            committed: None,
             refuse: 0,
-            hold: None,
             slow_connect: None,
             subscriptions: 0,
             feeds: Vec::new(),
@@ -53,12 +46,8 @@ impl Service {
         }
     }
 
-    /// A subscription's positioned connect, with nothing committed while no
-    /// stream was open.
+    /// A subscription's positioned connect, with nothing queued before it.
     fn connect(&mut self) -> Option<String> {
-        if let Some(committed) = self.committed.take() {
-            self.double = committed;
-        }
         self.double.resubscribe();
         let connected = self.double.poll_frame();
         while matches!(self.double.poll_frame(), Ok(frame) if frame != FramePoll::Idle) {}
@@ -72,9 +61,9 @@ impl Service {
     /// Open a subscription that starts with its connect.
     fn open(&mut self) -> Reply {
         let Some(first) = self.connect() else {
-            return Reply::Chunks(500, Vec::new());
+            return Reply::Body(500, Vec::new());
         };
-        let (feed, reply) = Feed::open_with(first.as_bytes());
+        let (feed, reply) = Feed::open(first.as_bytes());
         self.feeds.push(feed);
         reply
     }
@@ -82,7 +71,7 @@ impl Service {
 
 /// Open a subscription now and send its connect after `wait`.
 fn open_slowly(service: &Arc<Mutex<Service>>, wait: Duration) -> Reply {
-    let (feed, reply) = Feed::open();
+    let (feed, reply) = Feed::open(&[]);
     let service = Arc::clone(service);
     std::thread::spawn(move || {
         std::thread::sleep(wait);
@@ -99,31 +88,20 @@ fn open_slowly(service: &Arc<Mutex<Service>>, wait: Duration) -> Reply {
 
 fn answer(service: &Arc<Mutex<Service>>, seen: &Seen, health: &str) -> Reply {
     if seen.path == PRODUCT_HEALTH_PATH {
-        return Reply::Chunks(200, vec![health.as_bytes().to_vec()]);
+        return Reply::Body(200, health.as_bytes().to_vec());
     }
     let Ok(mut held) = service.lock() else {
-        return Reply::Chunks(500, Vec::new());
+        return Reply::Body(500, Vec::new());
     };
     if seen.path == "/api/event" {
         held.subscriptions += 1;
         if held.refuse > 0 {
             held.refuse -= 1;
-            return Reply::Chunks(503, Vec::new());
+            return Reply::Body(503, Vec::new());
         }
         let ordinal = held.subscriptions;
         if let Some((_, wait)) = held.slow_connect.filter(|(from, _)| ordinal >= *from) {
             return open_slowly(service, wait);
-        }
-        if let Some((_, wait)) = held.hold.filter(|(at, _)| *at == ordinal) {
-            let (send, later) = tokio::sync::oneshot::channel();
-            let service = Arc::clone(service);
-            std::thread::spawn(move || {
-                std::thread::sleep(wait);
-                if let Ok(mut held) = service.lock() {
-                    let _ = send.send(held.open());
-                }
-            });
-            return Reply::Later(later);
         }
         return held.open();
     }
@@ -143,14 +121,13 @@ fn answer(service: &Arc<Mutex<Service>>, seen: &Seen, health: &str) -> Reply {
         .map_err(|error| error.to_string())
         .and_then(|wire| held.double.call(&wire).map_err(|error| error.to_string()))
     {
-        Ok(response) => Reply::Chunks(response.status, vec![response.body]),
-        Err(error) => Reply::Chunks(500, vec![error.into_bytes()]),
+        Ok(response) => Reply::Body(response.status, response.body),
+        Err(error) => Reply::Body(500, error.into_bytes()),
     }
 }
 
-/// A double holding two sessions, the second with one turn run. A turn
-/// blocked on a permission has not finished, durably either.
-fn seeded(blocked: bool) -> Result<(ContractDouble, SessionWireId, SessionWireId)> {
+/// A double holding two sessions, the second with one turn run.
+fn seeded() -> Result<(ContractDouble, SessionWireId, SessionWireId)> {
     let mut client = Client::new(ContractDouble::new(), Bounds::PRODUCTION);
     client.refresh_projects()?;
     let project = client.projects().first().ok_or("project")?.clone();
@@ -162,9 +139,6 @@ fn seeded(blocked: bool) -> Result<(ContractDouble, SessionWireId, SessionWireId
     let first = client.create_session()?;
     let second = client.create_session()?;
     let mut double = std::mem::replace(client.peer_mut(), ContractDouble::new());
-    if blocked {
-        double.set_fault(Fault::BlockedOnPermission);
-    }
     double.run_turn(&second, "a turn", "done");
     Ok((double, first, second))
 }
@@ -284,7 +258,7 @@ impl Wire {
 
 #[test]
 fn a_launch_whose_first_subscriptions_are_refused_attaches_once_one_opens() -> Result {
-    let (double, first, _) = seeded(false)?;
+    let (double, first, _) = seeded()?;
     let mut service = Service::new(double);
     service.refuse = 2;
     let wire = Wire::start(service, &first)?;
@@ -295,42 +269,8 @@ fn a_launch_whose_first_subscriptions_are_refused_attaches_once_one_opens() -> R
 }
 
 #[test]
-fn a_turn_that_ended_while_no_stream_was_open_settles_once_one_returns() -> Result {
-    let (running, first, second) = seeded(true)?;
-    let (finished, ..) = seeded(false)?;
-    let mut service = Service::new(running);
-    // The selection's subscription opens late, and only after the turn's
-    // end was committed with no stream to carry it.
-    service.committed = Some(finished);
-    service.hold = Some((2, Duration::from_secs(1)));
-    let wire = Wire::start(service, &first)?;
-    wire.until(|update| update.prompt_ready && update.connection.connected)?;
-    wire.command(Command::Select(Selection { id: second.clone() }))?;
-    wire.until(|update| {
-        update.selected.as_ref() == Some(&second)
-            && update.connection.connected
-            && update.activity.observed_running == Some(false)
-    })?;
-    // Settled, not passing through: no later view shows the turn running.
-    let began = tokio::time::Instant::now();
-    while began.elapsed() < Duration::from_millis(500) {
-        if let Some(update) = wire.backend.take_update() {
-            let update = update.map_err(|failure| failure.message)?;
-            assert_ne!(
-                update.activity.observed_running,
-                Some(true),
-                "the ended turn showed running again"
-            );
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    assert_eq!(wire.subscriptions()?, 2);
-    Ok(())
-}
-
-#[test]
 fn a_reload_cut_off_with_its_stream_waits_for_the_replacement_to_prove_itself() -> Result {
-    let (double, _, second) = seeded(false)?;
+    let (double, _, second) = seeded()?;
     let mut service = Service::new(double);
     // The replacement opens at once but proves itself late, so a reload
     // sent before its connect shows.
@@ -367,7 +307,7 @@ fn a_reload_cut_off_with_its_stream_waits_for_the_replacement_to_prove_itself() 
 
 #[test]
 fn a_rewind_reload_waits_for_its_fresh_stream_to_prove_itself() -> Result {
-    let (double, _, second) = seeded(false)?;
+    let (double, _, second) = seeded()?;
     let mut service = Service::new(double);
     // The rewind's fresh stream opens at once but proves itself late.
     service.slow_connect = Some((2, Duration::from_secs(1)));

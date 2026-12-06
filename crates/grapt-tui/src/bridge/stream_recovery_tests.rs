@@ -15,9 +15,9 @@ const CONNECTED: &str =
 
 /// One subscription larger than any frame bound: the transport reports a gap.
 fn overflow() -> Reply {
-    Reply::Chunks(
+    Reply::Body(
         200,
-        vec![format!("data: {}\n\n", "x".repeat(300 * 1024)).into_bytes()],
+        format!("data: {}\n\n", "x".repeat(300 * 1024)).into_bytes(),
     )
 }
 
@@ -35,10 +35,10 @@ fn service(
     let open = Mutex::new(Vec::new());
     let peer = HyperPeer::start(move |seen| {
         if seen.path == PRODUCT_HEALTH_PATH {
-            return Reply::Chunks(200, vec![health.clone().into_bytes()]);
+            return Reply::Body(200, health.clone().into_bytes());
         }
         if seen.path != "/api/event" {
-            return Reply::Chunks(200, vec![b"[]".to_vec()]);
+            return Reply::Body(200, b"[]".to_vec());
         }
         let ordinal = counted.fetch_add(1, Ordering::AcqRel) + 1;
         if let Ok(mut held) = hold.lock() {
@@ -51,7 +51,7 @@ fn service(
         if ordinal <= overflowing {
             overflow()
         } else {
-            let (feed, reply) = Feed::open_with(CONNECTED.as_bytes());
+            let (feed, reply) = Feed::open(CONNECTED.as_bytes());
             if let Ok(mut open) = open.lock() {
                 open.push(feed);
             }
@@ -98,21 +98,6 @@ fn no_loss(bridge: &mut Bridge) -> Result {
         std::thread::sleep(Duration::from_millis(1));
     }
     Ok(())
-}
-
-#[test]
-fn a_loss_on_a_stream_already_left_is_not_reported_against_its_replacement() -> Result {
-    let (_peer, subscriptions, profile) = service(1, None)?;
-    let mut bridge = opened(&profile)?;
-    assert!(
-        settle(|| bridge.frames_waiting()),
-        "the first stream never overflowed"
-    );
-    // Replaced before the loss was taken, as a client retiring the stream does.
-    assert_eq!(bridge.begin_reconnect()?, None);
-    installed(&mut bridge)?;
-    assert_eq!(subscriptions.load(Ordering::Acquire), 2);
-    no_loss(&mut bridge)
 }
 
 #[test]

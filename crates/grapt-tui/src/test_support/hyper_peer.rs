@@ -1,7 +1,8 @@
 //! A real HTTP/1.1 service on loopback, served by hyper, for tests that must
 //! see the framing a production service writes. A reply declares no length,
-//! so hyper sends every one in `Transfer-Encoding: chunked`, one chunk per
-//! piece the test names.
+//! so hyper sends every body in `Transfer-Encoding: chunked`, and each one is
+//! cut at many places: inside a multibyte character, inside the JSON, one
+//! byte at a time.
 use bytes::Bytes;
 use http_body_util::{channel::Channel, BodyExt};
 use hyper::{body::Incoming, server::conn::http1, service::service_fn, Request, Response};
@@ -11,8 +12,10 @@ use tokio::sync::{mpsc, oneshot};
 
 type Body = Channel<Bytes, std::io::Error>;
 
+/// The chunk sizes every body is cut into, in turn.
+const CUTS: [usize; 5] = [1, 2, 5, 13, 4096];
+
 /// One request as the service received it.
-#[derive(Debug, Clone)]
 pub(crate) struct Seen {
     pub(crate) method: String,
     /// The path without its query.
@@ -23,36 +26,25 @@ pub(crate) struct Seen {
 
 /// What the service answers.
 pub(crate) enum Reply {
-    /// A status and its body, each piece written as its own chunk.
-    Chunks(u16, Vec<Vec<u8>>),
-    /// A body fed piece by piece until its sender is dropped, which ends it.
+    Body(u16, Vec<u8>),
+    /// An event stream fed until its sender is dropped, which ends it.
     Stream(mpsc::Receiver<Vec<u8>>),
     /// A reply decided now and sent once the test releases it.
     Later(oneshot::Receiver<Reply>),
 }
 
-impl Reply {
-    /// A JSON reply whose body is split into pieces of at most `size` bytes.
-    pub(crate) fn split(body: &[u8], size: usize) -> Self {
-        Self::Chunks(200, body.chunks(size.max(1)).map(<[u8]>::to_vec).collect())
-    }
-}
-
-/// An open event stream the test feeds from its own thread.
+/// An open event stream.
 pub(crate) struct Feed(mpsc::Sender<Vec<u8>>);
 
 impl Feed {
-    pub(crate) fn open() -> (Self, Reply) {
-        let (sender, receiver) = mpsc::channel(64);
-        (Self(sender), Reply::Stream(receiver))
-    }
-    /// A stream whose first piece is `first`, opened from inside the service.
-    pub(crate) fn open_with(first: &[u8]) -> (Self, Reply) {
+    /// A stream starting with `first`, which may be empty.
+    pub(crate) fn open(first: &[u8]) -> (Self, Reply) {
         let (sender, receiver) = mpsc::channel(64);
         // A fresh channel has room for its first piece.
         let _ = sender.try_send(first.to_vec());
         (Self(sender), Reply::Stream(receiver))
     }
+    /// Send from outside the service's runtime.
     pub(crate) fn send(&self, bytes: &[u8]) -> bool {
         self.0.blocking_send(bytes.to_vec()).is_ok()
     }
@@ -116,20 +108,16 @@ async fn serve(
                 let answer = answer.clone();
                 async move {
                     let (head, body) = request.into_parts();
-                    let body = body
-                        .collect()
-                        .await
-                        .map(|whole| whole.to_bytes().to_vec())
-                        .unwrap_or_default();
+                    let body = body.collect().await.map(|whole| whole.to_bytes().to_vec());
                     let seen = Seen {
                         method: head.method.as_str().to_owned(),
                         path: head.uri.path().to_owned(),
                         query: head.uri.query().unwrap_or_default().to_owned(),
-                        body,
+                        body: body.unwrap_or_default(),
                     };
                     let mut reply = answer(&seen);
                     while let Reply::Later(later) = reply {
-                        reply = later.await.unwrap_or(Reply::Chunks(503, Vec::new()));
+                        reply = later.await.unwrap_or(Reply::Body(503, Vec::new()));
                     }
                     respond(reply)
                 }
@@ -146,28 +134,34 @@ async fn serve(
 }
 
 fn respond(reply: Reply) -> Result<Response<Body>, hyper::http::Error> {
-    let (status, kind, body) = match reply {
-        Reply::Chunks(status, pieces) => {
-            let (mut sender, body) = Channel::new(pieces.len().max(1));
-            for piece in pieces {
-                // Capacity holds every piece, so no send can be refused.
-                let _ = sender.try_send(hyper::body::Frame::data(Bytes::from(piece)));
-            }
-            (status, "application/json", body)
+    let (mut sender, body) = Channel::new(1);
+    let (status, kind, mut pieces) = match reply {
+        Reply::Body(status, bytes) => {
+            let (send, receive) = mpsc::channel(1);
+            let _ = send.try_send(bytes);
+            (status, "application/json", receive)
         }
-        Reply::Stream(mut pieces) => {
-            let (mut sender, body) = Channel::new(1);
-            tokio::spawn(async move {
-                while let Some(piece) = pieces.recv().await {
-                    if sender.send_data(Bytes::from(piece)).await.is_err() {
-                        return;
-                    }
-                }
-            });
-            (200, "text/event-stream", body)
-        }
-        Reply::Later(_) => (503, "application/json", Channel::new(1).1),
+        Reply::Stream(pieces) => (200, "text/event-stream", pieces),
+        Reply::Later(_) => (503, "application/json", mpsc::channel(1).1),
     };
+    tokio::spawn(async move {
+        let mut cuts = CUTS.iter().cycle();
+        while let Some(piece) = pieces.recv().await {
+            let mut rest = piece.as_slice();
+            while !rest.is_empty() {
+                let cut = cuts.next().map_or(1, |cut| *cut).min(rest.len());
+                let (chunk, tail) = rest.split_at(cut);
+                if sender
+                    .send_data(Bytes::copy_from_slice(chunk))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                rest = tail;
+            }
+        }
+    });
     Response::builder()
         .status(status)
         .header("content-type", kind)
