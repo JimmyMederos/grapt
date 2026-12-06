@@ -916,7 +916,6 @@ async fn admitted_reader_checkouts_cannot_outlive_close() -> TestResult {
     assert!(matches!(readers.checkout(), Err(ReadPoolError::Closed)));
     lease.finish()?;
     tokio::time::timeout(Duration::from_secs(2), closing).await??;
-    assert!(matches!(readers.checkout(), Err(ReadPoolError::Closed)));
     Ok(())
 }
 

@@ -79,6 +79,16 @@ fn poisoned() -> std::io::Error {
     )
 }
 
+/// Refuse without closing `file`. A poisoned registry cannot say whether
+/// this process already holds the file, and closing any descriptor for a
+/// held file drops every POSIX lock SQLite has on it. Leaking one descriptor
+/// on a path that already refuses every later open is the safe cost.
+#[cfg(unix)]
+fn park(file: File, error: std::io::Error) -> std::io::Error {
+    std::mem::forget(file);
+    error
+}
+
 #[cfg(unix)]
 impl Slot {
     fn lock(&self) -> std::io::Result<MutexGuard<'_, SlotState>> {
@@ -162,10 +172,24 @@ fn not_a_file() -> std::io::Error {
 pub(super) fn adopt(file: File) -> std::io::Result<Arc<Generation>> {
     #[cfg(unix)]
     {
-        let slot = slot(regular_key(&file.metadata()?)?)?;
-        let (mut state, live) = slot.settle(slot.lock()?)?;
+        let key = regular_key(&file.metadata()?)?;
+        let slot = match slot(key) {
+            Ok(slot) => slot,
+            Err(error) => return Err(park(file, error)),
+        };
+        let state = match slot.lock() {
+            Ok(state) => state,
+            Err(error) => return Err(park(file, error)),
+        };
+        let (mut state, live) = match slot.settle(state) {
+            Ok(settled) => settled,
+            Err(error) => return Err(park(file, error)),
+        };
         if let Some(live) = live {
-            live.spares.lock().map_err(|_| poisoned())?.push(file);
+            match live.spares.lock() {
+                Ok(mut spares) => spares.push(file),
+                Err(_) => return Err(park(file, poisoned())),
+            }
             return Ok(live);
         }
         slot.start(&mut state, file)
@@ -225,5 +249,26 @@ mod tests {
         assert!(slot.lock().is_err(), "a poisoned slot must refuse");
         // Its generation's close still wakes waiters instead of panicking.
         drop(Closed(Arc::clone(&slot)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_refused_adoption_keeps_the_descriptor_open() -> std::io::Result<()> {
+        use std::os::fd::AsRawFd as _;
+        let held = tempfile::NamedTempFile::new()?;
+        let (file, path) = (File::open(held.path())?, held.path().canonicalize()?);
+        let poisoner = slot(regular_key(&file.metadata()?)?)?;
+        let _slot = Arc::clone(&poisoner);
+        let _ = std::thread::spawn(move || {
+            let _held = poisoner.state.lock();
+            panic!("poison the held file's slot");
+        })
+        .join();
+        let fd = file.as_raw_fd();
+        assert!(adopt(file).is_err(), "a poisoned slot must refuse");
+        // Closing it would drop every POSIX lock this process holds there.
+        let target = std::fs::read_link(format!("/proc/self/fd/{fd}"))?;
+        assert_eq!(target, path);
+        Ok(())
     }
 }

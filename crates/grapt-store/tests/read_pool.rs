@@ -302,12 +302,11 @@ fn checkout_budget_bounds_sqlite_wait_without_shortening_pinned_queries() -> Tes
 fn gate_refuses(store: &EventStore) -> bool {
     let refused = store
         .connection()
-        .execute_batch("PRAGMA writable_schema=ON")
-        .is_err();
+        .execute_batch("PRAGMA writable_schema=ON");
     let _restored = store
         .connection()
         .execute_batch("PRAGMA writable_schema=OFF");
-    refused
+    refused.is_err()
 }
 
 #[test]
@@ -315,22 +314,16 @@ fn a_pooled_snapshot_hands_the_write_gate_back_to_the_reused_reader() -> TestRes
     let root = Root::new()?;
     let (_store, pool) = root.open()?;
     let mut lease = pool.checkout()?;
-    assert!(
-        gate_refuses(lease.store()),
-        "a fresh reader carries the gate"
-    );
+    // A fresh reader carries the gate.
+    assert!(gate_refuses(lease.store()));
     drop(lease.store_mut().pooled_read_snapshot()?);
-    assert!(
-        gate_refuses(lease.store()),
-        "the snapshot's end must reinstall the gate it replaced"
-    );
+    // The snapshot must reinstall the gate.
+    assert!(gate_refuses(lease.store()));
     lease.finish()?;
     // Every checkout from here takes the one idle reader back.
     let reused = pool.checkout()?;
-    assert!(
-        gate_refuses(reused.store()),
-        "a reused pooled reader must still be governed"
-    );
+    // A reused reader must stay governed.
+    assert!(gate_refuses(reused.store()));
     reused.finish()?;
     Ok(())
 }
