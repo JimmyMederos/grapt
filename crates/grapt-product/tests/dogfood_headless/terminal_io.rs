@@ -410,7 +410,8 @@ fn provider_tool_output(
         .find(|row| row["type"] == "function_call_output" && row["call_id"] == call_id)
         .and_then(|row| row["output"].as_str())
         .ok_or("Tool continuation output absent")?;
-    Ok(serde_json::from_str(output)?)
+    serde_json::from_str(output)
+        .map_err(|error| format!("tool output was not JSON ({error}): {output}").into())
 }
 
 #[cfg(target_os = "linux")]
