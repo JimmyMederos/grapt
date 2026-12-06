@@ -541,10 +541,10 @@ async fn embedded_client_mode(
     let ready = discovery
         .await_child_readiness(child_pid, child_alive)
         .await;
-    // The child holds its own shared guard once ready; only then is ours
-    // released, so no activation can pass between spawn and that guard.
-    drop(server);
     let launched = launched(ready, child, child_pid, limits).await;
+    // A ready child holds its own shared guard, and a refused one has been
+    // reaped: only then is ours released, so no activation passes between.
+    drop(server);
     match (launched, startup) {
         (Ok(client), Some(startup)) => {
             client.keep_stderr(startup.into_log(&profile));
@@ -763,8 +763,7 @@ async fn start_service_inner(
     let ready = discovery
         .await_child_readiness(child_pid, child_alive)
         .await;
-    drop(server);
-    match ready {
+    let started = match ready {
         Ok(service) => Ok(service),
         // The status read that saw the exit already reaped the child.
         Err(ReadinessWait::Child(message)) => Err((ExitClass::Child, message)),
@@ -784,7 +783,10 @@ async fn start_service_inner(
             )
             .await,
         )),
-    }
+    };
+    // Released once the child is ready, or killed and reaped.
+    drop(server);
+    started
 }
 
 /// The product `start_service` launches as the service owner. It outlives the
