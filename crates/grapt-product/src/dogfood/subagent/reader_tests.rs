@@ -55,8 +55,25 @@ async fn waiting_tools_read_committed_state_while_wal_readers_are_held(
     let result: serde_json::Value =
         serde_json::from_slice(&tokio::time::timeout(Duration::from_secs(3), wait).await??)?;
     assert_eq!(result["timed_out"], true);
-    drop(_held);
+    Ok(())
+}
 
+#[tokio::test]
+async fn an_initial_child_preserves_context_capacity_before_its_first_step(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let (app, _driver) = crate::dogfood::test_provider::open(
+        root.path(),
+        grapt_store::EventStore::open(&root.path().join("child.sqlite3"), "child-fixture")?,
+        &crate::dogfood::production::tests::projection_target()?,
+        crate::dogfood::event_hub()?,
+        crate::dogfood::plugins::PluginRuntime::empty(),
+    )?;
+    let child = app.create_session_record(&grapt_session::SessionSeed::new(
+        app.catalog_snapshot().project.clone(),
+        root.path().to_str().ok_or("fixture path")?.to_owned(),
+        "child fixture",
+    )?)?;
     let (owner, execution) = (child.clone(), app.mint_execution()?);
     let (event, input) = (app.mint_event()?, "msg_wait_context".parse()?);
     let (clock, ids) = (Arc::clone(&app.clock), Arc::clone(&app.ids));
