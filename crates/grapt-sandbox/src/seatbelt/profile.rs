@@ -178,11 +178,7 @@ pub(super) fn prepare(policy: &Policy) -> Result<Profile, String> {
         parameters: Vec::new(),
     };
     let mut read = String::new();
-    for path in &policy.readable_roots {
-        let parameter = result.parameter(resolved(path)?)?;
-        read.push_str(&format!(" (subpath {parameter})"));
-    }
-    for path in &policy.writable_roots {
+    for path in policy.readable_roots.iter().chain(&policy.writable_roots) {
         let parameter = result.parameter(resolved(path)?)?;
         read.push_str(&format!(" (subpath {parameter})"));
     }

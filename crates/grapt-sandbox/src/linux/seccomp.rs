@@ -59,30 +59,7 @@ pub(super) fn program(network: bool) -> Result<BpfProgram, String> {
             vec![SeccompRule::new(conditions).map_err(|e| e.to_string())?],
         );
     }
-    // Keep stream pairs available for local toolchain IPC. Match the base
-    // socket type independently of the NONBLOCK and CLOEXEC flags.
-    let other_family = SeccompCondition::new(
-        0,
-        SeccompCmpArgLen::Dword,
-        SeccompCmpOp::Ne,
-        libc::AF_UNIX as u64,
-    )
-    .map_err(|e| e.to_string())?;
-    let datagram = SeccompCondition::new(
-        1,
-        SeccompCmpArgLen::Dword,
-        SeccompCmpOp::MaskedEq(!(libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC) as u32 as u64),
-        libc::SOCK_DGRAM as u64,
-    )
-    .map_err(|e| e.to_string())?;
-    rules.insert(
-        libc::SYS_socketpair,
-        [other_family, datagram]
-            .into_iter()
-            .map(|condition| SeccompRule::new(vec![condition]))
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?,
-    );
+    rules.insert(libc::SYS_socketpair, socketpair_denials()?);
     let filter = SeccompFilter::new(
         rules,
         SeccompAction::Allow,
@@ -121,6 +98,24 @@ pub(super) fn program(network: bool) -> Result<BpfProgram, String> {
         guarded
     };
     Ok(program)
+}
+
+// Keep stream pairs available for local toolchain IPC. Match the base
+// socket type independently of the NONBLOCK and CLOEXEC flags.
+fn socketpair_denials() -> Result<Vec<SeccompRule>, String> {
+    let mask = u64::from(!(libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC) as u32);
+    [
+        (0, SeccompCmpOp::Ne, libc::AF_UNIX),
+        (1, SeccompCmpOp::MaskedEq(mask), libc::SOCK_DGRAM),
+    ]
+    .into_iter()
+    .map(|(arg, operation, value)| {
+        let condition =
+            SeccompCondition::new(arg, SeccompCmpArgLen::Dword, operation, value as u64)?;
+        SeccompRule::new(vec![condition])
+    })
+    .collect::<Result<_, _>>()
+    .map_err(|error| error.to_string())
 }
 
 pub(super) fn install(network: bool) -> Result<(), String> {
