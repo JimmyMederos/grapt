@@ -93,113 +93,94 @@ async fn anthropic_streams_over_the_wire_with_its_own_headers() {
 }
 
 #[tokio::test]
-async fn a_compatible_endpoint_streams_and_carries_a_bearer_token() {
+async fn a_compatible_endpoint_streams_and_carries_a_bearer_token(
+) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = serve(
         200,
         &[],
         vec![sse(&[
-            r#"{"choices":[{"delta":{"content":"Grok"}}]}"#,
+            r#"{"error":null,"choices":[{"delta":{"content":"Grok"}}]}"#,
             r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
             r#"{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}"#,
         ])],
     )
     .await;
-
-    let adapter = adapter(4);
-    let open = match adapter
+    let ProviderRequest::OpenAiCompatible(mut request) = compat_request() else {
+        return Err("compatible request missing".into());
+    };
+    request.tool_choice = Some(crate::ToolChoice::Auto);
+    let open = adapter(4)
         .open(input(
             "att_compat",
             &fixture.base,
             ProtocolFamily::OpenAiCompatible,
-            compat_request(),
+            ProviderRequest::OpenAiCompatible(request),
         ))
-        .await
-    {
-        Ok(open) => open,
-        Err(error) => panic!("open: {error}"),
-    };
+        .await?;
     let fragments = drain(open).await;
     assert_eq!(text_of(&fragments), "Grok");
     assert_eq!(finish_of(&fragments), Some(FinishReason::Stop));
-
-    // The whole point of the retained-finish design, witnessed over a socket:
-    // the usage chunk arrives AFTER the finish chunk, and the terminal still
-    // carries it.
-    let usage = fragments.iter().find_map(|fragment| match fragment {
-        AttemptFragment::ProviderTerminal { usage, .. } => usage.as_ref(),
-        _ => None,
-    });
-    let usage = match usage {
-        Some(usage) => usage,
-        None => panic!("the terminal must carry the trailing usage"),
-    };
+    let usage = fragments
+        .iter()
+        .find_map(|fragment| match fragment {
+            AttemptFragment::ProviderTerminal { usage, .. } => usage.as_ref(),
+            _ => None,
+        })
+        .ok_or("the terminal did not carry trailing usage")?;
     assert_eq!(usage.total().value(), Some(4));
 
-    let head = match fixture.head.lock() {
-        Ok(head) => head.clone(),
-        Err(_) => panic!("fixture head lock"),
-    };
+    let head = fixture.head.lock().map_err(|_| "fixture head lock")?;
     assert!(head.contains("authorization: bearer token-value-never-printed"));
     assert!(
         head.contains("post /chat/completions"),
         "wrong path: {head}"
     );
-    assert!(
-        !head.contains("anthropic-version"),
-        "a compatible endpoint must not receive Anthropic's version header: {head}"
-    );
-
-    // `stream_options.include_usage` must actually be on the wire, or the
-    // trailing usage chunk this test depends on would never be sent by a real
-    // server.
-    let body = match fixture.body.lock() {
-        Ok(body) => body.clone(),
-        Err(_) => panic!("fixture body lock"),
-    };
-    assert!(body.contains("include_usage"), "body was: {body}");
+    assert!(!head.contains("anthropic-version"), "{head}");
+    let body: serde_json::Value =
+        serde_json::from_str(&fixture.body.lock().map_err(|_| "fixture body lock")?)?;
+    assert_eq!(body["stream_options"]["include_usage"], true);
+    assert!(body.get("tools").is_none());
+    assert!(body.get("tool_choice").is_none());
+    Ok(())
 }
 
 #[tokio::test]
-async fn the_openai_responses_route_streams_and_posts_to_responses() {
-    let fixture = serve(
-        200,
-        &[],
-        vec![sse(&[
-            r#"{"type":"response.output_text.delta","delta":"ok"}"#,
-            r#"{"type":"response.completed","response":{}}"#,
-        ])],
-    )
-    .await;
-
-    let adapter = adapter(4);
-    let open = match adapter
+async fn the_openai_responses_route_streams_and_posts_to_responses(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let terminal = serde_json::json!({
+        "type":"response.completed",
+        "response":{"output":[{"type":"message","content":[{"type":"output_text","text":"p".repeat(350 * 1024)}]}]},
+    }).to_string();
+    let wire = sse(&[
+        r#"{"type":"response.output_text.delta","delta":"ok"}"#,
+        &terminal,
+    ]);
+    let fixture = serve(200, &[], wire.chunks(8191).map(<[u8]>::to_vec).collect()).await;
+    let open = adapter(4)
         .open(input(
             "att_responses",
             &fixture.base,
             ProtocolFamily::OpenAiResponses,
             responses_request(),
         ))
-        .await
-    {
-        Ok(open) => open,
-        Err(error) => panic!("open: {error}"),
-    };
+        .await?;
     let fragments = drain(open).await;
     assert_eq!(text_of(&fragments), "ok");
+    assert_eq!(finish_of(&fragments), Some(FinishReason::Stop));
 
-    let head = match fixture.head.lock() {
-        Ok(head) => head.clone(),
-        Err(_) => panic!("fixture head lock"),
-    };
+    // The public Responses route must keep ChatGPT account and routing headers private.
+    let head = fixture.head.lock().map_err(|_| "fixture head lock")?;
     assert!(head.contains("post /responses"), "wrong path: {head}");
-    // The public Responses route sends NO ChatGPT-backend headers: those are
-    // the Codex arm's, and sending an account id to api.openai.com would be
-    // leaking an account identifier to a service that never asked for it.
-    assert!(!head.contains("chatgpt-account-id"), "{head}");
-    assert!(!head.contains("originator"), "{head}");
-    assert!(!head.contains("thread-id"), "{head}");
-    assert!(!head.contains("x-client-request-id"), "{head}");
-    assert!(!head.contains("\r\nversion:"), "{head}");
+    for header in [
+        "chatgpt-account-id",
+        "originator",
+        "thread-id",
+        "x-client-request-id",
+        "\r\nversion:",
+    ] {
+        assert!(!head.contains(header), "{head}");
+    }
+    Ok(())
 }
 
 /// The actual HTTP header follows the session cache-affinity wire shape in
@@ -713,7 +694,7 @@ async fn default_failure_text_masks_every_basic_scheme_case() {
 }
 
 #[tokio::test]
-async fn compatible_wire_retries_numeric_failures_and_ignores_null_errors(
+async fn compatible_wire_classifies_numeric_failures_for_retry(
 ) -> Result<(), Box<dyn std::error::Error>> {
     for code in [429, 502, 503] {
         let error = serde_json::json!({"error":{"code":code}}).to_string();
@@ -735,27 +716,6 @@ async fn compatible_wire_retries_numeric_failures_and_ignores_null_errors(
                 || (code != 429 && matches!(class, ProviderFailureClass::ProviderInternal { .. })))
         );
     }
-    let fixture = serve(
-        200,
-        &[],
-        vec![sse(&[
-            r#"{"error":null,"choices":[{"delta":{"content":"valid"},"finish_reason":"stop"}]}"#,
-        ])],
-    )
-    .await;
-    let fragments = drain(
-        adapter(1)
-            .open(input(
-                "compat-null",
-                &fixture.base,
-                ProtocolFamily::OpenAiCompatible,
-                compat_request(),
-            ))
-            .await?,
-    )
-    .await;
-    assert_eq!(text_of(&fragments), "valid");
-    assert_eq!(finish_of(&fragments), Some(FinishReason::Stop));
     Ok(())
 }
 

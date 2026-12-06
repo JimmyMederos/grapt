@@ -96,39 +96,3 @@ async fn an_oversized_frame_has_identical_adapter_failure_across_reads() {
         assert_eq!(fragments(&bytes, chunk_size).await, coalesced);
     }
 }
-
-#[tokio::test]
-async fn a_large_completion_frame_survives_chunked_http() -> Result<(), Box<dyn std::error::Error>>
-{
-    let terminal = serde_json::json!({
-        "type":"response.completed",
-        "response":{"output":[{"type":"message","content":[{"type":"output_text","text":"p".repeat(350 * 1024)}]}]},
-    });
-    let wire = format!("data: {{\"type\":\"response.output_text.delta\",\"delta\":\"ready\"}}\n\ndata: {terminal}\n\n");
-    let fixture = serve(
-        200,
-        &[],
-        wire.as_bytes().chunks(8191).map(<[u8]>::to_vec).collect(),
-    )
-    .await;
-    let open = adapter(1)
-        .open(input(
-            "large-completed",
-            &fixture.base,
-            ProtocolFamily::OpenAiResponses,
-            responses_request(),
-        ))
-        .await?;
-    let fragments = drain(open).await;
-    assert!(fragments.iter().any(|fragment| matches!(
-        fragment,
-        AttemptFragment::ProviderTerminal {
-            finish: FinishReason::Stop,
-            ..
-        }
-    )));
-    assert!(fragments.iter().any(|fragment| matches!(fragment,
-        AttemptFragment::TextDelta { text, .. } if text == "ready"
-    )));
-    Ok(())
-}

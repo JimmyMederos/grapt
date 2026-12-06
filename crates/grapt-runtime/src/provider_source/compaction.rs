@@ -359,13 +359,8 @@ impl ProviderCompactionCall {
             .await;
         let (activity, mut receiver) = crate::step::provider_activity();
         preparation.observe_activity(Arc::clone(&activity));
-        let progress = Arc::new(tokio::sync::Notify::new());
-        let progress_owner = crate::step::ProgressOwner {
-            inner: owner,
-            progress: progress.clone(),
-            commits: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            provider_finished: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
+        let progress_owner = crate::step::ProgressOwner::new(owner);
+        let progress = Arc::clone(&progress_owner.progress);
         let prepared = AttemptProtocol::prepare(
             preparation,
             Arc::new(NoSummaryTools),

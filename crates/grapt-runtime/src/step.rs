@@ -693,6 +693,17 @@ pub(crate) struct ProgressOwner<O> {
     pub(crate) provider_finished: Arc<AtomicBool>,
 }
 
+impl<O> ProgressOwner<O> {
+    pub(crate) fn new(inner: O) -> Self {
+        Self {
+            inner,
+            progress: Arc::new(Notify::new()),
+            commits: Arc::new(AtomicU64::new(0)),
+            provider_finished: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
 impl<O: AttemptOwner> AttemptOwner for ProgressOwner<O> {
     fn committed_output(&self) -> bool {
         self.inner.committed_output()

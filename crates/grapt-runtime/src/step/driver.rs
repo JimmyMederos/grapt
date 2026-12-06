@@ -77,19 +77,15 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
                 Ok(None) => continue,
                 Err(failure) => break StepResult::Failed { failure },
             };
-            let progress = Arc::new(Notify::new());
+            let monitored = ProgressOwner::new(owner);
+            let progress = Arc::clone(&monitored.progress);
+            let provider_finished = Arc::clone(&monitored.provider_finished);
             let (activity, receiver) = provider_activity();
             preparation.observe_activity(Arc::clone(&activity));
-            let provider_finished = Arc::new(AtomicBool::new(false));
             let prepared = AttemptProtocol::prepare(
                 preparation,
                 Arc::clone(&self.tools),
-                ProgressOwner {
-                    inner: owner,
-                    progress: Arc::clone(&progress),
-                    commits: Arc::new(AtomicU64::new(0)),
-                    provider_finished: Arc::clone(&provider_finished),
-                },
+                monitored,
                 self.cancellation.residency(),
                 self.cancel.clone(),
             );
