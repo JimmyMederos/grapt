@@ -36,10 +36,10 @@ async fn keyed_host_acceptance_is_readable_while_every_wal_reader_is_held(
         &input,
         "original input",
     )?;
-    let admitted = input.clone();
+    let (admitted, owner) = (input.clone(), session.clone());
     let expected = app
         .inbox_gateway()
-        .exclusive(move |inbox| inbox.admission_coordinates(&admitted))
+        .exclusive(move |inbox| inbox.admission_coordinates_in(&owner, &admitted))
         .await??
         .seq;
     let session_id = WireId::parse(session.as_str().to_owned()).ok_or("session")?;

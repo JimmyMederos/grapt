@@ -28,6 +28,8 @@ TESTS = {
             'crates/grapt-cli/tests/public_seams/server_loss.rs',
     },
     'grapt-product': {
+        'agent_control::a_second_forked_child_runs_one_task_after_a_completed_exchange':
+            'crates/grapt-product/tests/dogfood_headless/agent_control.rs',
         'local_inventory::a_local_reasoning_stream_keeps_the_cli_alive':
             'crates/grapt-product/tests/dogfood_headless/local_inventory.rs',
         # Large durable histories exceed the per-test runtime bound.

@@ -688,10 +688,19 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
                 refusal,
                 failure: step,
             } => {
-                if matches!(&refusal, crate::AttemptAdmissionRefusal::Saturated { .. }) {
-                    return Err(CoordinatorError::ProviderCapacity {
-                        session: session.clone(),
-                    });
+                match &refusal {
+                    crate::AttemptAdmissionRefusal::Saturated { .. } => {
+                        return Err(CoordinatorError::ProviderCapacity {
+                            session: session.clone(),
+                            detail: step.detail().clone(),
+                        });
+                    }
+                    crate::AttemptAdmissionRefusal::CapacityBusy => {
+                        return Err(CoordinatorError::ContextCapacity {
+                            session: session.clone(),
+                        });
+                    }
+                    _ => {}
                 }
                 let reason = format!("step {index} attempt admission refused: {refusal}");
                 Err(match step.reason() {
