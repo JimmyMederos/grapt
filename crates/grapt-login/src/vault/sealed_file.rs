@@ -29,6 +29,15 @@ struct RotationStage {
     backend: BackendKind,
 }
 
+enum RotationState {
+    Absent,
+    Recoverable(RotationStage),
+    StaleReady {
+        path: PathBuf,
+        committed: (Document, BackendKind),
+    },
+}
+
 // Explicit release also frees a lock whose descriptor was briefly inherited
 // by an unrelated concurrent process spawn before its close-on-exec boundary.
 struct MutationLock(File);
@@ -128,10 +137,13 @@ impl SealedFileVault {
         if self.rotation_candidate(key)?.is_some() {
             let _lock = self.lock()?;
             let _rotation = self.lock_rotation(key)?;
-            if let Some(stage) = self.read_oauth_stage(key, Some(binding))? {
-                // A complete rotation is usable while publication at the
-                // canonical path remains blocked.
-                return Ok(Some((stage.document, stage.backend)));
+            match self.read_oauth_stage(key, Some(binding))? {
+                RotationState::Absent => {}
+                RotationState::Recoverable(stage) => {
+                    // A valid rotation survives a blocked publication.
+                    return Ok(Some((stage.document, stage.backend)));
+                }
+                RotationState::StaleReady { committed, .. } => return Ok(Some(committed)),
             }
         }
         self.read_file(key, &self.root.join(&key.file))
@@ -235,12 +247,16 @@ impl SealedFileVault {
         }
         let _namespace = self.lock()?;
         let rotation = self.lock_rotation(&key)?.ok_or(VaultError::InvalidInput)?;
-        self.recover_oauth_stage(&key, Some(&binding))?;
+        let stale_stage = self.recover_oauth_stage(&key, Some(&binding))?;
         let (current, _) = self
             .read_file(&key, &self.root.join(&key.file))?
             .ok_or(VaultError::InvalidInput)?;
         if current.binding != binding {
             return Err(VaultError::BindingMismatch);
+        }
+        if let Some(path) = stale_stage {
+            self.discard_staged(&path)?;
+            self.sync()?;
         }
         self.discard_staged(&self.write_stage(&key))?;
         let current = VaultSecret(Secret::new(current.material));
@@ -297,34 +313,37 @@ impl SealedFileVault {
         &self,
         key: &VaultKey,
         binding: Option<&DestinationBinding>,
-    ) -> Result<Option<RotationStage>, VaultError> {
+    ) -> Result<RotationState, VaultError> {
         let Some((path, ready)) = self.rotation_candidate(key)? else {
-            return Ok(None);
+            return Ok(RotationState::Absent);
         };
-        let prior = match self.read_file(key, &self.root.join(&key.file)) {
-            Ok(Some((prior, _))) => prior,
+        let committed = match self.read_file(key, &self.root.join(&key.file)) {
+            Ok(Some(committed)) => committed,
             // Only a committed, readable predecessor can authorize a .new
             // recovery. Normal read/replace/remove rules still govern it.
-            Ok(None) | Err(VaultError::KeyMissing | VaultError::KeystoreUnavailable) if !ready => {
-                return Ok(None)
-            }
+            Ok(None) | Err(VaultError::KeyMissing) if !ready => return Ok(RotationState::Absent),
             Ok(None) => return Err(VaultError::Corrupt),
             Err(error) => return Err(error),
         };
-        let (document, backend) = match self.read_file(key, &path) {
-            Ok(Some(entry)) => entry,
-            Ok(None) => return Ok(None),
-            // A crash during a write can leave a partial .new file. The same
-            // legacy slot can also contain a complete, authenticated rotation.
-            Err(error) if !ready && incomplete_stage(&error) => return Ok(None),
-            Err(error) => return Err(error),
-        };
+        let prior = &committed.0;
         let material::Material::OAuth {
             account: prior_account,
             ..
         } = &prior.material
         else {
             return Err(VaultError::BindingMismatch);
+        };
+        let (document, backend) = match self.read_file(key, &path) {
+            Ok(Some(entry)) => entry,
+            Ok(None) => return Ok(RotationState::Absent),
+            // A crash during a write can leave a partial .new file. The same
+            // legacy slot can also contain a complete, authenticated rotation.
+            Err(error) if !ready && incomplete_stage(&error) => return Ok(RotationState::Absent),
+            // An already-published replacement can outlive stale-stage cleanup.
+            Err(error) if ready && unrecoverable_stage(&error) => {
+                return Ok(RotationState::StaleReady { path, committed });
+            }
+            Err(error) => return Err(error),
         };
         let material::Material::OAuth { account, .. } = &document.material else {
             return Err(VaultError::BindingMismatch);
@@ -335,7 +354,7 @@ impl SealedFileVault {
         {
             return Err(VaultError::BindingMismatch);
         }
-        Ok(Some(RotationStage {
+        Ok(RotationState::Recoverable(RotationStage {
             path,
             document,
             backend,
@@ -346,32 +365,35 @@ impl SealedFileVault {
         &self,
         key: &VaultKey,
         binding: Option<&DestinationBinding>,
-    ) -> Result<(), VaultError> {
-        if let Some(stage) = self.read_oauth_stage(key, binding)? {
-            profile_security::sync_owner_only_file(
-                &stage.path,
-                profile_security::stored_bound(BYTE_CAP),
-            )
-            .map_err(unavailable(StorageOperation::SyncStaging))?;
-            self.publish_oauth_stage(key, &stage.path)?;
-        }
-        Ok(())
+    ) -> Result<Option<PathBuf>, VaultError> {
+        let stage = match self.read_oauth_stage(key, binding)? {
+            RotationState::Absent => return Ok(None),
+            RotationState::StaleReady { path, .. } => return Ok(Some(path)),
+            RotationState::Recoverable(stage) => stage,
+        };
+        profile_security::sync_owner_only_file(
+            &stage.path,
+            profile_security::stored_bound(BYTE_CAP),
+        )
+        .map_err(unavailable(StorageOperation::SyncStaging))?;
+        self.publish_oauth_stage(key, &stage.path)?;
+        Ok(None)
     }
 
     fn recover_before_removal(&self, key: &VaultKey) -> Result<(), VaultError> {
         match self.recover_oauth_stage(key, None) {
+            Ok(Some(path)) => self.discard_staged(&path),
+            Ok(None) => Ok(()),
             Err(error)
-                if incomplete_stage(&error)
+                if unrecoverable_stage(&error)
                     || matches!(
                         error,
-                        VaultError::KeyMissing
-                            | VaultError::KeystoreUnavailable
-                            | VaultError::KeystoreBus(_)
+                        VaultError::KeystoreUnavailable | VaultError::KeystoreBus(_)
                     ) =>
             {
                 self.discard_staged(&self.oauth_stage(key))
             }
-            result => result,
+            Err(error) => Err(error),
         }
     }
 
@@ -414,6 +436,10 @@ fn incomplete_stage(error: &VaultError) -> bool {
                 ..
             })
     )
+}
+
+fn unrecoverable_stage(error: &VaultError) -> bool {
+    incomplete_stage(error) || matches!(error, VaultError::KeyMissing)
 }
 
 /// Whether an entry exists that may be replaced or removed: a readable one of
@@ -484,10 +510,8 @@ impl SealedFileVault {
     fn replace_entry(&self, key: &VaultKey, stored: &[u8]) -> Result<(), VaultError> {
         // Retain an unreadable ready stage until publication is durable.
         let stale_stage = match self.recover_oauth_stage(key, None) {
-            Ok(()) => None,
-            Err(error) if incomplete_stage(&error) || matches!(error, VaultError::KeyMissing) => {
-                Some(self.oauth_stage(key))
-            }
+            Ok(stale_stage) => stale_stage,
+            Err(error) if unrecoverable_stage(&error) => Some(self.oauth_stage(key)),
             Err(error) => return Err(error),
         };
         self.discard_staged(&self.write_stage(key))?;
@@ -615,11 +639,39 @@ impl CredentialVault for SealedFileVault {
 mod tests {
     use super::*;
 
+    fn assert_oauth_refresh(secret: &VaultSecret, expected: &str) {
+        assert!(matches!(
+            secret.expose(),
+            CredentialView::OAuth { refresh, .. } if refresh == expected
+        ));
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn a_keystore_outage_during_replacement_preserves_the_synced_rotation(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let profile = crate::vault::tests::Profile::new("rotation-replace-outage")?;
+        assert_replacement_preserves_stage_on_outage(
+            "rotation-ready-outage",
+            SealedFileVault::oauth_stage,
+        )
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_keystore_outage_during_replacement_preserves_the_synced_pre_rename_rotation(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_replacement_preserves_stage_on_outage(
+            "rotation-pre-rename-outage",
+            SealedFileVault::write_stage,
+        )
+    }
+
+    #[cfg(not(windows))]
+    fn assert_replacement_preserves_stage_on_outage(
+        label: &str,
+        stage_path: fn(&SealedFileVault, &VaultKey) -> PathBuf,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let profile = crate::vault::tests::Profile::new(label)?;
         let key = VaultKey::new(
             ProviderId::new("oauth-fixture").ok_or("connection")?,
             "account.oauth.json",
@@ -651,7 +703,7 @@ mod tests {
             VaultSecret::oauth(tokens.clone())?,
             Timestamp::from_millis(2),
         )?;
-        let stage = vault.oauth_stage(&key);
+        let stage = stage_path(&vault, &key);
         profile_security::stage_private_file(&profile.0, &stage, &rotated)?;
         vault.sync()?;
         tokens.refresh = "replacement-refresh".into();
@@ -682,6 +734,59 @@ mod tests {
                 ..
             }
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_committed_oauth_replacement_survives_interrupted_stage_cleanup(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let profile = crate::vault::tests::Profile::new("rotation-cleanup-interrupted")?;
+        let key = VaultKey::new(
+            ProviderId::new("oauth-fixture").ok_or("connection")?,
+            "account.oauth.json",
+        )?;
+        let binding = DestinationBinding::oauth(
+            ApiDestination::parse("https://api.example.test")?,
+            OAuthRefreshDestination::parse("https://auth.example.test")?,
+        );
+        let mut vault = SealedFileVault::open(&profile.0)?;
+        let mut tokens = Tokens {
+            access: "access-one".into(),
+            refresh: "refresh-one".into(),
+            account: "account".into(),
+            expires_at: Timestamp::from_millis(100),
+        };
+        vault.put(
+            &key,
+            &binding,
+            VaultSecret::oauth(tokens.clone())?,
+            Timestamp::from_millis(1),
+        )?;
+        let stage = vault.oauth_stage(&key);
+        profile_security::stage_private_file(&profile.0, &stage, b"unreadable old rotation")?;
+        vault.sync()?;
+
+        tokens.refresh = "replacement-refresh".into();
+        let replacement = vault.seal_entry(
+            &key,
+            &[],
+            &binding,
+            VaultSecret::oauth(tokens)?,
+            Timestamp::from_millis(2),
+        )?;
+        // Publication completed before the process could remove the stale stage.
+        profile_security::replace_private_file(&profile.0, &key.file, &replacement)?;
+        vault.sync()?;
+        drop(vault);
+
+        let vault = SealedFileVault::open(&profile.0)?;
+        let committed = vault.get(&key, &binding)?.ok_or("missing replacement")?;
+        assert_oauth_refresh(&committed, "replacement-refresh");
+        assert!(stage.is_file());
+        let (writer, current) = vault.prepare_oauth_refresh(key, binding)?;
+        assert_oauth_refresh(&current, "replacement-refresh");
+        assert!(!stage.exists());
+        drop(writer);
         Ok(())
     }
 
@@ -830,7 +935,10 @@ mod tests {
         let mut vault = SealedFileVault::open(&profile.0)?;
         let damaged = vault.oauth_stage(&key);
         profile_security::stage_private_file(&profile.0, &damaged, truncated)?;
-        assert!(vault.get(&key, &binding).is_err());
+        let committed = vault
+            .get(&key, &binding)?
+            .ok_or("missing committed credential")?;
+        assert_oauth_refresh(&committed, "refresh-two");
         let replacement = Tokens {
             access: "new-sign-in".into(),
             refresh: "new-refresh".into(),
