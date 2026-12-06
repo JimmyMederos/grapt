@@ -24,8 +24,16 @@ struct Service {
     refuse: usize,
     /// The subscription with this ordinal opens only after this long.
     hold: Option<(usize, Duration)>,
+    /// The subscription with this ordinal opens at once and sends its
+    /// connect only after this long.
+    slow_connect: Option<(usize, Duration)>,
     subscriptions: usize,
     feeds: Vec<Feed>,
+    /// Snapshot reads are held, unanswered, while this is set.
+    hold_snapshots: bool,
+    parked: Vec<tokio::sync::oneshot::Sender<Reply>>,
+    /// Snapshot reads and stream connects, in the order they happened.
+    log: Vec<&'static str>,
 }
 
 impl Service {
@@ -35,28 +43,57 @@ impl Service {
             committed: None,
             refuse: 0,
             hold: None,
+            slow_connect: None,
             subscriptions: 0,
             feeds: Vec::new(),
+            hold_snapshots: false,
+            parked: Vec::new(),
+            log: Vec::new(),
         }
     }
 
-    /// Open a subscription: its positioned connect, and nothing committed
-    /// while no stream was open.
-    fn open(&mut self) -> Reply {
+    /// A subscription's positioned connect, with nothing committed while no
+    /// stream was open.
+    fn connect(&mut self) -> Option<String> {
         if let Some(committed) = self.committed.take() {
             self.double = committed;
         }
         self.double.resubscribe();
         let connected = self.double.poll_frame();
         while matches!(self.double.poll_frame(), Ok(frame) if frame != FramePoll::Idle) {}
-        let first = match connected {
-            Ok(FramePoll::Positioned { id, data }) => format!("id: {id}\ndata: {data}\n\n"),
-            other => return Reply::Chunks(500, vec![format!("{other:?}").into_bytes()]),
+        let Ok(FramePoll::Positioned { id, data }) = connected else {
+            return None;
+        };
+        self.log.push("connected");
+        Some(format!("id: {id}\ndata: {data}\n\n"))
+    }
+
+    /// Open a subscription that starts with its connect.
+    fn open(&mut self) -> Reply {
+        let Some(first) = self.connect() else {
+            return Reply::Chunks(500, Vec::new());
         };
         let (feed, reply) = Feed::open_with(first.as_bytes());
         self.feeds.push(feed);
         reply
     }
+}
+
+/// Open a subscription now and send its connect after `wait`.
+fn open_slowly(service: &Arc<Mutex<Service>>, wait: Duration) -> Reply {
+    let (feed, reply) = Feed::open();
+    let service = Arc::clone(service);
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        let first = service.lock().ok().and_then(|mut held| held.connect());
+        if let Some(first) = first {
+            let _ = feed.send(first.as_bytes());
+        }
+        if let Ok(mut held) = service.lock() {
+            held.feeds.push(feed);
+        }
+    });
+    reply
 }
 
 fn answer(service: &Arc<Mutex<Service>>, seen: &Seen, health: &str) -> Reply {
@@ -73,6 +110,9 @@ fn answer(service: &Arc<Mutex<Service>>, seen: &Seen, health: &str) -> Reply {
             return Reply::Chunks(503, Vec::new());
         }
         let ordinal = held.subscriptions;
+        if let Some((_, wait)) = held.slow_connect.filter(|(at, _)| *at == ordinal) {
+            return open_slowly(service, wait);
+        }
         if let Some((_, wait)) = held.hold.filter(|(at, _)| *at == ordinal) {
             let (send, later) = tokio::sync::oneshot::channel();
             let service = Arc::clone(service);
@@ -85,6 +125,14 @@ fn answer(service: &Arc<Mutex<Service>>, seen: &Seen, health: &str) -> Reply {
             return Reply::Later(later);
         }
         return held.open();
+    }
+    if seen.path.ends_with("/snapshot") {
+        held.log.push("snapshot");
+        if held.hold_snapshots {
+            let (send, later) = tokio::sync::oneshot::channel();
+            held.parked.push(send);
+            return Reply::Later(later);
+        }
     }
     let target = match seen.query.as_str() {
         "" => seen.path.clone(),
@@ -210,11 +258,26 @@ impl Wire {
     }
 
     fn subscriptions(&self) -> Result<usize> {
-        Ok(self
-            .service
-            .lock()
-            .map_err(|_| "service lock")?
-            .subscriptions)
+        self.with(|service| service.subscriptions)
+    }
+
+    fn with<T>(&self, change: impl FnOnce(&mut Service) -> T) -> Result<T> {
+        Ok(change(
+            &mut *self.service.lock().map_err(|_| "service lock")?,
+        ))
+    }
+
+    /// Wait up to ten seconds for the service to reach `state`.
+    fn serving(&self, mut state: impl FnMut(&Service) -> bool) -> Result {
+        let began = tokio::time::Instant::now();
+        while began.elapsed() < Duration::from_secs(10) {
+            if self.with(|service| state(service))? {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let log = self.with(|service| service.log.clone())?;
+        Err(format!("the service never got there: {log:?}").into())
     }
 }
 
@@ -261,5 +324,39 @@ fn a_turn_that_ended_while_no_stream_was_open_settles_once_one_returns() -> Resu
         std::thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(wire.subscriptions()?, 2);
+    Ok(())
+}
+
+#[test]
+fn a_reload_cut_off_with_its_stream_waits_for_the_replacement_to_prove_itself() -> Result {
+    let (double, _, second) = seeded(false)?;
+    let mut service = Service::new(double);
+    // The replacement opens at once but proves itself late, so a reload
+    // sent before its connect shows.
+    service.slow_connect = Some((2, Duration::from_secs(1)));
+    let wire = Wire::start(service, &second)?;
+    wire.until(|update| update.prompt_ready && update.connection.connected)?;
+    wire.with(|service| service.hold_snapshots = true)?;
+    wire.command(Command::Submit("/rewind".into()))?;
+    wire.serving(|service| !service.parked.is_empty())?;
+    // The stream ends while the rewind's reload is unanswered.
+    wire.with(|service| {
+        service.hold_snapshots = false;
+        service.parked.clear();
+        service.feeds.clear();
+        service.log.push("closed");
+    })?;
+    // Settled once the replacement has opened and a reload followed.
+    wire.serving(|service| service.subscriptions == 2 && service.log.ends_with(&["snapshot"]))?;
+    let log = wire.with(|service| service.log.clone())?;
+    let after = log
+        .iter()
+        .rposition(|entry| *entry == "closed")
+        .map_or(&log[..], |at| &log[at..]);
+    assert_eq!(
+        after.get(1),
+        Some(&"connected"),
+        "a reload went ahead of the replacement's connect: {log:?}"
+    );
     Ok(())
 }

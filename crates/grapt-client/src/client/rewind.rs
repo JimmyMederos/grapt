@@ -104,6 +104,10 @@ impl<C: Connection> Client<C> {
         self.drop_resume();
         self.offer_resume();
         self.connection.resubscribe();
+        // A stream still being replaced proves itself before the reload.
+        if !self.connection.subscribed() {
+            self.stream_replaced();
+        }
         // The recovery owner reloads the committed cut off the loop, once
         // the stream is proven, without replaying it or losing the prompt.
         self.request_history();

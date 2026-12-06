@@ -187,6 +187,7 @@ impl<C: Connection> Client<C> {
         let result = if self.recovery.subscription_pending {
             self.connection.poll_reconnect()
         } else if now >= self.recovery.subscription_due {
+            self.stream_replaced();
             // Each subscribe offers the frontier only while a resume is pending.
             self.offer_resume();
             self.connection.begin_reconnect()
