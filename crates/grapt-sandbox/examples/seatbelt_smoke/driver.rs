@@ -176,6 +176,7 @@ impl Fixture {
             protected_paths: protected,
             denied_paths: vec![root.join("secret")],
             network: NetworkAccess::Off,
+            file_placeholders: Vec::new(),
         };
         Ok(Self {
             root,

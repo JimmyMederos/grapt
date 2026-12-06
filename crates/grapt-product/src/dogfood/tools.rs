@@ -82,7 +82,7 @@ pub(super) const APPLY_PATCH_TOOL: &str = "apply_patch";
 pub(super) const SHELL_TOOL: &str = "shell";
 /// Product-internal effect a plugin integration command method runs through.
 /// It is never published to a model and a plugin tool cannot claim the name.
-pub(super) const INTEGRATION_COMMAND_TOOL: &str = "plugin_integration_command";
+pub(super) const INTEGRATION_COMMAND_TOOL: &str = grapt_permission::INTEGRATION_COMMAND_ACTION;
 pub(super) const SUBAGENT_TOOL: &str = "subagent";
 pub(super) const HISTORY_TOOL: &str = "history";
 pub(super) const PLAN_TOOL: &str = "update_plan";

@@ -88,8 +88,10 @@ impl TerminalLoop<'_> {
                         self.input_started.elapsed(),
                     );
                 }
-                crate::console::Intent::Close => {
-                    self.access.close();
+                crate::console::Intent::Close { terminal_kept } => {
+                    if !terminal_kept {
+                        self.access.close();
+                    }
                     self.ui.launch.cancel();
                     crate::ui_ops::quit::close_console(
                         &mut self.ui.quit,
@@ -123,9 +125,17 @@ impl TerminalLoop<'_> {
         let mut observed = InputBatch::default();
         // Input has its own bounded queue and is always consumed before model data.
         for _ in 0..128 {
-            let Ok(value) = self.input.try_recv() else {
-                observed.drained = true;
-                break;
+            let value = match self.input.try_recv() {
+                Ok(value) => value,
+                Err(mpsc::TryRecvError::Empty) => {
+                    observed.drained = true;
+                    break;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    observed.drained = true;
+                    self.input_closed();
+                    break;
+                }
             };
             let _ = self.wake.try_send(());
             if self.ui.quit.closing() {
@@ -140,6 +150,24 @@ impl TerminalLoop<'_> {
             }
         }
         Ok(observed)
+    }
+
+    /// The input owner has stopped and nothing can type into this seat again.
+    ///
+    /// Its last report, if it had one, was already shown. Staying open would
+    /// leave a window no key can reach, so this closes like a console close,
+    /// but the terminal may still be on screen and is restored on the way out.
+    fn input_closed(&mut self) {
+        if self.ui.quit.closing() {
+            return;
+        }
+        self.ui.launch.cancel();
+        crate::ui_ops::quit::close_console(
+            &mut self.ui.quit,
+            self.backend,
+            self.input_started.elapsed(),
+        );
+        self.dirty = true;
     }
 
     fn handle_input(
@@ -440,17 +468,11 @@ impl TerminalLoop<'_> {
             now.duration_since(self.input_started),
         ) {
             if self.ui.quit.closing() {
-                // The close is over whichever way it went. A timeout is reported
-                // and the process exits anyway: the service's own close grace
-                // covers the rare stop that never acknowledged, and hanging here
-                // would be worse than a bounded uncertain exit.
-                if let Err(reason) = &stopped {
-                    // Never a direct write: a full stderr pipe would block the
-                    // exit this close is trying to reach.
-                    self.access.report_on_close(&format!(
-                        "terminal closed without a confirmed stop: {reason}"
-                    ));
-                }
+                // The close is over whichever way it went. A timeout is returned,
+                // reported once the terminal is restored, and the process exits
+                // anyway: the service's own close grace covers the rare stop that
+                // never acknowledged, and hanging here would be worse than a
+                // bounded uncertain exit.
                 return Some(stopped);
             }
             match stopped {

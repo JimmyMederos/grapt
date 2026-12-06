@@ -41,3 +41,24 @@ fn transcript_drag_copies_unicode_and_right_click_respects_modal_ownership() -> 
     assert!(!ui.selection.pressed());
     Ok(())
 }
+
+/// A press made before a resize can lie outside the transcript painted after
+/// it: dragging from it selects nothing rather than indexing past the canvas.
+#[test]
+fn a_press_from_before_a_resize_selects_nothing_after_it() {
+    let mut ui = Ui::new(false);
+    ui.transcript_area = Rect::new(2, 1, 40, 20);
+    let report = |bytes: &[u8], ui: &mut Ui| match mouse::decode(bytes) {
+        Ok(Some(Event::Mouse(event))) => mouse::handle(event, ui),
+        _ => panic!("expected a mouse report"),
+    };
+    report(b"\x1b[<0;5;16M", &mut ui);
+    ui.transcript_area = Rect::new(2, 1, 20, 5);
+    let canvas = Buffer::empty(ui.transcript_area);
+    ui.selection.capture(&canvas, ui.transcript_area);
+    report(b"\x1b[<32;6;3M", &mut ui);
+    let area = ui.transcript_area;
+    ui.selection.paint(&mut canvas.clone(), area, ui.palette);
+    report(b"\x1b[<0;6;3m", &mut ui);
+    assert!(ui.clipboard.take_request().is_none());
+}

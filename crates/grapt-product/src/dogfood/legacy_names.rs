@@ -37,16 +37,12 @@ pub(super) const PROJECT_DIRECTORIES: [&str; 2] = [
     Spelling::Legacy.project_dir(),
 ];
 
-/// Whether `name` is either project directory name; case-insensitive on
-/// Windows, like the filesystem.
+/// Whether `name` is either project directory name; case-insensitive where
+/// the platform's default filesystem is.
 pub(super) fn is_project_directory(name: &str) -> bool {
-    PROJECT_DIRECTORIES.iter().any(|candidate| {
-        if cfg!(windows) {
-            name.eq_ignore_ascii_case(candidate)
-        } else {
-            name == *candidate
-        }
-    })
+    PROJECT_DIRECTORIES
+        .iter()
+        .any(|candidate| grapt_types::path::same_spelling(name, candidate))
 }
 
 /// The spelling chosen for one location, and the notices that choice owes.
@@ -67,6 +63,16 @@ enum Probe {
 
 fn probe(path: &Path) -> Probe {
     match std::fs::symlink_metadata(path) {
+        // A running sandboxed command holds a missing protected name with an
+        // empty placeholder directory; it never decides which name is read.
+        #[cfg(target_os = "linux")]
+        Ok(metadata) if metadata.is_dir() => {
+            match grapt_sandbox::Bwrap::synthetic_directory(path) {
+                Ok(true) => Probe::Absent,
+                Ok(false) => Probe::Present,
+                Err(_) => Probe::Unknown,
+            }
+        }
         Ok(_) => Probe::Present,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Probe::Absent,
         Err(_) => Probe::Unknown,

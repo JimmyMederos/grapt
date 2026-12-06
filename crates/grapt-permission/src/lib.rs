@@ -17,6 +17,9 @@ pub const SANDBOX_WRITE_ACTION: &str = "sandbox.write";
 /// Explicit per-executable permission to run an incompatible MSYS command
 /// without OS containment. Ordinary command grants cannot authorize this.
 pub const SANDBOX_MSYS_ACTION: &str = "sandbox.msys_unconfined";
+/// A plugin integration method's declared argv, run outside the shell
+/// sandbox. Ordinary command grants cannot authorize it.
+pub const INTEGRATION_COMMAND_ACTION: &str = "plugin_integration_command";
 /// Explicit consent for Windows shell command trees in this Session only.
 pub const SANDBOX_MSYS_SESSION: &str = "windows-session-command-trees";
 
