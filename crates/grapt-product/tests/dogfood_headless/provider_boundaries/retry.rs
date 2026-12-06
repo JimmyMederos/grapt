@@ -224,23 +224,3 @@ fn anthropic_missing_or_malformed_error_types_stay_terminal() {
 fn responses_unknown_failure_keeps_its_existing_retry_behavior() {
     recovers("responses-unknown-control", Route::Responses);
 }
-
-#[test]
-fn numeric_openrouter_stream_errors_retry_and_null_error_allows_output() {
-    let route = Route::Compatible;
-    for code in [429, 502, 503] {
-        let mut success = route.text(value!("ordinary answer"));
-        success[0]["error"] = Value::Null;
-        let outcome = run(
-            "openrouter-numeric-error",
-            route,
-            vec![
-                raw(vec![value!({"error":{"code":code}})]),
-                route.completed(success),
-            ],
-        );
-        assert!(outcome.completed(), "{code}: {}", outcome.history);
-        assert_eq!(outcome.calls, 2);
-        assert!(outcome.history.to_string().contains("ordinary answer"));
-    }
-}

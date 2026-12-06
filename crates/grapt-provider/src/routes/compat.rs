@@ -277,12 +277,20 @@ impl CompatibleDecoder {
             return;
         }
         for (position, call) in tool_calls.iter().enumerate() {
-            let fallback =
-                if tool_calls.len() == 1 && call["id"].is_null() && self.open_tools.len() == 1 {
-                    self.open_tools.first().copied().unwrap_or_default()
-                } else {
-                    position as u64
-                };
+            let lone_continuation =
+                tool_calls.len() == 1 && call["index"].is_null() && call["id"].is_null();
+            if lone_continuation && self.open_tools.len() > 1 {
+                sink.fail(
+                    ProviderFailureClass::InvalidProviderOutput,
+                    "a compatible tool delta has no index for its parallel call",
+                );
+                return;
+            }
+            let fallback = if lone_continuation {
+                self.open_tools.first().copied().unwrap_or_default()
+            } else {
+                position as u64
+            };
             self.apply_tool_call(call, fallback, sink);
         }
     }
