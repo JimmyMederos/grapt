@@ -175,6 +175,39 @@ impl VcsObserver for Observer {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn checkpoint_observation_refuses_a_fifo_without_waiting_for_input(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::fs::OpenOptions;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let root = tempfile::tempdir()?;
+        let head = root.path().join("HEAD");
+        nix::unistd::mkfifo(
+            &head,
+            nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+        )?;
+        // Keep the pipe open with no available bytes. Dropping this handle also
+        // releases the reader if the production code accidentally attempts a read.
+        let held = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(nix::libc::O_NONBLOCK)
+            .open(&head)?;
+        let (send, received) = std::sync::mpsc::sync_channel(1);
+        let observer = std::thread::spawn(move || {
+            let _ = send.send(text(&head, 4096));
+        });
+        let observed = received.recv_timeout(std::time::Duration::from_secs(2));
+        drop(held);
+        observer
+            .join()
+            .map_err(|_| "Git metadata observer panicked")?;
+        assert!(matches!(observed?, Err(error) if error.contains("regular")));
+        Ok(())
+    }
+
     #[test]
     fn checkpoint_observer_respects_the_repository_ceiling() -> Result<(), std::io::Error> {
         let root =

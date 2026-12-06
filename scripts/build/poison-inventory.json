@@ -881,7 +881,7 @@
   },
   {
    "file": "crates/grapt-login/src/vault/sealed_file.rs",
-   "line": 291,
+   "line": 294,
    "function": "write_entry",
    "guard": null,
    "kind": "unresolved",

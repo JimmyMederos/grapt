@@ -50,29 +50,38 @@ impl VaultState {
         else {
             return Ok(None);
         };
+        Self::tokens(&secret).map(Some).map_err(refused)
+    }
+
+    pub(super) fn prepare_refresh(
+        &self,
+        profile: &Path,
+    ) -> Result<(OAuthRefreshWrite, Tokens), VaultError> {
+        let (writer, current) = SealedFileVault::open(profile)?
+            .prepare_oauth_refresh(self.key.clone(), self.binding.clone())?;
+        Ok((writer, Self::tokens(&current)?))
+    }
+
+    fn tokens(secret: &VaultSecret) -> Result<Tokens, VaultError> {
         match secret.expose() {
             CredentialView::OAuth {
                 access,
                 refresh,
                 expires_at,
                 account,
-            } => Ok(Some(Tokens {
+            } => Ok(Tokens {
                 access: access.into(),
                 refresh: refresh.into(),
                 expires_at,
                 account: account.into(),
-            })),
+            }),
             CredentialView::AzureCli
             | CredentialView::VertexAdc
             | CredentialView::AwsChain(_)
             | CredentialView::ApiKey(_)
             | CredentialView::VertexServiceAccount { .. }
-            | CredentialView::WatsonxIam { .. } => Err(refused(VaultError::Corrupt)),
+            | CredentialView::WatsonxIam { .. } => Err(VaultError::Corrupt),
         }
-    }
-    pub(super) fn prepare_refresh(&self, profile: &Path) -> Result<OAuthRefreshWrite, VaultError> {
-        SealedFileVault::open(profile)?
-            .prepare_oauth_refresh(self.key.clone(), self.binding.clone())
     }
 
     pub(super) fn save(

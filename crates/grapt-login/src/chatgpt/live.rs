@@ -128,6 +128,10 @@ impl Session {
             .files
             .load(&self.profile)?
             .ok_or(SignInError::Unfinished)?;
+        self.validate_current(current)
+    }
+
+    fn validate_current(&self, current: Tokens) -> Result<Tokens, SignInError> {
         self.validate_root()?;
         if current.account != self.account {
             return Err(SignInError::AccountChanged);
@@ -255,19 +259,15 @@ impl Session {
             return Ok(Renewal::Current);
         }
         self.files.check_refresh(issuer)?;
-        let writer = match self.files.prepare_refresh(&self.profile).await {
-            Ok(writer) => writer,
+        let (writer, current) = match self.files.prepare_refresh(&self.profile).await {
+            Ok(Some((writer, current))) => (Some(writer), self.validate_current(current)?),
+            Ok(None) => (None, current),
             Err(error) if current.expires_at.as_millis() > clock.now().as_millis() => {
                 self.files.project(&self.profile, &current)?;
                 self.known_access = zeroize::Zeroizing::new(current.access);
                 return Ok(Renewal::Deferred(error));
             }
             Err(error) => return Err(SignInError::Expired(Box::new(error))),
-        };
-        let current = if writer.is_some() {
-            self.current()?
-        } else {
-            current
         };
         if current
             .expires_at
@@ -306,12 +306,15 @@ impl Session {
         allow_refresh: bool,
         owner: &mut Option<SessionLock>,
     ) -> Result<(), SignInError> {
-        let writer = if allow_refresh {
+        let prepared = if allow_refresh {
             self.files.prepare_refresh(&self.profile).await?
         } else {
             None
         };
-        let current = self.current()?;
+        let (writer, current) = match prepared {
+            Some((writer, current)) => (Some(writer), self.validate_current(current)?),
+            None => (None, self.current()?),
+        };
         if current.access.as_str() != self.known_access.as_str() {
             if current.expires_at.as_millis() <= clock.now().as_millis() {
                 return Err(SignInError::Expired(Box::new(SignInError::Malformed(

@@ -175,19 +175,22 @@ impl SealedFileVault {
         self,
         key: VaultKey,
         binding: DestinationBinding,
-    ) -> Result<OAuthRefreshWrite, VaultError> {
+    ) -> Result<(OAuthRefreshWrite, VaultSecret), VaultError> {
         if !binding.valid() || !binding.has_refresh() {
             return Err(VaultError::InvalidInput);
         }
         let _lock = self.lock()?;
-        self.get(&key, &binding)?.ok_or(VaultError::InvalidInput)?;
+        let current = self.get(&key, &binding)?.ok_or(VaultError::InvalidInput)?;
         self.discard_staged(&key)?;
-        Ok(OAuthRefreshWrite {
-            vault: self,
-            key,
-            binding,
-            _lock,
-        })
+        Ok((
+            OAuthRefreshWrite {
+                vault: self,
+                key,
+                binding,
+                _lock,
+            },
+            current,
+        ))
     }
 
     fn discard_staged(&self, key: &VaultKey) -> Result<(), VaultError> {

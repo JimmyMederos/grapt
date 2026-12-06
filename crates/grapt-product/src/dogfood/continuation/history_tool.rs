@@ -498,7 +498,11 @@ impl<'a> OutputCallIndex<'a> {
                     let name = call.tool.as_ref()?.as_str();
                     matches!(
                         name,
-                        "shell" | "exec_command" | "request_sandbox_access" | "read"
+                        "shell"
+                            | "exec_command"
+                            | "write_stdin"
+                            | "request_sandbox_access"
+                            | "read"
                     )
                     .then(|| {
                         (

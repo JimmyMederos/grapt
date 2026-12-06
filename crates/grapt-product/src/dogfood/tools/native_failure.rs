@@ -405,6 +405,24 @@ mod tests {
         assert_eq!(public_detail(tool, Some("shell"), false, &detail), None);
     }
 
+    #[test]
+    fn live_terminal_and_msys_failures_keep_their_public_detail() {
+        for (name, action) in [
+            (terminal::WRITE_STDIN, "shell.poll"),
+            (
+                terminal::EXEC_COMMAND,
+                grapt_permission::SANDBOX_MSYS_ACTION,
+            ),
+        ] {
+            let detail = protected(name, "the process did not settle");
+            assert!(detail.contains("Cause: the process did not settle"));
+            assert_eq!(
+                public_detail(name, Some(action), true, &detail),
+                Some(detail.as_str())
+            );
+        }
+    }
+
     /// The sealed receipt for `raw` stays bounded, keeps cause, stderr end and
     /// guidance, and carries no credential.
     fn assert_sealed_receipt_keeps_diagnostic(

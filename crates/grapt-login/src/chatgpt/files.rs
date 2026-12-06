@@ -95,7 +95,7 @@ impl SignInFiles {
     pub(super) async fn prepare_refresh(
         &self,
         profile: &Path,
-    ) -> Result<Option<crate::vault::OAuthRefreshWrite>, SignInError> {
+    ) -> Result<Option<(crate::vault::OAuthRefreshWrite, Tokens)>, SignInError> {
         let Some(vault) = self.vault.clone() else {
             return Ok(None);
         };
