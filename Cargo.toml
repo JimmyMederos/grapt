@@ -157,14 +157,16 @@ opt-level = 3
 [profile.dev.package.libsqlite3-sys]
 opt-level = 2
 
-# Release profile: thin LTO plus bounded codegen units, and debuginfo
-# stripped while keeping symbol names so panic backtraces still name
-# functions. Panic stays unwind: crash and terminal-failure text depend on
+# Release profile: whole-program LTO in one codegen unit, the smallest image
+# measured, at roughly half again the build time of thin LTO with four units;
+# only the release builder pays it. The symbol table is stripped with the
+# debuginfo: a recorded panic carries its message and source location, which
+# need neither. Panic stays unwind: crash and terminal-failure text depend on
 # unwinding, so abort is deliberately not set.
 [profile.release]
-lto = "thin"
-codegen-units = 4
-strip = "debuginfo"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
 
 # The form validator evaluates a caller-supplied `pattern` in the request path.
 # Upstream `regress` exposes no evaluator work budget, and an unbounded
