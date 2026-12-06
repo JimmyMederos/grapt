@@ -145,12 +145,7 @@ async fn recover(scenario: GapScenario) -> TestResult {
         return Ok(());
     }
     if scenario == GapScenario::CorruptHistory {
-        assert!(
-            response["error"]["message"]
-                .as_str()
-                .is_some_and(|text| text.contains("prefix disagrees")),
-            "{response}"
-        );
+        assert_prefix_fault(&response);
         return Ok(());
     }
     assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
@@ -175,6 +170,17 @@ async fn recover(scenario: GapScenario) -> TestResult {
         usize::from(scenario == GapScenario::DoubleDrop)
     );
     Ok(())
+}
+
+/// History that disagrees with delivered text, with no retry reported, fails
+/// the prompt by name.
+fn assert_prefix_fault(response: &Value) {
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("prefix disagrees")),
+        "{response}"
+    );
 }
 
 /// The client was told where the retried attempt's text starts again.
