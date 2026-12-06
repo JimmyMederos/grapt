@@ -186,6 +186,14 @@ fn fallback(provider: &str, id: &str) -> &'static [&'static str] {
             "gemini-4-argon" | "gemini-4-carbon" => &["low", "medium", "high"],
             _ => &[],
         },
+        // Local compatible endpoints can accept a request setting without
+        // advertising it. Publish selectable wire values and keep the
+        // endpoint's default unless an effort is selected.
+        _ if grapt_connections::catalog::endpoint_provider(provider)
+            .is_some_and(|endpoint| endpoint.local.is_some()) =>
+        {
+            &["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        }
         _ => &[],
     }
 }

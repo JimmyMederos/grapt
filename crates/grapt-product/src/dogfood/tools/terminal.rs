@@ -61,7 +61,7 @@ pub(super) use arguments::{
 #[cfg(windows)]
 pub(crate) use windows_shim::shim_main;
 
-pub(super) const EXEC_DESCRIPTION: &str = "Run cmd with optional PTY; session_id/output feeds write_stdin. shell: prepared PATH name or absolute path. login defaults false; true loads profiles. Marks omissions; workdir in workspace. shell_environment_policy strips credentials. Ends process group at exit; escaped daemons may survive. Windows msys_unconfined=true asks Once/Session consent for MSYS children; grants nothing.";
+pub(super) const EXEC_DESCRIPTION: &str = "Run cmd with optional PTY; session_id/output feeds write_stdin. yield_time_ms waits 250..30000; timeout_ms limits the process to 1..86400000 (default 86400000). shell: prepared PATH name or absolute path. login defaults false; true loads profiles. Marks omissions; workdir in workspace. shell_environment_policy strips credentials. Ends process group at exit; escaped daemons may survive. Windows msys_unconfined=true asks Once/Session consent for MSYS children; grants nothing.";
 
 pub(in crate::dogfood) fn exec_description(environment: &shell_environment::Environment) -> String {
     format!(
@@ -846,6 +846,11 @@ async fn settle_spawn_failure(
     let mut detail = receipt
         .get("error")
         .and_then(serde_json::Value::as_str)
+        .or_else(|| {
+            receipt
+                .pointer("/enforcement/reason")
+                .and_then(serde_json::Value::as_str)
+        })
         .unwrap_or("terminal startup failed")
         .to_owned();
     if let Some(error) = &lock(&entry.observation).persistence_error {

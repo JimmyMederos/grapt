@@ -38,16 +38,37 @@ pub(super) fn check(paths: &[PathBuf], writable: &[PathBuf]) -> Result<(), Strin
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("sandbox protected metadata unavailable: {error}")),
+            Err(error) => {
+                return Err(format!(
+                    "sandbox protected metadata unavailable at {}: {error}",
+                    path.display()
+                ));
+            }
         };
         if metadata.is_file() && metadata.nlink() != 1 {
             record(&mut linked, &metadata, &path)?;
         }
         if metadata.is_symlink() {
-            let target = fs::canonicalize(&path)
-                .map_err(|error| format!("sandbox protected link unavailable: {error}"))?;
-            let target_metadata = fs::metadata(&target)
-                .map_err(|error| format!("sandbox protected link target unavailable: {error}"))?;
+            let target = match fs::canonicalize(&path) {
+                Ok(target) => target,
+                // A dangling descendant has no inode to protect. An explicitly
+                // named link still has to resolve to enforce its policy.
+                Err(error) if depth != 0 && error.kind() == std::io::ErrorKind::NotFound => {
+                    continue
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "sandbox protected link unavailable at {}: {error}",
+                        path.display()
+                    ));
+                }
+            };
+            let target_metadata = fs::metadata(&target).map_err(|error| {
+                format!(
+                    "sandbox protected link target unavailable at {}: {error}",
+                    path.display()
+                )
+            })?;
             if target_metadata.is_dir() || writable.iter().any(|root| target.starts_with(root)) {
                 return Err(format!(
                     "sandbox protected link exposes a mutable or unbounded target: {}",

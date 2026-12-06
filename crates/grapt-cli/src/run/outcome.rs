@@ -72,7 +72,7 @@ pub enum RunError {
     RetryBound,
     #[error("signal stream failed: {0:?}")]
     Signal(std::io::ErrorKind),
-    #[error("session published no terminal truth and no durable progress within {maximum} consecutive quiet polls{pending}")]
+    #[error("session published no terminal truth and no live output or durable progress within {maximum} consecutive quiet polls{pending}")]
     TerminalTimeout { maximum: u16, pending: String },
     #[error("advisory event was refused: {0}")]
     Advisory(#[from] AdvisoryError),
@@ -87,7 +87,7 @@ pub enum RunError {
     AdmissionUnseen { session: SessionId, message: String },
     #[error("this run's rows exceeded {maximum} history pages before its admitted prompt")]
     AdmissionPageBound { maximum: u16 },
-    #[error("SSE reconnected more than {maximum} consecutive times without durable progress")]
+    #[error("SSE reconnected more than {maximum} consecutive times without live output or durable progress")]
     SseReconnectBound { maximum: u8 },
     #[error("observed SSE events exceeded their finite {maximum}-event bound")]
     SseEventBound { maximum: u32 },

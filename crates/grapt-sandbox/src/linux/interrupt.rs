@@ -112,7 +112,13 @@ pub(super) fn namespace_process(
             "Sandbox namespace information timed out or exceeds its bound",
         ));
     }
-    let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+    if bytes.is_empty() {
+        return Err(io::Error::other(
+            "bubblewrap exited before reporting its namespace process",
+        ));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|_| io::Error::other("bubblewrap returned invalid namespace information"))?;
     let pid = value["child-pid"]
         .as_u64()
         .and_then(|pid| i32::try_from(pid).ok())

@@ -1,4 +1,31 @@
 use super::*;
+use std::{collections::BTreeMap, sync::Weak};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+/// The turn's concurrent calls share a permit for each resolved edit path.
+/// No file contents or approval preview are read until the permit is held.
+#[derive(Default)]
+pub(super) struct EditQueue(Mutex<BTreeMap<PathBuf, Weak<Semaphore>>>);
+
+impl EditQueue {
+    async fn enter(&self, path: &Path) -> Result<OwnedSemaphorePermit, String> {
+        let permit = {
+            let mut active = lock(&self.0);
+            active.retain(|_, queue| queue.strong_count() > 0);
+            if let Some(queue) = active.get(path).and_then(Weak::upgrade) {
+                queue
+            } else {
+                let queue = Arc::new(Semaphore::new(1));
+                active.insert(path.to_path_buf(), Arc::downgrade(&queue));
+                queue
+            }
+        };
+        permit
+            .acquire_owned()
+            .await
+            .map_err(|error| error.to_string())
+    }
+}
 
 impl PermissionToolRunner {
     pub(super) fn early_failure(
@@ -48,6 +75,7 @@ impl PermissionToolRunner {
             credential_environment,
             hooks: None,
             checkpoint_root: None,
+            edits: Arc::default(),
             terminals,
             workers: Arc::new(codemode::Workers::new(worker_registry, session.clone())),
             root,
@@ -441,6 +469,18 @@ impl PermissionToolRunner {
                     .await;
             }
         }
+        let _edit = if let EffectTarget::Edit(path) = &prepared.target {
+            match self.edits.enter(path).await {
+                Ok(permit) => Some(permit),
+                Err(error) => {
+                    return self
+                        .early_failure(&tool, ToolFailureReason::AuthorityUnavailable, error)
+                        .await;
+                }
+            }
+        } else {
+            None
+        };
         self.authorize_with_hooks(attempt, call, tool, input, options, prepared)
             .await
     }

@@ -106,13 +106,12 @@ impl RunWatch {
 /// rows. A turn longer than that is refused by name, never shown in part.
 const MAX_ADMISSION_PAGES: u16 = 200;
 
-/// Waiting without durable progress, bounded.
+/// Waiting without live output or durable progress, bounded.
 ///
 /// An event stream ends routinely (the request allowance ends a healthy one every
-/// 30 s), so neither bound counts wall time or total reconnects. Both count only since
-/// the last change in the session's durable messages or permissions, as read from the
-/// authoritative relists. A turn that keeps progressing survives any number of routine
-/// stream ends and quiet polls; a server that stays up without progressing is refused
+/// 30 s), so neither bound counts wall time or total reconnects. Both reset when the
+/// session streams output or an authoritative relist finds changed messages or
+/// permissions. A server that stays up without progressing is refused
 /// after `MAX_SSE_RECONNECTS` consecutive reconnects or `MAX_TERMINAL_POLLS` consecutive
 /// quiet polls. A lost server never reaches either bound: its relist, activity read or
 /// resubscription fails and ends the run at once.
@@ -392,7 +391,9 @@ impl Runner {
                                 let page = CursorPage::try_new(vec![record], None, self.client.limits())?;
                                 watch.convergence.admit_advisory(page)?;
                             }
-                            if event.requires_durable_relist() {
+                            if event.is_output_delta() {
+                                watch.waiting.observe(event.has_output_delta());
+                            } else if event.requires_durable_relist() {
                                 self.observe_progress(session, admitted, watch, output).await?;
                             }
                             if event.is_terminal() && !self.client.session_active(session).await? {

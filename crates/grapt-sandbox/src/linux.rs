@@ -154,11 +154,22 @@ impl ContainedShellSpawner for Bwrap {
         .map_err(|e| refused(format!("bubblewrap could not start: {e}"), false))?;
         drop(info_write);
         drop(startup_read);
+        let namespace = match interrupt::namespace_process(&mut info, &process, request.timeout_ms)
+        {
+            Ok(namespace) => namespace,
+            Err(error) => {
+                // Keep the startup pipe open until the launcher is stopped.
+                // Closing it early could release bubblewrap's startup block.
+                let cleanup = process.kill().and_then(|()| process.wait());
+                let diagnostic = spawn::startup_stderr(&mut pipe);
+                let mut detail = format!("Linux sandbox startup failed: {error}{diagnostic}");
+                if let Err(error) = &cleanup {
+                    detail.push_str(&format!("; launcher cleanup failed: {error}"));
+                }
+                return Err(refused(detail, cleanup.is_err()));
+            }
+        };
         let started = (|| {
-            let namespace = interrupt::namespace_process(&mut info, &process, request.timeout_ms)
-                .map_err(|e| {
-                refused(format!("Linux sandbox identity unavailable: {e}"), true)
-            })?;
             // PID 1 remains blocked before it can execute untrusted source
             // until its kernel process handle has been authenticated.
             startup_write.write_all(&[1]).map_err(|e| {

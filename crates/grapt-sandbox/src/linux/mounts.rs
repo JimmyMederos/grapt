@@ -43,7 +43,7 @@ impl Mounts {
     }
 
     pub fn prepare(policy: &Policy, grants: &[crate::WriteTarget]) -> Result<Self, String> {
-        Self::prepare_with_aliases(policy, grants, &[])
+        Self::prepare_with_aliases(policy, grants, &[], true)
     }
 
     /// Platform aliases point at canonical read roots already in the policy.
@@ -53,6 +53,7 @@ impl Mounts {
         policy: &Policy,
         grants: &[crate::WriteTarget],
         aliases: &[(PathBuf, PathBuf)],
+        private_tmp: bool,
     ) -> Result<Self, String> {
         let mut mounts = Self {
             arguments: Vec::new(),
@@ -86,11 +87,17 @@ impl Mounts {
             .cloned()
             .collect::<Vec<_>>();
         crate::aliases::check(&carveouts, &writable)?;
-        if readable.iter().any(|p| p == Path::new("/")) {
+        let host_root = readable.iter().any(|p| p == Path::new("/"));
+        if host_root {
             mounts.bind("--ro-bind", Path::new("/"), Path::new("/"));
         } else {
             mounts.arguments.extend(["--tmpfs".into(), "/".into()]);
-            for path in &readable {
+        }
+        if private_tmp {
+            mounts.arguments.extend(["--tmpfs".into(), "/tmp".into()]);
+        }
+        for path in &readable {
+            if !host_root || (private_tmp && path.starts_with("/tmp")) {
                 mounts.bind("--ro-bind", path, path);
             }
         }

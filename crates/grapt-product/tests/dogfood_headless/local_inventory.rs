@@ -151,3 +151,126 @@ fn sc_fr01_a_small_local_window_runs_a_first_turn_that_fits(
     }
     Ok(())
 }
+
+#[test]
+fn a_local_reasoning_stream_keeps_the_cli_alive() -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("local-reasoning-stream");
+    prepare(&root, 120_000);
+    configure(&root, Some(128_000))?;
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+    listener.set_nonblocking(true)?;
+    let mut child = spawn(&root, listener.local_addr()?);
+    let address = await_ready(&root, &mut child);
+    let session = create(address);
+    let service = root.to_str().ok_or("service path")?;
+    let mut cli = Command::new(cli_continuity::cli_binary());
+    cli.current_dir(&root).args([
+        "run",
+        "--service",
+        service,
+        "--session",
+        &session,
+        "--prompt",
+        "reason briefly",
+    ]);
+    let sender = thread::spawn(move || -> Result<(), String> {
+        let (mut socket, _) = PollDeadline::within(Duration::from_secs(30))
+            .poll(Duration::from_millis(10), || match listener.accept() {
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => None,
+                result => Some(result),
+            })
+            .ok_or("local provider request did not arrive")?
+            .map_err(|error| error.to_string())?;
+        socket
+            .set_nonblocking(false)
+            .map_err(|error| error.to_string())?;
+        provider_fixture::read_provider_request(&mut socket).map_err(|error| error.to_string())?;
+        socket
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .map_err(|error| error.to_string())?;
+        send_reasoning(&mut socket).map_err(|error| error.to_string())
+    });
+    let (code, stdout, stderr) = project_list::bounded(cli, Duration::from_secs(390));
+    child.stop_after_witness(&root);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("reasoning stream complete"), "{stdout}");
+    sender.join().map_err(|_| "provider fixture panicked")??;
+    drop(child);
+    process_fixture::cleanup(&root);
+    Ok(())
+}
+
+fn send_reasoning(socket: &mut TcpStream) -> std::io::Result<()> {
+    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")?;
+    let mut send = |event: &str| -> std::io::Result<()> {
+        write!(socket, "{:x}\r\n{event}\r\n", event.len())?;
+        socket.flush()
+    };
+    // 325 seconds of reasoning before the first text or completed message.
+    for _ in 0..65 {
+        send(concat!(
+            r#"data: {"choices":[{"index":0,"delta":{"reasoning_content":"thinking "},"finish_reason":null}]}"#,
+            "\n\n"
+        ))?;
+        thread::sleep(Duration::from_secs(5));
+    }
+    send(concat!(
+        r#"data: {"choices":[{"index":0,"delta":{"content":"reasoning stream complete"},"finish_reason":null}]}"#,
+        "\n\n",
+        r#"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+        "\n\n",
+        r#"data: {"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":5,"total_tokens":25}}"#,
+        "\n\n",
+        "data: [DONE]\n\n"
+    ))?;
+    socket.write_all(b"0\r\n\r\n")
+}
+
+#[test]
+fn a_discovered_local_effort_reaches_the_request() -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("local-reasoning-effort");
+    prepare(&root, 120_000);
+    configure(&root, Some(128_000))?;
+    let provider = ProviderFixture::start(vec![Script::CompatibleSuccess]);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = create(address);
+    let service = root.to_str().ok_or("service path")?;
+    let run = |effort| {
+        cli_continuity::cli(
+            &root,
+            &[
+                "run",
+                "--service",
+                service,
+                "--session",
+                &session,
+                "--reasoning-effort",
+                effort,
+                "--prompt",
+                "reply briefly",
+            ],
+        )
+    };
+    let invalid = run("made-up");
+    assert_eq!(invalid.code, Some(4), "{}", invalid.stderr);
+    assert!(
+        invalid.stderr.contains("unknown reasoning effort"),
+        "{}",
+        invalid.stderr
+    );
+    assert!(locked(&provider.bodies).is_empty());
+    let valid = run("high");
+    assert_eq!(valid.code, Some(0), "{}", valid.stderr);
+    let bodies = locked(&provider.bodies);
+    assert_eq!(bodies.len(), 1);
+    let body: serde_json::Value = serde_json::from_str(&bodies[0])?;
+    assert_eq!(body["reasoning_effort"], "high");
+    drop(bodies);
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&root);
+    Ok(())
+}
