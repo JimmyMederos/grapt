@@ -481,6 +481,7 @@ fn append_regular_arg(command: &mut Vec<u16>, argument: &OsStr) {
     }
 }
 
+#[derive(Clone, Copy)]
 enum SearchPath<'a> {
     Inherited,
     Configured(Option<&'a OsStr>),
@@ -742,7 +743,7 @@ mod tests {
             io::ErrorKind::NotFound
         );
         drop(probe);
-        std::fs::remove_file(empty_path_probe_path).unwrap();
+        fs::remove_file(empty_path_probe_path).unwrap();
         let nul = OsString::from_wide(&[u16::from(b'x'), 0]);
         assert_eq!(
             wide_nul(&nul).unwrap_err().kind(),
@@ -829,7 +830,7 @@ mod tests {
         const INNER: &str = "WINDOWS_SPAWN_PATH_SEARCH_PROBE";
         const PROGRAM: &str = "windows-spawn-path-probe.exe";
 
-        if let Some(path) = std::env::var_os(INNER) {
+        if let Some(path) = env::var_os(INNER) {
             assert!(Command::new(PROGRAM)
                 .arg("--list")
                 .spawn()?
@@ -865,22 +866,17 @@ mod tests {
             return Ok(());
         }
 
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let root = env::temp_dir().join(format!(
-            "windows-spawn-path-search-{}-{nonce}",
-            std::process::id()
-        ));
-        let real = root.join("real");
-        let shadow = root.join("shadow");
-        fs::create_dir_all(&real)?;
-        fs::create_dir_all(shadow.join(PROGRAM))?;
+        let root =
+            env::temp_dir().join(format!("windows-spawn-path-search-{}", std::process::id()));
+        fs::create_dir(&root)?;
         let result = (|| {
-            let test_binary = std::env::current_exe()?;
+            let real = root.join("real");
+            let shadow = root.join("shadow");
+            fs::create_dir(&real)?;
+            fs::create_dir_all(shadow.join(PROGRAM))?;
+            let test_binary = env::current_exe()?;
             fs::copy(&test_binary, real.join(PROGRAM))?;
-            let path = std::env::join_paths([shadow, real]).map_err(io::Error::other)?;
+            let path = env::join_paths([shadow, real]).map_err(io::Error::other)?;
             let status = std::process::Command::new(test_binary)
                 .args(["--exact", TEST])
                 .env(INNER, &path)
