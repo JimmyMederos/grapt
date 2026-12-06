@@ -358,7 +358,7 @@ impl SealedFileVault {
         Ok(())
     }
 
-    fn recover_before_replacement(&self, key: &VaultKey) -> Result<(), VaultError> {
+    fn recover_before_removal(&self, key: &VaultKey) -> Result<(), VaultError> {
         match self.recover_oauth_stage(key, None) {
             Err(error)
                 if incomplete_stage(&error)
@@ -478,12 +478,28 @@ impl SealedFileVault {
                 .map(|entry| entry.map(|(document, _)| document)),
         )?;
         let stored = self.seal_entry(key, predecessors, binding, secret, updated)?;
-        self.recover_before_replacement(key)?;
+        self.replace_entry(key, &stored)
+    }
+
+    fn replace_entry(&self, key: &VaultKey, stored: &[u8]) -> Result<(), VaultError> {
+        // Retain an unreadable ready stage until publication is durable.
+        let stale_stage = match self.recover_oauth_stage(key, None) {
+            Ok(()) => None,
+            Err(error) if incomplete_stage(&error) || matches!(error, VaultError::KeyMissing) => {
+                Some(self.oauth_stage(key))
+            }
+            Err(error) => return Err(error),
+        };
         self.discard_staged(&self.write_stage(key))?;
         self.check_root()?;
-        profile_security::replace_private_file(&self.root, &key.file, &stored)
+        profile_security::replace_private_file(&self.root, &key.file, stored)
             .map_err(unavailable(StorageOperation::WriteEntry))?;
-        self.sync()
+        self.sync()?;
+        if let Some(path) = stale_stage {
+            self.discard_staged(&path)?;
+            self.sync()?;
+        }
+        Ok(())
     }
 
     fn seal_entry(
@@ -558,7 +574,7 @@ impl CredentialVault for SealedFileVault {
             self.read_file(key, &self.root.join(&key.file))
                 .map(|entry| entry.map(|(document, _)| document)),
         )?;
-        self.recover_before_replacement(key)?;
+        self.recover_before_removal(key)?;
         self.discard_staged(&self.write_stage(key))?;
         if present {
             self.check_root()?;
@@ -598,6 +614,76 @@ impl CredentialVault for SealedFileVault {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_keystore_outage_during_replacement_preserves_the_synced_rotation(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let profile = crate::vault::tests::Profile::new("rotation-replace-outage")?;
+        let key = VaultKey::new(
+            ProviderId::new("oauth-fixture").ok_or("connection")?,
+            "account.oauth.json",
+        )?;
+        let binding = DestinationBinding::oauth(
+            ApiDestination::parse("https://api.example.test")?,
+            OAuthRefreshDestination::parse("https://auth.example.test")?,
+        );
+        let mut vault = SealedFileVault::open(&profile.0)?;
+        let mut tokens = Tokens {
+            access: "access-one".into(),
+            refresh: "refresh-one".into(),
+            account: "account".into(),
+            expires_at: Timestamp::from_millis(100),
+        };
+        vault.put(
+            &key,
+            &binding,
+            VaultSecret::oauth(tokens.clone())?,
+            Timestamp::from_millis(1),
+        )?;
+        let canonical = profile.0.join(&key.file);
+        let committed = std::fs::read(&canonical)?;
+        tokens.refresh = "refresh-two".into();
+        let rotated = vault.seal_entry(
+            &key,
+            &[],
+            &binding,
+            VaultSecret::oauth(tokens.clone())?,
+            Timestamp::from_millis(2),
+        )?;
+        let stage = vault.oauth_stage(&key);
+        profile_security::stage_private_file(&profile.0, &stage, &rotated)?;
+        vault.sync()?;
+        tokens.refresh = "replacement-refresh".into();
+        let replacement = vault.seal_entry(
+            &key,
+            &[],
+            &binding,
+            VaultSecret::oauth(tokens)?,
+            Timestamp::from_millis(3),
+        )?;
+        {
+            let _outage = profile_security::TestKeystoreUnavailable::now();
+            assert!(
+                matches!(
+                    vault.replace_entry(&key, &replacement),
+                    Err(VaultError::KeystoreUnavailable)
+                ),
+                "replacement must surface the keystore outage"
+            );
+            assert!(std::fs::read(&stage)?.as_slice() == rotated.as_slice());
+            assert!(std::fs::read(&canonical)? == committed);
+        }
+        let recovered = vault.get(&key, &binding)?.ok_or("missing rotation")?;
+        assert!(matches!(
+            recovered.expose(),
+            CredentialView::OAuth {
+                refresh: "refresh-two",
+                ..
+            }
+        ));
+        Ok(())
+    }
 
     #[test]
     fn a_failed_rotation_publish_is_recovered_by_a_reopened_vault(
