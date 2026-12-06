@@ -94,6 +94,7 @@ async fn listing(base: &str, secret: VaultSecret) -> Result<VerifiedKey, KeyErro
                     return Err(KeyError::Listing);
                 }
                 return Ok(VerifiedKey {
+                    metadata_placement: None,
                     watsonx_project: None,
                     cloudflare: None,
                     base: base.to_owned(),

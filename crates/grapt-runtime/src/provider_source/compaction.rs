@@ -354,9 +354,11 @@ impl ProviderCompactionCall {
                 return Err("summary call was interrupted before admission".into());
             }
         }
-        let preparation = source
+        let mut preparation = source
             .admit(context.step, ordinal, context.generation)
             .await;
+        let (activity, mut receiver) = crate::step::provider_activity();
+        preparation.observe_activity(Arc::clone(&activity));
         let progress = Arc::new(tokio::sync::Notify::new());
         let progress_owner = crate::step::ProgressOwner {
             inner: owner,
@@ -397,7 +399,15 @@ impl ProviderCompactionCall {
                 () = progress.notified() => {
                     deadline.as_mut().reset(tokio::time::Instant::now() + timeout);
                 }
-                () = &mut deadline => {
+                Ok(()) = receiver.changed() => {
+                    if let Some(at) = *receiver.borrow_and_update() {
+                        deadline.as_mut().reset(at + timeout);
+                    }
+                }
+                () = &mut deadline, if receiver.borrow().is_some() => {
+                    if receiver.borrow().is_none() || receiver.has_changed().unwrap_or(false) {
+                        continue;
+                    }
                     interrupt.interrupt(AttemptCancelCause::NoProgress);
                     let (owner, report) = running.await;
                     return Ok((owner.inner, report));

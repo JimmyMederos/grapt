@@ -4,7 +4,8 @@ use super::{AdapterState, ReplayBinding};
 use grapt_types::ToolCallId;
 use serde_json::{json, Value};
 
-const MAX_NATIVE_BYTES: usize = 128 * 1024;
+const MAX_SEARCH_BYTES: usize = 1024 * 1024;
+const MAX_TEXT_BYTES: usize = 128 * 1024;
 const MAX_RENDERED_BYTES: usize = 64 * 1024;
 const MALFORMED: &str = "Anthropic native replay is malformed or exceeds its bound";
 
@@ -36,12 +37,13 @@ impl std::fmt::Debug for Text {
 
 // Check shape and aggregate scalar bytes before serializing or cloning. Opaque
 // extensions share the same depth, node and byte bounds as recognized fields.
-fn bounded(value: &Value) -> Result<usize, &'static str> {
+fn bounded(value: &Value, limit: usize) -> Result<usize, &'static str> {
     fn visit(
         value: &Value,
         depth: usize,
         nodes: &mut usize,
         bytes: &mut usize,
+        limit: usize,
     ) -> Result<(), &'static str> {
         *nodes += 1;
         if depth > 16 || *nodes > 4096 {
@@ -57,7 +59,7 @@ fn bounded(value: &Value) -> Result<usize, &'static str> {
                     return Err(MALFORMED);
                 }
                 for item in items {
-                    visit(item, depth + 1, nodes, bytes)?;
+                    visit(item, depth + 1, nodes, bytes, limit)?;
                 }
             }
             Value::Object(fields) => {
@@ -69,21 +71,19 @@ fn bounded(value: &Value) -> Result<usize, &'static str> {
                         return Err(MALFORMED);
                     }
                     *bytes = bytes.saturating_add(key.len());
-                    visit(item, depth + 1, nodes, bytes)?;
+                    visit(item, depth + 1, nodes, bytes, limit)?;
                 }
             }
             _ => {}
         }
-        if *bytes > MAX_NATIVE_BYTES {
+        if *bytes > limit {
             return Err(MALFORMED);
         }
         Ok(())
     }
-    visit(value, 0, &mut 0, &mut 0)?;
+    visit(value, 0, &mut 0, &mut 0, limit)?;
     let bytes = value.to_string().len();
-    (bytes <= MAX_NATIVE_BYTES)
-        .then_some(bytes)
-        .ok_or(MALFORMED)
+    (bytes <= limit).then_some(bytes).ok_or(MALFORMED)
 }
 
 fn nonempty(value: &Value, maximum: usize) -> Result<&str, &'static str> {
@@ -109,8 +109,8 @@ fn url(value: &Value) -> Result<(), &'static str> {
 
 impl Search {
     pub(super) fn restore(server_use: &Value, result: &Value) -> Result<Self, &'static str> {
-        let use_bytes = bounded(server_use)?;
-        let result_bytes = bounded(result)?;
+        let use_bytes = bounded(server_use, MAX_TEXT_BYTES)?;
+        let result_bytes = bounded(result, MAX_SEARCH_BYTES)?;
         if server_use["type"] != "server_tool_use"
             || server_use["name"] != "web_search"
             || !server_use["input"].is_object()
@@ -145,7 +145,7 @@ impl Search {
                         return Err(MALFORMED);
                     }
                     url(&result["url"])?;
-                    nonempty(&result["encrypted_content"], MAX_NATIVE_BYTES)?;
+                    nonempty(&result["encrypted_content"], MAX_SEARCH_BYTES)?;
                 }
             }
             Value::Object(error)
@@ -157,7 +157,7 @@ impl Search {
             _ => return Err(MALFORMED),
         }
         let bytes = use_bytes.saturating_add(result_bytes).saturating_add(3);
-        if bytes > MAX_NATIVE_BYTES {
+        if bytes > MAX_SEARCH_BYTES {
             return Err(MALFORMED);
         }
         Ok(Self {
@@ -170,7 +170,7 @@ impl Search {
 
 impl Text {
     pub(super) fn restore(block: &Value, rendered: &str) -> Result<Self, &'static str> {
-        let native_bytes = bounded(block)?;
+        let native_bytes = bounded(block, MAX_TEXT_BYTES)?;
         if block["type"] != "text"
             || !block["text"].is_string()
             || rendered.len() > MAX_RENDERED_BYTES
@@ -186,7 +186,7 @@ impl Text {
                     return Err(MALFORMED);
                 }
                 url(&citation["url"])?;
-                nonempty(&citation["encrypted_index"], MAX_NATIVE_BYTES)?;
+                nonempty(&citation["encrypted_index"], MAX_TEXT_BYTES)?;
             }
         }
         Ok(Self {

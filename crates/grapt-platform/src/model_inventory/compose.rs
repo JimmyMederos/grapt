@@ -7,6 +7,7 @@ impl ModelInventory {
         mut accounts: Vec<(ProviderId, Value, Metadata, DiscoveryShape)>,
         window: Option<u64>,
         aliases: &BTreeMap<ProviderId, CatalogAlias>,
+        refreshed: BTreeMap<String, serde_json::Map<String, Value>>,
     ) -> Result<Self, String> {
         check_account_count(accounts.len())?;
         // A profile's catalog is written once; newer public records still
@@ -63,6 +64,16 @@ impl ModelInventory {
                 .and_then(|row| row.get("models"))
                 .and_then(Value::as_object)
                 .ok_or("connected provider is absent from catalog")?;
+            let merged = if *shape == DiscoveryShape::Codex {
+                None
+            } else {
+                refreshed.get(catalog.as_str()).map(|added| {
+                    let mut merged = models.clone();
+                    merged.extend(added.clone());
+                    merged
+                })
+            };
+            let models = merged.as_ref().unwrap_or(models);
             let first = available.len();
             match shape {
                 DiscoveryShape::Codex => {
@@ -88,9 +99,26 @@ impl ModelInventory {
         // Build display aliases only after all metadata lookups, so a
         // connection named after a different provider cannot alter its catalog.
         let mut projected: BTreeMap<String, Value> = providers.clone().into_iter().collect();
+        for (provider, added) in refreshed {
+            if let Some(models) = projected
+                .get_mut(&provider)
+                .and_then(|row| row["models"].as_object_mut())
+            {
+                models.extend(added);
+            }
+        }
+        let catalogs = &projected;
+        let mut aliased = Vec::new();
         for (connection, alias) in aliases {
-            let mut row = providers
-                .get(alias.provider.as_str())
+            let uses_base = accounts
+                .iter()
+                .any(|(id, _, _, shape)| id == connection && *shape == DiscoveryShape::Codex);
+            let catalog = if uses_base {
+                providers.get(alias.provider.as_str())
+            } else {
+                catalogs.get(alias.provider.as_str())
+            };
+            let mut row = catalog
                 .ok_or("connection catalog provider is absent")?
                 .clone();
             row["id"] = connection.as_str().into();
@@ -100,8 +128,9 @@ impl ModelInventory {
                 }
                 row["name"] = label.as_str().into();
             }
-            projected.insert(connection.as_str().to_owned(), row);
+            aliased.push((connection.as_str().to_owned(), row));
         }
+        projected.extend(aliased);
         Ok(Self {
             providers: projected,
             connected,

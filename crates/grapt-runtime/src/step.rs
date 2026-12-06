@@ -667,6 +667,25 @@ pub fn step_interrupt() -> (StepInterruptHandle, Cancellation) {
 /// Wraps the caller's owner and signals AFTER each successful commit, so the
 /// stall watchdog measures silence since the last durable fact rather than
 /// since the loop happened to sample.
+/// Cooldown consumes no provider idle budget. Heartbeats and the end of a
+/// cooldown both establish a new deadline without generating durable output.
+pub(crate) fn provider_activity() -> (
+    grapt_provider::ProviderActivityObserver,
+    watch::Receiver<Option<tokio::time::Instant>>,
+) {
+    use grapt_provider::ProviderActivity;
+    let (sender, receiver) = watch::channel(Some(tokio::time::Instant::now()));
+    let observer = Arc::new(move |activity| {
+        sender.send_replace(match activity {
+            ProviderActivity::WaitingForCooldown => None,
+            ProviderActivity::CooldownFinished | ProviderActivity::Heartbeat => {
+                Some(tokio::time::Instant::now())
+            }
+        });
+    });
+    (observer, receiver)
+}
+
 pub(crate) struct ProgressOwner<O> {
     pub(crate) inner: O,
     pub(crate) progress: Arc<Notify>,

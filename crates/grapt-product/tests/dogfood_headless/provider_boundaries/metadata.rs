@@ -114,3 +114,56 @@ fn compatible_malformed_optional_usage_preserves_completion() {
 fn anthropic_malformed_optional_usage_preserves_completion() {
     malformed_usage("anthropic-malformed-usage", Route::Anthropic);
 }
+
+#[test]
+fn a_large_chunked_response_completed_frame_reaches_the_shipped_client() {
+    let route = Route::Responses;
+    let mut frames = route.text(value!("large completion received"));
+    frames.push(value!({
+        "type":"response.completed",
+        "response":{"output":[{"type":"message","content":[{"type":"output_text","text":"p".repeat(350 * 1024)}]}],
+                    "usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}},
+    }));
+    let Script::Raw(body) = raw(frames) else {
+        panic!("the wire fixture did not produce an SSE body");
+    };
+    let chunks = body.as_bytes().chunks(8191).map(<[u8]>::to_vec).collect();
+    let outcome = run("large-completed", route, vec![Script::RawChunks(chunks)]);
+    assert!(outcome.completed(), "{}", outcome.history);
+    assert_eq!(outcome.calls, 1);
+    assert!(outcome
+        .history
+        .to_string()
+        .contains("large completion received"));
+}
+
+fn heartbeat_survives_idle_window(label: &str, route: Route, heartbeat: &[u8]) {
+    let Script::Raw(body) = route.success() else {
+        panic!("the wire fixture did not produce an SSE body");
+    };
+    let mut chunks = vec![(Duration::ZERO, heartbeat.to_vec())];
+    chunks.extend((0..4).map(|_| (Duration::from_secs(13), heartbeat.to_vec())));
+    chunks.push((Duration::from_secs(13), body.into_bytes()));
+    let outcome = run(
+        label,
+        route,
+        vec![Script::TimedChunks(chunks), route.success()],
+    );
+    assert!(outcome.completed(), "{}", outcome.history);
+    assert_eq!(outcome.calls, 1, "the watchdog retried a healthy stream");
+    assert!(outcome.history.to_string().contains("ordinary answer"));
+}
+
+#[test]
+fn sse_comment_pings_keep_a_65_second_stream_alive() {
+    heartbeat_survives_idle_window("sse-idle-ping", Route::Responses, b": ping\r\n\r\n");
+}
+
+#[test]
+fn anthropic_json_pings_keep_a_65_second_stream_alive() {
+    heartbeat_survives_idle_window(
+        "anthropic-idle-ping",
+        Route::Anthropic,
+        b"data: {\"type\":\"ping\"}\n\n",
+    );
+}

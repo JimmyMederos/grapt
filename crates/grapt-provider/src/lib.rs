@@ -137,7 +137,7 @@ pub use normalize::{
 };
 pub use opener::{
     AttemptCapacity, AttemptOpenRefusal, AttemptOpener, AttemptReader, OpenedAttempt,
-    OpenerCredential, MAX_PHYSICAL_ATTEMPT_ID_BYTES,
+    OpenerCredential, ProviderActivity, ProviderActivityObserver, MAX_PHYSICAL_ATTEMPT_ID_BYTES,
 };
 pub use request::{
     prefix_digest, AnthropicInstructionMode, AnthropicMessagesRequest, AnthropicPromptCache,

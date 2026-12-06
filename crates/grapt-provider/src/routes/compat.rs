@@ -118,16 +118,21 @@ impl CompatibleDecoder {
 
         // A vendor error object delivered in-band instead of by status code.
         // Preserve its typed failure instead of losing the error at stream EOF.
-        if let Some(error) = value.get("error") {
+        if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
             let classification = crate::classify::compat_context_classification(error);
             let class = if classification.is_some() {
                 ProviderFailureClass::InvalidRequest
             } else {
-                error
-                    .get("type")
-                    .and_then(|kind| kind.as_str())
-                    .map(compat_error_class)
-                    .unwrap_or(ProviderFailureClass::InvalidProviderOutput)
+                match error["code"].as_u64() {
+                    Some(status @ (429 | 502 | 503)) => {
+                        crate::classify::classify_status(status as u16, None)
+                    }
+                    _ => error
+                        .get("type")
+                        .and_then(|kind| kind.as_str())
+                        .map(compat_error_class)
+                        .unwrap_or(ProviderFailureClass::InvalidProviderOutput),
+                }
             };
             // The vendor's message is NOT interpolated: it is provider-
             // controlled text on an error path, and the contract requires a
@@ -171,6 +176,10 @@ impl CompatibleDecoder {
             return;
         };
 
+        if self.pending_finish.is_some() {
+            sink.unmodeled();
+            return;
+        }
         if let Some(delta) = choice.get("delta") {
             self.apply_delta(delta, sink);
         }
@@ -186,7 +195,12 @@ impl CompatibleDecoder {
             // them here, while the accumulations are still open.
             let native_tool_stop =
                 self.watsonx.is_some() && reason == "stop" && !self.open_tools.is_empty();
-            self.settle_tool_calls(sink);
+            if matches!(reason, "stop" | "tool_calls" | "function_call") {
+                self.settle_tool_calls(sink);
+            } else {
+                self.open_tools.clear();
+                sink.close_dangling_tool_inputs();
+            }
             // RETAINED, not emitted. The terminal carries the usage, and the
             // usage-only chunk has not arrived yet.
             self.pending_finish = Some(if native_tool_stop {
@@ -271,8 +285,14 @@ impl CompatibleDecoder {
             );
             return;
         }
-        for call in tool_calls {
-            self.apply_tool_call(call, sink);
+        for (position, call) in tool_calls.iter().enumerate() {
+            let fallback =
+                if tool_calls.len() == 1 && call["id"].is_null() && self.open_tools.len() == 1 {
+                    self.open_tools.first().copied().unwrap_or_default()
+                } else {
+                    position as u64
+                };
+            self.apply_tool_call(call, fallback, sink);
         }
     }
 
@@ -282,10 +302,15 @@ impl CompatibleDecoder {
     /// across chunks for one call. The `id` and `function.name` appear on the
     /// first chunk for that index and are absent afterwards, so the opening is
     /// keyed on their presence rather than on the chunk being the first.
-    fn apply_tool_call(&mut self, call: &serde_json::Value, sink: &mut DecodeSink<'_>) {
+    fn apply_tool_call(
+        &mut self,
+        call: &serde_json::Value,
+        fallback: u64,
+        sink: &mut DecodeSink<'_>,
+    ) {
         let index = match call.get("index") {
-            Some(value) => value.as_u64(),
-            None => self.watsonx.as_ref().map(|_| 0),
+            Some(value) if !value.is_null() => value.as_u64(),
+            Some(_) | None => Some(fallback),
         };
         let Some(index) = index else {
             if self.watsonx.is_some() {

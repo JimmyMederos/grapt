@@ -117,3 +117,36 @@ fn responses_split_tool_identity_is_handled_or_explicitly_refused() {
 fn anthropic_split_tool_identity_is_handled_or_explicitly_refused() {
     split_announcement("anthropic-split-tool", Route::Anthropic);
 }
+
+#[test]
+fn compatible_length_never_admits_even_a_valid_json_tool_call() {
+    let route = Route::Compatible;
+    let response = raw(vec![value!({"choices":[{"index":0,"delta":{"tool_calls":[
+        {"index":0,"id":"call_at_limit","function":{"name":"update_plan","arguments":"{\"plan\":[]}"}}]},
+        "finish_reason":"length"}]})]);
+    let outcome = run("compatible-length", route, vec![response, route.success()]);
+    outcome.assert_no_tools();
+    assert!(
+        outcome.code.is_some(),
+        "the shipped client failed to exit normally"
+    );
+}
+
+#[test]
+fn compatible_tool_arguments_without_an_index_reach_the_executor() {
+    let route = Route::Compatible;
+    let response = raw(vec![
+        value!({"choices":[{"delta":{"tool_calls":[{"id":"call_no_index",
+            "function":{"name":"update_plan","arguments":"{\"plan\":"}}]}}]}),
+        value!({"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"[]}"}}]},
+            "finish_reason":"tool_calls"}]}),
+    ]);
+    let outcome = run(
+        "compatible-missing-index",
+        route,
+        vec![response, route.success()],
+    );
+    assert!(outcome.completed(), "{}", outcome.history);
+    assert_eq!(outcome.calls, 2);
+    assert_eq!(outcome.tool_terminals, 1);
+}

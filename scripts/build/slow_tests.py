@@ -78,6 +78,10 @@ TESTS = {
             'crates/grapt-product/src/dogfood/continuation/tests/sustained_defects.rs',
         'terminal_compaction::provider_watchdog::rel14_long_write_stdin_poll_completes_without_killing_the_execution':
             'crates/grapt-product/tests/dogfood_headless/terminal_compaction/provider_watchdog.rs',
+        'provider_boundaries::metadata::sse_comment_pings_keep_a_65_second_stream_alive':
+            'crates/grapt-product/tests/dogfood_headless/provider_boundaries/metadata.rs',
+        'provider_boundaries::metadata::anthropic_json_pings_keep_a_65_second_stream_alive':
+            'crates/grapt-product/tests/dogfood_headless/provider_boundaries/metadata.rs',
         # A ten-minute busy seat: the TUI under streaming, gaps, stalls and restarts.
         'tui_busy_seat::a_busy_seat_soak_keeps_input_and_recovers_for_ten_minutes':
             'crates/grapt-product/tests/dogfood_headless/tui_busy_seat.rs',

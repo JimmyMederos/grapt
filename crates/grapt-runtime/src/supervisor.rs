@@ -88,6 +88,9 @@ pub trait ProviderReader: Send + 'static {
     /// Next normalized fragment, or `None` at end of stream.
     fn next(&mut self) -> impl Future<Output = Option<AttemptFragment>> + Send;
 
+    /// Observe transport keepalives and cooldown waits independently of output.
+    fn observe_activity(&mut self, _observer: grapt_provider::ProviderActivityObserver) {}
+
     /// Test builds only: observes this reader's full-channel reservations.
     #[cfg(test)]
     fn reservation_probe(&self) -> Option<reservation_probe::ReservationProbe> {

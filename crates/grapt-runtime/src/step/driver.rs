@@ -72,12 +72,14 @@ struct Driver<'a, S, H, T> {
 impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
     async fn run<O: AttemptOwner>(mut self, mut owner: O) -> (O, StepReport) {
         let result = loop {
-            let preparation = match self.prepare_attempt().await {
+            let mut preparation = match self.prepare_attempt().await {
                 Ok(Some(prepared)) => prepared,
                 Ok(None) => continue,
                 Err(failure) => break StepResult::Failed { failure },
             };
             let progress = Arc::new(Notify::new());
+            let (activity, receiver) = provider_activity();
+            preparation.observe_activity(Arc::clone(&activity));
             let provider_finished = Arc::new(AtomicBool::new(false));
             let prepared = AttemptProtocol::prepare(
                 preparation,
@@ -121,7 +123,7 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
 
             self.capacity_wait.admitted();
             let (returned, report, timed_out) = self
-                .watch_attempt(run, &interrupt, &progress, &provider_finished)
+                .watch_attempt(run, &interrupt, &progress, &provider_finished, receiver)
                 .await;
             owner = returned;
             let decision = classify(
@@ -340,6 +342,7 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
         interrupt: &InterruptHandle,
         progress: &Notify,
         provider_finished: &AtomicBool,
+        mut activity: watch::Receiver<Option<tokio::time::Instant>>,
     ) -> (O, AttemptReport, bool) {
         let mut timed_out = false;
         let mut run = std::pin::pin!(run);
@@ -385,19 +388,27 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
                     if changed.is_err() { self.decision_waits = None; }
                     deadline.as_mut().reset(tokio::time::Instant::now() + self.policy.no_progress_timeout);
                 }
-                // Ordinary progress still requires a successful commit.
+                Ok(()) = activity.changed() => {
+                    if let Some(at) = *activity.borrow_and_update() {
+                        deadline.as_mut().reset(at + self.policy.no_progress_timeout);
+                    }
+                }
+                // Content progress requires a successful commit.
                 _ = progress.notified() => {
                     deadline
                         .as_mut()
                         .reset(tokio::time::Instant::now() + self.policy.no_progress_timeout);
                 }
-                _ = &mut deadline, if !awaiting_decision && !provider_finished.load(Ordering::Relaxed) => {
+                _ = &mut deadline, if !awaiting_decision
+                    && activity.borrow().is_some()
+                    && !provider_finished.load(Ordering::Relaxed) => {
                     // The run future can admit a decision during this same
                     // select poll. Recheck custody before classifying silence.
                     // This watchdog ends
                     // at the provider terminal. A legal long tool poll is
                     // governed by its own yield/timeout, not stream silence.
                     if provider_finished.load(Ordering::Relaxed)
+                        || activity.borrow().is_none() || activity.has_changed().unwrap_or(false)
                         || self.decision_waits.as_ref().is_some_and(|waiting| *waiting.borrow() > 0) {
                         continue;
                     }

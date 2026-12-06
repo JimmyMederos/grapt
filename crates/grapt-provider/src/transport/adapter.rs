@@ -266,7 +266,7 @@ impl ProviderAdapter {
     /// `stage` then `send` — same work, same order, split so a caller that must
     /// make the attempt durable before bytes leave can hold the staged half.
     pub async fn open(&self, input: AttemptInput) -> Result<ProviderOpen, CodexError> {
-        Ok(self.stage(input)?.send().await)
+        Ok(self.stage(input)?.send(None).await)
     }
 
     /// How many attempts are streaming right now. Test-only: production has no
@@ -756,7 +756,10 @@ impl StagedAttempt {
 
     /// Send the staged request. The single point at which bytes leave the
     /// process for this attempt.
-    pub(crate) async fn send(self) -> ProviderOpen {
+    pub(crate) async fn send(
+        self,
+        activity: Option<&crate::ProviderActivityObserver>,
+    ) -> ProviderOpen {
         let StagedAttempt {
             clients,
             request_fingerprint,
@@ -795,7 +798,14 @@ impl StagedAttempt {
 
         // Reservations may predate a different request's 429. Recheck at the
         // dispatch boundary, including callers that stage without reserving.
-        if let Err(error) = slot.wait_for_cooldown().await {
+        if let Some(activity) = activity {
+            activity(crate::ProviderActivity::WaitingForCooldown);
+        }
+        let cooldown = slot.wait_for_cooldown().await;
+        if let Some(activity) = activity {
+            activity(crate::ProviderActivity::CooldownFinished);
+        }
+        if let Err(error) = cooldown {
             return ProviderOpen::Failed(Box::new(failure(
                 ProviderFailureClass::Transport,
                 error.to_string(),
@@ -1005,9 +1015,9 @@ fn overflow_route(decoder: &RouteDecoder) -> crate::classify::OverflowRoute {
         RouteDecoder::Anthropic(_) => OverflowRoute::Anthropic,
         RouteDecoder::Responses(_) => OverflowRoute::Responses,
         RouteDecoder::Compatible(_) => OverflowRoute::Compatible,
-        RouteDecoder::Gemini(_) | RouteDecoder::Cohere(_) | RouteDecoder::Bedrock(_) => {
-            OverflowRoute::Other
-        }
+        RouteDecoder::Gemini(_) => OverflowRoute::Gemini,
+        RouteDecoder::Bedrock(_) => OverflowRoute::Bedrock,
+        RouteDecoder::Cohere(_) => OverflowRoute::Other,
     }
 }
 

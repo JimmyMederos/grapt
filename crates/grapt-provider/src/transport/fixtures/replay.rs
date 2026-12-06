@@ -188,3 +188,74 @@ async fn pc_signed_tool_followup_posts_exact_signature_and_call_result_order(
     assert!(!raw.contains("binding"));
     Ok(())
 }
+
+#[tokio::test]
+async fn gemini_tolerates_proto_defaults_and_keeps_signature_and_call_arguments(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    let frame = json!({
+        "error":null,
+        "promptFeedback":{"blockReason":"BLOCK_REASON_UNSPECIFIED"},
+        "candidates":[{"content":{"parts":[
+            {"text":null,"thought":true,"thoughtSignature":"fixture-only-signature"},
+            {"text":"ready","thoughtSignature":null},
+            {"functionCall":{"id":null,"name":"lookup","args":{"query":"fixture"},"newField":true}}
+        ]},"finishReason":"FINISH_REASON_UNSPECIFIED"}]
+    })
+    .to_string();
+    let terminal = r#"{"candidates":[{"content":{"parts":null},"finishReason":"STOP"}]}"#;
+    let fixture = serve(200, &[], vec![sse(&[&frame, terminal])]).await;
+    let family = ProtocolFamily::GoogleGemini;
+    let model = model("google", "gemma-fixture");
+    let request = crate::GoogleGeminiRequest {
+        model,
+        messages: vec![
+            crate::InputMessage {
+                role: crate::MessageRole::System,
+                content: "instruction".into(),
+            }
+            .into(),
+            user("hello").into(),
+            user("continue").into(),
+        ],
+        max_tokens: None,
+        tools: vec![crate::ToolDefinition {
+            name: "lookup".into(),
+            description: None,
+            input_schema: r#"{"type":"object"}"#.into(),
+            input_format: Default::default(),
+        }],
+        tool_choice: Some(crate::ToolChoice::Auto),
+    };
+    let fragments = drain(
+        adapter(1)
+            .open(input(
+                "gemini-defaults",
+                &fixture.base,
+                family,
+                ProviderRequest::GoogleGemini(request),
+            ))
+            .await?,
+    )
+    .await;
+    assert_eq!(finish_of(&fragments), Some(FinishReason::ToolCalls));
+    assert_eq!(text_of(&fragments), "ready");
+    assert!(fragments.iter().any(
+        |frag| matches!(frag, AttemptFragment::ToolCalled { input, .. }
+        if input == r#"{"query":"fixture"}"#)
+    ));
+    assert!(fragments.iter().any(
+        |frag| matches!(frag, AttemptFragment::TextClosed { state, .. }
+        if state.capture_bytes().is_some_and(|bytes| bytes.windows(b"fixture-only-signature".len())
+            .any(|window| window == b"fixture-only-signature")))
+    ));
+    let body: serde_json::Value =
+        serde_json::from_str(&fixture.body.lock().map_err(|_| "body lock")?)?;
+    assert_eq!(
+        body["contents"],
+        json!([{"role":"user","parts":[
+            {"text":"instruction"},{"text":"hello"},{"text":"continue"}
+        ]}])
+    );
+    Ok(())
+}

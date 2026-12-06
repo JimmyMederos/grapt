@@ -129,7 +129,7 @@ impl AnthropicDecoder {
         self
     }
 
-    pub(crate) fn decode(&mut self, payload: &str, sink: &mut DecodeSink<'_>) {
+    pub(crate) fn decode(&mut self, payload: &str, sink: &mut DecodeSink<'_>) -> bool {
         let value: serde_json::Value = match serde_json::from_str(payload) {
             Ok(value) => value,
             Err(_) => {
@@ -137,12 +137,12 @@ impl AnthropicDecoder {
                     ProviderFailureClass::InvalidProviderOutput,
                     "the provider sent an SSE frame that is not JSON",
                 );
-                return;
+                return false;
             }
         };
         let Some(kind) = value.get("type").and_then(|kind| kind.as_str()) else {
             sink.unmodeled();
-            return;
+            return false;
         };
 
         match kind {
@@ -175,7 +175,7 @@ impl AnthropicDecoder {
                         ProviderFailureClass::InvalidProviderOutput,
                         "the provider ended with unclosed content blocks",
                     );
-                    return;
+                    return false;
                 }
                 let finish = self.pending_finish.take().unwrap_or(FinishReason::Unknown);
                 sink.terminal(finish, self.observed_usage.take());
@@ -197,9 +197,10 @@ impl AnthropicDecoder {
                 sink.fail_classified(class, classification, message);
             }
 
-            // `ping` and anything else this decoder does not model.
+            "ping" => return true,
             _ => sink.unmodeled(),
         }
+        false
     }
 
     fn block_start(&mut self, value: &serde_json::Value, sink: &mut DecodeSink<'_>) {
@@ -341,7 +342,7 @@ impl AnthropicDecoder {
         }
         let text = text_of(block, "thinking");
         let signature = text_of(block, "signature");
-        if text.len().saturating_add(signature.len()) > crate::AdapterState::MAX_BYTES {
+        if text.len().saturating_add(signature.len()) > MAX_THINKING_BYTES {
             sink.fail(
                 ProviderFailureClass::InvalidProviderOutput,
                 "thinking exceeds its replay bound",
@@ -557,6 +558,9 @@ impl AnthropicDecoder {
     }
 }
 
+// Keep raw thinking within the durable reasoning capture ceiling.
+const MAX_THINKING_BYTES: usize = 1024 * 1024;
+
 fn thinking_delta(
     text: &mut String,
     signature: &mut String,
@@ -577,7 +581,7 @@ fn thinking_delta(
             .len()
             .saturating_add(signature.len())
             .saturating_add(delta.len())
-            > crate::AdapterState::MAX_BYTES
+            > MAX_THINKING_BYTES
         {
             sink.fail(
                 ProviderFailureClass::InvalidProviderOutput,
@@ -600,7 +604,7 @@ fn thinking_delta(
         .len()
         .saturating_add(signature.len())
         .saturating_add(delta.len())
-        > crate::AdapterState::MAX_BYTES
+        > MAX_THINKING_BYTES
     {
         sink.fail(
             ProviderFailureClass::InvalidProviderOutput,

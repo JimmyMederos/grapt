@@ -205,6 +205,19 @@ impl<R> AttemptPreparation<R> {
     }
 }
 
+impl<R: ProviderReader> AttemptPreparation<R> {
+    pub(crate) fn observe_activity(&mut self, observer: grapt_provider::ProviderActivityObserver) {
+        if let Some(unopened) = self.unopened.take() {
+            let (attempt, factory) = unopened.into_parts();
+            self.unopened = Some(UnopenedAttempt::new(attempt, move || {
+                let mut reader = factory();
+                reader.observe_activity(observer);
+                reader
+            }));
+        }
+    }
+}
+
 pub(crate) struct PreparedAttempt<O, F> {
     pub(crate) attempt: PhysicalAttemptId,
     pub(crate) interrupt: InterruptHandle,

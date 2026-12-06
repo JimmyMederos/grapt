@@ -312,3 +312,76 @@ fn legacy_openai_launch_selection_is_stored_and_issued_through_chatgpt(
     );
     Ok(())
 }
+
+#[test]
+fn a_fetched_openai_catalog_refresh_reaches_the_api_key_alongside_chatgpt(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_connections::catalog::refresh::{Answer, Cached, Source};
+    use serde_json::{json as value, Value};
+
+    let _journey = process_journey_custody();
+    let root = root("dual-openai-refresh");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 120_000);
+    let config_path = root.join("grapt.jsonc");
+    let mut config: Value = serde_json::from_slice(&fs::read(&config_path)?)?;
+    config["provider"]["id"] = value!("chatgpt");
+    config["provider"]["catalog_provider"] = value!("openai");
+    config["provider"]["protocol_family"] = value!("chatgpt-codex");
+    config["provider"]["accounts"] = value!([{
+        "id":"openai", "catalog_provider":"openai", "route":"api-key-route", "account":"api-key-account",
+        "credential_version":"fixture-v1", "policy_version":"fixture-v1",
+        "protocol_family":"openai-responses", "endpoint":"https://api.openai.com/v1",
+        "credential":"openai.credential", "discovery":"openai-key-models.json"
+    }]);
+    fs::write(config_path, config.to_string())?;
+    fs::write(root.join("openai.credential"), "fixture-openai-key")?;
+    fs::write(
+        root.join("openai-key-models.json"),
+        br#"{"data":[{"id":"gpt-refresh-fixture"}]}"#,
+    )?;
+
+    let cache = seed_now(async {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let source = Source::loopback(listener.local_addr()?.port(), 64 * 1024)?;
+        let serve = async {
+            let (mut socket, _) = listener.accept().await?;
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") && request.len() < 8192 {
+                request.push(socket.read_u8().await?);
+            }
+            assert!(request.starts_with(b"GET /api.json HTTP/1.1\r\n"));
+            let body = r#"{"openai":{"id":"openai","models":{"gpt-refresh-fixture":{"id":"gpt-refresh-fixture","name":"Refreshed model","family":"gpt-5","tool_call":true,"modalities":{"input":["text"],"output":["text"]},"limit":{"context":123456,"output":8192}}}}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await?;
+            Ok::<_, std::io::Error>(())
+        };
+        let (served, answer) = tokio::join!(serve, source.fetch(None));
+        served?;
+        let Answer::Body { bytes, etag } = answer? else {
+            return Err("the catalog fixture did not return a body".into());
+        };
+        Ok::<_, Box<dyn std::error::Error>>(Cached::fetched(&bytes, etag.as_deref(), 1)?)
+    })??;
+    cache.write(&root)?;
+
+    let provider = ProviderFixture::start(Vec::new());
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let models = json(address, "GET", "/api/model", "");
+    let rows = models["data"].as_array().ok_or("model list missing")?;
+    assert!(rows
+        .iter()
+        .any(|row| row["providerID"] == "chatgpt" && row["id"] == "gpt-live"));
+    let refreshed = rows
+        .iter()
+        .find(|row| row["providerID"] == "openai" && row["id"] == "gpt-refresh-fixture")
+        .ok_or("refreshed OpenAI API key model missing")?;
+    assert_eq!(refreshed["limit"]["context"], 123456);
+    child.stop_after_witness(&root);
+    Ok(())
+}
