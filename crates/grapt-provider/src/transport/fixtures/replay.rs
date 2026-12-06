@@ -75,6 +75,30 @@ async fn gemini_keeps_signed_text_separate_from_adjacent_unsigned_parts(
             CodexInputItem::ProviderReplay(replay),
             user("Continue").into(),
         ]);
+        let refusal = serve(400, &[], vec![
+            br#"{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"The input token count (140000) exceeds the maximum number of tokens allowed (128000)."}} "#.to_vec(),
+        ]).await;
+        let refused = drain(
+            adapter(1)
+                .open(input(
+                    "gemini-overflow",
+                    &refusal.base,
+                    family,
+                    request(native.clone()),
+                ))
+                .await?,
+        )
+        .await;
+        assert!(
+            matches!(
+                refused.as_slice(),
+                [AttemptFragment::ProviderFailure {
+                    classification: Some(crate::FailureClassification::ContextOverflow),
+                    ..
+                }]
+            ),
+            "{family:?}: {refused:?}"
+        );
         let second = provider
             .open(input("gemini-second", &base, family, request(native)))
             .await?;

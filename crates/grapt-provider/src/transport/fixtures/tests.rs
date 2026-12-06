@@ -711,3 +711,86 @@ async fn default_failure_text_masks_every_basic_scheme_case() {
         );
     }
 }
+
+#[tokio::test]
+async fn compatible_wire_retries_numeric_failures_and_ignores_null_errors(
+) -> Result<(), Box<dyn std::error::Error>> {
+    for code in [429, 502, 503] {
+        let error = serde_json::json!({"error":{"code":code}}).to_string();
+        let fixture = serve(200, &[], vec![sse(&[&error])]).await;
+        let fragments = drain(
+            adapter(1)
+                .open(input(
+                    "compat-numeric",
+                    &fixture.base,
+                    ProtocolFamily::OpenAiCompatible,
+                    compat_request(),
+                ))
+                .await?,
+        )
+        .await;
+        assert!(
+            matches!(fragments.last(), Some(AttemptFragment::ProviderFailure { class, .. })
+            if (code == 429 && matches!(class, ProviderFailureClass::RateLimit { .. }))
+                || (code != 429 && matches!(class, ProviderFailureClass::ProviderInternal { .. })))
+        );
+    }
+    let fixture = serve(
+        200,
+        &[],
+        vec![sse(&[
+            r#"{"error":null,"choices":[{"delta":{"content":"valid"},"finish_reason":"stop"}]}"#,
+        ])],
+    )
+    .await;
+    let fragments = drain(
+        adapter(1)
+            .open(input(
+                "compat-null",
+                &fixture.base,
+                ProtocolFamily::OpenAiCompatible,
+                compat_request(),
+            ))
+            .await?,
+    )
+    .await;
+    assert_eq!(text_of(&fragments), "valid");
+    assert_eq!(finish_of(&fragments), Some(FinishReason::Stop));
+    Ok(())
+}
+
+#[tokio::test]
+async fn compatible_indexless_deltas_dispatch_only_on_a_complete_finish(
+) -> Result<(), Box<dyn std::error::Error>> {
+    for reason in ["length", "tool_calls"] {
+        let first = r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_fixture","function":{"name":"lookup","arguments":"{\"query\":"}}]}}]}"#;
+        let last = serde_json::json!({"choices":[{"delta":{"tool_calls":[
+            {"function":{"arguments":"\"fixture\"}"}}]},
+            "finish_reason":reason}]})
+        .to_string();
+        let fixture = serve(200, &[], vec![sse(&[first, &last])]).await;
+        let fragments = drain(
+            adapter(1)
+                .open(input(
+                    "compat-indexless",
+                    &fixture.base,
+                    ProtocolFamily::OpenAiCompatible,
+                    compat_request(),
+                ))
+                .await?,
+        )
+        .await;
+        let called = fragments.iter().find_map(|fragment| match fragment {
+            AttemptFragment::ToolCalled { input, .. } => Some(input.as_str()),
+            _ => None,
+        });
+        if reason == "length" {
+            assert_eq!(called, None);
+            assert_eq!(finish_of(&fragments), Some(FinishReason::Length));
+        } else {
+            assert_eq!(called, Some(r#"{"query":"fixture"}"#));
+            assert_eq!(finish_of(&fragments), Some(FinishReason::ToolCalls));
+        }
+    }
+    Ok(())
+}
