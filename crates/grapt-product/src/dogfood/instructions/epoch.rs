@@ -80,6 +80,7 @@ pub(super) fn prepare(
     Ok(PreparedInstructions {
         initial_session_index,
         current_session_index,
+        standalone_child_context: None,
         tools: super::tool_epoch::SessionTools::frozen(frozen_tools),
         initial,
         current,
@@ -181,6 +182,9 @@ impl PreparedInstructions {
 
     /// The ancestor's initial identity is part of the inherited wire prefix.
     pub(in crate::dogfood) fn session_context(&self) -> Option<&str> {
+        if let Some(context) = &self.standalone_child_context {
+            return Some(context);
+        }
         match self.initial.get(self.initial_session_index?)? {
             CodexInputItem::Message(message) => Some(&message.content),
             _ => None,

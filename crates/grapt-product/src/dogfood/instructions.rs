@@ -233,6 +233,7 @@ pub(super) struct PreparedInstructions {
     pub(super) notices: Vec<CodexInputItem>,
     initial_session_index: Option<usize>,
     current_session_index: Option<usize>,
+    standalone_child_context: Option<String>,
 }
 mod builtin_epoch;
 pub(in crate::dogfood) use builtin_epoch::BuiltinEpoch;

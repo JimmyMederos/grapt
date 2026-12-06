@@ -105,7 +105,7 @@ impl DurableContinuation {
             CodexInputItem::Message(InputMessage {
                 role,
                 content: format!(
-                    "Session ID: {}\n\nYou are a newly spawned subagent of Session {parent}. The conversation before your first task is inherited parent history. Your own task is the user input directly before this boundary. The parent's pending spawn has already been carried out by creating this child. Do not repeat inherited spawns or waits. Complete your work and report to your parent.",
+                    "Session ID: {}\n\nYou are a newly spawned subagent of Session {parent}. The conversation before your first task is inherited parent history. Follow your separate child task and later messages addressed to you. The parent's pending spawn has already been carried out by creating this child. Do not repeat inherited spawns or waits. Complete your work and report to your parent.",
                     self.session,
                 ),
             }),

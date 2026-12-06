@@ -103,6 +103,19 @@ impl InstructionRefresh {
         warn_skipped(&history.skipped);
         let mut prepared = epoch::prepare(history, notices)?;
         prepared.tools.epoch = BuiltinEpoch::from_recorded(&refreshed.1);
+        if let Some(child) = grapt_subagent::SubagentService::child_context_on(store, &session)
+            .map_err(|error| error.to_string())?
+        {
+            let origin = grapt_session::SessionStore::over(store)
+                .history_fork_origin(&session)
+                .map_err(|error| error.to_string())?;
+            if origin == session {
+                prepared.standalone_child_context = Some(format!(
+                    "Session ID: {session}\n\nYou are a subagent of Session {}. Follow your own child task and later messages addressed to you. Complete your work and report the result to your parent.",
+                    child.parent,
+                ));
+            }
+        }
         if catalog_failed {
             prepared.notices.push(CodexInputItem::Message(InputMessage {
                 role: MessageRole::System,
