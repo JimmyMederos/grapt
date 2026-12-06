@@ -111,8 +111,14 @@ async fn run_with_binaries_inner(
     match discovery.discover().await {
         Ok(ready) => return attached::run(&command, terminal, directory, ready, host).await,
         // The product's election still decides whether a stale registration
-        // can be replaced. A client never removes or repairs it itself.
-        Err(crate::DiscoveryError::Absent | crate::DiscoveryError::Stale(_)) => {}
+        // can be replaced. A client never removes or repairs it itself. A
+        // registration without its ready receipt is an owner that stopped
+        // between retiring the two, or one still publishing; election tells.
+        Err(
+            crate::DiscoveryError::Absent
+            | crate::DiscoveryError::ReadyAbsent
+            | crate::DiscoveryError::Stale(_),
+        ) => {}
         Err(error) => return Err(error.to_string().into()),
     }
     let start = TerminalStart {
@@ -122,7 +128,9 @@ async fn run_with_binaries_inner(
     if let Some(hosted) = host.terminal(&start) {
         return hosted::run(&command, directory, hosted).await;
     }
-    let mut child = spawn_product(product, &command.profile, start.approval).await?;
+    // Held until the product is ready, and so holds its own shared guard.
+    let server = crate::installation::server_launch(product)?;
+    let mut child = spawn_product(server.binary(), &command.profile, start.approval).await?;
     let pid = match child.id() {
         Some(pid) => pid,
         None => {
@@ -130,7 +138,9 @@ async fn run_with_binaries_inner(
             return Err("product started without an observable process identity".into());
         }
     };
-    let ready = ready::start(&mut child, &discovery, pid).await?;
+    let ready = ready::start(&mut child, &discovery, pid).await;
+    drop(server);
+    let ready = ready?;
     // Keep the receipt pipe open: the product writes its bounded final receipt
     // during drain. Closing it early would turn a clean shutdown into a broken pipe.
     let health = match ready.product_health().and_then(|health| {

@@ -82,7 +82,7 @@ impl ServerApplication {
                     }
                     AdmitOutcome::Reconciled { .. } => {
                         inbox
-                            .admission_coordinates(&admitted_input)
+                            .admission_coordinates_in(&owner, &admitted_input)
                             .map_err(|error| error.to_string())?
                             .seq
                     }

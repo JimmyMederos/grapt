@@ -149,8 +149,10 @@ impl ReadInbox<'_, '_> {
 
     pub(crate) fn admission_coordinate_page(
         &self,
+        session: &SessionId,
         inputs: &[MessageId],
     ) -> Result<Vec<AdmissionCoordinates>, InboxError> {
-        on_inbox!(self, |inbox| inbox.admission_coordinate_page(inputs))
+        on_inbox!(self, |inbox| inbox
+            .admission_coordinate_page(session, inputs))
     }
 }

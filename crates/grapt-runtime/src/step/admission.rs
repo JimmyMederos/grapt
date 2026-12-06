@@ -1,6 +1,9 @@
 //! Recover transient local admission contention without spending an attempt.
 use super::*;
 
+/// Local refusals have their own retry budget and never spend an attempt.
+const MAX_CAPACITY_RETRIES: u32 = 7;
+
 #[derive(Default)]
 pub(super) struct CapacityWait {
     since: Option<tokio::time::Instant>,
@@ -22,12 +25,13 @@ impl CapacityWait {
         refusal: AttemptAdmissionRefusal,
     ) -> Result<(), StepResult> {
         let (step, ordinal) = coordinate;
-        if matches!(
+        let capacity_refused = matches!(
             refusal,
             AttemptAdmissionRefusal::CapacityBusy | AttemptAdmissionRefusal::Saturated { .. }
-        ) {
+        );
+        if capacity_refused && self.retries < MAX_CAPACITY_RETRIES {
             let since = self.since.get_or_insert_with(tokio::time::Instant::now);
-            self.retries = self.retries.saturating_add(1);
+            self.retries += 1;
             let after = admission_delay(
                 policy,
                 step,
@@ -50,7 +54,8 @@ impl CapacityWait {
             AttemptAdmissionRefusal::ContextUnavailable { failure, .. } => {
                 StepTerminalReason::ContextFailure { failure: *failure }
             }
-            AttemptAdmissionRefusal::ContextPreparationTimedOut { .. } => {
+            AttemptAdmissionRefusal::CapacityBusy
+            | AttemptAdmissionRefusal::ContextPreparationTimedOut { .. } => {
                 StepTerminalReason::PolicyLimit {
                     policy: policy.version.clone(),
                 }
@@ -60,7 +65,15 @@ impl CapacityWait {
                 class: TerminalClass::LocalRefusal,
             },
         };
-        let failure = StepFailure::new(reason, refusal.to_string());
+        let detail = if capacity_refused {
+            format!(
+                "attempt admission capacity stayed busy after {} retries: {refusal}",
+                self.retries
+            )
+        } else {
+            refusal.to_string()
+        };
+        let failure = StepFailure::new(reason, detail);
         let failure = match refusal.admission_diagnostic() {
             Some(diagnostic) => failure.with_admission_refusal(diagnostic),
             None => failure,

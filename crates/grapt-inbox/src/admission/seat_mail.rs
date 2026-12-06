@@ -66,7 +66,7 @@ impl<S: InboxStore> Inbox<S> {
         if let Some((input, seq)) = pending_within(&tx, request.session)? {
             return Ok(SeatMailWake::Pending { input, seq });
         }
-        if Inbox::find_existing(&tx, request.input)?.is_some() {
+        if Inbox::find_existing(&tx, request.session, request.input)?.is_some() {
             return Ok(SeatMailWake::Settled);
         }
         let outcome = Inbox::admit_synthetic_within(&tx, &held, &request)?;

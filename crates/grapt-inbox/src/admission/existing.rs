@@ -30,12 +30,13 @@ impl Inbox {
     /// message (review B). Absent everywhere → None (fresh admission).
     pub(super) fn find_existing(
         tx: &Transaction<'_>,
+        session: &SessionId,
         input: &MessageId,
     ) -> Result<Option<ExistingAdmission>, InboxError> {
         if let Some(admission) = Self::pending_admission(tx, input)? {
             return Ok(Some(admission));
         }
-        if let Some(admission) = Self::compaction_admission(tx, input)? {
+        if let Some(admission) = Self::compaction_admission(tx, session, input)? {
             return Ok(Some(admission));
         }
         let corrupt = |reason: String| InboxError::Corruption {
@@ -43,29 +44,41 @@ impl Inbox {
             reason,
         };
 
-        // Strictly exactly one admitted event, or none, or corruption.
-        // json_valid guard: a corrupt admitted blob makes json_extract NULL,
-        // which would silently fall through to FRESH admission — the exact
-        // failure review B forbids. Corrupt admission-log rows surface as
-        // typed corruption instead.
+        // Exact IDs stay reserved across Sessions. A malformed row whose ID
+        // cannot be read can implicate only the Session that owns it.
         let mut stmt = tx.prepare(
-            "SELECT data FROM event
+            "SELECT CASE WHEN typeof(data) = 'text' AND length(CAST(data AS BLOB)) <= ?3
+                         THEN data END,
+                    CASE WHEN aggregate_family = 'session'
+                              AND length(CAST(aggregate_id AS BLOB)) <= 512
+                         THEN aggregate_id END
+             FROM event
              WHERE type = 'session.input.admitted.1'
-               AND (json_valid(data) = 0 OR json_extract(data, '$.inputID') = ?1)",
+               AND CASE WHEN json_valid(data)
+                        THEN json_extract(data, '$.inputID') = ?1
+                        ELSE aggregate_id = ?2 END
+             LIMIT 2",
         )?;
-        let raws: Vec<String> = stmt
-            .query_map([input.as_str()], |r| r.get::<_, String>(0))?
-            .collect::<Result<_, _>>()?;
-        if raws.is_empty() {
+        let mut rows = stmt.query(rusqlite::params![
+            input.as_str(),
+            session.as_str(),
+            MAX_ADMISSION_EVENT_BYTES,
+        ])?;
+        let Some(row) = rows.next()? else {
             return Ok(None);
+        };
+        let raw: Option<String> = row.get(0)?;
+        let owner: Option<String> = row.get(1)?;
+        if rows.next()?.is_some() {
+            return Err(corrupt("more than one admitted event for one input".into()));
         }
-        if raws.len() > 1 {
-            return Err(corrupt(format!(
-                "{} admitted events for one input",
-                raws.len()
-            )));
+        let raw = raw.ok_or_else(|| corrupt("admitted event is unreadable or oversized".into()))?;
+        let admission = Self::decode_admission(input, &raw)?;
+        if owner.as_deref() != Some(admission.session.as_str()) {
+            return Err(corrupt(
+                "the admitted event has a different aggregate".into(),
+            ));
         }
-        let admission = Self::decode_admission(input, &raws[0])?;
         Self::corroborate_admission(tx, input, admission)
     }
 
@@ -120,6 +133,7 @@ impl Inbox {
 
     fn compaction_admission(
         tx: &Transaction<'_>,
+        owner: &SessionId,
         input: &MessageId,
     ) -> Result<Option<ExistingAdmission>, InboxError> {
         let corrupt = |reason: String| InboxError::Corruption {
@@ -136,16 +150,21 @@ impl Inbox {
         // NULL. Both are corruption.
         let compactions: Vec<Option<String>> = tx
             .prepare(
-                "SELECT CASE WHEN json_valid(data) = 1
-                          AND json_type(data, '$.sessionID') = 'text'
-                          AND length(CAST(json_extract(data, '$.sessionID') AS BLOB)) <= 512
-                        THEN json_extract(data, '$.sessionID') END
+                "SELECT CASE WHEN aggregate_family = 'session' AND json_valid(data) = 1
+                        THEN CASE WHEN json_type(data, '$.sessionID') = 'text'
+                               AND json_extract(data, '$.sessionID') = aggregate_id
+                               AND length(CAST(aggregate_id AS BLOB)) <= 512
+                             THEN json_extract(data, '$.sessionID') END END
                  FROM event
                  WHERE type = 'session.compaction.admitted.1'
-                   AND (json_valid(data) = 0 OR json_extract(data, '$.inputID') = ?1)
+                   AND CASE WHEN json_valid(data)
+                            THEN json_extract(data, '$.inputID') = ?1
+                            ELSE aggregate_id = ?2 END
                  LIMIT 2",
             )?
-            .query_map([input.as_str()], |r| r.get::<_, Option<String>>(0))?
+            .query_map(rusqlite::params![input.as_str(), owner.as_str()], |r| {
+                r.get::<_, Option<String>>(0)
+            })?
             .collect::<Result<_, _>>()?;
         let Some(session) = compactions.first() else {
             return Ok(None);
@@ -357,10 +376,11 @@ impl<S: InboxStore> Inbox<S> {
     /// The ordinary admission still validates the complete identity and content.
     pub fn admitted_delivery(
         &mut self,
+        session: &SessionId,
         input: &MessageId,
     ) -> Result<Option<DeliveryMode>, InboxError> {
         let tx = self.store.governed_transaction()?;
-        let delivery = Inbox::find_existing(&tx, input)?
+        let delivery = Inbox::find_existing(&tx, session, input)?
             .map(|existing| {
                 delivery_from_str(&existing.delivery).ok_or_else(|| InboxError::Corruption {
                     input: input.clone(),

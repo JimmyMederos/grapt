@@ -107,8 +107,8 @@ pub mod tool_eligibility;
 #[cfg(any(test, feature = "loopback-testkit"))]
 pub use replay::compaction_fixture_state;
 pub use replay::{
-    CompactionTarget, ProviderReplay, ReplayError, COMPACTION_MALFORMED, COMPACTION_OVERSIZE,
-    MAX_COMPACTION_ITEM_BYTES,
+    replace_tool_call, CompactionTarget, ProviderReplay, ReplayError, COMPACTION_MALFORMED,
+    COMPACTION_OVERSIZE, MAX_COMPACTION_ITEM_BYTES,
 };
 pub use request_encoding::RequestEncoding;
 pub mod route;

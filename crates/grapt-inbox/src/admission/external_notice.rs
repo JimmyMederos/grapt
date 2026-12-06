@@ -94,6 +94,13 @@ const SUPERSEDED_TARGETS: &str = "WITH bounded AS NOT MATERIALIZED (
  ORDER BY session_id=?1 DESC
  LIMIT 66";
 
+/// Exact coordinates and wake disposition of a durably admitted notice.
+#[derive(Debug)]
+pub struct ExternalNoticeAdmission {
+    pub sequence: u64,
+    pub pending: bool,
+}
+
 impl<S: InboxStore> Inbox<S> {
     /// Sessions whose committed StateEngine identity requires continuity (a
     /// binding that is not incognito), at most `limit`, in Session order.
@@ -198,7 +205,7 @@ impl<S: InboxStore> Inbox<S> {
         target: &EventId,
         binding: &str,
         request: SyntheticAdmitRequest<'_>,
-    ) -> Result<AdmitOutcome, InboxError> {
+    ) -> Result<ExternalNoticeAdmission, InboxError> {
         if request
             .metadata
             .and_then(|m| m.get("binding"))
@@ -271,13 +278,31 @@ impl<S: InboxStore> Inbox<S> {
             }
         }
         let outcome = Inbox::admit_synthetic_owned_within(&tx, &held, &request, true)?;
-        if original.is_none() && matches!(outcome, AdmitOutcome::Reconciled { .. }) {
+        let sequence = match outcome {
+            AdmitOutcome::Admitted { seq, .. } => seq,
+            AdmitOutcome::Reconciled { .. } => {
+                original
+                    .ok_or_else(|| InboxError::Corruption {
+                        input: request.input.clone(),
+                        reason: "native notice retry has no canonical admission".into(),
+                    })?
+                    .0
+                    .seq
+            }
+        };
+        let pending = Inbox::pending_input_within(&tx, request.session, request.input)?;
+        if pending.as_ref().is_some_and(|notice| {
+            notice.seq != sequence || notice.kind != PromotedInputKind::Synthetic
+        }) {
             return Err(InboxError::Corruption {
                 input: request.input.clone(),
-                reason: "native notice retry has no canonical admission".into(),
+                reason: "pending native notice disagrees with its canonical admission".into(),
             });
         }
         tx.commit()?.discard();
-        Ok(outcome)
+        Ok(ExternalNoticeAdmission {
+            sequence,
+            pending: pending.is_some(),
+        })
     }
 }

@@ -110,7 +110,7 @@ impl ProductPlan {
         let instruction_prefix_len = input.len();
         let native_epoch_candidate = epochs && self.family.is_anthropic();
         self.admit_structurally()?;
-        let (history, context, protected_from) = self.planned_history(
+        let (mut history, context, protected_from) = self.planned_history(
             step,
             target,
             instructions.as_ref(),
@@ -124,10 +124,21 @@ impl ProductPlan {
                 legacy_prefix(instructions.as_ref()),
             );
         }
+        // Current-prefix Messages requires the leading history instructions
+        // before the continuity User item. Native updates keep their positions.
+        let leading_system = if self.continuity_resume.is_some()
+            && self.family.is_anthropic()
+            && !grapt_provider::supports_anthropic_system_updates(target.model_ref())
+        {
+            super::context_hook::system_prefix_len(&history)
+        } else {
+            0
+        };
+        input.extend(history.drain(..leading_system));
         self.continuity_input(&mut input)?;
         let mut boundary = RequestBoundary {
             history_start: input.len(),
-            protected_from: input.len() + protected_from,
+            protected_from: input.len() + protected_from.saturating_sub(leading_system),
         };
         input.extend(history);
         if epochs {

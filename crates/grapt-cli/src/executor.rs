@@ -499,7 +499,9 @@ async fn embedded_client_mode(
         // The service creates this profile, so no log exists yet.
         std::process::Stdio::piped()
     };
-    let mut launch = tokio::process::Command::new(&product_binary);
+    let server = crate::installation::server_launch(&product_binary)
+        .map_err(|error| (ExitClass::Child, error))?;
+    let mut launch = tokio::process::Command::new(server.binary());
     grapt_service::launcher_environment::scrub(launch.as_std_mut());
     let mut child = launch
         .arg(verb)
@@ -540,6 +542,9 @@ async fn embedded_client_mode(
         .await_child_readiness(child_pid, child_alive)
         .await;
     let launched = launched(ready, child, child_pid, limits).await;
+    // A ready child holds its own shared guard, and a refused one has been
+    // reaped: only then is ours released, so no activation passes between.
+    drop(server);
     match (launched, startup) {
         (Ok(client), Some(startup)) => {
             client.keep_stderr(startup.into_log(&profile));
@@ -740,7 +745,10 @@ async fn start_service_inner(
     crate::client::chatgpt::renew_before_start(&service_root)
         .await
         .map_err(|error| (ExitClass::Discovery, error))?;
-    let mut child = spawn_service_owner(&product_binary, &service_root)
+    // Held until the child is ready, and so holds its own shared guard.
+    let server = crate::installation::server_launch(&product_binary)
+        .map_err(|error| (ExitClass::Child, error))?;
+    let mut child = spawn_service_owner(server.binary(), &service_root)
         .map_err(|error| (ExitClass::Child, error.to_string()))?;
     let child_pid = child
         .id()
@@ -752,10 +760,10 @@ async fn start_service_inner(
         Ok(None) => ChildLiveness::Alive,
         Err(error) => ChildLiveness::StatusFailed(error.to_string()),
     };
-    match discovery
+    let ready = discovery
         .await_child_readiness(child_pid, child_alive)
-        .await
-    {
+        .await;
+    let started = match ready {
         Ok(service) => Ok(service),
         // The status read that saw the exit already reaped the child.
         Err(ReadinessWait::Child(message)) => Err((ExitClass::Child, message)),
@@ -775,7 +783,10 @@ async fn start_service_inner(
             )
             .await,
         )),
-    }
+    };
+    // Released once the child is ready, or killed and reaped.
+    drop(server);
+    started
 }
 
 /// The product `start_service` launches as the service owner. It outlives the

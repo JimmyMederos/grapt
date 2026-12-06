@@ -1,6 +1,7 @@
 //! A provider that issues a tool call id an earlier turn already used must
 //! not leave the Session unable to plan another turn.
 use super::*;
+use serde_json::{json as value, Value};
 
 /// The function-call ids and their outputs' ids, in request order.
 fn exchanges(body: &serde_json::Value) -> (Vec<String>, Vec<(String, String)>) {
@@ -19,6 +20,14 @@ fn exchanges(body: &serde_json::Value) -> (Vec<String>, Vec<(String, String)>) {
     (calls, outputs)
 }
 
+fn bypass(address: SocketAddr, session: &str) {
+    let path = format!("/api/session/{session}/preset");
+    assert_eq!(
+        request(address, "POST", &path, r#"{"preset":"bypass"}"#).0,
+        204
+    );
+}
+
 #[test]
 fn a_reused_provider_call_id_keeps_every_later_turn_plannable() {
     let _journey = process_journey_custody();
@@ -28,14 +37,15 @@ fn a_reused_provider_call_id_keeps_every_later_turn_plannable() {
         fs::write(root.join(name), text)
             .unwrap_or_else(|error| panic!("{name} write failed: {error}"));
     }
+    let long = "call_provider_identity_longer_than_forty_characters";
     let provider = ProviderFixture::start(vec![
         Script::ToolRead {
-            call: "call_reused",
+            call: long,
             path: "a.txt",
         },
         Script::Success,
         Script::ToolRead {
-            call: "call_reused",
+            call: long,
             path: "b.txt",
         },
         Script::Success,
@@ -44,11 +54,7 @@ fn a_reused_provider_call_id_keeps_every_later_turn_plannable() {
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let session = create(address);
-    let preset = format!("/api/session/{session}/preset");
-    assert_eq!(
-        request(address, "POST", &preset, r#"{"preset":"bypass"}"#).0,
-        204
-    );
+    bypass(address, &session);
     for text in ["read a.txt", "read b.txt", "now answer"] {
         json(
             address,
@@ -69,6 +75,11 @@ fn a_reused_provider_call_id_keeps_every_later_turn_plannable() {
     );
     let last: serde_json::Value = serde_json::from_str(&bodies[4])
         .unwrap_or_else(|error| panic!("third turn's request is not JSON: {error}"));
+    let first: serde_json::Value = serde_json::from_str(&bodies[1])
+        .unwrap_or_else(|error| panic!("first continuation is not JSON: {error}"));
+    let (first_calls, _) = exchanges(&first);
+    assert_eq!(first_calls.len(), 1);
+    assert!(first_calls[0].len() <= 40, "{first_calls:?}");
     let (calls, outputs) = exchanges(&last);
     assert_eq!(calls.len(), 2, "both earlier calls are replayed: {calls:?}");
     assert_ne!(calls[0], calls[1], "the replayed calls share an identity");
@@ -84,4 +95,216 @@ fn a_reused_provider_call_id_keeps_every_later_turn_plannable() {
             "call {call} is paired with another call's output: {outputs:?}"
         );
     }
+}
+
+fn gemini_frame(parts: Vec<serde_json::Value>) -> Script {
+    let frame = serde_json::json!({
+        "candidates":[{"content":{"role":"model","parts":parts},"finishReason":"STOP"}]
+    });
+    Script::Raw(format!("data: {frame}\n\n"))
+}
+
+fn configure_gemini_and_compatible(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    compatible_cache::configure_openrouter(root, "model-compatible");
+    let save = |path: &Path, data: &Value| fs::write(path, data.to_string());
+    let config = root.join("grapt.jsonc");
+    let mut settings: Value = serde_json::from_slice(&fs::read(&config)?)?;
+    settings["provider"]["accounts"]
+        .as_array_mut().ok_or("provider accounts absent")?.push(value!({
+            "id":"google", "route":"route-google", "account":"account-google",
+            "credential_version":"fixture-v1", "policy_version":"fixture-v1",
+            "protocol_family":"google-gemini", "endpoint":"https://generativelanguage.googleapis.com/v1beta",
+            "credential":"google.credential", "discovery":"google-account-models.json"
+        }));
+    save(&config, &settings)?;
+    fs::write(root.join("google.credential"), "fixture-google-key")?;
+    save(
+        &root.join("google-account-models.json"),
+        &value!({"models":[{
+            "slug":"gemini-3-fixture","visibility":"list","context_window":128000,
+            "supported_reasoning_levels":[]
+        }]}),
+    )?;
+    let catalog = root.join("model-catalog.json");
+    let mut inventory: Value = serde_json::from_slice(&fs::read(&catalog)?)?;
+    inventory["google"] = value!({"id":"google","name":"Google","npm":"@ai-sdk/google","models":{
+        "gemini-3-fixture":{"id":"gemini-3-fixture","name":"Gemini fixture","family":"gemini",
+            "tool_call":true,"modalities":{"input":["text"],"output":["text"]},
+            "limit":{"context":128000,"output":8192}}
+    }});
+    save(&catalog, &inventory)?;
+    Ok(())
+}
+
+#[test]
+fn gemini_replays_renamed_signed_calls_and_switches_with_portable_ids(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("gemini-call-identities");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 200_000);
+    configure_gemini_and_compatible(&root)?;
+    fs::write(root.join("first.txt"), "first read")?;
+    fs::write(root.join("second.txt"), "second read")?;
+    let signed = |path: &str, signature: &str| {
+        value!({
+            "functionCall":{"id":"call_shared","name":"read","args":{"path":path}},
+            "thoughtSignature":signature
+        })
+    };
+    let provider = ProviderFixture::start(vec![
+        gemini_frame(vec![signed("first.txt", "fixture-first-signature")]),
+        gemini_frame(vec![value!({"text":"first complete"})]),
+        gemini_frame(vec![
+            signed("second.txt", "fixture-second-signature"),
+            value!({"functionCall":{"name":"read","args":{"path":"first.txt"}},
+                    "thoughtSignature":"fixture-synthetic-signature"}),
+        ]),
+        gemini_frame(vec![value!({"text":"second complete"})]),
+        gemini_frame(vec![value!({"text":"history restored"})]),
+        Script::CompatibleSuccess,
+    ]);
+    let mut product = spawn(&root, provider.address);
+    let mut address = await_ready(&root, &mut product);
+    let session = create(address);
+    bypass(address, &session);
+    let select = |address, provider: &str, model: &str| {
+        let (status, body) = request(
+            address,
+            "POST",
+            &format!("/api/session/{session}/model"),
+            &value!({"model":{"providerID":provider,"id":model}}).to_string(),
+        );
+        assert_eq!(status, 204, "{}", String::from_utf8_lossy(&body));
+    };
+    let prompt_path = format!("/api/session/{session}/prompt");
+    select(address, "google", "gemini-3-fixture");
+    for index in 0..4 {
+        if index == 2 {
+            product.stop_after_witness(&root);
+            drop(product);
+            seed_stale_gemini_replay(&root, &session)?;
+            product = spawn(&root, provider.address);
+            address = await_ready(&root, &mut product);
+        } else if index == 3 {
+            select(address, "openrouter", "model-compatible");
+        }
+        let id = format!("msg_gemini_identity_{index}");
+        let prompt = value!({"id":id,"text":format!("Continue task {index}")});
+        json(address, "POST", &prompt_path, &prompt.to_string());
+        manual_compaction::assert_carried(&root, &id, "session.execution.succeeded.1");
+        permission_residuals::wait_session_idle(address, &session);
+    }
+    let bodies = locked(&provider.bodies);
+    let switched = serde_json::from_str(&bodies[5])?;
+    for body in &bodies[3..5] {
+        assert_gemini_replay(&serde_json::from_str(body)?, &switched)?;
+    }
+    drop(bodies);
+    product.stop_after_witness(&root);
+    Ok(())
+}
+
+// The previous writer renamed the typed Tool item and retained the original
+// ID in its adjacent signed Gemini artifact. Restore those durable bytes.
+fn seed_stale_gemini_replay(root: &Path, session: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_artifact::{ArtifactKind, CaptureBound, Sensitivity};
+    use grapt_event::session_message::{decode_appended, encode_appended, ContentAppendedFact};
+
+    let db = rusqlite::Connection::open(root.join("database.sqlite3"))?;
+    let (seq, data): (i64, String) = db.query_row(
+        "SELECT state.seq, state.data FROM event AS state
+         JOIN event AS tool ON state.seq = tool.seq + 1
+         WHERE state.aggregate_id = ?1 AND tool.aggregate_id = state.aggregate_id
+           AND state.type = 'session.content.appended.1' AND tool.type = state.type
+           AND json_extract(state.data, '$.item.kind') = 'opaque'
+           AND json_extract(tool.data, '$.item.call') GLOB 'call_shared_*'",
+        [session],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let content = decode_appended(&serde_json::from_str(&data)?)?;
+    let artifacts = FilesystemArtifactStore::open(
+        root.join("dogfood-artifacts"),
+        b"secode-live-headless1-artifacts-v1".to_vec(),
+        Box::new(SystemClock),
+    )?;
+    let payload = content.item().payload();
+    let page = artifacts.fetch(
+        payload,
+        0,
+        ReadBudget::new(payload.length()).ok_or("replay length")?,
+    )?;
+    let mut state: Value = serde_json::from_slice(page.bytes())?;
+    assert_eq!(
+        state["item"]["thoughtSignature"],
+        "fixture-second-signature"
+    );
+    assert_ne!(state["item"]["functionCall"]["id"], "call_shared");
+    state["item"]["functionCall"]["id"] = value!("call_shared");
+    let bytes = serde_json::to_vec(&state)?;
+    let bound = CaptureBound::new(4096, 4096).ok_or("capture bound")?;
+    let captured = artifacts.capture(
+        bytes.as_slice(),
+        bound,
+        ArtifactKind::CapturedOutput,
+        Sensitivity::SecretBearing,
+    )?;
+    let item = grapt_types::NormalizedContentItem::new(
+        content.item().ordinal(),
+        grapt_types::ContentKind::Opaque,
+        captured.reference().clone(),
+    );
+    let stale = encode_appended(&ContentAppendedFact::new(
+        content.message().clone(),
+        item,
+        captured.disposition(),
+    )?);
+    assert_eq!(
+        db.execute(
+            "UPDATE event SET data = ?1 WHERE seq = ?2",
+            rusqlite::params![stale.to_string(), seq]
+        )?,
+        1
+    );
+    Ok(())
+}
+
+fn assert_gemini_replay(
+    resumed: &Value,
+    switched: &Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let parts = members(&resumed["contents"])
+        .flat_map(|message| members(&message["parts"]))
+        .collect::<Vec<_>>();
+    let mut ids = std::collections::BTreeSet::new();
+    for signature in ["first", "second", "synthetic"] {
+        let signature = format!("fixture-{signature}-signature");
+        let call = parts
+            .iter()
+            .find(|part| part["thoughtSignature"] == signature)
+            .and_then(|part| part["functionCall"]["id"].as_str())
+            .ok_or("signed call absent")?;
+        assert!(call.len() <= 40 && ids.insert(call), "{call}");
+        assert!(
+            parts
+                .iter()
+                .any(|part| part["functionResponse"]["id"] == call),
+            "{call}"
+        );
+    }
+    let messages = &switched["messages"];
+    let calls = members(messages).flat_map(|msg| members(&msg["tool_calls"]));
+    assert_eq!(
+        calls
+            .filter_map(|item| item["id"].as_str())
+            .collect::<std::collections::BTreeSet<_>>(),
+        ids
+    );
+    let results = members(messages).filter_map(|msg| msg["tool_call_id"].as_str());
+    assert_eq!(results.collect::<std::collections::BTreeSet<_>>(), ids);
+    Ok(())
+}
+
+fn members(array: &Value) -> impl Iterator<Item = &Value> {
+    array.as_array().into_iter().flatten()
 }

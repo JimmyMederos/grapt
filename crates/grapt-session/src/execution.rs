@@ -70,6 +70,8 @@ pub enum Failure {
     OutputLimit,
     /// A bounded provider-slot wait or queue limit, safe to retry from history.
     ProviderCapacity,
+    /// Local context preparation remained busy after retries.
+    ContextCapacity,
     /// An exhausted provider allowance requires account action, not backoff.
     ProviderLimit {
         reset: Option<grapt_types::provider_limit::ProviderLimitReset>,
@@ -109,6 +111,7 @@ impl Failure {
             ),
             Self::OutputLimit => ("ExecutionFailed", "The response reached the output limit and used its two automatic continuation Steps (at most ten extra physical attempts). Partial output is kept in the Session; send a new input to continue.".to_owned()),
             Self::ProviderCapacity => ("ProviderCapacity", "The provider slot wait reached its bound. This is retryable; work so far is kept in the Session. Send a follow-up prompt, or use followup_task to resume this child.".to_owned()),
+            Self::ContextCapacity => ("ContextLimit", "Local context preparation is temporarily busy. The Session keeps its work so far. Send a follow-up prompt to retry.".to_owned()),
             Self::ProviderLimit { reset } => ("ExecutionFailed", provider_limit_message(*reset)),
             Self::ContextLimit => ("ContextLimit", CONTEXT_LIMIT_MESSAGE.to_owned()),
             // The message carries the cause; the public name stays what clients
