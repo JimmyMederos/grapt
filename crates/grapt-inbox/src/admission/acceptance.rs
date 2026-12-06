@@ -155,7 +155,7 @@ fn admission_row(
                 CASE WHEN length(CAST(aggregate_id AS BLOB))<=512 THEN aggregate_id END
          FROM admissions
          WHERE CASE WHEN valid_identity THEN json_extract(data, '$.inputID')=?1
-                    ELSE aggregate_family='session' AND aggregate_id=?2 END
+                    ELSE aggregate_id=?2 END
          LIMIT 2",
     )?;
     let mut rows = statement.query(rusqlite::params![

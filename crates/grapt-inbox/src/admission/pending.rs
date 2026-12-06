@@ -5,7 +5,6 @@ use super::*;
 const MAX_PENDING_ROWS: u32 = 128;
 const MAX_PENDING_ID_BYTES: i64 = 512;
 const MAX_PROMOTION_TEXT_BYTES: i64 = 8 * 1024 * 1024;
-const MAX_PROMOTION_EVENT_BYTES: i64 = 64 * 1024 * 1024;
 const MAX_PROMOTION_BYTES: usize = 32 * 1024 * 1024;
 
 pub(super) fn check_admission_capacity(
@@ -73,7 +72,7 @@ impl Inbox {
             session,
             Some(input),
             MAX_PROMOTION_TEXT_BYTES,
-            MAX_PROMOTION_EVENT_BYTES,
+            MAX_ADMISSION_EVENT_BYTES,
             MAX_PROMOTION_BYTES,
         )?
         .pop())
@@ -91,7 +90,7 @@ impl Inbox {
             session,
             None,
             MAX_PROMOTION_TEXT_BYTES,
-            MAX_PROMOTION_EVENT_BYTES,
+            MAX_ADMISSION_EVENT_BYTES,
             MAX_PROMOTION_BYTES,
         )
     }

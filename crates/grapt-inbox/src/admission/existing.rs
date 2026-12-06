@@ -48,12 +48,15 @@ impl Inbox {
         // cannot be read can implicate only the Session that owns it.
         let mut stmt = tx.prepare(
             "SELECT CASE WHEN typeof(data) = 'text' AND length(CAST(data AS BLOB)) <= ?3
-                         THEN data END
+                         THEN data END,
+                    CASE WHEN aggregate_family = 'session'
+                              AND length(CAST(aggregate_id AS BLOB)) <= 512
+                         THEN aggregate_id END
              FROM event
              WHERE type = 'session.input.admitted.1'
                AND CASE WHEN json_valid(data)
                         THEN json_extract(data, '$.inputID') = ?1
-                        ELSE aggregate_family = 'session' AND aggregate_id = ?2 END
+                        ELSE aggregate_id = ?2 END
              LIMIT 2",
         )?;
         let mut rows = stmt.query(rusqlite::params![
@@ -65,11 +68,17 @@ impl Inbox {
             return Ok(None);
         };
         let raw: Option<String> = row.get(0)?;
+        let owner: Option<String> = row.get(1)?;
         if rows.next()?.is_some() {
             return Err(corrupt("more than one admitted event for one input".into()));
         }
         let raw = raw.ok_or_else(|| corrupt("admitted event is unreadable or oversized".into()))?;
         let admission = Self::decode_admission(input, &raw)?;
+        if owner.as_deref() != Some(admission.session.as_str()) {
+            return Err(corrupt(
+                "the admitted event has a different aggregate".into(),
+            ));
+        }
         Self::corroborate_admission(tx, input, admission)
     }
 
@@ -141,15 +150,16 @@ impl Inbox {
         // NULL. Both are corruption.
         let compactions: Vec<Option<String>> = tx
             .prepare(
-                "SELECT CASE WHEN json_valid(data) = 1
+                "SELECT CASE WHEN aggregate_family = 'session' AND json_valid(data) = 1
                         THEN CASE WHEN json_type(data, '$.sessionID') = 'text'
-                               AND length(CAST(json_extract(data, '$.sessionID') AS BLOB)) <= 512
+                               AND json_extract(data, '$.sessionID') = aggregate_id
+                               AND length(CAST(aggregate_id AS BLOB)) <= 512
                              THEN json_extract(data, '$.sessionID') END END
                  FROM event
                  WHERE type = 'session.compaction.admitted.1'
                    AND CASE WHEN json_valid(data)
                             THEN json_extract(data, '$.inputID') = ?1
-                            ELSE aggregate_family = 'session' AND aggregate_id = ?2 END
+                            ELSE aggregate_id = ?2 END
                  LIMIT 2",
             )?
             .query_map(rusqlite::params![input.as_str(), owner.as_str()], |r| {

@@ -33,8 +33,8 @@ use grapt_types::{
 use rusqlite::Transaction;
 use serde_json::{json, Value};
 
-// Match the event store's measured payload ceiling for durable admissions.
-const MAX_ADMISSION_EVENT_BYTES: i64 = 8 * 1024 * 1024;
+// JSON can expand an 8 MiB admitted prompt sixfold, plus its envelope.
+const MAX_ADMISSION_EVENT_BYTES: i64 = 64 * 1024 * 1024;
 
 mod acceptance;
 mod compaction;

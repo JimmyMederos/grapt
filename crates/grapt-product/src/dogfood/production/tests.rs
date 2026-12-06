@@ -316,7 +316,6 @@ fn first_attempt_consumes_preissued_target_and_retry_issues_fresh() -> Result<()
                     );
                     &request.messages
                 }
-                ProviderRequest::VertexAnthropic(request) => &request.messages,
                 ProviderRequest::OpenAiCompatible(request) => {
                     assert_eq!(
                         request.max_tokens.map(|bound| bound.value()),
@@ -325,12 +324,7 @@ fn first_attempt_consumes_preissued_target_and_retry_issues_fresh() -> Result<()
                     concrete.server_bounded.store(true, Ordering::SeqCst);
                     &request.messages
                 }
-                ProviderRequest::WatsonxChat(request) => &request.messages,
-                ProviderRequest::BedrockConverse(request) => &request.messages,
-                ProviderRequest::GoogleGemini(request) | ProviderRequest::VertexGemini(request) => {
-                    &request.messages
-                }
-                ProviderRequest::CohereChat(request) => &request.messages,
+                _ => return Err("fixture changed its protocol family".into()),
             };
             assert!(
                 matches!(input.last(), Some(grapt_provider::CodexInputItem::Message(message)) if message.content == "hello")
@@ -346,7 +340,9 @@ fn first_attempt_consumes_preissued_target_and_retry_issues_fresh() -> Result<()
                 );
                 assert_eq!(reserve, 32_000);
                 assert_eq!(plan.context_admission(&planned), Ok(None));
-                concrete.context_tokens.store(reserve, Ordering::SeqCst);
+                concrete
+                    .context_tokens
+                    .store(u64::from(reserve), Ordering::SeqCst);
                 assert_ne!(plan.context_admission(&planned), Ok(None));
             }
         }

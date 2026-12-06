@@ -15,7 +15,7 @@ fn prove_capacity(bytes: bool) -> TestResult {
     let (mut inbox, session) = fresh()?;
     let (count, text) = if bytes {
         // Eight UTF-8 prompts leave 32 bytes after counting eight-byte IDs.
-        (8, "é".repeat(2 * 1024 * 1024 - 6))
+        (8, "\n".repeat(4 * 1024 * 1024 - 14) + "é")
     } else {
         (128, "queued".to_owned())
     };
@@ -45,6 +45,14 @@ fn prove_capacity(bytes: bool) -> TestResult {
     let extra = format!("msg_b_{count:02x}").parse()?;
     assert!(inbox.input_acceptance(&session, &extra)?.is_none());
     if bytes {
+        let first = "msg_b_00".parse()?;
+        assert_eq!(
+            inbox
+                .input_acceptance(&session, &first)?
+                .ok_or("first admission missing")?
+                .text,
+            text
+        );
         submit(&mut inbox, count, "123456789012345678901234")?;
     }
     let mut mint = minter("pending_capacity");

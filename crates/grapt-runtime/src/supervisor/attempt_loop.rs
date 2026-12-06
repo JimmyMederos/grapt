@@ -250,9 +250,20 @@ impl<O: AttemptOwner> AttemptState<O> {
         io: &mut AttemptIo<T>,
     ) -> Result<bool, OwnerError> {
         if let Some(call) = fragment.call() {
+            let hosted = matches!(
+                &fragment,
+                AttemptFragment::ToolInputOpened {
+                    execution: ToolExecution::ProviderHosted,
+                    ..
+                } | AttemptFragment::ToolCalled {
+                    execution: ToolExecution::ProviderHosted,
+                    ..
+                } | AttemptFragment::HostedToolResult { .. }
+                    | AttemptFragment::HostedToolFailed { .. }
+            );
             let durable = self
                 .calls
-                .assign(call, &self.attempt, &mut self.owner)
+                .assign(call, hosted, &self.attempt, &mut self.owner)
                 .await?;
             grapt_provider::replace_tool_call(&mut fragment, durable).map_err(|reason| {
                 OwnerError {

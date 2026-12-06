@@ -9,7 +9,7 @@
 //! names it. Every fragment of a reused or nonportable id carries its
 //! replacement, so replay keeps each call paired with its output.
 //!
-//! A new identity is replayed to whichever provider the Session uses next,
+//! A local call may be replayed to whichever provider the Session uses next,
 //! so it keeps to what every one of them accepts: at most [`MAX_ID_BYTES`]
 //! characters of `[A-Za-z0-9_-]`. It is the provider id, shortened if need
 //! be, then `_` and a short tag derived from the attempt, which no earlier
@@ -37,6 +37,7 @@ impl CallIdentities {
     pub(super) async fn assign<O: AttemptOwner>(
         &mut self,
         provider: &ToolCallId,
+        hosted: bool,
         attempt: &PhysicalAttemptId,
         owner: &mut O,
     ) -> Result<ToolCallId, OwnerError> {
@@ -49,7 +50,9 @@ impl CallIdentities {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
         let tag = attempt_tag(attempt);
-        let first_rename = u32::from(portable);
+        // Native hosted replay is scoped to its provider and carries that
+        // provider's item ID, which need not fit function-call wire limits.
+        let first_rename = u32::from(hosted || portable);
         for tried in 0..MAX_CANDIDATES {
             let candidate = if tried < first_rename {
                 provider.clone()

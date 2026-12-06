@@ -42,7 +42,7 @@ impl<S: InboxStore> Inbox<S> {
              FROM event WHERE type = 'session.input.admitted.1'
                AND CASE WHEN json_valid(data)
                         THEN json_extract(data, '$.inputID') IN (SELECT value FROM json_each(?1))
-                        ELSE aggregate_family = 'session' AND aggregate_id = ?2 END",
+                        ELSE aggregate_id = ?2 END",
         )?;
         let mut rows = statement.query(rusqlite::params![wanted.to_string(), session.as_str()])?;
         while let Some(row) = rows.next()? {

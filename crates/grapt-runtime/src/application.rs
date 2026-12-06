@@ -692,6 +692,7 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
                     crate::AttemptAdmissionRefusal::Saturated { .. } => {
                         return Err(CoordinatorError::ProviderCapacity {
                             session: session.clone(),
+                            detail: step.detail().clone(),
                         });
                     }
                     crate::AttemptAdmissionRefusal::CapacityBusy => {

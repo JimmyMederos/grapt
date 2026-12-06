@@ -187,12 +187,13 @@ fn cache_chain() -> Vec<Script> {
             "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n"
                 .to_owned(),
         ),
-        anthropic_read(
-            "toolu_cq_a",
-            "cq-a.txt",
-            serde_json::json!({"input_tokens": 20,
-                "cache_creation_input_tokens": 1500, "cache_read_input_tokens": 0}),
-        ),
+        Script::Raw(anthropic_stream(
+            &[
+                serde_json::json!({"type":"thinking","thinking":"read the fixture","signature":"fixture-legacy-signature"}),
+                serde_json::json!({"type":"tool_use","id":"toolu_cq_a","name":"read","input":{"path":"cq-a.txt"}}),
+            ], "tool_use",
+            serde_json::json!({"input_tokens":20,"cache_creation_input_tokens":1500,"cache_read_input_tokens":0}),
+        )),
         anthropic_read(
             "toolu_cq_b",
             "cq-b.txt",
@@ -303,6 +304,7 @@ fn cq_anthropic_coding_chain_marks_a_stable_growing_prefix_and_reports_cache_usa
     fs::write(root.join("cq-a.txt"), "alpha contents")?;
     fs::write(root.join("cq-b.txt"), "beta contents")?;
     fs::write(root.join("cq-c.txt"), "gamma contents")?;
+    fs::write(root.join("AGENTS.md"), "x".repeat(256 * 1024))?;
     let provider = ProviderFixture::start(cache_chain());
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
@@ -335,6 +337,14 @@ fn cq_anthropic_coding_chain_marks_a_stable_growing_prefix_and_reports_cache_usa
         assert_breakpoints(index, body, &bodies)?;
     }
     assert_stable_growing_prefix(&bodies)?;
+    assert!(bodies[0]["system"]
+        .to_string()
+        .contains("bounded regular file"));
+    for body in &bodies[1..] {
+        assert!(body["messages"]
+            .to_string()
+            .contains("fixture-legacy-signature"));
+    }
 
     // Provider-reported cache reads/writes reach the public message usage; a
     // reported zero stays zero and an absent cache report stays absent. The

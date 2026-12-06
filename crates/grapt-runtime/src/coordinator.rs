@@ -152,9 +152,12 @@ pub enum CoordinatorError {
     },
     /// Provider admission waited to its bound or reached its bounded queue limit.
     #[error(
-        "provider slot admission for {session} is temporarily saturated; retry or resume the child"
+        "provider slot admission for {session} is temporarily saturated: {detail}; retry or resume the child"
     )]
-    ProviderCapacity { session: SessionId },
+    ProviderCapacity {
+        session: SessionId,
+        detail: grapt_provider::BoundedDetail,
+    },
     /// The local reader could not prepare this request within its retry bound.
     #[error("local context preparation for {session} is temporarily at capacity; send a follow-up to retry")]
     ContextCapacity { session: SessionId },
