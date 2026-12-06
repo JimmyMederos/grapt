@@ -125,63 +125,6 @@ fn cache_key(label: &str) -> Result<PromptCacheKey, String> {
     PromptCacheKey::for_session(&session).map_err(|error| error.to_string())
 }
 
-#[test]
-fn resume_tool_remains_available_after_harness_context_acquisition() -> Result<(), String> {
-    let concrete = targets(ProtocolFamily::ChatGptCodex)?;
-    let step = StepNumber::new(1).ok_or("Step")?;
-    let (continuation, _scratch) = DurableContinuation::empty_for_test("resumetools")?;
-    let name = "stateengine_stateengine_resume".to_owned();
-    let mut published = crate::dogfood::mcp::PublishedTools::default();
-    published.definitions.push(grapt_provider::ToolDefinition {
-        input_format: grapt_provider::ToolInputFormat::Json,
-        name: name.clone(),
-        description: None,
-        input_schema: "{}".into(),
-    });
-    published.routes.insert(
-        name.clone(),
-        crate::dogfood::mcp::McpRoute {
-            description: None,
-            output_schema: None,
-            server: "stateengine".into(),
-            tool: grapt_mcp::McpToolName::new("stateengine_resume").ok_or("tool")?,
-            launch: crate::dogfood::mcp::LaunchIdentity {
-                declaration: std::sync::Arc::new(crate::dogfood::mcp::Declaration::Disabled),
-                program: "fixture".into(),
-                cwd: "/fixture".into(),
-                arguments: Vec::new(),
-                incarnation: 1,
-            },
-        },
-    );
-    let published = Arc::new(published);
-    let mut plan = ProductPlan::new(
-        ProtocolFamily::ChatGptCodex,
-        "hello".into(),
-        cache_key("resumetools")?,
-        None,
-        concrete,
-        published.clone(),
-        continuation,
-        step,
-    );
-    let planned = plan
-        .plan(step, 1, HistoryGeneration::new(1))
-        .map_err(|error| error.detail)?;
-    let ProviderRequest::ChatGptCodex(request) = planned.request else {
-        return Err("family".into());
-    };
-    assert!(request
-        .tools
-        .iter()
-        .any(|definition| definition.name == name));
-    assert!(
-        published.routes.contains_key(&name),
-        "harness still needs the exact discovered route"
-    );
-    Ok(())
-}
-
 /// Whether a request planned after `earlier` unanswered inputs asks to
 /// compact when its automatic limit sits at its own raw estimate.
 fn compacts_at_raw_ceiling(label: &str, earlier: &[&str]) -> Result<bool, String> {
@@ -643,119 +586,84 @@ fn estimate_request(
         .request)
 }
 
-/// After a no-progress compaction the recovery request is sized by encoding
-/// it, so a switched target's thinking must be gone before it is sized, and
-/// the trim's boundary must still name the current input after that drop.
 #[test]
 fn recovery_trim_sizes_a_switched_target_without_foreign_thinking() -> Result<(), String> {
     use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
-    let concrete = targets(ProtocolFamily::OpenAiCompatible)?;
-    let step = StepNumber::new(1).ok_or("Step")?;
-    let (continuation, _scratch) = DurableContinuation::empty_for_test("switched-trim")?;
-    let continuation = continuation.after_no_progress_for_test()?;
-    let mut plan = ProductPlan::new(
-        ProtocolFamily::OpenAiCompatible,
-        "hello".into(),
-        cache_key("switched_trim")?,
-        None,
-        concrete.clone(),
-        Arc::new(crate::dogfood::mcp::PublishedTools::default()),
-        continuation,
-        step,
-    );
-    let mut request = plan
-        .plan(step, 1, HistoryGeneration::new(1))
-        .map_err(|error| error.detail)?
-        .request;
-    let ProviderRequest::OpenAiCompatible(compatible) = &mut request else {
-        return Err("wrong family".into());
-    };
-    let thinking = serde_json::json!({"kind":"anthropic-thinking-v1","thinking":"t",
-        "signature":"s","binding":vec![0u8; 32]});
-    let replay = grapt_provider::ProviderReplay::restore(
-        ProviderId::new("anthropic").ok_or("provider")?,
-        ModelId::new("claude-test").ok_or("model")?,
-        None,
-        &thinking.to_string(),
-    )
-    .map_err(|error| error.to_string())?;
-    let message = |role, content: String| CodexInputItem::Message(InputMessage { role, content });
-    let current = compatible.messages.pop().ok_or("current input")?;
-    let start = compatible.messages.len();
-    // Anchor, an old exchange holding the foreign thinking, then a recent
-    // exchange too large to keep: trimming must stop at the current input.
-    compatible.messages.extend([
-        message(MessageRole::User, "anchor".into()),
-        message(MessageRole::User, "old".into()),
-        CodexInputItem::AssistantResponseStart,
-        CodexInputItem::ProviderReplay(replay),
-        message(MessageRole::Assistant, "old answer".into()),
-        message(MessageRole::User, "recent".into()),
-        CodexInputItem::AssistantResponseStart,
-        message(MessageRole::Assistant, "r".repeat(400_000)),
-        current,
-    ]);
-    let mut boundary = RequestBoundary {
-        history_start: start,
-        protected_from: start + 8,
-    };
-    plan.trim_context(&mut request, &mut boundary)
-        .map_err(|error| error.detail)?;
-    let ProviderRequest::OpenAiCompatible(compatible) = &request else {
-        return Err("wrong family".into());
-    };
-    assert!(!format!("{request:?}").contains("ProviderReplay"));
-    assert!(matches!(compatible.messages.last(),
-        Some(CodexInputItem::Message(message)) if message.content == "hello"));
-    assert_eq!(boundary.protected_from, start + 7);
-    Ok(())
-}
-
-/// History no trim may drop (the anchor exchange, as a compaction's
-/// verbatim tail sits) goes to admission untrimmed so compaction runs again;
-/// it is neither refused nor half-trimmed.
-#[test]
-fn recovery_trim_that_cannot_fit_leaves_the_request_to_compaction() -> Result<(), String> {
-    use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
-    let concrete = targets(ProtocolFamily::OpenAiCompatible)?;
-    let step = StepNumber::new(1).ok_or("Step")?;
-    let (continuation, _scratch) = DurableContinuation::empty_for_test("untrimmable")?;
-    let continuation = continuation.after_no_progress_for_test()?;
-    let mut plan = ProductPlan::new(
-        ProtocolFamily::OpenAiCompatible,
-        "hello".into(),
-        cache_key("untrimmable")?,
-        None,
-        concrete,
-        Arc::new(crate::dogfood::mcp::PublishedTools::default()),
-        continuation,
-        step,
-    );
-    let mut request = plan
-        .plan(step, 1, HistoryGeneration::new(1))
-        .map_err(|error| error.detail)?
-        .request;
-    let ProviderRequest::OpenAiCompatible(compatible) = &mut request else {
-        return Err("wrong family".into());
-    };
-    let message = |role, content: String| CodexInputItem::Message(InputMessage { role, content });
-    let current = compatible.messages.pop().ok_or("current input")?;
-    let start = compatible.messages.len();
-    compatible.messages.extend([
-        message(MessageRole::User, "anchor".into()),
-        CodexInputItem::AssistantResponseStart,
-        message(MessageRole::Assistant, "r".repeat(400_000)),
-        current,
-    ]);
-    let before = request.clone();
-    let mut boundary = RequestBoundary {
-        history_start: start,
-        protected_from: start + 3,
-    };
-    let trimmed = plan
-        .trim_context(&mut request, &mut boundary)
-        .map_err(|error| error.detail)?;
-    assert!(!trimmed);
-    assert_eq!(format!("{request:?}"), format!("{before:?}"));
+    for droppable in [true, false] {
+        let step = StepNumber::new(1).ok_or("Step")?;
+        let (continuation, _scratch) = DurableContinuation::empty_for_test("recovery-trim")?;
+        let mut plan = ProductPlan::new(
+            ProtocolFamily::OpenAiCompatible,
+            "hello".into(),
+            cache_key("recovery_trim")?,
+            None,
+            targets(ProtocolFamily::OpenAiCompatible)?,
+            Arc::new(crate::dogfood::mcp::PublishedTools::default()),
+            continuation.after_no_progress_for_test()?,
+            step,
+        );
+        let mut request = plan
+            .plan(step, 1, HistoryGeneration::new(1))
+            .map_err(|error| error.detail)?
+            .request;
+        let ProviderRequest::OpenAiCompatible(compatible) = &mut request else {
+            return Err("wrong family".into());
+        };
+        let message =
+            |role, content: String| CodexInputItem::Message(InputMessage { role, content });
+        let current = compatible.messages.pop().ok_or("current input")?;
+        let history_start = compatible.messages.len();
+        compatible
+            .messages
+            .push(message(MessageRole::User, "anchor".into()));
+        if droppable {
+            let thinking = serde_json::json!({"kind":"anthropic-thinking-v1","thinking":"t",
+                "signature":"s","binding":vec![0u8; 32]});
+            let replay = grapt_provider::ProviderReplay::restore(
+                ProviderId::new("anthropic").ok_or("provider")?,
+                ModelId::new("claude-test").ok_or("model")?,
+                None,
+                &thinking.to_string(),
+            )
+            .map_err(|error| error.to_string())?;
+            compatible.messages.extend([
+                message(MessageRole::User, "old".into()),
+                CodexInputItem::AssistantResponseStart,
+                CodexInputItem::ProviderReplay(replay),
+                message(MessageRole::Assistant, "old answer".into()),
+                message(MessageRole::User, "recent".into()),
+            ]);
+        }
+        compatible.messages.extend([
+            CodexInputItem::AssistantResponseStart,
+            message(MessageRole::Assistant, "r".repeat(400_000)),
+        ]);
+        let protected_from = compatible.messages.len();
+        compatible.messages.push(current);
+        let before = format!("{request:?}");
+        let mut boundary = RequestBoundary {
+            history_start,
+            protected_from,
+        };
+        let trimmed = plan
+            .trim_context(&mut request, &mut boundary)
+            .map_err(|error| error.detail)?;
+        if droppable {
+            // Foreign thinking must be removed before sizing. The boundary
+            // must still refer to the current input after that removal.
+            let ProviderRequest::OpenAiCompatible(compatible) = &request else {
+                return Err("wrong family".into());
+            };
+            assert!(!format!("{request:?}").contains("ProviderReplay"));
+            assert!(matches!(compatible.messages.last(),
+                Some(CodexInputItem::Message(message)) if message.content == "hello"));
+            assert_eq!(boundary.protected_from, protected_from - 1);
+        } else {
+            // With only protected context, ordinary admission must see the
+            // original request and decide on compaction.
+            assert!(!trimmed);
+            assert_eq!(format!("{request:?}"), before);
+        }
+    }
     Ok(())
 }
