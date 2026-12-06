@@ -290,9 +290,19 @@ impl<S: InboxStore> Inbox<S> {
                     .seq
             }
         };
-        let pending = Inbox::pending_input_within(&tx, request.session, request.input)?
-            .is_some_and(|pending| pending.seq == sequence);
+        let pending = Inbox::pending_input_within(&tx, request.session, request.input)?;
+        if pending.as_ref().is_some_and(|notice| {
+            notice.seq != sequence || notice.kind != PromotedInputKind::Synthetic
+        }) {
+            return Err(InboxError::Corruption {
+                input: request.input.clone(),
+                reason: "pending native notice disagrees with its canonical admission".into(),
+            });
+        }
         tx.commit()?.discard();
-        Ok(ExternalNoticeAdmission { sequence, pending })
+        Ok(ExternalNoticeAdmission {
+            sequence,
+            pending: pending.is_some(),
+        })
     }
 }

@@ -54,7 +54,8 @@ impl CapacityWait {
             AttemptAdmissionRefusal::ContextUnavailable { failure, .. } => {
                 StepTerminalReason::ContextFailure { failure: *failure }
             }
-            AttemptAdmissionRefusal::ContextPreparationTimedOut { .. } => {
+            AttemptAdmissionRefusal::CapacityBusy
+            | AttemptAdmissionRefusal::ContextPreparationTimedOut { .. } => {
                 StepTerminalReason::PolicyLimit {
                     policy: policy.version.clone(),
                 }
