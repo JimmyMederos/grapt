@@ -32,6 +32,8 @@ fn adapted_command_boundaries_keep_visible_argv_and_limit_grants() {
     }
     let quoted = simple_commands("printf %s $'literal\\ttext'");
     assert!(contains(&quoted, &["printf", "%s", "literal\ttext"]));
+    assert_eq!(classify("wsl", None), Some(Danger::Opaque));
+    assert_eq!(classify("chroot fixture", None), Some(Danger::Opaque));
     for text in [
         "git -C sub status",
         "env -C sub git status",

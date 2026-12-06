@@ -431,6 +431,15 @@ impl Analyzer {
     ) -> Option<Danger> {
         if let Some(rest) = wrapped {
             match rest {
+                Some(rest) if rest.is_empty() && matches!(name, "chroot" | "wsl") => self.opaque(),
+                Some(rest)
+                    if name == "wsl"
+                        && !args[..args.len() - rest.len()]
+                            .iter()
+                            .any(|option| matches!(option.text.as_str(), "-e" | "--exec")) =>
+                {
+                    self.text(&join(rest), depth + 1).or(Some(Danger::Opaque))
+                }
                 Some(rest) => self.words(rest, piped, depth + 1),
                 None => Some(Danger::Opaque),
             }
