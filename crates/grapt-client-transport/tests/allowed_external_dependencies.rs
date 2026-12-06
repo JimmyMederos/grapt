@@ -58,7 +58,7 @@ fn manifest() -> Value {
         Ok(text) => text,
         Err(error) => panic!("{} must be readable: {error}", path.display()),
     };
-    match text.parse::<Value>() {
+    match toml::from_str::<Value>(&text) {
         Ok(value) => value,
         Err(error) => panic!("{} must be valid TOML: {error}", path.display()),
     }

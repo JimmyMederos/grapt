@@ -60,6 +60,6 @@ grapt-client = { path = ".", features = ["test-double"] }
 grapt-types = { path = "../grapt-types" }
 serde_json = "1"
 # Structural dependency gates parse all dependency tables as TOML.
-toml = "0.8"
+toml = { workspace = true }
 # Verify that no public route bypasses the protocol boundary.
 trybuild = "1.0.120"

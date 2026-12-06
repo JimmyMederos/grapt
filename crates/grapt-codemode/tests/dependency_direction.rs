@@ -40,7 +40,7 @@ fn workspace_member_dirs(root: &Path, workspace: &Value) -> BTreeMap<String, Pat
         let Ok(text) = std::fs::read_to_string(&manifest_path) else {
             continue;
         };
-        let Ok(parsed) = text.parse::<Value>() else {
+        let Ok(parsed) = toml::from_str::<Value>(&text) else {
             continue;
         };
         if let Some(name) = parsed
@@ -199,8 +199,7 @@ fn inspect(
 }
 
 fn parse(text: &str) -> Value {
-    text.parse()
-        .unwrap_or_else(|error| panic!("manifest: {error}"))
+    toml::from_str(text).unwrap_or_else(|error| panic!("manifest: {error}"))
 }
 
 #[test]
