@@ -333,6 +333,7 @@ fn a_date_time_accepts_the_mandated_format_and_its_optional_parts() {
         "2026-09-00",
         "2026-09-06T24:00:01",
         "2026-09-06T23:60",
+        "2026-09-06T23:59+😀",
         "2026-09-06T",
         "20260906",
         "not a date",

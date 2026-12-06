@@ -83,8 +83,12 @@ impl<M: SpawnState> SpawnTransaction<M> {
 
         let command_line = build_command_line(plan.command, &mut transfer)?;
         let environment = build_environment(plan.command, &mut transfer)?;
-        let child_path = environment.path.as_deref();
-        let application = resolve_executable(&plan.command.program, child_path)?;
+        let search_path = if environment.block.is_some() {
+            SearchPath::Configured(environment.path.as_deref())
+        } else {
+            SearchPath::Inherited
+        };
+        let application = resolve_executable(&plan.command.program, search_path)?;
         let current_dir = plan
             .command
             .cwd
@@ -477,7 +481,13 @@ fn append_regular_arg(command: &mut Vec<u16>, argument: &OsStr) {
     }
 }
 
-fn resolve_executable(program: &OsStr, child_path: Option<&OsStr>) -> io::Result<Vec<u16>> {
+#[derive(Clone, Copy)]
+enum SearchPath<'a> {
+    Inherited,
+    Configured(Option<&'a OsStr>),
+}
+
+fn resolve_executable(program: &OsStr, search_path: SearchPath<'_>) -> io::Result<Vec<u16>> {
     let path = Path::new(program);
     let has_exe_suffix = program
         .as_encoded_bytes()
@@ -508,7 +518,7 @@ fn resolve_executable(program: &OsStr, child_path: Option<&OsStr>) -> io::Result
         sys::program_exists(&wide).then_some(wide)
     };
 
-    if let Some(paths) = child_path {
+    if let SearchPath::Configured(Some(paths)) = search_path {
         for directory in env::split_paths(paths).filter(|path| !path.as_os_str().is_empty()) {
             if let Some(found) = search(directory) {
                 return Ok(found);
@@ -527,7 +537,11 @@ fn resolve_executable(program: &OsStr, child_path: Option<&OsStr>) -> io::Result
     if let Some(found) = search(PathBuf::from(sys::windows_directory()?)) {
         return Ok(found);
     }
-    if let Some(paths) = env::var_os("PATH") {
+    let inherited_path = match search_path {
+        SearchPath::Inherited => env::var_os("PATH"),
+        SearchPath::Configured(_) => None,
+    };
+    if let Some(paths) = inherited_path {
         for directory in env::split_paths(&paths).filter(|path| !path.as_os_str().is_empty()) {
             if let Some(found) = search(directory) {
                 return Ok(found);
@@ -551,7 +565,7 @@ fn wide_nul(value: &OsStr) -> io::Result<Vec<u16>> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
+    use std::fs::{self, File};
     use std::os::windows::ffi::OsStringExt;
 
     use super::*;
@@ -602,7 +616,7 @@ mod tests {
 
     #[test]
     fn executable_search_finds_system_command_without_current_directory() {
-        let command = resolve_executable(OsStr::new("cmd"), None).unwrap();
+        let command = resolve_executable(OsStr::new("cmd"), SearchPath::Inherited).unwrap();
         assert!(decode(&command).to_ascii_lowercase().ends_with("cmd.exe"));
     }
 
@@ -686,38 +700,50 @@ mod tests {
         let system = PathBuf::from(sys::system_directory().unwrap());
         let executable = system.join("cmd.exe");
         assert_eq!(
-            decode(&resolve_executable(executable.as_os_str(), None).unwrap()),
+            decode(&resolve_executable(executable.as_os_str(), SearchPath::Inherited).unwrap()),
             executable.to_string_lossy()
         );
         let without_extension = system.join("cmd");
         assert_eq!(
-            decode(&resolve_executable(without_extension.as_os_str(), None).unwrap()),
+            decode(
+                &resolve_executable(without_extension.as_os_str(), SearchPath::Inherited).unwrap()
+            ),
             executable.to_string_lossy()
         );
         assert!(decode(
-            &resolve_executable(OsStr::new("cmd.exe"), Some(system.as_os_str())).unwrap()
+            &resolve_executable(
+                OsStr::new("cmd.exe"),
+                SearchPath::Configured(Some(system.as_os_str()))
+            )
+            .unwrap()
         )
         .to_ascii_lowercase()
         .ends_with("cmd.exe"));
 
         let missing = format!("windows-spawn-missing-{}.exe", std::process::id());
         assert_eq!(
-            resolve_executable(OsStr::new(&missing), Some(OsStr::new("")))
-                .unwrap_err()
-                .kind(),
+            resolve_executable(
+                OsStr::new(&missing),
+                SearchPath::Configured(Some(OsStr::new("")))
+            )
+            .unwrap_err()
+            .kind(),
             io::ErrorKind::NotFound
         );
         let empty_path_probe = format!("windows-spawn-empty-path-{}.exe", std::process::id());
         let empty_path_probe_path = env::current_dir().unwrap().join(&empty_path_probe);
         let probe = File::create(&empty_path_probe_path).unwrap();
         assert_eq!(
-            resolve_executable(OsStr::new(&empty_path_probe), Some(OsStr::new(";")))
-                .unwrap_err()
-                .kind(),
+            resolve_executable(
+                OsStr::new(&empty_path_probe),
+                SearchPath::Configured(Some(OsStr::new(";")))
+            )
+            .unwrap_err()
+            .kind(),
             io::ErrorKind::NotFound
         );
         drop(probe);
-        std::fs::remove_file(empty_path_probe_path).unwrap();
+        fs::remove_file(empty_path_probe_path).unwrap();
         let nul = OsString::from_wide(&[u16::from(b'x'), 0]);
         assert_eq!(
             wide_nul(&nul).unwrap_err().kind(),
@@ -796,5 +822,74 @@ mod tests {
         );
         drop(transaction.commit_suspended());
         process.assert_exited("dropping SuspendedChild did not terminate the process");
+    }
+
+    #[test]
+    fn executable_search_honors_the_child_path() -> io::Result<()> {
+        const TEST: &str = "transaction::tests::executable_search_honors_the_child_path";
+        const INNER: &str = "WINDOWS_SPAWN_PATH_SEARCH_PROBE";
+        const PROGRAM: &str = "windows-spawn-path-probe.exe";
+
+        if let Some(path) = env::var_os(INNER) {
+            assert!(Command::new(PROGRAM)
+                .arg("--list")
+                .spawn()?
+                .wait()?
+                .success());
+            let mut cleared = Command::new(PROGRAM);
+            cleared.env_clear();
+            match cleared.spawn() {
+                Err(error) => assert_eq!(error.kind(), io::ErrorKind::NotFound),
+                Ok(mut child) => {
+                    child.wait()?;
+                    return Err(io::Error::other(
+                        "cleared environment searched the parent PATH",
+                    ));
+                }
+            }
+            let mut removed = Command::new(PROGRAM);
+            removed.env_remove("PATH");
+            match removed.spawn() {
+                Err(error) => assert_eq!(error.kind(), io::ErrorKind::NotFound),
+                Ok(mut child) => {
+                    child.wait()?;
+                    return Err(io::Error::other("removed PATH was still searched"));
+                }
+            }
+            assert!(Command::new(PROGRAM)
+                .env_clear()
+                .env("PATH", path)
+                .arg("--list")
+                .spawn()?
+                .wait()?
+                .success());
+            return Ok(());
+        }
+
+        let root =
+            env::temp_dir().join(format!("windows-spawn-path-search-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let result = (|| {
+            let real = root.join("real");
+            let shadow = root.join("shadow");
+            fs::create_dir(&real)?;
+            fs::create_dir_all(shadow.join(PROGRAM))?;
+            let test_binary = env::current_exe()?;
+            fs::copy(&test_binary, real.join(PROGRAM))?;
+            let path = env::join_paths([shadow, real]).map_err(io::Error::other)?;
+            let status = std::process::Command::new(test_binary)
+                .args(["--exact", TEST])
+                .env(INNER, &path)
+                .env("PATH", &path)
+                .status()?;
+            if !status.success() {
+                return Err(io::Error::other(format!(
+                    "path lookup probe exited with {status}"
+                )));
+            }
+            Ok(())
+        })();
+        fs::remove_dir_all(root)?;
+        result
     }
 }

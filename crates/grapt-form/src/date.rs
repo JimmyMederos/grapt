@@ -130,7 +130,7 @@ fn iso_offset_valid(offset: &str) -> bool {
     // `+HH:MM` and `+HHMM` are accepted; `+HH` alone is not.
     let (hour, minute) = match body.split_once(':') {
         Some((hour, minute)) => (hour, minute),
-        None if body.len() == 4 => body.split_at(2),
+        None if body.len() == 4 && body.is_ascii() => body.split_at(2),
         None => return false,
     };
     two_digit(hour, 23) && two_digit(minute, 59)

@@ -31,7 +31,8 @@ pub fn page(
     limit: u64,
     sha_bound: u64,
 ) -> Result<String, String> {
-    let file = std::fs::File::open(path).map_err(|error| format!("read open failed: {error}"))?;
+    let file = super::filesystem::open_regular(path, std::fs::OpenOptions::new().read(true))
+        .map_err(|error| format!("read open failed: {error}"))?;
     let capture = Capture::of(&file, display, sha_bound)?;
     capture.page(file, display, offset, limit)
 }
