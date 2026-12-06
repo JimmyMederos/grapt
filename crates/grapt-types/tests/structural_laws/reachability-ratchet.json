@@ -1,0 +1,2016 @@
+{
+  "comment": "Shrink-only production items named by no live code reachable from a shipped binary's fn main, crates outside the shipped dependency closure, and src/ files no target compiles. Delete or wire an entry and remove it; never add one.",
+  "entries": {
+    "crates/grapt-api/src/authorization.rs": {
+      "fn authenticate_and_govern": 1,
+      "fn govern": 1,
+      "impl AuthorizationDecision::fn is_allowed": 1,
+      "impl AuthorizationRequest::fn with_dto_recipient": 1,
+      "trait SeatApplication": 1
+    },
+    "crates/grapt-api/src/directory.rs": {
+      "impl SeatPrincipalDirectory::fn configure_empty": 1,
+      "impl SeatPrincipalDirectory::fn max_mappings": 1
+    },
+    "crates/grapt-api/src/dto.rs": {
+      "fn decode_with_recipient": 1
+    },
+    "crates/grapt-api/src/error.rs": {
+      "impl ApiRefusal::fn from_recipient_error": 1
+    },
+    "crates/grapt-api/src/location/config.rs": {
+      "impl BindPort::fn is_ephemeral": 1,
+      "impl DeterministicNameResolver::fn calls": 1,
+      "impl DeterministicNameResolver::fn new": 1,
+      "impl DeterministicNameResolver::fn with_answer": 1,
+      "impl NameResolver for DeterministicNameResolver": 1,
+      "struct DeterministicNameResolver": 1
+    },
+    "crates/grapt-api/src/location/listener.rs": {
+      "impl BindReceipt::fn requested_host": 1,
+      "impl BindReceipt::fn requested_port": 1
+    },
+    "crates/grapt-api/src/principal.rs": {
+      "impl PresentedCredential::fn claiming": 1
+    },
+    "crates/grapt-api/src/router.rs": {
+      "impl ApiRouter::fn route_set": 1
+    },
+    "crates/grapt-api/src/takeover.rs": {
+      "impl Acquisition::fn displaced": 1,
+      "impl Acquisition::fn lease_ref": 1,
+      "impl Displacement::fn displaced_generation": 1,
+      "impl MaxTakeoverSlots::fn try_new": 1,
+      "impl MaxTakeoverSlots::fn value": 1,
+      "impl RecipientConnectionRegistry::fn acquire": 1,
+      "impl RecipientConnectionRegistry::fn is_current": 1,
+      "impl RecipientConnectionRegistry::fn is_empty": 1,
+      "impl RecipientConnectionRegistry::fn len": 1,
+      "impl RecipientConnectionRegistry::fn new": 1,
+      "impl RecipientConnectionRegistry::fn release": 1,
+      "struct MaxTakeoverSlots": 1,
+      "struct RecipientConnectionRegistry": 1
+    },
+    "crates/grapt-api/src/u3a/capture.rs": {
+      "fn register_capture_event_route": 1
+    },
+    "crates/grapt-api/src/u3a/dto.rs": {
+      "const FROZEN_OPENAPI_SHA256": 1,
+      "const FROZEN_SCHEMA_BYTES": 1,
+      "const FROZEN_SCHEMA_COUNT": 1,
+      "type CatalogRows": 1,
+      "type GenericItems": 1,
+      "type MessageRows": 1,
+      "type PromptAgents": 1,
+      "type PromptFiles": 1,
+      "type SessionRows": 1
+    },
+    "crates/grapt-api/src/u3a/events/mail_attention.rs": {
+      "impl MailAttentionData::fn with_stale_since": 1
+    },
+    "crates/grapt-api/src/u3a/routes.rs": {
+      "fn register_dogfood_routes": 1
+    },
+    "crates/grapt-api/src/u3a/vocabulary/catalog.rs": {
+      "macro invocation": 3
+    },
+    "crates/grapt-api/src/u3a/vocabulary/registry.rs": {
+      "const NAMED_SCHEMA_CODECS": 1,
+      "const NAMED_SCHEMA_MANIFEST": 1,
+      "const OPTIONAL_NULLABLE_CARRIERS": 1,
+      "const OPTIONAL_NULLABLE_ENCODING_CARRIERS": 1,
+      "fn encoding_receipts": 1,
+      "fn named_schema_name": 1,
+      "fn presence_rows": 1,
+      "type EncodingCarrier": 1
+    },
+    "crates/grapt-api/src/u3a/vocabulary/session.rs": {
+      "type SessionMessageShellDtoExitValue1": 1
+    },
+    "crates/grapt-api/src/window_lease.rs": {
+      "impl CloseRegistry::fn detach_for_handover": 1,
+      "impl CloseRegistry::fn grace": 1,
+      "impl WindowWatch::fn unwatched": 1
+    },
+    "crates/grapt-cli/src/acp/transport.rs": {
+      "fn _join_is_send": 1
+    },
+    "crates/grapt-cli/src/client.rs": {
+      "impl AdvisoryStream::fn skipped_kinds": 1,
+      "impl ApiClient::fn in_process_allowance": 1,
+      "impl ApiClient::fn loopback_testkit": 1,
+      "impl ApiClient::fn loopback_testkit_allowance": 1,
+      "impl ClientEndpoint::fn loopback_testkit": 1
+    },
+    "crates/grapt-cli/src/client/prompt.rs": {
+      "impl ApiClient::fn prompt_with_files": 1,
+      "impl ApiClient::fn prompt_with_limits": 1
+    },
+    "crates/grapt-cli/src/convergence.rs": {
+      "impl CursorConvergence::fn admit_page": 1,
+      "impl CursorPage::fn records": 1,
+      "impl CursorRecord::fn sequence": 1
+    },
+    "crates/grapt-cli/src/discovery.rs": {
+      "impl DiscoveredService::fn loopback_testkit": 1
+    },
+    "crates/grapt-cli/src/executor.rs": {
+      "fn embedded_client": 1
+    },
+    "crates/grapt-cli/src/main.rs": {
+      "fn main": 1
+    },
+    "crates/grapt-cli/src/output.rs": {
+      "impl BoundedOutput < O , E >::fn into_parts": 1
+    },
+    "crates/grapt-cli/src/run.rs": {
+      "const SERVER_LOSS_EXIT_BOUND": 1,
+      "const TRANSPORT_STALL_EXIT_BOUND": 1,
+      "impl Runner::fn run_prompt": 1
+    },
+    "crates/grapt-cli/src/run/gates.rs": {
+      "enum TerminalSettlement": 1,
+      "impl TerminalSettlement::fn settle_cancel": 1,
+      "impl TerminalSettlement::fn settle_terminal": 1
+    },
+    "crates/grapt-client-transport/src/bounds.rs": {
+      "impl Bounds::const FIELDS": 1
+    },
+    "crates/grapt-client-transport/src/contract.rs": {
+      "impl EventMember::fn carries_execution_id": 1,
+      "impl EventMember::fn is_execution_terminal": 1,
+      "impl EventMember::fn is_served_today": 1
+    },
+    "crates/grapt-client-transport/src/http/startup.rs": {
+      "impl HttpConnection::fn attach_with_startup_allowance": 1
+    },
+    "crates/grapt-client-transport/src/wire/catalogs.rs": {
+      "fn agent_id": 1,
+      "fn decode_agent_select": 1,
+      "fn decode_model_select": 1,
+      "fn decode_model_variant": 1,
+      "fn encode_agents": 1,
+      "fn encode_invalid_request": 1,
+      "fn encode_mcp_servers": 1,
+      "fn encode_model_default": 1,
+      "fn encode_model_select": 1,
+      "fn encode_models": 1,
+      "fn encode_project_current": 1,
+      "fn encode_projects": 1,
+      "fn location_value": 1,
+      "fn model_id": 1,
+      "fn model_value": 1
+    },
+    "crates/grapt-client-transport/src/wire/forms.rs": {
+      "fn decode_form_reply": 1,
+      "fn decode_form_requests": 1,
+      "fn encode_form": 1,
+      "fn encode_form_requests": 1,
+      "fn encode_form_state": 1,
+      "fn encode_session_forms": 1,
+      "fn form_value": 1
+    },
+    "crates/grapt-client-transport/src/wire/mcp_inspect.rs": {
+      "fn encode_mcp_inspection": 1
+    },
+    "crates/grapt-client-transport/src/wire/messages.rs": {
+      "fn encode_messages": 1,
+      "fn tool_content_item": 1,
+      "fn tool_state_dto": 1,
+      "fn user_message": 1
+    },
+    "crates/grapt-client-transport/src/wire/messages/assistant_build.rs": {
+      "const BUILT_AT": 1,
+      "enum ToolStateDouble": 1,
+      "fn assistant_message": 1,
+      "fn assistant_row": 1,
+      "fn assistant_tool_message": 1,
+      "fn assistant_tool_message_in": 1,
+      "fn content_item": 1,
+      "fn double_state": 1,
+      "fn empty_object": 1,
+      "fn finish_dto": 1,
+      "fn structured_error": 1,
+      "fn tool_input": 1,
+      "fn usage_tokens": 1
+    },
+    "crates/grapt-client-transport/src/wire/messages/switched.rs": {
+      "fn model_switched_message": 1
+    },
+    "crates/grapt-client-transport/src/wire/permissions.rs": {
+      "fn decode_permission_create": 1,
+      "fn decode_permission_created": 1,
+      "fn decode_permission_reply": 1,
+      "fn encode_permission_create": 1
+    },
+    "crates/grapt-client-transport/src/wire/presets.rs": {
+      "fn decode_preset_selection": 1
+    },
+    "crates/grapt-client-transport/src/wire/sessions.rs": {
+      "fn decode_prompt": 1,
+      "fn decode_prompt_id": 1,
+      "fn decode_session_create": 1,
+      "fn decode_sessions": 1,
+      "fn encode_compact": 1,
+      "fn encode_prompt": 1,
+      "fn encode_seat_startup": 1,
+      "fn encode_session": 1,
+      "fn encode_session_create": 1,
+      "fn encode_session_with_model": 1,
+      "fn encode_sessions": 1,
+      "fn session_info": 1,
+      "struct SessionCreateSelection": 1
+    },
+    "crates/grapt-client-transport/src/wire/workspace_diff.rs": {
+      "fn encode_workspace_diff": 1
+    },
+    "crates/grapt-client/src/client.rs": {
+      "impl Client < C >::fn create_session": 1,
+      "impl Client < C >::fn gap_reason": 1,
+      "impl Client < C >::fn refresh_sessions": 1,
+      "impl Client < C >::fn stream_state": 1,
+      "impl Client < C >::fn subagent_model": 1,
+      "impl Client < C >::fn with_input_ids": 1,
+      "impl Connection for crate :: double :: ContractDouble": 1
+    },
+    "crates/grapt-client/src/client/authority.rs": {
+      "impl Client < C >::fn answer_form": 1,
+      "impl Client < C >::fn cancel_form": 1,
+      "impl Client < C >::fn form_state": 1,
+      "impl Client < C >::fn refresh_permissions": 1,
+      "impl Client < C >::fn reply_permission": 1,
+      "impl Client < C >::fn send_permission_reply": 1
+    },
+    "crates/grapt-client/src/client/catalogs.rs": {
+      "impl Client < C >::fn default_model": 1,
+      "impl Client < C >::fn offer_directory": 1,
+      "impl Client < C >::fn offer_saved_directory": 1,
+      "impl Client < C >::fn projects": 1,
+      "impl Client < C >::fn refresh_projects": 1,
+      "impl Client < C >::fn select_agent": 1
+    },
+    "crates/grapt-client/src/client/creation.rs": {
+      "impl Client < C >::fn create_draft_session": 1,
+      "impl Client < C >::fn create_request": 1,
+      "impl Client < C >::fn select_created_session": 1
+    },
+    "crates/grapt-client/src/client/grants.rs": {
+      "impl Client < C >::fn refresh_sandbox_grants": 1,
+      "impl Client < C >::fn revoke_sandbox_grant": 1
+    },
+    "crates/grapt-client/src/client/history.rs": {
+      "impl Client < C >::fn older_history": 1
+    },
+    "crates/grapt-client/src/client/launch.rs": {
+      "impl Client < C >::fn attach_launch_session": 1,
+      "impl Client < C >::fn attach_saved_session": 1,
+      "impl Client < C >::fn resume_session": 1
+    },
+    "crates/grapt-client/src/client/location_forms.rs": {
+      "impl Client < C >::fn answer_location_form": 1,
+      "impl Client < C >::fn cancel_location_form": 1,
+      "impl Client < C >::fn location_form": 1,
+      "impl Client < C >::fn location_form_state": 1,
+      "impl Client < C >::fn refresh_location_forms": 1
+    },
+    "crates/grapt-client/src/client/presets.rs": {
+      "impl Client < C >::fn refresh_permission_preset": 1,
+      "impl Client < C >::fn select_permission_preset": 1
+    },
+    "crates/grapt-client/src/client/resume.rs": {
+      "impl Client < C >::fn resume_frontier": 1
+    },
+    "crates/grapt-client/src/client/sessions.rs": {
+      "impl Client < C >::fn delete_session": 1,
+      "impl Client < C >::fn search_sessions": 1
+    },
+    "crates/grapt-client/src/client/streaming.rs": {
+      "impl Client < C >::fn stream_gap_notice": 1
+    },
+    "crates/grapt-client/src/client/submission.rs": {
+      "impl Client < C >::fn submit_prompt": 1,
+      "impl Client < C >::fn submit_prompt_with_files": 1,
+      "impl Client < C >::fn submit_queued_prompt": 1,
+      "impl Client < C >::fn submit_seat_startup": 1,
+      "impl Client < C >::fn take_recovered": 1
+    },
+    "crates/grapt-client/src/client/undo.rs": {
+      "impl Client < C >::fn visible_file_undo": 1
+    },
+    "crates/grapt-client/src/composer_history.rs": {
+      "impl History::fn omitted": 1
+    },
+    "crates/grapt-client/src/cursor.rs": {
+      "impl DurableCursor::fn watermark": 1
+    },
+    "crates/grapt-client/src/double.rs": {
+      "enum DoubleMessage": 1,
+      "enum Fault": 1,
+      "fn reported_capabilities": 1,
+      "impl ContractDouble::fn admitted_input": 1,
+      "impl ContractDouble::fn catalog": 1,
+      "impl ContractDouble::fn dropped_frames": 1,
+      "impl ContractDouble::fn dropped_log_entries": 1,
+      "impl ContractDouble::fn dropped_messages": 1,
+      "impl ContractDouble::fn dropped_permissions": 1,
+      "impl ContractDouble::fn dropped_sessions": 1,
+      "impl ContractDouble::fn form_of": 1,
+      "impl ContractDouble::fn located": 1,
+      "impl ContractDouble::fn log_len": 1,
+      "impl ContractDouble::fn mcp_catalog": 1,
+      "impl ContractDouble::fn mint": 1,
+      "impl ContractDouble::fn new": 1,
+      "impl ContractDouble::fn ok": 1,
+      "impl ContractDouble::fn poll_frame": 1,
+      "impl ContractDouble::fn queue": 1,
+      "impl ContractDouble::fn queued_frames": 1,
+      "impl ContractDouble::fn record": 1,
+      "impl ContractDouble::fn request_of": 1,
+      "impl ContractDouble::fn restart": 1,
+      "impl ContractDouble::fn resubscribe": 1,
+      "impl ContractDouble::fn session_count": 1,
+      "impl ContractDouble::fn session_of": 1,
+      "impl ContractDouble::fn session_page": 1,
+      "impl ContractDouble::fn set_fault": 1,
+      "impl ContractDouble::fn subscribed": 1,
+      "impl ContractDouble::fn user_inputs": 1,
+      "impl ContractDouble::fn with_bounds": 1,
+      "impl ContractDouble::fn with_model_catalog_of": 1,
+      "impl ContractDouble::fn with_unrenderable_row": 1,
+      "impl Default for ContractDouble": 1,
+      "impl PendingPermission::fn row": 1,
+      "struct ContractDouble": 1,
+      "struct DoubleForm": 1,
+      "struct DoubleSession": 1,
+      "struct DurableEntry": 1,
+      "struct PendingPermission": 1
+    },
+    "crates/grapt-client/src/double/catalogs.rs": {
+      "impl ContractDouble::fn catalog_route": 1,
+      "impl ContractDouble::fn command_route": 1,
+      "impl ContractDouble::fn mcp_route": 1,
+      "impl ContractDouble::fn provider_route": 1
+    },
+    "crates/grapt-client/src/double/forms.rs": {
+      "impl ContractDouble::fn form_requests_route": 1,
+      "impl ContractDouble::fn get_form_route": 1,
+      "impl ContractDouble::fn session_forms_route": 1,
+      "impl ContractDouble::fn settle_form_route": 1
+    },
+    "crates/grapt-client/src/double/history_pages.rs": {
+      "fn anchor_len": 1,
+      "fn message_id": 1,
+      "fn page_framing": 1,
+      "fn rows_within_page_bytes": 1,
+      "impl ContractDouble::fn message_list_calls": 1,
+      "impl ContractDouble::fn message_list_route": 1,
+      "impl ContractDouble::fn message_page": 1,
+      "impl ContractDouble::fn recorded_rows": 1,
+      "impl ContractDouble::fn synthetic_row": 1,
+      "impl ContractDouble::fn synthetic_tool": 1
+    },
+    "crates/grapt-client/src/double/permissions.rs": {
+      "impl ContractDouble::fn create_permission_route": 1,
+      "impl ContractDouble::fn get_permission_route": 1,
+      "impl ContractDouble::fn permission_requests_route": 1,
+      "impl ContractDouble::fn reply_permission_route": 1,
+      "impl ContractDouble::fn session_permissions_route": 1
+    },
+    "crates/grapt-client/src/double/placer.rs": {
+      "impl Placer::fn place": 1,
+      "impl Placer::fn place_data": 1
+    },
+    "crates/grapt-client/src/double/positions.rs": {
+      "fn json_bytes": 1,
+      "fn page_snapshot": 1,
+      "impl ContractDouble::fn coherent_snapshot": 1,
+      "impl ContractDouble::fn connect": 1,
+      "impl ContractDouble::fn delta": 1,
+      "impl ContractDouble::fn end_block": 1,
+      "impl ContractDouble::fn observe_state": 1,
+      "impl ContractDouble::fn serve": 1,
+      "impl ExecutionState::fn dto": 1,
+      "impl Positions::fn restart": 1,
+      "impl Positions::fn resync": 1,
+      "impl Positions::fn served": 1,
+      "impl Positions::fn stamp": 1
+    },
+    "crates/grapt-client/src/double/producer.rs": {
+      "impl ContractDouble::fn append": 1,
+      "impl ContractDouble::fn ask_permission": 1,
+      "impl ContractDouble::fn ask_permission_previewed": 1,
+      "impl ContractDouble::fn compactions": 1,
+      "impl ContractDouble::fn create_child_session": 1,
+      "impl ContractDouble::fn create_session": 1,
+      "impl ContractDouble::fn form_state": 1,
+      "impl ContractDouble::fn live": 1,
+      "impl ContractDouble::fn permission_list_calls": 1,
+      "impl ContractDouble::fn permissions": 1,
+      "impl ContractDouble::fn raise_form": 1,
+      "impl ContractDouble::fn render": 1,
+      "impl ContractDouble::fn run_turn": 1,
+      "impl ContractDouble::fn run_turn_as": 1,
+      "impl ContractDouble::fn suspend_form": 1,
+      "impl ContractDouble::fn withdraw_permissions": 1
+    },
+    "crates/grapt-client/src/double/rewind.rs": {
+      "impl ContractDouble::fn rewind_preview": 1,
+      "impl ContractDouble::fn rewind_route": 1
+    },
+    "crates/grapt-client/src/double/routes.rs": {
+      "impl Transport for ContractDouble": 1
+    },
+    "crates/grapt-client/src/double/session_management.rs": {
+      "impl ContractDouble::fn create_session_route": 1,
+      "impl ContractDouble::fn delete_session": 1,
+      "impl ContractDouble::fn get_session_route": 1,
+      "impl ContractDouble::fn inspect_instructions": 1,
+      "impl ContractDouble::fn preset_route": 1,
+      "impl ContractDouble::fn reconcile_route": 1,
+      "impl ContractDouble::fn rename_session": 1,
+      "impl ContractDouble::fn select_agent_route": 1,
+      "impl ContractDouble::fn select_model_route": 1,
+      "impl ContractDouble::fn subagent_model_route": 1
+    },
+    "crates/grapt-client/src/double/session_snapshot.rs": {
+      "fn snapshot_error": 1,
+      "impl ContractDouble::fn session_snapshot": 1,
+      "impl ContractDouble::fn snapshot_route": 1
+    },
+    "crates/grapt-client/src/double/turn_routes.rs": {
+      "impl ContractDouble::fn compact_route": 1,
+      "impl ContractDouble::fn interrupt_route": 1,
+      "impl ContractDouble::fn pending_route": 1,
+      "impl ContractDouble::fn prompt_route": 1
+    },
+    "crates/grapt-client/src/file_finder.rs": {
+      "impl SearchRequest::fn rank_paths": 1
+    },
+    "crates/grapt-client/src/projection.rs": {
+      "impl SessionView::fn user_row_count": 1
+    },
+    "crates/grapt-client/src/style.rs": {
+      "impl Emphasis::const UNDERLINE": 1,
+      "impl Style::fn is_plain": 1,
+      "impl Style::fn with": 1
+    },
+    "crates/grapt-client/src/supervise.rs": {
+      "impl Connection::fn recovering": 1
+    },
+    "crates/grapt-client/src/vt.rs": {
+      "impl VtParser::fn paste_in_flight": 1
+    },
+    "crates/grapt-client/src/vt/escape.rs": {
+      "impl VtParser::fn poll_input": 1
+    },
+    "crates/grapt-config/src/document.rs": {
+      "impl ConfigNumber::fn as_f64_lossy": 1,
+      "impl ConfigValue::fn defines": 1,
+      "impl ValuePath::fn segments": 1
+    },
+    "crates/grapt-config/src/layer.rs": {
+      "fn mint_layers": 1,
+      "fn source_of": 1
+    },
+    "crates/grapt-config/src/ledger.rs": {
+      "impl IncompleteLedger::fn strongest_rank": 1,
+      "impl IncompleteLedger::fn strongest_slot": 1
+    },
+    "crates/grapt-config/src/source.rs": {
+      "enum DeclaredFile": 1,
+      "impl DeterministicSourceReader::fn new": 1,
+      "impl DeterministicSourceReader::fn probes": 1,
+      "impl DeterministicSourceReader::fn reads": 1,
+      "impl DeterministicSourceReader::fn with_directory": 1,
+      "impl DeterministicSourceReader::fn with_file": 1,
+      "impl DeterministicSourceReader::fn with_growing_file": 1,
+      "impl DeterministicSourceReader::fn with_unreadable_file": 1,
+      "impl DeterministicSourceReader::fn with_vanishing_file": 1,
+      "impl SourceReader for DeterministicSourceReader": 1,
+      "struct DeterministicSourceReader": 1
+    },
+    "crates/grapt-config/src/source_bounds.rs": {
+      "impl SourceBounds::fn slots": 1
+    },
+    "crates/grapt-connections/src/store.rs": {
+      "impl Store::fn migrate": 1
+    },
+    "crates/grapt-event/src/envelope.rs": {
+      "const DOMAIN": 1,
+      "const FORMAT_VERSION": 1,
+      "enum EnvelopeDecodeError": 1,
+      "enum EnvelopeError": 1,
+      "enum EnvelopeKind": 1,
+      "fn decode_canonical": 1,
+      "fn write_bytes": 1,
+      "fn write_i64": 1,
+      "fn write_u64": 1,
+      "impl EnvelopeKind::fn kind_str": 1,
+      "impl EventEnvelopeDigest::fn as_bytes": 1,
+      "impl EventEnvelopeV2::fn aggregate": 1,
+      "impl EventEnvelopeV2::fn canonical_bytes": 1,
+      "impl EventEnvelopeV2::fn created": 1,
+      "impl EventEnvelopeV2::fn digest": 1,
+      "impl EventEnvelopeV2::fn epoch": 1,
+      "impl EventEnvelopeV2::fn fencing": 1,
+      "impl EventEnvelopeV2::fn id": 1,
+      "impl EventEnvelopeV2::fn kind": 1,
+      "impl EventEnvelopeV2::fn new": 1,
+      "impl EventEnvelopeV2::fn payload": 1,
+      "impl EventEnvelopeV2::fn seq": 1,
+      "impl From < ReadError > for EnvelopeDecodeError": 1,
+      "impl fmt :: Debug for EventEnvelopeDigest": 1,
+      "impl fmt :: Display for EnvelopeDecodeError": 1,
+      "impl fmt :: Display for EnvelopeError": 1,
+      "impl fmt :: Display for EventEnvelopeDigest": 1,
+      "impl std :: error :: Error for EnvelopeDecodeError": 1,
+      "impl std :: error :: Error for EnvelopeError": 1,
+      "struct EventEnvelopeDigest": 1,
+      "struct EventEnvelopeV2": 1
+    },
+    "crates/grapt-event/src/legacy.rs": {
+      "enum LegacyAggregateError": 1,
+      "fn decode_legacy_aggregate": 1,
+      "fn re_statement_key": 1,
+      "impl fmt :: Display for LegacyAggregateError": 1,
+      "impl fmt :: Display for MalformedKnownDefect": 1,
+      "impl std :: error :: Error for LegacyAggregateError": 1,
+      "impl std :: error :: Error for MalformedKnownDefect": 1,
+      "struct MalformedKnownDefect": 1,
+      "struct ReStatementKey": 1
+    },
+    "crates/grapt-event/src/session_compaction.rs": {
+      "fn canonical_bytes": 1
+    },
+    "crates/grapt-event/src/session_message.rs": {
+      "fn encode_canonical_appended": 1,
+      "fn encode_canonical_observed": 1,
+      "fn encode_canonical_opened": 1
+    },
+    "crates/grapt-event/src/session_step_ended.rs": {
+      "fn encode_canonical_bytes": 1
+    },
+    "crates/grapt-event/src/session_step_failed.rs": {
+      "fn encode_canonical_bytes": 1
+    },
+    "crates/grapt-event/src/session_tool_terminal.rs": {
+      "fn encode_canonical_bytes": 1
+    },
+    "crates/grapt-form/src/answer.rs": {
+      "const DATE_TIME_COMPATIBILITY": 1,
+      "const PATTERN_BOUNDS": 1
+    },
+    "crates/grapt-form/src/service/global.rs": {
+      "impl FormService::fn catch_up_global_on": 1
+    },
+    "crates/grapt-inbox/src/admission/native_mail.rs": {
+      "const PENDING_NATIVE_WAKE_ADMISSION": 1,
+      "impl Inbox < S >::fn admit_native_mail_wake": 1,
+      "impl Inbox < S >::fn pending_native_mail_wake": 1
+    },
+    "crates/grapt-inbox/src/admission/native_mail_state.rs": {
+      "impl Inbox < S >::fn native_mail_still_revoked_by": 1,
+      "impl Inbox < S >::fn native_mail_transition_recorded": 1,
+      "impl Inbox < S >::fn native_mail_wakes_available": 1,
+      "impl Inbox < S >::fn selected_native_mail_sessions": 1
+    },
+    "crates/grapt-inbox/src/operation_mail.rs": {
+      "fn presented_rows": 1
+    },
+    "crates/grapt-instruction/src/service.rs": {
+      "enum InstructionBoundary": 1,
+      "impl InstructionBoundary::fn kind": 1,
+      "impl InstructionService::fn rebuild": 1
+    },
+    "crates/grapt-login/src/chatgpt.rs": {
+      "fn complete_sign_in": 1
+    },
+    "crates/grapt-login/src/chatgpt/files.rs": {
+      "fn complete_sign_in_with_files": 1
+    },
+    "crates/grapt-login/src/profile_security/fallback.rs": {
+      "fn keystore_fallback": 1
+    },
+    "crates/grapt-login/src/vault.rs": {
+      "struct CredentialDescription": 1,
+      "trait CredentialVault": 1
+    },
+    "crates/grapt-login/src/vault/sealed_file.rs": {
+      "fn removable": 1,
+      "impl CredentialVault for SealedFileVault": 1
+    },
+    "crates/grapt-mcp/src/lib.rs": {
+      "fn initialize_request": 1,
+      "fn tools_call_request": 1,
+      "fn tools_list_request": 1
+    },
+    "crates/grapt-mcp/src/session.rs": {
+      "impl SessionState::fn is_ready": 1
+    },
+    "crates/grapt-permission/src/command_safety.rs": {
+      "impl Danger::fn describe": 1
+    },
+    "crates/grapt-permission/src/service/http/revocation.rs": {
+      "impl PermissionHttpState::fn session_rules": 1,
+      "struct SessionPermissionRule": 1
+    },
+    "crates/grapt-permission/src/service/operations.rs": {
+      "impl PermissionService::fn append_reply_kind": 1,
+      "impl PermissionService::fn attach_waiter": 1,
+      "impl PermissionService::fn grant_always": 1,
+      "impl PermissionService::fn grant_session": 1,
+      "impl PermissionService::fn has_saved_rule": 1,
+      "impl PermissionService::fn is_recorded": 1,
+      "impl PermissionService::fn record_session_approval": 1,
+      "impl PermissionService::fn waiter": 1
+    },
+    "crates/grapt-platform/src/config.rs": {
+      "impl PublishedReload::fn retired_target": 1,
+      "impl PublishedReload::fn to": 1
+    },
+    "crates/grapt-platform/src/lib.rs": {
+      "impl PlatformOwner::fn first_contact": 1,
+      "impl PlatformOwner::fn prepare_with_authorities": 1,
+      "impl PlatformSettlement::fn first_contact": 1
+    },
+    "crates/grapt-platform/src/model_inventory.rs": {
+      "impl ModelInventory::fn chatgpt_listing": 1
+    },
+    "crates/grapt-plugin/src/access.rs": {
+      "impl PluginAccess::fn allow_loopback_origin_for_tests": 1
+    },
+    "crates/grapt-plugin/src/supervisor.rs": {
+      "enum ContainmentKind": 1,
+      "impl ContainmentKind::const PLATFORM": 4,
+      "impl ContainmentKind::fn description": 1,
+      "impl PluginSupervisor::fn cancel_generation": 1,
+      "impl PluginSupervisor::fn containment": 1,
+      "impl PluginSupervisor::fn live_processes": 1
+    },
+    "crates/grapt-plugin/src/supervisor/validation.rs": {
+      "impl CommandEnvironment for Command": 1,
+      "trait CommandEnvironment": 1
+    },
+    "crates/grapt-policy/src/graph.rs": {
+      "impl EffectiveGraphReceipt::fn digest_hex": 1,
+      "impl SnapshotBuilder::fn config_layer": 1
+    },
+    "crates/grapt-policy/src/prefix_identity.rs": {
+      "impl VerifiedPrefixComparison::fn invalidation": 1
+    },
+    "crates/grapt-product/src/bin/cache_usage_benchmark.rs": {
+      "fn main": 1
+    },
+    "crates/grapt-product/src/cache_accounting.rs": {
+      "impl CacheProfileScore::fn fresh_tokens": 1,
+      "impl CacheProfileScore::fn read_tokens": 1,
+      "impl CacheProfileScore::fn verified_hits": 1,
+      "impl CacheProfileScore::fn write_tokens": 1,
+      "impl CacheScorecard::fn billed_costs": 1,
+      "impl CacheScorecard::fn estimated_costs": 1,
+      "impl CacheScorecard::fn misses": 1,
+      "impl CacheScorecard::fn profile": 1,
+      "impl CacheScorecard::fn unattributed_positive_reads": 1,
+      "impl CacheScorecard::fn unavailable_costs": 1,
+      "impl CacheScorecard::fn unavailable_reads": 1,
+      "impl CacheScorecard::fn verified_hits": 1
+    },
+    "crates/grapt-product/src/checkpoint.rs": {
+      "impl WorkspaceCheckpointProduct::fn negotiate": 1
+    },
+    "crates/grapt-product/src/checkpoint/engine.rs": {
+      "impl CheckpointEngine::fn negotiate": 1
+    },
+    "crates/grapt-product/src/checkpoint/journal.rs": {
+      "fn read_hard_limited": 1,
+      "fn validate_observed_length": 1,
+      "impl FileRestoreJournal::fn raw": 1,
+      "impl RestoreJournal for FileRestoreJournal": 1,
+      "trait RestoreJournal": 1
+    },
+    "crates/grapt-product/src/checkpoint/journal/atomic.rs": {
+      "impl FileRestoreJournal::fn preserve_incomplete": 1
+    },
+    "crates/grapt-product/src/checkpoint/journal/record.rs": {
+      "enum DurableLine": 1
+    },
+    "crates/grapt-product/src/checkpoint/model.rs": {
+      "impl NegotiatedProvider::fn contract": 1,
+      "impl NegotiatedProvider::fn lanes": 1,
+      "impl NegotiatedProvider::fn new": 1,
+      "struct NegotiatedProvider": 1
+    },
+    "crates/grapt-product/src/checkpoint_fixture.rs": {
+      "const MAX_FIXTURE_BYTES": 1,
+      "const MAX_FIXTURE_CHECKPOINTS": 1,
+      "enum FixtureAction": 1,
+      "enum FixtureApplyMode": 1,
+      "fn corrupt_fixture_journal": 1,
+      "fn negotiate_fixture": 1,
+      "fn normalize_path": 1,
+      "fn open_fixture_product": 1,
+      "fn parse_count": 1,
+      "fn path_safe": 1,
+      "fn read_corpus": 1,
+      "fn recover_fixture": 1,
+      "fn run_fixture_corpus": 1,
+      "fn step_receipt": 1,
+      "fn verify_fixture_vcs": 1,
+      "fn write_fixture_content": 1,
+      "impl CheckpointProvider for PersistentFixtureProvider": 1,
+      "impl ClockAuthority for FixtureClock": 1,
+      "impl FixtureAction::fn seq": 1,
+      "impl FixtureCheckpointRun < 'a >::fn active": 1,
+      "impl FixtureCheckpointRun < 'a >::fn apply": 1,
+      "impl FixtureCheckpointRun < 'a >::fn capture": 1,
+      "impl FixtureCheckpointRun < 'a >::fn open": 1,
+      "impl FixtureCheckpointRun < 'a >::fn plan": 1,
+      "impl FixtureCheckpointRun < 'a >::fn restart": 1,
+      "impl IdAuthority for FixtureIds": 1,
+      "impl PersistentFixtureProvider::fn checkpoint_path": 1,
+      "impl PersistentFixtureProvider::fn content_path": 1,
+      "impl PersistentFixtureProvider::fn find_latest": 1,
+      "impl PersistentFixtureProvider::fn next_checkpoint": 1,
+      "impl PersistentFixtureProvider::fn open": 1,
+      "impl PersistentFixtureProvider::fn operation_path": 1,
+      "impl PersistentFixtureProvider::fn read_bounded": 1,
+      "impl PersistentFixtureProvider::fn read_operation": 1,
+      "impl PersistentFixtureProvider::fn replace_content": 1,
+      "impl PersistentFixtureProvider::fn write_operation": 1,
+      "impl PlainFixtureObserver::fn new": 1,
+      "impl RestoreAuthorityPort for FixtureAuthority": 1,
+      "impl VcsObserver for PlainFixtureObserver": 1,
+      "impl core :: fmt :: Debug for PersistentFixtureProvider": 1,
+      "struct FixtureAuthority": 1,
+      "struct FixtureCheckpointRun": 1,
+      "struct FixtureClock": 1,
+      "struct FixtureIds": 1,
+      "struct FixtureStepReceipt": 1,
+      "struct PersistentFixtureProvider": 1,
+      "struct PlainFixtureObserver": 1
+    },
+    "crates/grapt-product/src/checkpoint_fixture/git.rs": {
+      "fn describe": 1,
+      "fn init": 1
+    },
+    "crates/grapt-product/src/dogfood/tools/catalog.rs": {
+      "const SHELL_DESCRIPTION": 1,
+      "const SHELL_HOST_DESCRIPTION": 2
+    },
+    "crates/grapt-product/src/main.rs": {
+      "fn main": 1
+    },
+    "crates/grapt-product/src/session_cleanup.rs": {
+      "impl CleanupCommand::fn applies": 1,
+      "impl CleanupCommand::fn current_session": 1,
+      "impl CleanupCommand::fn cutoff": 1
+    },
+    "crates/grapt-product/src/toolchain/archive.rs": {
+      "impl DecodedArchive::fn entry_count": 1
+    },
+    "crates/grapt-product/src/toolchain/pin.rs": {
+      "impl PinTable::fn pin_count": 1
+    },
+    "crates/grapt-provider/src/anthropic_web_search.rs": {
+      "impl AnthropicWebSearchSpec::fn with_domains": 1
+    },
+    "crates/grapt-provider/src/authority.rs": {
+      "impl AttemptCustody::fn covers": 1,
+      "impl AttemptCustody::fn issuance_is_current": 1,
+      "trait AccountBoundLease": 1,
+      "trait RouteBoundEndpoint": 1
+    },
+    "crates/grapt-provider/src/credential/material.rs": {
+      "impl crate :: authority :: AccountBoundLease for CredentialLease": 1
+    },
+    "crates/grapt-provider/src/deterministic.rs": {
+      "impl DeterministicAdapter::fn remaining_scripts": 1,
+      "impl Script::fn fragments": 1,
+      "impl ScriptBuilder::fn fail": 1,
+      "impl ScriptBuilder::fn finish": 1,
+      "impl ScriptBuilder::fn hosted_failed": 1,
+      "impl ScriptBuilder::fn hosted_result": 1,
+      "impl ScriptBuilder::fn new": 1,
+      "impl ScriptBuilder::fn raw": 1,
+      "impl ScriptBuilder::fn reasoning": 1,
+      "impl ScriptBuilder::fn text": 1,
+      "impl ScriptBuilder::fn tool_call": 1,
+      "impl ScriptBuilder::fn truncated": 1,
+      "impl ScriptBuilder::fn unopened": 1,
+      "impl ScriptBuilder::fn usage": 1,
+      "struct ScriptBuilder": 1
+    },
+    "crates/grapt-provider/src/disposition.rs": {
+      "enum AttemptDisposition": 1,
+      "impl AttemptDisposition::fn classify": 1,
+      "impl AttemptDisposition::fn is_retry": 1,
+      "impl AttemptDisposition::fn is_terminal": 1,
+      "impl AttemptDisposition::fn retry": 1,
+      "struct NoVisibleOutput": 1
+    },
+    "crates/grapt-provider/src/fragment.rs": {
+      "impl AdapterState::fn is_present": 1,
+      "impl AttemptFragment::fn coalesces_with": 1,
+      "impl BoundedDetail::fn is_truncated": 1
+    },
+    "crates/grapt-provider/src/normalize.rs": {
+      "impl StreamValidator::fn no_visible_output": 1,
+      "impl StreamValidator::fn terminated": 1,
+      "impl StreamValidator::fn unsettled_calls": 1
+    },
+    "crates/grapt-provider/src/opener.rs": {
+      "impl AttemptOpener::fn codex": 1,
+      "impl AttemptOpener::fn deterministic": 1
+    },
+    "crates/grapt-provider/src/replay.rs": {
+      "fn compaction_fixture_state": 1
+    },
+    "crates/grapt-provider/src/route.rs": {
+      "fn select_model": 1,
+      "impl crate :: authority :: RouteBoundEndpoint for ProviderEndpoint": 1
+    },
+    "crates/grapt-provider/src/transport/adapter.rs": {
+      "impl ProviderAdapter::fn with_capture": 1
+    },
+    "crates/grapt-provider/src/transport/capture.rs": {
+      "fn capture_exchange": 1
+    },
+    "crates/grapt-provider/src/transport/stream.rs": {
+      "impl ProviderStream::fn unmodeled_events": 1
+    },
+    "crates/grapt-provider/src/web_search.rs": {
+      "fn normalize_domains": 1,
+      "impl WebSearchSpec::fn with_context": 1,
+      "impl WebSearchSpec::fn with_domains": 1,
+      "struct WebSearchDomainsError": 1
+    },
+    "crates/grapt-release/src/rehearsal.rs": {
+      "impl RehearsalReceipt::fn run_id": 1
+    },
+    "crates/grapt-runtime/src/application.rs": {
+      "impl LocationRuntime for GovernedLocationRuntime < L , E , S >": 1,
+      "impl LocationServiceMap for GovernedLocationServiceMap < M , E , S >": 1,
+      "impl RuntimeApplication < GovernedLocationServiceMap < M , E , S > >::fn new_governed": 1,
+      "struct GovernedLocationRuntime": 1,
+      "struct GovernedLocationServiceMap": 1
+    },
+    "crates/grapt-runtime/src/budgets.rs": {
+      "const TOOL_PROGRESS_MAX_BYTES": 1
+    },
+    "crates/grapt-runtime/src/coordinator.rs": {
+      "impl SessionCoordinator < A >::fn has_pending_wake": 1,
+      "impl SessionCoordinator < A >::fn is_locally_draining": 1
+    },
+    "crates/grapt-runtime/src/durable_owner.rs": {
+      "impl CommittedFactSink for NoLiveSubscribers": 1,
+      "impl DurableAttemptOwner < 'a , A , S >::fn peak_block_bytes": 1,
+      "impl DurableAttemptOwner < 'static , A , S >::fn elect_owned": 1,
+      "struct NoLiveSubscribers": 1
+    },
+    "crates/grapt-runtime/src/durable_owner/resume.rs": {
+      "impl ProcessLossReconciliation::fn lost_attempt": 1,
+      "impl ProcessLossReconciliation::fn prior": 1,
+      "impl ResumedMessage::fn reconciliation": 1
+    },
+    "crates/grapt-runtime/src/mailbox.rs": {
+      "enum MailboxDrainError": 1,
+      "fn drain_mailbox_page": 1,
+      "fn drain_mailbox_page_with_advisories": 1,
+      "impl MailboxDrainPage::fn body_bytes": 1,
+      "impl MailboxDrainPage::fn consumed_messages": 1,
+      "impl MailboxDrainPage::fn next_after": 1,
+      "impl MailboxDrainPage::fn unreadable_rows": 1,
+      "impl MailboxMessageHandler for F": 1,
+      "struct MailboxDrainPage": 1,
+      "trait MailboxMessageHandler": 1
+    },
+    "crates/grapt-runtime/src/mailbox/presentation.rs": {
+      "const MAX_MAIL_NOTIFICATIONS_PER_STEP": 1,
+      "const MAX_MAIL_PRESENTATION_ROWS": 1,
+      "const MAX_MAIL_STEP_BYTES": 1,
+      "enum MailPresentationError": 1,
+      "fn append_mail_page": 1,
+      "fn notification": 1,
+      "impl MailWake::fn actionable_change": 1,
+      "struct MailPresentationPage": 1,
+      "struct MailPresentationRow": 1
+    },
+    "crates/grapt-runtime/src/mailbox_advisory.rs": {
+      "const DISCOVERED_DISCRIMINATOR": 1,
+      "const HANDLED_DISCRIMINATOR": 1,
+      "const LENGTH_PREFIX_BYTES": 1,
+      "const MAX_DISCOVERED_MAILBOX_ADVISORY_BYTES": 1,
+      "const MAX_HANDLED_MAILBOX_ADVISORY_BYTES": 1,
+      "const MAX_KIND_LABEL_BYTES": 1,
+      "const MAX_RESCAN_REQUIRED_MAILBOX_ADVISORY_BYTES": 1,
+      "const MAX_RETAINED_MAILBOX_ADVISORIES": 1,
+      "const MAX_RETAINED_MAILBOX_ADVISORY_BYTES": 1,
+      "const PHASE_DISCRIMINATOR_BYTES": 1,
+      "const RESCAN_REQUIRED_DISCRIMINATOR": 1,
+      "const SEMADV1_TAG": 1,
+      "enum MailboxAdvisory": 1,
+      "enum MailboxAdvisoryFault": 1,
+      "enum MailboxAdvisoryOffer": 1,
+      "enum MailboxAdvisoryPhase": 1,
+      "fn advisory_phase": 1,
+      "fn encode_advisory": 1,
+      "fn encode_rescan_required": 1,
+      "fn encoded_len": 1,
+      "fn encoded_rescan_len": 1,
+      "fn encoded_string_len": 1,
+      "fn frame_kind": 1,
+      "fn push_string": 1,
+      "impl BoundedMailboxAdvisorySink::fn disconnect": 1,
+      "impl BoundedMailboxAdvisorySink::fn fault": 1,
+      "impl BoundedMailboxAdvisorySink::fn last_fault": 1,
+      "impl BoundedMailboxAdvisorySink::fn new": 1,
+      "impl BoundedMailboxAdvisorySink::fn recipient": 1,
+      "impl BoundedMailboxAdvisorySink::fn reconnect": 1,
+      "impl BoundedMailboxAdvisorySink::fn rescan_required": 1,
+      "impl BoundedMailboxAdvisorySink::fn retained_encoded_bytes": 1,
+      "impl BoundedMailboxAdvisorySink::fn retained_entries": 1,
+      "impl BoundedMailboxAdvisorySink::fn retained_phase": 1,
+      "impl BoundedMailboxAdvisorySink::fn set_overflow": 1,
+      "impl BoundedMailboxAdvisorySink::fn take_encoded": 1,
+      "impl MailboxAdvisory < 'a >::fn message": 1,
+      "impl MailboxAdvisory < 'a >::fn recipient": 1,
+      "impl MailboxAdvisorySink for BoundedMailboxAdvisorySink": 1,
+      "impl MailboxAdvisorySink for NoMailboxAdvisories": 1,
+      "struct BoundedMailboxAdvisorySink": 1,
+      "struct MailboxAdvisoryKey": 1,
+      "struct NoMailboxAdvisories": 1,
+      "struct RetainedAdvisory": 1,
+      "trait MailboxAdvisorySink": 1
+    },
+    "crates/grapt-runtime/src/nested_reconcile.rs": {
+      "fn reconcile_orphaned_nested": 1
+    },
+    "crates/grapt-runtime/src/owner.rs": {
+      "impl AttemptOwner for RecordingOwner": 1,
+      "impl RecordingOwner::fn attempt_terminal_count": 1,
+      "impl RecordingOwner::fn attempt_terminal_index": 1,
+      "impl RecordingOwner::fn committing_reasoning_early": 1,
+      "impl RecordingOwner::fn new": 1,
+      "impl RecordingOwner::fn step_terminal_count": 1,
+      "impl RecordingOwner::fn tool_terminals": 1,
+      "struct RecordingOwner": 1
+    },
+    "crates/grapt-runtime/src/physical_attempt_owner.rs": {
+      "enum PhysicalAttemptRecovery": 1,
+      "fn classify_recovery": 1,
+      "fn reserve_permit_handoff": 1,
+      "impl PermittedAttempt < R >::fn attempt": 1,
+      "impl PermittedAttempt < R >::fn prepare_supervisor": 1,
+      "impl PrivateOpener < R >::fn new": 1,
+      "impl PrivateOpener < R >::fn open": 1,
+      "struct PermittedAttempt": 1,
+      "struct PhysicalAttemptOpenInput": 1,
+      "struct PrivateOpener": 1
+    },
+    "crates/grapt-runtime/src/step.rs": {
+      "fn step_interrupt": 1,
+      "impl HistorySource for NoCompaction": 1,
+      "impl StepInterruptHandle::fn interrupt": 1,
+      "struct NoCompaction": 1,
+      "struct StepInterruptHandle": 1
+    },
+    "crates/grapt-runtime/src/tool_protocol.rs": {
+      "enum ProgressOffer": 1,
+      "impl BoundedProgressSink::fn try_emit": 1,
+      "impl ToolExecutionTerminal::fn result_missing": 1,
+      "struct ToolProgressTooLarge": 1
+    },
+    "crates/grapt-sandbox/src/lib.rs": {
+      "impl ContainedShellSpawner for Mxc": 1,
+      "trait ContainedShellSpawner": 1
+    },
+    "crates/grapt-sandbox/src/linux.rs": {
+      "impl Bwrap::fn launch_command": 1,
+      "impl Bwrap::fn with_executable": 1,
+      "impl ContainedShellSpawner for Bwrap": 1
+    },
+    "crates/grapt-sandbox/src/linux/interrupt.rs": {
+      "fn bounded_file": 1,
+      "fn namespace_process": 1
+    },
+    "crates/grapt-sandbox/src/linux/mounts.rs": {
+      "impl Mounts::fn native_leases": 1
+    },
+    "crates/grapt-sandbox/src/linux/targets.rs": {
+      "impl Target::fn lease_path": 1
+    },
+    "crates/grapt-sandbox/src/seatbelt.rs": {
+      "impl ContainedShellSpawner for Seatbelt": 1
+    },
+    "crates/grapt-sandbox/src/write_target.rs": {
+      "fn apply_to_policy": 1
+    },
+    "crates/grapt-schema/src/decode.rs": {
+      "impl DecodeLimits::fn revealing_named_path_segments": 1
+    },
+    "crates/grapt-schema/src/presence.rs": {
+      "fn deserialize_from_str": 1,
+      "impl OptionalNullable < T , E >::fn ledger_row": 1
+    },
+    "crates/grapt-service-state/src/lifecycle.rs": {
+      "fn settle_failed": 1,
+      "fn settle_interrupted": 1
+    },
+    "crates/grapt-service/src/attribution.rs": {
+      "enum ComparisonScope": 1,
+      "enum MappingBasis": 1,
+      "impl CommonStoreProof::fn lane": 1,
+      "impl ComparisonScope::fn admit": 1,
+      "impl ComparisonScope::fn from_label": 1,
+      "impl ComparisonScope::fn label": 1,
+      "impl MappingBasis::fn from_label": 1,
+      "impl MappingBasis::fn label": 1,
+      "impl MappingReceipt::fn basis": 1,
+      "impl MappingReceipt::fn environment_source": 1,
+      "impl MappingReceipt::fn instance_source": 1,
+      "impl MappingReceipt::fn isolated_state_home_pinned": 1,
+      "impl MappingReceipt::fn receipt_id": 1,
+      "impl MappingReceipt::fn record": 1,
+      "impl MappingReceipt::fn registration_carries_id": 1,
+      "impl MappingReceipt::fn slot_source": 1,
+      "impl MappingReceipt::fn source_for": 1,
+      "impl RetainedOwnerMapping::fn declare": 1,
+      "impl RetainedOwnerMapping::fn receipt": 1,
+      "impl ShapeObservation::fn body_bytes": 1,
+      "impl ShapeObservation::fn body_digest": 1,
+      "impl ShapeObservation::fn header_names": 1,
+      "impl ShapeObservation::fn operation_id": 1,
+      "impl ShapeObservation::fn record": 1,
+      "impl ShapeObservation::fn status": 1,
+      "struct CommonStoreProof": 1,
+      "struct MappingReceipt": 1,
+      "struct RetainedOwnerMapping": 1,
+      "struct ShapeObservation": 1
+    },
+    "crates/grapt-service/src/bounds.rs": {
+      "impl RecordedBound::fn name": 1,
+      "impl RecordedBound::fn new": 1,
+      "impl RecordedBound::fn provenance": 1,
+      "impl RecordedBound::fn reported_rendering": 1,
+      "impl RecordedHostBounds::fn bounds": 1,
+      "impl RecordedHostBounds::fn record": 1,
+      "struct RecordedBound": 1,
+      "struct RecordedHostBounds": 1
+    },
+    "crates/grapt-service/src/controller/discovery.rs": {
+      "impl Discovered::fn registered_owner": 1,
+      "impl ServiceController < 'a >::fn ensure": 1
+    },
+    "crates/grapt-service/src/controller/refusal.rs": {
+      "enum UpgradeTransitionRefusal": 1,
+      "impl ControlRefusal::const OWN_LABELS": 1,
+      "impl UpgradeTransitionRefusal::fn label": 1
+    },
+    "crates/grapt-service/src/controller/registration.rs": {
+      "impl PreparedCandidate::fn expected_bytes": 1,
+      "impl PreparedCandidate::fn minted_owner": 1,
+      "impl PreparedCandidate::fn rollback": 1,
+      "impl PreparedUpgrade::fn candidate_version": 1,
+      "impl PreparedUpgrade::fn incumbent_version": 1,
+      "impl PreparedUpgrade::fn minted_owner": 1,
+      "impl PreparedUpgrade::fn rollback": 1,
+      "impl RollbackReceipt::fn abandoned": 1,
+      "impl RollbackReceipt::fn incumbent": 1,
+      "impl RollbackReceipt::fn outcome": 1,
+      "impl RollbackReceipt::fn slot": 1,
+      "impl ServiceController < 'a >::fn commit_upgrade": 1,
+      "impl ServiceController < 'a >::fn prepare_upgrade": 1,
+      "impl SwitchReceipt::fn candidate_failed_after_commit": 1,
+      "impl SwitchReceipt::fn switched_at": 1,
+      "impl SwitchReceipt::fn unlock_warning": 1,
+      "impl UpgradeReceipt::fn candidate_failed_after_commit": 1,
+      "impl UpgradeReceipt::fn candidate_version": 1,
+      "impl UpgradeReceipt::fn committed_owner": 1,
+      "impl UpgradeReceipt::fn incumbent_version": 1,
+      "impl UpgradeReceipt::fn outcome": 1,
+      "impl UpgradeReceipt::fn switch_receipt": 1,
+      "struct PreparedUpgrade": 1,
+      "struct RollbackReceipt": 1,
+      "struct UpgradeReceipt": 1
+    },
+    "crates/grapt-service/src/controller/transition.rs": {
+      "enum EnsureOutcome": 1,
+      "enum ReplacementReason": 1,
+      "impl EnsureOutcome::fn reused": 1
+    },
+    "crates/grapt-service/src/custody.rs": {
+      "enum CapThatFired": 1,
+      "enum KillDiscipline": 1,
+      "enum MatrixOutcome": 1,
+      "fn is_under": 1,
+      "fn split_components": 1,
+      "impl ArtifactCustody::const MAX_TOTAL_BYTES": 1,
+      "impl ArtifactCustody::fn artifacts": 1,
+      "impl ArtifactCustody::fn declare": 1,
+      "impl ArtifactCustody::fn declared_bytes": 1,
+      "impl ArtifactCustody::fn root": 1,
+      "impl CapThatFired::const ALL": 1,
+      "impl CapThatFired::fn from_label": 1,
+      "impl CapThatFired::fn label": 1,
+      "impl CleanupInventory::fn admit_deletion": 1,
+      "impl CleanupInventory::fn enumerate": 1,
+      "impl CleanupInventory::fn observed": 1,
+      "impl CleanupInventory::fn removable": 1,
+      "impl DeclaredArtifact::fn class": 1,
+      "impl DeclaredArtifact::fn declare": 1,
+      "impl DeclaredArtifact::fn max_bytes": 1,
+      "impl DeclaredArtifact::fn name": 1,
+      "impl EngineProcessCount::fn declare": 1,
+      "impl EngineProcessCount::fn get": 1,
+      "impl KillDiscipline::fn admit": 1,
+      "impl KillDiscipline::fn label": 1,
+      "impl MatrixOutcome::fn blames_the_engine": 1,
+      "impl MatrixOutcome::fn is_evidence_of_agreement": 1,
+      "impl MatrixOutcome::fn label": 1,
+      "impl ObservedPath::fn created_by_this_run": 1,
+      "impl ObservedPath::fn new": 1,
+      "impl ObservedPath::fn path": 1,
+      "impl ReceiptRoot::fn declare": 1,
+      "impl ReceiptRoot::fn receipt_root": 1,
+      "impl ReceiptRoot::fn repository_root": 1,
+      "impl TimeoutBudget::fn declare": 1,
+      "impl TimeoutBudget::fn per_matrix_ms": 1,
+      "impl TimeoutBudget::fn whole_run_ms": 1,
+      "struct ArtifactCustody": 1,
+      "struct CleanupInventory": 1,
+      "struct DeclaredArtifact": 1,
+      "struct EngineProcessCount": 1,
+      "struct ObservedPath": 1,
+      "struct ReceiptRoot": 1,
+      "struct TimeoutBudget": 1
+    },
+    "crates/grapt-service/src/differential.rs": {
+      "enum MatrixEvidence": 1,
+      "impl DifferentialPlan::fn admit": 1,
+      "impl DifferentialPlan::fn engines": 1,
+      "impl DifferentialPlan::fn evidence": 1,
+      "impl DifferentialPlan::fn evidence_names_an_admitted_engine": 1,
+      "impl DifferentialPlan::fn matrix": 1,
+      "impl DifferentialPlan::fn rust_bounds": 1,
+      "impl DifferentialPlan::fn subset": 1,
+      "impl DifferentialPlan::fn terminal_selector": 1,
+      "impl LongSessionBound::fn declare": 1,
+      "impl LongSessionBound::fn max_bytes": 1,
+      "impl LongSessionBound::fn max_reads": 1,
+      "impl MatrixEvidence::fn matrix": 1,
+      "impl OperationSubset::fn declare": 1,
+      "impl OperationSubset::fn matrix": 1,
+      "impl OperationSubset::fn operations": 1,
+      "impl RestartBoundary::fn after": 1,
+      "impl RestartBoundary::fn before": 1,
+      "impl RestartBoundary::fn observe": 1,
+      "impl ResumeReadmission::fn after_resume": 1,
+      "impl ResumeReadmission::fn before_sleep": 1,
+      "impl ResumeReadmission::fn readmit": 1,
+      "struct DifferentialPlan": 1,
+      "struct LongSessionBound": 1,
+      "struct OperationSubset": 1,
+      "struct RestartBoundary": 1,
+      "struct ResumeReadmission": 1
+    },
+    "crates/grapt-service/src/differential_refusal.rs": {
+      "enum DifferentialRefusal": 1,
+      "impl DifferentialRefusal::const ALL_LABELS": 1,
+      "impl DifferentialRefusal::const LABEL_COUNT": 1,
+      "impl DifferentialRefusal::fn label": 1,
+      "impl DifferentialRefusal::fn label_index": 1
+    },
+    "crates/grapt-service/src/operator/phase.rs": {
+      "enum GateConclusion": 1,
+      "impl ComponentReceipt::fn component": 1,
+      "impl ComponentReceipt::fn declared": 1,
+      "impl ComponentReceipt::fn new": 1,
+      "impl GateConclusion::fn label": 1,
+      "impl PhaseGate::fn conclude": 1,
+      "impl PhaseGate::fn enter": 1,
+      "impl PhaseGate::fn entered": 1,
+      "impl PhaseGate::fn open": 1,
+      "struct ComponentReceipt": 1,
+      "struct PhaseGate": 1
+    },
+    "crates/grapt-service/src/operator/plan.rs": {
+      "enum HostBoundsSource": 1,
+      "fn construct_differential_plan": 1,
+      "impl OperatorPlan::fn authorization": 1,
+      "impl OperatorPlan::fn boundary": 1,
+      "impl OperatorPlan::fn comparison": 1,
+      "impl OperatorPlan::fn component_receipts": 1,
+      "impl OperatorPlan::fn controls": 1,
+      "impl OperatorPlan::fn custody": 1,
+      "impl OperatorPlan::fn declare": 1,
+      "impl OperatorPlan::fn engines": 1,
+      "impl OperatorPlan::fn entrypoint": 1,
+      "impl OperatorPlan::fn kill": 1,
+      "impl OperatorPlan::fn mapping": 1,
+      "impl OperatorPlan::fn matrix": 1,
+      "impl OperatorPlan::fn tier": 1,
+      "impl OperatorPlan::fn timeout": 1,
+      "struct DifferentialConstruction": 1,
+      "struct OperatorPlan": 1,
+      "struct OperatorPlanParts": 1
+    },
+    "crates/grapt-service/src/operator_refusal.rs": {
+      "enum EntrypointCapability": 1,
+      "enum OperatorRefusal": 1,
+      "impl EntrypointCapability::const ALL": 1,
+      "impl EntrypointCapability::fn from_label": 1,
+      "impl EntrypointCapability::fn label": 1,
+      "impl EntrypointCapability::fn satisfies": 1,
+      "impl EntrypointCapability::fn servable_matrices": 1,
+      "impl EntrypointCapability::fn serves": 1,
+      "impl OperatorRefusal::const OWN_LABELS": 1,
+      "impl OperatorRefusal::const OWN_LABEL_COUNT": 1,
+      "impl OperatorRefusal::fn label": 1,
+      "impl OperatorRefusal::fn own_label_index": 1
+    },
+    "crates/grapt-service/src/receipt.rs": {
+      "enum SelectorState": 1,
+      "impl AdmittedDifferential::fn admit": 1,
+      "impl AdmittedDifferential::fn left": 1,
+      "impl AdmittedDifferential::fn right": 1,
+      "impl SelectionReceipt::fn admit": 1,
+      "impl SelectionReceipt::fn endpoint": 1,
+      "impl SelectionReceipt::fn owner": 1,
+      "impl SelectionReceipt::fn selected_at": 1,
+      "impl SelectionReceipt::fn selection": 1,
+      "impl SelectionReceipt::fn still_current": 1,
+      "impl SelectorState::fn attach": 1,
+      "impl SelectorState::fn receipt": 1,
+      "impl SelectorState::fn revert": 1,
+      "struct AdmittedDifferential": 1,
+      "struct SelectionReceipt": 1
+    },
+    "crates/grapt-service/src/registration.rs": {
+      "impl RegistrationRecord::fn registered_at": 1
+    },
+    "crates/grapt-service/src/selection.rs": {
+      "enum EngineSelection": 1,
+      "impl EngineSelection::const ALL": 1,
+      "impl EngineSelection::fn from_label": 1,
+      "impl EngineSelection::fn label": 1
+    },
+    "crates/grapt-service/src/store.rs": {
+      "const MAX_REGISTRATION_BYTES_U64": 1,
+      "fn usize_as_u64": 1,
+      "impl ElectedControllerAuthority::fn election_path": 1,
+      "impl ElectedControllerAuthority::fn fail_next_isolated_write": 1,
+      "impl ElectedControllerAuthority::fn fail_next_unlock": 1,
+      "impl ElectedControllerAuthority::fn isolated": 1,
+      "impl ElectedControllerAuthority::fn lock_path": 1,
+      "impl ElectedControllerAuthority::fn seed_isolated": 1,
+      "impl FileRegistrationStore::fn lock_path": 1,
+      "impl FileRegistrationStore::fn read_unlocked": 1,
+      "impl FileRegistrationStore::fn write_atomically": 1,
+      "impl RegistrationStore for FileRegistrationStore": 1,
+      "impl RegistrationStore for InMemoryRegistrationStore": 1,
+      "impl RegistrationStore for StoreBackend": 1,
+      "trait RegistrationStore": 1
+    },
+    "crates/grapt-service/src/tier.rs": {
+      "enum EvidenceTier": 1,
+      "enum ParkReason": 1,
+      "enum RunAuthorization": 1,
+      "fn nonzero_u64": 1,
+      "impl AttendedWindowReceipt::fn announced_window": 1,
+      "impl EvidenceTier::const ALL": 1,
+      "impl EvidenceTier::fn from_label": 1,
+      "impl EvidenceTier::fn label": 1,
+      "impl EvidenceTier::fn requires_attendance": 1,
+      "impl EvidenceTier::fn shares_the_fleet_host": 1,
+      "impl ParkReason::const ALL": 1,
+      "impl ParkReason::fn from_label": 1,
+      "impl ParkReason::fn label": 1,
+      "impl RunAuthorization::fn admits_execution": 1,
+      "impl RunAuthorization::fn park_reason": 1,
+      "impl TierCaps::const ATTENDED": 1,
+      "impl TierCaps::fn engine_processes": 1,
+      "impl TierCaps::fn for_tier": 1,
+      "impl TierCaps::fn host_free_floor_bytes": 1,
+      "impl TierCaps::fn leaves_room_for_cleanup": 1,
+      "impl TierCaps::fn logical_processors": 1,
+      "impl TierCaps::fn per_matrix_ms": 1,
+      "impl TierCaps::fn run_tree_bytes": 1,
+      "impl TierCaps::fn whole_run_ms": 1,
+      "struct AttendedWindowReceipt": 1,
+      "struct TierCaps": 1
+    },
+    "crates/grapt-service/src/vocabulary.rs": {
+      "enum ArtifactClass": 1,
+      "enum BoundProvenance": 1,
+      "enum BoundaryKind": 1,
+      "enum DifferentialMatrix": 1,
+      "enum HostBoundName": 1,
+      "enum NegativeControl": 1,
+      "enum OwnerCoordinate": 1,
+      "enum RetainedSource": 1,
+      "enum RunPhase": 1,
+      "impl ArtifactClass::const ALL": 1,
+      "impl ArtifactClass::fn from_label": 1,
+      "impl ArtifactClass::fn is_retainable": 1,
+      "impl ArtifactClass::fn label": 1,
+      "impl BoundProvenance::fn from_label": 1,
+      "impl BoundProvenance::fn label": 1,
+      "impl BoundaryKind::const ALL": 1,
+      "impl BoundaryKind::fn from_label": 1,
+      "impl BoundaryKind::fn is_sleep_substitute": 1,
+      "impl BoundaryKind::fn label": 1,
+      "impl DifferentialMatrix::const ALL": 1,
+      "impl DifferentialMatrix::fn from_label": 1,
+      "impl DifferentialMatrix::fn label": 1,
+      "impl DifferentialMatrix::fn minimum_subset": 1,
+      "impl HostBoundName::const ALL": 1,
+      "impl HostBoundName::fn field_name": 1,
+      "impl HostBoundName::fn from_field_name": 1,
+      "impl NegativeControl::const ALL": 1,
+      "impl NegativeControl::fn expected_refusal_label": 1,
+      "impl NegativeControl::fn from_label": 1,
+      "impl NegativeControl::fn label": 1,
+      "impl Operation::fn from_operation_id": 1,
+      "impl OwnerCoordinate::const ALL": 1,
+      "impl OwnerCoordinate::fn admissible_source": 1,
+      "impl OwnerCoordinate::fn from_label": 1,
+      "impl OwnerCoordinate::fn label": 1,
+      "impl RetainedSource::const ALL": 1,
+      "impl RetainedSource::fn from_label": 1,
+      "impl RetainedSource::fn is_identity_bearing": 1,
+      "impl RetainedSource::fn label": 1,
+      "impl RunPhase::const ALL": 1,
+      "impl RunPhase::fn from_label": 1,
+      "impl RunPhase::fn label": 1,
+      "impl RunPhase::fn ordinal": 1,
+      "impl RunPhase::fn requires_execution_authority": 1
+    },
+    "crates/grapt-session/src/execution.rs": {
+      "fn settle_failed": 1
+    },
+    "crates/grapt-session/src/execution/continuity.rs": {
+      "impl ContinuityFailure::fn degrades_mail": 1
+    },
+    "crates/grapt-session/src/history/fold.rs": {
+      "impl MessageHistory::fn latest_terminal_committed": 1
+    },
+    "crates/grapt-session/src/interrupted_turn/turn.rs": {
+      "fn interrupted_turns": 1,
+      "fn pending_resume": 1,
+      "fn superseded": 1
+    },
+    "crates/grapt-session/src/lifecycle.rs": {
+      "fn fork_session_before_call": 1
+    },
+    "crates/grapt-session/src/notice.rs": {
+      "fn compaction_failed_notices": 1,
+      "fn config_ignored_notices": 1,
+      "fn context_repeated_notices": 1,
+      "fn not_run_yet_notices": 1,
+      "fn read_notices": 1
+    },
+    "crates/grapt-session/src/notice/lifecycle_hook.rs": {
+      "fn lifecycle_hook_notices": 1
+    },
+    "crates/grapt-session/src/notice/provider_error_detail.rs": {
+      "fn provider_error_detail_notices": 1
+    },
+    "crates/grapt-session/src/notice/query.rs": {
+      "fn kind_rows": 1
+    },
+    "crates/grapt-session/src/notice/step_failure.rs": {
+      "fn step_failure_notices": 1
+    },
+    "crates/grapt-session/src/selection.rs": {
+      "fn select_agent": 1,
+      "fn select_model": 1
+    },
+    "crates/grapt-shell/src/operation.rs": {
+      "impl CleanupState::fn from_label": 1,
+      "impl PipeState::fn from_label": 1
+    },
+    "crates/grapt-stateengine-ipc/src/connection.rs": {
+      "impl Connection < S >::fn mutate": 1
+    },
+    "crates/grapt-stateengine-ipc/src/event_stream.rs": {
+      "impl EventStream < S >::fn resume_cursor": 1
+    },
+    "crates/grapt-stateengine-ipc/src/lib.rs": {
+      "const CAPABILITY_NEGOTIATION": 1
+    },
+    "crates/grapt-store/src/audit.rs": {
+      "fn audit": 1,
+      "fn contains_null": 1,
+      "impl AuditReport::fn replay_preconditions_hold": 1,
+      "struct AuditReport": 1
+    },
+    "crates/grapt-store/src/compaction.rs": {
+      "const COMPACTION_ENDED_V1": 1,
+      "fn admitted_parent_history": 1,
+      "fn cached_window": 1,
+      "fn rebuild_cache": 1,
+      "impl CachedWindow::fn compaction": 1,
+      "impl CachedWindow::fn epoch": 1,
+      "impl CachedWindow::fn seq": 1,
+      "impl CachedWindow::fn window": 1,
+      "struct CacheRebuild": 1,
+      "struct CachedWindow": 1
+    },
+    "crates/grapt-store/src/content_refs.rs": {
+      "const CARRY_ENUMERATION_QUERY": 1,
+      "fn carried_content_refs": 1
+    },
+    "crates/grapt-store/src/election.rs": {
+      "enum LostWriterState": 1,
+      "fn classify_lost_writer": 1
+    },
+    "crates/grapt-store/src/epoch.rs": {
+      "enum AttributionError": 1,
+      "enum AttributionRead": 1,
+      "fn attribution_version_at": 1,
+      "fn attribution_version_read_only": 1
+    },
+    "crates/grapt-store/src/export.rs": {
+      "enum ExportError": 1,
+      "fn digest_table": 1,
+      "fn export_canonical": 1,
+      "fn row_to_canonical": 1,
+      "struct CanonicalExport": 1,
+      "struct TableDigest": 1
+    },
+    "crates/grapt-store/src/fixture_rows.rs": {
+      "impl Drop for FixtureRows < '_ >": 1,
+      "impl FixtureRows < 'store >::fn begin": 1,
+      "impl FixtureRows < 'store >::fn commit": 1,
+      "impl FixtureRows < 'store >::fn event_row": 1,
+      "impl FixtureRows < 'store >::fn sequence_cursor": 1,
+      "impl FixtureRows < 'store >::fn session_message_row": 1,
+      "impl FixtureRows < 'store >::fn user_session_message": 1,
+      "struct EventRow": 1,
+      "struct FixtureRows": 1
+    },
+    "crates/grapt-store/src/history_visibility.rs": {
+      "fn promotion_sequence": 1
+    },
+    "crates/grapt-store/src/log.rs": {
+      "impl EventLog::fn event_count": 1
+    },
+    "crates/grapt-store/src/mailbox.rs": {
+      "const MAX_MAILBOX_PAGE_BYTES": 1,
+      "const MAX_MAILBOX_PAGE_MESSAGES": 1,
+      "enum MailboxAcknowledged": 1,
+      "enum MailboxAdmitted": 1,
+      "enum MailboxConsumed": 1,
+      "enum MailboxPageEntry": 1,
+      "fn admit_within": 1,
+      "fn extract_row_for_claims": 1,
+      "fn is_superseded_verified": 1,
+      "fn mark_consumed_unreadable_within": 1,
+      "fn mark_consumed_within": 1,
+      "fn next_seq": 1,
+      "fn read_actionable": 1,
+      "fn record_source_acknowledged_within": 1,
+      "fn require_admitted": 1,
+      "fn require_admitted_undecoded": 1,
+      "impl MailboxAdmitted::fn seq": 1,
+      "struct MailboxPage": 1,
+      "struct MailboxUnreadableRow": 1
+    },
+    "crates/grapt-store/src/mailbox/remote.rs": {
+      "enum HistoryRows": 1,
+      "enum ScopeSelection": 1,
+      "fn admit_remote_mailbox_within": 1,
+      "fn build_remote_admission_record": 1,
+      "fn consume_remote_mailbox_within": 1,
+      "fn read_remote_mailbox": 1,
+      "fn read_remote_mailbox_for_binding": 1,
+      "fn read_remote_mailbox_for_binding_rows": 1,
+      "fn read_remote_mailbox_selected": 1,
+      "fn remote_mailbox_checkpoint_page": 1,
+      "fn remote_mailbox_checkpoint_page_for_binding": 1,
+      "fn remote_mailbox_checkpoint_selected": 1,
+      "fn require_bound_budgeted": 1,
+      "fn settle_remote_mailbox_delivery_within": 1,
+      "impl HistoryRows::fn select": 1,
+      "impl RemoteMailboxRecord::fn actionable": 1,
+      "impl RemoteMailboxRecord::fn delivery_pending": 1,
+      "impl RemoteMailboxRecord::fn refs": 1,
+      "impl RemoteMailboxRecord::fn repair_pending": 1,
+      "impl RemoteMailboxScope::fn for_origin": 1,
+      "impl ScopeSelection::fn matches": 1,
+      "struct RemoteMailboxAdmission": 1,
+      "struct RemoteMailboxCheckpointPage": 1,
+      "struct RemoteMailboxInput": 1,
+      "struct RemoteMailboxPage": 1
+    },
+    "crates/grapt-store/src/mailbox/remote/presentation.rs": {
+      "fn prepare_and_consume_presentation_within": 1,
+      "fn presented_count": 1,
+      "fn presented_facts": 1,
+      "fn remote_mail_presentations_for_step": 1,
+      "fn remote_mailbox_message": 1
+    },
+    "crates/grapt-store/src/mailbox/remote/progress.rs": {
+      "enum PreparedMailPage": 1,
+      "fn prepare_mail_page_within": 1,
+      "fn read_head": 1,
+      "fn remote_mail_progress_acks": 1,
+      "fn remote_mail_progress_page": 1,
+      "fn require_v1_mail_context": 1,
+      "fn stream": 1,
+      "fn validate_mail_progress_context": 1,
+      "fn validate_references": 1,
+      "struct MailProgressPage": 1,
+      "struct MailProgressRecovery": 1,
+      "struct RecordMailPage": 1,
+      "type ProgressHead": 1
+    },
+    "crates/grapt-store/src/mailbox/remote/read_budget.rs": {
+      "impl RecordByteBudget::fn used": 1
+    },
+    "crates/grapt-store/src/mailbox/remote/recent.rs": {
+      "fn read_recent_open_remote_mailbox_for_binding": 1,
+      "fn read_recent_remote_mailbox_above": 1,
+      "fn read_recent_remote_mailbox_for_binding": 1,
+      "fn read_recent_remote_mailbox_for_binding_rows": 1,
+      "struct RemoteMailboxRecentPage": 1
+    },
+    "crates/grapt-store/src/mailbox/remote/wake.rs": {
+      "fn prepare_recent_remote_mail_wake": 1,
+      "fn prepare_remote_mail_wake": 1,
+      "impl RemoteMailWakeClaim::fn consume_within": 1,
+      "impl RemoteMailWakeClaim::fn metadata": 1,
+      "impl RemoteMailWakeClaim::fn session": 1,
+      "impl RemoteMailWakeClaim::fn source_messages": 1,
+      "impl RemoteMailWakeClaim::fn try_push": 1,
+      "impl std :: fmt :: Debug for RemoteMailWakeClaim": 1,
+      "struct RemoteMailRecentWakeScan": 1,
+      "struct RemoteMailWakeClaim": 1,
+      "struct RemoteMailWakeScan": 1
+    },
+    "crates/grapt-store/src/migration_engine/preflight.rs": {
+      "fn launch_walk_operations": 1,
+      "fn preflight_with_walk_budget": 1,
+      "impl Validation::fn launch_walk_operations": 1
+    },
+    "crates/grapt-store/src/plugin_compatibility.rs": {
+      "fn clear_websearch_provider_selection_within": 1,
+      "fn delete_integration_credential_within": 1,
+      "fn validate_delete_integration_credential": 1
+    },
+    "crates/grapt-store/src/projection.rs": {
+      "impl ProjectionStatus::fn is_caught_up": 1,
+      "impl ProjectionStatus::fn watermark": 1
+    },
+    "crates/grapt-store/src/replay.rs": {
+      "fn verify_against_projections": 1,
+      "impl ConsistencyReport::fn append_project_law_holds": 1,
+      "impl ReplayFold::fn from_log": 1,
+      "struct AggregateSummary": 1,
+      "struct ConsistencyReport": 1,
+      "struct ReplayFold": 1
+    },
+    "crates/grapt-store/src/write.rs": {
+      "fn read_sequence_cursor": 1,
+      "impl EventStore::fn acknowledge_mailbox_source": 1,
+      "impl EventStore::fn acknowledge_mailbox_source_within": 1,
+      "impl EventStore::fn admit_mailbox_message": 1,
+      "impl EventStore::fn admit_mailbox_message_within": 1,
+      "impl EventStore::fn consume_mailbox_message": 1,
+      "impl EventStore::fn consume_mailbox_message_within": 1,
+      "impl EventStore::fn consume_unreadable_mailbox_message": 1,
+      "impl EventStore::fn read_actionable_mailbox": 1,
+      "impl EventStore::fn reserve_attempt_receipt": 1
+    },
+    "crates/grapt-store/src/write/credentials.rs": {
+      "impl EventStore::fn clear_websearch_provider_selection": 1,
+      "impl EventStore::fn delete_integration_credential_for_plugin": 1
+    },
+    "crates/grapt-store/src/write/event_log.rs": {
+      "impl EventStore::fn aggregate_claimed": 1,
+      "impl EventStore::fn append_mail_progress_within": 1,
+      "impl EventStore::fn catch_up": 1,
+      "impl EventStore::fn fixture_rows": 1,
+      "impl EventStore::fn inspect_lost_writer": 1,
+      "impl EventStore::fn projection_status": 1
+    },
+    "crates/grapt-store/src/write/hooks.rs": {
+      "impl EventStore::fn update_hook": 1
+    },
+    "crates/grapt-store/src/write/mailbox.rs": {
+      "impl EventStore::fn admit_remote_mailbox": 1,
+      "impl EventStore::fn admit_remote_mailbox_within": 1,
+      "impl EventStore::fn append_remote_mail_presentation_within": 1,
+      "impl EventStore::fn consume_remote_mailbox": 1,
+      "impl EventStore::fn consume_remote_mailbox_within": 1,
+      "impl EventStore::fn prepare_recent_remote_mail_wake": 1,
+      "impl EventStore::fn prepare_remote_mail_progress": 1,
+      "impl EventStore::fn prepare_remote_mail_wake": 1,
+      "impl EventStore::fn read_recent_open_remote_mailbox_for_binding": 1,
+      "impl EventStore::fn read_recent_remote_mailbox_above": 1,
+      "impl EventStore::fn read_recent_remote_mailbox_for_binding": 1,
+      "impl EventStore::fn read_recent_remote_mailbox_for_binding_rows": 1,
+      "impl EventStore::fn read_remote_mailbox": 1,
+      "impl EventStore::fn read_remote_mailbox_for_binding": 1,
+      "impl EventStore::fn read_remote_mailbox_for_binding_rows": 1,
+      "impl EventStore::fn record_remote_mail_page": 1,
+      "impl EventStore::fn record_remote_mail_page_within": 1,
+      "impl EventStore::fn remote_mail_presentation_within": 1,
+      "impl EventStore::fn remote_mail_presentations_for_step": 1,
+      "impl EventStore::fn remote_mail_presentations_for_step_within": 1,
+      "impl EventStore::fn remote_mail_progress_acks": 1,
+      "impl EventStore::fn remote_mail_progress_page": 1,
+      "impl EventStore::fn remote_mailbox_checkpoint_page": 1,
+      "impl EventStore::fn remote_mailbox_checkpoint_page_for_binding": 1,
+      "impl EventStore::fn remote_mailbox_message": 1,
+      "impl EventStore::fn require_v1_mail_context": 1,
+      "impl EventStore::fn settle_remote_mailbox_delivery": 1,
+      "impl EventStore::fn settle_remote_mailbox_delivery_within": 1
+    },
+    "crates/grapt-store/src/write/open.rs": {
+      "impl EventStore::fn open_as": 1
+    },
+    "crates/grapt-store/src/write/owned_open.rs": {
+      "impl EventStore::fn open_owned": 1,
+      "impl EventStore::fn recover_hot_journal_with_bound": 1
+    },
+    "crates/grapt-store/src/write_model.rs": {
+      "struct CaughtUp": 1
+    },
+    "crates/grapt-subagent/src/operation.rs": {
+      "impl SubagentTerminal::fn state_label": 1
+    },
+    "crates/grapt-subagent/src/service.rs": {
+      "impl SubagentService::fn mark_ambiguous": 1,
+      "impl SubagentService::fn reopen_if_undelivered": 1,
+      "impl SubagentService::fn settle_dead_generation": 1
+    },
+    "crates/grapt-subagent/src/service/delivery.rs": {
+      "impl SubagentService::fn acknowledge": 1,
+      "impl SubagentService::fn acknowledge_on": 1,
+      "impl SubagentService::fn acknowledge_presented_on": 1,
+      "impl SubagentService::fn deliver": 1,
+      "impl SubagentService::fn deliver_on": 1,
+      "impl SubagentService::fn publish_background_on": 1
+    },
+    "crates/grapt-subagent/src/service/message.rs": {
+      "impl SubagentService::fn send_message_on": 1
+    },
+    "crates/grapt-tui-driver": {
+      "crate outside the shipped dependency closure": 1
+    },
+    "crates/grapt-tui/src/main.rs": {
+      "fn main": 1
+    },
+    "crates/grapt-types/src/attempt.rs": {
+      "impl AttemptSpend::fn charge": 1,
+      "impl AttemptSpend::fn charged": 1,
+      "impl AttemptSpend::fn reserve": 1,
+      "impl AttemptSpend::fn reserved": 1,
+      "struct AttemptSpend": 1
+    },
+    "crates/grapt-types/src/attempt_receipt.rs": {
+      "impl LostEffect::fn into_effect_state": 1,
+      "impl LostEffect::fn safe_to_replay": 1,
+      "impl MarkerOutcome::fn is_conflict": 1,
+      "impl ReconciliationCeiling::fn get": 1,
+      "impl ReconciliationCeiling::fn new": 1,
+      "impl ReconciliationPage::fn get": 1,
+      "impl ReconciliationPage::fn new": 1,
+      "struct ReconciliationCeiling": 1,
+      "struct ReconciliationPage": 1
+    },
+    "crates/grapt-types/src/authority/audit.rs": {
+      "enum DenialProvenance": 1,
+      "enum PermissionSettlementRecord": 1,
+      "impl AuthorityPrincipal::fn is_human": 1,
+      "impl PermissionSettlement::fn capability": 1,
+      "impl PermissionSettlement::fn client": 1,
+      "impl PermissionSettlement::fn decision": 1,
+      "impl PermissionSettlement::fn denial": 1,
+      "impl PermissionSettlement::fn effective_graph": 1,
+      "impl PermissionSettlement::fn enforcement": 1,
+      "impl PermissionSettlement::fn new": 1,
+      "impl PermissionSettlement::fn nonce": 1,
+      "impl PermissionSettlement::fn permission": 1,
+      "impl PermissionSettlement::fn policy": 1,
+      "impl PermissionSettlement::fn principal": 1,
+      "impl PermissionSettlement::fn reconciles_with": 1,
+      "impl PermissionSettlement::fn request": 1,
+      "impl PermissionSettlement::fn scope": 1,
+      "impl PermissionSettlement::fn source": 1,
+      "impl PermissionSettlementRecord::fn attributed_settlement": 1,
+      "struct PermissionSettlement": 1,
+      "struct PermissionSettlementParts": 1
+    },
+    "crates/grapt-types/src/authority/live.rs": {
+      "impl LivePermissionDecision::fn answered_at": 1,
+      "impl LivePermissionDecision::fn audit_receipt": 1,
+      "impl LivePermissionDecision::fn capability": 1,
+      "impl LivePermissionDecision::fn client": 1,
+      "impl LivePermissionDecision::fn decision": 1,
+      "impl LivePermissionDecision::fn effective_graph": 1,
+      "impl LivePermissionDecision::fn enforcement": 1,
+      "impl LivePermissionDecision::fn mint": 1,
+      "impl LivePermissionDecision::fn nonce": 1,
+      "impl LivePermissionDecision::fn permission": 1,
+      "impl LivePermissionDecision::fn policy": 1,
+      "impl LivePermissionDecision::fn principal": 1,
+      "impl LivePermissionDecision::fn request": 1,
+      "impl LivePermissionDecision::fn scope": 1,
+      "impl LivePermissionDecision::fn session": 1,
+      "impl LivePermissionDecision::fn source": 1,
+      "impl fmt :: Debug for LivePermissionDecision": 1,
+      "struct LivePermissionDecision": 1,
+      "struct LivePermissionDecisionParts": 1
+    },
+    "crates/grapt-types/src/blocker.rs": {
+      "impl SettlementTicket < F >::fn new": 1,
+      "impl SettlementTicket < F >::fn settle": 1,
+      "struct SettlementTicket": 1
+    },
+    "crates/grapt-types/src/capability.rs": {
+      "impl AuthorityLease::fn once_from_live": 1,
+      "impl CapabilityGrant::fn from_live": 1,
+      "impl SessionGrant::fn capability": 1,
+      "impl SessionGrant::fn from_live": 1,
+      "impl SessionGrant::fn session": 1,
+      "impl fmt :: Debug for SessionGrant": 1,
+      "struct SessionGrant": 1
+    },
+    "crates/grapt-types/src/checkpoint.rs": {
+      "impl CheckpointCaptureOutcome::fn proves_exact_coverage": 1
+    },
+    "crates/grapt-types/src/checkpoint/restore_admission.rs": {
+      "impl PlanPreconditionObservation::fn satisfied": 1,
+      "impl RestoreApplicationAdmission::fn external_effect": 1,
+      "impl RestoreApplicationAdmission::fn rescue": 1,
+      "impl RestoreRefusalReceipt::fn external_effect": 1,
+      "impl RestoreRefusalReceipt::fn rescue": 1
+    },
+    "crates/grapt-types/src/checkpoint/restore_plan.rs": {
+      "impl RestoreRescue::fn waived_as_unsupported": 1,
+      "impl SettledRestorePlan::fn records_unusual": 1,
+      "impl SettledRestorePlan::fn restores": 1,
+      "impl SettledRestorePlan::fn unusual_conditions": 1
+    },
+    "crates/grapt-types/src/completion.rs": {
+      "impl ProviderCompletionDisposition::fn asserted_complete": 1
+    },
+    "crates/grapt-types/src/context.rs": {
+      "enum ContributionState": 1,
+      "enum ContributionUnavailable": 1,
+      "enum SummaryRedemption": 1,
+      "enum TrustLabel": 1,
+      "impl CompactionSummary::fn is_redeemable_by": 1,
+      "impl CompactionSummary::fn redeem_for": 1,
+      "impl ContributionState::fn artifact": 1,
+      "impl IncompatibleSummary::fn bound": 1,
+      "impl IncompatibleSummary::fn failure": 1,
+      "impl IncompatibleSummary::fn requested": 1,
+      "impl SummaryCompatibility::fn matches_target": 1,
+      "impl SummaryRedemption::fn artifact": 1,
+      "impl SummaryRedemption::fn failure": 1,
+      "impl SummaryRedemption::fn incompatibility": 1,
+      "impl SummaryRedemption::fn needs_neutral_recovery": 1,
+      "struct IncompatibleSummary": 1
+    },
+    "crates/grapt-types/src/credential.rs": {
+      "impl CredentialStorageMode::fn protects_at_rest": 1
+    },
+    "crates/grapt-types/src/inbox.rs": {
+      "enum InboxInputClass": 1,
+      "impl InboxInputClass::fn delivery": 1,
+      "impl InboxInputClass::fn is_user_speech": 1
+    },
+    "crates/grapt-types/src/mailbox.rs": {
+      "impl MailboxBody::fn len_bytes": 1,
+      "impl MailboxCursor::const START": 1,
+      "impl MailboxCursor::fn after": 1,
+      "impl MailboxCursor::fn value": 1,
+      "struct MailboxCursor": 1
+    },
+    "crates/grapt-types/src/migration.rs": {
+      "impl MigrationEligibility::fn recovery_disposition": 1,
+      "impl RecoveryDisposition::fn is_lossless": 1
+    },
+    "crates/grapt-types/src/model/catalog.rs": {
+      "impl CatalogSnapshot::fn is_same_lineage": 1
+    },
+    "crates/grapt-types/src/model/issuance.rs": {
+      "impl CatalogReissuanceReceipt::fn from_generation": 1,
+      "impl CatalogReissuanceReceipt::fn to_generation": 1,
+      "impl ModelRegistry::fn reissue": 1,
+      "struct CatalogReissuanceReceipt": 1
+    },
+    "crates/grapt-types/src/model/reference.rs": {
+      "impl ModelRef::fn declares_same_catalog_facts": 1,
+      "impl ModelRef::fn lookup_coordinates": 1,
+      "impl ModelRef::fn same_family": 1
+    },
+    "crates/grapt-types/src/money.rs": {
+      "impl MoneyUsd::fn from_legacy_column": 1
+    },
+    "crates/grapt-types/src/objective.rs": {
+      "enum ObjectiveClaim": 1,
+      "enum ObjectiveStatus": 1
+    },
+    "crates/grapt-types/src/operation.rs": {
+      "enum DeliveryState": 1,
+      "enum OperationKind": 1,
+      "enum OperationState": 1
+    },
+    "crates/grapt-types/src/permission.rs": {
+      "impl PermissionReply::fn is_durable_rule": 1,
+      "impl PermissionReply::fn is_grant": 1
+    },
+    "crates/grapt-types/src/prefix.rs": {
+      "impl ContextPrefixReceipt::fn total_source_bytes": 1,
+      "impl PrefixComponentDiagnostic::fn committed_bytes": 1,
+      "impl PrefixComponentDiagnostic::fn offered_bytes": 1
+    },
+    "crates/grapt-types/src/provider_tool.rs": {
+      "impl AdapterCloseProof::fn account": 1,
+      "impl AdapterCloseProof::fn attempt": 1,
+      "impl AdapterCloseProof::fn into_handle": 1,
+      "impl AdapterCloseProof::fn key": 1,
+      "impl AdapterCloseProof::fn provider": 1,
+      "impl AdapterCloseProof::fn receipt": 1,
+      "impl ProviderStreamScope::fn account": 1,
+      "impl ProviderStreamScope::fn attempt": 1,
+      "impl ProviderStreamScope::fn enter": 1,
+      "impl ProviderStreamScope::fn open_tool_input": 1,
+      "impl ProviderStreamScope::fn provider": 1,
+      "impl ProviderToolAccumulation::fn account": 1,
+      "impl ProviderToolAccumulation::fn attempt": 1,
+      "impl ProviderToolAccumulation::fn close": 1,
+      "impl ProviderToolAccumulation::fn key": 1,
+      "impl ProviderToolAccumulation::fn provider": 1,
+      "impl ProviderToolHandle::fn account": 1,
+      "impl ProviderToolHandle::fn attempt": 1,
+      "impl ProviderToolHandle::fn belongs_to": 1,
+      "impl ProviderToolHandle::fn is_in_scope": 1,
+      "impl ProviderToolHandle::fn provider": 1,
+      "impl ProviderToolHandle::fn receipt": 1,
+      "impl ProviderToolHandle::fn value": 1,
+      "struct AdapterCloseProof": 1,
+      "struct ProviderStreamScope": 1,
+      "struct ProviderToolAccumulation": 1,
+      "struct ProviderToolHandle": 1
+    },
+    "crates/grapt-types/src/recovery.rs": {
+      "impl RecoveryAnchor::fn covers_lane": 1,
+      "impl RecoveryAnchor::fn provider_version": 1
+    },
+    "crates/grapt-types/src/rehydration.rs": {
+      "enum RehydrationError": 1,
+      "enum RehydrationSlot": 1,
+      "enum RequiredMiss": 1,
+      "impl RehydrationBounds::fn max_bytes": 1,
+      "impl RehydrationBounds::fn max_entries": 1,
+      "impl RehydrationBounds::fn new": 1,
+      "impl RehydrationEntry::fn artifact": 1,
+      "impl RehydrationEntry::fn is_required": 1,
+      "impl RehydrationEntry::fn optional": 1,
+      "impl RehydrationEntry::fn provenance": 1,
+      "impl RehydrationEntry::fn required": 1,
+      "impl RehydrationEntry::fn slot": 1,
+      "impl RehydrationEntry::fn state": 1,
+      "impl RehydrationManifest::fn bounds": 1,
+      "impl RehydrationManifest::fn build": 1,
+      "impl RehydrationManifest::fn entries": 1,
+      "impl RehydrationManifest::fn referenced_bytes": 1,
+      "impl RehydrationManifest::fn slot": 1,
+      "impl std :: error :: Error for RehydrationError": 1,
+      "impl std :: fmt :: Display for RehydrationError": 1,
+      "struct RehydrationBounds": 1,
+      "struct RehydrationEntry": 1,
+      "struct RehydrationManifest": 1
+    },
+    "crates/grapt-types/src/remote_mail.rs": {
+      "impl ProjectPair::fn is_same_project": 1
+    },
+    "crates/grapt-types/src/remote_mail/ack.rs": {
+      "impl DeliveryAdmissionAck::fn is_exact_repeat_of": 1
+    },
+    "crates/grapt-types/src/service.rs": {
+      "enum CoreField": 1,
+      "enum PreReleaseIdentifier": 1,
+      "enum UpgradeDisposition": 1,
+      "enum UpgradeRefusal": 1,
+      "enum VersionOrderError": 1,
+      "fn compare_pre_release": 1,
+      "fn is_identifier": 1,
+      "fn parse_core_field": 1,
+      "fn parse_pre_release": 1,
+      "fn parse_semantic": 1,
+      "fn validate_build": 1,
+      "impl CanonicalDecimal::fn as_str": 1,
+      "impl CanonicalDecimal::fn parse": 1,
+      "impl Ord for CanonicalDecimal": 1,
+      "impl Ord for PreReleaseIdentifier": 1,
+      "impl Ord for SemanticVersion": 1,
+      "impl PartialOrd for CanonicalDecimal": 1,
+      "impl PartialOrd for PreReleaseIdentifier": 1,
+      "impl PartialOrd for SemanticVersion": 1,
+      "impl SemanticVersion::fn is_pre_release": 1,
+      "impl SemanticVersion::fn major": 1,
+      "impl SemanticVersion::fn minor": 1,
+      "impl SemanticVersion::fn patch": 1,
+      "impl ServiceRegistrationVersion::fn is_exactly": 1,
+      "impl ServiceRegistrationVersion::fn semantic_precedence": 1,
+      "impl ServiceRegistrationVersion::fn upgrade_disposition": 1,
+      "impl core :: fmt :: Display for CoreField": 1,
+      "impl core :: fmt :: Display for UpgradeRefusal": 1,
+      "impl core :: fmt :: Display for VersionOrderError": 1,
+      "impl std :: error :: Error for UpgradeRefusal": 1,
+      "impl std :: error :: Error for VersionOrderError": 1,
+      "struct CanonicalDecimal": 1,
+      "struct SemanticVersion": 1
+    },
+    "crates/grapt-types/src/subagent.rs": {
+      "enum CarryForwardRefusal": 1,
+      "enum DelegationSelectionProvenance": 1,
+      "enum SubagentModelPreference": 1,
+      "fn child_target_is_admissible": 1,
+      "impl DelegationSelectionProvenance::fn is_admissible_under": 1,
+      "impl SubagentAddress::fn generation": 1,
+      "impl SubagentAddress::fn label": 1,
+      "impl SubagentAddress::fn new": 1,
+      "impl SubagentAddress::fn operation": 1,
+      "impl SubagentGeneration::const FIRST": 1,
+      "impl SubagentGeneration::fn new": 1,
+      "impl SubagentGeneration::fn next": 1,
+      "impl SubagentGeneration::fn value": 1,
+      "impl SubagentModelPreference::fn permits_cross_family": 1,
+      "impl SubagentModelPreference::fn selected_target": 1,
+      "impl SubagentModelPreference::fn selection": 1,
+      "impl SubagentModelPreference::fn user_selected": 1,
+      "impl UserModelSelection::fn carry_forward": 1,
+      "impl UserModelSelection::fn client": 1,
+      "impl UserModelSelection::fn nonce": 1,
+      "impl UserModelSelection::fn request": 1,
+      "impl UserModelSelection::fn selector": 1,
+      "impl UserModelSelection::fn target": 1,
+      "impl UserSelectionAuthority for UserSelectionSurface": 1,
+      "impl UserSelectionSurface::fn establish": 1,
+      "impl sealed :: Sealed for UserSelectionSurface": 1,
+      "struct SubagentAddress": 1,
+      "struct SubagentGeneration": 1,
+      "struct UserModelSelection": 1,
+      "struct UserSelectionSurface": 1,
+      "trait UserSelectionAuthority": 1
+    },
+    "crates/grapt-types/src/terminality.rs": {
+      "enum CleanupTerminal": 1,
+      "enum DeliveryFailure": 1,
+      "enum DeliveryTerminal": 1,
+      "enum OperationTerminal": 1,
+      "impl CleanupTerminal::fn is_complete": 1,
+      "impl DeliveryTerminal::fn is_settled": 1,
+      "impl ExternalEffectState::fn safe_to_replay": 1
+    },
+    "crates/grapt-types/src/token_count.rs": {
+      "impl TokenCount::fn as_contract_number": 1,
+      "impl TokenCount::fn from_contract_number": 1,
+      "impl TokenCount::fn from_legacy_column": 1
+    },
+    "crates/grapt-types/src/usage.rs": {
+      "impl LegacyAttemptUsage::fn input_tokens_ambiguous": 1,
+      "impl RecordedAttemptUsage::fn input_tokens_ambiguous": 1
+    },
+    "crates/grapt-types/src/usage_compat.rs": {
+      "enum UsageCompatError": 1,
+      "enum UsageFieldName": 1,
+      "impl TokenUsageInfo::const FIELD_COUNT": 1,
+      "impl TokenUsageInfo::const FIELD_LABELS": 1,
+      "impl TokenUsageInfo::const FIELD_NAMES": 1,
+      "impl TokenUsageInfo::fn checked_total": 1,
+      "impl TokenUsageInfo::fn from_legacy_columns": 1,
+      "impl TokenUsageInfo::fn from_observed": 1,
+      "impl TokenUsageInfo::fn labelled_counts": 1,
+      "impl UsageFieldName::fn label": 1,
+      "impl fmt :: Display for UsageCompatError": 1,
+      "impl fmt :: Display for UsageFieldName": 1,
+      "impl std :: error :: Error for UsageCompatError": 1,
+      "struct TokenCacheUsage": 1,
+      "struct TokenUsageInfo": 1
+    },
+    "crates/grapt-types/src/verification.rs": {
+      "enum VerificationDisposition": 1,
+      "enum VerificationProvenance": 1,
+      "impl VerificationDisposition::fn is_executed": 1,
+      "impl VerificationProvenance::fn names_a_verifier": 1,
+      "impl VerificationReceipt::fn disposition": 1,
+      "impl VerificationReceipt::fn effective_graph": 1,
+      "impl VerificationReceipt::fn evidence": 1,
+      "impl VerificationReceipt::fn id": 1,
+      "impl VerificationReceipt::fn new": 1,
+      "impl VerificationReceipt::fn provenance": 1,
+      "struct VerificationReceipt": 1
+    },
+    "crates/grapt-worktree/src/error.rs": {
+      "impl WorktreeError::fn may_have_changed": 1
+    }
+  }
+}

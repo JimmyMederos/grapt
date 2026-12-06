@@ -2603,6 +2603,7 @@ dependencies = [
 name = "grapt-types"
 version = "0.1.0"
 dependencies = [
+ "proc-macro2",
  "quote",
  "regex-lite",
  "serde_json",
