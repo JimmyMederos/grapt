@@ -204,7 +204,13 @@ impl HttpConnection {
                 self.closed().map(StreamRead::Ready)
             }
             Ok(count) => {
-                self.push_stream_bytes(&chunk[..count])?;
+                if self.decode_stream_bytes(&chunk[..count])?.is_none() {
+                    // Framing that cannot be decoded leaves no way to tell
+                    // where the next event starts: the stream is lost.
+                    self.closed()?;
+                    self.reader = SseReader::new(self.bounds);
+                    return Ok(StreamRead::Ready(FramePoll::Gap));
+                }
                 Ok(self
                     .buffered_frame()?
                     .map_or(StreamRead::Partial, StreamRead::Ready))
@@ -267,7 +273,12 @@ impl HttpConnection {
         self.reader = crate::subscription::reader(self.bounds);
         self.stream_binding = Some(self.binding_for());
         // Whatever arrived with the head is already stream content.
-        self.push_stream_bytes(&head.body_prefix)?;
+        let mut framing = framing::Framing::for_head(&head);
+        let mut body = Vec::new();
+        if let Err(reason) = framing.decode(&head.body_prefix, &mut body) {
+            return Err(TransportError::Io { reason });
+        }
+        self.push_stream_body(&body)?;
         let stream = stream.stream;
         // Request/header acquisition above keeps its bounded blocking window.
         // Established advisory streams only drain available data, like the
@@ -277,7 +288,7 @@ impl HttpConnection {
             .map_err(|error| TransportError::Io {
                 reason: error.to_string(),
             })?;
-        self.install_stream(stream);
+        self.install_stream(stream, framing);
         Ok(())
     }
 }

@@ -144,7 +144,7 @@ pub(super) fn serve(
         directory,
         startup_retry: None,
         startup_wanted,
-        startup_attaching: false,
+        attaching: startup::Attaching::No,
         startup_answered: updates.minted(),
         startup,
         roster,
@@ -198,8 +198,9 @@ struct Driver<'a> {
     startup_retry: Option<Instant>,
     /// A startup attachment to start once the command lane is free.
     startup_wanted: Option<setup::Plan>,
-    /// A startup attachment runs on the command lane; another waits for it.
-    startup_attaching: bool,
+    /// Whether a startup attachment runs on the command lane; another
+    /// waits for it.
+    attaching: startup::Attaching,
     /// Startup reads minted below this were asked before the latest
     /// attachment settled, which answered them.
     startup_answered: CommandId,
@@ -264,6 +265,8 @@ impl Driver<'_> {
                 self.settle_session_work();
                 self.observe_connection();
                 self.refresh_reads();
+            } else {
+                self.reconnect_unattached();
             }
         }
     }
@@ -343,10 +346,11 @@ impl Driver<'_> {
             (self.updates, self.ui_wake, &self.ready),
             self.backlog || self.lane.ready(),
             [
-                self.startup
-                    .attached()
-                    .then(|| self.client.recovery_wait())
-                    .flatten(),
+                if self.startup.attached() {
+                    self.client.recovery_wait()
+                } else {
+                    self.client.reconnect_wait()
+                },
                 (self.startup.attached() && !held)
                     .then(|| self.catalog.wait(tokio::time::Instant::now()))
                     .flatten(),

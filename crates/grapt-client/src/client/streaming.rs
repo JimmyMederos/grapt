@@ -244,6 +244,18 @@ impl<C: Connection> Client<C> {
         }
     }
 
+    /// A stream is being replaced. One whose end never reached this client
+    /// (drained behind a replacement, or dropped by a selection change)
+    /// still holds its proof and a live cursor: the next stream must prove
+    /// itself and history be read after it, or what committed meanwhile is
+    /// never read and the view waits on a turn that already ended.
+    pub(super) fn stream_replaced(&mut self) {
+        if self.positions.proven || self.cursor.state().is_live() {
+            self.positions.reset();
+            self.cursor.stream_closed();
+        }
+    }
+
     /// The stream ended, cut (`Closed`) or refused (`Gap`). True when that
     /// changed what is shown.
     fn stream_ended(
