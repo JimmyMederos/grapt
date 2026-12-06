@@ -24,24 +24,21 @@ impl Bridge {
         // The reader's end stays open, so a reconnect is asked for and
         // pending, as on a reader still building its replacement.
         let (reconnect, retry) = mpsc::sync_channel(1);
-        let (gap, gaps) = mpsc::sync_channel(1);
-        let mut bridge = Self::assembled(Box::new(rpc), frames, reconnect);
-        bridge.gaps = gaps;
-        // Counted, and a gap signalled apart, as the reader does.
+        let bridge = Self::assembled(Box::new(rpc), frames, reconnect);
+        // Frames counted and queued, a gap raised on the stream's own flag,
+        // as the reader does.
         let queued = Arc::clone(&bridge.queued);
+        let lost = Arc::clone(&bridge.lost);
         let feed = move |frame| {
             let _pending = &retry;
-            queued.fetch_add(1, Ordering::AcqRel);
-            let sent = if frame == FramePoll::Gap {
-                gap.try_send(()).map_err(|error| error.to_string())
+            if frame == FramePoll::Gap {
+                lost.store(true, Ordering::Release);
             } else {
-                events
-                    .try_send(Delivery::Frame(frame))
-                    .map_err(|error| error.to_string())
-            };
-            if let Err(error) = sent {
-                queued.fetch_sub(1, Ordering::AcqRel);
-                return Err(error);
+                queued.fetch_add(1, Ordering::AcqRel);
+                if let Err(error) = events.try_send(Delivery::Frame(frame)) {
+                    queued.fetch_sub(1, Ordering::AcqRel);
+                    return Err(error.to_string());
+                }
             }
             let _ = wake.try_send(());
             Ok(())
@@ -155,10 +152,9 @@ fn new_child(fail_catalog: bool) -> Result {
     replies.push((200, second));
     let (rpc, server) = catalog(replies)?;
     let (events, frames) = mpsc::sync_channel(32);
-    let (gap, gaps) = mpsc::sync_channel(1);
     let (reconnect, _retry) = mpsc::sync_channel(1);
-    let mut bridge = Bridge::assembled(Box::new(rpc), frames, reconnect);
-    bridge.gaps = gaps;
+    let bridge = Bridge::assembled(Box::new(rpc), frames, reconnect);
+    let gap = Arc::clone(&bridge.lost);
     let mut client = Client::new(bridge, Bounds::PRODUCTION);
     client.refresh_sessions()?;
     assert_eq!(client.sessions().len(), 1);
@@ -233,7 +229,7 @@ fn new_child(fail_catalog: bool) -> Result {
     );
     assert!(client.view_of(&child).is_none());
     if fail_catalog {
-        gap.send(())?;
+        gap.store(true, Ordering::Release);
     } else {
         events.send(Delivery::Frame(FramePoll::Closed))?;
     }

@@ -1,0 +1,353 @@
+//! The protocol loop over a real hyper service on loopback and the real
+//! bridge with its reader thread, while event subscriptions fail and return.
+use crate::backend::tests::boundary_fixture::{wire_request, Result};
+use crate::backend::{driver::serve, Backend, Command, Handoff, Update};
+use crate::bridge::Bridge;
+use crate::test_support::hyper_peer::{Feed, HyperPeer, Reply, Seen};
+use crate::test_support::Profile;
+use grapt_api::{ProductHealth, PRODUCT_HEALTH_PATH};
+use grapt_client::{
+    wire::SessionWireId, Accepted, BasicCredential, Bounds, Client, ContractDouble, FramePoll,
+    HttpConnection, Transport,
+};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
+
+const SECRET: &str = "not-a-real-secret";
+
+/// What the service serves. Reads answer from `double`.
+struct Service {
+    double: ContractDouble,
+    /// Subscriptions still to refuse.
+    refuse: usize,
+    /// Subscriptions from this ordinal on open at once and send their
+    /// connect only after this long.
+    slow_connect: Option<(usize, Duration)>,
+    subscriptions: usize,
+    feeds: Vec<Feed>,
+    /// Snapshot reads are held, unanswered, while this is set.
+    hold_snapshots: bool,
+    parked: Vec<tokio::sync::oneshot::Sender<Reply>>,
+    /// Snapshot reads and stream connects, in the order they happened.
+    log: Vec<&'static str>,
+}
+
+impl Service {
+    fn new(double: ContractDouble) -> Self {
+        Self {
+            double,
+            refuse: 0,
+            slow_connect: None,
+            subscriptions: 0,
+            feeds: Vec::new(),
+            hold_snapshots: false,
+            parked: Vec::new(),
+            log: Vec::new(),
+        }
+    }
+
+    /// A subscription's positioned connect, with nothing queued before it.
+    fn connect(&mut self) -> Option<String> {
+        self.double.resubscribe();
+        let connected = self.double.poll_frame();
+        while matches!(self.double.poll_frame(), Ok(frame) if frame != FramePoll::Idle) {}
+        let Ok(FramePoll::Positioned { id, data }) = connected else {
+            return None;
+        };
+        self.log.push("connected");
+        Some(format!("id: {id}\ndata: {data}\n\n"))
+    }
+
+    /// Open a subscription that starts with its connect.
+    fn open(&mut self) -> Reply {
+        let Some(first) = self.connect() else {
+            return Reply::Body(500, Vec::new());
+        };
+        let (feed, reply) = Feed::open(first.as_bytes());
+        self.feeds.push(feed);
+        reply
+    }
+}
+
+/// Open a subscription now and send its connect after `wait`.
+fn open_slowly(service: &Arc<Mutex<Service>>, wait: Duration) -> Reply {
+    let (feed, reply) = Feed::open(&[]);
+    let service = Arc::clone(service);
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        let first = service.lock().ok().and_then(|mut held| held.connect());
+        if let Some(first) = first {
+            let _ = feed.send(first.as_bytes());
+        }
+        if let Ok(mut held) = service.lock() {
+            held.feeds.push(feed);
+        }
+    });
+    reply
+}
+
+fn answer(service: &Arc<Mutex<Service>>, seen: &Seen, health: &str) -> Reply {
+    if seen.path == PRODUCT_HEALTH_PATH {
+        return Reply::Body(200, health.as_bytes().to_vec());
+    }
+    let Ok(mut held) = service.lock() else {
+        return Reply::Body(500, Vec::new());
+    };
+    if seen.path == "/api/event" {
+        held.subscriptions += 1;
+        if held.refuse > 0 {
+            held.refuse -= 1;
+            return Reply::Body(503, Vec::new());
+        }
+        let ordinal = held.subscriptions;
+        if let Some((_, wait)) = held.slow_connect.filter(|(from, _)| ordinal >= *from) {
+            return open_slowly(service, wait);
+        }
+        return held.open();
+    }
+    if seen.path.ends_with("/snapshot") {
+        held.log.push("snapshot");
+        if held.hold_snapshots {
+            let (send, later) = tokio::sync::oneshot::channel();
+            held.parked.push(send);
+            return Reply::Later(later);
+        }
+    }
+    let target = match seen.query.as_str() {
+        "" => seen.path.clone(),
+        query => format!("{}?{query}", seen.path),
+    };
+    match wire_request(&seen.method, &target, &seen.body)
+        .map_err(|error| error.to_string())
+        .and_then(|wire| held.double.call(&wire).map_err(|error| error.to_string()))
+    {
+        Ok(response) => Reply::Body(response.status, response.body),
+        Err(error) => Reply::Body(500, error.into_bytes()),
+    }
+}
+
+fn with<T>(service: &Mutex<Service>, change: impl FnOnce(&mut Service) -> T) -> Result<T> {
+    Ok(change(&mut *service.lock().map_err(|_| "service lock")?))
+}
+
+/// Serve `service` from a hyper peer on loopback.
+fn host(service: Service) -> Result<(Arc<Mutex<Service>>, HyperPeer)> {
+    let health = ProductHealth::new(12345, "r-restart", "fixture", SECRET)?.encoded()?;
+    let service = Arc::new(Mutex::new(service));
+    let served = Arc::clone(&service);
+    let peer = HyperPeer::start(move |seen| answer(&served, seen, &health))?;
+    Ok((service, peer))
+}
+
+/// A double holding two sessions, the second with one turn run.
+fn seeded() -> Result<(ContractDouble, SessionWireId, SessionWireId)> {
+    let mut client = Client::new(ContractDouble::new(), Bounds::PRODUCTION);
+    client.refresh_projects()?;
+    let project = client.projects().first().ok_or("project")?.clone();
+    client.select_project(&project)?;
+    let agent = client.agents().first().ok_or("agent")?.id.clone();
+    client.select_agent(&agent)?;
+    let model = client.models().first().ok_or("model")?.clone();
+    client.select_model(&model)?;
+    let first = client.create_session()?;
+    let second = client.create_session()?;
+    let mut double = std::mem::replace(client.peer_mut(), ContractDouble::new());
+    double.run_turn(&second, "a turn", "done");
+    Ok((double, first, second))
+}
+
+struct Wire {
+    backend: Backend,
+    service: Arc<Mutex<Service>>,
+    _peer: HyperPeer,
+    _profile: Profile,
+}
+
+impl Wire {
+    /// Launch the protocol loop on `session` against `service`.
+    fn start(service: Service, session: &SessionWireId) -> Result<Self> {
+        let (service, peer) = host(service)?;
+        let profile = Profile::new()?;
+        profile.publish_at(peer.address, SECRET, false)?;
+        let mut config = profile.config()?;
+        config.session = Some(session.clone());
+        let (wake, ready) = mpsc::sync_channel(1);
+        let (ui_wake, _ui_ready) = mpsc::sync_channel(1);
+        let bridge = Bridge::open(config.clone(), crate::backend::driver::BOUNDS, wake.clone())?;
+        let client = Client::new(bridge, crate::backend::driver::BOUNDS);
+        let (commands, received) = mpsc::channel();
+        let updates = Handoff::default();
+        let worker_updates = updates.clone();
+        let worker_wake = wake.clone();
+        std::thread::spawn(move || {
+            let result = serve(
+                config,
+                received,
+                &worker_updates,
+                ready,
+                worker_wake,
+                &ui_wake,
+                client,
+            );
+            if let Err(message) = result {
+                worker_updates.fail(crate::backend::Failure {
+                    message,
+                    unattached: false,
+                });
+            }
+        });
+        Ok(Self {
+            backend: Backend {
+                commands,
+                updates,
+                wake,
+            },
+            service,
+            _peer: peer,
+            _profile: profile,
+        })
+    }
+
+    fn command(&self, command: Command) -> Result {
+        let envelope = self.backend.updates.envelope(command);
+        self.backend.updates.handed();
+        self.backend.commands.send(envelope)?;
+        let _ = self.backend.wake.try_send(());
+        Ok(())
+    }
+
+    /// The first view `accept` takes within ten seconds.
+    fn until(&self, mut accept: impl FnMut(&Update) -> bool) -> Result<Update> {
+        let began = tokio::time::Instant::now();
+        while began.elapsed() < Duration::from_secs(10) {
+            match self.backend.take_update() {
+                Some(update) => match update.map_err(|failure| failure.message)? {
+                    update if accept(&update) => return Ok(update),
+                    _ => {}
+                },
+                None => std::thread::sleep(Duration::from_millis(2)),
+            }
+        }
+        Err("the view never settled".into())
+    }
+
+    fn with<T>(&self, change: impl FnOnce(&mut Service) -> T) -> Result<T> {
+        with(&self.service, change)
+    }
+
+    /// Wait up to ten seconds for the service to reach `state`.
+    fn serving(&self, mut state: impl FnMut(&Service) -> bool) -> Result {
+        let began = tokio::time::Instant::now();
+        while began.elapsed() < Duration::from_secs(10) {
+            if self.with(|service| state(service))? {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let log = self.with(|service| service.log.clone())?;
+        Err(format!("the service never got there: {log:?}").into())
+    }
+}
+
+#[test]
+fn a_launch_whose_first_subscriptions_are_refused_attaches_once_one_opens() -> Result {
+    let (double, first, _) = seeded()?;
+    let mut service = Service::new(double);
+    service.refuse = 2;
+    let wire = Wire::start(service, &first)?;
+    let update = wire.until(|update| update.prompt_ready && update.connection.connected)?;
+    assert_eq!(update.selected.as_ref(), Some(&first));
+    assert_eq!(wire.with(|service| service.subscriptions)?, 3);
+    Ok(())
+}
+
+#[test]
+fn a_reload_cut_off_with_its_stream_waits_for_the_replacement_to_prove_itself() -> Result {
+    let (double, _, second) = seeded()?;
+    let mut service = Service::new(double);
+    // The replacement opens at once but proves itself late, so a reload
+    // sent before its connect shows.
+    service.slow_connect = Some((2, Duration::from_secs(1)));
+    let wire = Wire::start(service, &second)?;
+    wire.until(|update| update.prompt_ready && update.connection.connected)?;
+    wire.with(|service| service.hold_snapshots = true)?;
+    wire.command(Command::Submit("/rewind".into()))?;
+    wire.serving(|service| !service.parked.is_empty())?;
+    // The stream ends while the rewind's reload is unanswered.
+    wire.with(|service| {
+        service.hold_snapshots = false;
+        service.parked.clear();
+        service.feeds.clear();
+        service.log.push("closed");
+    })?;
+    // Settled once a reload followed the cut.
+    wire.serving(|service| {
+        service.log.ends_with(&["snapshot"])
+            && service.log.iter().rev().any(|entry| *entry == "closed")
+    })?;
+    let log = wire.with(|service| service.log.clone())?;
+    let after = log
+        .iter()
+        .rposition(|entry| *entry == "closed")
+        .map_or(&log[..], |at| &log[at..]);
+    assert_eq!(
+        after.get(1),
+        Some(&"connected"),
+        "a reload went ahead of the replacement's connect: {log:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_rewind_reload_waits_for_its_fresh_stream_to_prove_itself() -> Result {
+    let (double, _, second) = seeded()?;
+    let mut service = Service::new(double);
+    // The rewind's fresh stream opens at once but proves itself late.
+    service.slow_connect = Some((2, Duration::from_secs(1)));
+    let (service, peer) = host(service)?;
+    let connection = HttpConnection::attach(
+        peer.address,
+        BasicCredential::new("fixture", SECRET)?,
+        Bounds::PRODUCTION,
+    );
+    let mut client = Client::new(connection, Bounds::PRODUCTION);
+    client.select(&second)?;
+    let began = tokio::time::Instant::now();
+    while !with(&service, |held| held.log.contains(&"snapshot"))?
+        && began.elapsed() < Duration::from_secs(10)
+    {
+        client.pump()?;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    client.pump()?;
+    let preview = client.prepare_rewind(1)?;
+    let answer = client.peer_mut().call(&preview.request);
+    let Accepted::Next(cut) = client.accept(preview, answer)? else {
+        return Err("the preview leads to the cut".into());
+    };
+    let answer = client.peer_mut().call(&cut.request);
+    client.accept(cut, answer)?;
+    with(&service, |held| held.log.push("rewound"))?;
+    let began = tokio::time::Instant::now();
+    loop {
+        let log = with(&service, |held| held.log.clone())?;
+        let after = log
+            .iter()
+            .rposition(|e| *e == "rewound")
+            .map_or(&log[..], |at| &log[at..]);
+        // Settled once a reload followed the rewind.
+        if after.contains(&"snapshot") {
+            assert_eq!(
+                after,
+                ["rewound", "connected", "snapshot"],
+                "the rewind's reload must follow its stream's connect: {log:?}"
+            );
+            return Ok(());
+        }
+        if began.elapsed() > Duration::from_secs(10) {
+            return Err(format!("the rewind never reloaded: {log:?}").into());
+        }
+        client.pump()?;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}

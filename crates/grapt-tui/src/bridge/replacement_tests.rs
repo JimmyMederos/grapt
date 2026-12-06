@@ -42,6 +42,7 @@ fn replacement_at(generation: u64) -> Result<Delivery> {
             rpc: rpc()?,
             cancel: None,
             valid: Arc::new(AtomicBool::new(true)),
+            lost: Arc::new(AtomicBool::new(false)),
         })),
         generation,
     ))
@@ -52,8 +53,7 @@ fn loss_bypasses_a_catalog_gate_before_reconnect_can_discard_it() -> Result {
     let (_events, frames) = mpsc::sync_channel(32);
     let (reconnect, _retry) = mpsc::sync_channel(1);
     let mut bridge = fixture(frames, reconnect)?;
-    let (gap, gaps) = mpsc::sync_channel(1);
-    bridge.gaps = gaps;
+    let gap = Arc::clone(&bridge.lost);
     bridge.state = State::Live;
     // A gap loses live events, not the attachment.
     bridge.fence.store(true, Ordering::Release);
@@ -61,7 +61,7 @@ fn loss_bypasses_a_catalog_gate_before_reconnect_can_discard_it() -> Result {
     bridge
         .gate
         .hold(FramePoll::Frame("catalog-gated event".into()));
-    gap.send(())?;
+    gap.store(true, Ordering::Release);
     assert!(bridge.subscribed());
     assert_eq!(bridge.poll_frame()?, FramePoll::Gap);
     assert!(!bridge.subscribed());
@@ -214,23 +214,6 @@ fn recovery_installs_a_queued_replacement_before_reading_as_subscribed() -> Resu
     let request = listed()?;
     let read = client.peer_mut().begin_read(&request);
     assert!(!matches!(&read, Err(error) if reconnecting(error)));
-    Ok(())
-}
-
-#[test]
-fn a_failed_replacement_fences_the_old_attachment() -> Result {
-    let (events, _retry, mut bridge) = live()?;
-    events.send(Delivery::Replacement(
-        Err(unavailable("different product")),
-        0,
-    ))?;
-    assert!(bridge.begin_reconnect().is_err());
-    assert!(!bridge.fence.load(Ordering::Acquire));
-    assert!(matches!(
-        bridge.connection().state,
-        State::Disconnected { .. }
-    ));
-    assert!(bridge.call(&listed()?).is_err_and(|e| reconnecting(&e)));
     Ok(())
 }
 
@@ -462,10 +445,9 @@ fn a_new_generation_starts_its_own_catalog_hold() -> Result {
             .admit(Some(FramePoll::Frame("old".into())), true);
         std::thread::sleep(Duration::from_millis(20));
     };
-    let (gap, gaps) = mpsc::sync_channel(1);
-    bridge.gaps = gaps;
+    let gap = Arc::clone(&bridge.lost);
     stale(&mut bridge);
-    gap.send(())?;
+    gap.store(true, Ordering::Release);
     assert_eq!(bridge.poll_frame()?, FramePoll::Gap);
     assert_eq!(bridge.gate.holding_since(), None);
     stale(&mut bridge);
@@ -479,31 +461,6 @@ fn a_new_generation_starts_its_own_catalog_hold() -> Result {
     // on a fresh clock instead of resyncing against the old one.
     events.send(Delivery::Frame(FramePoll::Frame("new".into())))?;
     assert_eq!(bridge.poll_frame()?, FramePoll::Idle);
-    Ok(())
-}
-
-#[test]
-fn retired_contract_broken_stream_is_not_subscribed_before_reader_acknowledges() -> Result {
-    let (events, retry, mut bridge) = live()?;
-    events.send(Delivery::Frame(FramePoll::Frame(
-        "retired stream suffix".into(),
-    )))?;
-    assert!(
-        bridge.subscribed(),
-        "control must begin with a live attachment"
-    );
-    bridge.retire_stream();
-    assert!(
-        !bridge.subscribed(),
-        "retirement waited for the reader and left the stream live"
-    );
-    assert_eq!(bridge.begin_reconnect()?, None);
-    retry.try_recv()?;
-    assert_eq!(
-        bridge.poll_frame()?,
-        FramePoll::Idle,
-        "retired suffix escaped replacement draining"
-    );
     Ok(())
 }
 
