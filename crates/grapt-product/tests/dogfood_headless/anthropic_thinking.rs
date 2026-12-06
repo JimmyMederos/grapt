@@ -9,13 +9,9 @@ fn native_claude_coding_uses_the_selected_models_supported_thinking_mode(
     let bound = grapt_provider::MAX_CODEX_TOOL_TEXT_BYTES;
     let bytes = (bound - 256) / 6 - signature.len();
     let thinking: String = ['"', '\n'].into_iter().cycle().take(bytes).collect();
+    let adaptive = serde_json::json!({"type":"adaptive","display":"summarized"});
     for (label, model, output, expected) in [
-        (
-            "adaptive",
-            "claude-opus-5-5",
-            64000,
-            serde_json::json!({"type":"adaptive","display":"summarized"}),
-        ),
+        ("adaptive", "claude-opus-5-5", 64000, adaptive.clone()),
         (
             "legacy",
             "claude-sonnet-4-5",
@@ -23,12 +19,7 @@ fn native_claude_coding_uses_the_selected_models_supported_thinking_mode(
             serde_json::json!({"type":"enabled","budget_tokens":2048}),
         ),
         ("unknown", "claude-unknown", 4096, serde_json::Value::Null),
-        (
-            "advertised",
-            "new-native",
-            128000,
-            serde_json::json!({"type":"adaptive","display":"summarized"}),
-        ),
+        ("advertised", "new-native", 128000, adaptive),
         (
             "legacy-tight",
             "claude-sonnet-4-5",
@@ -89,22 +80,31 @@ fn native_claude_coding_uses_the_selected_models_supported_thinking_mode(
         assert_eq!(body["tool_choice"]["type"], "auto");
         assert!(!body["tools"].as_array().ok_or("tools")?.is_empty());
         if let Some(next) = bodies.get(1) {
-            let body: serde_json::Value = serde_json::from_str(next)?;
-            let messages = body["messages"].as_array().ok_or("continuation messages")?;
-            assert!(
-                messages
-                    .iter()
-                    .filter(|message| message["role"] == "assistant")
-                    .flat_map(|message| message["content"].as_array().into_iter().flatten())
-                    .any(|block| block["type"] == "thinking"
-                        && block["thinking"] == thinking
-                        && block["signature"] == signature),
-                "max-sized signed thinking was not replayed"
-            );
+            assert_signed_thinking_replayed(next, &thinking, signature)?;
         }
         child.stop_after_witness(&root);
         drop(child);
         process_fixture::cleanup(&root);
     }
+    Ok(())
+}
+
+fn assert_signed_thinking_replayed(
+    next: &str,
+    thinking: &str,
+    signature: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let body: serde_json::Value = serde_json::from_str(next)?;
+    let messages = body["messages"].as_array().ok_or("continuation messages")?;
+    assert!(
+        messages
+            .iter()
+            .filter(|message| message["role"] == "assistant")
+            .flat_map(|message| message["content"].as_array().into_iter().flatten())
+            .any(|block| block["type"] == "thinking"
+                && block["thinking"] == thinking
+                && block["signature"] == signature),
+        "max-sized signed thinking was not replayed"
+    );
     Ok(())
 }
