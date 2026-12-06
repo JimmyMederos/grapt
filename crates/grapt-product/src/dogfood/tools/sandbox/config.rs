@@ -149,11 +149,9 @@ pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>
 
 #[cfg(unix)]
 fn profile_scope(profile: &Path) -> Result<[u8; 16], String> {
-    let profile = canonical(profile)?;
-    let digest = ring::digest::digest(
-        &ring::digest::SHA256,
-        profile.as_os_str().as_encoded_bytes(),
-    );
+    // Policy preflight can run before the service directory is created.
+    let profile = resolved_path(profile)?;
+    let digest = ring::digest::digest(&ring::digest::SHA256, profile.as_bytes());
     let mut scope = [0; 16];
     scope.copy_from_slice(&digest.as_ref()[..16]);
     Ok(scope)
