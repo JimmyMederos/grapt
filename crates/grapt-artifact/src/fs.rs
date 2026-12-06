@@ -688,25 +688,24 @@ impl ArtifactStore for FilesystemArtifactStore {
             disk.commit_file(meta_temp, &meta_path)
                 .map_err(CaptureError::Store)?;
         } else {
-            // Whatever holds the record's name must be the record `stat` will
-            // serve: a directory, FIFO or foreign record is refused here, not
-            // acknowledged and then unreadable.
-            self.stat(&id).map_err(|_| {
-                CaptureError::Store(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "the existing artifact record is unreadable",
-                ))
-            })?;
             // An existing metadata file can belong to a concurrent publisher
             // still flushing its rename; do not acknowledge before its parents.
             commit::sync_parents(&meta_path, commit::sync_directory)
                 .map_err(CaptureError::Store)?;
         }
 
-        Ok(CapturedArtifact::new(
-            ArtifactRef::new(id, length, digest),
-            disposition,
-        ))
+        // Publication keeps whichever record and object won their names, ours
+        // or a concurrent writer's. Acknowledge only what the bounded carry
+        // check accepts, so a capture never succeeds where `stat` or `fetch`
+        // would then refuse.
+        let reference = ArtifactRef::new(id, length, digest);
+        disk_structure(disk, &reference).map_err(|_| {
+            CaptureError::Store(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "the published artifact record or object is unreadable",
+            ))
+        })?;
+        Ok(CapturedArtifact::new(reference, disposition))
     }
 
     fn stat(&self, id: &ArtifactId) -> Result<ArtifactMetadata, StatError> {

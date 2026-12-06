@@ -140,9 +140,11 @@ fn a_page_never_returns_more_payload_than_the_budget_allows() {
     let scratch = Scratch::new("budget-respected");
     let store = store(&scratch, 1);
     let body = vec![5_u8; 160 * 1024];
+    // A generous bound must not inflate the page: chunk size follows the
+    // captured length, so an ordinary budget still pages this artifact.
     let captured = match store.capture(
         body.as_slice(),
-        bound(256 * 1024, 4096),
+        bound(1024 * 1024 * 1024, 4096),
         ArtifactKind::CapturedOutput,
         Sensitivity::Ordinary,
     ) {
@@ -337,22 +339,4 @@ fn campaign_plan_bytes_are_stored_byte_identically() {
         Err(error) => panic!("stat must succeed: {error}"),
     };
     assert_eq!(meta.kind(), ArtifactKind::CampaignPlan);
-}
-
-#[test]
-fn an_oversized_capture_bound_does_not_inflate_the_page_size() {
-    // Chunk size follows the bytes captured, not the bound declared: a small
-    // result under a generous bound still pages under an ordinary budget.
-    let scratch = Scratch::new("bound-decoupled");
-    let store = store(&scratch, 1);
-    let body: Vec<u8> = (0..200 * 1024).map(|index| (index % 251) as u8).collect();
-    let captured = capture(&store, &body, 1024 * 1024 * 1024);
-    let (mut read, mut offset) = (Vec::new(), Some(0));
-    while let Some(at) = offset {
-        let page = store.fetch(captured.reference(), at, budget(64 * 1024));
-        let page = page.unwrap_or_else(|error| panic!("a 64 KiB page must serve: {error:?}"));
-        read.extend_from_slice(page.bytes());
-        offset = page.next_offset();
-    }
-    assert_eq!(read, body);
 }

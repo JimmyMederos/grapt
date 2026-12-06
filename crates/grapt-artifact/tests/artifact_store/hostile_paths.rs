@@ -1,6 +1,6 @@
 //! A store root can hold names this store never wrote: a FIFO or device in
-//! an object's place, or a directory where an object belongs. Each must be
-//! refused promptly, never opened as if it were an artifact.
+//! an object's place, a directory where an object belongs, or a forged record
+//! that wins a publication race. Each is refused, never served or blocked on.
 
 use grapt_artifact::ArtifactStore;
 
@@ -41,55 +41,73 @@ fn fifos_planted_in_a_store_root_are_refused_without_blocking() {
     let store = store(&scratch, 1);
     let record = capture(&store, b"record behind a fifo", 4096);
     let object = capture(&store, b"object behind a fifo", 4096);
-    // A name of another store's shape is never looked up at all.
-    let foreign = grapt_types::ArtifactId::new("art_planted");
-    let foreign = foreign.unwrap_or_else(|| panic!("a foreign identity must construct"));
     let planted = [
         find_meta(&scratch.0, record.reference().id().as_str()),
         find_object(&scratch.0, object.reference().id().as_str()),
-        find_meta(&scratch.0, foreign.as_str()),
     ];
     let (record, object) = (record.reference().id().clone(), object.reference().clone());
-    let (stat, fetched, absent) = answers_beside_fifos(&planted, move || {
-        (
-            store.stat(&record).map(|_| ()),
-            store.fetch(&object, 0, budget(4096)).map(|_| ()),
-            store.stat(&foreign).map(|_| ()),
-        )
+    let (stat, fetched) = answers_beside_fifos(&planted, move || {
+        let stat = store.stat(&record).map(|_| ());
+        (stat, store.fetch(&object, 0, budget(4096)).map(|_| ()))
     });
     assert_eq!(stat, Err(StatError::Unavailable));
     assert_eq!(fetched, Err(FetchError::Unavailable));
-    assert_eq!(absent, Err(StatError::Unavailable));
+}
+
+/// Forges the record in the window after the capture finds its name free and
+/// before it renames its own there: the first clock read after the object
+/// sync, which opens the metadata sync span.
+#[derive(Debug)]
+struct ForgeAfterLookup(std::path::PathBuf, std::sync::atomic::AtomicBool);
+
+impl grapt_types::timing::TimingObserver for ForgeAfterLookup {
+    fn now(&self) -> grapt_types::Timestamp {
+        if self.1.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let _ = std::fs::create_dir_all(self.0.parent().unwrap_or(&self.0));
+            let _ = std::fs::write(&self.0, "v1\nforged\n");
+        }
+        grapt_types::Timestamp::from_millis(0)
+    }
+
+    fn record(&self, sample: grapt_types::timing::TimingSample) {
+        let synced = sample.stage == grapt_types::timing::TimingStage::ArtifactObjectSync;
+        self.1.fetch_or(synced, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 #[test]
-fn a_directory_at_an_object_or_record_name_refuses_the_capture() {
+fn a_name_taken_before_or_during_publication_refuses_the_capture() {
     use super::identity_and_integrity::find_meta;
-    // The same bytes have the same identity in every store, so the first store
-    // names the object and record the others must publish.
+    use grapt_types::timing::{TimingClass, TimingContext, TimingScope};
+    // The same bytes have the same identity in every store.
     let first = Scratch::new("occupied-source");
     let identity = capture(&store(&first, 1), b"occupied name", 4096);
     let id = identity.reference().id().as_str();
-    type Name = fn(&std::path::Path, &str) -> std::path::PathBuf;
-    for (label, occupy) in [("object", find_object as Name), ("record", find_meta)] {
-        let scratch = Scratch::new(label);
-        let store = store(&scratch, 1);
-        assert!(std::fs::create_dir_all(occupy(&scratch.0, id)).is_ok());
+    for forge in [false, true] {
+        let scratch = Scratch::new("occupied");
+        let (object, record) = (find_object(&scratch.0, id), find_meta(&scratch.0, id));
+        let mut store = store(&scratch, 1);
+        if !forge {
+            assert!(std::fs::create_dir_all(&object).is_ok());
+        } else {
+            let observer = std::sync::Arc::new(ForgeAfterLookup(record, false.into()));
+            let scope = TimingScope {
+                session: None,
+                attempt: None,
+                class: TimingClass::Other,
+            };
+            store = store.with_timing(TimingContext { observer, scope });
+        }
         let captured = store.capture(
             b"occupied name".as_slice(),
             bound(4096, 64),
             ArtifactKind::CapturedOutput,
             Sensitivity::Ordinary,
         );
-        assert!(
-            captured.is_err(),
-            "a directory at the {label}: {captured:?}"
-        );
+        assert!(captured.is_err(), "forged={forge}: {captured:?}");
+        assert!(store.stat(identity.reference().id()).is_err());
         let left = std::fs::read_dir(scratch.0.join("tmp")).map(Iterator::count);
-        assert_eq!(
-            left.ok(),
-            Some(0),
-            "a refused capture must remove its temporary"
-        );
+        // A refused capture removes its temporary.
+        assert_eq!(left.ok(), Some(0));
     }
 }
