@@ -23,13 +23,19 @@ pub fn console_interrupt(ui: &mut Ui, backend: &Backend, now: Duration) {
 }
 
 /// Consume Ctrl+C before overlay routing. Repeat events never confirm a quit.
+/// While a quit waits on its stop, or after its stop could not be sent, one
+/// more Ctrl+C leaves at once.
 pub fn key(key: KeyEvent, ui: &mut Ui, backend: &Backend, now: Duration) -> Option<bool> {
-    if ui.quit.waiting() {
-        return Some(false);
-    }
     let control_c = matches!(key.code, KeyCode::Char('c' | 'C'))
         && key.modifiers.contains(KeyModifiers::CONTROL)
         && !key.modifiers.contains(KeyModifiers::ALT);
+    if control_c && key.kind == KeyEventKind::Press && ui.quit.can_force() {
+        ui.quit.force(now);
+        return Some(false);
+    }
+    if ui.quit.waiting() {
+        return Some(false);
+    }
     if !control_c {
         ui.quit.disarm();
         return None;

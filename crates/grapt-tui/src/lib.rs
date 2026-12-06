@@ -172,14 +172,15 @@ where
     match parsed.and_then(|config| run(config, &console)) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(reason) => {
-            // A startup refusal must reach the user synchronously, before the
-            // process exits. A close that already began must not: its stderr may
-            // be the full pipe that caused it, so that report never waits.
-            if console.is_closing() {
-                console.report_on_close(&reason);
+            // A startup refusal must reach the user before the process exits,
+            // but no exit may wait on a stderr nobody reads. A close that already
+            // began gets only a moment: its stderr may be what went away.
+            let wait = if console.is_closing() {
+                std::time::Duration::from_millis(100)
             } else {
-                console.report(io::stderr, &reason);
-            }
+                std::time::Duration::from_secs(1)
+            };
+            console.report_within(&reason, wait);
             std::process::ExitCode::FAILURE
         }
     }
