@@ -385,8 +385,8 @@ impl ProductCompactor {
     /// SE's own summary. A summary call the provider refuses as a context
     /// overflow is made again with less of the oldest history, as the
     /// prior-art compactors drop the oldest item and retry; a warm summary
-    /// that made no progress (empty, cut at its bound, or no smaller than what
-    /// it replaces) is made again cold and tool-free. The runtime bounds the
+    /// that returned valid text but did not shrink the context is made again
+    /// cold and tool-free. The runtime bounds the
     /// calls. `calls` counts the calls already made.
     async fn summarize(
         &mut self,
@@ -407,56 +407,59 @@ impl ProductCompactor {
         loop {
             let (mut prepared, planned, plan) =
                 self.planned_summary(id, budget, &mut history, retry.take())?;
-            let rejected = match self.run_summary(context, id, planned).await {
+            let can_retry = calls < plans::MAX_OVERFLOW_TRIES;
+            let warm = plan == retained::SummaryPlan::Warm;
+            match self.run_summary(context, id, planned).await {
                 Ok(owner) if owner.text.len() < prepared.removed_bytes => {
-                    return Ok((prepared, owner, plan))
+                    return Ok((prepared, owner, plan));
                 }
-                Ok(_) => summary_call::SummaryFailure::from(CompactionFailure::NoProgress {
-                    reason: "summary does not reduce retained context".to_owned(),
-                }),
-                Err(rejected) => rejected,
-            };
-            if calls >= plans::MAX_OVERFLOW_TRIES {
-                return Err(rejected.failure);
-            }
-            calls += 1;
-            if self.failure_cause == Some(Cause::Context)
-                && matches!(rejected.failure, CompactionFailure::Failed(_))
-            {
-                history -= history / 8;
-                let quoted = prepared
-                    .requote(usize::try_from(history).unwrap_or(usize::MAX))
-                    .map_err(failed)?;
-                if !quoted {
-                    return Err(failed(
-                        "the provider refused the summary as a context overflow and it cannot be made smaller",
+                Ok(owner) => {
+                    let reason = "summary does not reduce retained context";
+                    if !can_retry || !warm || owner.rejection.is_some() {
+                        return Err(CompactionFailure::NoProgress {
+                            reason: reason.to_owned(),
+                        });
+                    }
+                    crate::diagnostics::report(format!(
+                        "session {}: compaction {id}: the warm summary made no progress ({reason}); retrying cold",
+                        self.continuation.session
                     ));
                 }
-                crate::diagnostics::report(format!(
-                    "session {}: compaction {id}: the provider refused the summary as a context overflow; dropping the oldest history, call {calls} of {}",
-                    self.continuation.session,
-                    plans::MAX_OVERFLOW_TRIES
-                ));
-            } else if rejected.truncated
-                && plan == retained::SummaryPlan::Warm
-                && self.targets.protocol_family().is_anthropic()
-            {
-                crate::diagnostics::report(format!(
-                    "session {}: compaction {id}: the warm summary exhausted its output budget; retrying cold",
-                    self.continuation.session
-                ));
-            } else if let (retained::SummaryPlan::Warm, CompactionFailure::NoProgress { reason }) =
-                (plan, &rejected.failure)
-            {
-                // The warm request still offers the coding tools, and a model
-                // may answer it with a call alone; the cold request has none.
-                crate::diagnostics::report(format!(
-                    "session {}: compaction {id}: the warm summary made no progress ({reason}); retrying cold",
-                    self.continuation.session
-                ));
-            } else {
-                return Err(rejected.failure);
+                Err(rejected)
+                    if can_retry
+                        && self.failure_cause == Some(Cause::Context)
+                        && matches!(rejected.failure, CompactionFailure::Failed(_)) =>
+                {
+                    history -= history / 8;
+                    let quoted = prepared
+                        .requote(usize::try_from(history).unwrap_or(usize::MAX))
+                        .map_err(failed)?;
+                    if !quoted {
+                        return Err(failed(
+                            "the provider refused the summary as a context overflow and it cannot be made smaller",
+                        ));
+                    }
+                    crate::diagnostics::report(format!(
+                        "session {}: compaction {id}: the provider refused the summary as a context overflow; dropping the oldest history, call {} of {}",
+                        self.continuation.session,
+                        calls + 1,
+                        plans::MAX_OVERFLOW_TRIES
+                    ));
+                }
+                Err(rejected)
+                    if can_retry
+                        && rejected.truncated
+                        && warm
+                        && self.targets.protocol_family().is_anthropic() =>
+                {
+                    crate::diagnostics::report(format!(
+                        "session {}: compaction {id}: the warm summary exhausted its output budget; retrying cold",
+                        self.continuation.session
+                    ));
+                }
+                Err(rejected) => return Err(rejected.failure),
             }
+            calls += 1;
             retry = Some(prepared);
             self.failure_cause = None;
         }

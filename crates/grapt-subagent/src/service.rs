@@ -451,6 +451,44 @@ impl SubagentService {
         terminal: &SubagentTerminal,
         updated_ms: i64,
     ) -> Result<CasOutcome, SubagentError> {
+        Self::settle_from_on(store, operation, terminal, updated_ms, &["running"])
+    }
+
+    /// Terminalize an unclaimed admission without giving it a runtime owner.
+    /// A prompt that has already claimed the operation keeps custody.
+    pub fn settle_admitted_on(
+        store: &mut EventStore,
+        operation: &SubagentOperationId,
+        terminal: &SubagentTerminal,
+        updated_ms: i64,
+    ) -> Result<CasOutcome, SubagentError> {
+        Self::settle_from_on(store, operation, terminal, updated_ms, &["admitted"])
+    }
+
+    /// Settle a failed submission that may have claimed its admission before
+    /// it could hand execution to the prompt driver.
+    pub fn settle_failed_submission_on(
+        store: &mut EventStore,
+        operation: &SubagentOperationId,
+        terminal: &SubagentTerminal,
+        updated_ms: i64,
+    ) -> Result<CasOutcome, SubagentError> {
+        Self::settle_from_on(
+            store,
+            operation,
+            terminal,
+            updated_ms,
+            &["admitted", "running"],
+        )
+    }
+
+    fn settle_from_on(
+        store: &mut EventStore,
+        operation: &SubagentOperationId,
+        terminal: &SubagentTerminal,
+        updated_ms: i64,
+        from_states: &[&str],
+    ) -> Result<CasOutcome, SubagentError> {
         let status = terminal.status_str();
         let terminal = TerminalColumns::from_terminal(terminal)?;
         Self::cas_status_on(
@@ -460,7 +498,7 @@ impl SubagentService {
              SET status = ?2, output = ?3, error = ?4, reason = ?5,
                  artifact_id = ?6, artifact_length = ?7, artifact_digest = ?8,
                  artifact_disposition = ?9, generation = NULL, time_updated = ?10
-             WHERE operation_id = ?1 AND status = 'running'",
+             WHERE operation_id = ?1 AND status IN ('admitted', 'running')",
             rusqlite::params![
                 operation.as_str(),
                 status,
@@ -473,7 +511,7 @@ impl SubagentService {
                 terminal.artifact_disposition,
                 updated_ms
             ],
-            &["running"],
+            from_states,
         )
     }
 

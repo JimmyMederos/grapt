@@ -34,12 +34,11 @@ fn a_truncated_anthropic_warm_summary_falls_back_cold() -> Result<(), Box<dyn st
     adaptive_warm_summary(Some(("summary-plan-truncated", partial, "max_tokens")))
 }
 
-/// A warm summary answered with a tool call and no text made no progress.
+/// A complete, usable warm summary that is larger than the history cut.
 #[test]
 fn a_warm_summary_without_progress_falls_back_cold() -> Result<(), Box<dyn std::error::Error>> {
-    let call = serde_json::json!({"type":"tool_use", "id":"toolu_warm_summary", "name":"read",
-        "input":{"path":"seed.txt"}});
-    adaptive_warm_summary(Some(("summary-plan-no-progress", call, "tool_use")))
+    let text = serde_json::json!({"type":"text", "text":"a".repeat(60_000)});
+    adaptive_warm_summary(Some(("summary-plan-no-progress", text, "end_turn")))
 }
 
 fn adaptive_warm_summary(refused: Option<Refused>) -> Result<(), Box<dyn std::error::Error>> {

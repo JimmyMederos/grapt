@@ -130,12 +130,8 @@ pub(super) async fn run(
     if task.fork_history {
         options = options.with_history_before(call.clone());
     }
-    if task.worktree {
-        options = options.with_worktree(&application, parent).await?;
-    }
-    // From here until the prompt driver claims the child, cancelling or
-    // failing this tool settles the child and removes its unused checkout.
-    let mut custody = SettleOnDrop::new(application.clone(), &options);
+    let (mut custody, options) =
+        SettleOnDrop::begin(application.clone(), parent.clone(), options, task.worktree).await?;
     let admitted = admit_with_options(
         &application,
         parent,
@@ -161,9 +157,11 @@ pub(super) async fn run(
         .await
     {
         let error = format!("the background child could not start: {error:?}");
-        custody.fail(&grapt_subagent::SubagentTerminal::Failed {
-            error: error.clone(),
-        })?;
+        custody
+            .fail(grapt_subagent::SubagentTerminal::Failed {
+                error: error.clone(),
+            })
+            .await?;
         return Err(error);
     }
     custody.release();

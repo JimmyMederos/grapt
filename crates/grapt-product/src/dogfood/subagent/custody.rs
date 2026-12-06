@@ -1,138 +1,284 @@
-//! Settle a spawned child that never reached its prompt owner.
+//! Own spawn preparation and settlement independently of the spawning tool.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use grapt_subagent::{SubagentCancelReason, SubagentService, SubagentTerminal};
-use grapt_types::{CasOutcome, ClockAuthority, SubagentOperationId};
+use grapt_types::{CasOutcome, ClockAuthority, SessionId, SubagentOperationId};
+use tokio::sync::{oneshot, watch, Mutex};
+use tokio::task::JoinSet;
 
 use super::{ChildOptions, ServerApplication};
 
-/// Owns a spawn from its prepared worktree until the prompt driver claims the
-/// child. Dropped before that claim (the spawning tool cancelled or failed),
-/// it settles the still-admitted operation `Cancelled(Interrupted)` and
-/// removes the checkout no child will run in. An admitted operation nobody
-/// settles stays active forever, which keeps the parent from resuming.
-///
-/// The cancellation is the same writer-ordered compare-and-set an interrupt
-/// uses, so it never races the driver: an operation it already claimed is
-/// running, belongs to the driver, and keeps its checkout.
+/// Bounds unsettled spawns and joins them after shutdown has drained the
+/// prompt tasks that hold their tool-side handles.
+pub(in crate::dogfood) struct SpawnCustody {
+    tasks: Mutex<Option<JoinSet<Result<(), String>>>>,
+    closing: watch::Sender<bool>,
+}
+
+impl SpawnCustody {
+    pub(in crate::dogfood) fn new() -> Self {
+        Self {
+            tasks: Mutex::new(Some(JoinSet::new())),
+            closing: watch::channel(false).0,
+        }
+    }
+
+    async fn start(
+        &self,
+        work: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
+    ) -> Result<(), String> {
+        let mut held = self.tasks.lock().await;
+        let tasks = held.as_mut().ok_or("the spawn owner has shut down")?;
+        while let Some(outcome) = tasks.try_join_next() {
+            if let Err(error) = outcome
+                .map_err(|error| error.to_string())
+                .and_then(|done| done)
+            {
+                crate::diagnostics::report(error);
+            }
+        }
+        if tasks.len() >= crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS {
+            return Err(
+                "spawn cleanup capacity is unavailable; retry after another spawn ends".into(),
+            );
+        }
+        tasks.spawn(work);
+        Ok(())
+    }
+
+    pub(in crate::dogfood) async fn close(&self) -> Result<(), String> {
+        let Some(mut tasks) = self.tasks.lock().await.take() else {
+            return Ok(());
+        };
+        self.closing.send_replace(true);
+        let mut result = Ok(());
+        while let Some(outcome) = tasks.join_next().await {
+            if let Err(error) = outcome
+                .map_err(|error| error.to_string())
+                .and_then(|done| done)
+            {
+                crate::diagnostics::report(error.clone());
+                result = Err(error);
+            }
+        }
+        result
+    }
+}
+
+enum Disposition {
+    HandedOff,
+    Unstarted(Option<SubagentOperationId>),
+    SubmissionFailed {
+        operation: SubagentOperationId,
+        terminal: SubagentTerminal,
+        receipt: oneshot::Sender<Result<(), String>>,
+    },
+}
+
+/// Signal the service-owned spawn if the tool is dropped before handoff.
 pub(in crate::dogfood) struct SettleOnDrop {
-    application: Arc<ServerApplication>,
-    /// An admitted child not yet handed to its prompt owner.
+    decision: Option<oneshot::Sender<Disposition>>,
     operation: Option<SubagentOperationId>,
-    /// The checkout's source and root, until a child owns it.
-    worktree: Option<(PathBuf, PathBuf)>,
 }
 
 impl SettleOnDrop {
-    pub(in crate::dogfood) fn new(
+    pub(in crate::dogfood) async fn begin(
         application: Arc<ServerApplication>,
-        options: &ChildOptions,
-    ) -> Self {
-        Self {
-            application,
+        parent: SessionId,
+        options: ChildOptions,
+        worktree: bool,
+    ) -> Result<(Self, ChildOptions), String> {
+        let (prepared, placement) = oneshot::channel();
+        let (decision, disposition) = oneshot::channel();
+        let handle = Self {
+            decision: Some(decision),
             operation: None,
-            worktree: options.worktree_removal(),
-        }
+        };
+        let owner = &application.prompt_mailbox.spawn_custody;
+        let closing = owner.closing.subscribe();
+        let app = Arc::clone(&application);
+        owner
+            .start(async move {
+                if prepared.is_closed() {
+                    return Ok(());
+                }
+                // This service-owned future holds the destination before Git
+                // starts. A dropped tool must let Git finish before removal.
+                let options = if worktree {
+                    options.with_worktree(&app, &parent).await
+                } else {
+                    Ok(options)
+                };
+                let options = match options {
+                    Ok(options) => options,
+                    Err(error) => {
+                        let _ = prepared.send(Err(error));
+                        return Ok(());
+                    }
+                };
+                let removal = options.worktree_removal();
+                let _ = prepared.send(Ok(options));
+                finish(&app, removal, disposition.await, closing).await
+            })
+            .await?;
+        let options = placement
+            .await
+            .map_err(|_| "spawn preparation owner closed")??;
+        Ok((handle, options))
     }
 
     pub(in crate::dogfood) fn admitted(&mut self, operation: SubagentOperationId) {
         self.operation = Some(operation);
     }
 
-    /// The child could not start: record `terminal`. Its checkout is removed
-    /// on drop, as no child will run in it.
-    pub(in crate::dogfood) fn fail(&mut self, terminal: &SubagentTerminal) -> Result<(), String> {
-        match self.operation.take() {
-            Some(operation) => super::settle(&self.application, &operation, terminal),
-            None => Ok(()),
-        }
+    pub(in crate::dogfood) async fn fail(
+        mut self,
+        terminal: SubagentTerminal,
+    ) -> Result<(), String> {
+        let operation = self
+            .operation
+            .take()
+            .ok_or("failed spawn has no admission")?;
+        let (receipt, settled) = oneshot::channel();
+        self.send(Disposition::SubmissionFailed {
+            operation,
+            terminal,
+            receipt,
+        });
+        settled.await.map_err(|_| "spawn settlement owner closed")?
     }
 
-    /// The prompt driver owns the child, and the child its checkout.
     pub(in crate::dogfood) fn release(mut self) {
-        self.operation = None;
-        self.worktree = None;
+        self.send(Disposition::HandedOff);
+    }
+
+    fn send(&mut self, disposition: Disposition) {
+        if let Some(decision) = self.decision.take() {
+            let _ = decision.send(disposition);
+        }
     }
 }
 
 impl Drop for SettleOnDrop {
     fn drop(&mut self) {
-        let unowned = match self.operation.take() {
-            Some(operation) => match cancel_unstarted(&self.application, &operation) {
-                Ok(cancelled) => cancelled,
-                Err(error) => {
-                    crate::diagnostics::report(format!(
-                        "spawned child {} could not be settled after its spawn ended: {error}",
-                        operation.as_str()
-                    ));
-                    false
-                }
-            },
-            None => true,
-        };
-        if let Some((source, checkout)) = self.worktree.take().filter(|_| unowned) {
-            remove_checkout(source, checkout);
-        }
+        let operation = self.operation.take();
+        self.send(Disposition::Unstarted(operation));
     }
 }
 
-/// Settle `operation` when it is still admitted; `false` when its prompt owner
-/// already claimed it.
-fn cancel_unstarted(
+async fn finish(
+    application: &ServerApplication,
+    worktree: Option<(PathBuf, PathBuf)>,
+    disposition: Result<Disposition, oneshot::error::RecvError>,
+    closing: watch::Receiver<bool>,
+) -> Result<(), String> {
+    let (operation, terminal, receipt) = match disposition {
+        Ok(Disposition::HandedOff) => return Ok(()),
+        Ok(Disposition::Unstarted(operation)) => (
+            operation,
+            SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted),
+            None,
+        ),
+        Ok(Disposition::SubmissionFailed {
+            operation,
+            terminal,
+            receipt,
+        }) => (Some(operation), terminal, Some(receipt)),
+        Err(_) => return Err("spawn ended without returning custody to its owner".into()),
+    };
+    if let Some(operation) = operation {
+        if !settle(application, &operation, terminal, receipt, closing).await? {
+            return Ok(());
+        }
+    }
+    if let Some((source, checkout)) = worktree {
+        grapt_worktree::remove(Path::new(&source), Path::new(&checkout))
+            .await
+            .map_err(|error| {
+                format!(
+                    "unused child worktree {} was not removed: {}",
+                    checkout.display(),
+                    error.message()
+                )
+            })?;
+    }
+    Ok(())
+}
+
+/// Keep the operation under custody while the writer refuses settlement. The
+/// final shutdown attempt can fail visibly, leaving restart to reconcile it.
+async fn settle(
     application: &ServerApplication,
     operation: &SubagentOperationId,
+    terminal: SubagentTerminal,
+    mut receipt: Option<oneshot::Sender<Result<(), String>>>,
+    mut closing: watch::Receiver<bool>,
 ) -> Result<bool, String> {
-    let now = application.clock.now().as_millis();
-    let generation = application.runtime_generation;
-    let operation = operation.clone();
-    let cancelled = application
-        .control_gateway()
-        .exclusive_blocking(move |inbox| {
-            let started = SubagentService::start_on(inbox.store_mut(), &operation, generation, now)
-                .map_err(|error| error.to_string())?;
-            if started != CasOutcome::Applied {
-                return Ok(false);
+    let submission_failed = receipt.is_some();
+    let mut reported = false;
+    let mut final_attempt = false;
+    loop {
+        let now = application.clock.now().as_millis();
+        let id = operation.clone();
+        let terminal = terminal.clone();
+        let outcome = application
+            .control_gateway()
+            .exclusive(move |inbox| {
+                let store = inbox.store_mut();
+                if submission_failed {
+                    SubagentService::settle_failed_submission_on(store, &id, &terminal, now)
+                } else {
+                    SubagentService::settle_admitted_on(store, &id, &terminal, now)
+                }
+                .map_err(|error| error.to_string())
+            })
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|result| result);
+        match outcome {
+            Ok(CasOutcome::NotLive) => {
+                let error = format!(
+                    "spawned child {} disappeared before settlement",
+                    operation.as_str()
+                );
+                if let Some(receipt) = receipt.take() {
+                    let _ = receipt.send(Err(error.clone()));
+                }
+                return Err(error);
             }
-            match SubagentService::settle_on(
-                inbox.store_mut(),
-                &operation,
-                &SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted),
-                now,
-            )
-            .map_err(|error| error.to_string())?
-            {
-                CasOutcome::Applied => Ok(true),
-                CasOutcome::AlreadyTerminal | CasOutcome::NotLive => {
-                    Err("the started child could not be settled".to_owned())
+            Ok(outcome @ (CasOutcome::Applied | CasOutcome::AlreadyTerminal)) => {
+                if outcome == CasOutcome::Applied {
+                    application.agent_activity.send_replace(());
+                }
+                if let Some(receipt) = receipt.take() {
+                    let _ = receipt.send(Ok(()));
+                }
+                return Ok(outcome == CasOutcome::Applied);
+            }
+            Err(cause) => {
+                let error = format!(
+                    "could not settle spawned child {}: {cause}",
+                    operation.as_str()
+                );
+                if let Some(receipt) = receipt.take() {
+                    let _ = receipt.send(Err(error.clone()));
+                }
+                if final_attempt {
+                    return Err(error);
+                }
+                if !reported {
+                    crate::diagnostics::report(error);
+                    reported = true;
+                }
+                final_attempt = *closing.borrow();
+                tokio::select! {
+                    _ = closing.changed(), if !final_attempt => {}
+                    _ = tokio::time::sleep(Duration::from_millis(250)) => {}
                 }
             }
-        })
-        .map_err(|error| error.to_string())??;
-    if cancelled {
-        application.agent_activity.send_replace(());
-    }
-    Ok(cancelled)
-}
-
-/// Removal runs Git, so it is handed to the runtime; it refuses anything but
-/// a clean checkout, never forcing.
-fn remove_checkout(source: PathBuf, checkout: PathBuf) {
-    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-        crate::diagnostics::report(format!(
-            "unused child worktree {} was not removed: no runtime is left to run Git",
-            checkout.display()
-        ));
-        return;
-    };
-    runtime.spawn(async move {
-        if let Err(error) = grapt_worktree::remove(&source, &checkout).await {
-            crate::diagnostics::report(format!(
-                "unused child worktree {} was not removed: {}",
-                checkout.display(),
-                error.message()
-            ));
         }
-    });
+    }
 }

@@ -21,6 +21,29 @@ pub(in crate::dogfood) fn trim(
     }
     let mut projected = original.clone();
     let request = &mut projected;
+    let (history_start, protected_from) = if let ProviderRequest::BedrockConverse(bedrock) = request
+    {
+        // Converse binds reasoning to all preceding messages. The projection
+        // adds a system instruction and can also remove preceding exchanges.
+        let mut index = 0;
+        let mut removed_before_history = 0;
+        let mut removed_before_protected = 0;
+        bedrock.messages.retain(|item| {
+            let keep = !matches!(item, CodexInputItem::ProviderReplay(replay) if replay.is_bedrock_thinking());
+            if !keep {
+                removed_before_history += usize::from(index < history_start);
+                removed_before_protected += usize::from(index < protected_from);
+            }
+            index += 1;
+            keep
+        });
+        (
+            history_start - removed_before_history,
+            protected_from - removed_before_protected,
+        )
+    } else {
+        (history_start, protected_from)
+    };
     let rows = input(request);
     let mut users: Vec<_> = (history_start..protected_from)
         .filter(|index| is_user(&rows[*index]))
@@ -69,9 +92,9 @@ fn is_user(item: &CodexInputItem) -> bool {
     )
 }
 /// Whether `items`, one user input up to the next, can be omitted whole.
-/// Reasoning, thinking and Gemini part replays go with the exchange that
-/// produced them: dropping the exchange drops each with the call or text it
-/// is paired to, and a later turn never refers back to them. A provider
+/// Exchange-local reasoning and Gemini part replays go with the call or text
+/// they are paired to. Prefix-bound Converse reasoning was already stripped.
+/// A provider
 /// compaction item stands for all history before it, a system item or effort
 /// update governs what follows, so an exchange holding one is kept.
 fn complete_exchange(items: &[CodexInputItem]) -> bool {
@@ -246,6 +269,66 @@ mod tests {
             let older = replay(&model, artifact)?;
             assert_trim(&request(&model, history(older)?), omitted)?;
         }
+        Ok(())
+    }
+    #[test]
+    fn trimmed_bedrock_wire_omits_reasoning_signed_for_the_old_prefix() -> Result<(), String> {
+        let model = crate::dogfood::production::tests::projection_targets(
+            grapt_provider::ProtocolFamily::BedrockConverse,
+        )?
+        .issue()?
+        .model_ref()
+        .clone();
+        let signature = |signature: &str| {
+            replay(
+                &model,
+                serde_json::json!({
+                    "kind": "bedrock-reasoning-v1",
+                    "binding": vec![0u8; 32],
+                    "item": {"reasoningText": {"text": "consider the request", "signature": signature}}
+                }),
+            )
+        };
+        let later = signature("later-fixture-signature")?;
+        let mut messages = history(signature("older-fixture-signature")?)?;
+        messages.insert(11, later.clone());
+        let mut request =
+            ProviderRequest::BedrockConverse(grapt_provider::BedrockConverseRequest {
+                model,
+                messages,
+                max_tokens: grapt_provider::MaxOutputTokens::new(4096).ok_or("output bound")?,
+                tools: Vec::new(),
+                tool_choice: None,
+            });
+
+        // The estimator serializes the native Converse body. Check the later
+        // block is encodable before trimming and cannot change the wire size after.
+        let encoding = grapt_provider::RequestEncoding::default();
+        let before = encoding.estimate(&request)?;
+        let mut unsigned = request.clone();
+        input_mut(&mut unsigned).retain(|item| item != &later);
+        assert!(before > encoding.estimate(&unsigned)?);
+        let protected_from = input(&request).len() - 1;
+        let bytes = trim(
+            &mut request,
+            1,
+            protected_from,
+            "trimmed",
+            &encoding,
+            before - 32 * 1024,
+        )?
+        .ok_or("the older exchange should fit after dropping it")?;
+
+        assert!(input(&request).iter().any(
+            |item| matches!(item, CodexInputItem::Message(message) if message.content == "newer input")
+        ));
+        assert!(!input(&request).iter().any(
+            |item| matches!(item, CodexInputItem::Message(message) if message.content == "older input")
+        ));
+        input_mut(&mut request).retain(|item| !matches!(item, CodexInputItem::ProviderReplay(_)));
+        assert_eq!(bytes, encoding.estimate(&request)?);
+        input_mut(&mut request).insert(6, later);
+        assert!(encoding.estimate(&request)? > bytes);
         Ok(())
     }
 }
