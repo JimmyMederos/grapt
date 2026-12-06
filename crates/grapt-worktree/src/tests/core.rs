@@ -500,6 +500,17 @@ async fn git_transport_stays_disabled_even_when_the_repository_enables_it() -> T
     assert!(error.contains("transport 'file' not allowed"), "{error}");
     assert!(!source.join(".git/FETCH_HEAD").exists());
 
+    let forwarded = git_output(
+        &source,
+        &[
+            "-c",
+            r#"alias.grapt-test=!printf %s "$GIT_NO_LAZY_FETCH""#,
+            "grapt-test",
+        ],
+        false,
+    )
+    .await?;
+    assert_eq!(forwarded, b"1");
     for (key, value) in [
         ("core.repositoryformatversion", "1"),
         ("extensions.partialClone", "fixture"),
@@ -514,9 +525,10 @@ async fn git_transport_stays_disabled_even_when_the_repository_enables_it() -> T
         return Err("the absent object unexpectedly exists".into());
     };
     assert!(error.contains("could not get object info"), "{error}");
-    assert!(
-        !error.contains("transport"),
-        "Git attempted a lazy fetch: {error}"
-    );
+    // Older Git releases may ignore GIT_NO_LAZY_FETCH. The separate
+    // transport allowlist still refuses a fetch attempt on those releases.
+    if error.contains("transport") {
+        assert!(error.contains("transport 'file' not allowed"), "{error}");
+    }
     Ok(())
 }

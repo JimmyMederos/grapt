@@ -192,7 +192,10 @@ impl ReadDirectoryChangesServer {
                 (false, path.clone())
             } else {
                 // emulate file watching by watching the parent directory
-                (true, path.parent().unwrap().to_path_buf())
+                let parent = path
+                    .parent()
+                    .ok_or_else(|| Error::path_not_found().add_path(path.clone()))?;
+                (true, parent.to_path_buf())
             }
         };
 
@@ -444,7 +447,7 @@ fn emit_event(request: &ReadDirectoryRequest, event: Result<Event>) {
 #[derive(Debug)]
 pub struct ReadDirectoryChangesWatcher {
     tx: Sender<Action>,
-    cmd_rx: Receiver<Result<PathBuf>>,
+    cmd_rx: Mutex<Receiver<Result<PathBuf>>>,
     wakeup_sem: Arc<OwnedHandle>,
 }
 
@@ -471,7 +474,7 @@ impl ReadDirectoryChangesWatcher {
 
         Ok(ReadDirectoryChangesWatcher {
             tx: action_tx,
-            cmd_rx,
+            cmd_rx: Mutex::new(cmd_rx),
             wakeup_sem,
         })
     }
@@ -495,6 +498,8 @@ impl ReadDirectoryChangesWatcher {
 
         let ack_pb = self
             .cmd_rx
+            .get_mut()
+            .map_err(|_| Error::generic("watch command channel is poisoned"))?
             .recv()
             .map_err(|_| Error::generic("Error receiving from command channel"))?
             .map_err(|e| Error::generic(&format!("Error in watcher: {:?}", e)))?;
