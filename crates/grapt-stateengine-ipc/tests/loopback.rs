@@ -739,6 +739,29 @@ async fn a_silent_subscription_times_out_before_its_first_frame() -> TestResult 
     Ok(())
 }
 
+#[tokio::test]
+async fn a_delayed_subscription_consumer_drains_the_buffered_frame() -> TestResult {
+    let fixture = Fixture::new("subscribe-buffered")?;
+    let (connection, mut host) = negotiated(&fixture, &LIVE).await?;
+    let (request, stream) = tokio::join!(
+        receive(&mut host),
+        connection.subscribe(subscribed_request())
+    );
+    let heartbeat = json!({"kind": "heartbeat", "head_cursor": "evcur_v1_b"});
+    send(
+        &mut host,
+        &output(&request?, "se.event-stream/v1", heartbeat),
+    )
+    .await?;
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(61)).await;
+    assert!(matches!(
+        stream?.next().await?,
+        StreamFrame::Heartbeat { .. }
+    ));
+    Ok(())
+}
+
 fn project() -> ProjectId {
     ProjectId("prj_fixture".into())
 }
