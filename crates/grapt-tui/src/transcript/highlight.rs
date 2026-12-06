@@ -12,8 +12,6 @@ use std::{
 };
 use syntect::{easy::HighlightLines, highlighting::ThemeSet, parsing::SyntaxSet};
 
-mod grammars;
-
 const MAX_PENDING: usize = 3;
 const MAX_CACHED: usize = 16;
 
@@ -94,7 +92,7 @@ impl Highlighter {
                 // Release grammar state
                 // between bounded ready batches, keeping owned colored rows.
                 while let Ok(first) = input.recv() {
-                    let Ok(mut syntaxes) = grammars::Grammars::new() else {
+                    let Ok(syntaxes) = grammars() else {
                         return;
                     };
                     let mut selected = None;
@@ -112,10 +110,7 @@ impl Highlighter {
                         let Some((_, themes)) = &selected else {
                             return;
                         };
-                        let Ok(grammar) = syntaxes.get(&key.language) else {
-                            return;
-                        };
-                        let rows = render(&key, grammar, themes);
+                        let rows = render(&key, &syntaxes, themes);
                         if output.send((key, rows)).is_err() {
                             return;
                         }
@@ -215,6 +210,16 @@ pub fn plain(source: &str, palette: Palette) -> Vec<Line<'static>> {
             )
         })
         .collect()
+}
+
+/// Every bundled grammar as one set. Each grammar's contexts stay compressed
+/// until a fence in that language is highlighted.
+fn grammars() -> Result<SyntaxSet, String> {
+    syntect::dumps::from_uncompressed_data(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/grammars.bin"
+    )))
+    .map_err(|e| e.to_string())
 }
 
 fn theme(light: bool) -> Result<ThemeSet, String> {

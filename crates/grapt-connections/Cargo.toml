@@ -9,6 +9,7 @@ description = "A profile's provider connections: sign-in, replacement and their 
 loopback-testkit = ["grapt-login/loopback-testkit"]
 
 [dependencies]
+flate2 = { workspace = true }
 grapt-connections-catalog = { path = "../grapt-connections-catalog" }
 grapt-config = { path = "../grapt-config" }
 grapt-login = { path = "../grapt-login" }
@@ -22,6 +23,9 @@ zeroize = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+
+[build-dependencies]
+flate2 = { workspace = true }
 
 [dev-dependencies]
 # Tests never touch the production credential keystore entry or pointer.

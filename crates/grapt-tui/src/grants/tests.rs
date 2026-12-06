@@ -1,7 +1,7 @@
 //! Operator revocation preserves the selected exact resource across wrapped rows.
 use grapt_client::contract::Operation;
-use grapt_client::transport::{FramePoll, Transport, TransportError, WireRequest, WireResponse};
-use grapt_client::{Bounds, Client, Connection, ContractDouble};
+use grapt_client::transport::{Transport, TransportError, WireRequest, WireResponse};
+use grapt_client::{Bounds, Client, ContractDouble};
 use serde_json::{json, Value};
 
 #[derive(Debug)]
@@ -47,17 +47,7 @@ impl Transport for Peer {
     }
 }
 
-impl Connection for Peer {
-    fn subscribed(&self) -> bool {
-        self.inner.subscribed()
-    }
-    fn resubscribe(&mut self) {
-        self.inner.resubscribe();
-    }
-    fn poll_frame(&mut self) -> Result<FramePoll, TransportError> {
-        self.inner.poll_frame()
-    }
-}
+crate::test_support::delegate_connection!(Peer);
 
 #[test]
 fn native_permissions_keys_revoke_the_exact_resource_and_refuse_a_stale_session(

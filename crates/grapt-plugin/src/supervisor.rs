@@ -751,7 +751,6 @@ mod tests {
     use super::RefusingPluginHost;
     use super::*;
     use crate::{resolve_declarations, ConfigDocument, PluginOrigin, DEFAULT_BRIDGE_LIMITS};
-    use sha2::{Digest, Sha256};
     use std::error::Error;
 
     /// Removes the fixture root when the test scope ends, so a failed or
@@ -827,8 +826,8 @@ mod tests {
     }
 
     fn file_sha256(path: &Path) -> Result<String, Box<dyn Error>> {
-        let digest = Sha256::digest(std::fs::read(path)?);
-        Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+        let file = std::fs::File::open(path)?;
+        Ok(crate::source::sha256_streamed(file, std::io::sink())?)
     }
 
     /// The R3 witness: a member whose control carries a recorded violation

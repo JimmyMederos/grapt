@@ -19,7 +19,7 @@ use std::sync::{Mutex, OnceLock};
 
 use super::validation::required_environment;
 use super::*;
-use crate::source::sha256;
+use crate::source::sha256_streamed;
 
 pub(super) struct VerifiedRuntime {
     // Declared first: fields drop in declaration order, so the Windows
@@ -48,12 +48,12 @@ impl core::fmt::Debug for VerifiedRuntime {
 impl VerifiedRuntime {
     pub(super) fn admit(runtime: &BridgeRuntime) -> Result<Self, PluginError> {
         validate_pin(&runtime.expected)?;
-        let executable_bytes = read_verified(
+        read_verified(
             &runtime.executable,
             &runtime.expected.executable_sha256,
             "runtime executable",
         )?;
-        let bridge_bytes = read_verified(
+        read_verified(
             &runtime.bridge,
             &runtime.expected.bridge_sha256,
             "bridge asset",
@@ -63,12 +63,7 @@ impl VerifiedRuntime {
             .join(&runtime.expected.executable_sha256[..16])
             .join(&runtime.expected.bridge_sha256[..16]);
         register_admission(&directory)?;
-        let admitted = admit_into(
-            &directory,
-            &runtime.expected,
-            &executable_bytes,
-            &bridge_bytes,
-        );
+        let admitted = admit_into(&directory, runtime);
         match admitted {
             Ok(value) => Ok(value),
             Err(error) => {
@@ -107,23 +102,19 @@ impl VerifiedRuntime {
     }
 }
 
-fn admit_into(
-    directory: &Path,
-    pin: &RuntimePin,
-    executable_bytes: &[u8],
-    bridge_bytes: &[u8],
-) -> Result<VerifiedRuntime, PluginError> {
+fn admit_into(directory: &Path, runtime: &BridgeRuntime) -> Result<VerifiedRuntime, PluginError> {
+    let pin = &runtime.expected;
     create_private_directory(directory)?;
     let executable_name = if cfg!(windows) { "node.exe" } else { "node" };
     let executable = install_copy(
         &directory.join(executable_name),
-        executable_bytes,
+        &runtime.executable,
         &pin.executable_sha256,
         true,
     )?;
     let bridge = install_copy(
         &directory.join("bridge.mjs"),
-        bridge_bytes,
+        &runtime.bridge,
         &pin.bridge_sha256,
         false,
     )?;
@@ -254,15 +245,19 @@ pub(super) fn validate_pin(pin: &RuntimePin) -> Result<(), PluginError> {
     Ok(())
 }
 
-fn read_verified(path: &Path, expected: &str, label: &str) -> Result<Vec<u8>, PluginError> {
-    let bytes = std::fs::read(path)
+/// Stream `path` through a fixed-size buffer and prove it holds the pinned
+/// bytes. The runtime executable is ~100 MiB and several supervisors admit at
+/// once, so a whole-file read here would multiply into hundreds of MiB.
+fn read_verified(path: &Path, expected: &str, label: &str) -> Result<(), PluginError> {
+    let digest = std::fs::File::open(path)
+        .and_then(|file| sha256_streamed(file, std::io::sink()))
         .map_err(|error| PluginError::Runtime(format!("{label} could not be read: {error}")))?;
-    if sha256(&bytes) != expected {
+    if digest != expected {
         return Err(PluginError::Runtime(format!(
             "{label} digest does not match the packaged pin"
         )));
     }
-    Ok(bytes)
+    Ok(())
 }
 
 fn create_private_directory(directory: &Path) -> Result<(), PluginError> {
@@ -282,32 +277,45 @@ fn create_private_directory(directory: &Path) -> Result<(), PluginError> {
     Ok(())
 }
 
+/// Copy `source` into `path` and return the canonical copy. The digest is
+/// taken over the very bytes written, so a source swapped after admission
+/// verified it is refused before the copy is published.
 fn install_copy(
     path: &Path,
-    bytes: &[u8],
+    source: &Path,
     expected: &str,
     executable: bool,
 ) -> Result<PathBuf, PluginError> {
     if path.exists() {
-        match std::fs::read(path) {
-            Ok(existing) if sha256(&existing) == expected => {
+        match read_verified(path, expected, "private runtime copy") {
+            Ok(()) => {
                 return std::fs::canonicalize(path)
                     .map_err(|error| PluginError::Runtime(error.to_string()));
             }
-            _ => remove_private_file(path)?,
+            Err(_) => remove_private_file(path)?,
         }
     }
     let temporary = path.with_extension(format!("partial-{}", std::process::id()));
     let _ = remove_private_file(&temporary);
     {
-        let mut file = std::fs::OpenOptions::new()
+        let input = std::fs::File::open(source).map_err(|error| {
+            PluginError::Runtime(format!("runtime source could not be read: {error}"))
+        })?;
+        let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temporary)
             .map_err(|error| PluginError::Runtime(error.to_string()))?;
-        file.write_all(bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|error| PluginError::Runtime(error.to_string()))?;
+        let copied = sha256_streamed(input, &file)
+            .and_then(|digest| file.sync_all().map(|()| digest))
+            .map_err(|error| PluginError::Runtime(error.to_string()));
+        if !matches!(&copied, Ok(digest) if digest == expected) {
+            drop(file);
+            let _ = remove_private_file(&temporary);
+            return Err(copied.err().unwrap_or_else(|| {
+                PluginError::Runtime("runtime source changed after admission verified it".into())
+            }));
+        }
     }
     #[cfg(unix)]
     {
@@ -342,18 +350,16 @@ fn remove_private_file(path: &Path) -> Result<(), PluginError> {
 
 #[cfg(windows)]
 fn hold(path: &Path, expected: &str, label: &str) -> Result<std::fs::File, PluginError> {
-    use std::io::Read as _;
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_SHARE_READ: u32 = 0x1;
-    let mut file = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
         .open(path)
         .map_err(|error| PluginError::Runtime(format!("{label} could not be held: {error}")))?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
+    let digest = sha256_streamed(&file, std::io::sink())
         .map_err(|error| PluginError::Runtime(error.to_string()))?;
-    if sha256(&bytes) != expected {
+    if digest != expected {
         return Err(PluginError::Runtime(format!(
             "{label} changed while it was being held"
         )));
