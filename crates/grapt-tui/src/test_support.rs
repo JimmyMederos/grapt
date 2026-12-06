@@ -294,14 +294,18 @@ impl Drop for Peer {
     }
 }
 
-pub(crate) fn until(mut ready: impl FnMut() -> bool) {
-    for _ in 0..2000 {
+pub(crate) fn until(ready: impl FnMut() -> bool) {
+    assert!(settled(ready), "restart fixture did not settle");
+}
+/// Whether `ready` holds within about five seconds.
+pub(crate) fn settled(mut ready: impl FnMut() -> bool) -> bool {
+    for _ in 0..5_000 {
         if ready() {
-            return;
+            return true;
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-    panic!("restart fixture did not settle");
+    false
 }
 /// Drains the handoff until the bridge has seen its stream close: the
 /// connection state changes in delivery order, never behind the queue.
@@ -416,17 +420,7 @@ impl Drop for Flood {
 }
 impl Profile {
     pub(crate) fn publish_flood(&self, server: &Flood, foreign: bool) -> Result {
-        fs::write(self.0.join("basic.credential"), "fixture:flood\n")?;
-        fs::write(
-            self.0.join("serve-ready.json"),
-            serde_json::to_vec(&serde_json::json!({
-                "schema":"secode.product.ready.v2", "operation":"serve", "pid":12345,
-                "build":"r-restart", "environment":"fixture",
-                "service_instance":if foreign { "foreign" } else { "flood" },
-                "observed_endpoint":format!("http://{}", server.address)
-            }))?,
-        )?;
-        Ok(())
+        self.publish_at(server.address, "flood", foreign)
     }
 }
 pub(crate) fn gapped(bridge: &mut Bridge) {

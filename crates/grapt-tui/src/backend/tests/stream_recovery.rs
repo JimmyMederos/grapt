@@ -126,6 +126,19 @@ fn answer(service: &Arc<Mutex<Service>>, seen: &Seen, health: &str) -> Reply {
     }
 }
 
+fn with<T>(service: &Mutex<Service>, change: impl FnOnce(&mut Service) -> T) -> Result<T> {
+    Ok(change(&mut *service.lock().map_err(|_| "service lock")?))
+}
+
+/// Serve `service` from a hyper peer on loopback.
+fn host(service: Service) -> Result<(Arc<Mutex<Service>>, HyperPeer)> {
+    let health = ProductHealth::new(12345, "r-restart", "fixture", SECRET)?.encoded()?;
+    let service = Arc::new(Mutex::new(service));
+    let served = Arc::clone(&service);
+    let peer = HyperPeer::start(move |seen| answer(&served, seen, &health))?;
+    Ok((service, peer))
+}
+
 /// A double holding two sessions, the second with one turn run.
 fn seeded() -> Result<(ContractDouble, SessionWireId, SessionWireId)> {
     let mut client = Client::new(ContractDouble::new(), Bounds::PRODUCTION);
@@ -153,10 +166,7 @@ struct Wire {
 impl Wire {
     /// Launch the protocol loop on `session` against `service`.
     fn start(service: Service, session: &SessionWireId) -> Result<Self> {
-        let health = ProductHealth::new(12345, "r-restart", "fixture", SECRET)?.encoded()?;
-        let service = Arc::new(Mutex::new(service));
-        let served = Arc::clone(&service);
-        let peer = HyperPeer::start(move |seen| answer(&served, seen, &health))?;
+        let (service, peer) = host(service)?;
         let profile = Profile::new()?;
         profile.publish_at(peer.address, SECRET, false)?;
         let mut config = profile.config()?;
@@ -206,40 +216,23 @@ impl Wire {
         Ok(())
     }
 
-    /// The first view `accept` takes within ten seconds, or the last seen.
+    /// The first view `accept` takes within ten seconds.
     fn until(&self, mut accept: impl FnMut(&Update) -> bool) -> Result<Update> {
         let began = tokio::time::Instant::now();
-        let mut last = None;
         while began.elapsed() < Duration::from_secs(10) {
             match self.backend.take_update() {
-                Some(update) => {
-                    let update = update.map_err(|failure| failure.message)?;
-                    if accept(&update) {
-                        return Ok(update);
-                    }
-                    last = Some((
-                        update.startup,
-                        update.status,
-                        update.activity.observed_running,
-                    ));
-                }
+                Some(update) => match update.map_err(|failure| failure.message)? {
+                    update if accept(&update) => return Ok(update),
+                    _ => {}
+                },
                 None => std::thread::sleep(Duration::from_millis(2)),
             }
         }
-        Err(
-            format!("the view never settled; last (startup, status, observed running): {last:?}")
-                .into(),
-        )
-    }
-
-    fn subscriptions(&self) -> Result<usize> {
-        self.with(|service| service.subscriptions)
+        Err("the view never settled".into())
     }
 
     fn with<T>(&self, change: impl FnOnce(&mut Service) -> T) -> Result<T> {
-        Ok(change(
-            &mut *self.service.lock().map_err(|_| "service lock")?,
-        ))
+        with(&self.service, change)
     }
 
     /// Wait up to ten seconds for the service to reach `state`.
@@ -264,7 +257,7 @@ fn a_launch_whose_first_subscriptions_are_refused_attaches_once_one_opens() -> R
     let wire = Wire::start(service, &first)?;
     let update = wire.until(|update| update.prompt_ready && update.connection.connected)?;
     assert_eq!(update.selected.as_ref(), Some(&first));
-    assert_eq!(wire.subscriptions()?, 3);
+    assert_eq!(wire.with(|service| service.subscriptions)?, 3);
     Ok(())
 }
 
@@ -311,26 +304,18 @@ fn a_rewind_reload_waits_for_its_fresh_stream_to_prove_itself() -> Result {
     let mut service = Service::new(double);
     // The rewind's fresh stream opens at once but proves itself late.
     service.slow_connect = Some((2, Duration::from_secs(1)));
-    let service = Arc::new(Mutex::new(service));
-    let health = ProductHealth::new(12345, "r-restart", "fixture", SECRET)?.encoded()?;
-    let served = Arc::clone(&service);
-    let peer = HyperPeer::start(move |seen| answer(&served, seen, &health))?;
+    let (service, peer) = host(service)?;
     let connection = HttpConnection::attach(
         peer.address,
         BasicCredential::new("fixture", SECRET)?,
         Bounds::PRODUCTION,
     );
     let mut client = Client::new(connection, Bounds::PRODUCTION);
-    let logged = |entry: &'static str| -> Result<bool> {
-        Ok(service
-            .lock()
-            .map_err(|_| "service lock")?
-            .log
-            .contains(&entry))
-    };
     client.select(&second)?;
     let began = tokio::time::Instant::now();
-    while !logged("snapshot")? && began.elapsed() < Duration::from_secs(10) {
+    while !with(&service, |held| held.log.contains(&"snapshot"))?
+        && began.elapsed() < Duration::from_secs(10)
+    {
         client.pump()?;
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -342,25 +327,16 @@ fn a_rewind_reload_waits_for_its_fresh_stream_to_prove_itself() -> Result {
     };
     let answer = client.peer_mut().call(&cut.request);
     client.accept(cut, answer)?;
-    service
-        .lock()
-        .map_err(|_| "service lock")?
-        .log
-        .push("rewound");
+    with(&service, |held| held.log.push("rewound"))?;
     let began = tokio::time::Instant::now();
-    let reloaded = |log: &[&str]| {
-        log.iter()
-            .rev()
-            .take_while(|e| **e != "rewound")
-            .any(|e| *e == "snapshot")
-    };
     loop {
-        let log = service.lock().map_err(|_| "service lock")?.log.clone();
-        if reloaded(&log) {
-            let after = log
-                .iter()
-                .rposition(|e| *e == "rewound")
-                .map_or(&log[..], |at| &log[at..]);
+        let log = with(&service, |held| held.log.clone())?;
+        let after = log
+            .iter()
+            .rposition(|e| *e == "rewound")
+            .map_or(&log[..], |at| &log[at..]);
+        // Settled once a reload followed the rewind.
+        if after.contains(&"snapshot") {
             assert_eq!(
                 after,
                 ["rewound", "connected", "snapshot"],

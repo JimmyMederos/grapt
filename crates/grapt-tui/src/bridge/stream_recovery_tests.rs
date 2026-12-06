@@ -3,7 +3,7 @@
 //! backend has not taken yet when it asks for a replacement.
 use super::*;
 use crate::test_support::hyper_peer::{Feed, HyperPeer, Reply};
-use crate::test_support::{opened, Profile, Result};
+use crate::test_support::{opened, settled, Profile, Result};
 use grapt_api::{ProductHealth, PRODUCT_HEALTH_PATH};
 use std::sync::atomic::AtomicUsize;
 use std::sync::Mutex;
@@ -13,25 +13,14 @@ const SECRET: &str = "not-a-real-secret";
 const CONNECTED: &str =
     "id: fixture-1\nevent: message\ndata: {\"id\":\"evt_connected\",\"type\":\"server.connected\",\"data\":{}}\n\n";
 
-/// One subscription larger than any frame bound: the transport reports a gap.
-fn overflow() -> Reply {
-    Reply::Body(
-        200,
-        format!("data: {}\n\n", "x".repeat(300 * 1024)).into_bytes(),
-    )
-}
-
-/// A service whose subscriptions overflow while `overflowing` says so, and
-/// open with a positioned connect after and stay open. `hold` parks the subscription with
-/// that ordinal until the test releases it.
-fn service(
-    overflowing: usize,
-    hold: Option<(usize, mpsc::Receiver<()>)>,
-) -> Result<(HyperPeer, Arc<AtomicUsize>, Profile)> {
+/// A service whose first two subscriptions are each larger than any frame
+/// bound, so the transport reports a gap, and whose later ones open with a
+/// positioned connect and stay open. The second is parked until `release`.
+fn service(release: mpsc::Receiver<()>) -> Result<(HyperPeer, Arc<AtomicUsize>, Profile)> {
     let health = ProductHealth::new(12345, "r-restart", "fixture", SECRET)?.encoded()?;
     let subscriptions = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&subscriptions);
-    let hold = Mutex::new(hold);
+    let hold = Mutex::new(Some(release));
     let open = Mutex::new(Vec::new());
     let peer = HyperPeer::start(move |seen| {
         if seen.path == PRODUCT_HEALTH_PATH {
@@ -41,15 +30,17 @@ fn service(
             return Reply::Body(200, b"[]".to_vec());
         }
         let ordinal = counted.fetch_add(1, Ordering::AcqRel) + 1;
-        if let Ok(mut held) = hold.lock() {
-            if held.as_ref().is_some_and(|(at, _)| *at == ordinal) {
-                if let Some((_, release)) = held.take() {
-                    let _ = release.recv_timeout(Duration::from_secs(5));
-                }
-            }
+        if let Some(release) = hold
+            .lock()
+            .ok()
+            .filter(|_| ordinal == 2)
+            .and_then(|mut held| held.take())
+        {
+            let _ = release.recv_timeout(Duration::from_secs(5));
         }
-        if ordinal <= overflowing {
-            overflow()
+        if ordinal <= 2 {
+            let body = format!("data: {}\n\n", "x".repeat(300 * 1024));
+            Reply::Body(200, body.into_bytes())
         } else {
             let (feed, reply) = Feed::open(CONNECTED.as_bytes());
             if let Ok(mut open) = open.lock() {
@@ -63,20 +54,10 @@ fn service(
     Ok((peer, subscriptions, profile))
 }
 
-fn settle(mut ready: impl FnMut() -> bool) -> bool {
-    for _ in 0..5_000 {
-        if ready() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    false
-}
-
 /// Drive the replacement until it installs, or report what it did instead.
 fn installed(bridge: &mut Bridge) -> Result {
     let mut result = bridge.poll_reconnect();
-    let done = settle(|| {
+    let done = settled(|| {
         if matches!(result, Ok(None)) {
             result = bridge.poll_reconnect();
         }
@@ -103,14 +84,14 @@ fn no_loss(bridge: &mut Bridge) -> Result {
 #[test]
 fn a_refused_replacement_that_overflows_too_still_recovers_without_a_stale_loss() -> Result {
     let (release, parked) = mpsc::channel();
-    let (_peer, subscriptions, profile) = service(2, Some((2, parked)))?;
+    let (_peer, subscriptions, profile) = service(parked)?;
     let mut bridge = opened(&profile)?;
     assert!(
-        settle(|| bridge.frames_waiting()),
+        settled(|| bridge.frames_waiting()),
         "the first stream never overflowed"
     );
     assert_eq!(bridge.begin_reconnect()?, None);
-    assert!(settle(|| subscriptions.load(Ordering::Acquire) == 2));
+    assert!(settled(|| subscriptions.load(Ordering::Acquire) == 2));
     // The selection moves while the replacement is mid-handshake, so its
     // barrier is refused; it then overflows too.
     bridge.retire_stream();
