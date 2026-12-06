@@ -220,10 +220,16 @@ pub(in crate::dogfood::tools) fn helper_main(args: &[OsString]) -> Option<i32> {
     }))
 }
 
+/// `SECURITY_IDENTIFICATION`: whoever serves the owner pipe may identify this
+/// helper but never impersonate it.
+const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
+
 fn open(pipe: &OsStr) -> Result<std::fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .read(true)
         .write(true)
+        .security_qos_flags(SECURITY_IDENTIFICATION)
         .open(pipe)
         .map_err(|_| "sandbox helper could not reach its owner".into())
 }
