@@ -99,30 +99,7 @@ fn adaptive_warm_summary(truncate: bool) -> Result<(), Box<dyn std::error::Error
     let calls = 3 + usize::from(truncate);
     assert_eq!(provider.calls.load(Ordering::SeqCst), calls);
     let bodies = locked(&provider.bodies).clone();
-    let coding: serde_json::Value = serde_json::from_str(&bodies[0])?;
-    let summary: serde_json::Value = serde_json::from_str(&bodies[1])?;
-    assert_eq!(coding["thinking"]["type"], "adaptive");
-    assert_eq!(summary["thinking"], coding["thinking"]);
-    assert_eq!(summary["system"], coding["system"]);
-    assert_eq!(summary["tools"], coding["tools"]);
-    assert!(summary["messages"]
-        .as_array()
-        .ok_or("summary messages")?
-        .starts_with(coding["messages"].as_array().ok_or("coding messages")?));
-    assert!(
-        bodies[1].contains(SUMMARY_REQUEST),
-        "no warm summary was sent"
-    );
-    let plan = if truncate {
-        let cold: serde_json::Value = serde_json::from_str(&bodies[2])?;
-        assert!(bodies[2].contains(SUMMARY_REQUEST));
-        assert!(cold.get("thinking").is_none());
-        assert!(cold.get("tools").is_none());
-        assert!(!bodies[3].contains("partial warm summary"));
-        "cold:warm-over-budget"
-    } else {
-        "warm"
-    };
+    let plan = assert_summary_projection(&bodies, truncate)?;
     assert_eq!(summary_plans(&root)[0].0, serde_json::json!(plan));
     child.stop_after_witness(&root);
     drop(child);
@@ -149,6 +126,37 @@ fn adaptive_warm_summary(truncate: bool) -> Result<(), Box<dyn std::error::Error
     restarted.stop_after_witness(&root);
     drop(restarted);
     Ok(())
+}
+
+fn assert_summary_projection(
+    bodies: &[String],
+    truncate: bool,
+) -> Result<&'static str, Box<dyn std::error::Error>> {
+    let coding: serde_json::Value = serde_json::from_str(&bodies[0])?;
+    let summary: serde_json::Value = serde_json::from_str(&bodies[1])?;
+    assert_eq!(coding["thinking"]["type"], "adaptive");
+    assert_eq!(summary["thinking"], coding["thinking"]);
+    assert_eq!(summary["system"], coding["system"]);
+    assert_eq!(summary["tools"], coding["tools"]);
+    assert!(summary["messages"]
+        .as_array()
+        .ok_or("summary messages")?
+        .starts_with(coding["messages"].as_array().ok_or("coding messages")?));
+    assert!(
+        bodies[1].contains(SUMMARY_REQUEST),
+        "no warm summary was sent"
+    );
+    let plan = if truncate {
+        let cold: serde_json::Value = serde_json::from_str(&bodies[2])?;
+        assert!(bodies[2].contains(SUMMARY_REQUEST));
+        assert!(cold.get("thinking").is_none());
+        assert!(cold.get("tools").is_none());
+        assert!(!bodies[3].contains("partial warm summary"));
+        "cold:warm-over-budget"
+    } else {
+        "warm"
+    };
+    Ok(plan)
 }
 
 #[test]
