@@ -301,14 +301,29 @@ enum Frame {
 }
 
 impl Frame {
+    /// The step into this open container: its current key, or the element
+    /// being decoded. After `[` or `,` the next element is already being
+    /// decoded, so a failure there belongs to it.
     fn segment(&self) -> Option<Segment> {
         match self {
             Frame::Object { key: Some(key), .. } => Some(Segment::Named(key.clone())),
+            Frame::Object { key: None, .. } => None,
             Frame::Array {
                 elements,
                 open: true,
             } => elements.checked_sub(1).map(Segment::Seq),
-            Frame::Object { .. } | Frame::Array { .. } => None,
+            Frame::Array {
+                elements,
+                open: false,
+            } => Some(Segment::Seq(*elements)),
+        }
+    }
+
+    /// The last member of a container that has closed, if it had any.
+    fn last_member(&self) -> Option<Segment> {
+        match self {
+            Frame::Object { key, .. } => key.clone().map(Segment::Named),
+            Frame::Array { elements, .. } => elements.checked_sub(1).map(Segment::Seq),
         }
     }
 
@@ -338,9 +353,10 @@ impl Frame {
 /// structural path to that byte is the target path, with one ambiguity: an
 /// error raised after a container's closing bracket was consumed. serde reports
 /// a container's own failures (a missing field, a wrong length, no matching
-/// variant) there, and those belong to the container. Any other error there was
-/// raised by the container's LAST member after its value was read — a
-/// validating newtype, say — and belongs to that member.
+/// variant, a value serde buffered whole) in serde's own words there, and those
+/// belong to the container. Any other error there was raised by the container's
+/// LAST member after its value was read — a validating newtype, say — and
+/// belongs to that member.
 fn target_path(input: &[u8], error: &serde_json::Error) -> Vec<Segment> {
     let Some(mut offset) = byte_offset(input, error.line(), error.column()) else {
         return Vec::new();
@@ -352,6 +368,18 @@ fn target_path(input: &[u8], error: &serde_json::Error) -> Vec<Segment> {
     }
     let (mut stack, closed) = scan(input, offset);
     let message = error.to_string();
+    // A comma that ends a container early, a value after a sequence's last
+    // element, or input ending between members is the container's own
+    // failure: no next member was entered.
+    let container_failure = [
+        "trailing comma",
+        "trailing characters",
+        "EOF while parsing a list",
+        "EOF while parsing an object",
+    ]
+    .iter()
+    .any(|prefix| message.starts_with(prefix))
+        && stack.last().and_then(Frame::segment).is_some();
     // A variant name that selects no variant was never entered, so it is not
     // a step of the path; an unknown FIELD name is, because it is the member
     // the target refused.
@@ -365,20 +393,48 @@ fn target_path(input: &[u8], error: &serde_json::Error) -> Vec<Segment> {
         });
     }
     let mut path: Vec<Segment> = stack.iter().filter_map(Frame::segment).collect();
-    if let Some(closed) = closed {
-        let container_level = [
-            "missing field `",
-            "invalid length ",
-            "unknown variant `",
-            "data did not match any variant",
-        ]
-        .iter()
-        .any(|prefix| message.starts_with(prefix));
-        if !container_level {
-            path.extend(closed.segment());
-        }
+    if container_failure {
+        path.pop();
     }
+    path.extend(closed.and_then(|closed| closed.attributed(&message)));
     path
+}
+
+/// The container whose closing bracket was the last token before the failure.
+#[derive(Debug)]
+struct Closed {
+    frame: Frame,
+    /// Its last member was itself a container.
+    nested_last: bool,
+}
+
+impl Closed {
+    /// The extra step, if any, a failure reported just after this close takes.
+    ///
+    /// A leaf reports serde's own errors at its own token, so after a close
+    /// they come from the container or from a value serde buffered whole (an
+    /// internally tagged or untagged enum). A missing field or wrong length is
+    /// the container's own. A buffered value that was this container's last
+    /// member is reported after this close and belongs to that member; one
+    /// that was not is itself the container that just closed. Any other text
+    /// came from the last member's own validation after its value was read.
+    fn attributed(self, message: &str) -> Option<Segment> {
+        let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| message.starts_with(prefix));
+        if starts(&["missing field `", "invalid length "]) {
+            return None;
+        }
+        let buffered = starts(&[
+            "invalid type: ",
+            "invalid value: ",
+            "unknown variant `",
+            "unknown field `",
+            "duplicate field `",
+        ]);
+        if buffered && !self.nested_last {
+            return None;
+        }
+        self.frame.last_member()
+    }
 }
 
 /// serde_json's one-based line and zero-based-per-line byte column, as an
@@ -404,16 +460,18 @@ fn byte_offset(input: &[u8], line: usize, column: usize) -> Option<usize> {
 /// The containers open at `offset`, and the container whose closing bracket
 /// was the last token before it, if any. Scanning stops early at the first
 /// token that cannot continue the document, which is where a syntax error is.
-fn scan(input: &[u8], offset: usize) -> (Vec<Frame>, Option<Frame>) {
+fn scan(input: &[u8], offset: usize) -> (Vec<Frame>, Option<Closed>) {
     let input = input.get(..offset).unwrap_or(input);
     let mut stack: Vec<Frame> = Vec::new();
-    let mut closed: Option<Frame> = None;
+    let mut closed: Option<Closed> = None;
+    let mut previous_close = false;
     let mut index = 0;
     while let Some(&byte) = input.get(index) {
         if matches!(byte, b' ' | b'\t' | b'\n' | b'\r') {
             index += 1;
             continue;
         }
+        let after_close = std::mem::replace(&mut previous_close, matches!(byte, b'}' | b']'));
         let expecting_key = matches!(stack.last(), Some(Frame::Object { key: None, .. }));
         let expecting_colon = matches!(
             stack.last(),
@@ -457,12 +515,16 @@ fn scan(input: &[u8], offset: usize) -> (Vec<Frame>, Option<Frame>) {
                 });
                 index += 1;
             }
-            b'}' if matches!(stack.last(), Some(Frame::Object { .. })) && !expecting_colon => {
-                closed = stack.pop();
-                index += 1;
-            }
-            b']' if matches!(stack.last(), Some(Frame::Array { .. })) => {
-                closed = stack.pop();
+            b'}' | b']'
+                if matches!(
+                    (byte, stack.last()),
+                    (b'}', Some(Frame::Object { .. })) | (b']', Some(Frame::Array { .. }))
+                ) && !expecting_colon =>
+            {
+                closed = stack.pop().map(|frame| Closed {
+                    frame,
+                    nested_last: after_close,
+                });
                 index += 1;
             }
             b'-' | b'0'..=b'9' | b't' | b'f' | b'n' if !expecting_key && !expecting_colon => {

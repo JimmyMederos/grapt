@@ -165,3 +165,71 @@ fn keys_with_escapes_and_brackets_inside_strings_do_not_confuse_the_scan() {
     compare::<BTreeMap<String, Vec<bool>>>(r#"{"a\"]}": [true], "kéy[0]": [true, 3]}"#);
     compare::<Vec<BTreeMap<String, u8>>>(r#"[{"}{": 1}, {"x": 1, "y": "z"}]"#);
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Event {
+    Started { at: u8 },
+    Stopped(Stop),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stop {
+    code: u8,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Loose {
+    Number(u8),
+    Pair(u8, u8),
+}
+
+#[test]
+fn malformed_array_elements_report_the_element_being_decoded() {
+    for input in ["[1, x]", "[x]", "[1, {}]", "[1, [2]]", "[1,]", "[1, 2"] {
+        compare::<Vec<u8>>(input);
+    }
+    compare::<Vec<Vec<u8>>>("[[1], [2, {}]]");
+    compare::<BTreeMap<String, Vec<u8>>>(r#"{"a": [1, nul]}"#);
+}
+
+#[test]
+fn values_serde_buffers_whole_are_attributed_to_the_value() {
+    for input in [
+        r#"[{"kind": "started", "at": 1}, {"kind": "started", "at": "x"}]"#,
+        r#"[{"kind": "started", "at": 1}, {"kind": "bogus"}]"#,
+        r#"[{"kind": "stopped", "code": 1, "extra": 2}]"#,
+        r#"[{"at": 1}]"#,
+    ] {
+        compare::<Vec<Event>>(input);
+    }
+    compare::<BTreeMap<String, Event>>(r#"{"a": {"kind": "started", "at": 300}}"#);
+    compare::<Vec<Loose>>(r#"[1, [1, 2], "x"]"#);
+}
+
+/// Shapes where the failure position cannot tell a buffered value from its
+/// container. Pinned so the residue is explicit: the decoder names the
+/// enclosing container (one step shorter or longer than a tracked path),
+/// never a step outside the document's real structure.
+#[test]
+fn the_known_residue_is_pinned_to_the_enclosing_container() {
+    let cases: &[(&str, &str, &str)] = &[
+        // A buffered variant missing a field, as an array's last element: a
+        // container whose last present member is nested and which misses a
+        // field reports at the same position, and is far more common.
+        (r#"[{"kind": "started"}]"#, "$.at", "$[0].at"),
+    ];
+    for (input, decoded, tracked) in cases {
+        assert_eq!(
+            oracle::<Vec<Event>>(input).as_deref(),
+            Some(*tracked),
+            "{input}"
+        );
+        let error = decode_json::<Vec<Event>>(input.as_bytes(), limits())
+            .err()
+            .unwrap_or_else(|| panic!("decoder accepted {input}"));
+        assert_eq!(error.path(), *decoded, "{input}");
+    }
+}
