@@ -176,6 +176,7 @@ fn exact_write_consent_retries_inside_containment_and_revokes_each_scope(
         for path in [&install, &home, &config, &workspace, &temporary] {
             fs::create_dir(path)?;
         }
+        let git_config = reserve_git_config_probe(&workspace, reply == "session")?;
         let target = base.join("approved[*]-file");
         let sibling = base.join("approved[probe]-file");
         fs::write(&target, "original")?;
@@ -251,9 +252,30 @@ fn exact_write_consent_retries_inside_containment_and_revokes_each_scope(
         )?;
         child.stop_after_witness(&service);
         drop(child);
+        assert!(
+            !git_config.try_exists()?,
+            "sandbox retry created Git config"
+        );
         process_fixture::cleanup(&base);
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn reserve_git_config_probe(
+    workspace: &Path,
+    start_without_config: bool,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let git_config = workspace.join(".git/config");
+    if start_without_config {
+        let status = Command::new("git")
+            .args(["init", "--quiet"])
+            .arg(workspace)
+            .status()?;
+        assert!(status.success(), "Git fixture was not initialized");
+        fs::remove_file(&git_config)?;
+    }
+    Ok(git_config)
 }
 
 #[cfg(target_os = "linux")]
@@ -361,7 +383,8 @@ fn grant_exact_sandbox_write(
     assert_eq!(status, 204);
     wait_calls(&provider.calls, 4);
     permission_residuals::wait_session_idle(address, session);
-    assert_eq!(fs::read_to_string(target)?, "ALLOWED");
+    let retry = provider_tool_output(provider, "call_exact_retry")?;
+    assert_eq!(fs::read_to_string(target)?, "ALLOWED", "{retry}");
     assert_eq!(fs::read_to_string(sibling)?, "sibling-original");
     let inventory = json(address, "GET", list_path, "");
     let grant = inventory["data"]
@@ -370,6 +393,25 @@ fn grant_exact_sandbox_write(
         .ok_or("Grant scope absent")?;
     assert_eq!(grant["resource"], target.to_string_lossy().as_ref());
     Ok(grant.clone())
+}
+
+#[cfg(target_os = "linux")]
+fn provider_tool_output(
+    provider: &ProviderFixture,
+    call_id: &str,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let bodies = locked(&provider.bodies);
+    let continued: serde_json::Value =
+        serde_json::from_str(bodies.last().ok_or("Tool continuation absent")?)?;
+    let output = continued["input"]
+        .as_array()
+        .ok_or("Tool continuation input absent")?
+        .iter()
+        .find(|row| row["type"] == "function_call_output" && row["call_id"] == call_id)
+        .and_then(|row| row["output"].as_str())
+        .ok_or("Tool continuation output absent")?;
+    serde_json::from_str(output)
+        .map_err(|error| format!("tool output was not JSON ({error}): {output}").into())
 }
 
 #[cfg(target_os = "linux")]
@@ -399,22 +441,11 @@ fn assert_revoked_sandbox_grant_denies_write(
     );
     wait_calls(&provider.calls, 6);
     permission_residuals::wait_session_idle(address, &session);
-    let bodies = locked(&provider.bodies);
-    let continued: serde_json::Value =
-        serde_json::from_str(bodies.last().ok_or("Poll continuation absent")?)?;
-    let output = continued["input"]
-        .as_array()
-        .ok_or("Poll input absent")?
-        .iter()
-        .find(|row| row["type"] == "function_call_output" && row["call_id"] == "call_revoked_poll")
-        .and_then(|row| row["output"].as_str())
-        .ok_or("Poll output absent")?;
-    let output: serde_json::Value = serde_json::from_str(output)?;
+    let output = provider_tool_output(provider, "call_revoked_poll")?;
     assert_eq!(output["status"], "cancelled", "{output}");
     assert_eq!(output["cleanup"], "complete", "{output}");
     assert_eq!(output["enforcement"]["backend"], "bwrap", "{output}");
     assert_eq!(fs::read_to_string(&sibling)?, "sibling-original");
-    drop(bodies);
     Ok(())
 }
 

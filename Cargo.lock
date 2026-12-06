@@ -2443,6 +2443,7 @@ dependencies = [
  "seccompiler",
  "serde_json",
  "signal-hook",
+ "tokio",
  "winapi-util",
  "winreg 0.56.0",
 ]

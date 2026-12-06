@@ -45,8 +45,8 @@ impl Bwrap {
     /// A host-owned directory mounted read-only in every contained command.
     /// The product places private policy sockets here so a command with temp
     /// write authority cannot replace the socket before its helper connects.
-    pub fn ipc_directory() -> Result<PathBuf, String> {
-        targets::registry()
+    pub fn ipc_directory(profile: &str) -> Result<PathBuf, String> {
+        targets::ipc_directory(profile)
     }
 
     /// After its helper has been reaped, the existing process owner also

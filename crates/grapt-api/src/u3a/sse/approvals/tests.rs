@@ -62,6 +62,7 @@ fn approver(principal: &SealedPrincipal, session: Option<&SessionId>) -> Approve
     Approver {
         principal: principal.clone(),
         session: session.cloned(),
+        automated: false,
     }
 }
 

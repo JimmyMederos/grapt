@@ -155,6 +155,27 @@ fn helpers_and_serve_run_before_the_command_line() -> TestResult {
 }
 
 #[test]
+fn init_profile_help_and_staging_cleanup() -> TestResult {
+    let scratch = Scratch::new()?;
+    let (status, stdout, _) = scratch.run(&["--help"])?;
+    assert!(status.success() && stdout.contains("init-profile"));
+    let (status, stdout, stderr) = scratch.run(&["init-profile", "--help"])?;
+    assert!(status.success(), "{stdout}{stderr}");
+    assert!(stdout.starts_with("usage: grapt init-profile") && stderr.is_empty());
+    let profile = scratch.profile()?;
+    let (status, _, _) = scratch.run(&["init-profile", "--service", text(&profile)?])?;
+    assert!(!status.success());
+    assert!(profile.join("database.sqlite3").is_file());
+    for entry in std::fs::read_dir(&scratch.0)? {
+        assert!(!entry?
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".grapt-init-"));
+    }
+    Ok(())
+}
+
+#[test]
 fn cold_and_volatile_runs_are_served_in_process() -> TestResult {
     let scratch = Scratch::new()?;
     let profile = scratch.profile()?;

@@ -14,8 +14,20 @@ impl ApiClient {
         &self,
         session: Option<&SessionId>,
     ) -> Result<AdvisoryStream, ApiClientError> {
-        self.subscribe(&route::to(Operation::EventSubscribe, None)?, session)
+        self.subscribe(&route::to(Operation::EventSubscribe, None)?, session, &[])
             .await
+    }
+
+    pub(crate) async fn events_with_auto_reply(
+        &self,
+        session: Option<&SessionId>,
+    ) -> Result<AdvisoryStream, ApiClientError> {
+        self.subscribe(
+            &route::to(Operation::EventSubscribe, None)?,
+            session,
+            &[("x-grapt-approver-mode", "automatic".into())],
+        )
+        .await
     }
 
     /// Hold a window on `session` for as long as the returned stream lives:
@@ -26,17 +38,19 @@ impl ApiClient {
     ) -> Result<AdvisoryStream, ApiClientError> {
         let request =
             route::to(Operation::EventSubscribe, None)?.with_query("session", session.as_str());
-        self.subscribe(&request, None).await
+        self.subscribe(&request, None, &[]).await
     }
 
     async fn subscribe(
         &self,
         request: &WireRequest,
         approver: Option<&SessionId>,
+        approver_headers: &[(&'static str, String)],
     ) -> Result<AdvisoryStream, ApiClientError> {
         let headers: Vec<(&'static str, String)> = approver
             .map(|session| ("x-grapt-approver", session.as_str().to_owned()))
             .into_iter()
+            .chain(approver_headers.iter().cloned())
             .collect();
         // A refusing status is refused before a byte is read, and a stream
         // of any other media type is dropped, released, unread.

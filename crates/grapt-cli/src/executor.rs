@@ -948,6 +948,8 @@ commands:
   uninstall [--prefix <installation>]
   code    [--profile <profile>] [--setup <account-directory>] [repository]
           start coding: the native terminal and its own product together
+  init-profile --service <absolute-root> [--from <absolute-account-directory>]
+          initialize a new service profile
   login   <provider> [--profile <profile>] [--browser | --no-browser | --key-stdin | --api-key-env <name>] [--json]
   logout  <connection> [--profile <profile>] [--json]
   auth status [--profile <profile>] [--json]

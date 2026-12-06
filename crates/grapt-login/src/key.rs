@@ -138,7 +138,8 @@ impl VerifiedKey {
         let request = client.post(&url);
         // A server on this machine may load the model from disk on its first
         // request; that is a slow answer, not an unreachable one.
-        let request = if served_models::loopback_origin(api_base).is_some() {
+        let loopback = served_models::loopback_origin(api_base).is_some();
+        let request = if loopback {
             request.timeout(LOCAL_LOAD_ALLOWANCE)
         } else {
             request
@@ -163,13 +164,18 @@ impl VerifiedKey {
                 }
                 (request.bearer_auth(key), body)
             }
-            KeyProtocol::Chat => (
-                request.bearer_auth(key),
-                serde_json::json!({
-                    "model":model, "messages":[{"role":"user","content":"Hello"}],
-                    "max_tokens":32, "stream":false,
-                }),
-            ),
+            KeyProtocol::Chat => {
+                // A local reasoning model can spend its whole budget before
+                // producing visible text. Length-limited replies still count.
+                let max_tokens = if loopback { 128 } else { 32 };
+                (
+                    request.bearer_auth(key),
+                    serde_json::json!({
+                        "model":model, "messages":[{"role":"user","content":"Hello"}],
+                        "max_tokens":max_tokens, "stream":false,
+                    }),
+                )
+            }
             KeyProtocol::Responses => (
                 request.bearer_auth(key),
                 serde_json::json!({
