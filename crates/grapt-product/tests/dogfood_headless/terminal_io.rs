@@ -2,6 +2,27 @@
 use super::*;
 
 #[cfg(target_os = "linux")]
+const CONTAINED_INTERRUPT_PROBE: &str = r#"set -e
+for path in ../service/database.sqlite3 ../service/credential-fixture ../account-fixture/.aws/credentials; do
+    if cat "$path" >/dev/null 2>&1; then exit 90; fi
+done
+test -r CLAUDE.md
+if (printf changed > CLAUDE.md) 2>/dev/null; then exit 91; fi
+python3 -c 'import errno, socket
+for flags in (0, socket.SOCK_CLOEXEC | socket.SOCK_NONBLOCK):
+    try:
+        socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM | flags)
+    except OSError as error:
+        assert error.errno == errno.EPERM, error
+    else:
+        raise AssertionError("datagram socket pair admitted")
+left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+left.close()
+right.close()'
+printf POLICY_CHECKS_PASSED
+trap 'printf SIGINT_CAUGHT; exit 23' INT; printf READY; sleep 60"#;
+
+#[cfg(target_os = "linux")]
 #[test]
 fn contained_ctrl_c_preserves_the_command_handler_and_exit_status(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -43,25 +64,7 @@ fn contained_ctrl_c_preserves_the_command_handler_and_exit_status(
             Script::ToolInput {
                 call: "call_contained_start",
                 tool: "exec_command",
-                arguments: serde_json::json!({"cmd": r#"set -e
-for path in ../service/database.sqlite3 ../service/credential-fixture ../account-fixture/.aws/credentials; do
-    if cat "$path" >/dev/null 2>&1; then exit 90; fi
-done
-test -r CLAUDE.md
-if (printf changed > CLAUDE.md) 2>/dev/null; then exit 91; fi
-python3 -c 'import errno, socket
-for flags in (0, socket.SOCK_CLOEXEC | socket.SOCK_NONBLOCK):
-    try:
-        socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM | flags)
-    except OSError as error:
-        assert error.errno == errno.EPERM, error
-    else:
-        raise AssertionError("datagram socket pair admitted")
-left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-left.close()
-right.close()'
-printf POLICY_CHECKS_PASSED
-trap 'printf SIGINT_CAUGHT; exit 23' INT; printf READY; sleep 60"#,
+                arguments: serde_json::json!({"cmd": CONTAINED_INTERRUPT_PROBE,
                     "tty":tty,"yield_time_ms":1000,"timeout_ms":10_000}),
             },
             Script::Success,

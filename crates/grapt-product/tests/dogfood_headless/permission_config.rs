@@ -235,21 +235,7 @@ fn sec03_literal_prefix_decisions_govern_real_tools_and_survive_restart(
             json(address, "POST", &endpoint, denied)["data"]["effect"],
             "deny"
         );
-        for command in [
-            "git -P status",
-            "git -C . status",
-            "env -C . git status",
-            "setsid -w git status",
-            "chroot fixture git status",
-            "wsl --exec git status",
-        ] {
-            let request = serde_json::json!({"action":"shell", "resources":[command]});
-            assert_eq!(
-                json(address, "POST", &endpoint, &request.to_string())["data"]["effect"],
-                "deny",
-                "{command}"
-            );
-        }
+        assert_wrapped_git_denied(address, &endpoint);
         json(
             address,
             "POST",
@@ -396,6 +382,24 @@ fn refuses_input_before_marker(
     drop(child);
     process_fixture::cleanup(root);
     Ok(())
+}
+
+fn assert_wrapped_git_denied(address: SocketAddr, endpoint: &str) {
+    for command in [
+        "git -P status",
+        "git -C . status",
+        "env -C . git status",
+        "setsid -w git status",
+        "chroot fixture git status",
+        "wsl --exec git status",
+    ] {
+        let request = serde_json::json!({"action":"shell", "resources":[command]});
+        assert_eq!(
+            json(address, "POST", endpoint, &request.to_string())["data"]["effect"],
+            "deny",
+            "{command}"
+        );
+    }
 }
 
 #[cfg(unix)]
