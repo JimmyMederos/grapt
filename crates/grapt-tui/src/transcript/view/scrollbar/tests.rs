@@ -3,20 +3,7 @@ use grapt_client::{Slice, SliceKind};
 use ratatui::{backend::TestBackend, Terminal};
 
 fn row(text: String, kind: SliceKind, closed: bool) -> Slice {
-    Slice {
-        compaction: None,
-        kind,
-        tool_id: None,
-        tool_phase: None,
-        ordinal: 0,
-        text,
-        read_detail_start: None,
-        tool_summary: None,
-        marks: Vec::new(),
-        closed,
-        footer: None,
-        truncated_bytes: 0,
-    }
+    crate::test_support::slice(kind, 0, text, closed)
 }
 
 fn lines(count: usize) -> String {

@@ -3,9 +3,9 @@ use crate::{backend::Backend, keys, ui::Ui};
 use crossterm::event::{KeyEvent, KeyModifiers};
 use grapt_client::{
     double::ContractDouble,
-    transport::{FramePoll, Transport, TransportError, WireRequest, WireResponse},
+    transport::{Transport, TransportError, WireRequest, WireResponse},
     view::status,
-    Bounds, Client, Connection, Operation,
+    Bounds, Client, Operation,
 };
 use ratatui::{backend::TestBackend, Terminal};
 use std::sync::mpsc;
@@ -49,17 +49,7 @@ impl Transport for Peer {
         self.inner.call(request)
     }
 }
-impl Connection for Peer {
-    fn poll_frame(&mut self) -> std::result::Result<FramePoll, TransportError> {
-        self.inner.poll_frame()
-    }
-    fn resubscribe(&mut self) {
-        self.inner.resubscribe()
-    }
-    fn subscribed(&self) -> bool {
-        self.inner.subscribed()
-    }
-}
+crate::test_support::delegate_connection!(Peer);
 fn row(
     index: u32,
     input: Option<u64>,

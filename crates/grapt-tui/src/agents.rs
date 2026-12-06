@@ -281,8 +281,8 @@ mod tests {
     };
     use crossterm::event::{KeyEvent, KeyModifiers};
     use grapt_client::{
-        Bounds, Client, Connection, ContractDouble, FramePoll, Operation, Transport,
-        TransportError, WireRequest, WireResponse,
+        Bounds, Client, ContractDouble, Operation, Transport, TransportError, WireRequest,
+        WireResponse,
     };
     use ratatui::{backend::TestBackend, Terminal};
     use std::sync::mpsc;
@@ -312,19 +312,7 @@ mod tests {
         }
     }
 
-    impl Connection for EmptyRoster {
-        fn poll_frame(&mut self) -> Result<FramePoll, TransportError> {
-            self.inner.poll_frame()
-        }
-
-        fn subscribed(&self) -> bool {
-            self.inner.subscribed()
-        }
-
-        fn resubscribe(&mut self) {
-            self.inner.resubscribe();
-        }
-    }
+    crate::test_support::delegate_connection!(EmptyRoster);
 
     #[test]
     fn the_picker_badges_claude_rows_and_shows_their_dropped_tools_note(

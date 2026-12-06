@@ -1,20 +1,7 @@
 use super::*;
 
 fn part(kind: SliceKind, text: &str, closed: bool, ordinal: usize) -> Slice {
-    Slice {
-        compaction: None,
-        kind,
-        ordinal,
-        text: text.into(),
-        closed,
-        tool_id: None,
-        tool_phase: None,
-        tool_summary: None,
-        read_detail_start: None,
-        marks: Vec::new(),
-        footer: None,
-        truncated_bytes: 0,
-    }
+    crate::test_support::slice(kind, ordinal, text, closed)
 }
 
 fn shown(transcript: &mut Transcript) -> String {
