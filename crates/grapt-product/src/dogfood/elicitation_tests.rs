@@ -70,7 +70,7 @@ impl Fixture {
     }
 }
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 async fn pending_wait<'a>(
     live: &'a mut LiveForms,
@@ -142,23 +142,12 @@ fn producer_on(mut store: grapt_store::EventStore) -> Result<Fixture, Box<dyn st
     Ok(Fixture { producer, inbox })
 }
 
-fn form_request(
-    empty: bool,
-) -> Result<grapt_mcp::incoming::ServerRequest, Box<dyn std::error::Error>> {
-    let properties = if empty {
-        json!({})
+fn form_request(empty: bool) -> TestResult<grapt_mcp::incoming::ServerRequest> {
+    let frame: &[u8] = if empty {
+        br#"{"jsonrpc":"2.0","id":"confirm","method":"elicitation/create","params":{"message":"Confirm?","requestedSchema":{"type":"object","properties":{}}}}"#
     } else {
-        json!({"name":{"type":"string"}})
+        br#"{"jsonrpc":"2.0","id":"ask-name","method":"elicitation/create","params":{"message":"Name for the greeting","requestedSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}"#
     };
-    let required = if empty { json!([]) } else { json!(["name"]) };
-    server_request(&serde_json::to_vec(
-        &json!({"jsonrpc":"2.0","id":"ask-name","method":"elicitation/create","params":{"message":"Name for the greeting","requestedSchema":{"type":"object","properties":properties,"required":required}}}),
-    )?)
-}
-
-fn server_request(
-    frame: &[u8],
-) -> Result<grapt_mcp::incoming::ServerRequest, Box<dyn std::error::Error>> {
     grapt_mcp::incoming::server_request(grapt_mcp::McpBounds::conservative()?, frame)?
         .ok_or_else(|| "request missing".into())
 }
@@ -231,7 +220,7 @@ async fn dropping_the_live_call_suspends_without_inventing_a_user_cancel() -> Te
 async fn url_consent_uses_global_ownership_and_distinct_content_free_actions() -> TestResult {
     let bounds = grapt_mcp::McpBounds::conservative()?;
     let frame = br#"{"jsonrpc":"2.0","id":"rpc-7","method":"elicitation/create","params":{"mode":"url","message":"Connect manually","url":"https://example.test/connect?private=token","elicitationId":"external-9"}}"#;
-    let request = server_request(frame)?;
+    let request = grapt_mcp::incoming::server_request(bounds, frame)?.ok_or("request")?;
     for decision in ["accept", "decline", "cancel"] {
         let producer = producer()?;
         let _ui = form_approver(&producer.hub).await?;
