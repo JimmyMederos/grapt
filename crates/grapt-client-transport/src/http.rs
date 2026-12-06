@@ -91,6 +91,8 @@ mod chunked;
 mod connection;
 mod exchange;
 mod framing;
+#[cfg(test)]
+mod head_tests;
 pub use crate::watched::WatchedSessions;
 pub use cancellation::StreamCancellation;
 pub use exchange::{Endpoint, ReplyHead, ReplyReader};
@@ -577,11 +579,8 @@ impl HttpConnection {
         let mut buffer = Vec::new();
         let mut chunk = [0u8; 1_024];
         for _ in 0..MAX_READS {
-            if let Some(at) = find_terminator(&buffer) {
-                return parse_head(&buffer, at);
-            }
-            if buffer.len() > MAX_HEAD_BYTES {
-                return Err(HttpError::HeadTooLarge.into_transport());
+            if let Some(head) = final_head(&mut buffer)? {
+                return Ok(head);
             }
             let count = stream
                 .read(&mut chunk)
@@ -593,13 +592,12 @@ impl HttpConnection {
             }
             buffer.extend_from_slice(&chunk[..count]);
         }
-        match find_terminator(&buffer) {
-            Some(at) => parse_head(&buffer, at),
-            None => Err(HttpError::HeadMalformed {
+        final_head(&mut buffer)?.ok_or_else(|| {
+            HttpError::HeadMalformed {
                 reason: "stream ended before the head terminator".to_owned(),
             }
-            .into_transport()),
-        }
+            .into_transport()
+        })
     }
 }
 
@@ -663,6 +661,36 @@ fn find_terminator(buffer: &[u8]) -> Option<usize> {
     buffer.windows(4).position(|window| window == b"\r\n\r\n")
 }
 
+/// Whether a reply with `status` has no body, whatever its head declares.
+/// Its `Content-Length` and `Transfer-Encoding` describe the representation
+/// it stands for, never bytes on this connection.
+fn bodyless(status: u16) -> bool {
+    matches!(status, 100..=199 | 204 | 304)
+}
+
+/// The final reply head in `buffer`, once it has arrived. An interim `1xx`
+/// head ahead of it answers nothing this client asked and is dropped; `101`
+/// is final. Every head is held to the head bound.
+fn final_head(buffer: &mut Vec<u8>) -> Result<Option<HeadRead>, TransportError> {
+    loop {
+        let Some(at) = find_terminator(buffer) else {
+            if buffer.len() > MAX_HEAD_BYTES {
+                return Err(HttpError::HeadTooLarge.into_transport());
+            }
+            return Ok(None);
+        };
+        if at > MAX_HEAD_BYTES {
+            return Err(HttpError::HeadTooLarge.into_transport());
+        }
+        let head = parse_head(buffer, at)?;
+        if (100..200).contains(&head.status) && head.status != 101 {
+            buffer.drain(..at + 4);
+            continue;
+        }
+        return Ok(Some(head));
+    }
+}
+
 fn parse_head(buffer: &[u8], at: usize) -> Result<HeadRead, TransportError> {
     let head = String::from_utf8_lossy(&buffer[..at]);
     let mut lines = head.split("\r\n");
@@ -680,16 +708,18 @@ fn parse_head(buffer: &[u8], at: usize) -> Result<HeadRead, TransportError> {
     let mut content_length = None;
     let mut content_type = None;
     let mut codings: Vec<String> = Vec::new();
+    // A bodyless reply's framing fields are never this connection's.
+    let framed = !bodyless(status);
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
         let name = name.trim();
-        if name.eq_ignore_ascii_case("content-length") {
-            content_length = Some(declared_length(value, content_length)?);
-        } else if name.eq_ignore_ascii_case("content-type") {
+        if name.eq_ignore_ascii_case("content-type") {
             content_type = Some(value.trim().to_owned());
-        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+        } else if framed && name.eq_ignore_ascii_case("content-length") {
+            content_length = Some(declared_length(value, content_length)?);
+        } else if framed && name.eq_ignore_ascii_case("transfer-encoding") {
             codings.extend(
                 value
                     .split(',')

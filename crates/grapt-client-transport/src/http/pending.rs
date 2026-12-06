@@ -132,11 +132,7 @@ impl PendingHttp {
                     return Err(HttpError::HeadTooLarge.into_transport());
                 }
                 self.head.extend_from_slice(&chunk[..count]);
-                if let Some(at) = find_terminator(&self.head) {
-                    if at > MAX_HEAD_BYTES {
-                        return Err(HttpError::HeadTooLarge.into_transport());
-                    }
-                    let head = parse_head(&self.head, at)?;
+                if let Some(head) = final_head(&mut self.head)? {
                     if !self.subscription
                         && head
                             .content_length
@@ -158,8 +154,6 @@ impl PendingHttp {
                         body,
                     });
                     self.head.clear();
-                } else if self.head.len() > MAX_HEAD_BYTES {
-                    return Err(HttpError::HeadTooLarge.into_transport());
                 }
             }
         }

@@ -118,16 +118,9 @@ impl ReplyReader {
             return self.decode(bytes);
         }
         self.head.extend_from_slice(bytes);
-        let Some(at) = find_terminator(&self.head) else {
-            if self.head.len() > MAX_HEAD_BYTES {
-                return Err(HttpError::HeadTooLarge.into_transport());
-            }
+        let Some(head) = final_head(&mut self.head)? else {
             return Ok(());
         };
-        if at > MAX_HEAD_BYTES {
-            return Err(HttpError::HeadTooLarge.into_transport());
-        }
-        let head = parse_head(&self.head, at)?;
         if !(100..=999).contains(&head.status) {
             return Err(after_send(&format!(
                 "the reply head named no valid status: {}",

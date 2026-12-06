@@ -20,8 +20,7 @@ impl Framing {
     /// The framing `head` declares. The head parser has already refused
     /// the ambiguous and undecodable combinations.
     pub(super) fn for_head(head: &HeadRead) -> Self {
-        // These statuses carry no body, whatever the head declares.
-        if matches!(head.status, 204 | 304) {
+        if super::bodyless(head.status) {
             Self::Length(0)
         } else if head.chunked {
             Self::Chunked(Chunked::new())
