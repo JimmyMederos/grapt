@@ -105,7 +105,9 @@ impl PromptEvents {
                     .and_then(Value::as_str)
                     .map(str::to_owned);
             }
-            "session.text.started" | "session.reasoning.started" if !self.delivery.had_gap() => {
+            // Also after a gap: the service ends the stream when it discards
+            // an attempt, and its retry restarts the block on the new stream.
+            "session.text.started" | "session.reasoning.started" => {
                 service
                     .slice_started(state, event, &mut self.delivery)
                     .await?
