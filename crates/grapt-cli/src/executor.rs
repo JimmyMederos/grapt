@@ -518,7 +518,6 @@ async fn embedded_client_mode(
         .kill_on_drop(true)
         .spawn()
         .map_err(|error| (ExitClass::Child, format!("child launch failed: {error}")))?;
-    drop(server);
     let startup = child
         .stderr
         .take()
@@ -542,6 +541,9 @@ async fn embedded_client_mode(
     let ready = discovery
         .await_child_readiness(child_pid, child_alive)
         .await;
+    // The child holds its own shared guard once ready; only then is ours
+    // released, so no activation can pass between spawn and that guard.
+    drop(server);
     let launched = launched(ready, child, child_pid, limits).await;
     match (launched, startup) {
         (Ok(client), Some(startup)) => {
@@ -743,7 +745,10 @@ async fn start_service_inner(
     crate::client::chatgpt::renew_before_start(&service_root)
         .await
         .map_err(|error| (ExitClass::Discovery, error))?;
-    let mut child = spawn_service_owner(&product_binary, &service_root)
+    // Held until the child is ready, and so holds its own shared guard.
+    let server = crate::installation::server_launch(&product_binary)
+        .map_err(|error| (ExitClass::Child, error))?;
+    let mut child = spawn_service_owner(server.binary(), &service_root)
         .map_err(|error| (ExitClass::Child, error.to_string()))?;
     let child_pid = child
         .id()
@@ -755,10 +760,11 @@ async fn start_service_inner(
         Ok(None) => ChildLiveness::Alive,
         Err(error) => ChildLiveness::StatusFailed(error.to_string()),
     };
-    match discovery
+    let ready = discovery
         .await_child_readiness(child_pid, child_alive)
-        .await
-    {
+        .await;
+    drop(server);
+    match ready {
         Ok(service) => Ok(service),
         // The status read that saw the exit already reaped the child.
         Err(ReadinessWait::Child(message)) => Err((ExitClass::Child, message)),
@@ -858,9 +864,7 @@ fn spawn_service_owner(
     ];
     #[cfg(windows)]
     {
-        let server =
-            crate::installation::server_launch(product_binary).map_err(io::Error::other)?;
-        let mut launch = windows_spawn::Command::new(server.binary());
+        let mut launch = windows_spawn::Command::new(product_binary);
         for (name, _) in std::env::vars_os() {
             if grapt_service::launcher_environment::is_launcher_identity(&name) {
                 launch.env_remove(name);

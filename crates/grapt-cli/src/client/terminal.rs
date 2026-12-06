@@ -128,7 +128,9 @@ async fn run_with_binaries_inner(
     if let Some(hosted) = host.terminal(&start) {
         return hosted::run(&command, directory, hosted).await;
     }
-    let mut child = spawn_product(product, &command.profile, start.approval).await?;
+    // Held until the product is ready, and so holds its own shared guard.
+    let server = crate::installation::server_launch(product)?;
+    let mut child = spawn_product(server.binary(), &command.profile, start.approval).await?;
     let pid = match child.id() {
         Some(pid) => pid,
         None => {
@@ -136,7 +138,9 @@ async fn run_with_binaries_inner(
             return Err("product started without an observable process identity".into());
         }
     };
-    let ready = ready::start(&mut child, &discovery, pid).await?;
+    let ready = ready::start(&mut child, &discovery, pid).await;
+    drop(server);
+    let ready = ready?;
     // Keep the receipt pipe open: the product writes its bounded final receipt
     // during drain. Closing it early would turn a clean shutdown into a broken pipe.
     let health = match ready.product_health().and_then(|health| {
@@ -248,9 +252,7 @@ async fn spawn_product(
     crate::client::chatgpt::renew_before_start(profile).await?;
     let stderr = crate::server_log::open(profile)
         .map_err(|error| format!("server log cannot be opened: {error}"))?;
-    // Held until the spawn below returns.
-    let server = crate::installation::server_launch(product)?;
-    let mut launch = Command::new(server.binary());
+    let mut launch = Command::new(product);
     grapt_service::launcher_environment::scrub(launch.as_std_mut());
     if let Some(approval) = approval {
         launch
