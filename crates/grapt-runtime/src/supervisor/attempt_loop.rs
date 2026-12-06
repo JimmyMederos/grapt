@@ -249,10 +249,16 @@ impl<O: AttemptOwner> AttemptState<O> {
         mut fragment: AttemptFragment,
         io: &mut AttemptIo<T>,
     ) -> Result<bool, OwnerError> {
-        if let Some(call) = fragment.call_mut() {
-            self.calls
+        if let Some(call) = fragment.call() {
+            let durable = self
+                .calls
                 .assign(call, &self.attempt, &mut self.owner)
                 .await?;
+            grapt_provider::replace_tool_call(&mut fragment, durable).map_err(|reason| {
+                OwnerError {
+                    reason: reason.into(),
+                }
+            })?;
         }
         let accepted = match self.validator.accept(&fragment) {
             Ok(accepted) => accepted,

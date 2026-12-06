@@ -777,19 +777,22 @@ impl ContinuationRead<'_, '_> {
         for (seq, notice) in notices {
             push_context(&mut context.rows, &mut bytes, seq, notice)?;
         }
-        if let Some(notice) = &self.continuation.background {
-            let item = grapt_provider::CodexInputItem::Message(grapt_provider::InputMessage {
-                role: grapt_provider::MessageRole::System,
+        let background = self.continuation.background.as_ref().map(|notice| {
+            CodexInputItem::Message(InputMessage {
+                role: MessageRole::User,
                 content: notice.clone(),
-            });
-            bytes = bytes.saturating_add(context_item_bytes(&item));
+            })
+        });
+        if let Some(item) = &background {
+            bytes = bytes.saturating_add(context_item_bytes(item));
             if bytes > MAX_CONTEXT_BYTES {
                 return Err(ContextError::over_bytes(Bound::Conversation, bytes));
             }
-            context.prefix.insert(0, item);
         }
-        let items =
-            context.rows.len() + context.response_order.boundaries() + context.efforts.len();
+        let items = context.rows.len()
+            + context.response_order.boundaries()
+            + context.efforts.len()
+            + usize::from(background.is_some());
         if exceeds_item_bound(
             items,
             context.prefix.len(),
@@ -817,7 +820,11 @@ impl ContinuationRead<'_, '_> {
             .iter()
             .position(|(seq, _)| *seq == Some(current))
             .ok_or("current input has no projected durable position")?;
-        let input = positioned.into_iter().map(|(_, item)| item).collect();
+        let input = positioned
+            .into_iter()
+            .map(|(_, item)| item)
+            .chain(background)
+            .collect();
         Ok((input, identity, protected_from))
     }
 }

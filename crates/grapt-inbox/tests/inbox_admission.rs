@@ -66,6 +66,9 @@ fn pending_inventory_corroborates_admission_and_does_not_resurrect_promoted_inpu
 mod fixtures;
 use fixtures::*;
 
+#[path = "inbox_admission/capacity.rs"]
+mod capacity;
+
 #[path = "inbox_admission/delivery_lookup.rs"]
 mod delivery_lookup;
 
@@ -737,48 +740,6 @@ fn post_promotion_corruption_is_typed_never_reconciled_or_readmitted() -> TestRe
         Err(InboxError::Corruption { .. })
     ));
 
-    // Case 2: admitted event JSON corrupted — Corruption, not fresh admission.
-    //
-    // `event` is a GOVERNED table, so this corruption cannot be staged through
-    // the inbox's own store: its connection carries the write chokepoint's
-    // denial and refuses the UPDATE at statement preparation. That refusal is
-    // the point of F3B1b, so the fixture stages the damage the only way a
-    // hostile state can now arrive — from OUTSIDE the store's connection, which
-    // is exactly what a foreign process would be. See `governed_writes.rs` for
-    // the witness that the store's own connection refuses this same statement.
-    let dir = scratch_dir("corrupt-event")?;
-    let db = dir.join("inbox.db");
-    let (mut inbox2, session2) = fresh_on(&db)?;
-    let input2: MessageId = "msg_r3a_corrupt2".parse()?;
-    admit(
-        &mut inbox2,
-        &e[2],
-        &session2,
-        &input2,
-        "hello",
-        DeliveryMode::Steer,
-    )?;
-    let mut promo2 = minter("corq");
-    inbox2.promote(&session2, PromoteScope::Steer, &mut promo2, 0)?;
-    Connection::open(&db)?.execute(
-        "UPDATE event SET data = '{broken' WHERE type = 'session.input.admitted.1'",
-        [],
-    )?;
-    assert!(matches!(
-        admit(
-            &mut inbox2,
-            &e[3],
-            &session2,
-            &input2,
-            "hello",
-            DeliveryMode::Steer
-        ),
-        Err(InboxError::Corruption { .. })
-    ));
-
-    drop(inbox2);
-    let _ = std::fs::remove_dir_all(&dir);
-
     // Case 3: projected message text MISMATCHES the admitted event.
     let (mut inbox3, session3) = fresh()?;
     let input3: MessageId = "msg_r3a_corrupt3".parse()?;
@@ -807,6 +768,81 @@ fn post_promotion_corruption_is_typed_never_reconciled_or_readmitted() -> TestRe
         ),
         Err(InboxError::Corruption { .. })
     ));
+    Ok(())
+}
+
+#[test]
+fn malformed_admission_history_is_scoped_to_its_session() -> TestResult {
+    // `event` is a GOVERNED table, so this corruption cannot be staged through
+    // the inbox's own store: its connection carries the write chokepoint's
+    // denial and refuses the UPDATE at statement preparation. That refusal is
+    // the point of F3B1b, so the fixture stages the damage the only way a
+    // hostile state can now arrive — from OUTSIDE the store's connection, which
+    // is exactly what a foreign process would be. See `governed_writes.rs` for
+    // the witness that the store's own connection refuses this same statement.
+    let dir = scratch_dir("corrupt-event")?;
+    let db = dir.join("inbox.db");
+    let (mut inbox2, session2) = fresh_on(&db)?;
+    let e = ids("corrupt_admission", 4)?;
+    let input2: MessageId = "msg_r3a_corrupt2".parse()?;
+    admit(
+        &mut inbox2,
+        &e[2],
+        &session2,
+        &input2,
+        "hello",
+        DeliveryMode::Steer,
+    )?;
+    let mut promo2 = minter("corq");
+    inbox2.promote(&session2, PromoteScope::Steer, &mut promo2, 0)?;
+    let healthy: SessionId = "ses_healthy".parse()?;
+    inbox2
+        .store_mut()
+        .elect_writer(&AggregateId::Session(healthy.clone()))?;
+    let raw = Connection::open(&db)?;
+    for (index, kind) in ["session.input.admitted.1", "session.compaction.admitted.1"]
+        .into_iter()
+        .enumerate()
+    {
+        raw.execute(
+            "UPDATE event SET data = '{broken', type = ?1 WHERE id = ?2",
+            [kind, e[2].as_str()],
+        )?;
+        assert!(matches!(
+            admit(
+                &mut inbox2,
+                &e[3],
+                &session2,
+                &input2,
+                "hello",
+                DeliveryMode::Steer
+            ),
+            Err(InboxError::Corruption { .. })
+        ));
+        let input = format!("msg_healthy_{index}").parse()?;
+        let event = format!("evt_healthy_{index}").parse()?;
+        assert_eq!(inbox2.admitted_delivery(&healthy, &input)?, None);
+        admit(
+            &mut inbox2,
+            &event,
+            &healthy,
+            &input,
+            "hello",
+            DeliveryMode::Steer,
+        )?;
+        let receipt = inbox2
+            .input_acceptance(&healthy, &input)?
+            .ok_or("acceptance absent")?;
+        assert_eq!(
+            inbox2.admission_coordinates_in(&healthy, &input)?.seq,
+            receipt.seq
+        );
+    }
+    drop(raw);
+
+    drop(inbox2);
+    let _ = std::fs::remove_dir_all(&dir);
+
     Ok(())
 }
 

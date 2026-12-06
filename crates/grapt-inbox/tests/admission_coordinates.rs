@@ -36,7 +36,8 @@ impl Fixture {
         let mut store = EventStore::open(&db, "coordinates")?;
         let session: SessionId = "ses_coordinates".parse()?;
         store.elect_writer(&AggregateId::Session(session.clone()))?;
-        store.elect_writer(&AggregateId::Session("ses_other".parse()?))?;
+        let other: SessionId = "ses_other".parse()?;
+        store.elect_writer(&AggregateId::Session(other.clone()))?;
         let mut inbox = Inbox::new(store)?;
         let mut inputs = Vec::new();
         let mut expected = Vec::new();
@@ -46,7 +47,7 @@ impl Fixture {
             let created_ms = 100 + index;
             let outcome = inbox.admit(AdmitRequest {
                 event_id: &event,
-                session: &session,
+                session: if index < 100 { &session } else { &other },
                 input: &input,
                 text: "history input",
                 delivery: DeliveryMode::Queue,
@@ -61,7 +62,7 @@ impl Fixture {
         }
         inbox.admit(AdmitRequest {
             event_id: &"evt_coordinate_other".parse()?,
-            session: &"ses_other".parse()?,
+            session: &other,
             input: &"msg_coordinate_other".parse()?,
             text: "other Session input",
             delivery: DeliveryMode::Queue,

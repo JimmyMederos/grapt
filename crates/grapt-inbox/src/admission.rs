@@ -33,6 +33,9 @@ use grapt_types::{
 use rusqlite::Transaction;
 use serde_json::{json, Value};
 
+// Match the event store's measured payload ceiling for durable admissions.
+const MAX_ADMISSION_EVENT_BYTES: i64 = 8 * 1024 * 1024;
+
 mod acceptance;
 mod compaction;
 mod coordinates;
@@ -849,12 +852,13 @@ impl<S: InboxStore> Inbox<S> {
         let aggregate = AggregateId::Session(request.session.clone());
         let tx = self.store.governed_transaction()?;
 
-        if let Some(existing) = Inbox::find_existing(&tx, request.input)? {
+        if let Some(existing) = Inbox::find_existing(&tx, request.session, request.input)? {
             let outcome = Inbox::reconcile_user(&request, existing, wake, metadata.as_ref());
             tx.commit()?.discard();
             return outcome;
         }
 
+        pending::check_admission_capacity(&tx, request.session, request.input, request.text)?;
         let mut data = json!({
             "sessionID": request.session.as_str(),
             "inputID": request.input.as_str(),

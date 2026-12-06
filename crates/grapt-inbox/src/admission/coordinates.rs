@@ -1,5 +1,5 @@
 //! Bounded read-only admission coordinates through the Inbox owner.
-use super::{AdmissionCoordinates, Inbox, InboxError, InboxStore, MessageId, Value};
+use super::{AdmissionCoordinates, Inbox, InboxError, InboxStore, MessageId, SessionId, Value};
 use std::collections::BTreeMap;
 
 const PAGE_LIMIT: usize = 200;
@@ -10,7 +10,24 @@ impl<S: InboxStore> Inbox<S> {
         &self,
         input: &MessageId,
     ) -> Result<AdmissionCoordinates, InboxError> {
-        self.admission_coordinate_page(std::slice::from_ref(input))?
+        self.coordinate(input, None)
+    }
+
+    /// Read an admission receipt without inspecting unrelated malformed history.
+    pub fn admission_coordinates_in(
+        &self,
+        session: &SessionId,
+        input: &MessageId,
+    ) -> Result<AdmissionCoordinates, InboxError> {
+        self.coordinate(input, Some(session))
+    }
+
+    fn coordinate(
+        &self,
+        input: &MessageId,
+        session: Option<&SessionId>,
+    ) -> Result<AdmissionCoordinates, InboxError> {
+        self.coordinate_page(std::slice::from_ref(input), session)?
             .into_iter()
             .next()
             .ok_or_else(|| corrupt(input, "admission coordinates are absent"))
@@ -22,6 +39,14 @@ impl<S: InboxStore> Inbox<S> {
     pub fn admission_coordinate_page(
         &self,
         inputs: &[MessageId],
+    ) -> Result<Vec<AdmissionCoordinates>, InboxError> {
+        self.coordinate_page(inputs, None)
+    }
+
+    fn coordinate_page(
+        &self,
+        inputs: &[MessageId],
+        session: Option<&SessionId>,
     ) -> Result<Vec<AdmissionCoordinates>, InboxError> {
         if inputs.len() > PAGE_LIMIT {
             return Err(InboxError::CoordinatePageTooLong { limit: PAGE_LIMIT });
@@ -36,13 +61,21 @@ impl<S: InboxStore> Inbox<S> {
         let wanted = serde_json::json!(inputs.iter().map(MessageId::as_str).collect::<Vec<_>>());
         let mut statement = self.store.connection().prepare(
             "SELECT seq, created, data,
-                    CASE WHEN json_valid(data) THEN json_extract(data, '$.inputID') END
+                    CASE WHEN json_valid(data) THEN json_extract(data, '$.inputID') END,
+                    ?2 IS NULL OR (aggregate_family = 'session' AND aggregate_id = ?2)
              FROM event WHERE type = 'session.input.admitted.1'
-               AND (json_valid(data) = 0 OR json_extract(data, '$.inputID')
-                    IN (SELECT value FROM json_each(?1)))",
+               AND CASE WHEN json_valid(data)
+                        THEN json_extract(data, '$.inputID') IN (SELECT value FROM json_each(?1))
+                        ELSE ?2 IS NULL OR (aggregate_family = 'session' AND aggregate_id = ?2) END",
         )?;
-        let mut rows = statement.query([wanted.to_string()])?;
+        let mut rows = statement.query(rusqlite::params![
+            wanted.to_string(),
+            session.map(SessionId::as_str)
+        ])?;
         while let Some(row) = rows.next()? {
+            if !row.get::<_, bool>(4)? {
+                return Err(corrupt(first, "admitted event belongs to another Session"));
+            }
             let data: String = row.get(2)?;
             let value: Value = serde_json::from_str(&data).map_err(|error| {
                 corrupt(

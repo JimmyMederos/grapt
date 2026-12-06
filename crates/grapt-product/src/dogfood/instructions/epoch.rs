@@ -85,7 +85,16 @@ pub(super) fn prepare(
         initial,
         current,
         updates,
-        notices: notices.into_iter().flatten().map(message).collect(),
+        notices: notices
+            .into_iter()
+            .flatten()
+            .map(|content| {
+                CodexInputItem::Message(InputMessage {
+                    role: MessageRole::User,
+                    content,
+                })
+            })
+            .collect(),
     })
 }
 /// The epoch baseline: each visible instruction as its own system message,

@@ -205,7 +205,10 @@ impl<'request> PreparedNotice<'request> {
                         },
                     )
                     .map_err(refusal)?;
-                let sequence = inbox.admission_coordinates(&input).map_err(refusal)?.seq;
+                let sequence = inbox
+                    .admission_coordinates_in(&session, &input)
+                    .map_err(refusal)?
+                    .seq;
                 let pending = inbox
                     .pending_inputs(&session)
                     .map_err(refusal)?

@@ -146,12 +146,10 @@ impl DurableContinuation {
         // Place the role boundary beside the child's first task, after
         // inherited history. Its immutable execution position keeps the
         // child's own signed replay prefix stable on later requests.
-        let role = if lock(&self.redeemer).as_ref().is_some_and(|target| {
-            target.family() == grapt_provider::ProtocolFamily::AnthropicMessages
-                && !grapt_provider::supports_anthropic_system_updates(target.model())
-        }) {
-            // The legacy protocol accepts the harness advisory as a
-            // contextual User fragment, as in the upstream boundary.
+        let role = if lock(&self.redeemer)
+            .as_ref()
+            .is_some_and(|target| target.family().is_anthropic())
+        {
             MessageRole::User
         } else {
             MessageRole::System

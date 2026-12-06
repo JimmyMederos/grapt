@@ -121,7 +121,7 @@ impl ProductPlan {
             // Legacy replay uses the current instruction prefix.
             input.splice(
                 ..instruction_prefix_len,
-                legacy_prefix(instructions.as_ref()),
+                self.instruction_prefix(instructions.as_ref(), false),
             );
         }
         self.continuity_input(&mut input)?;
@@ -130,9 +130,7 @@ impl ProductPlan {
             protected_from: input.len() + protected_from,
         };
         input.extend(history);
-        if epochs {
-            input.extend(instructions.iter().flat_map(|value| value.notices.clone()));
-        }
+        input.extend(instructions.iter().flat_map(|value| value.notices.clone()));
         if self.output_continuation.cued() {
             output_continuation::append(&mut input);
         }
@@ -341,23 +339,14 @@ impl ProductPlan {
         }
     }
 
-    /// The instruction prefix: epoch-scoped when epochs carry the updates,
-    /// otherwise the current prefix followed by its notices.
+    /// The stable instruction prefix for the selected replay mode.
     fn instruction_prefix(
         &self,
         instructions: Option<&crate::dogfood::instructions::PreparedInstructions>,
         epochs: bool,
     ) -> Vec<grapt_provider::CodexInputItem> {
         instructions
-            .map(|instructions| {
-                if epochs {
-                    instructions.prefix(true, !self.family.is_anthropic())
-                } else {
-                    let mut current = instructions.prefix(false, !self.family.is_anthropic());
-                    current.extend(instructions.notices.clone());
-                    current
-                }
-            })
+            .map(|instructions| instructions.prefix(epochs, !self.family.is_anthropic()))
             .unwrap_or_default()
     }
 
@@ -509,22 +498,6 @@ fn requires_legacy_prefix(item: &grapt_provider::CodexInputItem) -> bool {
     matches!(item,
         grapt_provider::CodexInputItem::ProviderReplay(replay)
             if replay.requires_legacy_anthropic_prefix())
-}
-
-/// The current instruction prefix and its notices, which legacy replay
-/// signatures were produced against.
-fn legacy_prefix(
-    instructions: Option<&crate::dogfood::instructions::PreparedInstructions>,
-) -> Vec<grapt_provider::CodexInputItem> {
-    let mut current = instructions
-        .map(|value| value.prefix(false, false))
-        .unwrap_or_default();
-    current.extend(
-        instructions
-            .into_iter()
-            .flat_map(|value| value.notices.clone()),
-    );
-    current
 }
 
 /// What a structural window probe observed, in its own unit.

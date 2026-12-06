@@ -2,6 +2,44 @@
 //! A pending compaction is not an input; [`Inbox::pending_compaction`] reads it.
 use super::*;
 
+const MAX_PENDING_ROWS: u32 = 128;
+const MAX_PENDING_ID_BYTES: i64 = 512;
+const MAX_PROMOTION_TEXT_BYTES: i64 = 8 * 1024 * 1024;
+const MAX_PROMOTION_EVENT_BYTES: i64 = 64 * 1024 * 1024;
+const MAX_PROMOTION_BYTES: usize = 32 * 1024 * 1024;
+
+pub(super) fn check_admission_capacity(
+    tx: &Transaction<'_>,
+    session: &SessionId,
+    input: &MessageId,
+    text: &str,
+) -> Result<(), InboxError> {
+    if input.as_str().len() > MAX_PENDING_ID_BYTES as usize {
+        return Err(InboxError::PendingBound("pending input id bytes"));
+    }
+    if text.len() > MAX_PROMOTION_TEXT_BYTES as usize {
+        return Err(InboxError::PendingBound("pending input text bytes"));
+    }
+    let (rows, bytes): (u32, i64) = tx.query_row(
+        "SELECT count(*), coalesce(sum(bytes), 0) FROM (
+             SELECT length(CAST(text AS BLOB)) + length(CAST(id AS BLOB)) AS bytes
+             FROM session_pending WHERE session_id = ?1 AND input_type != 'compaction'
+             LIMIT ?2
+         )",
+        rusqlite::params![session.as_str(), MAX_PENDING_ROWS],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if rows >= MAX_PENDING_ROWS {
+        return Err(InboxError::PendingBound("128 rows"));
+    }
+    let bytes = usize::try_from(bytes)
+        .map_err(|_| InboxError::PendingBound("pending response byte bound"))?;
+    if bytes.saturating_add(text.len() + input.as_str().len()) > MAX_PROMOTION_BYTES {
+        return Err(InboxError::PendingBound("pending response byte bound"));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingInput {
     pub input: MessageId,
@@ -34,9 +72,9 @@ impl Inbox {
         Self::pending_inputs_bounded_within(
             conn,
             session,
-            8 * 1024 * 1024,
-            64 * 1024 * 1024,
-            32 * 1024 * 1024,
+            MAX_PROMOTION_TEXT_BYTES,
+            MAX_PROMOTION_EVENT_BYTES,
+            MAX_PROMOTION_BYTES,
         )
     }
 
@@ -48,7 +86,7 @@ impl Inbox {
         max_response_bytes: usize,
     ) -> Result<Vec<PendingInput>, InboxError> {
         let mut query = conn.prepare(
-            "SELECT CASE WHEN length(CAST(id AS BLOB)) <= 512 THEN id END,
+            "SELECT CASE WHEN length(CAST(id AS BLOB)) <= ?4 THEN id END,
                     CASE WHEN length(CAST(text AS BLOB)) <= ?2 THEN text END,
                     CASE WHEN length(CAST(delivery AS BLOB)) <= 16 THEN delivery END,
                     admitted_seq,
@@ -56,13 +94,18 @@ impl Inbox {
                     CASE WHEN description IS NULL OR length(CAST(description AS BLOB)) <= 4096 THEN description END,
                     CASE WHEN metadata_json IS NULL OR length(CAST(metadata_json AS BLOB)) <= 65536 THEN metadata_json END
              FROM session_pending WHERE session_id = ?1 AND input_type != 'compaction'
-             ORDER BY admitted_seq, id LIMIT 129",
+             ORDER BY admitted_seq, id LIMIT ?3",
         )?;
-        let mut rows = query.query(rusqlite::params![session.as_str(), max_text_bytes])?;
+        let mut rows = query.query(rusqlite::params![
+            session.as_str(),
+            max_text_bytes,
+            MAX_PENDING_ROWS + 1,
+            MAX_PENDING_ID_BYTES,
+        ])?;
         let mut result = Vec::new();
         let mut bytes = 0usize;
         while let Some(row) = rows.next()? {
-            if result.len() == 128 {
+            if result.len() == MAX_PENDING_ROWS as usize {
                 return Err(InboxError::PendingBound("128 rows"));
             }
             let raw: String = row.get(0)?;

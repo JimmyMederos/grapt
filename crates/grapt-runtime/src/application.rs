@@ -688,7 +688,11 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
                 refusal,
                 failure: step,
             } => {
-                if matches!(&refusal, crate::AttemptAdmissionRefusal::Saturated { .. }) {
+                if matches!(
+                    &refusal,
+                    crate::AttemptAdmissionRefusal::CapacityBusy
+                        | crate::AttemptAdmissionRefusal::Saturated { .. }
+                ) {
                     return Err(CoordinatorError::ProviderCapacity {
                         session: session.clone(),
                     });

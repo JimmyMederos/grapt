@@ -118,7 +118,7 @@ impl InstructionRefresh {
         }
         if catalog_failed {
             prepared.notices.push(CodexInputItem::Message(InputMessage {
-                role: MessageRole::System,
+                role: MessageRole::User,
                 content: "MCP discovery is temporarily incomplete. Previously offered definitions remain stable, but unavailable tools cannot execute. Before the first complete discovery, MCP tools are withheld; a later successful refresh installs the Session's initial catalog.".to_owned(),
             }));
         }

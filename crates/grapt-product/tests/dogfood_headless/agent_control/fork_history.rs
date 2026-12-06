@@ -2,7 +2,7 @@
 use super::*;
 
 // Keep the same semantic assertions over the actual Responses and Anthropic
-// wire bodies, including native System and legacy contextual User boundaries.
+// wire bodies, including the contextual User boundary on Anthropic routes.
 fn fork_request_items(request: &serde_json::Value) -> Vec<serde_json::Value> {
     if let Some(items) = request["input"].as_array() {
         return items.clone();
@@ -43,9 +43,8 @@ pub(super) fn case(seeds: usize, model: Option<&str>) {
     ));
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
     prepare_fork_root(&root, model);
-    let provider = ProviderFixture::start((0..16).map(|_| Script::ForRequest(reply)).collect());
-    let mut product = spawn(&root, provider.address);
-    let mut address = await_ready(&root, &mut product);
+    let vertex = model.filter(|model| provider_for_model(model) == "google-vertex-anthropic");
+    let (provider, mut product, mut address) = start_provider(&root, vertex);
     let _approver = approval::Attachment::open(address, "*");
     let parent = create(address);
     if let Some(model) = model {
@@ -68,6 +67,9 @@ pub(super) fn case(seeds: usize, model: Option<&str>) {
     if model.is_some() {
         assert_native_child_identity(&bodies, &children[1], &parent);
     }
+    if vertex.is_some() {
+        assert!(bodies.iter().any(|body| body.contains("vertex-2023-10-16")));
+    }
     let requests: Vec<Vec<serde_json::Value>> = bodies
         .iter()
         .map(|body| {
@@ -84,7 +86,12 @@ pub(super) fn case(seeds: usize, model: Option<&str>) {
         "second-child-task after compaction",
         "second-child-task replacement after rewind",
     ];
-    for (index, text) in own_inputs.iter().enumerate().skip(1) {
+    let last = if vertex.is_some() {
+        1
+    } else {
+        own_inputs.len()
+    };
+    for (index, text) in own_inputs.iter().take(last).enumerate().skip(1) {
         if index == 2 {
             product.stop_after_witness(&root);
             drop(product);
@@ -125,6 +132,14 @@ fn historical(text: &str) -> String {
 
 /// An attended root, optionally serving `model` over Anthropic, with the
 /// parent's original instructions.
+fn provider_for_model(model: &str) -> &'static str {
+    if model.contains('@') {
+        "google-vertex-anthropic"
+    } else {
+        "anthropic"
+    }
+}
+
 fn prepare_fork_root(root: &Path, model: Option<&str>) {
     prepare(root, 200_000);
     attended(root);
@@ -138,8 +153,86 @@ fn prepare_fork_root(root: &Path, model: Option<&str>) {
                 .unwrap_or_else(|error| panic!("model fixture write: {error}"));
         }
     }
+    if let Some(model) =
+        model.filter(|model| provider_for_model(model) == "google-vertex-anthropic")
+    {
+        let path = root.join("model-catalog.json");
+        let mut catalog: serde_json::Value = serde_json::from_slice(
+            &fs::read(&path).unwrap_or_else(|error| panic!("catalog: {error}")),
+        )
+        .unwrap_or_else(|error| panic!("catalog: {error}"));
+        let mut vertex = catalog["anthropic"].clone();
+        vertex["id"] = serde_json::json!("google-vertex-anthropic");
+        vertex["models"][model]["limit"]["context"] = serde_json::json!(200_000);
+        catalog["google-vertex-anthropic"] = vertex;
+        fs::write(path, catalog.to_string()).unwrap_or_else(|error| panic!("catalog: {error}"));
+    }
     fs::write(root.join("AGENTS.md"), "old-fork-rule")
         .unwrap_or_else(|error| panic!("parent instructions: {error}"));
+}
+
+fn start_provider(
+    root: &Path,
+    vertex: Option<&str>,
+) -> (ProviderFixture, process_fixture::ManagedChild, SocketAddr) {
+    let mut scripts = Vec::new();
+    if vertex.is_some() {
+        scripts.extend([
+            Script::Refused { status: 200, body: r#"{"access_token":"fixture-vertex-access","token_type":"Bearer","expires_in":3600}"# },
+            Script::Refused { status: 200, body: r#"{"stop_reason":"end_turn","content":[{"type":"text","text":"OK"}]}"# },
+        ]);
+    }
+    scripts.extend((0..16).map(|_| Script::ForRequest(reply)));
+    let provider = ProviderFixture::start(scripts);
+    let mut product = spawn_product(root, &provider, vertex);
+    let address = await_ready(root, &mut product);
+    if let Some(model) = vertex {
+        connect_vertex(address, model);
+        locked(&provider.bodies).clear();
+    }
+    (provider, product, address)
+}
+
+fn spawn_product(
+    root: &Path,
+    provider: &ProviderFixture,
+    vertex: Option<&str>,
+) -> process_fixture::ManagedChild {
+    if vertex.is_none() {
+        return spawn(root, provider.address);
+    }
+    use grapt_login::profile_security::{isolate_test_keystore, TEST_KEYSTORE_VARIABLE};
+    let key_store =
+        isolate_test_keystore().unwrap_or_else(|error| panic!("fixture vault: {error}"));
+    let token_endpoint = format!("http://{}/token", provider.address);
+    process_fixture::spawn_with(
+        root,
+        provider.address,
+        &[
+            (
+                TEST_KEYSTORE_VARIABLE,
+                key_store
+                    .to_str()
+                    .unwrap_or_else(|| panic!("fixture vault path")),
+            ),
+            ("GRAPT_VERTEX_TEST_TOKEN_ENDPOINT", &token_endpoint),
+        ],
+    )
+}
+
+fn connect_vertex(address: SocketAddr, model: &str) {
+    let key = serde_json::json!({"type":"service_account",
+        "private_key":include_str!("../../product_root/connections/vertex-test-only.pem"),
+        "client_email":"fixture@fixture-project.iam.gserviceaccount.com",
+        "token_uri":"https://oauth2.googleapis.com/token"});
+    let payload = serde_json::json!({"key":key.to_string(),
+        "vertex":{"project":"fixture-project","location":"global","model":model}});
+    json(
+        address,
+        "POST",
+        "/api/integration/google-vertex-anthropic/connect/key",
+        &payload.to_string(),
+    );
 }
 
 /// The scripted provider: summaries, child completions, and one spawn per
@@ -213,7 +306,8 @@ fn select_anthropic_model(address: SocketAddr, parent: &str, model: &str) {
         address,
         "POST",
         &format!("/api/session/{parent}/model"),
-        &serde_json::json!({"model":{"providerID":"anthropic","id":model}}).to_string(),
+        &serde_json::json!({"model":{"providerID":provider_for_model(model),"id":model}})
+            .to_string(),
     );
     assert_eq!(
         status,
@@ -420,12 +514,7 @@ fn assert_child_projection(
     let boundary = items
         .iter()
         .position(|item| {
-            item["role"]
-                == if model == Some("claude-sonnet-5") {
-                    "user"
-                } else {
-                    "system"
-                }
+            item["role"] == if model.is_some() { "user" } else { "system" }
                 && item["content"].as_str().is_some_and(|text| {
                     text.contains("newly spawned subagent")
                         && text.contains("historical parent message")
@@ -582,4 +671,10 @@ fn assert_child_compacted(root: &Path, child: &str) {
         compacted,
         "the post-compaction child projection was not exercised: {failures:?}"
     );
+}
+
+#[test]
+fn vertex_anthropic_fork_reaches_the_wire_with_a_user_role_boundary() {
+    let _journey = process_journey_custody();
+    case(1, Some("claude-sonnet-4-5@20250929"));
 }

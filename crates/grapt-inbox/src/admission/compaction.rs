@@ -78,7 +78,7 @@ impl<S: InboxStore> Inbox<S> {
         let held = self.store.held_writers();
         let aggregate = AggregateId::Session(request.session.clone());
         let tx = self.store.governed_transaction()?;
-        if let Some(existing) = Inbox::find_existing(&tx, request.input)? {
+        if let Some(existing) = Inbox::find_existing(&tx, request.session, request.input)? {
             let differs = if existing.session != request.session.as_str() {
                 "session"
             } else if existing.input_type != "compaction" {

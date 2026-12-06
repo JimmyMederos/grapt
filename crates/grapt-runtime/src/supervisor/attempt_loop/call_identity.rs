@@ -5,10 +5,9 @@
 //! earlier turn of the Session already recorded. Recording it again would
 //! give one durable identity two calls, and every later history read would
 //! refuse the Session. So the first time an attempt sees a provider id, it
-//! asks the owner whether the Session already names it; if so, every fragment
-//! of that call carries a new identity instead. Calls and their outputs are
-//! replayed under the durable identity, so the provider still sees each call
-//! paired with its output.
+//! checks its portability and asks the owner whether the Session already
+//! names it. Every fragment of a reused or nonportable id carries its
+//! replacement, so replay keeps each call paired with its output.
 //!
 //! A new identity is replayed to whichever provider the Session uses next,
 //! so it keeps to what every one of them accepts: at most [`MAX_ID_BYTES`]
@@ -23,43 +22,47 @@ use crate::owner::{AttemptOwner, OwnerError};
 
 /// The most identities tried for one call before the attempt fails.
 const MAX_CANDIDATES: u32 = 64;
-/// The longest identity a reused call is given: the shortest tool call id
+/// The longest identity a call is given: the shortest tool call id
 /// bound among the providers a Session can switch to.
 const MAX_ID_BYTES: usize = 40;
 
 #[derive(Debug, Default)]
 pub(super) struct CallIdentities {
     /// Provider id to the durable identity this attempt gave it.
-    durable: BTreeMap<String, ToolCallId>,
+    durable: BTreeMap<ToolCallId, ToolCallId>,
 }
 
 impl CallIdentities {
-    /// Replace `call` with its durable identity, choosing one on first sight.
+    /// Find or assign the durable identity of a provider call.
     pub(super) async fn assign<O: AttemptOwner>(
         &mut self,
-        call: &mut ToolCallId,
+        provider: &ToolCallId,
         attempt: &PhysicalAttemptId,
         owner: &mut O,
-    ) -> Result<(), OwnerError> {
-        if let Some(durable) = self.durable.get(call.as_str()) {
-            *call = durable.clone();
-            return Ok(());
+    ) -> Result<ToolCallId, OwnerError> {
+        if let Some(durable) = self.durable.get(provider) {
+            return Ok(durable.clone());
         }
-        let provider = call.as_str().to_owned();
+        let raw = provider.as_str();
+        let portable = raw.len() <= MAX_ID_BYTES
+            && raw
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
         let tag = attempt_tag(attempt);
-        let mut candidate = call.clone();
-        for tried in 1..=MAX_CANDIDATES {
+        let first_rename = u32::from(portable);
+        for tried in 0..MAX_CANDIDATES {
+            let candidate = if tried < first_rename {
+                provider.clone()
+            } else if tried == first_rename {
+                renamed(raw, &tag)?
+            } else {
+                renamed(raw, &format!("{tag}{tried}"))?
+            };
             let held = self.durable.values().any(|held| *held == candidate);
             if !held && !owner.call_recorded(&candidate).await? {
-                self.durable.insert(provider, candidate.clone());
-                *call = candidate;
-                return Ok(());
+                self.durable.insert(provider.clone(), candidate.clone());
+                return Ok(candidate);
             }
-            let tag = match tried {
-                1 => tag.clone(),
-                _ => format!("{tag}{tried}"),
-            };
-            candidate = renamed(&provider, &tag)?;
         }
         Err(OwnerError {
             reason: format!(

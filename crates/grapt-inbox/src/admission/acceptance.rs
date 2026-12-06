@@ -40,12 +40,12 @@ pub(super) fn read_admission(
         owner_matches,
         raw,
         aggregate,
-    }) = admission_row(connection, input)?
+    }) = admission_row(connection, session, input)?
     else {
         return Ok(None);
     };
-    let raw =
-        raw.ok_or_else(|| corrupt("admitted event payload exceeds 4 MiB or is unreadable"))?;
+    let raw = raw
+        .ok_or_else(|| corrupt("admitted event payload exceeds its byte bound or is unreadable"))?;
     let data: Value = serde_json::from_str(&raw)
         .map_err(|_| corrupt("admitted event payload is not valid JSON"))?;
     if owner_matches != Some(true) {
@@ -122,17 +122,20 @@ struct AdmissionRow {
 
 fn admission_row(
     connection: &rusqlite::Connection,
+    session: &SessionId,
     input: &MessageId,
 ) -> Result<Option<AdmissionRow>, InboxError> {
     // SQL bounds payload allocation and the duplicate witness. Malformed JSON
     // and malformed top-level identities cannot turn an admission into an
     // unknown input. Check key multiplicity before filtering by inputID: SQLite
     // reads the first duplicate member while serde_json reads the last.
+    // Malformed rows without a reliable input identity can only implicate
+    // their own Session; a known input ID is still reserved across Sessions.
     let mut statement = connection.prepare(
         "WITH admissions AS NOT MATERIALIZED (
              SELECT seq, created, aggregate_family, aggregate_id, data,
                     CASE WHEN typeof(data)='text'
-                              AND length(CAST(data AS BLOB))<=4194304
+                              AND length(CAST(data AS BLOB))<=?3
                          THEN CASE WHEN json_valid(data)
                               THEN json_type(data, '$.inputID')='text'
                                    AND json_type(data, '$.sessionID')='text'
@@ -148,14 +151,18 @@ fn admission_row(
          SELECT seq, created,
                 CASE WHEN aggregate_family='session' AND valid_identity
                      THEN json_extract(data, '$.sessionID')=aggregate_id END,
-                CASE WHEN length(CAST(data AS BLOB))<=4194304 THEN data END,
+                CASE WHEN typeof(data)='text' AND length(CAST(data AS BLOB))<=?3 THEN data END,
                 CASE WHEN length(CAST(aggregate_id AS BLOB))<=512 THEN aggregate_id END
          FROM admissions
          WHERE CASE WHEN valid_identity THEN json_extract(data, '$.inputID')=?1
-                    ELSE 1 END
+                    ELSE aggregate_family='session' AND aggregate_id=?2 END
          LIMIT 2",
     )?;
-    let mut rows = statement.query([input.as_str()])?;
+    let mut rows = statement.query(rusqlite::params![
+        input.as_str(),
+        session.as_str(),
+        MAX_ADMISSION_EVENT_BYTES,
+    ])?;
     let Some(row) = rows.next()? else {
         return Ok(None);
     };
