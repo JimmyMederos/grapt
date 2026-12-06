@@ -8,12 +8,29 @@
 // Copyright 2025 OpenAI
 // SPDX-License-Identifier: Apache-2.0
 // Modified by Grapt: comparison-only ASCII folding; preserve other namespaces.
+/// Whether this platform's default filesystem treats names that differ only in
+/// ASCII case as one object: NTFS on Windows and APFS on macOS. A protection
+/// that compares exact bytes there can be bypassed by respelling the case.
+pub const FOLDS_ASCII_CASE: bool = cfg!(any(windows, target_os = "macos"));
+
+/// Whether two names, or two already resolved paths, spell the same object on
+/// this platform's default filesystem.
+pub fn same_spelling(left: &str, right: &str) -> bool {
+    if FOLDS_ASCII_CASE {
+        left.eq_ignore_ascii_case(right)
+    } else {
+        left == right
+    }
+}
+
 /// A comparison spelling for an already resolved path or a path pattern.
 /// This does not resolve links, short names, or traversal and grants no authority.
 /// Callers comparing filesystem objects must resolve them first.
 pub fn comparison_key(path: &str) -> String {
     if cfg!(windows) {
         windows_comparison_key(path)
+    } else if FOLDS_ASCII_CASE {
+        path.to_ascii_lowercase()
     } else {
         path.to_owned()
     }
