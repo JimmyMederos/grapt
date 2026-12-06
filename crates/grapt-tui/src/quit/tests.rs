@@ -249,8 +249,7 @@ fn a_console_close_ends_in_an_error_within_its_grace() -> TestResult {
             assert!(received.try_recv().is_err());
         }
         let end = [Duration::ZERO, CONSOLE_GRACE][usize::from(unanswered.is_some())];
-        assert!(matches!(poll(&mut ui.quit, &backend, end), Some(Err(_))));
-        assert!(ui.quit.closing());
+        assert!(matches!(poll(&mut ui.quit, &backend, end), Some(Err(_))) && ui.quit.closing());
     }
     Ok(())
 }
@@ -316,8 +315,11 @@ fn disconnected_worker_allows_local_exit_only_after_unattached_startup_failure()
     ui.quit.backend_failed(false);
     assert!(request(&mut ui.quit, &backend, Duration::ZERO).is_err());
     assert!(!ui.quit.waiting());
-    // One more Ctrl+C would leave unconfirmed; another key withdraws that.
-    ui.quit.disarm();
+    // The stop was never sent, so one more Ctrl+C leaves, unconfirmed.
+    let forced = key(ctrl_c(), &mut ui, &backend, Duration::ZERO);
+    let exit = poll(&mut ui.quit, &backend, Duration::ZERO);
+    assert!(forced == Some(false) && matches!(exit, Some(Err(_))));
+    ui.quit = Quit::default();
     ui.quit.backend_failed(true);
     assert_eq!(
         key(ctrl_c(), &mut ui, &backend, Duration::ZERO),

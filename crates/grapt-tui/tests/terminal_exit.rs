@@ -18,8 +18,7 @@ if pid == 0:
     signal.signal(signal.SIGTTOU, signal.SIG_IGN)
     os.tcsetpgrp(tty, os.getpid())
     signal.signal(signal.SIGTTOU, signal.SIG_DFL)
-    os.close(tty)
-    os.execv(sys.argv[2], sys.argv[2:])
+    os.close(tty); os.execv(sys.argv[2], sys.argv[2:])
 sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 '''
 def opened():
@@ -41,8 +40,7 @@ try:
     env = {'HOME': root, 'XDG_CONFIG_HOME': root, 'XDG_DATA_HOME': root,
            'PATH': '/usr/bin:/bin', 'TERM': 'xterm-256color'}
     args = [tui, '--service', root, '--directory', root]
-    stalled = mode.startswith('stalled')
-    if stalled:
+    if mode.startswith('stalled'):
         # Connections complete in the kernel backlog and are never answered.
         silent.bind(('127.0.0.1', 0))
         silent.listen(8)
@@ -73,8 +71,7 @@ try:
                                  preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
     output = bytearray()
     assert pump(30, lambda: b'\x1b[?1049h' in output and not cooked(slave)), 'never started'
-    pump(1, lambda: False)
-    output.clear()
+    pump(1, lambda: False); output.clear()
     if mode == 'sigterm':
         child.send_signal(signal.SIGTERM)
     elif mode == 'eof':
@@ -84,8 +81,7 @@ try:
             os.write(master, b'\x03'), pump(0.2, lambda: False)
         assert not pump(1, lambda: child.poll() is not None), 'quit did not wait for its stop'
         os.write(master, b'\x03')
-    exited = pump(3, lambda: child.poll() is not None)
-    pump(0.2, lambda: False)
+    exited = pump(3, lambda: child.poll() is not None); pump(0.2, lambda: False)
     assert exited, 'still running 3s later: %r' % bytes(output[-400:])
     assert cooked(slave), 'terminal left in raw mode'
     for sequence in [b'\x1b[?1049l', b'\x1b[?1000l', b'\x1b[?1003l', b'\x1b[?1006l', b'\x1b[?25h']:
