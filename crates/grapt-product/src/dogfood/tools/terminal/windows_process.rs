@@ -4,10 +4,10 @@
 //! Both modes run inside a cleanup job whose job-wide exit is confirmed before
 //! cleanup is reported complete: pipes directly, a pseudoconsole through the
 //! terminal shim. Process cleanup is separate from the security sandbox.
-use super::super::sandbox::windows::{broker_directory, broker_environment};
 use super::super::stop::{Root, Step, Stop, StopKind, CONFIRM_BOUND, REPORT_GRACE};
 use super::super::{shim_protocol, windows_job, windows_shim};
 use super::*;
+use crate::dogfood::tools::sandbox::windows::{broker_directory, broker_environment};
 use conpty_oxide::{blocking, ConPtyBackend, PtyController, SessionOptions, Size};
 use shim_protocol::{Evidence, ShellLaunch};
 use std::io::{Read, Write};
