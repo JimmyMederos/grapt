@@ -10,6 +10,8 @@ use super::ServerApplication;
 pub(super) struct PreparedWorktree {
     parent: SessionId,
     source: String,
+    /// The linked checkout's root, which removal names.
+    checkout: std::path::PathBuf,
     directory: String,
 }
 
@@ -41,6 +43,7 @@ impl PreparedWorktree {
         Ok(Self {
             parent: parent.clone(),
             source,
+            checkout: destination,
             directory: directory
                 .to_str()
                 .ok_or("child worktree directory is not UTF-8")?
@@ -57,6 +60,17 @@ impl PreparedWorktree {
             return Err("the prepared worktree belongs to another parent or placement".into());
         }
         Ok(&self.directory)
+    }
+}
+
+impl PreparedWorktree {
+    /// The source repository directory and the checkout root, for removing a
+    /// checkout no child will run in.
+    pub(super) fn removal(&self) -> (std::path::PathBuf, std::path::PathBuf) {
+        (
+            std::path::PathBuf::from(&self.source),
+            self.checkout.clone(),
+        )
     }
 }
 

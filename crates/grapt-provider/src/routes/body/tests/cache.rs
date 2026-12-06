@@ -447,3 +447,23 @@ fn cache04_session_system_context_follows_a_shared_hour_long_prefix() {
     );
     assert!(!off.to_string().contains("cache_control"));
 }
+
+/// Vertex carries the same session context after its cached system prefix,
+/// so a changed context is a changed prefix there too.
+#[test]
+fn cache04_vertex_session_context_is_part_of_the_prefix_digest() {
+    let make = |session: &str| match request(
+        conversation(&[("one", "file.rs")]),
+        AnthropicPromptCache::StablePrefix,
+    ) {
+        ProviderRequest::AnthropicMessages(mut request) => {
+            request.uncached_system_suffix = Some(format!("Session ID: {session}"));
+            Some(ProviderRequest::VertexAnthropic(request))
+        }
+        _ => None,
+    };
+    let digest =
+        |session| make(session).and_then(|request| crate::request::prefix_digest(&request, 0));
+    assert!(digest("session-a").is_some());
+    assert_ne!(digest("session-a"), digest("session-b"));
+}

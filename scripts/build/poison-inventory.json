@@ -2107,7 +2107,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/prompt_driver.rs",
-   "line": 191,
+   "line": 196,
    "function": "submit_job",
    "guard": "admission",
    "kind": "std-lock",
@@ -2124,7 +2124,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/prompt_driver.rs",
-   "line": 390,
+   "line": 398,
    "function": "close_admission",
    "guard": "self.admission",
    "kind": "std-lock",

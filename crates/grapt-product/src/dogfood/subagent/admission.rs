@@ -45,6 +45,13 @@ impl ChildOptions {
         Ok(self)
     }
 
+    /// The prepared checkout's source and root, when there is one.
+    pub(super) fn worktree_removal(&self) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+        self.worktree
+            .as_ref()
+            .map(super::placement::PreparedWorktree::removal)
+    }
+
     fn directory<'a>(&'a self, parent: &SessionId, source: &'a str) -> Result<&'a str, String> {
         match &self.worktree {
             Some(worktree) => worktree.directory(parent, source),
