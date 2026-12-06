@@ -176,15 +176,7 @@ fn exact_write_consent_retries_inside_containment_and_revokes_each_scope(
         for path in [&install, &home, &config, &workspace, &temporary] {
             fs::create_dir(path)?;
         }
-        let git_config = workspace.join(".git/config");
-        if reply == "session" {
-            let status = Command::new("git")
-                .args(["init", "--quiet"])
-                .arg(&workspace)
-                .status()?;
-            assert!(status.success(), "Git fixture was not initialized");
-            fs::remove_file(&git_config)?;
-        }
+        let git_config = reserve_git_config_probe(&workspace, reply == "session")?;
         let target = base.join("approved[*]-file");
         let sibling = base.join("approved[probe]-file");
         fs::write(&target, "original")?;
@@ -267,6 +259,23 @@ fn exact_write_consent_retries_inside_containment_and_revokes_each_scope(
         process_fixture::cleanup(&base);
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn reserve_git_config_probe(
+    workspace: &Path,
+    start_without_config: bool,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let git_config = workspace.join(".git/config");
+    if start_without_config {
+        let status = Command::new("git")
+            .args(["init", "--quiet"])
+            .arg(workspace)
+            .status()?;
+        assert!(status.success(), "Git fixture was not initialized");
+        fs::remove_file(&git_config)?;
+    }
+    Ok(git_config)
 }
 
 #[cfg(target_os = "linux")]
