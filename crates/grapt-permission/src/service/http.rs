@@ -243,9 +243,9 @@ impl PermissionHttpState {
         )?;
         let mut rows = query.query(rusqlite::params![
             project.map(ProjectId::as_str),
-            MAX_RULE_PROJECT_BYTES,
-            MAX_RULE_ACTION_BYTES,
-            MAX_RULE_RESOURCE_BYTES,
+            MAX_RULE_PROJECT_BYTES as i64,
+            MAX_RULE_ACTION_BYTES as i64,
+            MAX_RULE_RESOURCE_BYTES as i64,
         ])?;
         let mut result = Vec::new();
         while let Some(row) = rows.next()? {
